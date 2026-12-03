@@ -1896,64 +1896,136 @@ pub(super) fn trace_cell<R: Rules>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CellOut, Halt<R::Error>> {
-    let mut todo = vec![Square {
-        i: 0,
-        j: 0,
-        level: 0,
-        g: cell.g.clone(),
-        wk,
-        hess: None,
-        in_loop: false,
-    }];
-    let mut graph: Vec<(Square, bool)> = Vec::new();
-    let mut boxes: Vec<Option<Extent3d>> = Vec::new();
-    let mut nodes: Vec<(Square, Extent3d)> = Vec::new();
-    let mut overlaps = Vec::new();
-    let mut touches = Vec::new();
-    let mut rims = Vec::new();
-    let mut memo = Memo::default();
-    loop {
-        while let Some(q) = todo.pop() {
-            let (class, bbox) = cell.classify(&q, budget, stop)?;
-            match class {
-                Class::Drop => {}
-                Class::Coincident(o) => overlaps.extend(o),
-                Class::Touch(n) => touches.push(((q.i, q.j, q.level), n)),
-                Class::Node(b) => nodes.push((q, b)),
-                Class::Graph(over_s) => {
-                    graph.push((q, over_s));
-                    boxes.push(bbox);
-                }
-                Class::Split => split_into(cell, &q, bbox, false, &mut todo)?,
-                Class::Loop => split_into(cell, &q, bbox, true, &mut todo)?,
-                Class::Rim(span) => rims.push(((q.i, q.j, q.level), span)),
+    Trace::new(cell, wk).finish(cell, budget, stop)
+}
+
+/// A cell's trace, which may be paused between two squares and carried on.
+#[derive(Default)]
+pub(super) struct Trace {
+    /// The squares still to classify.
+    todo: Vec<Square>,
+    graph: Vec<(Square, bool)>,
+    boxes: Vec<Option<Extent3d>>,
+    nodes: Vec<(Square, Extent3d)>,
+    overlaps: Vec<Overlap>,
+    touches: Vec<((u64, u64, u32), Near)>,
+    rims: Vec<((u64, u64, u32), RimSpan)>,
+    memo: Memo,
+}
+
+impl Trace {
+    /// The trace of `cell` before its first square (`wk` as [`trace_cell`]'s).
+    pub(super) fn new<R: Rules>(cell: &Cell<'_, R>, wk: Option<Bounded>) -> Self {
+        Self {
+            todo: vec![Square {
+                i: 0,
+                j: 0,
+                level: 0,
+                g: cell.g.clone(),
+                wk,
+                hess: None,
+                in_loop: false,
+            }],
+            ..Self::default()
+        }
+    }
+
+    /// Carries the trace on to its end.
+    pub(super) fn finish<R: Rules>(
+        &mut self,
+        cell: &Cell<'_, R>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<CellOut, Halt<R::Error>> {
+        loop {
+            if let Some(out) = self.run(cell, usize::MAX, budget, stop)? {
+                return Ok(out);
             }
         }
+    }
+
+    /// Carries the trace on by at most `squares` squares; `None` when it is not done.
+    pub(super) fn run<R: Rules>(
+        &mut self,
+        cell: &Cell<'_, R>,
+        squares: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<CellOut>, Halt<R::Error>> {
+        let mut left = squares;
+        loop {
+            while let Some(q) = self.todo.pop() {
+                if left == 0 {
+                    self.todo.push(q);
+                    return Ok(None);
+                }
+                left -= 1;
+                self.take(cell, q, budget, stop)?;
+            }
+            if let Some(out) = self.close(cell)? {
+                return Ok(Some(out));
+            }
+        }
+    }
+
+    /// Classifies one square.
+    fn take<R: Rules>(
+        &mut self,
+        cell: &Cell<'_, R>,
+        q: Square,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Halt<R::Error>> {
+        let (class, bbox) = cell.classify(&q, budget, stop)?;
+        match class {
+            Class::Drop => {}
+            Class::Coincident(o) => self.overlaps.extend(o),
+            Class::Touch(n) => self.touches.push(((q.i, q.j, q.level), n)),
+            Class::Node(b) => self.nodes.push((q, b)),
+            Class::Graph(over_s) => {
+                self.graph.push((q, over_s));
+                self.boxes.push(bbox);
+            }
+            Class::Split => split_into(cell, &q, bbox, false, &mut self.todo)?,
+            Class::Loop => split_into(cell, &q, bbox, true, &mut self.todo)?,
+            Class::Rim(span) => self.rims.push(((q.i, q.j, q.level), span)),
+        }
+        Ok(())
+    }
+
+    /// Assembles the arcs, or splits the squares that do not fit together (`None`).
+    fn close<R: Rules>(&mut self, cell: &Cell<'_, R>) -> Result<Option<CellOut>, Halt<R::Error>> {
         // Squares in grid order, so the assembly does not depend on the work order.
-        let mut order: Vec<usize> = (0..graph.len()).collect();
-        order.sort_by_key(|&k| graph.get(k).map(|(q, _)| (q.i, q.j, q.level)));
+        let mut order: Vec<usize> = (0..self.graph.len()).collect();
+        order.sort_by_key(|&k| self.graph.get(k).map(|(q, _)| (q.i, q.j, q.level)));
         let sorted: Vec<(Square, bool)> = order
             .iter()
-            .filter_map(|&k| graph.get(k).cloned())
+            .filter_map(|&k| self.graph.get(k).cloned())
             .collect();
         let sorted_boxes: Vec<Option<Extent3d>> = order
             .iter()
-            .filter_map(|&k| boxes.get(k).copied())
+            .filter_map(|&k| self.boxes.get(k).copied())
             .collect();
-        graph = sorted;
-        boxes = sorted_boxes;
-        nodes.sort_by_key(|(q, _)| (q.i, q.j, q.level));
-        match cell.assemble(&graph, &nodes, &mut memo) {
+        self.graph = sorted;
+        self.boxes = sorted_boxes;
+        self.nodes.sort_by_key(|(q, _)| (q.i, q.j, q.level));
+        match cell.assemble(&self.graph, &self.nodes, &mut self.memo) {
             Assembled::Arcs(arcs, ports) => {
-                touches.sort_by_key(|(k, _)| *k);
-                rims.sort_by_key(|(k, _)| *k);
-                return Ok(CellOut {
+                self.touches.sort_by_key(|(k, _)| *k);
+                self.rims.sort_by_key(|(k, _)| *k);
+                return Ok(Some(CellOut {
                     arcs,
-                    touches: touches.into_iter().map(|(_, n)| n).collect(),
-                    overlaps,
+                    touches: std::mem::take(&mut self.touches)
+                        .into_iter()
+                        .map(|(_, n)| n)
+                        .collect(),
+                    overlaps: std::mem::take(&mut self.overlaps),
                     ports,
-                    rims: rims.into_iter().map(|(_, r)| r).collect(),
-                });
+                    rims: std::mem::take(&mut self.rims)
+                        .into_iter()
+                        .map(|(_, r)| r)
+                        .collect(),
+                }));
             }
             Assembled::Refused(b) => {
                 return Err(Halt::Stall(StallAt {
@@ -1964,31 +2036,32 @@ pub(super) fn trace_cell<R: Rules>(
                 }));
             }
             Assembled::Failed(failed, failed_nodes) => {
-                let mut keep_nodes = Vec::with_capacity(nodes.len());
-                for (k, (sq, b)) in nodes.drain(..).enumerate() {
+                let mut keep_nodes = Vec::with_capacity(self.nodes.len());
+                for (k, (sq, b)) in self.nodes.drain(..).enumerate() {
                     if failed_nodes.contains(&k) {
-                        split_into(cell, &sq, Some(b), false, &mut todo)?;
+                        split_into(cell, &sq, Some(b), false, &mut self.todo)?;
                     } else {
                         keep_nodes.push((sq, b));
                     }
                 }
-                nodes = keep_nodes;
-                let mut keep = Vec::with_capacity(graph.len());
-                let mut keep_boxes = Vec::with_capacity(graph.len());
-                for (k, (sq, b)) in graph.drain(..).zip(boxes.drain(..)).enumerate() {
+                self.nodes = keep_nodes;
+                let mut keep = Vec::with_capacity(self.graph.len());
+                let mut keep_boxes = Vec::with_capacity(self.graph.len());
+                for (k, (sq, b)) in self.graph.drain(..).zip(self.boxes.drain(..)).enumerate() {
                     if failed.contains(&k) {
-                        split_into(cell, &sq.0, b, false, &mut todo)?;
+                        split_into(cell, &sq.0, b, false, &mut self.todo)?;
                     } else {
                         keep.push(sq);
                         keep_boxes.push(b);
                     }
                 }
-                graph = keep;
-                boxes = keep_boxes;
+                self.graph = keep;
+                self.boxes = keep_boxes;
                 // The segments the split squares cut change: decide them again.
-                memo.segments.clear();
+                self.memo.segments.clear();
             }
         }
+        Ok(None)
     }
 }
 

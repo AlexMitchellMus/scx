@@ -11003,6 +11003,42 @@ Over the corpora no case changed status. blend_replay (295 cases) is +0.003% in 
 
 **Checks.** On the merge with main ccc3c6b2e: scx-blend's tests, clippy (scx-blend, scx-difftest, scx-record), `fillets_corpus_progress`, `blend_replay_progress`, fmt, `cargo xtask lint` and `pin-ledger --check`.
 
+## PF692 as built (12-03)
+
+A slow-down in scx's own method (research 73 §38), so there is no pin function to port. `sweeps/2891-twisted-sweep-cut-through-a-tube#6` cuts a tube with a wall that touches its cylinder along a helix inside the wall's patch. Five of the pair's 28 net pieces traced 395,805 of its 398,875 units before they stalled. Only then was the floor proof (`valley::piece`) tried, and it answered them.
+
+**Built** (`scx_ssi::general`: `zeros`, `field`, `valley`).
+- The trace of a net piece can pause and go on (`Trace`). A piece that ends within 256 squares (`SHARE`) is traced exactly as before.
+- At the pause, three points of the piece are read (`valley::likely`) to see whether a floor within the tolerance is plausible. They only decide whether to try the proof and are never evidence for it.
+- Where they say so, the floor proof runs on the whole piece. If it holds, the piece is answered by it. If not, the trace goes on from where it paused, and the proof is not tried a second time at a stall.
+
+**What is proved.** The proof does not lean on the trace having stalled. With `c` the coincidence:
+- Along every chord of the floor `|g| < c W^k`, so the branch is within `c` of the field side.
+- Each column's least value is above `-c W^k`, so the net side passes the field side by no more than `c`.
+- No exact zero lies outside the band `sqrt(2 (exact W^k - m) / lambda)` about the floor. Two real crossings may lie inside it, and they are then one contact (73 §4.6: the topology holds up to the coincidence).
+
+**Answers.** Every `general::intersect` answer of the booleans corpus (4,917) and the fillets corpus (209) has the same bits on main and on the branch, 2891's included. No case of booleans, fillets or blend replay changed its status. The walls that bow (tests below) are contacts now, where main refuses them after 26,429 to 103,226 units.
+
+**Cost.** `instructions:u`, release, one core per process, main ccc3c6b2e against the branch, 980 cases, net of the process's fixed cost.
+
+| Difftest | Main | Branch | Ratio |
+|---|---|---|---|
+| `t_booleans` | 6475.61G | 6395.96G | 0.988 |
+| `t_fillets` | 2051.23G | 2051.28G | 1.000 |
+| `t_blend_replay` | 933.17G | 933.13G | 1.000 |
+
+2891 goes from 84.42G to 4.75G and is refused on both sides. Its whole process is 4.860G in each of three runs. No other case rose by more than 0.2% or fell by 1%. The scx-ssi test binaries are within 0.04% of main, except `tangent`: 33.1G to 119.4G, all of it the four new tests.
+
+**Tests** (`scx-ssi/tests/tangent.rs`, 4).
+- `a_wall_touches_a_cylinder_along_a_line`: outside, inside and flat. A wide inside wall is still refused, and the test asserts that (PF815).
+- `a_wall_moved_off_its_tangency_is_clear_or_crosses_twice`.
+- `a_dip_is_a_contact_only_within_the_tolerance`: a contact at 0.99 of the tolerance, never at 1.01, and two crossings at 1.1, against the exact lines.
+- `a_dip_closing_at_its_ends_is_a_contact_found_early`: 2891's shape. A contact at 0.01, 0.5 and 0.99 in at most 15,000 units, never at 1.01, 1.1 or 2.0.
+
+**Against.**
+- **Contact branches still carry a wrong claim (PF816).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
+- 2891 is still refused `ssi_pair`, cause `Uncertified`: the sampled refit of the helix contact fails, also with PT13f's `TangentContact`. That is the second half of the row and is not built here.
+
 ### PF805 as built (2026-12-03)
 
 **What was wrong.** A rim-rounded cylinder (r 20, 60 high, round 2) with one notch 4 wide, its side drafted 0.5 degrees, gave no answer in 100 s. The op itself had built the right solid. The time went into `scx_check::faces_cross`, which the offset gate runs on the result.
