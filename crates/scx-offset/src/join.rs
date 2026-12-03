@@ -327,9 +327,15 @@ fn replaced_on_nets(
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
-    for (face, _, _, meet) in made {
+    let mut alongs: BTreeMap<FaceId, f64> = BTreeMap::new();
+    let mut nets = false;
+    for (face, _, along, meet) in made {
         match meet {
-            Meet::Exact(s) | Meet::Net(s) => with.push((face, s)),
+            Meet::Exact(s) => with.push((face, s)),
+            Meet::Net(s) => {
+                nets = true;
+                with.push((face, s));
+            }
             Meet::No(why) => {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
                     face,
@@ -337,8 +343,17 @@ fn replaced_on_nets(
                 }));
             }
         }
+        alongs.insert(face, along.mm());
     }
-    Ok(scx_local::replace_faces(body, &with, cx))
+    // An edge between two faces tangent along it and moved alike is moved along their shared
+    // normal, not met: their nets touch there and have no transverse section (row `PF81`,
+    // [`crate::smooth::tangent_edges`]). Only a net's edges are read.
+    if !nets {
+        return Ok(scx_local::replace_faces(body, &with, cx));
+    }
+    let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
+    let given = crate::smooth::tangent_edges(body, &alongs, &new, budget, stop);
+    Ok(scx_local::replace_faces_given(body, &with, given, cx))
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the

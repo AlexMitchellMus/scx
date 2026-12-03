@@ -20,6 +20,13 @@
 //! body falls through to the face-by-face join unchanged. That two far parts of the offset do
 //! not meet is the executive's gate.
 //!
+//! **Tangent edges on nets** (row `PF81`). The same carry, edge by edge, serves the
+//! face-by-face join where a net meets a face at a tangent edge (a shelled spline prism's
+//! cavity sides): the faces' offsets touch along the moved edge, so their section has no
+//! transverse branch to trace. [`tangent_edges`] gives the join those edges' moved lines and
+//! circles, checked on both new surfaces at `SAMPLES` points, and the replacement takes
+//! them as given instead of intersecting.
+//!
 //! **Cost.** A body with an asked face missing, two distances or a face of another kind is
 //! turned down on one pass over its faces. Otherwise each face's closed-form offset (O(1)) and,
 //! per edge, `SAMPLES` points on its faces: a box's first sharp edge turns it down.
@@ -30,6 +37,8 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
@@ -123,13 +132,7 @@ pub(crate) fn carry(
         let w = |t: f64| -> Option<Vec3> {
             Some(old.normal(pc.point(t), [Approach::Above; 2])?.as_vec() * *along)
         };
-        let ts: Vec<f64> = (0..SAMPLES)
-            .map(|k| {
-                #[allow(clippy::cast_precision_loss)]
-                let s = k as f64 / (SAMPLES - 1) as f64;
-                interval.min() + s * (interval.max() - interval.min())
-            })
-            .collect();
+        let ts = samples(*interval);
         let Some(moved) = moved_curve(curve, &ts, &w, tol) else {
             return Ok(None);
         };
@@ -204,6 +207,100 @@ pub(crate) fn carry(
         changes,
         work: budget.used(),
     }))
+}
+
+/// The new curves of `body`'s tangent edges on a net (row `PF81`): each edge between two
+/// faces of `new`, one of them on a surface with no closed form (a net), whose faces' moves
+/// `w(t) = along n(t)` agree at [`SAMPLES`] points to the zone (the faces share a tangent
+/// plane there and are moved alike), and whose curve moved by `w` is a line or circle
+/// ([`moved_curve`]) lying on both new surfaces at those points. The pin extends such an
+/// edge (its tangent sector) rather than intersecting its faces' offsets, which touch along
+/// it. `alongs` is each moved face's distance along its natural normal. Any other edge is
+/// left to the replacement's section.
+pub(crate) fn tangent_edges(
+    body: &Brep,
+    alongs: &BTreeMap<FaceId, f64>,
+    new: &BTreeMap<FaceId, &Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> BTreeMap<EdgeId, Curve> {
+    let tol = body.resolution().zone().mm();
+    let analytic = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        )
+    };
+    let mut given = BTreeMap::new();
+    for edge in body.edges() {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+            continue;
+        }
+        let uses: Vec<_> = edge.uses().collect();
+        let [ua, ub] = uses[..] else {
+            continue;
+        };
+        let (fa, fb) = (ua.face().id(), ub.face().id());
+        let (Some(&sa), Some(&sb), Some(&da), Some(&db)) =
+            (new.get(&fa), new.get(&fb), alongs.get(&fa), alongs.get(&fb))
+        else {
+            continue;
+        };
+        if fa == fb || (analytic(sa) && analytic(sb)) {
+            continue;
+        }
+        let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
+            (ua.geom(), ub.geom())
+        else {
+            continue;
+        };
+        let (oa, ob) = (ua.face().surface(), ub.face().surface());
+        let wa = |t: f64| -> Option<Vec3> {
+            Some(oa.normal(pa.point(t), [Approach::Above; 2])?.as_vec() * da)
+        };
+        let wb = |t: f64| -> Option<Vec3> {
+            Some(ob.normal(pb.point(t), [Approach::Above; 2])?.as_vec() * db)
+        };
+        let ts = samples(*interval);
+        let alike = ts.iter().all(|&t| match (wa(t), wb(t)) {
+            (Some(a), Some(b)) => (a - b).length() <= tol,
+            _ => false,
+        });
+        if !alike {
+            continue;
+        }
+        let Some(moved) = moved_curve(curve, &ts, &wa, tol) else {
+            continue;
+        };
+        let on = |s: &Surface, budget: &mut Budget| {
+            ts.iter().all(|&t| {
+                s.invert(moved.point(t), None, None, budget, stop)
+                    .is_ok_and(|i| i.foot().distance <= tol)
+            })
+        };
+        if on(sa, budget) && on(sb, budget) {
+            given.insert(edge.id(), moved);
+        }
+    }
+    given
+}
+
+/// [`SAMPLES`] parameters evenly over `ivl`, both ends included.
+fn samples(ivl: Extent1d) -> Vec<f64> {
+    (0..SAMPLES)
+        .map(|k| {
+            #[allow(clippy::cast_precision_loss)]
+            let s = k as f64 / (SAMPLES - 1) as f64;
+            ivl.min() + s * (ivl.max() - ivl.min())
+        })
+        .collect()
 }
 
 /// `curve` moved by `w` (module docs): a line moved by one vector, or a circle whose move is
