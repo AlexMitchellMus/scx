@@ -240,15 +240,72 @@ impl From<Refusal> for SheetError {
     }
 }
 
+impl fmt::Display for PanelRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::RollRadius => {
+                "a roll's radius is not above 0 or finite, or its neutral surface would not be"
+            }
+            Self::ConeHalfAngle => {
+                "a cone's rulings make 0 or less, or a quarter turn or more, with its axis"
+            }
+            Self::ConeApex => "a cone's neutral surface would pass its apex inside the panel",
+            Self::CutUnplaced => "a cut is drawn on a panel the flat has no place for",
+            Self::ConeSpiral => "a curve on a cone has no finite bound on its derivatives",
+            Self::ConeOverlap => "a cone flattened past a full turn overlaps itself",
+        })
+    }
+}
+
+impl fmt::Display for JointRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoDirection => "an anchor's direction has no length",
+            Self::NotUnit => "an anchor's origin is not finite or its direction is not a unit vector",
+            Self::OnePanel => "a bend or a seam has both anchors on one panel",
+            Self::BendRange => "a bend turns 0 or less, or more than a half turn, or has a radius below 0 or not finite",
+            Self::HalfTurnSharp => "a half turn is anchored at its virtual sharp, which it has none of",
+            Self::ZoneEnds => "a bend zone's ends are not finite, or one of its edges ends before it starts",
+            Self::BendOnRoll => "a bend on the edge of a roll is not laid out yet",
+            Self::RipPoints => "a rip has fewer than two points of its edge on a panel, or no turn at each",
+            Self::RipNotFinite => "a rip's points, turns or curves are not finite",
+            Self::RipCurve => "a rip's curves on a side are not segments or do not run end to end",
+            Self::RipLap => "a rip cuts less than 0, or a number that is not finite, from a side",
+            Self::OverlapRange => "an overlap's gap or cover is out of range or not finite",
+            Self::OverlapTurn => "an overlap has no corner for one panel to cover the other, or its turns change sign",
+            Self::OverlapArcRadius => "a full overlap would collapse or invert a circular edge",
+            Self::RipOffSurface => "a rip's edge leaves its panel's surface where it is cut back",
+            Self::RipOffOutline => "a rip's edge is not on its panel's outline",
+            Self::RipAgainstOutline => "a rip's edge runs against its panel's outline",
+            Self::TornEnd => "no proved cubic keeps a torn end of the zone within tolerance of its curve",
+            Self::OutlineEnd => "a zone's end cannot follow its panels' outlines",
+            Self::OutlineFit => "no cubic pieces are proved to follow an outline within the tolerance",
+            Self::NoFrame => "an anchor has no frame on its panel's surface",
+            Self::CrossingsUnresolved => "the search for where curves cross reached its work limit",
+            Self::ReliefWidth => "a bend relief cuts nothing: it is no wider than 0",
+        })
+    }
+}
+
+impl fmt::Display for RuleRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Thickness => "the thickness is not above 0 or not finite",
+            Self::KFactor => "the bend rule's K-factor is not from 0 to 1",
+            Self::RollK => "the roll's K is not from 0 to 1",
+        })
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoPanel(i) => write!(f, "no panel {i}"),
             Self::NoJoint(i) => write!(f, "no joint {i}"),
-            Self::Panel { panel, why } => write!(f, "panel {panel}: {why:?}"),
-            Self::Joint { joint, why } => write!(f, "joint {joint}: {why:?}"),
+            Self::Panel { panel, why } => write!(f, "panel {panel}: {why}"),
+            Self::Joint { joint, why } => write!(f, "joint {joint}: {why}"),
             Self::TooLarge => write!(f, "past the development's work limit"),
-            Self::Rule(why) => write!(f, "rule: {why:?}"),
+            Self::Rule(why) => write!(f, "rule: {why}"),
             Self::RootedTwice(i) => write!(f, "panel {i} rooted twice"),
             Self::Unrooted(i) => write!(f, "panel {i} has no root"),
             Self::OtherDevelopment => write!(f, "the development is not this sheet's"),
@@ -266,18 +323,18 @@ impl fmt::Display for SheetError {
                 write!(f, "panel {p}: width across a curved panel is not measured")
             }
             Self::Defect(SheetDefect::Zone { joint, fault }) => {
-                write!(f, "joint {joint}: defect, zone outline {fault:?}")
+                write!(f, "joint {joint}: defect, zone outline {fault}")
             }
             Self::Defect(SheetDefect::Trim {
                 joint,
                 panel,
                 fault,
-            }) => write!(f, "joint {joint}: defect, trim of panel {panel} {fault:?}"),
+            }) => write!(f, "joint {joint}: defect, trim of panel {panel} {fault}"),
             Self::Defect(SheetDefect::Panel { panel, fault }) => {
-                write!(f, "panel {panel}: defect, ripped outline {fault:?}")
+                write!(f, "panel {panel}: defect, ripped outline {fault}")
             }
             Self::Defect(SheetDefect::Corner { corner, fault }) => {
-                write!(f, "corner {corner}: defect, relief outline {fault:?}")
+                write!(f, "corner {corner}: defect, relief outline {fault}")
             }
         }
     }
