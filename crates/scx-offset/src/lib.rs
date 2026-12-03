@@ -35,6 +35,7 @@ mod seams;
 mod sheets;
 mod shell;
 mod smooth;
+mod standing;
 mod surface;
 mod terms;
 mod thick_section;
