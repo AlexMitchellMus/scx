@@ -7832,6 +7832,43 @@ Test binaries and the difftest group, main to branch:
 - difftest `t_step_replay`: 562.573G to 562.573G (+0.00003%).
 
 
+## LP1-NG5 as built (12-03)
+
+**Scope.** The pin's group NG5 (#23151), 8 ledger rows: near-tangent rounds that meet at a slight angle, with the corner trims proved rather than sampled. The pin has two parts. `section_mitre` (`meet`, `refused`, `upright_round`, `section_pair`, `section_mitre_curve`) builds the mitre exactly, from the two rounds' circular sections. `proved_trim` (`proved_trim_gap`, `held_in_domain`, `lifted_trim`) proves the mitre's trims on both rounds.
+
+**Built.** The section mitre is in `scx-blend` `turn.rs`, tried first in `net_mitre` as the pin orders it.
+- `section_pair` is the gate. Both faces must be procedural blends of one constant circular size `r` (`circle_radius`, the pin's `upright_round`) over a shared plane support. It gives the plane normal (pointing toward the side point) and each rail's side. The pin's further demand for an upright wall is dropped. The equations below need only the shared plane.
+- `Sections::meet` is the pin's `meet`. On a shared plane, both balls' circles reach the same height `r (1 - cos θ)` at the same angle, so the station at θ is where `rail_i(t_i) + ρ side_i (n × T_i)` agree in the plane, with `ρ = r sin θ`. It is solved by Newton in (t1, t2) by Cramer with `n`. It settles when the gap is within 1e-12 of the size, and returns `None` where the rails run parallel (det within 1e-12 of `|dp||dq|`).
+- `section_mitre` builds the curve.
+  - The θ end comes from the side point's height over the crossing.
+  - It takes 8 to 256 stations, doubling, uniform in θ. The even stations are interpolated by a cubic (`rib_march::cubic`). The odd ones must lie within a quarter of the tolerance.
+  - Both pcurves are then fitted and certified by `scx_surface::fit_pcurve::fit_pcurve` within the resolution's approximation.
+  - The mitre is Certified (`sampled: None`). No Owed tag is used.
+- `SectionMiss` (`NoEnds`, `NoStation`, `NotProved`) is the pin's `refused`, typed. Where the pin refuses, scx falls through to its trace and then its march (`traced_or_marched`): truth over pin.
+- `proved_trim` is replaced. `fit_pcurve` already proves a pcurve span by span on its surface, with its domain held, which is the pin's gap bound and in-domain check in scx's one pcurve fitter.
+
+**Reached.** Four fillets calls now build through the section mitre: `cov-junction-tee-unequal-round#3` and `cov-junction-wedge-030/045/060-chamfer#3`. All four were built before by the trace and are still `built` with the same verdicts. Four other calls reach the gate and fail it (the `every-box-*` corners).
+
+**Tests.**
+- `turn::section_tests::slightly_turned_rounds_meet_on_the_bisector_at_every_angle` checks rails at ±β, with β from 1e-4 to 0.2. The meet is at `(-ρ / sin β, 0, r (1 - cos θ))`, a closed form derived by hand, to 1e-9 of its size.
+- `turn::section_tests::parallel_rounds_have_no_station` checks that β = 0 gives no station.
+- The blend_replay case `blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.02` is the pin's `window_plate`, drawn as two cubics.
+  - Its truth is the volume minus the round's offcut: `(1 - π/4) r² L + 2π (5/6 - π/4) r³`, with L and the area by Gauss. The two joins' mitre corrections cancel.
+  - It is `unsupported plan_trace_trace_undecided`. It fails in the plan trace, before any corner.
+- The pin's three `proved_trim` unit tests are replaced by `fit_pcurve`'s own tests.
+
+**Left.**
+- The pin's window outline (two 9-point clamped cubic B-splines with joins `d` = 0 to 0.2) stalls in scx's plan trace (`trace_stalled`). The run-on past a smooth span join between the fitted wall faces shrinks its step to 1e-13. Each case costs about 550 G instructions, so it is not in the difftest.
+- The two-cubics variant is `trace_undecided`. Both are plan-trace gaps, not NG5.
+- Only `d` = 0.02 of the pin's six turns is registered, for cost (22.7 G instructions).
+
+**Cost.** Instructions:u, one pinned core, release difftest, per case (`case-cost.sh`, 562c21a2 against the branch):
+- fillets: 3165.5 → 3158.3 G;
+- blend_replay: 192.6 → 192.6 G on the 268 shared cases, plus 22.7 G for the new window case;
+- booleans: 6623.7 → 6623.8 G;
+- no case moved by more than the thresholds, and refused-on-both-sides cases are unchanged (4.26 G).
+
+The scx-blend lib test binary went from 275.160 to 275.290 M (two new tests). The four section-built calls cost the same as main's traced builds (for example, the tee 19.854 → 19.852 G). Against the pin (`pin-cost.sh`, op only, the call's volume and check inside scx's side): the tee's op is 19.845 G against the pin's 13.941 G (1.42x, 1.42x on main too), and the 30-degree wedge chamfer's 0.063 G against 0.062 G (1.01x, the same on main).
 ## PF34 as built (12-03)
 
 Task PF34 (origin: 80 PF21, the modelled M100 thread). The union took 21.9 s and the import check 17.0 s at 16 turns, and both grew faster than the turns.
