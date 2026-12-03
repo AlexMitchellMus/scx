@@ -166,10 +166,12 @@ impl fmt::Display for SpineSkinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Degree { degree, derivs } => {
-                write!(
-                    f,
-                    "degree {degree} is outside what {derivs:?} derivatives allow"
-                )
+                let held = match derivs {
+                    SpineDerivs::None => "no derivatives",
+                    SpineDerivs::Ends => "derivatives at the two ends",
+                    SpineDerivs::All => "a derivative at every profile",
+                };
+                write!(f, "a skin with {held} cannot have degree {degree}")
             }
             Self::Parameters { count, profiles } => {
                 write!(f, "{count} spine parameters for {profiles} profiles")
