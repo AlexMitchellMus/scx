@@ -6970,3 +6970,19 @@ Builder PF65, branch `pf65` (on main 75977547d, pin 5e7018e9bd). Scope: the pin'
 - The two refusing 21936 cases now stop in planning, before any trace; per-case counts were not taken, but the group total did not rise.
 
 **Checks**: fmt; `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`; nextest `scx-blend` (381 passed); `t_fillets` (blessed; only the two 21936 lines moved) and `t_blend_replay` pass. `xtask lint` passes all but `layers`. That check fails on main too: `scx-pin-record` and `scx-bench` depend on `cad-values`, which is missing from `layers.txt`.
+
+## PF104 as built (12-03)
+
+**Failure.** Since PF19-a4 (exact helices where thread flanks meet a coaxial cylinder), the brep-bench case `parts/knurled-cap-threaded-inside` refused in its final n-ary union: "union: operand 1: f228: a new loop needs a fitted pcurve". Truth: volume 2043.0775142907725, area 4019.1804970049643.
+
+**Cause.** `f228` is a screw flank (a procedural surface), not the cylinder. The cylinder faces already lift the helix within tolerance. The new edge is an exact helix, which is a row of the flank's net (`Screw::path` at the row's parameter). `pcurve_of` takes it to `procedural_iso` and then `nurbs_iso`. That function finds the iso parameter by inverting the curve's start point. It inverted on the definition (`Surface::invert` on the whole surface), which stands off the net row by up to the net's bound (4.77e-6 here). So `f` came out 0.8749983 instead of 0.875. The lift check through the definition then missed by 5.4e-6, above `res.approx()` (5e-6). With the exact `f` the miss is 4.75e-6, the net's bound alone. The refusal went from `NoClosedForm` to `NeedsFit`, and the fitter refuses procedural faces (`Fit{ProceduralFace}`).
+
+**Fix.** `nurbs_iso` inverts on the NURBS surface it is given. For a procedural face, that is the net whose row the curve is, so the pcurve is the exact iso line, not a fit. For a NURBS face nothing changes: `Surface::invert` dispatches to the same `nurbs_invert::invert`. PF19-a4's exact helices are kept. The coordinator's suggested pcurve on the cylinder was not needed. No Sampled code, no Owed tag, no tolerance raised.
+
+**Test.** `scx-make/tests/screw_boolean.rs::a_knurled_cap_unites_with_its_inner_thread` rebuilds the case and checks volume and area against the closed form, each within `1e-6 · want` (the file's `assert_cut` tolerance). Volume is off by 5e-12, area by 1.0e-4.
+
+**Costs** (`perf stat -e instructions:u`, one pinned core, best of 3, main 2d4594ad2 vs the PF104 commit):
+- The case's op (thread intersect + union, full run minus prep run) went from 17.480e9 refused to 18.472e9 built (+5.7%, now building). The pin has no recorder case for it: it is a brep-bench part, not in the pin's suites.
+- `case-cost.sh` (fillets, booleans, blend_replay, every case on both sides): net 9685.7 Ginstr on both sides, ratio 1.000. No case is over the threshold, and no refused case costs more.
+
+**Checks**: fmt; `clippy -p scx-surface -p scx-make --all-targets -D warnings`; nextest `scx-surface` and `scx-make` (1197 passed); `xtask lint` passes.
