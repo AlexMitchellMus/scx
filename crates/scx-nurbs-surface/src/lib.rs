@@ -73,6 +73,7 @@ pub mod patch_tree;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;
+mod step;
 mod surface;
 pub mod sweeps;
 #[cfg(test)]
