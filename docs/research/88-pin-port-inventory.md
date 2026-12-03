@@ -11119,7 +11119,7 @@ No tolerance, curve or bar moved.
 - By case, main d6b1273eb against the branch before main 367e38a5b was merged in: 980 cases of the fillets, booleans and blend replay corpora, 9780.0G against 9780.1G. No case changed between built and refused, and none rose by more than 0.5%.
 - By test binary, main 367e38a5b against the branch: all 61 difftest groups and the test binaries of the nine touched crates (294 in all), 46,885.5G against 46,886.8G. No difftest group rose by more than 0.02%. Three test binaries rose by more than 0.5%, and each has new test content: scx-check `faces_cross_shared` (+14%, one test more), scx-record `corrupt` (+3.3%, the fixture body has one more record) and scx-check `gaps` (+0.7%, three more records checked).
 
-**Checks.** Every test of those 294 binaries passed on both sides but one new test in scx-step's `write`, which expected a gap the importer does not record. It was replaced by the one in `analytic` above; both files pass, and nothing but tests changed after the run. fmt, clippy on the workspace and scx-difftest, and `cargo xtask lint` pass. The bodies and intersections were not compared bit for bit with main's.
+**Checks.** Every test of those 294 binaries passed on both sides but one new test in scx-step's `write`, which expected a gap the importer does not record. It was replaced by the one in `analytic` above; both files pass, and nothing but tests changed after the run. fmt, clippy on the workspace and scx-difftest, and `cargo xtask lint` pass. With main 25a7127be merged in: the same checks, and 783 of 783 tests of scx-ssi, scx-check, scx-record, scx-local and scx-step. The bodies and intersections were not compared bit for bit with main's.
 
 ### PF805 as built (2026-12-03)
 
