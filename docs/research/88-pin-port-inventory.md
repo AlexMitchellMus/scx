@@ -7956,6 +7956,7 @@ The seven fillet fixes of the pin move PM1-8c (research 80), each with a truth t
 | difftest fillets, built cases (265) | 2599.037G | | 2599.032G | 1.000 |
 | difftest blend_replay, refused (37) / built (231) | 34.847G / 156.637G | | 34.848G / 156.637G | 1.000 |
 | difftest booleans, all (353) | 6687.450G | | 6687.327G | 1.000 |
-| scx-blend test binaries common to both sides | 3489.337G | | 3489.320G | 1.000 |
+| scx-blend test binaries, all 65 on both sides | 4109.709G | | 4109.691G | 1.000 (none over 0.5%) |
+| scx-blend `pin_move_pm1_8c` (new; the notch volumes' 20000-step integrals dominate) | | | 1234.5G | new |
 
 No difftest case changes status; the largest refused-case rise is 1.002x (`blend_hollow` a_hollow_running_on_past_the_inside_round_is_refused), within noise. The new path runs only after `blend_seams` refuses, and `full_round_shorts` decides it by forms before either turn.
