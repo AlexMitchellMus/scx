@@ -172,35 +172,46 @@ impl TaperError {
 impl fmt::Display for TaperError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(TaperRefusal::WallsMeet { at, between, .. }) => write!(
+            Self::Refused(TaperRefusal::WallsMeet { at, .. }) => {
+                write!(f, "two walls meet at height {} mm", at.mm())
+            }
+            Self::Refused(TaperRefusal::CornerParts { at, .. }) => {
+                write!(f, "the walls at a corner part at height {} mm", at.mm())
+            }
+            Self::Refused(TaperRefusal::Folds { at, radius, .. }) => write!(
                 f,
-                "the walls of {:?} and {:?} meet at height {} mm",
-                between[0],
-                between[1],
-                at.mm()
-            ),
-            Self::Refused(TaperRefusal::CornerParts { at, between, .. }) => write!(
-                f,
-                "the walls at the corner of {:?} and {:?} part at height {} mm",
-                between[0],
-                between[1],
-                at.mm()
-            ),
-            Self::Refused(TaperRefusal::Folds {
-                segment,
-                at,
-                radius,
-                ..
-            }) => write!(
-                f,
-                "the drafted wall of {segment:?} folds at about height {} mm (radius {} mm)",
+                "the drafted wall of a segment folds at about height {} mm (radius {} mm)",
                 at.mm(),
                 radius.mm()
             ),
             Self::Refused(TaperRefusal::AngleOutOfRange { angle }) => {
                 write!(f, "taper angle {angle} rad is not within 90 degrees")
             }
-            other => write!(f, "taper not made: {} ({other:?})", other.name()),
+            Self::Refused(TaperRefusal::Resolution { .. }) => {
+                f.write_str("the region's resolution is not the document's")
+            }
+            Self::Refused(TaperRefusal::Span { start, end, floor }) => write!(
+                f,
+                "the heights {start} mm and {end} mm are not finite and more than the resolution {} mm apart",
+                floor.mm()
+            ),
+            Self::Unsupported(TaperUnsupported::GeneralCurve { .. }) => {
+                f.write_str("a wall segment of a general curve is not drafted here")
+            }
+            Self::Unsupported(TaperUnsupported::Seam { .. }) => {
+                f.write_str("the seam of two walls has no closed form")
+            }
+            Self::Unsupported(TaperUnsupported::Undecided { .. }) => {
+                f.write_str("where two walls meet could not be decided")
+            }
+            Self::Defect(TaperDefect::Build(d)) => write!(f, "a part of the build failed: {d}"),
+            Self::Defect(TaperDefect::SeamMissing { .. }) => f.write_str(
+                "the section of two walls holds no piece through both ends of their seam",
+            ),
+            Self::Defect(TaperDefect::Plan) => {
+                f.write_str("the offset's plan and its joints disagree in count")
+            }
+            Self::Full(e) => write!(f, "{e}"),
         }
     }
 }
