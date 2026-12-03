@@ -11,6 +11,10 @@
     clippy::too_many_lines
 )]
 
+mod acme;
+mod buttress;
 mod common;
 mod harness;
+mod knuckle;
 mod metric;
+mod trapezoidal;

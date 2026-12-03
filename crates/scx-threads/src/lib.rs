@@ -15,9 +15,13 @@
 //! wants a thread's numbers takes no geometry with them. A thread spec's record header is
 //! `SCXT`, declared with its record by the catalogue (row `LP2-A6`).
 
+pub mod acme;
+pub mod buttress;
 mod error;
+pub mod knuckle;
 pub mod metric;
 pub(crate) mod num;
+pub mod trapezoidal;
 pub mod types;
 
 #[cfg(test)]
