@@ -14,6 +14,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_make::MakeError;
@@ -87,9 +88,7 @@ fn railed(
         rails,
         RailFit::Scale,
         tol(tolerance),
-        &fine(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&fine()),
     ) {
         Ok(m) => Ok(m),
         Err(MakeError::Loft(e)) => Err(e),

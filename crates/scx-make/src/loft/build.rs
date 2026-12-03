@@ -34,6 +34,7 @@
 //! wall closes there on a collapsed edge, and there is no end cap. From one section the skin
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
 use scx_brep::op::Raise;
@@ -161,12 +162,26 @@ pub struct RailSpan {
 pub fn loft(
     sections: &[Section],
     how: &Loft,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = loft_within(sections, how, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_within(
+    sections: &[Section],
+    how: &Loft,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     let plan = Plan::new(sections, how, *doc, budget, stop)?;
-    if let Some(made) = super::flat::flat(&plan, *doc)? {
+    if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
     made(&plan, *doc)
@@ -191,10 +206,25 @@ pub fn loft_to_point(
     sections: &[Section],
     apex: Point3,
     start: LoftEnd,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = loft_to_point_within(sections, apex, start, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_to_point`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_to_point_within(
+    sections: &[Section],
+    apex: Point3,
+    start: LoftEnd,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     let plan = Plan::build(
         sections,
         [start, LoftEnd::Free],

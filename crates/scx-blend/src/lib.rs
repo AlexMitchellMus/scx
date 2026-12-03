@@ -122,7 +122,7 @@ pub use error::{PlanError, TraceError};
 pub use fill::{
     FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
 };
-pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
+pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use mixed::{

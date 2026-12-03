@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
@@ -46,19 +47,33 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 fn bx(lo: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&at(lo), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &at(lo),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 fn cyl(o: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&at(o), mm(r), mm(h), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &at(o),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 fn cone(o: [f64; 3], r0: f64, r1: f64, h: f64) -> Brep {
-    scx_make::cone(&at(o), [mm(r0), mm(r1)], mm(h), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cone(
+        &at(o),
+        [mm(r0), mm(r1)],
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     with_cx(|cx| boolean(a, b, o, cx)).unwrap().body

@@ -5,6 +5,7 @@
 //! whose `x` and `y` are linear in its parameters). Each refusal by name.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -101,7 +102,12 @@ fn block() -> (Brep, FaceId) {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let m = scx_make::block(&frame, [Length::from_mm(10.0); 3], &doc).unwrap();
+    let m = scx_make::block(
+        &frame,
+        [Length::from_mm(10.0); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     let top = m.faces.top;
     let mut draft = m.body.edit();
     let mut lines = Vec::new();

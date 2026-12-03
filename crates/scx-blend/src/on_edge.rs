@@ -591,13 +591,13 @@ pub(crate) fn roll(
     };
     budget.charge(1)?;
     let w = if t.sect.circle {
-        revolve(&section, &t.sect.frame, Turn::Full, doc).map(|m| m.body)
+        revolve(&section, &t.sect.frame, Turn::Full, cx).map(|m| m.body)
     } else {
         let span = Span {
             start: Length::from_mm(0.0),
             end: Length::from_mm(t.length),
         };
-        extrude(&section, &t.sect.frame, span, doc).map(|m| m.body)
+        extrude(&section, &t.sect.frame, span, cx).map(|m| m.body)
     };
     let Ok(w) = w else {
         return Ok(None);

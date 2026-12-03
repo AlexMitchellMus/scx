@@ -148,7 +148,7 @@ pub fn extrude_to_next(
         up_to.profile,
         &up_to.plane,
         Span::new(Length::ZERO, Length::from_mm(reach)),
-        cx.doc,
+        cx,
     )
     .map_err(|e| fail(Stage::Make, UpToCause::Make(e)))?;
     let (start, end) = (made.faces.start, made.faces.end);
