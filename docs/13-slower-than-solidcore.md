@@ -139,6 +139,52 @@ the peg.
 
 **Follow-up:** PF728 step C, PF852. The measurements are in research 88, "PF728 as built, step B".
 
+## Refused cases that cost more than before
+
+scx refuses these before and after the change named, and the refusal now takes longer. They are here
+whatever their ratio to solidcore, because a refusal should not get dearer. Each change was accepted for
+what it corrects elsewhere.
+
+### Marched ribs whose pcurves follow them (PF841, 2026-12-04)
+
+Instructions of the whole case, main 365ed9321 against branch `pf841` (fb5e323a7).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` | 1.010G | 1.052G | +4.2% |
+| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5` | 1.944G | 1.983G | +2.0% |
+| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5` | 3.242G | 3.300G | +1.8% |
+| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` | 3.558G | 3.603G | +1.3% |
+
+**Where the time goes.** Their ribs are marched, each step now with its pcurves read against the curve,
+before the blend is refused.
+
+**Ideas left.** Refuse before the march: PF791 reports that its branch refuses the last three sooner.
+
+**Follow-up:** PF791, PF840. The measurements are in research 88, "PF841 as built".
+
+### Faces whose edges cross (PF560, 2026-12-04)
+
+Instructions of one flat mesh of the recorded body at a chord of 0.5% of its box diagonal, main f91acf12a
+against branch `pf560`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 0.419M | 0.438M | +4.5% |
+| `report-chamfer-slanted-side-into-upright-corner#17` | 0.529M | 0.550M | +3.9% |
+
+Their plans cost 4.8% and 5.0% more. Both bodies are wrong, and rightly refused. Four right bodies that were
+refused as these are now mesh.
+
+**Where the time goes.** Before a face whose chords cross is refused, a common point of the two edges is
+looked for, to tell edges that cross from edges whose chords do. The share falls as the outline grows: on made
+prisms with a crossing face it is at most 21% at 8 sides, and 4% to 7% at 2048.
+
+**Ideas left.** None that keep the repair: the wireframe is already reused, and one refused face is looked at.
+
+**Follow-up:** PF819 and PF820, which build the two bodies right, so that they mesh and these refusals are not
+reached. The measurements are in research 88, "PF560 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

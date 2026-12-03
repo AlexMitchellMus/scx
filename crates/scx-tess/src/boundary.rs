@@ -144,14 +144,7 @@ pub(crate) fn repair(
         let rest = look.iter().copied().filter(|f| Some(*f) != first);
         for id in first.into_iter().chain(rest) {
             stop.check()?;
-            let Some((face, plane)) = body.face(id).and_then(|f| Some((f, plane_of(f)?))) else {
-                continue;
-            };
-            let found = segments(body, on, line_of, face, plane)
-                .map(|s| faults(&s, &on.0, body.vertices().len(), zone, stop))
-                .transpose()?
-                .flatten();
-            match found {
+            match found(body, zone, id, on, line_of, stop)? {
                 // The refused face's fault is not one of these.
                 Some(found) if round == 0 && must == Some(id) && found.is_empty() => {
                     return Ok(false);
@@ -180,6 +173,44 @@ pub(crate) fn repair(
     }
     // Still crossing: the refused face's own refusal stands.
     Ok(changed && must.is_none())
+}
+
+/// Whether any of the refused `faces` has a fault [`repair`] mends: with none, no cut on another
+/// face would mesh one.
+pub(crate) fn hopeful(
+    body: &Brep,
+    zone: Length,
+    mut faces: impl Iterator<Item = FaceId>,
+    on: &(Mesh, Vec<Vec<f64>>),
+    line_of: &[usize],
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    faces.try_fold(false, |any, id| {
+        if any {
+            return Ok(true);
+        }
+        stop.check()?;
+        let found = found(body, zone, id, on, line_of, stop)?;
+        Ok(found.is_some_and(|cuts| !cuts.is_empty()))
+    })
+}
+
+/// The planar face `id`'s [`faults`], `None` where a polyline is missing too; on any other
+/// surface none is looked for.
+fn found(
+    body: &Brep,
+    zone: Length,
+    id: FaceId,
+    on: &(Mesh, Vec<Vec<f64>>),
+    line_of: &[usize],
+    stop: &Stop,
+) -> Result<Option<Vec<Cut>>, TessError> {
+    let Some((face, plane)) = body.face(id).and_then(|f| Some((f, plane_of(f)?))) else {
+        return Ok(Some(Vec::new()));
+    };
+    segments(body, on, line_of, face, plane).map_or(Ok(None), |s| {
+        faults(&s, &on.0, body.vertices().len(), zone, stop)
+    })
 }
 
 /// The planar `face`'s boundary, or `None` where a polyline is missing.
@@ -467,6 +498,7 @@ mod tests {
 
     use super::*;
     use crate::face::lines_of;
+    use crate::grid::Grids;
     use crate::spec::TessSpec;
     use crate::wire::wire;
 
@@ -478,7 +510,14 @@ mod tests {
         let bx = b.bounding_box().unwrap();
         let chord = Length::from_mm(0.005 * (bx.max() - bx.min()).length());
         let spec = TessSpec::new(chord, b.resolution()).unwrap();
-        let mut on = wire(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let mut on = wire(
+            &b,
+            &spec,
+            &Grids::new(&b),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let line_of = lines_of(&b, &on.0);
         let ids: Vec<FaceId> = b.faces().map(Face::id).collect();
         let zone = spec.resolution().zone();
@@ -521,7 +560,14 @@ mod tests {
             let bx = b.bounding_box().unwrap();
             let chord = Length::from_mm(0.005 * (bx.max() - bx.min()).length());
             let spec = TessSpec::new(chord, b.resolution()).unwrap();
-            let on = wire(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let on = wire(
+                &b,
+                &spec,
+                &Grids::new(&b),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
             let line_of = lines_of(&b, &on.0);
             let zone = spec.resolution().zone();
             let mut seen = 0;

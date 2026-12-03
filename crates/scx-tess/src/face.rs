@@ -22,7 +22,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
 
-use crate::boundary::{Cut, faulty, mendable, repair};
+use crate::boundary::{Cut, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, triangulate};
 use crate::curved::{
     Corners, Held, Lines, Points, Rules, SLACK, curved_face, folds, gather, refine,
@@ -101,7 +101,10 @@ pub fn tessellate_faces(
         Err(e) if mendable(body, &e) => e,
         done => return done,
     };
-    let on = if spec.min_angle().is_none() && !on.0.edges.is_empty() {
+    let on = if on.0.edges.is_empty() {
+        // Shaping cut an edge of it, or a whole mesh was refused and went with it.
+        wire(body, spec, &grids, budget, stop)?
+    } else {
         // The wireframe, with the faces before the refused one on it.
         on.0.positions.truncate(points);
         on.0.triangles.clear();
@@ -109,9 +112,6 @@ pub fn tessellate_faces(
         on.0.face_of.clear();
         on.0.chord_bound.clear();
         on
-    } else {
-        // Shaping cut it, or a whole mesh was refused and went with it.
-        wire(body, spec, &grids, budget, stop)?
     };
     match mend_edges(body, spec, &ids, faulty(&first), on, stop)? {
         Some(mut on) => mesh_all(body, spec, &ids, &jobs, &mut on, budget, stop),
@@ -240,6 +240,7 @@ pub fn plan(
             }
         }
     }
+    let points = on.0.positions.len();
     let mut made = plan_all(body, spec, &jobs, &keep, &mut on, budget, stop);
     // Any face refused for its edges' polylines, or a crack: mended, the whole is meshed once
     // more.
@@ -249,17 +250,37 @@ pub fn plan(
     };
     if amiss {
         let ids: Vec<FaceId> = jobs.iter().map(|(face, _)| face.id()).collect();
-        let on = wire_for(
-            body,
-            spec,
-            |f| ids.binary_search(&f).is_ok(),
-            &grids,
-            Some(&mut Vec::new()),
-            budget,
-            stop,
-        )?;
+        let on = match &made {
+            // The wireframe is the mesh's first points and its polylines: shaping alone cuts it.
+            Ok((mesh, _)) if spec.min_angle().is_none() => {
+                let wire = Mesh {
+                    positions: mesh.positions.iter().take(points).copied().collect(),
+                    edges: mesh.edges.clone(),
+                    ..Mesh::default()
+                };
+                (wire, core::mem::take(&mut on.1))
+            }
+            _ => wire_for(
+                body,
+                spec,
+                |f| ids.binary_search(&f).is_ok(),
+                &grids,
+                Some(&mut Vec::new()),
+                budget,
+                stop,
+            )?,
+        };
         let ids: Vec<FaceId> = ids.into_iter().filter(|f| kept(&keep, *f)).collect();
-        if let Some(mut on) = mend_edges(body, spec, &ids, None, on, stop)? {
+        let hope = match &made {
+            Ok((_, round)) => {
+                let refused = round.unmeshed.iter().filter(|r| mendable(body, &r.reason));
+                let zone = spec.resolution().zone();
+                let line_of = lines_of(body, &on.0);
+                hopeful(body, zone, refused.map(|r| r.face), &on, &line_of, stop)?
+            }
+            Err(_) => true,
+        };
+        if hope && let Some(mut on) = mend_edges(body, spec, &ids, None, on, stop)? {
             made = plan_all(body, spec, &jobs, &keep, &mut on, budget, stop);
         }
     }
@@ -274,7 +295,7 @@ pub fn plan(
 }
 
 /// The mesh of those of `jobs` that are kept and can be meshed on the wireframe `on`, and how
-/// each was meshed or why not.
+/// each was meshed or why not. Leaves the mesh's polylines' parameters in `on`.
 fn plan_all(
     body: &Brep,
     spec: &TessSpec,
@@ -358,6 +379,7 @@ fn plan_all(
         });
     }
     meet(body, spec, &ids, jobs, &mut run, budget, stop)?;
+    on.1 = run.params;
     Ok((run.mesh, round))
 }
 
@@ -407,8 +429,8 @@ struct Run<T> {
 
 /// Meshes the faces by `run` onto the wireframe `on`, taken out of it,
 /// and, while a shaped face asks for an edge cut and [`CUT_ROUNDS`] allow, cuts those edges
-/// and runs again from the wireframe. Unshaped, one run on `wire` itself, which an error
-/// leaves there with what was added to it.
+/// and runs again from the wireframe. Unshaped, one run on `wire` itself. An error leaves the
+/// wireframe in `on`, unshaped with what was added to it, unless an edge of it was cut.
 fn rounds<T>(
     body: &Brep,
     spec: &TessSpec,
@@ -443,7 +465,15 @@ fn rounds<T>(
         };
         points.beside.clear();
         points.flat.clear();
-        let out = run(&mut mesh, &lines, &mut points)?;
+        let out = match run(&mut mesh, &lines, &mut points) {
+            Ok(out) => out,
+            Err(e) => {
+                if cuts == 0 {
+                    *on = (wire, params);
+                }
+                return Err(e);
+            }
+        };
         if points.splits.is_empty() || cuts >= CUT_ROUNDS {
             return Ok(Run {
                 mesh,

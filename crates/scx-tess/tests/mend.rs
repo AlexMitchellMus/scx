@@ -23,7 +23,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_record::{Limits, read_text};
+use scx_record::{Limits, read_text, write_text};
 use scx_surface::{Plane, Surface};
 use scx_tess::{Mesh, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces};
 use scx_testkit::bodies::made::{Span, extrude};
@@ -449,29 +449,26 @@ fn near_misses_are_cut_until_the_chords_part() {
     }
 }
 
-/// A C of radii 10 and 6, its back cut away at `x = -8` and its arcs `gap` apart at `(10, 0)`,
-/// where the outer one's chord passes over the inner; its outline begun at side `first`.
-fn c_shape(gap: f64, first: usize) -> Brep {
+/// A quarter disc of radius 10 with a notch cut from below, whose corner stands `gap` inside the
+/// arc near the arc's start, where the arc's chord passes over it; its outline begun at side
+/// `first`.
+fn notched(gap: f64, first: usize) -> Brep {
     let doc = Document::default();
-    let (c, s) = (9.950_041_652_780_258, 0.998_334_166_468_281_5);
-    let x = 4.0 - gap;
     let at = Point2::new;
-    let (o, i) = (at(0.0, 0.0), at(x, 0.0));
+    let t = 0.025;
+    let r = (10.0 - gap) / (1.0 + t * t);
+    let corner = at(r * (1.0 - t * t), r * 2.0 * t);
     let ends = [
-        at(-8.0, 6.0),
-        at(x - 4.8, 3.6),
-        at(x - 4.8, -3.6),
-        at(-8.0, -6.0),
+        at(10.0, 0.0),
+        at(0.0, 10.0),
+        at(0.0, 0.0),
+        at(4.0, 0.0),
+        at(4.0, corner.y),
+        corner,
+        at(corner.x, 0.0),
     ];
-    let mut ring = vec![
-        Segment::arc(o, ends[3], at(c, -s), Sense::Forward),
-        Segment::arc(o, at(c, -s), at(c, s), Sense::Forward),
-        Segment::arc(o, at(c, s), ends[0], Sense::Forward),
-        Segment::line(ends[0], ends[1]),
-        Segment::arc(i, ends[1], at(x + 6.0, 0.0), Sense::Reversed),
-        Segment::arc(i, at(x + 6.0, 0.0), ends[2], Sense::Reversed),
-        Segment::line(ends[2], ends[3]),
-    ];
+    let mut ring = vec![Segment::arc(ends[2], ends[0], ends[1], Sense::Forward)];
+    ring.extend((1..7).map(|k| Segment::line(ends[k], ends[(k + 1) % 7])));
     ring.rotate_left(first);
     let r = Region::new(ring, vec![], doc.resolution()).unwrap();
     let frame = Frame::new(
@@ -488,31 +485,40 @@ fn c_shape(gap: f64, first: usize) -> Brep {
 /// begins, so whichever was made first.
 #[test]
 fn the_resolution_parts_edges_mended_from_edges_refused() {
-    let gap = 2.0 * zone();
+    let gap = 4.0 * zone();
     for first in 0..7 {
-        let b = c_shape(gap, first);
-        let (area, volume) = measure(&b);
-        let spec = |out: f64| {
-            let r = Resolution::new(mm(gap / out)).unwrap();
-            TessSpec::new(mm(0.5), r).unwrap()
+        let made = write_text(&notched(gap, first)).unwrap();
+        // The same body in a document whose resolution the gap is `out` times.
+        let at = |out: f64| {
+            let doc = Document::with_resolution(Resolution::new(mm(gap / out)).unwrap());
+            let b = read_text(&made, &doc, Limits::default()).unwrap();
+            let s = TessSpec::new(mm(0.5), b.resolution()).unwrap();
+            let m = mesh(&b, &s);
+            (b, m)
         };
-        for out in [1.01, 2.0] {
-            let m = mesh(&b, &spec(out)).unwrap();
+        for out in [1.1, 2.0] {
+            let (b, m) = at(out);
+            let (m, (area, volume)) = (m.unwrap(), measure(&b));
             let gap_of = oracle::volume_gap(&plain(&m), volume, oracle::chord_bound(0.5, area));
             assert!(gap_of.holds(), "{gap_of:?}");
             let on = oracle::violations(&plain(&m), oracle::Limits::default());
             assert_eq!(on, vec![], "{first} {out}");
         }
         for out in [0.99, 0.5] {
-            let e = mesh(&b, &spec(out)).unwrap_err();
+            let (b, m) = at(out);
+            let e = m.unwrap_err();
             let TessError::Defect(TessDefect::Crossing { face }) = e else {
                 panic!("{first} {out}: {e}")
             };
-            // The lower of the two caps, as with no mend.
+            // The first of the two caps, as with no mend.
             let caps = b
                 .faces()
-                .filter(|f| f.loops().flat_map(|l| l.edges()).count() == 7);
-            assert_eq!(caps.map(|f| f.id()).min(), Some(face), "{first} {out}");
+                .filter(|f| f.loops().map(scx_brep::Loop::len).sum::<usize>() == 7);
+            assert_eq!(
+                caps.map(scx_brep::Face::id).min(),
+                Some(face),
+                "{first} {out}"
+            );
         }
     }
 }
