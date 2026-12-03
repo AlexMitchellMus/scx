@@ -9856,3 +9856,37 @@ Over the 969 cases of fillets, blend_replay and booleans (main to pf705, one run
 **Tests.** None added or removed: `SurfaceJets::jet` is already pinned to `Surface::jet` bit for bit (`scx-surface` `eval_tp`, `scx-nurbs-surface` `jets`). The Boolean count file does not change: all 393 rows land as recorded.
 
 **Checks.** On main 923875d47: `booleans_corpus_progress` unfiltered, nextest of scx-brep, scx-check and scx-make (842 passed), clippy on scx-brep, fmt, xtask lint.
+
+## N1f as built (12-03)
+
+Branch `n1f`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6` joins two pleated skins of 96 bilinear walls each; scx refuses it (`unsupported nurbs`), the pin builds it. Two stages go wrong. This section is the first. **The row needs both this and PF730**; with this one alone it still refuses.
+
+**Cause.** `scx-ssi` `general/march.rs`, `March::inward`. Two walls can cross in a sliver from one rim to another that is shorter than the seeds' reach (4 coincidences). Its rim seed then has both rims near it, one to enter by and one to leave by, and `inward` read that as a curve that only grazes a corner. The section was lost and the network of sections did not close.
+
+**Fix.** Where the two signs conflict, `inward` takes the distance the curve runs to the edge it leaves by, for each sign. The sign that alone runs on for more than the coincidence is the way in. Where both do, or neither, the answer is `None`, as before. No tolerance changed. All other seeds take the same path as before.
+
+**How often.** Counted with a temporary probe over the 393 rows of `booleans_corpus_progress` and the two `t_ssi` tests: the conflict arises in 136 seeds, all in this case. One sign runs on in 56, neither in 80, both in none. Other users of the march (blends, offsets) were not counted.
+
+**What moves.** Nothing lands differently: `booleans_outcomes.txt` is identical on base and branch for all 393 rows, volume, area and work included, and both `t_ssi` tests pass.
+
+**Test.** `scx-ssi` `tests/march.rs`, `a_sliver_longer_than_the_coincidence_is_a_branch`: bilinear walls at a coincidence of 1e-5, both operand orders, across a corner and past an edge. Lengths 1.5e-5, 2.5e-5, 3.9e-5, 4.5e-5 and 1e-3 each give one branch; a grazed corner, 4e-6 and 9e-6 give none. Without the fix it fails at 1.5e-5. No test is removed and the pin has no fix PR to port one from.
+
+**Cost.** User instructions, release, one core, best of 3, base b0d8747a1 against the same tree with the fix:
+
+| what | base | branch | change |
+|---|---|---|---|
+| `scx-ssi`, its 13 test binaries | | | between -0.011% and +0.001% each |
+| of which `march`, without the new test | 559,748,185,999 | 559,719,365,861 | -0.005% |
+| difftest `t_ssi` | 123,773,571,340 | 123,771,581,628 | -0.002% |
+| difftest `booleans_corpus_progress`, all rows | 6,499,040,422,386 | 6,499,177,090,611 | +0.002% |
+| 011#6, less a run that matches no case | 16,476,803,081 | 16,639,262,606 | **+0.99%** |
+
+011#6 is refused on both sides, and +0.99% is over the 0.5% allowed for a refused case. It is the tracing of the sections that were lost before, ahead of the same refusal.
+
+**Independent volume and area of the union** (for PF730). The walls are exact bilinear patches whose plane sections are polygons, so both were integrated in z between every event with Gauss rules, two orders agreeing to the digits given: volume 44443.492538500, area 121420.352599245. The pin's are 44443.492538501 and 121420.352442187, so its area is 1.6e-4 low.
+
+**Open.**
+
+- PF730 (branch `n1f2`): `scx-boolean` `faceface::judge` drops 8 of the sections now traced, each 1.43e-5 long. One end is on an edge of A and the other on an edge of B, 1.4e-5 from A's. Probed on all 8: the end off A's edge is on B's boundary, so `settled` has no answer there, and the piece falls through to `Along` A's edge, though its middle is inside both faces. An experimental rule builds the case (volume 44443.492538500, area 121420.352599255, 388 faces as the pin), but with 1104 edges and 720 vertices against the pin's 1096 and 584. That difference is not explained and the body check has not run, so the body is not yet claimed correct.
+
+**Checks.** fmt, clippy on scx-ssi (`--all-targets -D warnings`), nextest of scx-ssi (174 passed), `booleans_corpus_progress`, `ssi_section_by_plane` and `ssi_coaxial` with main 633a421e5 as the base (before 1f82b4912, which changes `judge`, reached main), xtask lint, `xtask pin-ledger --check`. No ledger row changes: `curve_piece_runs_along_edge` stays `partial` until PF730.
