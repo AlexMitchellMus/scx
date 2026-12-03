@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -62,11 +63,15 @@ fn at(o: [f64; 3]) -> Frame {
 }
 
 fn blk(o: [f64; 3], size: [f64; 3]) -> Brep {
-    scx_make::block(&at(o), size.map(mm), &doc()).unwrap().body
+    scx_make::block(&at(o), size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn cyl_on(f: &Frame, r: f64, h: f64) -> Brep {
-    scx_make::cylinder(f, mm(r), mm(h), &doc()).unwrap().body
+    scx_make::cylinder(f, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn cyl(base: [f64; 3], r: f64, h: f64) -> Brep {
@@ -138,7 +143,7 @@ fn prism(outer: Vec<Segment>, z0: f64, z1: f64) -> Brep {
         &region(outer, vec![]),
         &Frame::WORLD,
         Span::new(mm(z0), mm(z1)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -184,7 +189,7 @@ fn is_empty(b: &Brep) -> bool {
 // Booleans
 
 fn cone_of(f: &Frame, r0: f64, r1: f64, h: f64) -> Brep {
-    scx_make::cone(f, [mm(r0), mm(r1)], mm(h), &doc())
+    scx_make::cone(f, [mm(r0), mm(r1)], mm(h), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
@@ -254,7 +259,7 @@ fn turned_body_joins_a_block_flush_on_each_cap() {
             from: 0.0,
             to: 1.5 * PI,
         },
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
@@ -468,9 +473,13 @@ fn closed_shell_of_a_plate_with_a_pad_as_wide_as_two_walls() {
         [0.0, 0.0, 1.0],
         [0.866_025_403_784, 0.5, 0.0],
     );
-    let sq = scx_make::block(&f, [mm(1.5), mm(1.5), mm(4.0)], &doc())
-        .unwrap()
-        .body;
+    let sq = scx_make::block(
+        &f,
+        [mm(1.5), mm(1.5), mm(4.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     truth(
         &shelled(&union(&plate, &sq), 1.0),
         9000.0 + 9.0 - core,
@@ -487,9 +496,13 @@ fn closed_shell_of_a_plate_with_a_pad_as_wide_as_two_walls() {
 #[test]
 fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
     let plate = blk([-15.0, -15.0, 0.0], [30.0, 30.0, 14.0]);
-    let ball = scx_make::sphere(&at([0.0, 0.0, 14.0]), mm(5.0), &doc())
-        .unwrap()
-        .body;
+    let ball = scx_make::sphere(
+        &at([0.0, 0.0, 14.0]),
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let body = union(&plate, &ball);
     let dome = 2.0 / 3.0 * PI * 125.0;
     truth(
@@ -614,7 +627,7 @@ fn cylinder_rim_round_is_the_same_wherever_the_seam_falls() {
 /// 0.5): the section's removed corner is integrated by Green's theorem about the axis.
 #[test]
 fn ball_cut_by_a_plane_rim_round() {
-    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &doc())
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
     let half = run(
@@ -705,9 +718,14 @@ fn turned_profile_with_a_split_arc_then_rim_round() {
         Segment::line(p(0.0, 6.0), p(0.0, 0.0)),
     ];
     let reg = Region::new(outer, vec![], doc().resolution()).unwrap();
-    let m = scx_make::revolve(&reg, &Frame::WORLD, Turn::Full, &doc())
-        .unwrap()
-        .body;
+    let m = scx_make::revolve(
+        &reg,
+        &Frame::WORLD,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let removed_x = 20.0 - 4.0 * PI - 8.0 / 3.0;
     let v = 2.0 * PI * (108.0 - removed_x);
     truth(&Ok(m.clone()), v, 1e-9);
@@ -778,7 +796,7 @@ fn swept(profile: &Region, pieces: &[Piece]) -> Result<Brep, String> {
         &start_plane(),
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .map(|m| m.body)
     .map_err(|e| format!("{e:?}"))
@@ -833,7 +851,7 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
         &Frame::WORLD,
         scx_make::ScrewAxis::of(&Frame::WORLD),
         &motion,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .map(|m| m.body)
     .map_err(|e| format!("{e:?}"));
@@ -847,7 +865,7 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
         &Frame::WORLD,
         scx_make::ScrewAxis::of(&Frame::WORLD),
         &motion,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .map(|m| m.body)
     .map_err(|e| format!("{e:?}"));
@@ -885,9 +903,15 @@ fn coiled_wire_cut_from_a_shaft_end() {
             law: vec![],
             walls: Walls::Pieces,
         };
-        let tube = scx_make::screw(&reg, &f, scx_make::ScrewAxis::of(&f), &motion, &doc())
-            .unwrap()
-            .body;
+        let tube = scx_make::screw(
+            &reg,
+            &f,
+            scx_make::ScrewAxis::of(&f),
+            &motion,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
         truth(&Ok(tube.clone()), want, 1e-9);
         let cut = run(&shaft, &tube, BooleanOp::Subtract);
         if yc0 == -9.5 {
@@ -938,15 +962,9 @@ fn loft_box_holds_the_bulge_along_the_seam() {
             )
         })
         .collect();
-    let b = loft(
-        &secs,
-        &Loft::new(),
-        &doc(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .body;
+    let b = loft(&secs, &Loft::new(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     assert!(valid(&b));
     let bx = with_cx(|cx| scx_bodyq::tight_body_box(&b, cx)).unwrap();
     for (lo, hi) in [(bx.min().x, bx.max().x), (bx.min().y, bx.max().y)] {
@@ -978,7 +996,7 @@ fn depths(b: &Brep, o: Point3, d: Vec3) -> Vec<f64> {
 /// coincidence zone of tangent gives one touch at its closest point.
 #[test]
 fn rays_tangent_and_shallow_to_a_sphere() {
-    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &doc())
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
     let d = Vec3::new(1.0, 0.0, 0.0);
@@ -1024,9 +1042,14 @@ fn short_arc_extruded_and_arc_short_of_a_turn() {
         Segment::line(pb, pa),
     ];
     let reg = Region::new(segs, vec![], doc().resolution()).unwrap();
-    let m = extrude(&reg, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc())
-        .map(|m| m.body)
-        .map_err(|e| format!("{e:?}"));
+    let m = extrude(
+        &reg,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(5.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .map(|m| m.body)
+    .map_err(|e| format!("{e:?}"));
     truth(&m, r * r * (th - th.sin()) / 2.0 * 5.0, 1e-6);
     let eps = 1e-7f64;
     let (a, b) = (

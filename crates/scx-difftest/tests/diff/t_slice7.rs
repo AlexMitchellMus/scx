@@ -38,6 +38,7 @@
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
 use core::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
+use scx_brep::op::PlainCx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -211,7 +212,7 @@ fn up(o: [f64; 3]) -> Frame {
 
 fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> scx_make::Made<scx_make::BlockFaces> {
     let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
-    scx_make::block(&up(lo), size, &doc()).unwrap()
+    scx_make::block(&up(lo), size, &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 fn cube(lo: [f64; 3], hi: [f64; 3]) -> Brep {
@@ -219,11 +220,13 @@ fn cube(lo: [f64; 3], hi: [f64; 3]) -> Brep {
 }
 
 fn ball(o: [f64; 3], r: f64) -> Brep {
-    scx_make::sphere(&up(o), mm(r), &doc()).unwrap().body
+    scx_make::sphere(&up(o), mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn can(o: [f64; 3], z: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&frame(o, z), mm(r), mm(h), &doc())
+    scx_make::cylinder(&frame(o, z), mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
@@ -1202,7 +1205,7 @@ fn cases_section() -> Vec<Case7> {
 }
 
 fn sheet_of(regions: &[Region]) -> Brep {
-    scx_make::sheet(regions, &Frame::WORLD, &doc())
+    scx_make::sheet(regions, &Frame::WORLD, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
@@ -1348,7 +1351,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                         &[rect(0.0, 0.0, 2.0, 1.0), disc([4.0, 0.0], 0.5)],
                         &Frame::WORLD,
                         scx_make::Span::new(mm(0.0), mm(3.0)),
-                        &doc(),
+                        &mut PlainCx::new().cx(&doc()),
                     )
                     .map(|m| m.body),
                     VAF,
@@ -1382,7 +1385,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                         &[annulus([0.0, 0.0], 2.0, 1.0)],
                         &Frame::WORLD,
                         scx_make::Span::new(mm(0.0), mm(1.0)),
-                        &doc(),
+                        &mut PlainCx::new().cx(&doc()),
                     )
                     .map(|m| m.body),
                     VAF,
@@ -1410,7 +1413,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     scx_make::sheet(
                         &[rect(0.0, 0.0, 2.0, 1.0), disc([4.0, 0.0], 0.5)],
                         &Frame::WORLD,
-                        &doc(),
+                        &mut PlainCx::new().cx(&doc()),
                     )
                     .map(|m| m.body),
                     AREA_FACES,
@@ -1427,8 +1430,12 @@ fn cases_prism_sheet() -> Vec<Case7> {
             solid: false,
             scx: || {
                 made(
-                    scx_make::sheet(&[annulus([0.0, 0.0], 2.0, 1.0)], &Frame::WORLD, &doc())
-                        .map(|m| m.body),
+                    scx_make::sheet(
+                        &[annulus([0.0, 0.0], 2.0, 1.0)],
+                        &Frame::WORLD,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .map(|m| m.body),
                     AREA_FACES,
                 )
             },
@@ -1451,7 +1458,13 @@ fn cases_prism_sheet() -> Vec<Case7> {
 fn revolve_case(name: &'static str, loops: fn() -> Region, turn: scx_make::Turn) -> Run7 {
     let _ = name;
     made(
-        scx_make::revolve(&loops(), &Frame::WORLD, turn, &doc()).map(|m| m.body),
+        scx_make::revolve(
+            &loops(),
+            &Frame::WORLD,
+            turn,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .map(|m| m.body),
         VA,
     )
 }
@@ -1617,7 +1630,7 @@ fn cases_revolve() -> Vec<Case7> {
                         &ring_rect(),
                         &Frame::WORLD,
                         scx_make::Turn::Full,
-                        &doc(),
+                        &mut PlainCx::new().cx(&doc()),
                     )
                     .map(|m| m.body),
                     AREA,
@@ -1640,7 +1653,7 @@ fn radial_cone(outer: [f64; 2], inner: [f64; 2], h: f64) -> Run7 {
                 outer: outer.map(mm),
                 inner: inner.map(mm),
             },
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .map(|m| m.body),
         VAF,
@@ -1717,7 +1730,13 @@ fn cases_radial() -> Vec<Case7> {
 
 fn torus_run(major: f64, minor: f64) -> Run7 {
     made(
-        scx_make::torus(&Frame::WORLD, mm(major), mm(minor), &doc()).map(|m| m.body),
+        scx_make::torus(
+            &Frame::WORLD,
+            mm(major),
+            mm(minor),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .map(|m| m.body),
         VA,
     )
 }
@@ -1776,8 +1795,12 @@ fn cases_face() -> Vec<Case7> {
                     Extent1d::new(0.0, 2.0).unwrap(),
                 ));
                 made(
-                    scx_make::face(&Surface::Plane(Plane::new(Frame::WORLD)), &b, &doc())
-                        .map(|m| m.body),
+                    scx_make::face(
+                        &Surface::Plane(Plane::new(Frame::WORLD)),
+                        &b,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .map(|m| m.body),
                     AREA_FACES,
                 )
             },
@@ -1795,7 +1818,7 @@ fn cases_face() -> Vec<Case7> {
                     scx_make::face(
                         &Surface::Plane(Plane::new(Frame::WORLD)),
                         &scx_make::Bound::Region(disc([0.0, 0.0], 0.5)),
-                        &doc(),
+                        &mut PlainCx::new().cx(&doc()),
                     )
                     .map(|m| m.body),
                     AREA_FACES,
@@ -2059,7 +2082,7 @@ fn flat(origin: Point3, z: Vec3, x: Vec3, u: [f64; 2], w: [f64; 2]) -> Brep {
         Extent1d::new(u[0], u[1]).unwrap(),
         Extent1d::new(w[0], w[1]).unwrap(),
     ));
-    scx_make::face(&Surface::Plane(plane), &b, &doc())
+    scx_make::face(&Surface::Plane(plane), &b, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
@@ -2181,9 +2204,7 @@ fn cases_sheet_blend() -> Vec<Case7> {
                     side(&b, eb),
                     5,
                     [0.0, 0.0],
-                    &doc(),
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
+                    &mut PlainCx::new().cx(&doc()),
                 ) {
                     Ok(e) => made(Ok(e.made.body), AREA_FACES),
                     Err(e) => Run7::failed(format!("{e:?}")),

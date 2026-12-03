@@ -198,7 +198,7 @@ pub fn extrusion(
 pub(crate) fn extrusion_on(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Extruded, NotExtrusion>, MeshError> {
     first_axis(mesh, fit, cx, budget, |swept, budget| {
@@ -221,7 +221,7 @@ pub(crate) fn extrusion_on(
 pub(crate) fn extrusion_unproven(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Swept, NotExtrusion>, MeshError> {
     first_axis(mesh, fit, cx, budget, |swept, _| Ok(Ok(swept)))
@@ -240,7 +240,7 @@ pub(crate) struct Swept {
 fn first_axis<T>(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     mut accept: impl FnMut(Swept, &mut Budget) -> Result<Result<T, NotExtrusion>, MeshError>,
 ) -> Result<Recognised<T, NotExtrusion>, MeshError> {
@@ -425,7 +425,7 @@ fn along(
     mesh: &TriMesh,
     axis: &Axis,
     tol: Tol,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Swept, NotExtrusion>, MeshError> {
     let not = |why| Ok(Recognised::NotRecognised { why });
@@ -518,7 +518,7 @@ fn along(
     }
     poll(cx.stop)?;
     let span = Span::new(Length::from_mm(lo), Length::from_mm(hi));
-    let made = match prism(&regions, &proj.frame, span, cx.doc) {
+    let made = match prism(&regions, &proj.frame, span, cx) {
         Ok(m) => m,
         Err(MakeError::Unsupported(Unsupported::RegionsMeet { first, second })) => {
             return not(NotExtrusion::RegionsMeet { first, second });

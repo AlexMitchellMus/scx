@@ -17,7 +17,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
@@ -72,7 +72,7 @@ fn rounded_cone() -> Brep {
         &region,
         &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
         scx_make::Turn::Full,
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body
@@ -171,7 +171,7 @@ fn a_round_notch_beside_a_rounded_cone_rims_seam_is_cut() {
                 ),
                 Length::from_mm(NOTCH),
                 Length::from_mm(top),
-                &doc,
+                &mut cx,
             )
             .unwrap()
             .body;

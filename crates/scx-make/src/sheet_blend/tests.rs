@@ -3,6 +3,7 @@
 //! quarter whose areas, contacts and tangents are known exactly.
 
 use core::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Cx;
 use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -50,9 +51,13 @@ fn bx(u: [f64; 2], w: [f64; 2]) -> Bound {
 /// The plane sheet over `u x w` of the plane at `origin` with normal `z` and `x` axis `x`.
 fn flat(origin: Point3, z: Vec3, x: Vec3, u: [f64; 2], w: [f64; 2]) -> Brep {
     let plane = Plane::new(Frame::new(origin, z, x).unwrap());
-    face(&Surface::Plane(plane), &bx(u, w), &doc())
-        .unwrap()
-        .body
+    face(
+        &Surface::Plane(plane),
+        &bx(u, w),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The edge of `body` whose middle is `at`.
@@ -127,7 +132,7 @@ fn a_right_corner_rounds_to_a_quarter_cylinder() {
         &b,
         Size::Constant(Length::from_mm(5.0)),
         Section::Circle,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_eq!(f.round, Round::Cylinder);
@@ -173,7 +178,7 @@ fn a_chord_gives_the_radius_through_the_angle() {
         &b,
         Size::ChordWidth(Length::from_mm(5.0 * SQRT_2)),
         Section::Circle,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     close(f.radius.mm(), 5.0, 1e-12);
@@ -199,7 +204,7 @@ fn an_open_corner_spans_pi_less_its_angle() {
         &b,
         Size::Constant(Length::from_mm(r)),
         Section::Circle,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let theta = 2.0 * PI / 3.0;
@@ -259,15 +264,21 @@ fn ring_and_tube() -> (Brep, Brep) {
         d.resolution(),
     )
     .unwrap();
-    let a = sheet(&[ring], &Frame::WORLD, &d).unwrap().body;
+    let a = sheet(&[ring], &Frame::WORLD, &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
     let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
     let (lo, hi) = (
         cyl.from_step(Point2::new(0.0, 0.0)),
         cyl.from_step(Point2::new(TAU, 10.0)),
     );
-    let b = face(&Surface::Cylinder(cyl), &bx([lo.x, hi.x], [lo.y, hi.y]), &d)
-        .unwrap()
-        .body;
+    let b = face(
+        &Surface::Cylinder(cyl),
+        &bx([lo.x, hi.x], [lo.y, hi.y]),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     (a, b)
 }
 
@@ -280,7 +291,7 @@ fn a_ring_on_a_tube_rounds_to_a_torus_quarter() {
         &b,
         Size::Constant(Length::from_mm(5.0)),
         Section::Circle,
-        &d,
+        &mut PlainCx::new().cx(&d),
     )
     .unwrap();
     assert_eq!(f.round, Round::Torus);
@@ -384,8 +395,9 @@ fn crossing_planes_round_the_quadrant_chosen() {
 fn the_fillet_refusals_name_the_input() {
     let (a, b) = corner();
     let d = doc();
-    let fillet =
-        |a: &Brep, b: &Brep, s: (Size, Section)| Fillet::between(a, b, s.0, s.1, &d).unwrap_err();
+    let fillet = |a: &Brep, b: &Brep, s: (Size, Section)| {
+        Fillet::between(a, b, s.0, s.1, &mut PlainCx::new().cx(&d)).unwrap_err()
+    };
     let r5 = (Size::Constant(Length::from_mm(5.0)), Section::Circle);
     // Flat continuation: `z = 0` on both sides of the y axis.
     let left = flat(
@@ -424,9 +436,13 @@ fn the_fillet_refusals_name_the_input() {
         SheetBlendError::Unsupported(SheetBlendUnsupported::Section)
     );
     // A solid.
-    let solid = block(&Frame::WORLD, [1.0, 1.0, 1.0].map(Length::from_mm), &d)
-        .unwrap()
-        .body;
+    let solid = block(
+        &Frame::WORLD,
+        [1.0, 1.0, 1.0].map(Length::from_mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     assert_eq!(
         fillet(&solid, &b, r5),
         SheetBlendError::Refused(SheetBlendRefusal::NotSheet { operand: 0 })
@@ -505,9 +521,7 @@ fn blend(order: EndOrder, turned: bool) -> EdgeBlend {
         side(&b, eb),
         5,
         [0.0, 0.0],
-        &doc(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
 }
@@ -573,9 +587,7 @@ fn blend_edges_refuses_a_solid_edge_with_no_face_and_few_stations() {
             side(&b, eb),
             n,
             [0.0, 0.0],
-            &doc(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap_err()
     };
@@ -707,7 +719,7 @@ fn a_curvature_round_is_a_rolling_blend_of_contact_order_3() {
     let (a, b) = corner();
     let d = doc();
     let r = Length::from_mm(5.0);
-    let f = Fillet::between(&a, &b, Size::Constant(r), g2(), &d).unwrap();
+    let f = Fillet::between(&a, &b, Size::Constant(r), g2(), &mut PlainCx::new().cx(&d)).unwrap();
     assert_eq!(f.round, Round::Rolling);
     assert_eq!(f.order, 3);
     close(f.radius.mm(), 5.0, 0.0);
@@ -776,7 +788,7 @@ fn a_chord_width_on_a_ring_is_the_same_torus() {
         &b,
         Size::ChordWidth(Length::from_mm(5.0 * SQRT_2)),
         Section::Circle,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_eq!(f.round, Round::Torus);
@@ -786,8 +798,14 @@ fn a_chord_width_on_a_ring_is_the_same_torus() {
 #[test]
 fn a_rolling_round_along_a_whole_circle_waits_for_the_seam() {
     let (a, b) = ring_and_tube();
-    let e =
-        Fillet::between(&a, &b, Size::Constant(Length::from_mm(5.0)), g2(), &doc()).unwrap_err();
+    let e = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(Length::from_mm(5.0)),
+        g2(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
     assert_eq!(
         e,
         SheetBlendError::Make(crate::MakeError::Unsupported(crate::Unsupported::NurbsFace))
@@ -799,9 +817,13 @@ fn a_rolling_round_along_a_whole_circle_waits_for_the_seam() {
 /// face bounding every edge was needed before.
 #[test]
 fn a_chain_along_several_faces_takes_a_support_face_for_each_edge() {
-    let b = block(&Frame::WORLD, [10.0, 8.0, 6.0].map(Length::from_mm), &doc())
-        .unwrap()
-        .body;
+    let b = block(
+        &Frame::WORLD,
+        [10.0, 8.0, 6.0].map(Length::from_mm),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let chain = [
         edge_at(&b, p(5.0, 0.0, 6.0)),
         edge_at(&b, p(10.0, 0.0, 3.0)),

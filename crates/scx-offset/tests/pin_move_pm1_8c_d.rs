@@ -20,6 +20,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -79,9 +80,13 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&up(o), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Result<Brep, String> {
@@ -97,9 +102,14 @@ fn rel(got: f64, want: f64) -> f64 {
 fn extruded(outer: Vec<Segment>, height: f64) -> Brep {
     let doc = Document::default();
     let region = Region::new(outer, vec![], doc.resolution()).unwrap();
-    scx_make::extrude(&region, &up([0.0; 3]), Span::new(mm(0.0), mm(height)), &doc)
-        .unwrap()
-        .body
+    scx_make::extrude(
+        &region,
+        &up([0.0; 3]),
+        Span::new(mm(0.0), mm(height)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 /// The plane face through `p` square to `n`.
@@ -275,9 +285,14 @@ fn bump(b: &Brep) -> Vec<FaceId> {
 fn block_with_two_pins(y: f64) -> Result<Brep, String> {
     let doc = Document::default();
     let pin = |cy: f64| {
-        scx_make::cylinder(&up([1.5, cy, -0.14]), mm(0.07), mm(0.14), &doc)
-            .unwrap()
-            .body
+        scx_make::cylinder(
+            &up([1.5, cy, -0.14]),
+            mm(0.07),
+            mm(0.14),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
     };
     let b = op(
         &block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]),
@@ -321,9 +336,13 @@ fn turned_cube(cx: f64, cy: f64, z: f64, side: f64, angle: f64) -> Brep {
     let h = side / 2.0;
     // the corner (-h, -h) turned about the centre
     let o = [cx - h * c + h * s, cy - h * s - h * c, z];
-    scx_make::block(&frame(o, [c, s, 0.0]), [mm(side); 3], &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &frame(o, [c, s, 0.0]),
+        [mm(side); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// #25205 (solidcraft#25011): the 60 x 40 x 25 block with a 4.8 cube on top, turned by

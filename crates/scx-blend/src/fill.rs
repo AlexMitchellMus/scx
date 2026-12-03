@@ -44,6 +44,7 @@
 //! ([`FillContinuity::G1Beside`], the warning), under [`ContinuityDemand::RefuseBelowG2`]
 //! refused ([`FillError::BelowG2`]).
 
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, EdgeId, FaceId};
@@ -219,7 +220,9 @@ pub fn setback_fill(
         neighbours.push(neighbour);
     }
     let doc = Document::with_resolution(body.resolution());
-    let made = n_sided_tangent(&sides, &neighbours, &doc, budget, stop)?;
+    let made = PlainCx::metered(budget, &doc, stop, |cx| {
+        n_sided_tangent(&sides, &neighbours, cx)
+    })?;
     Ok(SetbackFill {
         hole,
         sheet: made.body,
@@ -409,11 +412,15 @@ fn fill_of(
     let doc = Document::with_resolution(body.resolution());
     let (sheet, faces, jumps) = match target {
         Target::G1 => {
-            let made = n_sided_tangent(&sides, &neighbours, &doc, budget, stop)?;
+            let made = PlainCx::metered(budget, &doc, stop, |cx| {
+                n_sided_tangent(&sides, &neighbours, cx)
+            })?;
             (made.body, made.faces, None)
         }
         Target::G2 => {
-            let made = n_sided_curvature(&sides, &neighbours, &doc, budget, stop)?;
+            let made = PlainCx::metered(budget, &doc, stop, |cx| {
+                n_sided_curvature(&sides, &neighbours, cx)
+            })?;
             let c = made.faces;
             (made.body, c.tangent, Some([c.outer, c.inner]))
         }

@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::FRAC_1_SQRT_2;
+use scx_brep::op::PlainCx;
 
 use scx_brep::{Brep, Document, FaceId, FinishCause, OrientationCause, RegionId};
 use scx_make::{block, block_with_cavity, cylinder, nurbs_solid};
@@ -62,13 +63,24 @@ fn assert_whole_and_inward(body: &Brep, what: &str) {
 
 #[test]
 fn an_inside_out_block_is_refused() {
-    let made = block(&world(), [mm(4.0), mm(5.0), mm(6.0)], &Document::default()).unwrap();
+    let made = block(
+        &world(),
+        [mm(4.0), mm(5.0), mm(6.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_whole_and_inward(&made.body, "block");
 }
 
 #[test]
 fn an_inside_out_cylinder_is_refused() {
-    let made = cylinder(&world(), mm(3.0), mm(7.0), &Document::default()).unwrap();
+    let made = cylinder(
+        &world(),
+        mm(3.0),
+        mm(7.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_whole_and_inward(&made.body, "cylinder");
 }
 
@@ -124,7 +136,11 @@ fn nurbs_ball(r: f64, at: [f64; 3]) -> NurbsSurface<3> {
 #[test]
 fn an_inside_out_nurbs_ball_is_refused() {
     // The case the task names: the ball's one face, with the solid put on its outer side.
-    let made = nurbs_solid(nurbs_ball(5.0, [40.0, 0.0, 0.0]), &Document::default()).unwrap();
+    let made = nurbs_solid(
+        nurbs_ball(5.0, [40.0, 0.0, 0.0]),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_whole_and_inward(&made.body, "nurbs ball");
 }
 
@@ -186,7 +202,14 @@ fn a_cavity_turned_inside_out_is_refused_by_its_own_region() {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap();
-        let made = block_with_cavity(&cube, [mm(20.0); 3], &region, &frame, &doc).unwrap();
+        let made = block_with_cavity(
+            &cube,
+            [mm(20.0); 3],
+            &region,
+            &frame,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         assert!(made.body.edit().finish(&doc).is_ok(), "{what}");
         // The faces that bound a void other than the outside.
         let mut d = made.body.edit();
@@ -215,7 +238,12 @@ fn a_cavity_turned_inside_out_is_refused_by_its_own_region() {
 #[test]
 fn finishing_unoriented_accepts_it_and_an_edit_cannot_launder_it() {
     let doc = Document::default();
-    let made = block(&world(), [mm(4.0), mm(5.0), mm(6.0)], &doc).unwrap();
+    let made = block(
+        &world(),
+        [mm(4.0), mm(5.0), mm(6.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     let mut d = made.body.edit();
     let ids: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
     for id in ids {

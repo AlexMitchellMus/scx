@@ -49,7 +49,7 @@ pub fn pocket(
 }
 
 /// The pocket's tool: the profile extruded `depth` along the plane's z axis.
-pub(crate) fn tool(pocket: &Pocket<'_>, cx: &Cx<'_>) -> Result<Brep, CutError> {
+pub(crate) fn tool(pocket: &Pocket<'_>, cx: &mut Cx<'_>) -> Result<Brep, CutError> {
     let f = Feature::Pocket;
     let floor = cx.doc.resolution().zone().mm();
     let depth = size(f, Quantity::Depth, pocket.depth, floor)?;

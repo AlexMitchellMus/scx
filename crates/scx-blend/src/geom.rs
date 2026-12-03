@@ -72,7 +72,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -93,9 +93,9 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
-    Aim, BlendSurface, Closed, CurveKind, Definition, GapError, NetProof, PcurveError, Procedural,
-    ProceduralError, Short, Surface, SurfaceError, SurfaceKind, pcurve_edge_gap, pcurve_of,
-    pcurve_of_projection,
+    Aim, BlendSurface, Closed, CurveKind, Definition, GapError, NetProof, PcurveError, Plane,
+    Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind, pcurve_edge_gap,
+    pcurve_of, pcurve_of_projection,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -295,6 +295,22 @@ impl Rib {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spoke(pub(crate) crate::runout::SpokeAt);
 
+/// A crest end's cap (row `NG4`, [`FaceEnd::Crest`]): the run-out rail's support `support`,
+/// its edge `edge` on the end face, which re-ends at `point` (`Q`, where it crosses the
+/// section's plane), the cap's plane, its normal toward the round's empty side, with its
+/// sides as a [`crate::corner::Cap`]'s, and the end face's crossing of the plane from `Q`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Crest {
+    pub(crate) support: FaceId,
+    pub(crate) edge: EdgeId,
+    pub(crate) point: Point3,
+    pub(crate) plane: Surface,
+    pub(crate) sides: [ShellId; 2],
+    /// The end face's crossing of the plane from `point` to the section's foot on the face,
+    /// its pcurves on the plane and on the face.
+    pub(crate) side: Rib,
+}
+
 /// How a blend face ends at one end of its run.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -339,6 +355,27 @@ pub enum FaceEnd {
         /// cut beyond it (the run-out rail's piece) is a new face on `F`'s surface facing
         /// the round. `None` for end faces in turn.
         spoke: Option<Spoke>,
+    },
+    /// A rail run out past the vertex that comes nearest its support's edge `e_k` on end
+    /// face `face` short of it, where the edge dips away (row `NG4`, #23675, the pin's
+    /// `cap_end_whose_rail_misses_side_edge`): the round ends at its section through that
+    /// rail's end `T`, from `T` to `D`, where the section crosses `face`, and on `face`'s cut
+    /// from `D` to the other rail's end. A cap face on the section's plane closes the round
+    /// past the vertex, bounded by the section, the line from `T` to `Q` (where `e_k`
+    /// crosses the plane, on the support) and the line from `Q` to `D` (on `face`). `ribs`
+    /// is the cut, then the section (boxed: two ribs make the end larger than the others);
+    /// the chain from rail 0's end runs the cut first where `cut_first`.
+    Crest {
+        /// The vertex.
+        vertex: VertexId,
+        /// The end face, cut.
+        face: FaceId,
+        /// The cut, then the section.
+        ribs: Box<[Rib; 2]>,
+        /// Whether rail 0's end is the cut's.
+        cut_first: bool,
+        /// The cap.
+        crest: Box<Crest>,
     },
     /// The corner step's (row `BL9`) or the overflow's (`BL16`): no rib here.
     Corner {
@@ -490,6 +527,19 @@ pub enum GeomError {
         /// The end face.
         face: FaceId,
     },
+    /// A run-out rail comes nearest its support's edge on end face `face` short of it by
+    /// `gap`, too little for the crest's cap (row `NG4`) to have any thickness: a radius
+    /// below `fits` reaches the edge (the pin's `describe_end_edge_grazing_rail`).
+    Grazes {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+        /// How far the edge stays from the rail, mm.
+        gap: f64,
+        /// The radius below which the rail reaches the edge, mm.
+        fits: f64,
+    },
     /// A round whose rail stands at a pole (row `BL31b`) ends other than at a join or a
     /// corner: that end has no closed form here.
     PoleEnd {
@@ -584,9 +634,11 @@ impl GeomError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NoChain { .. } | Self::NoTrace { .. } | Self::Tolerance | Self::Empty { .. } => {
-                ErrorKind::Refused
-            }
+            Self::NoChain { .. }
+            | Self::NoTrace { .. }
+            | Self::Tolerance
+            | Self::Empty { .. }
+            | Self::Grazes { .. } => ErrorKind::Refused,
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
             | Self::RibTrace { .. }
@@ -624,6 +676,7 @@ impl GeomError {
             Self::CapShort { .. } => "geom_cap_short",
             Self::AtSeam { .. } => "geom_rail_at_seam",
             Self::RunOut { .. } => "geom_run_out",
+            Self::Grazes { .. } => "geom_grazes",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
             Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
@@ -684,6 +737,12 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along the edge that runs out does not cross its support's edge \
                  on the end face (row BL35)"
+            ),
+            Self::Grazes { gap, fits, .. } => write!(
+                f,
+                "the end face's edge comes within {gap:e} mm of the rail along the edge \
+                 without reaching it, too close for the round's end cap to have any \
+                 thickness: a radius below {fits:e} mm reaches it"
             ),
             Self::RollOn { cause } => write!(f, "{cause}"),
             Self::HandOff { .. } => write!(
@@ -805,7 +864,9 @@ pub(crate) fn chain_faces(
         budget.charge(1)?;
         let leaves = planned.leaves().get(i).map_or(&[][..], Vec::as_slice);
         let seams = planned.seam_ends(i);
-        ready_all.push(ready(body, plan, run, leaves, seams, tol, budget, stop)?);
+        ready_all.push(ready(
+            body, plan, run, leaves, seams, tol, res, budget, stop,
+        )?);
     }
     for (run, r) in runs.iter().zip(ready_all) {
         let net = if mitred.contains(&run.edge()) {
@@ -904,6 +965,9 @@ enum EndAt {
     Cuts(VertexId, Chain),
     /// A spoke end on one face (row `BL35s`).
     Spoke(VertexId, FaceId, crate::runout::SpokeAt),
+    /// A crest end (row `NG4`): rail `k` ran out short of its support's dipping edge on end
+    /// face `f`; its cap is [`Ready`]'s.
+    Crest(VertexId, FaceId, usize),
     Corner(VertexId),
     Capped(VertexId, f64),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
@@ -1028,6 +1092,8 @@ impl Crossed {
 /// `BL47d`): a chain's faces are all made ready before any is built.
 struct Ready {
     ends: [EndAt; 2],
+    /// Each crest end's cap, measured where its rail crested (row NG4).
+    caps: [Option<CrestAt>; 2],
     /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
     /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
     crossed: [bool; 2],
@@ -1054,7 +1120,7 @@ fn face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let r = ready(body, plan, run, leaves, seams, tol, budget, stop)?;
+    let r = ready(body, plan, run, leaves, seams, tol, res, budget, stop)?;
     build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
 }
 
@@ -1067,6 +1133,7 @@ fn ready(
     leaves: &[Leave],
     seams: [Option<(VertexId, f64)>; 2],
     tol: f64,
+    res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Ready, GeomError> {
@@ -1170,6 +1237,17 @@ fn ready(
     // edge on that face; the end is then the face's cut
     let mut run_out = [None; 2];
     let mut spokes = [None; 2];
+    // an end's rail that ran out short of its support's dipping edge (row NG4)
+    let mut crests: [Option<usize>; 2] = [None; 2];
+    // each crest's cap, measured as its rail crests
+    let mut caps: [Option<CrestAt>; 2] = [None, None];
+    // only an exact round of fixed radius, open and with no pole, builds a crest's cap
+    // ([`Ctx::on_round`]): a net's, a pole's or a varying ball's end refuses one, so there
+    // the rail runs out as before, at its cost
+    let crestable = run.exact().is_some()
+        && !law_varies(blend)
+        && !run.closes().iter().any(Option::is_some)
+        && run.closed().and_then(|c| c.pole).is_none();
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
@@ -1205,17 +1283,50 @@ fn ready(
                 }
                 t
             });
-            let t = spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)).map_err(
-                |m| match m {
-                    crate::runout::Missed::NoCrossing | crate::runout::Missed::PastFar(_) => {
-                        GeomError::RunOut { edge: e, face: f }
+            // a rail nearest its dipping edge short of it ends there, capped (row NG4); one
+            // per end
+            let free = crestable && crests.get(end).is_some_and(Option::is_none);
+            let t = match spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)) {
+                Err(crate::runout::Missed::Crest(t)) if free => {
+                    if let Some(slot) = crests.get_mut(end) {
+                        *slot = Some(k);
                     }
-                    crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
-                    crate::runout::Missed::Stopped => GeomError::Stopped,
-                },
-            )?;
+                    Ok(t)
+                }
+                found => found,
+            }
+            .map_err(|m| match m {
+                crate::runout::Missed::NoCrossing
+                | crate::runout::Missed::PastFar(_)
+                | crate::runout::Missed::Crest(_) => GeomError::RunOut { edge: e, face: f },
+                crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+                crate::runout::Missed::Stopped => GeomError::Stopped,
+            })?;
             if let Some(slot) = r.get_mut(end) {
                 *slot = t;
+            }
+            // the cap measured as soon as its rail crests: a grazing one refuses here, before
+            // the other rail runs on, as early as a missed crossing refused before
+            if crests.get(end).copied().flatten() == Some(k)
+                && let Some(slot) = caps.get_mut(end)
+            {
+                let refused = GeomError::RunOut { edge: e, face: f };
+                let [a, b] = *r;
+                let over = Extent1d::new(a, b).ok_or(refused)?;
+                let (Some(s), Some(sk)) = (blend.supports().get(k), run.faces().get(k).copied())
+                else {
+                    return Err(refused);
+                };
+                let curve = analytic_rail(run, s, over, tol).ok_or(refused)?;
+                let fills = crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave);
+                let on = CrestOn {
+                    body,
+                    run,
+                    tol,
+                    res,
+                    stop,
+                };
+                *slot = Some(crest_at(on, &curve, over, sk, end, v, f, k, fills, budget)?);
             }
         }
         if let Some(slot) = run_out.get_mut(end) {
@@ -1250,10 +1361,15 @@ fn ready(
             ));
         }
         if let Some(Some(f)) = run_out.get(end) {
-            return Ok(match spokes.get(end).copied().flatten() {
-                Some(at) => EndAt::Spoke(v, *f, at),
-                None => EndAt::Cut(v, *f),
-            });
+            return match (
+                spokes.get(end).copied().flatten(),
+                crests.get(end).copied().flatten(),
+            ) {
+                (Some(_), Some(_)) => Err(GeomError::RunOut { edge: e, face: *f }),
+                (Some(at), None) => Ok(EndAt::Spoke(v, *f, at)),
+                (None, Some(k)) => Ok(EndAt::Crest(v, *f, k)),
+                (None, None) => Ok(EndAt::Cut(v, *f)),
+            };
         }
         // a round that vanishes at the vertex (research 80 `BL52d`): no rib, both rails end
         // at the vertex (insert reads the plan's kind)
@@ -1339,6 +1455,16 @@ fn ready(
             _ => None,
         }
     });
+    // a crest end with no exact rails (row NG4): no cap is built on a net, so the rail runs
+    // out as before
+    if exact.is_none()
+        && let Some(f) = ends.iter().find_map(|at| match at {
+            EndAt::Crest(_, f, ..) => Some(*f),
+            _ => None,
+        })
+    {
+        return Err(GeomError::RunOut { edge: e, face: f });
+    }
     // a rolling ball of varying radius is its exact cone alone (row BL56c): no net (the
     // envelope's is not built), and each end the cone's cut by an end face (or two, row
     // `BL7n-b`), not a section of the cross-section round
@@ -1357,6 +1483,7 @@ fn ready(
     });
     Ok(Ready {
         ends,
+        caps,
         crossed: crossed_past,
         along,
         overs: [o0, o1],
@@ -1391,6 +1518,7 @@ fn build(
 ) -> Result<BlendFace, GeomError> {
     let Ready {
         ends,
+        caps,
         crossed,
         along,
         overs,
@@ -1413,7 +1541,7 @@ fn build(
         return ctx.on_pole(round, pole, overs, ends, budget);
     }
     if let Some((round, curves)) = exact {
-        return ctx.on_round(round, curves, overs, ends, budget);
+        return ctx.on_round(round, curves, overs, ends, caps, budget);
     }
     let refused = match ctx.on_net(along, overs, ends, budget, stop) {
         Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
@@ -1644,6 +1772,7 @@ impl Ctx<'_> {
         curves: [Curve; 2],
         overs: [Extent1d; 2],
         ends: [EndAt; 2],
+        caps: [Option<CrestAt>; 2],
         budget: &mut Budget,
     ) -> Result<BlendFace, GeomError> {
         let surface = round.surface();
@@ -1678,7 +1807,9 @@ impl Ctx<'_> {
             cause,
         })?;
         let mut out = Vec::with_capacity(2);
+        let mut crests = caps.into_iter();
         for (end, at) in ends.into_iter().enumerate() {
+            let pre = crests.next().flatten();
             out.push(match at {
                 EndAt::Join(vertex, t) => FaceEnd::Join {
                     vertex,
@@ -1719,6 +1850,13 @@ impl Ctx<'_> {
                 },
                 EndAt::Spoke(vertex, f, at) => {
                     self.round_spoke(&surface, &rails, end, vertex, f, at, budget)?
+                }
+                EndAt::Crest(vertex, f, k) => {
+                    let pre = pre.ok_or_else(|| GeomError::RunOut {
+                        edge: self.edge(),
+                        face: f,
+                    })?;
+                    self.round_crest(&surface, &rails, end, vertex, f, k, pre, budget)?
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t) => FaceEnd::Capped {
@@ -1831,7 +1969,8 @@ impl Ctx<'_> {
                 EndAt::Cut(vertex, _)
                 | EndAt::Cuts(vertex, ..)
                 | EndAt::Capped(vertex, _)
-                | EndAt::Spoke(vertex, ..) => {
+                | EndAt::Spoke(vertex, ..)
+                | EndAt::Crest(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
                 }
             });
@@ -1874,22 +2013,7 @@ impl Ctx<'_> {
         c: Point3,
         r: f64,
     ) -> Result<Rib, GeomError> {
-        let e = self.edge();
-        let (curve, over) = match self.blend.section() {
-            Section::Circle => {
-                let (a, b) = (f0 - c, f1 - c);
-                let angle = fmath::atan2(a.cross(b).length(), a.dot(b));
-                let frame = Frame::new(c, a.cross(b), a).ok_or(GeomError::Orient { edge: e })?;
-                let circle = Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
-                    .map_err(|_| GeomError::Orient { edge: e })?;
-                (Curve::Circle(circle), Extent1d::new(0.0, angle))
-            }
-            _ => (
-                Curve::Line(Line::through(f0, f1).map_err(|_| GeomError::Orient { edge: e })?),
-                Extent1d::new(0.0, 1.0),
-            ),
-        };
-        let over = over.ok_or(GeomError::Empty { edge: e })?;
+        let (curve, over) = arc_between(self.blend, self.edge(), [f0, f1], c, r)?;
         let on_blend = self.pcurve(&curve, surface, over)?;
         Ok(Rib {
             grown: None,
@@ -1929,12 +2053,117 @@ impl Ctx<'_> {
         // round's march with that surface first; the cut over the face's own box, which
         // stops at its edge, only where the march finds none
         if self.crossed.get(end).copied().unwrap_or(false) {
-            if let Some(rib) = self.marched_rib(surface, re, f, p, OnFace::Extended, budget)? {
+            if let Some(rib) =
+                self.marched_rib(surface, re, f, p, OnFace::Extended, self.march(), budget)?
+            {
                 return Ok(rib);
             }
-            return self.cut_between(surface, re, f, p, OnFace::Extended, vertex, budget);
+            return self.cut_between(
+                surface,
+                re,
+                f,
+                p,
+                OnFace::Extended,
+                vertex,
+                self.march(),
+                budget,
+            );
         }
-        self.cut_between(surface, re, f, p, OnFace::Within, vertex, budget)
+        self.cut_between(
+            surface,
+            re,
+            f,
+            p,
+            OnFace::Within,
+            vertex,
+            self.march(),
+            budget,
+        )
+    }
+
+    /// A crest end (row `NG4`, #23675, the pin's `cap_end_whose_rail_misses_side_edge`):
+    /// rail `k` ran out past `vertex` to where it comes nearest its support's edge `e_k` on
+    /// end face `f`, short of it (where the edge dips away). The round's section there runs
+    /// from that rail's end `T`; it crosses `f`'s surface at `D`, and `e_k` crosses its plane
+    /// at `Q`. The round ends on the section from `D` to `T` and on `f`'s cut from the other
+    /// rail's end to `D`, and a cap on the plane closes it ([`FaceEnd::Crest`]): its normal
+    /// toward the round's empty side (the round's own side where it cuts material away,
+    /// past the section where it `fills`), its sides as a smooth vertex's cap's. Refused as
+    /// [`GeomError::Grazes`] where `Q` lies within the rib reach of `T` or of `D` (the cap
+    /// has no thickness), naming the radius whose rail reaches the edge; as
+    /// [`GeomError::RunOut`] where the section is no arc, or `e_k` or `f` does not cross it.
+    #[allow(clippy::too_many_arguments)]
+    fn round_crest(
+        &self,
+        surface: &Surface,
+        rails: &[FaceRail; 2],
+        end: usize,
+        vertex: VertexId,
+        f: FaceId,
+        k: usize,
+        at: CrestAt,
+        budget: &mut Budget,
+    ) -> Result<FaceEnd, GeomError> {
+        let e = self.edge();
+        let refused = GeomError::RunOut { edge: e, face: f };
+        let CrestAt {
+            support: sk,
+            edge: ek,
+            c,
+            r,
+            tp,
+            q,
+            d,
+            plane,
+            square,
+        } = at;
+        let other = rails.get(1 - k).ok_or(refused)?;
+        let section = self.rib_between(surface, [d, tp], c, r)?;
+        let re = round_box(rails).ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
+        let a = rail_end(other, end);
+        let p = if k == 0 { [d, a] } else { [a, d] };
+        let cut = self.cut_between(
+            surface,
+            &re,
+            f,
+            p,
+            OnFace::Within,
+            Some(vertex),
+            self.crest_march(),
+            budget,
+        )?;
+        // the end face's crossing of the plane from Q to D, the pin's E ∩ P trace
+        let side = self.cut_between(
+            &plane,
+            &square,
+            f,
+            [q, d],
+            OnFace::Within,
+            None,
+            self.crest_march(),
+            budget,
+        )?;
+        let f0 = self.body.face(sk).ok_or(refused)?;
+        let [front, back] = f0.record().sides;
+        let sides = if f0.shell(FaceSide::Front).region().is_solid() {
+            [back, front]
+        } else {
+            [front, back]
+        };
+        Ok(FaceEnd::Crest {
+            vertex,
+            face: f,
+            ribs: Box::new([cut, section]),
+            cut_first: k == 1,
+            crest: Box::new(Crest {
+                support: sk,
+                edge: ek,
+                point: q,
+                plane,
+                sides,
+                side,
+            }),
+        })
     }
 
     /// A spoke end (row `BL35s`): the round cut by end face `f` from rail end to rail end
@@ -2170,7 +2399,16 @@ impl Ctx<'_> {
         if let [(f, _)] = pieces[..] {
             return Ok(vec![(
                 f,
-                self.cut_between(surface, &re, f, q, OnFace::Extended, None, budget)?,
+                self.cut_between(
+                    surface,
+                    &re,
+                    f,
+                    q,
+                    OnFace::Extended,
+                    None,
+                    self.march(),
+                    budget,
+                )?,
             )]);
         }
         let n = pieces.len();
@@ -2181,7 +2419,16 @@ impl Ctx<'_> {
             let b = if k + 1 == n { q[1] } else { b };
             out.push((
                 f,
-                self.cut_between(surface, &re, f, [a, b], OnFace::Within, None, budget)?,
+                self.cut_between(
+                    surface,
+                    &re,
+                    f,
+                    [a, b],
+                    OnFace::Within,
+                    None,
+                    self.march(),
+                    budget,
+                )?,
             ));
         }
         Ok(out)
@@ -2254,6 +2501,7 @@ impl Ctx<'_> {
         p: [Point3; 2],
         on: OnFace,
         at: Option<VertexId>,
+        march: March,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         let general = GeomError::RibNeedsGeneral {
@@ -2278,10 +2526,30 @@ impl Ctx<'_> {
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if !off =>
             {
-                self.marched_rib(surface, re, f, p, on, budget)?
+                self.marched_rib(surface, re, f, p, on, march, budget)?
                     .ok_or(refused)
             }
             found => found,
+        }
+    }
+
+    /// A rib's march: to the part's approximation accuracy, owing [`Owed::RibTrace`] (or
+    /// [`Owed::RibTangentEnd`] from a tangent end).
+    fn march(&self) -> March {
+        March {
+            tol: self.res.approx().mm(),
+            owed: None,
+        }
+    }
+
+    /// A crest's ribs' march (row `LP1-NG4`): to a hundredth of [`Self::march`]. The crest's
+    /// cap sits where the end face's edge dips away from the rail, and at the part's accuracy
+    /// its ribs stray enough for the cap to miss its neighbours by more than the insert joins.
+    /// Owed [`Owed::CrestMarch`] (PF526).
+    fn crest_march(&self) -> March {
+        March {
+            tol: self.res.approx().mm() / 100.0,
+            owed: Some(Owed::CrestMarch),
         }
     }
 
@@ -2371,6 +2639,7 @@ impl Ctx<'_> {
         f: FaceId,
         p: [Point3; 2],
         on: OnFace,
+        march: March,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         let Some(face) = self.body.face(f) else {
@@ -2417,7 +2686,7 @@ impl Ctx<'_> {
             }
         }
         let reach = 4.0 * self.tol + self.run.bound();
-        let tol = self.res.approx().mm();
+        let tol = march.tol;
         // a tangent end's rib is solved from that end outward (row `PT11d`), else marched
         let got = match crate::rib_march::from_tangent_end(
             surface, fs, dom, re, ends, tol, reach, budget, self.stop,
@@ -2444,14 +2713,12 @@ impl Ctx<'_> {
                     on_face: Some(on_face),
                     sampled: Some(Arc::new(Recorded {
                         acc,
-                        basis: if m.tangent_end {
-                            Basis::Sampled {
-                                owed: Owed::RibTangentEnd,
-                            }
-                        } else {
-                            Basis::Sampled {
-                                owed: Owed::RibTrace,
-                            }
+                        basis: Basis::Sampled {
+                            owed: march.owed.unwrap_or(if m.tangent_end {
+                                Owed::RibTangentEnd
+                            } else {
+                                Owed::RibTrace
+                            }),
                         },
                     })),
                 }))
@@ -2996,8 +3263,8 @@ impl Ctx<'_> {
                         rib,
                     }
                 }
-                // a spoke end on a net is no exact section by two faces
-                EndAt::Spoke(_, f, _) => {
+                // a spoke or crest end on a net is no exact section by two faces
+                EndAt::Spoke(_, f, _) | EndAt::Crest(_, f, ..) => {
                     return Err(GeomError::RibNeedsGeneral { edge: e, face: f });
                 }
                 EndAt::Cuts(vertex, chain) => {
@@ -3425,6 +3692,14 @@ fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
 /// Rail `r`'s point at the run's end `end`.
 /// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
 /// surface the intersectors read, over its domain: the same points at the same `uv`, so a
+/// How a rib is marched where it has no closed form: the tolerance, mm, and the debt its
+/// record owes (`None`: the march's own, [`Owed::RibTrace`] or [`Owed::RibTangentEnd`]).
+#[derive(Debug, Clone, Copy)]
+struct March {
+    tol: f64,
+    owed: Option<Owed>,
+}
+
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
 fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
@@ -3438,6 +3713,211 @@ fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
+}
+
+/// What a crest's cap is measured against ([`crest_at`]).
+#[derive(Clone, Copy)]
+struct CrestOn<'a> {
+    body: &'a Brep,
+    run: &'a Run,
+    tol: f64,
+    res: Resolution,
+    stop: &'a Stop,
+}
+
+/// A crest end's cap measured from rail `k`'s `curve` over `over` on support `sk`
+/// ([`Ctx::round_crest`]): `T`, `Q`, `D`, the section's plane, and the refusals made
+/// in [`ready`], where the rail is found to crest, before the other rail runs on.
+#[allow(clippy::too_many_arguments)]
+fn crest_at(
+    on: CrestOn<'_>,
+    curve: &Curve,
+    over: Extent1d,
+    sk: FaceId,
+    end: usize,
+    vertex: VertexId,
+    f: FaceId,
+    k: usize,
+    fills: bool,
+    budget: &mut Budget,
+) -> Result<CrestAt, GeomError> {
+    budget.charge(1)?;
+    let CrestOn {
+        body,
+        run,
+        tol,
+        res,
+        stop,
+    } = on;
+    let e = run.edge();
+    let refused = GeomError::RunOut { edge: e, face: f };
+    let hit_err = |cause: SurfaceError| match cause {
+        SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+        SurfaceError::Stopped => GeomError::Stopped,
+        _ => refused,
+    };
+    if run.blend().section() != Section::Circle {
+        return Err(refused);
+    }
+    let reach = 4.0 * tol + run.bound();
+    let ek = body
+        .vertex(vertex)
+        .ok_or(refused)?
+        .edges()
+        .find(|x| x.fins().any(|g| g.face == sk) && x.fins().any(|g| g.face == f))
+        .ok_or(refused)?;
+    let scx_brep::EdgeShape::Curve {
+        curve: ek_curve,
+        interval,
+    } = ek.shape()
+    else {
+        return Err(refused);
+    };
+    // the section at the rail's end, from it to the other rail's foot there
+    let o = over;
+    let t = if end == 0 { o.min() } else { o.max() };
+    let [s0, s1] = run.blend().supports();
+    let st = run
+        .blend()
+        .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
+        .map_err(|cause| GeomError::Station { edge: e, cause })?;
+    let (c, r) = (st.centre(), st.radius());
+    let tp = curve.point(t);
+    let far = *st.feet().get(1 - k).ok_or(refused)?;
+    // in space alone: only the section from D, below, is the round's rib
+    let (arc, arc_over) = arc_between(run.blend(), e, [tp, far], c, r)?;
+    // the plane's normal, toward the round's inside along the rail, then its empty side
+    let n = *(tp - c).cross(far - c).normalized().ok_or(refused)?;
+    let inside = curve.point(if end == 0 {
+        o.min() + 0.01 * o.length()
+    } else {
+        o.max() - 0.01 * o.length()
+    });
+    let inward = if n.dot(inside - tp) >= 0.0 { n } else { -n };
+    let air = if fills { -inward } else { inward };
+    let plane = Surface::Plane(Plane::new(Frame::new(tp, air, far - tp).ok_or(refused)?));
+    // Q, e_k's crossing of the plane nearest T
+    let span = 4.0 * ((far - tp).length() + r);
+    let square = Extent2d::from_bounds(-span, -span, span, span).ok_or(refused)?;
+    let nearest = |hits: Vec<scx_surface::CurveSurfaceHit>, to: Point3| {
+        hits.into_iter()
+            .filter_map(|h| match h {
+                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(point),
+                scx_surface::CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .min_by(|a, b| (*a - to).length().total_cmp(&(*b - to).length()))
+    };
+    let hits = scx_surface::intersect_curve(ek_curve, interval, &plane, &square, res, budget, stop)
+        .map_err(hit_err)?;
+    let q = nearest(hits, tp).ok_or(refused)?;
+    let width = (q - tp).length();
+    let grazes = GeomError::Grazes {
+        edge: e,
+        face: f,
+        gap: width,
+        fits: r - width,
+    };
+    // a cap with no width refuses before `D` is sought
+    if !(width > reach) {
+        return Err(grazes);
+    }
+    // D, the section's crossing of the end face's surface nearest Q
+    let face = body.face(f).ok_or(refused)?;
+    let fb = face.uv_box().ok_or(refused)?;
+    // a crossing within the reach of `Q` refuses the cap, so the section's stretch there is
+    // searched first; where `Q` is farther than that from the section there is none
+    if let Some(near) = circle_within(c, r, [tp - c, n.cross(tp - c)], q, reach)
+        .and_then(|w| w.intersect(arc_over))
+        .filter(|w| w.length() > 0.0)
+    {
+        match scx_surface::intersect_curve(&arc, &near, face.surface(), &fb, res, budget, stop) {
+            Ok(hits) => {
+                if nearest(hits, q).is_some_and(|d| !((d - q).length() > reach)) {
+                    return Err(grazes);
+                }
+            }
+            Err(cause @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped)) => {
+                return Err(hit_err(cause));
+            }
+            // not decided there: the whole section decides
+            Err(_) => {}
+        }
+    }
+    let hits =
+        scx_surface::intersect_curve(&arc, &arc_over, face.surface(), &fb, res, budget, stop)
+            .map_err(hit_err)?;
+    let d = nearest(hits, q).ok_or(refused)?;
+    if !((d - q).length() > reach) {
+        return Err(grazes);
+    }
+    Ok(CrestAt {
+        support: sk,
+        edge: ek.id(),
+        c,
+        r,
+        tp,
+        q,
+        d,
+        plane,
+        square,
+    })
+}
+
+/// The angles, from axis `x` towards `y` (both of length `r`), at which the circle about `c`
+/// is within `reach` of `q`, a point of its plane: `None` where it is nowhere, or everywhere.
+fn circle_within(c: Point3, r: f64, [x, y]: [Vec3; 2], q: Point3, reach: f64) -> Option<Extent1d> {
+    let v = q - c;
+    let rho = v.length();
+    // |circle(a) - q|^2 = (rho - r)^2 + 4 r rho sin^2(half the angle between them)
+    let sin2 = (reach * reach - (rho - r) * (rho - r)) / (4.0 * r * rho);
+    if !(sin2 > 0.0 && sin2 < 1.0) {
+        return None;
+    }
+    let half = 2.0 * fmath::atan2(sin2.sqrt(), (1.0 - sin2).sqrt());
+    let at = fmath::atan2(v.dot(y), v.dot(x));
+    Extent1d::new(at - half, at + half)
+}
+
+/// The section of `blend` along edge `e` from `f0` to `f1` around centre `c`, radius `r`, in
+/// space alone ([`Ctx::rib_between`]'s and a crest's curve).
+fn arc_between(
+    blend: &Blend,
+    e: EdgeId,
+    [f0, f1]: [Point3; 2],
+    c: Point3,
+    r: f64,
+) -> Result<(Curve, Extent1d), GeomError> {
+    let (curve, over) = match blend.section() {
+        Section::Circle => {
+            let (a, b) = (f0 - c, f1 - c);
+            let angle = fmath::atan2(a.cross(b).length(), a.dot(b));
+            let frame = Frame::new(c, a.cross(b), a).ok_or(GeomError::Orient { edge: e })?;
+            let circle = Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
+                .map_err(|_| GeomError::Orient { edge: e })?;
+            (Curve::Circle(circle), Extent1d::new(0.0, angle))
+        }
+        _ => (
+            Curve::Line(Line::through(f0, f1).map_err(|_| GeomError::Orient { edge: e })?),
+            Extent1d::new(0.0, 1.0),
+        ),
+    };
+    let over = over.ok_or(GeomError::Empty { edge: e })?;
+    Ok((curve, over))
+}
+
+/// A crest end's cap as measured in [`ready`] ([`crest_at`]): the
+/// run-out rail's support and its edge on the end face, the section's centre and radius,
+/// `T`, `Q` and `D`, and the section's plane with the square its side is traced over.
+struct CrestAt {
+    support: FaceId,
+    edge: EdgeId,
+    c: Point3,
+    r: f64,
+    tp: Point3,
+    q: Point3,
+    d: Point3,
+    plane: Surface,
+    square: Extent2d,
 }
 
 /// The box an end face's cut is traced over past the face (row `PT10c`, [`Ctx::end_box`]).

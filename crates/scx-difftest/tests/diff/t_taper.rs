@@ -33,6 +33,7 @@
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -168,7 +169,7 @@ fn taper_scx(r: &Region, span: [f64; 2], deg: f64, corner: Corner) -> Result<Bui
         &Frame::WORLD,
         Span::new(mm(span[0]), mm(span[1])),
         Taper::new(deg.to_radians(), corner),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .map(|m| Built {
         body: m.body,
@@ -866,7 +867,7 @@ fn t_taper_refusals() {
             &Frame::WORLD,
             Span::new(mm(0.0), mm(1.0)),
             Taper::new(a, Corner::Extend),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .map(|_| ())
         .expect_err("refused");

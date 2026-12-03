@@ -11,6 +11,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeSet;
 
 use scx_brep::Document;
@@ -208,9 +209,13 @@ fn healing_leaves_a_clean_body_as_built() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let body = scx_make::block(&at, [1.0, 2.0, 3.0].map(Length::from_mm), &doc)
-        .unwrap()
-        .body;
+    let body = scx_make::block(
+        &at,
+        [1.0, 2.0, 3.0].map(Length::from_mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let w = write_bodies(
         "part",
         &[Body {

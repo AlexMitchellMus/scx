@@ -27,7 +27,7 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
@@ -58,9 +58,13 @@ fn at(o: [f64; 3]) -> Frame {
 
 /// The block with corner `o` and edges `size`.
 fn blk(o: [f64; 3], size: [f64; 3]) -> Brep {
-    block(&at(o), size.map(mm), &Document::default())
-        .unwrap()
-        .body
+    block(
+        &at(o),
+        size.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, BooleanError> {
@@ -144,7 +148,7 @@ fn a_flush_box_join_keeps_a_separate_cylinder_solid() {
             &frame([-80.0, -25.0, 120.0], [0.0, 0.0, 1.0], [c, s, 0.0]),
             mm(6.0),
             mm(5.0),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap()
         .body;
@@ -188,7 +192,7 @@ fn a_box_filling_a_trough_that_touches_the_bottom_joins() {
         &frame([109.0, -1.0, 100.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
         mm(100.0),
         mm(92.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -373,7 +377,7 @@ fn a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions() {
             [3.0, 1.0, 0.0],
         ),
         [mm(0.2); 3],
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;

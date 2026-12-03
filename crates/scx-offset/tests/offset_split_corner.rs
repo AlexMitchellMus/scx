@@ -7,6 +7,7 @@
 //! equal record bytes on a second run.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
@@ -51,7 +52,12 @@ fn chamfered() -> (Brep, Vec<FaceId>) {
         &[0, 10, 4, 7, 3],
         &[3, 7, 6, 8, 2],
     ];
-    let made = scx_make::polyhedron(&corners, &rings, &Document::default()).unwrap();
+    let made = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     (made.body, made.faces.faces)
 }
 

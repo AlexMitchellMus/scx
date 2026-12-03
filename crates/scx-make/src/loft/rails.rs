@@ -46,10 +46,10 @@
 //! shrinks to nothing (one rail through the middle, or two rails meeting); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::Document;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -91,10 +91,27 @@ pub fn loft_rails(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: Accuracy,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = loft_rails_within(sections, how, rails, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_rails`] under the caller's `budget`, for a loft that builds its rails first.
+#[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
+pub(super) fn loft_rails_within(
+    sections: &[Section],
+    how: &Loft,
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     if !(1..=MAX_RAILS).contains(&rails.len()) {
         return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
     }
@@ -128,10 +145,27 @@ pub fn loft_rails_to_point(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: Accuracy,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = loft_rails_to_point_within(section, apex, rails, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_rails_to_point`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_rails_to_point_within(
+    section: &Section,
+    apex: Point3,
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     if !(1..=2).contains(&rails.len()) {
         return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
     }
