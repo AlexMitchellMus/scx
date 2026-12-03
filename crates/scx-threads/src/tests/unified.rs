@@ -761,3 +761,133 @@ fn labels() {
     assert_eq!(Size::parse("1/0"), None);
     assert_eq!(Size::parse("x"), None);
 }
+
+/// Limits the federal handbook (H28, 1969, table 2.21) prints for two sizes everyone machines, written here from
+/// the handbook and not read from the database's file: 1/4-20 UNC in the four classes (the 2A allowance .0011, the
+/// 3A and 3B limits to .2175 on the pitch diameter) and 1/2-13 UNC classes 2A and 3B.
+#[test]
+fn the_handbooks_printed_limits_of_two_common_threads() {
+    // (d, n, class, allowance, major max, major min, pitch max, pitch min, minor max, minor min)
+    type Row = (
+        f64,
+        f64,
+        Class,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        f64,
+        f64,
+        f64,
+        Option<f64>,
+    );
+    let rows: [Row; 6] = [
+        (
+            0.25,
+            20.0,
+            Class::A2,
+            Some(0.0011),
+            Some(0.2489),
+            Some(0.2408),
+            0.2164,
+            0.2127,
+            0.1876,
+            None,
+        ),
+        (
+            0.25,
+            20.0,
+            Class::A3,
+            Some(0.0),
+            Some(0.25),
+            Some(0.2419),
+            0.2175,
+            0.2147,
+            0.1887,
+            None,
+        ),
+        (
+            0.25,
+            20.0,
+            Class::B2,
+            None,
+            None,
+            Some(0.25),
+            0.2224,
+            0.2175,
+            0.207,
+            Some(0.196),
+        ),
+        (
+            0.25,
+            20.0,
+            Class::B3,
+            None,
+            None,
+            Some(0.25),
+            0.2211,
+            0.2175,
+            0.2067,
+            Some(0.196),
+        ),
+        (
+            0.5,
+            13.0,
+            Class::A2,
+            Some(0.0015),
+            Some(0.4985),
+            Some(0.4876),
+            0.4485,
+            0.4435,
+            0.4041,
+            None,
+        ),
+        (
+            0.5,
+            13.0,
+            Class::B3,
+            None,
+            None,
+            Some(0.5),
+            0.4548,
+            0.45,
+            0.4284,
+            Some(0.417),
+        ),
+    ];
+    for (
+        d,
+        n,
+        class,
+        allowance,
+        major_max,
+        major_min,
+        pitch_max,
+        pitch_min,
+        minor_max,
+        minor_min,
+    ) in rows
+    {
+        let l = thread(d, n).limits(class).unwrap();
+        let o = |x: Option<f64>| x.map(inch);
+        assert_eq!(l.allowance, o(allowance), "{d}-{n} {class}");
+        assert_eq!(
+            [
+                l.limits.major_max,
+                l.limits.major_min,
+                l.limits.pitch_max,
+                l.limits.pitch_min,
+                l.limits.minor_max,
+                l.limits.minor_min
+            ],
+            [
+                o(major_max),
+                o(major_min),
+                some(pitch_max),
+                some(pitch_min),
+                some(minor_max),
+                o(minor_min)
+            ],
+            "{d}-{n} {class}"
+        );
+    }
+}

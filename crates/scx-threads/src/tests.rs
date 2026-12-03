@@ -14,6 +14,7 @@
 mod common;
 mod harness;
 mod metric;
+mod properties;
 mod sti;
 mod unified;
 mod unj;
