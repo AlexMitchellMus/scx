@@ -559,11 +559,11 @@ impl LineageError {
 impl fmt::Display for LineageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotCreated { entity } => {
-                write!(f, "{entity} is not an entity this draft made and holds")
+            Self::NotCreated { .. } => {
+                write!(f, "the entity is not one this draft made and holds")
             }
-            Self::UnknownOrigin { origin } => {
-                write!(f, "the origin {origin:?} names no entity of the edit")
+            Self::UnknownOrigin { .. } => {
+                write!(f, "the origin names no entity of the edit")
             }
         }
     }
