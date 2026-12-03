@@ -88,6 +88,7 @@ pub struct RailKnot {
     dxe: [Ivl; 4],
     fourth: [f64; 4],
     rate: f64,
+    row_rate: f64,
     probe_met_knot_line: bool,
 }
 
@@ -130,6 +131,14 @@ impl RailKnot {
     #[must_use]
     pub const fn rate(&self) -> f64 {
         self.rate
+    }
+
+    /// [`RailKnot::rate`] with the contraction's rows summed as they are, in the supports'
+    /// parameters' own units: never less than it. How far the station system's interval
+    /// evaluation overestimates, as the choice of a certified or a sampled trace measures it.
+    #[must_use]
+    pub const fn row_rate(&self) -> f64 {
+        self.row_rate
     }
 
     /// Why [`RailKnot::rate`] is infinite where its probe (a span of [`PROBE`] about the
@@ -662,11 +671,12 @@ impl Blend {
         let radius: [f64; 4] =
             core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
         let contraction = station::contraction_over(self, probe, x, radius);
-        let rate = contraction.map_or(f64::INFINITY, |q| q / PROBE);
+        let [rate, row_rate] = contraction.map_or([f64::INFINITY; 2], |q| q.map(|q| q / PROBE));
         Ok(RailKnot {
             station: *s,
             dx,
             rate,
+            row_rate,
             probe_met_knot_line: contraction == Err(station::Miss::KnotLine),
             xe,
             dxe,
@@ -702,6 +712,7 @@ impl Blend {
             station: *s,
             dx,
             rate: 0.0,
+            row_rate: 0.0,
             probe_met_knot_line: false,
             xe: x.map(Ivl::from),
             dxe: dx.map(Ivl::from),

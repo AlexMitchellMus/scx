@@ -26,7 +26,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, ContractError};
@@ -342,11 +342,22 @@ fn recorded(mm: f64) -> Arc<Recorded> {
 /// block's edge along x and 0.0083 from its corner, farther than the edge's 0.005 and inside
 /// the corner's 0.01. The pin paired the corner with a point inside the edge, its split took
 /// that point for the end and split nothing, and the union refused. scx splits at the merged
-/// points and builds the loops, but the corner merged into the 0.01 vertex leaves a new edge
-/// off the unit block's face by more than the face can carry without raising that edge's
-/// accuracy, which scx does not do: the union refuses as `Unsupported(Pcurve)`, typed
-/// (PF606). Built, it is one valid solid with most of the small block outside: more than the
-/// unit block and half the small one, less than both apart.
+/// points, and the small block's edge along the unit block's face, off it by the corner's
+/// 0.0015, has that gap recorded as its accuracy (PF606).
+///
+/// The part of the small block inside the unit one, by hand: its face `x - 0.0155 = 3y + 2z`
+/// and its face `3x + y = 0.2 sqrt 10 + 0.0225` cut the unit block's faces `y = 0` and
+/// `z = 0` in the tetrahedron `(x1, 0, 0)`, `(x2, 0, 0)`, `(x2, 0, d/2)`,
+/// `(x1 + 0.9d, 0.3d, 0)` with `d = x2 - x1`, of volume `d^3/40` (2.086e-4). Another corner
+/// of the small block stands for the fourth point.
+///
+/// Where the pin keeps three vertices at that end (the unit block's corner, the small one's
+/// and the first point; 29 edges and 19 vertices), scx has one, at the first operand's
+/// corner: the small block's is within the accuracy of the unit block's, and the edge along x
+/// up to the first point lies within its own of the small block's face. So there are two
+/// edges and two vertices fewer, and the part left out is held to 1% of the tetrahedron,
+/// where the pin's test asks 0.5%: the volume is off by 1.1e-6 with the unit block first, by
+/// 1.2e-7 with the small one.
 #[test]
 fn a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions() {
     let doc = Document::default();
@@ -377,18 +388,29 @@ fn a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions() {
     )
     .unwrap()
     .body;
-    for (what, a, b) in [
-        ("unit, small", &unit, &small),
-        ("small, unit", &small, &unit),
+    for (what, a, b, corner) in [
+        ("unit, small", &unit, &small, [0.0; 3]),
+        ("small, unit", &small, &unit, [0.008, -0.0015, -0.0015]),
     ] {
-        let u = match run(a, b, BooleanOp::Union) {
-            Ok(u) => u,
-            Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve { .. })) => continue,
-            Err(e) => panic!("{what}: {e:?}"),
-        };
+        let u = run(a, b, BooleanOp::Union).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         proved(&u, what);
         assert_eq!(solids(&u), 1, "{what}");
+        let x1 = 0.0155;
+        let x2 = (0.2 * 10f64.sqrt() + 0.0225) / 3.0;
+        let d = x2 - x1;
+        let want = 1.0 + 0.2 * 0.2 * 0.2 - d * d * d / 40.0;
         let v = volume(&u);
-        assert!(v > 1.0 + 0.5 * 0.008 && v < 1.008 - 1e-6, "{what}: {v}");
+        assert!((v - want).abs() < 2e-6, "{what}: {v} vs {want}");
+        let counts = [u.faces().count(), u.edges().count(), u.vertices().count()];
+        assert_eq!(counts, [12, 27, 17], "{what}");
+        let near = |q: [f64; 3]| {
+            u.vertices()
+                .map(|v| (v.point() - Point3::new(q[0], q[1], q[2])).length())
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(near([x2, 0.0, 0.0]) < 1e-9, "{what}");
+        assert!(near([x2, 0.0, d / 2.0]) < 1e-9, "{what}");
+        assert!(near(corner) < 1e-9, "{what}");
+        assert!(near([x1 + 0.9 * d, 0.3 * d, 0.0]) < 0.005, "{what}");
     }
 }

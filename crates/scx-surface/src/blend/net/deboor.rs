@@ -18,17 +18,30 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-/// de Boor's triangle on span `span` of `kv` at `t` over the homogeneous points `d` (the
-/// span's `p + 1`, overwritten), in difference form: the point at `t`.
-fn de_boor<T: Ring>(kv: &KnotVector, span: usize, t: T, d: &mut [[T; 4]]) -> Option<[T; 4]> {
+/// de Boor's ratios on span `span` of `kv` at `t`, in the order [`de_boor`] reads them: one
+/// set serves every row of a net.
+fn ratios<T: Ring>(kv: &KnotVector, span: usize, t: T) -> Option<Vec<T>> {
     let p = kv.degree();
     let k = kv.knots();
     let first = span.checked_sub(p)?;
+    let mut out = Vec::with_capacity(p * (p + 1) / 2);
     for r in 1..=p {
         for i in (r..=p).rev() {
             let lo = T::lift(*k.get(first + i)?);
             let hi = T::lift(*k.get(span + 1 + i - r)?);
-            let alpha = (t - lo) / (hi - lo);
+            out.push((t - lo) / (hi - lo));
+        }
+    }
+    Some(out)
+}
+
+/// de Boor's triangle of degree `p` over the points `d` (the span's `p + 1`, overwritten)
+/// with the parameter's [`ratios`], in difference form: the point there.
+fn de_boor<T: Ring, const N: usize>(p: usize, ratios: &[T], d: &mut [[T; N]]) -> Option<[T; N]> {
+    let mut ratio = ratios.iter();
+    for r in 1..=p {
+        for i in (r..=p).rev() {
+            let alpha = *ratio.next()?;
             let prev = *d.get(i - 1)?;
             let cur = d.get_mut(i)?;
             for (c, &b) in cur.iter_mut().zip(&prev) {
@@ -65,33 +78,45 @@ fn point_about<T: Ring>(
     let sv = kv.span(home.y, Approach::Above).ok()?;
     let (p, q) = (ku.degree(), kv.degree());
     let (i0, j0) = (su.checked_sub(p)?, sv.checked_sub(q)?);
-    let homog = |i: usize, j: usize| -> Option<[T; 4]> {
-        let (xyz, w) = if let (Some(wp), Some(w)) = (n.weighted_points(), n.weights()) {
-            (*wp.get(i, j)?, *w.get(i, j)?)
-        } else {
-            (*n.points().get(i, j)?, 1.0)
-        };
-        let w = T::lift(w);
-        let [x, y, z] = core::array::from_fn(|k| {
+    let (ru, rv) = (ratios(ku, su, u)?, ratios(kv, sv, v)?);
+    let about = |xyz: &[f64; 3], w: T| -> [T; 3] {
+        core::array::from_fn(|k| {
             T::lift(xyz.get(k).copied().unwrap_or(f64::NAN))
                 - w * T::lift(c.get(k).copied().unwrap_or(f64::NAN))
-        });
-        Some([x, y, z, w])
+        })
     };
+    let [cx, cy, cz] = c.map(T::lift);
+    if let (Some(wp), Some(ws)) = (n.weighted_points(), n.weights()) {
+        let [x, y, z, w] = net_point((p, &ru), (q, &rv), |i, j| {
+            let w = T::lift(*ws.get(i0 + i, j0 + j)?);
+            let [x, y, z] = about(wp.get(i0 + i, j0 + j)?, w);
+            Some([x, y, z, w])
+        })?;
+        return Some([x / w + cx, y / w + cy, z / w + cz]);
+    }
+    // a polynomial piece's weight is one throughout: no coordinate carries it
+    let one = T::lift(1.0);
+    let [x, y, z] = net_point((p, &ru), (q, &rv), |i, j| {
+        Some(about(n.points().get(i0 + i, j0 + j)?, one))
+    })?;
+    Some([x + cx, y + cy, z + cz])
+}
+
+/// The triangles over the piece's net `at(i, j)`: along `v` for each row, then along `u`,
+/// each axis as its degree and [`ratios`].
+fn net_point<T: Ring, const N: usize>(
+    (p, ru): (usize, &[T]),
+    (q, rv): (usize, &[T]),
+    at: impl Fn(usize, usize) -> Option<[T; N]>,
+) -> Option<[T; N]> {
     let mut rows = Vec::with_capacity(p + 1);
     let mut column = Vec::with_capacity(q + 1);
     for i in 0..=p {
         column.clear();
         for j in 0..=q {
-            column.push(homog(i0 + i, j0 + j)?);
+            column.push(at(i, j)?);
         }
-        rows.push(de_boor(kv, sv, v, &mut column)?);
+        rows.push(de_boor(q, rv, &mut column)?);
     }
-    let [x, y, z, w] = de_boor(ku, su, u, &mut rows)?;
-    let [cx, cy, cz] = c.map(T::lift);
-    Some(if n.weights().is_some() {
-        [x / w + cx, y / w + cy, z / w + cz]
-    } else {
-        [x + cx, y + cy, z + cz]
-    })
+    de_boor(p, ru, &mut rows)
 }

@@ -3706,6 +3706,8 @@ Spike only; no code. PT19 was sized for 2 refused Boolean calls (`no_exact_pcurv
 
 Making face-face coincidence resolution-only (`faceface.rs`, the pair's `reach`) changes nothing alone, and with layer 1 it still reaches `classify_seeds`. The On pieces come from point and edge-on-face tests that use the face accuracy, not from the face-pair overlap.
 
+**Since (12-03).** PF606 removed layer 1 and the call builds at truth (see PF606 as built).
+
 **Next.** After PT13 and PT18b land, port the pin's near-coincidence decision for planes (angle and gap, not reach alone) in faceface and classify, together with the layer 1 pcurve rule. Add a truth test against the closed-form volume above.
 
 ## PT10 and PT11b as built (12-02)
@@ -9422,7 +9424,7 @@ Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #2382
 | #22459 `coplanar_pocket_with_narrow_gap_cuts_cleanly_across_record_roundtrip` | ported as `a_coplanar_pocket_with_a_narrow_gap_cuts_across_a_record_round_trip` |
 | #22458 `shifted_shelf_join_succeeds_across_coincidence_tolerance_window` | ported as `a_shifted_shelf_joins_across_the_coincidence_window`, except d = 1e-5 (PF605) |
 | #22458 golden `boolean_distance_1.99e-05` | not ported; line in the test-gaps list |
-| #24029 `a_vertex_near_an_edge_end_inside_the_end_vertex_tolerance_unions` | ported; it accepts the typed `Unsupported(Pcurve)` refusal (PF606), else validates |
+| #24029 `a_vertex_near_an_edge_end_inside_the_end_vertex_tolerance_unions` | ported; built both ways round since PF606, with two edges and two vertices fewer than the pin's |
 
 The shelf test checks d = 0, 4.9e-6, 5e-6, 7e-6 and 9.9e-6 within the coincidence. It checks 1.000001e-5, 1.01e-5, 1.1e-5, 1.3169768e-5, 1.9e-5, 1.99e-5, 2e-5 and 2.01e-5 apart. Every case must be one proved solid, with its volume within 1e-9.
 
@@ -9457,7 +9459,7 @@ The other `scx-boolean` binaries and all of `scx-make`'s were not measured. Thes
 
 **Open.**
 - PF605: at exactly d = 1e-5 (1e-5 plus a rounding), one shelf corner merges onto the rim edge and its twin, at the same distance, does not. The result is `Defect(Trace)`.
-- PF606: #24029 is refused `Unsupported(Pcurve)`. The merged corner's new edges need a written accuracy, where the pin grows the tolerance.
+- PF606: #24029 was refused `Unsupported(Pcurve)`. Done (see PF606 as built): the gap of the edge that lies off the face is recorded as its accuracy, where the pin grows the tolerance.
 
 **Checks.**
 - fmt.
@@ -9564,6 +9566,74 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 
 **Cost.** Test binaries of the 21 touched crates (294 binaries), `instructions:u`, one P-core each, main vs branch: total 14965.43G vs 14965.53G (+0.001%); every crate within 0.01%, including scx-make 1254.27G vs 1254.24G and scx-taper `general` 1150.72G vs 1150.75G. Refused cases cost the same (a stop poll is one atomic load). No difftest group calls these makers differently. Checks: fmt; clippy --workspace and with scx-difftest, `-D warnings`, clean; nextest 2435 on the touched crates (one failure, the G2 work count, fixed by the metering above, then scx-blend/repair/paths/surfacing/make 1114 passed); `xtask lint` passes.
 
+## PF543 as built (12-03)
+
+**Scope.** The gap LP1-NG5 left: the pin's window outline (#23151, two 9-point clamped cubic B-splines extruded along y, the front rim rounded r = 1 for `d` 0 to 0.2) stalled (`trace_stalled`, about 550 G instructions a case) or was undecided (`plan_trace_trace_undecided`) in scx's plan trace.
+
+**Cause.** Not the trace's handling of span joins. scx's boolean cut the plane against the NURBS wall by the general marcher and fitted the rim as about 5600 short spans. The trace then ran past a fitted span's end onto a span with a huge bound, its reach grew to 7e7, and the mitre rib collapsed. The pin never fits that rim: its `SurfOfExtrusion::IntersectWithPlane` projects the generator along the extrusion when the plane crosses the sweep (the `Perpendicular`/`Independent` branch), and `IsNurbSurfaceSurfOfExtrusion` takes a B-spline wall that is an extrusion as one.
+
+**Built.**
+- `scx-ssi` `analytic/extruded.rs` `across`: a plane across a procedural extrusion of a NURBS generator. The section is `P(G)`, `P(x) = x + E (n . (p0 - x)) / (n . E)`, a NURBS curve with the generator's knots and weights, exact up to `P`'s rounding. It is certified on the control points (their `v` inside the sweep's extent, their plane uv inside the plane's, rounding plus `off` within the tolerance). A plane past the sweep by more than the tolerance is `Empty`; one through an end stays `Closed::General`. The curve runs along `n_s x n_plane` (reversed by negated knots where needed).
+- `ruled`: scx's own extrude of a NURBS generator, a net of degree 1 and two rows along the sweep whose rows differ by one vector within `off`, is cut as that extrusion (the pin's `IsNurbSurfaceSurfOfExtrusion`, limited to the net scx makes).
+- `section.rs` tries both after the in-plane case.
+- `scx-surface` `blend/net.rs`: a spine knot within the joint at either end of a run is dropped (SE1h), now for joints inside the blend as well as on its ends. The exact rim's knots are the wall's knots, so each wall-knot joint had a spine knot a few ulps from its crossing; the net span between them was too thin for any mass cell to enclose (`SignUndecided`).
+
+**Reached.** blend_replay: `a_window_rim_round_runs_through_its_near_tangent_joins` (the pin's own tool, walls as scx's extrude makes them) is registered for all six `d`: `#d0` built truth, `#d0.002` to `#d0.2` built sampled `owed=MitreNet`. `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins` now runs all six `d` (was `#d0.02` only, `unsupported plan_trace_trace_undecided`): `#d0` built truth, the rest built sampled `owed=MitreNet`. No other blend_replay row moved.
+
+**Tests.** `extruded::tests`: `a_plane_across_the_sweep_cuts_the_generator_carried_along_it`, `the_plane_first_runs_the_cut_the_other_way`, `a_plane_past_the_sweep_meets_nothing_and_one_through_its_end_stays_general`, `a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion`; scx-blend `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused`. Pin tests: `nurb_of_an_extrusion_is_recognised` is covered by the ruled-net test; the pin has no unit test of the projection branch (goldens only, not portable: a recorded oracle harness), logged in test-gaps; the pin's parallel/coplanar tests cover branches not ported here (scx's `in_plane` and the general path).
+
+**The march's steps.** Four faults, the first two of cost, the last two of answers:
+- *Units.* `RailKnot::rate`, which caps the march's step, came from an unweighted row-sum norm of the station system's contraction, so it depended on the supports' parameter units and steps were about 100 times too short. The norm is now scaled by each unknown's own speed (`contraction_over`, `feet_series`). A certified step over the tolerance is cut by the bound's own rate (a power of the aim over the bound), not halved.
+- *Repeated work.* A net's De Boor ratios are worked once per axis (`net/deboor.rs`), and the gap of a fitted pcurve on a plane is closed form (`fitted_pcurve_gap`).
+- *A failed long step read as the rail's end.* `march` took any failure to certify a span past the edge's end as the rail running out. A step longer than `CONTRACTION / rate` is now only a try: it is shortened down to that limit, and the last step, at the limit, is the one whose answer the march reads. Found by two 1207 calls.
+- *The body check's domain rule* measured an overshoot past a surface's domain by the larger speed; see the next paragraph.
+
+A try that already ended at the least step used to be worked a second time, because its length differed from that step by rounding alone. The ends are now compared.
+
+**The domain rule** (pf543d, merged on its own; `near_domain` in scx-brep `check/geometry.rs`). A pcurve point past its surface's domain is accepted only where the overshoot is within the edge's reach in space. Main charged both directions' overshoot at the larger speed, so an overshoot along the slow direction was charged at the fast one's.
+- *Away from poles* each direction's overshoot is measured by its own speed at the point and the two are added (`joint_off_pole`, shared with the joint check). The speed is one value, at the overshooting point. That is enough because the distance between the two lifted points must be within the reach as well, so a speed that changes quickly cannot hide a real distance.
+- *Where the sum is over the reach* the displacement `S_u du + S_v dv`, its partials enclosed over the box between the two points, decides. It is worked only then. A procedural surface has no enclosure, so there the sum's refusal stands.
+- *At a pole*, or a side that is collapsed or undecided, main's rule holds unchanged.
+- *What changed:* nothing. 59020 readings past a domain over every diff test, 0 differ, and the output of the booleans, fillets, blend_replay, step, offset, defeature, cadir and sketch corpora is the same. Cost: at most +0.015% on any of them.
+- *Tests:* `an_overshoot_is_measured_by_its_own_directions_speed`, `two_overshoots_are_off_by_their_displacement`, `at_a_pole_the_larger_speed_decides`.
+
+**Where the rail is bounded.** `Blend::span_by` (`blend/rail.rs`) runs Krawczyk's test over the whole span, checks that both end stations lie in the proved region, and bounds the deviation by the enclosed fourth coefficient plus the Hermite gap. The step's length is only its input, so a longer step cannot widen what is accepted as certified. Sampled spans (`rail_span_sampled`) enclose nothing, as before, and report `Sampled`.
+
+**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new. `d = 0` is over the cost bar: PF755.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, the run with the op minus the run that skips it on each side, checks off; scx at the merge of main 633a421e5, pin at 08ddd4cd09 through `solidcore-ops`). The bar is 1.5 times the pin.
+
+| `d` | Pin op | scx, the pin's window | | scx, two cubics (scx's own form, no pin counterpart) |
+|---|---|---|---|---|
+| 0 | 14.37G | 61.58G | 4.28x, over | 45.64G |
+| 0.002 | 14.98G | 6.12G | 0.41x | 4.85G |
+| 0.02 | 14.99G | 6.13G | 0.41x | 4.84G |
+| 0.05 | 15.99G | 6.35G | 0.40x | 4.83G |
+| 0.1 | 15.64G | 6.20G | 0.40x | 4.85G |
+| 0.2 | 16.62G | 6.34G | 0.38x | 4.84G |
+
+Main refused `d = 0` of the pin's window after 48.3G, and all six two-cubics cases after about 21.5G each. On the pin's five turned windows its blend failed (`blend_rib`).
+
+Against main (with the domain rule), fillets, blend_replay and booleans, 969 cases, one run a side, the check and the judging included:
+
+| corpus | main | PF543 | change |
+|---|---|---|---|
+| fillets (332) | 2804.2G | 2054.0G | -26.8% |
+| blend_replay (284) | 555.2G | 538.5G | -3.0% |
+| booleans (353) | 6480.6G | 6477.3G | -0.1% |
+| all | 9840.0G | 9069.7G | -7.8% |
+
+- *Answers:* one status changed, `two_cubics#d0.02` from unsupported at 22.7G to built at 7.4G. The other windows are new cases. No body was lost. Volume and area of every built body, against the same main:
+  - booleans: 360 results, all bit-identical; four count less work.
+  - blend_replay: 257 built bodies. 239 are bit-identical, 12 are the windows, built only here, and 6 moved by at most 4.3e-13 relative.
+  - fillets: 269 built bodies. 232 are bit-identical and 37 moved by at most 1.1e-11 relative (`report-peg-front-and-concave-chamfers-together-d2`, its area).
+- *Largest falls:* `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` 273.5G to 26.1G, `cov-fillet-exact-oblique-plane-cone-rim-r1-5` 240.7G to 40.7G, `1207-fillet-bar-top-edge-after-boss-arc-round` 105.9G to 24.1G, `22151-fillet-wing-cusps-tangent-chain-r2` (unsupported) 58.8G to 2.3G.
+- *Accepted rise, built:* `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` 2.729G to 2.960G (+8.5%), 0.22 times the pin's op (13.23G). The march is about 5M of it at most. The rest is the body check's volume certificate and the volume integral: the bodies have the same 8975 pcurve breaks, but one torus face's lowest `v` is 0.2499999999999999 where main's was exactly 0.25, and 47612 inner integrals are worked against 39835, 6709 certificate cells against 5594. That the few ulps cause the extra counts is inferred from the code, not tested. It is PF765.
+- *Accepted rise, refused:* `every-fillet-after-fillet-curvature-front-then-side-r3` (unsupported) 0.429G to 0.452G (+5.5%). One long step fails its proof and is shortened: one more knot and one more span proof, about 22M. The two tries end at different stations, so nothing is worked twice.
+- *Other rises over 0.5%, built:* `23831-chamfer-chain-folds-onto-a-step-over-a-cove` 0.402G to 0.423G (+5.2%, 0.65 times the pin's op), `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` 0.361G to 0.371G (+2.7%, 0.57 times), `2903-original-rim-chamfer` and `-round` 1.43G to 1.46G (+1.9% each; not compared with the pin). Not profiled.
+- *Other rises, refused:* `every-block-cylinder-tangent-concave-arc-r2-partial-chain` (unsupported) 0.755G to 0.763G (+1.0%), `851-fillet-three-edges-at-knife-edge-arc-corner` (setback) 0.333G to 0.335G (+0.5%). Not profiled. Four more rose 0.7% to 1.4% before the repeated try was removed and are now within 0.4% of main.
+
+The three ratios to the pin count all of the case's calls, the check and the judging on scx's side, so they are upper bounds. They were measured one commit before the repeated try was removed.
 
 ## LP1-NG11 as built (12-03)
 
@@ -9685,7 +9755,7 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 
 **Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
-**Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
+**Open.** PF661: the same union with the block first was refused as `Unsupported(Pcurve)`, with and without this fix. Done (see PF661 as built).
 
 ## N1d as built (12-03)
 
@@ -10355,6 +10425,59 @@ Test binaries of scx-surface, scx-check and scx-blend on the same two commits, t
 - PF712: a zero end beside a round of some width.
 - PF713: on main too. The mesher refuses some chords on a cone face that ends in an ellipse. This takes in the rolling-ball cone of a zero end (4 to 0 is refused at 0.002, 0.0005 and 0.0002) and that of a positive law ([4,0.5]). The net faces mesh.
 
+## PF661 as built (12-03)
+
+Builder PF661/PF606, branch `pf661`. The union of a block and a screw thread grown from its start face was refused as `Unsupported(Pcurve { operand: 1, face: 0 })` with the block first, and built with the thread first.
+
+**Cause.** Where an edge of B lies along an edge of A, one edge is written, A's. B's face then uses a curve that is not its own. A NURBS or procedural face has no chart to write a pcurve from, so its pieces keep the operand's pcurve, but a shared piece was left out: its pcurve runs on the other edge's parameter. For a NURBS face the fitter then finds one. A procedural surface (the thread's wall) has no fitter, so the face was refused. With the thread first the surviving edges are the thread's own.
+
+**Fix** (`scx-boolean` `imprint.rs`, `Build::carried`). A shared piece of a procedural face of B keeps its own pcurve, moved by the affine map of A's interval onto the piece's, reversed where the two edges run opposite ways. The distance between the two curves under that map is bounded in closed form, as the larger of the two ends for two lines, and joins the pcurve's recorded gap. It is refused past the edge's reach plus the zone. NURBS faces go as before. `Curve2::reparametrized` moves from `scx-brep` to `scx-curve`, where both users see it.
+
+**Tests** (`scx-make/tests/screw_boolean.rs`). `a_block_grown_from_the_start_face_owes_no_edge_foot` runs both orders. `a_block_grown_from_the_start_face_builds_on_any_edge_parameter`: the block set out from its far corner, twice as wide, from a millimetre below, and a fifth of the zone aside, both orders, against the closed-form volume. No test is removed.
+
+**Open.**
+- PF745: a block that runs past the thread's inner corner (from x = 4, 2 long) is refused as `Defect(UndecidedSpan)`, in both orders.
+- PF746: `carried` takes two lines or two equal curves. Any other shared edge of a procedural face of B (a helix or an arc on another parameter) is still `Unsupported(Pcurve)`.
+
+## PF606 as built (12-03)
+
+Same branch; the two rows do not share a cause. #24029: the unit block with its edges at 0.005 and its corner at 0.01, joined with a turned 0.2 block whose corner is within the 0.01.
+
+**Cause.** The small block's corner merges with the point on the unit block's face, so the small block's edge is written as a cut of that face and stands 0.0015 off it. That is within the coincidence of the edge and the face, but past the edge's own accuracy (the zone), so the writer refused the pcurve.
+
+**Fix** (`imprint.rs`, `Build::write_loops`). Where the writer finds an edge off the face by no more than the two entities' coincidence, the certified `curve_surface_gap` of that edge and surface is recorded as the edge's accuracy (Measured; a Sampled edge stays Sampled), and the loops are written again. An edge is recorded once for a face, and past the coincidence the refusal stands. No coincidence is widened: the gap is recorded after every entity has been matched, as `points::merge` records a vertex's. The pin grows its tolerances there.
+
+**Test.** `a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions` now demands the build, both orders, proved by the contract check. It is not the pin's test word for word:
+
+| | pin | scx, unit block first / small block first |
+|---|---|---|
+| faces, edges, vertices | 12, 29, 19 | 12, 27, 17 |
+| volume off the closed form `1.008 - d^3/40` | 1.4e-7 / 1.4e-7 | 1.13e-6 / 1.2e-7 |
+| volume asserted within | 1e-6 | 2e-6 |
+
+The pin keeps three vertices at the merged corner, two of them moved. scx merges them into one, at the first operand's corner: the small block's corner is 0.0083 from it, inside its 0.01, and the unit block's edge from there to the small block's face at x = 0.0155 lies within its 0.005 of that face. The pin's assertion that a vertex lies within 0.005 of (0.0155, 0, 0) does not hold for scx. Every recorded accuracy is an operand's own or a measured gap within them.
+
+**Corpus.** `booleans/21687-insert-intersect-chamfered-block-corner#7` goes from `unsupported no_exact_pcurve` to `built truth`, the call PT19 left open. V 2.286585285 and A 11.726311426, where the closed form and the pin have V 2.286579660 and the pin A 11.726311215. scx keeps the insert's side, up to 1.1e-5 outside the block's facet and within its faces' recorded 4e-5, so the volume is 5.6e-6 more. No other status changes.
+
+**Ledger.** `topology_intersector::p2::split_edges_at_vertices`: the note says what is built instead of the refusal.
+
+**Cost, both rows** (`instructions:u`, release, one pinned core; main `633a421e5`, branch `0f4414104`, library code the same as `69e9051ee`, where the corpora were run). The op cost is the op run less the build-only run, the pin's the same way at the pin.
+
+| what | pin / main | branch |
+|---|---:|---:|
+| PF661 block first, op, best of 3 (main refuses) | pin 287.7M | 150.5M (0.52x) |
+| PF661 thread first, op, best of 3 | pin 135.5M | 116.5M (0.86x) |
+| PF606 #24029 unit first, op, best of 3 (main refuses) | pin 633.3M | 3.1M (0.005x) |
+| PF606 #24029 small first, op, best of 3 (main refuses) | pin 649.0M | 3.2M (0.005x) |
+| corpus 21687#7, op, one run (main refuses) | pin 0.361G | 0.038G (0.11x) |
+| fillets, booleans and blend replay corpora, 969 cases, one run a side | 9856.1G | 9856.3G |
+| worst case refused on both sides (`4726-fine-pitch-m48x0.75-thread-25-mm`) | 1 | 1.002 |
+| scx-boolean test binaries, best of 3, the tests above skipped | 24102.206G | 24102.602G (+0.002%) |
+| scx-brep | 19.165G | 19.170G (+0.026%) |
+| scx-curve | 83.670G | 83.675G (+0.006%) |
+| scx-make | 1219.294G | 1219.249G (-0.004%) |
+
+**Checks, both rows**, with main `98e3570b2` merged: fmt, clippy over the workspace with all targets, nextest of scx-curve, scx-brep, scx-boolean and scx-make (1451 passed), `booleans_corpus_progress` unfiltered, xtask lint, `xtask pin-ledger --check`.
 ## PF111 (draft) as built (12-03)
 
 Builder PF111a, branch `pf111a`. The draft half of PF111: the pin's #24982 and #25136. PF116 (#25360) builds on it and has its own section below. Nothing is sampled, so there is no new `Owed`.
@@ -10598,3 +10721,48 @@ Added in `thicken_spline.rs`: the trough's closed form; the saddle; the trough u
 | PF717 | Stitching three pieces of the dome fails with `Defect(Pcurve { LoopOpen { gap: 16 } })` at the closed NURBS seam. Likely a pcurve on the seam's other side; not looked into |
 | PF718 | `thicken` of a spline face trimmed off its iso lines (`SheetWhy::Edge`): the edge's image is then a curve lifted from the offset net |
 | PF719 | The certified offset fit's cost on a large net: the dome is 2.23 times the pin |
+## PF761 as built (12-03)
+
+Builder PF761, branch `pf761`, on main a9e0d75c7. A slow-down found by PF611: a NURBS curve against a plane, cylinder or sphere (`scx-surface` `intersect/nurbs_curve.rs`) proves each span whose equation is zero within its bound (a *flat* span) to be within `tol` of the surface with the certified gap, which halves the span until an interval is under `tol` wide. On a large radius that is very many pieces: about 17 s for each of two Booleans of a ball r 1200.
+
+**Built.** `flat_within` reads the proof from the coefficients the equation already has, and the search (`prove_flat`) runs only where it does not decide. For a cylinder or sphere, at distance `d` from the axis line or the centre, the equation is `g = (d^2 - r^2) H^2`, `H` the weight.
+
+- **The bound.** A Bernstein form lies in the hull of its coefficients. With each coefficient's error added outward, `|g| <= m H^2` over the span, where `m` is the largest ratio of a `g` coefficient to the same `H^2` coefficient less its error (`certificate::max_ratio`). A span where a coefficient of `H^2` is not positive falls back. So `|d - r| = |d^2 - r^2| / (d + r) <= m / (r + sqrt(r^2 - m))`. The rounding of `r^2` and of the axes is added: `16 eps` of the span's reach and `r`.
+- **Clipped spans.** The net is that of the part read (`restrict`, its error carried), so the hull covers just that part.
+- **The surface's own ends.** A cylinder here is unbounded along its axis and a sphere whole. An overlap is clipped by the surface's extent afterwards, where it was before.
+- **Verdicts.** The bound proves only "within `tol`", for the search's own `tol`. Where it does not, the search decides, so nothing turns from within to not within. Planes keep the search.
+
+**Does it prove a span the search gave up on?** None found. A temporary build ran both on every flat span of the difftests:
+
+| Difftest | Cylinder, sphere spans | Proved by both | By the bound only | Plane spans (search, as before) |
+|---|---|---|---|---|
+| `t_booleans` | 233 | 233 | 0 | 5668 |
+| `t_fillets` | 0 | 0 | 0 | 169 |
+| `t_blend_replay` | 0 | 0 | 0 | 264 |
+| `t_offset_replay`, `t_slice` | 0 | 0 | 0 | 0 |
+
+In the random test: 3000 spans, 2462 proved by the bound, 0 of them not by the search. No case of the three corpora changed its status.
+
+**Tests** (`intersect/nurbs_curve/tests.rs`, 4). Spans just inside and just outside `tol`, on a cylinder and a sphere, rational and polynomial; a ruling, by its distance from the axis; what the coefficients do not bound is left to the search; 3000 random spans, never "within" where a dense sample is outside, and never a gain over the search. The pin has no test of this query.
+
+**Cost.** `instructions:u`, release, one core per process, main a9e0d75c7 against the branch.
+
+| Difftest | Main | Branch | Ratio |
+|---|---|---|---|
+| `t_booleans` (353 cases, net) | 6480.76G | 6476.17G | 0.9993 |
+| `t_fillets` (332 cases, net) | 2804.20G | 2804.24G | 1.0000 |
+| `t_blend_replay` (284 cases, net) | 555.163G | 555.162G | 1.0000 |
+| `t_offset_replay` | 139.0134G | 139.0134G | 1.0000 |
+| `t_slice` | 185.343G | 185.310G | 0.9998 |
+| `t_ssi` | 123.769G | 123.773G | 1.0000 |
+| `t_curve_surface` | 8.78341G | 8.78335G | 1.0000 |
+
+Cases that moved: `2552-thread-groove-cut-by-a-square-coil-in-a-bore` 6.66G to 2.56G (0.38), `3936-loft-join-circle-to-rectangle-on-a-cylinder` 0.418G to 0.187G (0.45), `3011-revolved-dome-1e-8-off-joined-to-its-mirror` 0.662G to 0.468G (0.71). No case rose by more than 0.0007G; the ratios over 1.01 are all on cases under 0.07G, within the process's own noise.
+
+PF611's target (the pin's #23785: the closed shell of the cut ball r 1200), the operation alone (the whole run less the run that only makes the body), test profile, one core, the PF611 branch with and without this change:
+
+| Case | Without | With | Ratio | Pin |
+|---|---|---|---|---|
+| shell of the cut ball, hole near the rim | 414.00G | 29.70G | 0.072 | 75.1G |
+
+**Checks.** fmt; clippy `-p scx-surface --all-targets -D warnings`; nextest scx-surface (740 passed, 3 skipped) and scx-boolean (569 passed, 11 skipped); the difftests above pass; xtask lint passed. No error type, setter or out-param added; no Owed tag.
