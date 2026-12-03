@@ -514,6 +514,16 @@ fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
     })
 }
 
+/// Whether an edge is a conic arc held as one rational quadratic span (three control points
+/// and weights), whose foot is the conic's own closest-point problem.
+fn is_conic_arc(shape: &EdgeShape) -> bool {
+    matches!(
+        shape,
+        EdgeShape::Curve { curve: Curve::Nurbs(n), .. }
+            if n.degree() == 2 && n.points().len() == 3 && n.weights().is_some()
+    )
+}
+
 /// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
 fn ve(
     ops: Operands<'_>,
@@ -534,14 +544,25 @@ fn ve(
     {
         return Ok(None);
     }
-    // A vertex on a curved NURBS edge is placed through the edge's foot, as the pin's
-    // `drop_point` does, and owes `NurbsEdgeFoot` for it (80 `BO23m`).
+    // A vertex on an edge that is a conic arc held as one rational quadratic span is placed
+    // through the edge's foot, as the pin's `drop_point` does, and owes `NurbsEdgeFoot` for
+    // it. A vertex on any other curved NURBS edge is refused at the edge as before: lifting
+    // it let four rows run on to the floor box that refuses them, at up to 700 times the
+    // work (80 `BO23m` as built).
     let Some(EdgeFoot {
         t,
         point: foot,
         distance: d,
         owed,
     }) = edge_foot(ed, side.other(), p, reach, budget, stop)?
+        .map(|f| {
+            if is_conic_arc(ed.shape()) {
+                Ok(f)
+            } else {
+                f.certified(e, side.other())
+            }
+        })
+        .transpose()?
     else {
         return Ok(None);
     };

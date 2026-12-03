@@ -17715,35 +17715,26 @@ PM1-7-e (features, speed, layering, docs and CI, listed with their place):
 
 ## BO23m as built (12-02)
 
-**What.** The 9 pin=built booleans rows still refused `nurbs` on main e3f0a571 (booleans#6 and sweeps#6 of 1140, 13462#16, 1391, 3936, 4726, 4829, ladder 011, 968-90deg). One path serves most of them: a NURBS curve the pin's coincidence check reads as lying on a NURBS surface is answered by the stretches of it that do, as the pin's `coincident_drop` answers it (`surface::surface::p8`, pin 02ff0aab6e), where main left the call `Undecided` (BO41's stop).
+**What.** The 9 pin=built booleans rows still refused `nurbs` on main (booleans#6 and sweeps#6 of 1140, 13462#16, 1391, 3936, 4726, 4829, ladder 011, 968-90deg). One path builds sweeps/3936: a curve the pin's coincidence check reads as lying on a NURBS surface is answered by the stretches of it that do, as the pin's `coincident_drop` answers it (`surface::surface::p8`, pin 02ff0aab6e), where main left the call `Undecided` (BO41's stop).
 
 **Built.**
-- `scx_surface::intersect_curve_ranged` (the plain `intersect_curve` is unchanged, so rays, blends and offsets read what they read): where `Search::coincident` fires, `Search::coincident_ranges` drops the curve at `8 (degree + 5) + 1` stations by Newton from the station before it (outward from the middle's global foot); a station is on where its foot clamped into the patch's clip is within `tol`; a stretch is a run of two stations or more, its ends found by 40 bisections on the same test; a closed curve's stretches at both ends of its turn are one. Each is an `Overlap`. The flag says the answer is such stretches.
-- `scx-boolean`: the span carries the flag (`Span::ranged`); the edge it lies on is recorded Sampled owing the new `Owed::CoincidentRange` (tag 47, `surface::surface::coincident_drop`); an edge also placed through a foot owes the range. `contact::ve` places a vertex on a curved NURBS edge through `edge_foot` (the pin's `drop_point`), owing `NurbsEdgeFoot` as the other sites do; `spread_end`'s foot only judges a dip refused as `TouchSpread` when yes, so it owes nothing. A defect from stage 4 after such a point, and the end of the budget after a sampled range (sweeps/1140 ran out of the 5M budget in stage 2 once main moved), is refused `nurbs` at the edge (`interferences`, `Interference::after_feet` and `FaceFace::after_feet`, as the later stages already do for a defect), so a lifted refusal never lands as a `failed` row.
-- Not built: a box at the floor where the curve grazes or lies along a patch (a foot at its edge or corner, none proved). A stretch within `tol` of the patch, found by doubling steps and bisection and kept as a turning piece, moved 1391, 13462#16 and sweeps/1140 to `ssi_pair` (PT13's pair) but at up to 943e9 instructions for 1391 (543e6 on main), so it stays off-repo until the pair behind it builds.
+- `scx_surface::intersect_curve_ranged` (the plain `intersect_curve` is unchanged, so rays, blends and offsets read what they read). Where `Search::coincident` fires on an analytic curve against a rational NURBS surface, `Search::coincident_ranges` drops the curve at `3 (degree + 5) + 1` stations by Newton from the station before it (outward from the middle's global foot); a station is on where its foot clamped into the patch's clip is within `tol`; a stretch is a run of two stations or more, its ends found by 30 bisections on the same test; a closed curve's stretches at both ends of its turn are one. Each is an `Overlap`, and the flag says the answer is such stretches. A NURBS curve, or a polynomial patch, is left `Undecided` as on main.
+- `scx-boolean`: the span carries the flag (`Span::ranged`); the edge it lies on is recorded Sampled owing `Owed::CoincidentRange` (tag 47, `surface::surface::coincident_drop`); an edge also placed through a foot owes both. `contact::ve` places a vertex on an edge that is a conic arc held as one rational quadratic span through the edge's foot (the pin's `drop_point`), owing `NurbsEdgeFoot`; a vertex on any other curved NURBS edge is refused at the edge as before. A defect from stage 4 after such a point, and the end of the budget after a sampled range, is refused `nurbs` at the edge (`interferences`, `Interference::after_feet` and `FaceFace::after_feet`).
+- Not built, measured and kept off-repo: the lift of every `ve` foot and `spread_end`'s, and a graze stretch for a box at the floor. Lifting every `ve` foot made booleans/1140, sweeps/1140, 13462#16 and 1391 refuse later and cost 2x to 2700x main (1391: 570M to 170G; sweeps/1140: 0.89G to 2348G): they run on to the floor box that refuses them. The exact test that keeps them at main's cost is the shape of the edge the foot lies on (a single rational quadratic span: 3936's; 1391's edges are non-rational, 13462's have 31 points) and the curve kind of the range (booleans/1140 and sweeps/1140 answer a NURBS curve lying whole on the patch).
 
-**Rows (main e3f0a571 against this branch; instructions:u, one filtered `booleans_corpus_progress` call each, perf, no pin build).**
+**Cost (instructions:u, `cpu_core`, one pinned core, best of 2; main c92ecba8 against this branch).**
 
 | Row | main | branch | Outcome |
 |---|---|---|---|
-| sweeps/3936 | 0.508e9 | 2.293e9 | `nurbs` to built sampled; volume and area equal the pin's (26094.555949380, 5587.869654410) |
-| 4829 | 3.441e9 | 3.432e9 | `nurbs` to `ssi_pair` (the range answer; PT13's pair) |
-| 1140 booleans#6 | 7.518e9 | 11.744e9 | `nurbs`, a later site |
-| sweeps/1140 | 0.853e9 | 3.171e9 | `nurbs`, a later site |
-| 13462 (#9 built, #16) | 1.685e9 | 3.724e9 | #16 `nurbs`, a later site |
-| 1391 | 0.543e9 | 1.895e9 | `nurbs`, a later site (the floor) |
-| 4726 | 50.89e9 | 50.23e9 | `nurbs`, unchanged |
-| 968-90deg | 202.9e9 | 136.2e9 | `nurbs`, unchanged (the refusal is the imprint's) |
-| ladder 011 | 19.836e9 | 19.826e9 | `nurbs`, unchanged |
+| sweeps/3936 | 544.56M | 2309.4M | `nurbs` to built sampled; volume and area equal the pin's (26094.555949380, 5587.869654410) |
+| booleans/1140 | 5792.81M | 5792.66M | `nurbs`, as main |
+| sweeps/1140 | 875.358M | 875.362M | `nurbs`, as main |
+| 13462 (#9 built, #16) | 1667.00M | 1666.95M | #16 `nurbs`, as main |
+| 1391 | 570.186M | 570.191M | `nurbs`, as main |
+| 4829 | 3128.27M | 3457.47M | `nurbs` to `ssi_pair` (PT13's pair): +10.5%, the stage before the refusal |
 
-The whole group (`booleans_corpus_progress`, 375 calls, unfiltered, perf `instructions:u` summed over the two core types, which perf scales): 18.73e12 on main, 17.52e12 here (the scaling makes the totals good to a few percent; the rows above are exact). Outcomes: built sampled 24 to 25, `unsupported nurbs` 9 to 7, `ssi_pair` 9 to 10; the count file moves two lines and no other.
+**3936 against the pin** (op only: the run with the volume and area skipped, less the run that also skips the op; both sides, best of 3, pinned core; the pin by the recorder, `record --all booleans`, filtered to the case). scx 1694.0M, pin 648.2M: 2.61x, over the 1.5x guard. The new code is a small part of it (about 22 + 60 Newton feet per range, six ranges); the bulk is the certified interval work of stages 3 to 5 on the NURBS tube.
 
-The four rows that stay `nurbs` cost more because the `ve` foot now lets them reach the floor box that refuses them (BO41 measured the same: `ve` moves no row alone). No row is worse.
+**What the other rows need.** 1140 booleans#6, sweeps/1140, 13462#16, 1391: a curve lying along a curved patch edge or in a flat patch's plane, then PT13's surface pair; 4829: PT13's pair, then the pin's trim of the dropped range to the patch; 4726 and 968-90deg: BO40b's traced refit and the loops defect after `imprint_loops`; ladder 011: a defect after a foot in stages 5-7. The range is sampled: a short stretch off the surface between two stations is not seen (`Owed::CoincidentRange`).
 
-**What the other rows need.**
-- 1140 booleans#6, sweeps/1140, 13462#16, 1391: a curve lying along a curved patch edge or in a flat NURBS patch's plane, stopping at a floor box. The graze stretch above answers it; what stops them after it is the surface pair (`ssi_pair`), PT13's.
-- 4829: PT13's pair, then the pin's trim of the dropped range to the patch.
-- 4726 and 968-90deg: BO40b's traced refit and the loops defect after `imprint_loops`; ladder 011: a defect after a foot in stages 5-7, unmeasured past it.
-- The range is sampled: a short stretch off the surface between two stations is not seen (`Owed::CoincidentRange`); the certificate is a bound of the curve's distance from the surface over each stretch, and none off it between stations.
-
-**PM1-4-d rows covered.** #22970 (two bodies touching at one point of a cylinder's rim intersect to nothing) and #23465 (a through cut with joints rounded to 9 decimals builds on an end face): both already hold in scx's architecture (the pin's fixes patch its proto-topology edge relation and ray best-hit choice, which scx does not have); the scenarios are `scx-boolean` `tests/pm14_boolean.rs`, both passing on the closed forms.
+**PM1-4-d rows covered.** #22970 (two bodies touching at one point of a cylinder's rim intersect to nothing) and #23465 (a through cut with joints rounded to 9 decimals builds on an end face): both already hold in scx's architecture (the pin's fixes patch its proto-topology edge relation and ray best-hit choice, which scx does not have); the scenarios are `scx-boolean` `tests/pm14_boolean.rs`, passing on the closed forms.

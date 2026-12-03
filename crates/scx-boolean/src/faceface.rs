@@ -2397,11 +2397,13 @@ fn spread_end(
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };
-                // The foot only judges whether the dip runs unbroken (a yes is refused as
-                // `TouchSpread`, never built), so it owes nothing here (80 `BO23m`).
+                // A point on a curved NURBS edge is not read here yet: refused at the edge,
+                // as before (80 `BO23k` as built).
                 let Some(EdgeFoot {
                     t: tp, distance: d, ..
                 }) = edge_foot(ed, side, p, reach, budget, stop)?
+                    .map(|f| f.certified(edge, side))
+                    .transpose()?
                 else {
                     continue;
                 };

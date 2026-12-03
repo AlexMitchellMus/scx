@@ -274,6 +274,12 @@ fn intersect_core(
         return Ok((Vec::new(), false));
     };
     search.floor = FLOOR_TOLS * fine.min(tol);
+    // Only an analytic curve on a rational surface (a conic-swept patch, as a revolve or a
+    // loft of arcs gives) is answered by its stretches: a NURBS curve's, or a polynomial
+    // patch's (a fillet net), is left undecided as before, since the pin trims the drop of
+    // those through machinery that is not ported and the rows that hold them run on to
+    // refusals at many times the work (80 `BO23m`).
+    let ranged = ranged && !matches!(c, Curve::Nurbs(_)) && n.weights().is_some();
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     if !is_line(c) && search.coincident(budget)? {
