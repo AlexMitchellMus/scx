@@ -29,6 +29,9 @@
 //! [`run_on`]), as the pin's run-out rail runs to its crossing with the extended edge use. A
 //! side that falls to a least value inside the scan and rises again without changing sign is
 //! a rail touching `e_k`: the least (golden section) is its end, kept by the same reach.
+//! Where that least lies inside `e_k`'s interval but farther than the reach, the edge dips
+//! away from the rail short of it: the rail ends there, the crest, and the round is capped
+//! past the vertex ([`FaceEnd::Crest`](crate::FaceEnd::Crest), row NG4, #23675).
 //!
 //! The vertex's other edges then re-end at the rails' ends and `F` takes the cut, as for any
 //! cut by an end face ([`crate::insert`]): nothing new is written there.
@@ -195,6 +198,10 @@ pub(crate) enum Missed {
     /// The crossing, at this parameter, lies on the edge's curve past its far end (the end
     /// that is not the vertex): the end may be a spoke ([`spoke`], row `BL35s`).
     PastFar(f64),
+    /// The rail comes nearest the edge, at this parameter, short of it and inside the
+    /// edge's interval: the edge dips away from the rail there (row NG4,
+    /// [`FaceEnd::Crest`](crate::FaceEnd::Crest)).
+    Crest(f64),
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The read was stopped.
@@ -283,6 +290,7 @@ pub(crate) fn crossing(
         }
         lo = (t, g);
     }
+    let touches = hi.is_none();
     let t = match hi {
         Some((b, gb)) => {
             if gb == 0.0 {
@@ -361,6 +369,9 @@ pub(crate) fn crossing(
         _ if on <= reach => Ok((t, false)),
         // on the curve itself, past the far end
         Some(own) if own <= reach => Err(Missed::PastFar(t)),
+        // row NG4 (#23675): a rail nearest the edge inside it, short of it: the edge dips
+        // away from the rail, and the end is capped past the vertex there
+        None if touches => Err(Missed::Crest(t)),
         _ => Err(Missed::NoCrossing),
     }
 }

@@ -12,6 +12,7 @@
 
 mod common;
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeSet;
 
 use common::{class, doc, mm, one_area, plain, rel, total_area, with_cx};
@@ -22,7 +23,12 @@ use scx_make::{block, cylinder};
 use scx_num::units::Resolution;
 
 fn cube() -> (Brep, scx_make::BlockFaces) {
-    let m = block(&plain(), [mm(10.0), mm(10.0), mm(10.0)], &doc()).unwrap();
+    let m = block(
+        &plain(),
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     (m.body, m.faces)
 }
 
@@ -141,7 +147,7 @@ fn a_sheet_loses_a_face_in_place() {
 
 #[test]
 fn a_cylinders_cap_comes_away() {
-    let m = cylinder(&plain(), mm(3.0), mm(7.0), &doc()).unwrap();
+    let m = cylinder(&plain(), mm(3.0), mm(7.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let (b, f) = (m.body, m.faces);
     let r = with_cx(|cx| remove_faces(&b, &[f.top], cx)).unwrap();
     truths(&b, &[f.top], &r);
@@ -187,9 +193,13 @@ fn bad_asks_are_refused() {
     );
     // Another document's body.
     let fine = scx_brep::Document::with_resolution(Resolution::new(mm(1e-3)).unwrap());
-    let other = block(&plain(), [mm(10.0), mm(10.0), mm(10.0)], &fine)
-        .unwrap()
-        .body;
+    let other = block(
+        &plain(),
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&fine),
+    )
+    .unwrap()
+    .body;
     assert_eq!(
         with_cx(|cx| remove_faces(&other, &[f.top], cx)).unwrap_err(),
         LocalError::Refused(LocalRefusal::OtherDocument)

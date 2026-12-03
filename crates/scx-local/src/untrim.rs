@@ -260,9 +260,9 @@ pub fn untrim(
 fn face_on(
     surface: &Surface,
     natural: Extent2d,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<(Brep, FaceId), LocalError> {
-    match face(surface, &Bound::Box(natural), cx.doc) {
+    match face(surface, &Bound::Box(natural), cx) {
         Ok(made) => Ok((made.body, made.faces)),
         Err(e @ (MakeError::Refused(_) | MakeError::Unsupported(_))) => {
             Err(LocalError::Unsupported(LocalCause::Boundary(e)))

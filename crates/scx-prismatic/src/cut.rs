@@ -200,7 +200,7 @@ pub(crate) fn prism_tool(
     region: &scx_planar::Region,
     plane: &scx_num::frame::Frame,
     [from, to]: [f64; 2],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Brep, CutError> {
     scx_make::extrude(
         region,
@@ -209,7 +209,7 @@ pub(crate) fn prism_tool(
             scx_num::units::Length::from_mm(from),
             scx_num::units::Length::from_mm(to),
         ),
-        cx.doc,
+        cx,
     )
     .map(|made| made.body)
     .map_err(|e| fail(feature, Stage::Make, CutCause::Make(e)))

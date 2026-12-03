@@ -25,6 +25,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
@@ -64,35 +65,53 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 }
 
 fn ball() -> Brep {
-    sphere(&Frame::WORLD, mm(5.0), &Document::default())
-        .unwrap()
-        .body
+    sphere(
+        &Frame::WORLD,
+        mm(5.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The ball of radius 5 above `z = 0`.
 fn hemisphere() -> Brep {
     let doc = Document::default();
-    let cap = scx_make::block(&at(-6.0, -6.0, 0.0), [mm(12.0), mm(12.0), mm(6.0)], &doc)
-        .unwrap()
-        .body;
+    let cap = scx_make::block(
+        &at(-6.0, -6.0, 0.0),
+        [mm(12.0), mm(12.0), mm(6.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     op(&ball(), &cap, BooleanOp::Intersect)
 }
 
 /// A plate of radius 8 from `z = -6` to `0` with the ball of radius 5 on it.
 fn ball_on_plate() -> Brep {
     let doc = Document::default();
-    let plate = cylinder(&at(0.0, 0.0, -6.0), mm(8.0), mm(6.0), &doc)
-        .unwrap()
-        .body;
+    let plate = cylinder(
+        &at(0.0, 0.0, -6.0),
+        mm(8.0),
+        mm(6.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     op(&plate, &ball(), BooleanOp::Union)
 }
 
 /// The ball inside the cone from the origin of half angle `acos 0.6`: rim at `(4, 3)`.
 fn sector() -> Brep {
     let doc = Document::default();
-    let k = cone(&Frame::WORLD, [mm(0.0), mm(20.0 / 3.0)], mm(5.0), &doc)
-        .unwrap()
-        .body;
+    let k = cone(
+        &Frame::WORLD,
+        [mm(0.0), mm(20.0 / 3.0)],
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     op(&ball(), &k, BooleanOp::Intersect)
 }
 
@@ -105,9 +124,14 @@ fn d_prism() -> Brep {
         Segment::arc(p(0.0, 0.0), p(5.0, 0.0), p(-5.0, 0.0), Sense::Forward),
     ];
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
-        .unwrap()
-        .body
+    extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 /// The edges every sample of which `on` holds for.

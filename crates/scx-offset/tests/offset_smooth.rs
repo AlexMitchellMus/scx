@@ -6,6 +6,7 @@
 //! grown by `r`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
@@ -51,7 +52,7 @@ fn rounded_box() -> Brep {
     let b = scx_make::block(
         &Frame::WORLD,
         [30.0, 20.0, 10.0].map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;

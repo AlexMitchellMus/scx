@@ -16,6 +16,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use common::{class, doc, mm, one_area, plain, rel, total_area, with_cx};
@@ -58,7 +59,7 @@ fn square_with_hole() -> (Brep, FaceId) {
         rect([0.0, 0.0], [20.0, 20.0]),
         vec![vec![circle(10.0, 10.0, 4.0, Sense::Reversed)]],
     );
-    let m = face(&plane(), &Bound::Region(r), &doc()).unwrap();
+    let m = face(&plane(), &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
     (m.body, m.faces)
 }
 
@@ -68,7 +69,7 @@ fn disc_with_hole() -> (Brep, FaceId) {
         vec![circle(10.0, 10.0, 10.0, Sense::Forward)],
         vec![vec![circle(10.0, 10.0, 4.0, Sense::Reversed)]],
     );
-    let m = face(&plane(), &Bound::Region(r), &doc()).unwrap();
+    let m = face(&plane(), &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
     (m.body, m.faces)
 }
 
@@ -166,7 +167,13 @@ fn a_solids_face_is_copied_out_as_a_sheet() {
         rect([0.0, 0.0], [20.0, 20.0]),
         vec![vec![circle(10.0, 10.0, 4.0, Sense::Reversed)]],
     );
-    let m = extrude(&r, &plain(), Span::new(mm(0.0), mm(10.0)), &doc()).unwrap();
+    let m = extrude(
+        &r,
+        &plain(),
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let (b, top) = (m.body, m.faces.end);
     assert_eq!(class(&b), Class::Solid);
     let want_top = 400.0 - 16.0 * PI;
@@ -207,7 +214,12 @@ fn quarter_with_window() -> (Brep, FaceId, f64) {
     let (u0, u1) = (arc * 0.3, arc * 0.6);
     let window = rect([u0, 5.0], [u1, 12.0]);
     let outer = rect([0.0, 0.0], [arc, 20.0]);
-    let m = face(&cyl, &Bound::Region(region(outer, vec![window])), &doc()).unwrap();
+    let m = face(
+        &cyl,
+        &Bound::Region(region(outer, vec![window])),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     // The parameter is the pin's rational quarter arcs, proportional to the angle at the
     // quarters only: the window's area is r times its angle times its height, the angle read
     // off the surface's own points.
@@ -243,7 +255,12 @@ fn an_l_goes_back_to_the_box_of_its_loop() {
         line([um, 20.0], [0.0, 20.0]),
         line([0.0, 20.0], [0.0, 0.0]),
     ];
-    let m = face(&cyl, &Bound::Region(region(l, vec![])), &doc()).unwrap();
+    let m = face(
+        &cyl,
+        &Bound::Region(region(l, vec![])),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert!(rel(total_area(&m.body), 100.0 * PI * 0.75) < 1e-10);
     let r = run(&m.body, m.faces, Untrim::Outer { holes: Holes::All }).unwrap();
     assert!(rel(total_area(&r.done.body), 100.0 * PI) < 1e-10);
@@ -274,7 +291,7 @@ fn a_nurbs_face_goes_back_to_its_natural_domain() {
         rect([0.1, 0.1], [0.9, 0.9]),
         vec![rect([0.4, 0.4], [0.6, 0.6])],
     );
-    let m = face(&s, &Bound::Region(r), &doc()).unwrap();
+    let m = face(&s, &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
     let (b, f) = (m.body, m.faces);
     assert!(rel(total_area(&b), 400.0 * (0.64 - 0.04)) < 1e-12);
 
@@ -306,7 +323,12 @@ fn the_rest_of_the_body_is_as_it_was() {
         vec![vec![circle(10.0, 10.0, 4.0, Sense::Reversed)]],
     );
     let other = region(rect([30.0, 0.0], [40.0, 10.0]), vec![]);
-    let m = sheet(&[with_hole, other], &plain(), &doc()).unwrap();
+    let m = sheet(
+        &[with_hole, other],
+        &plain(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let (b, f, g) = (m.body, m.faces.faces[0], m.faces.faces[1]);
     let r = run(&b, f, Untrim::Holes(Holes::All)).unwrap();
     let after = &r.done.body;
@@ -349,7 +371,7 @@ fn bad_asks_are_refused() {
     let m = face(
         &plane(),
         &Bound::Region(region(rect([0.0, 0.0], [1.0, 1.0]), vec![])),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_eq!(
@@ -363,7 +385,12 @@ fn bad_asks_are_refused() {
 
 #[test]
 fn a_sheet_face_whose_boundary_is_shared_is_not_torn() {
-    let m = scx_make::block(&plain(), [mm(10.0), mm(10.0), mm(10.0)], &doc()).unwrap();
+    let m = scx_make::block(
+        &plain(),
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let open = with_cx(|cx| scx_local::remove_faces(&m.body, &[m.faces.top], cx))
         .unwrap()
         .done

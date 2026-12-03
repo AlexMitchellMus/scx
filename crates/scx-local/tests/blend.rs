@@ -7,6 +7,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, with_cx};
 use scx_brep::{Brep, FaceId};
@@ -83,7 +84,13 @@ fn extrude(
     h: f64,
 ) -> scx_make::Made<scx_make::ExtrudeFaces> {
     let region = Region::new(segs, holes, doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 /// The 10 mm cube with its vertical edge at `(10, 10)` rounded at `r`; the round is wall 2.
@@ -248,7 +255,13 @@ fn a_boss_base_torus_is_a_closed_ring_and_removing_it_restores_the_sharp_boss() 
         doc().resolution(),
     )
     .unwrap();
-    let m = scx_make::revolve(&region, &upright(), Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &upright(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let torus = wall(&m.faces.walls[0][3]);
     let chain = found(&m.body, torus);
     assert_eq!(chain.faces(), &[torus]);
@@ -289,7 +302,13 @@ fn corner(a: Point2, b: Point2, c: Point2, r: f64) -> [Segment; 1] {
 /// removes it back to `sharp` (the closed-form volume without the round).
 fn ring_case(segs: Vec<Segment>, ring: usize, sharp: f64) {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
-    let m = scx_make::revolve(&region, &upright(), Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &upright(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let torus = wall(&m.faces.walls[0][ring]);
     let chain = found(&m.body, torus);
     assert_eq!(chain.faces(), &[torus]);
@@ -400,6 +419,11 @@ fn a_nurbs_face_that_samples_agree_with_a_round_is_not_identified() {
         scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, core::f64::consts::FRAC_PI_2, 10.0)
             .unwrap();
     let net = scx_surface::Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
-    let sheet = scx_make::face(&net, &scx_make::Bound::Box(over), &doc()).unwrap();
+    let sheet = scx_make::face(
+        &net,
+        &scx_make::Bound::Box(over),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(why(&sheet.body, sheet.faces), NotAFillet::Kind);
 }

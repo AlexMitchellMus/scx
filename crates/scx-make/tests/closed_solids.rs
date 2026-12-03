@@ -13,6 +13,7 @@
 )]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -128,7 +129,12 @@ fn tetra_rings() -> Vec<Vec<usize>> {
 #[test]
 fn a_regular_tetrahedron_has_the_closed_form_volume_and_area() {
     // Edge `a = 6 sqrt 2`: volume `a^3 / (6 sqrt 2) = 72`, area `sqrt 3 a^2 = 72 sqrt 3`.
-    let made = polyhedron(&tetra(), &tetra_rings(), &Document::default()).unwrap();
+    let made = polyhedron(
+        &tetra(),
+        &tetra_rings(),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_mass(
         &made.body,
         [72.0, 72.0 * 3.0_f64.sqrt()],
@@ -162,7 +168,12 @@ fn a_cube_given_as_a_polyhedron_is_the_block() {
             vec![1, 3, 7, 5],
         ],
     );
-    let made = polyhedron(&corners, &rings, &Document::default()).unwrap();
+    let made = polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let d = hi - lo;
     assert_mass(&made.body, [d * d * d, 6.0 * d * d], 1e-12, "cube");
     assert_valid(&made.body, "cube");
@@ -173,7 +184,12 @@ fn a_cube_given_as_a_polyhedron_is_the_block() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let blk = block(&frame, [mm(d); 3], &Document::default()).unwrap();
+    let blk = block(
+        &frame,
+        [mm(d); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_eq!(made.body.faces().len(), blk.body.faces().len());
     assert_eq!(made.body.edges().len(), blk.body.edges().len());
     assert_eq!(made.body.vertices().len(), blk.body.vertices().len());
@@ -206,7 +222,12 @@ fn an_l_prism_with_a_concave_face_and_a_far_origin() {
         let j = (i + 1) % 6;
         rings.push(vec![i, j, 6 + j, 6 + i]);
     }
-    let made = polyhedron(&corners, &rings, &Document::default()).unwrap();
+    let made = polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     // The outline's edges: 20, 5, 15, 10, 5, 15 = 70 long.
     let want = [150.0 * 8.0, 2.0 * 150.0 + 70.0 * 8.0];
     let m = measure(&made.body);
@@ -228,7 +249,7 @@ fn polyhedra_that_are_not_closed_outward_solids_are_refused_by_name() {
     };
     // Too few faces for a solid.
     assert!(matches!(
-        fault(polyhedron(&c, &r[..3], &doc)),
+        fault(polyhedron(&c, &r[..3], &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Faces { count: 3 }
     ));
     // Open: a pyramid without its base.
@@ -245,7 +266,7 @@ fn polyhedra_that_are_not_closed_outward_solids_are_refused_by_name() {
         &[vec![0, 1, 4], vec![1, 2, 4], vec![2, 3, 4], vec![3, 0, 4]],
     );
     assert!(matches!(
-        fault(polyhedron(&pyramid, &sides, &doc)),
+        fault(polyhedron(&pyramid, &sides, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Open { .. }
     ));
     // Inside out: every ring reversed.
@@ -253,7 +274,7 @@ fn polyhedra_that_are_not_closed_outward_solids_are_refused_by_name() {
         .iter()
         .map(|x| x.iter().rev().copied().collect())
         .collect();
-    match fault(polyhedron(&c, &inside, &doc)) {
+    match fault(polyhedron(&c, &inside, &mut PlainCx::new().cx(&doc))) {
         PolyhedronFault::Inward { volume } => assert!((volume + 72.0).abs() < 1e-9, "{volume}"),
         other => panic!("{other:?}"),
     }
@@ -261,47 +282,47 @@ fn polyhedra_that_are_not_closed_outward_solids_are_refused_by_name() {
     let mut one = r.clone();
     one[1].reverse();
     assert!(matches!(
-        fault(polyhedron(&c, &one, &doc)),
+        fault(polyhedron(&c, &one, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::EdgeTwice { .. }
     ));
     // A corner past the end, a corner twice, a short ring.
     let mut bad = r.clone();
     bad[0] = vec![0, 1, 9];
     assert!(matches!(
-        fault(polyhedron(&c, &bad, &doc)),
+        fault(polyhedron(&c, &bad, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Index { face: 0, corner: 9 }
     ));
     bad[0] = vec![0, 1, 1];
     assert!(matches!(
-        fault(polyhedron(&c, &bad, &doc)),
+        fault(polyhedron(&c, &bad, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Ring { face: 0 }
     ));
     bad[0] = vec![0, 1];
     assert!(matches!(
-        fault(polyhedron(&c, &bad, &doc)),
+        fault(polyhedron(&c, &bad, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Ring { face: 0 }
     ));
     // Too few corners; coincident corners; an unused corner; a corner not finite.
     assert!(matches!(
-        fault(polyhedron(&c[..3], &r, &doc)),
+        fault(polyhedron(&c[..3], &r, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Corners { count: 3 }
     ));
     let mut twin = c.clone();
     twin[3] = twin[0];
     assert!(matches!(
-        fault(polyhedron(&twin, &r, &doc)),
+        fault(polyhedron(&twin, &r, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Coincident { a: 0, b: 3 }
     ));
     let mut extra = c.clone();
     extra.push(p([9.0, 9.0, 9.0]));
     assert!(matches!(
-        fault(polyhedron(&extra, &r, &doc)),
+        fault(polyhedron(&extra, &r, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::Unused { corner: 4 }
     ));
     let mut nan = c.clone();
     nan[2] = p([f64::NAN, 0.0, 0.0]);
     assert!(matches!(
-        fault(polyhedron(&nan, &r, &doc)),
+        fault(polyhedron(&nan, &r, &mut PlainCx::new().cx(&doc))),
         PolyhedronFault::NotFinite { corner: 2 }
     ));
 }
@@ -329,7 +350,10 @@ fn a_bent_face_and_two_solids_are_refused() {
             vec![3, 0, 4],
         ],
     );
-    match refusal(polyhedron(&corners, &rings, &doc), "bent") {
+    match refusal(
+        polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc)),
+        "bent",
+    ) {
         Refusal::Polyhedron(PolyhedronFault::NotPlanar { off, .. }) => {
             assert!(off > 0.05 && off < 0.5, "{off}");
         }
@@ -345,7 +369,10 @@ fn a_bent_face_and_two_solids_are_refused() {
     .to_vec();
     let rings = vec![vec![0, 1, 2], vec![0, 2, 1], vec![0, 1, 3], vec![1, 0, 3]];
     assert!(matches!(
-        refusal(polyhedron(&line, &rings, &doc), "line"),
+        refusal(
+            polyhedron(&line, &rings, &mut PlainCx::new().cx(&doc)),
+            "line"
+        ),
         Refusal::Polyhedron(PolyhedronFault::Degenerate { .. } | PolyhedronFault::EdgeTwice { .. })
     ));
     // Two tetrahedra apart.
@@ -358,7 +385,10 @@ fn a_bent_face_and_two_solids_are_refused() {
             .map(|r| r.into_iter().map(|i| i + 4).collect()),
     );
     assert!(matches!(
-        refusal(polyhedron(&both, &rings, &doc), "two"),
+        refusal(
+            polyhedron(&both, &rings, &mut PlainCx::new().cx(&doc)),
+            "two"
+        ),
         Refusal::Polyhedron(PolyhedronFault::Disconnected)
     ));
 }
@@ -420,7 +450,11 @@ fn nurbs_ball(r: f64, sz: f64, at: [f64; 3]) -> NurbsSurface<3> {
 
 #[test]
 fn a_nurbs_ball_has_the_closed_form_volume_and_area() {
-    let made = nurbs_solid(nurbs_ball(5.0, 1.0, [0.0; 3]), &Document::default()).unwrap();
+    let made = nurbs_solid(
+        nurbs_ball(5.0, 1.0, [0.0; 3]),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_mass(
         &made.body,
         [4.0 / 3.0 * PI * 125.0, 4.0 * PI * 25.0],
@@ -437,7 +471,11 @@ fn a_nurbs_ball_has_the_closed_form_volume_and_area() {
 fn a_flattened_nurbs_ball_is_the_oblate_spheroid() {
     // Six wide, three high, off the origin: the exact spheroid.
     let (a, c) = (6.0, 3.0);
-    let made = nurbs_solid(nurbs_ball(a, c / a, [2.0, -3.0, 5.0]), &Document::default()).unwrap();
+    let made = nurbs_solid(
+        nurbs_ball(a, c / a, [2.0, -3.0, 5.0]),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let e = (1.0 - c * c / (a * a)).sqrt();
     let area =
         2.0 * PI * a * a * (1.0 + (1.0 - e * e) / e * (0.5 * fmath::ln((1.0 + e) / (1.0 - e))));
@@ -454,7 +492,10 @@ type Edit<'a> = &'a dyn Fn(&mut Vec<[f64; 3]>, &mut Vec<f64>);
 #[test]
 fn surfaces_that_do_not_bound_a_ball_are_refused_by_name() {
     let doc = Document::default();
-    let fault = |s: NurbsSurface<3>| match refusal(nurbs_solid(s, &doc), "nurbs solid") {
+    let fault = |s: NurbsSurface<3>| match refusal(
+        nurbs_solid(s, &mut PlainCx::new().cx(&doc)),
+        "nurbs solid",
+    ) {
         Refusal::NurbsSolid(f) => f,
         other => panic!("{other:?}"),
     };
@@ -511,7 +552,10 @@ fn an_inside_out_nurbs_ball_is_refused_by_its_volume() {
         Some(Net::new(9, 5, ws).unwrap()),
     )
     .unwrap();
-    match refusal(nurbs_solid(inside, &Document::default()), "inside out") {
+    match refusal(
+        nurbs_solid(inside, &mut PlainCx::new().cx(&Document::default())),
+        "inside out",
+    ) {
         Refusal::NurbsSolid(NurbsSolidFault::Inward { volume }) => {
             let want = -4.0 / 3.0 * PI * 125.0;
             assert!((volume - want).abs() < 1e-3 * want.abs(), "{volume}");
@@ -611,7 +655,7 @@ fn a_cube_with_a_spheroidal_cavity_has_the_closed_form_volume_and_area() {
         [mm(20.0); 3],
         &spheroid_region(6.0, 3.0),
         &turned(),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     assert_mass(
@@ -652,7 +696,7 @@ fn cavities_of_other_turned_shapes_and_placements() {
             Vec3::new(0.0, 1.0, 0.0),
         )
         .unwrap(),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
     assert_mass(&made.body, [volume, area], 1e-9, "cylindrical cavity");
@@ -670,7 +714,7 @@ fn cavities_of_other_turned_shapes_and_placements() {
         [mm(20.0), mm(18.0), mm(16.0)],
         &spheroid_region(3.0, 5.0),
         &spin,
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
     assert_mass(
@@ -694,7 +738,13 @@ fn prolate_area(a: f64, c: f64) -> f64 {
 fn a_cavity_that_is_not_inside_the_block_or_has_holes_is_refused() {
     let doc = Document::default();
     let fault = |region: &Region, frame: &Frame| match refusal(
-        block_with_cavity(&cube_frame(), [mm(20.0); 3], region, frame, &doc),
+        block_with_cavity(
+            &cube_frame(),
+            [mm(20.0); 3],
+            region,
+            frame,
+            &mut PlainCx::new().cx(&doc),
+        ),
         "cavity",
     ) {
         Refusal::Cavity(f) => f,

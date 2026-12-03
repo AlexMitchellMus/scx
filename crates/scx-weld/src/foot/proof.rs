@@ -693,6 +693,7 @@ impl Joint<'_> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+    use scx_brep::op::PlainCx;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId, FaceId};
     use scx_curve::{Curve, Line};
@@ -732,7 +733,9 @@ mod tests {
             .collect();
         let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
         let span = Span::new(Length::ZERO, Length::from_mm(1.0));
-        extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
+        extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
     }
 
     fn joint<'a>(

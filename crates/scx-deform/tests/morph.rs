@@ -9,6 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
 use scx_check::{Contacts, contract};
@@ -83,7 +84,7 @@ fn dome(w: f64, h: f64) -> NurbsSurface<3> {
 }
 
 fn sheet(s: NurbsSurface<3>) -> (Brep, FaceId) {
-    let m = scx_make::nurbs_sheet(s, None, &Document::default()).unwrap();
+    let m = scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&Document::default())).unwrap();
     (m.body, m.faces)
 }
 

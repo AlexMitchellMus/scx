@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::TAU;
+use scx_brep::op::PlainCx;
 
 use scx_brep::Document;
 use scx_brep::op::Scratch;
@@ -49,9 +50,7 @@ fn volume_of(sections: &[Section]) -> f64 {
     let made = loft(
         sections,
         &Loft::new(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
@@ -135,9 +134,14 @@ fn a_square_revolved_a_quarter_turn_from_any_start_faces_outward_with_pappus_vol
                 from,
                 to: from + FRAC_PI_2,
             };
-            let body = revolve(&region, &level(0.0), turn, &Document::default())
-                .unwrap()
-                .body;
+            let body = revolve(
+                &region,
+                &level(0.0),
+                turn,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+            .body;
             outward(
                 &body,
                 &mut Scratch::new(),

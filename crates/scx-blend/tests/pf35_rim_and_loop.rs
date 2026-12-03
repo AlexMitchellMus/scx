@@ -16,6 +16,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -122,7 +123,7 @@ fn half_torus(a: f64, b: f64) -> Brep {
         )
         .unwrap(),
         scx_make::Turn::Full,
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body
@@ -197,7 +198,7 @@ fn box_under_overhang() -> Brep {
         )
         .unwrap(),
         [100.0, 50.0, 10.0].map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -219,9 +220,13 @@ fn box_under_overhang() -> Brep {
         [2, 3, 7, 6],
         [3, 0, 4, 7],
     ];
-    let top = scx_make::polyhedron(&corners, &rings, &Document::default())
-        .unwrap()
-        .body;
+    let top = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     with_cx(|cx| boolean(&base, &top, BooleanOp::Union, cx))
         .unwrap()
         .body

@@ -415,7 +415,7 @@ pub fn dogbone(
             &frame,
             Length::from_mm(opts.radius),
             Length::from_mm(r.height),
-            cx.doc,
+            cx,
         )
         .map_err(|e| fail(Stage::Make, DogboneCause::Make(e)))?;
         tools.push(made.body);

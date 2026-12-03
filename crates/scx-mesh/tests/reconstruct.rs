@@ -31,6 +31,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -224,7 +225,7 @@ fn tessellated(shapes: &[Vec<Vec<Seg>>], frame: &Frame, h: f64) -> (TriMesh, Vec
         start: mm(0.0),
         end: mm(h),
     };
-    let made = prism(&regions, frame, span, &doc).unwrap();
+    let made = prism(&regions, frame, span, &mut PlainCx::new().cx(&doc)).unwrap();
     let spec = TessSpec::new(mm(CHORD), doc.resolution()).unwrap();
     let t = tessellate(&made.body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let soup: Vec<[Point3; 3]> = t

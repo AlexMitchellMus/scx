@@ -16,6 +16,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide, UseGeom};
 use scx_curve::Curve2;
@@ -48,7 +49,7 @@ fn at(c: f64) -> Frame {
 }
 
 fn cube(frame: &Frame, s: f64) -> Result<Made<BlockFaces>, MakeError> {
-    block(frame, [mm(s); 3], &doc())
+    block(frame, [mm(s); 3], &mut PlainCx::new().cx(&doc()))
 }
 
 /// Faces, edges and vertices.
@@ -212,7 +213,7 @@ fn a_size_that_is_not_finite_and_above_the_resolution_is_refused_naming_it() {
         {
             let mut size = [mm(10.0); 3];
             size[i] = mm(value);
-            let e = block(&Frame::WORLD, size, &doc()).unwrap_err();
+            let e = block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc())).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Refused);
             assert_eq!(e.name(), "size");
             let MakeError::Refused(Refusal::Size {
@@ -229,7 +230,12 @@ fn a_size_that_is_not_finite_and_above_the_resolution_is_refused_naming_it() {
         }
     }
     // The first size refused is named when several are bad.
-    let e = block(&Frame::WORLD, [mm(0.0), mm(-1.0), mm(1.0)], &doc()).unwrap_err();
+    let e = block(
+        &Frame::WORLD,
+        [mm(0.0), mm(-1.0), mm(1.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
     assert!(matches!(
         e,
         MakeError::Refused(Refusal::Size {
@@ -238,19 +244,45 @@ fn a_size_that_is_not_finite_and_above_the_resolution_is_refused_naming_it() {
         })
     ));
     // Just above the resolution builds.
-    assert!(block(&Frame::WORLD, [mm(2.0 * zone.mm()); 3], &doc()).is_ok());
+    assert!(
+        block(
+            &Frame::WORLD,
+            [mm(2.0 * zone.mm()); 3],
+            &mut PlainCx::new().cx(&doc())
+        )
+        .is_ok()
+    );
 }
 
 /// The floor is the document's resolution, not a constant.
 #[test]
 fn the_size_floor_is_the_documents_resolution() {
     let coarse = Document::with_resolution(Resolution::new(mm(0.01)).unwrap());
-    let e = block(&Frame::WORLD, [mm(0.01), mm(1.0), mm(1.0)], &coarse).unwrap_err();
+    let e = block(
+        &Frame::WORLD,
+        [mm(0.01), mm(1.0), mm(1.0)],
+        &mut PlainCx::new().cx(&coarse),
+    )
+    .unwrap_err();
     assert!(matches!(e, MakeError::Refused(Refusal::Size { floor, .. }) if floor == mm(0.01)));
-    assert!(block(&Frame::WORLD, [mm(0.02), mm(1.0), mm(1.0)], &coarse).is_ok());
+    assert!(
+        block(
+            &Frame::WORLD,
+            [mm(0.02), mm(1.0), mm(1.0)],
+            &mut PlainCx::new().cx(&coarse)
+        )
+        .is_ok()
+    );
     // 5e-3 builds at the default resolution, and is refused at the coarse one.
-    assert!(block(&Frame::WORLD, [mm(5e-3); 3], &doc()).is_ok());
-    assert!(block(&Frame::WORLD, [mm(5e-3); 3], &coarse).is_err());
+    assert!(block(&Frame::WORLD, [mm(5e-3); 3], &mut PlainCx::new().cx(&doc())).is_ok());
+    assert!(
+        block(
+            &Frame::WORLD,
+            [mm(5e-3); 3],
+            &mut PlainCx::new().cx(&coarse)
+        )
+        .is_err()
+    );
 }
 
 /// A block at a rotated and shifted frame, with unequal sizes: vertex positions, face
@@ -264,7 +296,12 @@ fn a_rotated_block_matches_the_closed_form_and_its_roles() {
     )
     .unwrap();
     let (dx, dy, dz) = (3.0, 5.0, 0.75);
-    let m = block(&frame, [mm(dx), mm(dy), mm(dz)], &doc()).unwrap();
+    let m = block(
+        &frame,
+        [mm(dx), mm(dy), mm(dz)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let b = &m.body;
     assert_eq!(counts(b), (6, 12, 8));
     assert_closed_solid(b, &m.faces);
@@ -334,7 +371,12 @@ fn a_rotated_block_matches_the_closed_form_and_its_roles() {
 #[test]
 fn every_pcurve_lies_on_its_edge() {
     let frame = at(250.0);
-    let m = block(&frame, [mm(2.0), mm(3.0), mm(4.0)], &doc()).unwrap();
+    let m = block(
+        &frame,
+        [mm(2.0), mm(3.0), mm(4.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     for id in all(&m.faces) {
         let face = m.body.face(id).unwrap();
         let Surface::Plane(pl) = face.surface() else {

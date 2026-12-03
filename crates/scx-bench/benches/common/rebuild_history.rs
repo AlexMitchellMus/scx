@@ -15,6 +15,7 @@
 //! `contract`) the smallest budget limit under which the call still succeeds, found by
 //! search: that limit is the call's work.
 
+use scx_brep::op::PlainCx;
 use std::time::Instant;
 
 use scx_boolean::{BooleanOp, boolean};
@@ -143,9 +144,13 @@ pub fn work_of(mut run: impl FnMut(u64) -> bool) -> u64 {
 /// The seven steps' tools of history `p`, on `doc`.
 fn steps(p: Params, doc: Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
     let doc = &doc;
-    let body = scx_make::block(&frame([0.0; 3]), [mm(p.len), mm(80.0), mm(20.0)], doc)
-        .unwrap()
-        .body;
+    let body = scx_make::block(
+        &frame([0.0; 3]),
+        [mm(p.len), mm(80.0), mm(20.0)],
+        &mut PlainCx::new().cx(doc),
+    )
+    .unwrap()
+    .body;
     let holes = [
         ([15.0, 15.0], p.hole1),
         ([p.len - 15.0, 15.0], 4.0),
@@ -153,7 +158,7 @@ fn steps(p: Params, doc: Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
         ([p.len - 15.0, 65.0], 4.0),
     ];
     let cyl = |o: [f64; 3], r: f64, h: f64| {
-        scx_make::cylinder(&frame(o), mm(r), mm(h), doc)
+        scx_make::cylinder(&frame(o), mm(r), mm(h), &mut PlainCx::new().cx(doc))
             .unwrap()
             .body
     };
@@ -165,7 +170,7 @@ fn steps(p: Params, doc: Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
     let pocket = scx_make::block(
         &frame([8.0, 28.0, 12.0]),
         [mm(20.0), mm(24.0), mm(10.0)],
-        doc,
+        &mut PlainCx::new().cx(doc),
     )
     .unwrap()
     .body;

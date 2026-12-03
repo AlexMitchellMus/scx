@@ -22,6 +22,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -93,7 +94,7 @@ fn plate(frame: &Frame, wide: bool) -> Brep {
     block(
         &at(frame, x, -10.0, 0.0),
         [mm(w), mm(20.0), mm(4.0)],
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -102,16 +103,25 @@ fn plate(frame: &Frame, wide: bool) -> Brep {
 /// A frustum from radius 5 at height 2 to radius 2 at height 8 about `(x, 0)`: above the
 /// plate (from height 4) radius 4 to 2.
 fn cone_boss(frame: &Frame, x: f64) -> Brep {
-    cone(&at(frame, x, 0.0, 2.0), [mm(5.0), mm(2.0)], mm(6.0), &doc())
-        .unwrap()
-        .body
+    cone(
+        &at(frame, x, 0.0, 2.0),
+        [mm(5.0), mm(2.0)],
+        mm(6.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The ball of radius 5 about `(x, 0, 7)`: below the plate's top a cap of height 2.
 fn dimple_ball(frame: &Frame, x: f64) -> Brep {
-    sphere(&at(frame, x, 0.0, 7.0), mm(5.0), &doc())
-        .unwrap()
-        .body
+    sphere(
+        &at(frame, x, 0.0, 7.0),
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 const PLATE: f64 = 1600.0;
@@ -292,9 +302,14 @@ fn a_block_with_a_spherical_dimple_is_a_prism_less_a_revolution() {
 #[test]
 fn a_plate_with_a_cylinder_boss_round_trips_and_is_mixed_too() {
     for frame in frames() {
-        let boss = cylinder(&at(&frame, 0.0, 0.0, 2.0), mm(3.0), mm(6.0), &doc())
-            .unwrap()
-            .body;
+        let boss = cylinder(
+            &at(&frame, 0.0, 0.0, 2.0),
+            mm(3.0),
+            mm(6.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
         let body = op(&plate(&frame, false), &boss, BooleanOp::Union);
         let truth = PLATE + 36.0 * PI;
         // Shoulder parts take it first (R14's order); the mixed form finds it too, as two

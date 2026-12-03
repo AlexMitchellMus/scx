@@ -26,6 +26,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -297,21 +298,34 @@ fn world(o: [f64; 3]) -> Frame {
 }
 
 fn bx(lo: [f64; 3], d: [f64; 3]) -> Brep {
-    scx_make::block(&world(lo), d.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &world(lo),
+        d.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn cyl(base: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&world(base), mm(r), mm(h), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &world(base),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn ball(c: [f64; 3], r: f64) -> Brep {
-    scx_make::sphere(&world(c), mm(r), &Document::default())
-        .unwrap()
-        .body
+    scx_make::sphere(
+        &world(c),
+        mm(r),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> R<Brep> {
@@ -370,17 +384,27 @@ fn region(segs: Vec<Segment>) -> R<Region> {
 /// The prism of a polygon in the plane of `fr`, from `a` to `b` along its normal.
 fn extruded(pts: &[(f64, f64)], fr: &Frame, a: f64, b: f64) -> R<Brep> {
     let doc = Document::default();
-    scx_make::extrude(&region(poly(pts))?, fr, Span::new(mm(a), mm(b)), &doc)
-        .map(|m| m.body)
-        .map_err(|e| unsup("extrude", e))
+    scx_make::extrude(
+        &region(poly(pts))?,
+        fr,
+        Span::new(mm(a), mm(b)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| m.body)
+    .map_err(|e| unsup("extrude", e))
 }
 
 /// A part turned about the world's z from its `(rho, z)` profile; the face of each segment.
 fn turned(segs: Vec<Segment>) -> R<(Brep, Vec<Option<FaceId>>)> {
     let doc = Document::default();
     let up = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let m = scx_make::revolve(&region(segs)?, &up, Turn::Full, &doc)
-        .map_err(|e| unsup("revolve", e))?;
+    let m = scx_make::revolve(
+        &region(segs)?,
+        &up,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|e| unsup("revolve", e))?;
     let walls = m.faces.walls[0]
         .iter()
         .map(|w| match w {
@@ -1748,7 +1772,7 @@ fn removal_cases(cs: &mut Vec<Case>) {
                     &world([0.0, 0.0, z]),
                     r.map(mm),
                     mm(4.0),
-                    &Document::default(),
+                    &mut PlainCx::new().cx(&Document::default()),
                 )
                 .map(|m| m.body)
                 .map_err(|e| unsup("cone", e))
@@ -1770,7 +1794,7 @@ fn removal_cases(cs: &mut Vec<Case>) {
                 &world([0.0, 0.0, 6.0]),
                 [mm(5.0), mm(2.0)],
                 mm(4.0),
-                &Document::default(),
+                &mut PlainCx::new().cx(&Document::default()),
             )
             .map(|m| m.body)
             .map_err(|e| unsup("cone", e))?;
@@ -1936,9 +1960,14 @@ fn ring_cases(cs: &mut Vec<Case>) {
         id(G, "ring_fillet_is_removed_beside_a_toroidal_seam", ""),
         Want::vol(24.0 * PI * PI).faces(2),
         || {
-            let t = scx_make::torus(&world([0.0; 3]), mm(6.0), mm(2.0), &Document::default())
-                .map_err(|e| unsup("torus", e))?
-                .body;
+            let t = scx_make::torus(
+                &world([0.0; 3]),
+                mm(6.0),
+                mm(2.0),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .map_err(|e| unsup("torus", e))?
+            .body;
             let half = op(
                 &t,
                 &bx([-9.0, -9.0, 0.0], [18.0, 18.0, 3.0]),

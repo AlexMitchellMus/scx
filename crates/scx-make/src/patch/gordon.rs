@@ -52,6 +52,7 @@
 //! is [`PatchRefusal::PastTolerance`].
 
 use scx_brep::Document;
+use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
@@ -146,12 +147,26 @@ pub struct GordonFaces {
 pub fn gordon(
     us: &[PatchSide],
     vs: &[PatchSide],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<GordonFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = gordon_within(us, vs, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`gordon`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn gordon_within(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<GordonFaces>, PatchError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
-    let (made, fit) = surface_face(&net, accuracy, None, *doc, budget, stop)?;
+    let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
     Ok(Made {
         body: made.body,
         faces: GordonFaces {
@@ -196,10 +211,25 @@ pub fn gordon_across(
     us: &[PatchSide],
     vs: &[PatchSide],
     across: [Option<AcrossFace<'_>>; 2],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = gordon_across_within(us, vs, across, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`gordon_across`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn gordon_across_within(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    across: [Option<AcrossFace<'_>>; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<HeldGordonFaces>, PatchError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     let across = across.map(|a| a.filter(|a| a.order != EndOrder::G0));
     if across.iter().flatten().any(|a| a.order == EndOrder::G3) {
         return Err(PatchError::Unsupported(PatchUnsupported::AcrossOrder));
@@ -210,7 +240,7 @@ pub fn gordon_across(
         across,
         size: net.size()?,
     };
-    let (made, fit) = surface_face(&net, accuracy, held.then_some(&holds), *doc, budget, stop)?;
+    let (made, fit) = surface_face(&net, accuracy, held.then_some(&holds), cx, budget, stop)?;
     Ok(Made {
         body: made.body,
         faces: HeldGordonFaces {
@@ -266,7 +296,7 @@ fn surface_face(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
-    doc: Document,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<
@@ -304,7 +334,7 @@ fn surface_face(
         .ok_or(defect("the u-curves' bounds"))?
         .to_vec();
     let domain = surface.domain();
-    let made = face(&held(surface), &Bound::Box(domain), &doc)?;
+    let made = face(&held(surface), &Bound::Box(domain), cx)?;
     Ok((
         Made {
             body: made.body,
@@ -345,17 +375,29 @@ const LOFT_SAMPLES: usize = 16;
 /// [`PatchError::Compatible`] where the forms cannot be made compatible; the certificates'.
 pub fn loft_curves(
     sides: &[PatchSide],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = loft_curves_within(sides, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_curves`] under the caller's `budget`.
+pub(super) fn loft_curves_within(
+    sides: &[PatchSide],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     let (strands, v_at) = loft_strands(sides, *doc)?;
     let works: Vec<NurbsCurve<4>> = strands.iter().map(|s| s.work.clone()).collect();
     let rows = CompatibleCurves::from_curves(&works).map_err(PatchError::Compatible)?;
     let q = CROSS_DEGREE.min(strands.len() - 1);
     let skin =
         interpolate_rows(&rows, &v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
-    loft_face(&skin, &strands, &v_at, *doc, budget, stop)
+    loft_face(&skin, &strands, &v_at, cx, budget, stop)
 }
 
 /// A loft's curves in their exact forms, each turned to run as the one before, and the
@@ -427,10 +469,11 @@ pub(super) fn loft_face(
     skin: &NurbsSurface<4>,
     strands: &[Strand],
     v_at: &[f64],
-    doc: Document,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let doc = *cx.doc;
     let accuracy = target(doc)?;
     let (nu, nv) = (skin.points().nrows(), skin.points().ncols());
     let surface = from_net(
@@ -457,7 +500,7 @@ pub(super) fn loft_face(
         )?);
     }
     let domain = surface.domain();
-    let made = face(&held(surface), &Bound::Box(domain), &doc)?;
+    let made = face(&held(surface), &Bound::Box(domain), cx)?;
     Ok(Made {
         body: made.body,
         faces: LoftCurvesFaces {

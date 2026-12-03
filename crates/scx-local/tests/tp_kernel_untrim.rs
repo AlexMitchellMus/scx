@@ -12,6 +12,7 @@
 mod common;
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, one_area, plain, rel, total_area, with_cx};
 use scx_boolean::{Tool, split_faces};
@@ -45,7 +46,13 @@ fn plate() -> (Brep, FaceId) {
         .map(|&x| circle(x, 10.0, 2.0))
         .collect();
     let r = Region::new(outer, holes, doc().resolution()).unwrap();
-    let m = extrude(&r, &plain(), Span::new(mm(0.0), mm(2.0)), &doc()).unwrap();
+    let m = extrude(
+        &r,
+        &plain(),
+        Span::new(mm(0.0), mm(2.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     (m.body, m.faces.end)
 }
 
@@ -134,7 +141,7 @@ fn a_cylinder_face_cut_aslant_is_restored_to_its_span() {
     let r = 10.0;
     let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
     let bound = Bound::Box(Extent2d::from_bounds(0.0, 0.0, PI * r, 20.0).unwrap());
-    let m = face(&cyl, &bound, &doc()).unwrap();
+    let m = face(&cyl, &bound, &mut PlainCx::new().cx(&doc())).unwrap();
     assert!(rel(total_area(&m.body), 200.0 * PI) < 1e-12);
     let (cut, f) = keep_piece(
         &m.body,
@@ -165,7 +172,7 @@ fn a_cone_face_cut_aslant_is_restored_to_its_span() {
     let cone =
         Surface::Cone(Cone::new(plain(), mm(5.0), -fmath::atan(0.5), Sense::Forward).unwrap());
     let bound = Bound::Box(Extent2d::from_bounds(0.0, -10.0, 0.25, 0.0).unwrap());
-    let m = face(&cone, &bound, &doc()).unwrap();
+    let m = face(&cone, &bound, &mut PlainCx::new().cx(&doc())).unwrap();
     let slant = 1.25_f64.sqrt();
     let radii = |lo: f64, hi: f64| 5.0 * (hi - lo) - 0.25 * (hi * hi - lo * lo);
     let whole = FRAC_PI_2 * slant * radii(-10.0, 0.0);
