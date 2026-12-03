@@ -109,13 +109,14 @@ fn sound_bodies_with_tangled_polylines_mesh_closed() {
     }
 }
 
-/// Wrong bodies a blend built: a chamfer's edge crosses the plane's inner loop, and a chamfer
-/// face is a bow-tie. Their edges cross, and no chord makes a region of them.
+/// Wrong bodies a blend built: a chamfer's edge crosses the plane's inner loop, a chamfer face
+/// is a bow-tie, and a round's rail crosses the upright edge it should end on. Their edges cross, and no chord makes a region of them.
 #[test]
 fn edges_that_cross_stay_refused() {
     for text in [
         include_str!("data/wrong_loops_cross.txt"),
         include_str!("data/wrong_loop_crosses_itself.txt"),
+        include_str!("data/wrong_rail_crosses_an_upright.txt"),
     ] {
         let b = read(text);
         for scale in [1.0, 0.1] {

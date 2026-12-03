@@ -12169,3 +12169,60 @@ Builder PF821, branch `pf821`. A wrong solid: `851-fillet-arc-and-upright#3`, bu
 | `851-fillet-arc-and-upright#3`, the op alone | 711.3M | 587.6M | 2758.4M |
 | fillets | 1840.50G | 1840.36G | |
 | blend_replay | 659.82G | 659.74G | |
+
+## PF560 as built (12-03)
+
+Builder PF560, branch `pf560`. PF725 part 1 left 8 bodies of the fillets and `blend_replay` corpora refused over their face boundaries. Four now mesh, right. Four stay refused, rightly: three were wrong bodies, and one has a fault in its blend.
+
+| Body | Was | Now |
+|---|---|---|
+| `1080-fillet-notched-block-top-outline-r7#3` | `Duplicate` | 406 triangles, closed |
+| `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0_r0.5 and p1_rev1_r0.5 | `Crack` | 34 triangles each, closed |
+| `a_round_past_an_inside_round_is_refused_as_breaking_through` r25 | `Crossing` | 132 triangles, closed |
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | `Crossing` | the same: a wrong body, PF819 |
+| `report-chamfer-slanted-side-into-upright-corner#17` | `Crossing` | the same: a wrong body, PF820 |
+| `851-fillet-arc-and-upright#3` as built before PF821 | `Crossing` | the same: a wrong body. As built since PF821 it meshes closed, with or without this branch (204 triangles, one mesh) |
+| `cov-junction-tee-equal-round#3` | `Refinement` | the same: PF892, the blend's closing piece is shorter than the resolution and its rail bends |
+
+**The repair** (`scx-tess` `boundary.rs`). It runs on the polylines alone, after a face was refused and before any is meshed again, on planar faces only. The body is then meshed once more, so a refused body has at most one more meshing.
+
+- *Chords that cross.* Both segments are cut on their own curves at the crossing, at most 16 rounds (the pin's `MAX_UNTANGLE`), looking again only at the faces of the edges that changed. A pair is cut only where the two pieces of curve are proved at least the resolution apart (`Curve::proved_apart`, new, interval arithmetic). Edges that cross cannot be proved apart, so they stay `Crossing` at any chord. At the limit the first refusal stands.
+- *A vertex inside another edge.* Where one straight edge runs back along another, its end vertex goes into the other's polyline. The distance must be proved within the resolution and is added to the polyline's chord bound. Edges that only touch stay refused.
+- The points go on the edge, so both its faces, and a third one on it, get the same ones. All faces' points are read from one round and put in together, so no order matters.
+- The plan (`plan`) does the same, so it is still the whole mesh where there is one.
+
+**Where the pin differs.** It looks at every body's boundaries before meshing, takes curve points that coincide or nearly do as one node, and works on curved faces too. Here a body that meshes pays nothing. Near misses on curved faces are not mended, and no body of the two corpora needs it.
+
+**A fault on main, fixed.** A body of two cells, with a vertex exactly on another edge, came back as a success though its triangles did not meet along an edge that more than two faces use: `cracks` looked only at edges with two uses. It now checks every edge (`shared_uses`).
+
+**Meshes against main.** 536 bodies recorded on main 365ed9321. Each is meshed at a chord of 0.5% of its box diagonal, flat and with the angle bound of 0.2, whole and as a plan. Of the 535 other than 851, whose new body is compared in the table above:
+
+- 4 move, the ones in the table. Each plan is the same as its mesh.
+- 490 are the same to the bit, 12 of them refused with the same refusal. Those are PF819's, PF820's and ten window-rim bodies (PF893).
+- 41 did not finish all four within 60 s on either side. Their flat meshes were then run alone and are the same to the bit; the tee of PF892 is refused the same. **Their meshes with the angle bound, and their plans, are not compared:** `1207-fillet-bar-top-edge-after-boss-arc-round#3`, `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`, `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16`, `22186-free-caps-on-a-through-opening#0`, `22186-inside-edge-at-rounded-pocket-opening#0`, `22186-inside-round-in-a-hexagonal-socket#0`, `22186-seven-inside-edges-at-a-pocket-opening#0`, `2893-chamfer-two-distances-elliptical-rim#3`, `4332-two-distance-chamfer-of-spline-rim#3`, `a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.4999`, `a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.4999`, `a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.4999`, `a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.4999`, `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0`, `a_window_rim_round_runs_through_its_near_tangent_joins#d0`, `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.00115_concave_round`, `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.0015_concave_round`, `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.002_concave_round`, `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.003_concave_round`, `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.005_concave_round`, `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25`, `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3`, `cov-fillet-exact-oblique-plane-cone-rim-r1-5#3`, `cov-fillet-exact-oblique-plane-cylinder-rim-r2#3`, `cov-fillet-section-curvature-boss-root-r2#3`, `cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3`, `cov-junction-tee-equal-round#3`, `cov-junction-tee-oblique-round#3`, `cov-junction-tee-oblique-unequal-round#3`, `cov-junction-tee-offset-round#3`, `cov-junction-tee-unequal-round#3`, `every-block-cylinder-crease-top-edge-after-arc-round-r1#3`, `every-fillet-after-fillet-front-r3-then-vertical-r2#3`, `every-hole-top-rim-r1-curvature#3`, `fillets_17346-convex-box-top-round-r5-over-r2-corners`, `fillets_17346-pocket-floor-round-r4-over-r2-corners`, `fillets_17346-pocket-floor-round-r5-over-r2-corners`, `report-peg-front-and-concave-rounds-together-r2#5`, `report-peg-front-and-concave-rounds-together-r5#5`, `report-peg-step-front-and-concave-rounds-together-r2#5`, `report-round-branch-tube-under-flange-ledge#20`.
+
+**Areas and volumes of the four**, against the body's own. Both converge to it with the chord, and every volume is inside the mesh's stated bound.
+
+| Body | Volume | Gap at 0.5%, 0.1%, 0.02% | Area, relative gap |
+|---|---|---|---|
+| 1080 | 10584.366 | -72.7, -16.2, -3.76 | -3.0e-3, -7.3e-4, -1.6e-4 |
+| p1_rev0, p1_rev1 | 1194.581 | -3.74, -1.21, -0.349 | -1.4e-3, -5.1e-4, -1.4e-4 |
+| r25 | 5806.371 | -124, -35.3, -6.62 | -3.6e-3, -1.1e-3, -2.2e-4 |
+
+**Cost** (instructions per flat mesh, one thread, one core).
+
+| | Main | Branch | Pin, same chord | Branch / pin |
+|---|---|---|---|---|
+| the 518 bodies that mesh on both sides, together | 322.111G | 322.111G (1.00000) | | |
+| 1080 | 0.19M, refused | 6.05M | 14.21M (228 triangles) | 0.43 |
+| p1_rev0 | 0.47M, refused | 1.11M | 8.27M (106) | 0.13 |
+| p1_rev1 | 0.47M, refused | 1.11M | 8.26M (106) | 0.13 |
+| r25 | 0.34M, refused | 7.70M | 12.92M (180) | 0.60 |
+| PF819's wrong body, refused | 0.414M | 0.694M (1.67) | | |
+| PF820's wrong body, refused | 0.529M | 0.797M (1.51) | | |
+
+Of the 518, 517 are within 0.5% of main. One read 1.007 in the sweep and 1.0002 to 1.003 in three repeats, so that is noise. The pin's bodies were built by the pin, with the same volumes. The two refusals pay for trying to prove their edges apart.
+
+**Tests.** `tests/mend.rs`, six: the four bodies; a vertex at 0, 0.5 and 0.95 of the resolution is put in, at 1.05 and 10 times it is refused; near misses in closed form; orders of faces and edges; the three wrong bodies stay refused, at two chords, flat and with the angle bound. `boundary.rs` has one on the limit of rounds and `scx-curve` one on `proved_apart`. `tests/boundary.rs` `a_round_that_folds_back_across_its_edges_is_meshed_again` closes PF725's gap: with the mend across an edge turned off by hand it fails with two folds. In `tests/plan.rs`, the thin wall that a plan used to leave out now meshes, so that test asks for its whole mesh and `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` uses PF819's wrong body.
+
+**Sampled.** None: every distance is proved. Solidcore bugs: none.

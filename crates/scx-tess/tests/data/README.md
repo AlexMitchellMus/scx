@@ -11,9 +11,11 @@ corpus (`kernel_cases/fillets`, Apache-2.0). `tests/boundary.rs` and `tests/mend
 | `rail_touches_a_straight_edge.txt` | 23835-cylinder-boss-round-touches-floor-round, as built before rails were split where they touch |
 | `rails_run_along_each_other.txt` | 1080-fillet-notched-block-top-outline-r7 |
 | `rails_touch_at_a_seam.txt` | 23835-two-boss-rounds-touch-at-a-seam |
+| `round_folds_across_its_edge.txt` | `the_upright_round_runs_on_until_it_leaves_the_material`, r0.55 (solidcore's own test, not the corpus) |
 | `rounds_nearer_than_their_chords.txt` | `a_round_past_an_inside_round_is_refused_as_breaking_through`, r25 (solidcore's own test, not the corpus) |
 | `strips_rounds_leave_between.txt` | 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit |
 | `wrong_loop_crosses_itself.txt` | report-chamfer-slanted-side-into-upright-corner, a wrong body scx built |
+| `wrong_rail_crosses_an_upright.txt` | 851-fillet-arc-and-upright, the wrong body scx built before PF821 |
 | `wrong_loops_cross.txt` | cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip, a wrong body scx built |
 
 `strip_at_a_near_straight_corner.txt` is the concave round of scx's own

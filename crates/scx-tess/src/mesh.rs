@@ -22,7 +22,7 @@ const STRETCH: f64 = 4.0 * RIGID;
 /// in edge id order, then each face's interior points. Every triangle and polyline names its
 /// points by index into it, so two faces meeting at an edge share the edge's indices: a
 /// closed body gives a closed mesh (research 72 §6.2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh {
     /// The points.
     pub positions: Vec<Point3>,

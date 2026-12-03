@@ -352,6 +352,6 @@ fn a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest() {
         assert!(*f != left && *c <= mm(0.01), "{f:?}");
     }
     for &f in &mesh.face_of {
-        assert!(f != left);
+        assert_ne!(f, left);
     }
 }

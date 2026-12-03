@@ -34,6 +34,7 @@ use scx_num::predicates::orient2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 
 use crate::error::{TessDefect, TessError};
@@ -41,6 +42,9 @@ use crate::mesh::Mesh;
 
 /// The most rounds of cuts at crossings (the pin's `MAX_UNTANGLE`).
 const MEND_ROUNDS: usize = 16;
+
+/// The most steps to a common point of two curves whose chords cross.
+const MEET_STEPS: usize = 5;
 
 /// A point to put inside a segment of an edge's polyline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,7 +239,7 @@ fn faults(
     zone: Length,
     stop: &Stop,
 ) -> Result<Option<Vec<Cut>>, TessError> {
-    let mut cuts = Vec::new();
+    let mut crossings = Vec::new();
     let mut inside = Vec::new();
     for [i, j] in close(s, zone.mm()) {
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
@@ -257,7 +261,16 @@ fn faults(
         if inside.len() > before {
             continue;
         }
-        let Some(at) = crossing(a, b) else { continue };
+        if let Some(at) = crossing(a, b) {
+            // One proved to have no mend ends it, before any is proved to have one.
+            if near(a, b, at, zone) {
+                return Ok(None);
+            }
+            crossings.push((a, b, at));
+        }
+    }
+    let mut cuts = Vec::new();
+    for (a, b, at) in crossings {
         if !apart(a, b, zone, stop)? {
             return Ok(None);
         }
@@ -322,6 +335,35 @@ fn crossing(a: &Side<'_>, b: &Side<'_>) -> Option<[f64; 2]> {
     Some([(w.x * e.y - w.y * e.x) / det, (w.x * d.y - w.y * d.x) / det])
 }
 
+/// Whether a point of each piece of curve, found from where their chords cross (`at`), are
+/// proved nearer than `zone`: then [`apart`] cannot hold, and its search to its full depth about
+/// them is not made.
+fn near(a: &Side<'_>, b: &Side<'_>, at: [f64; 2], zone: Length) -> bool {
+    let start = |s: &Side<'_>, f: f64| s.over[0] + (s.over[1] - s.over[0]) * f;
+    let (mut t, mut u) = (start(a, at[0]), start(b, at[1]));
+    for _ in 0..MEET_STEPS {
+        let inside = |s: &Side<'_>, t: f64| s.over[0] <= t && t <= s.over[1];
+        if !(inside(a, t) && inside(b, u)) {
+            return false;
+        }
+        let p = a.curve.point_over(Ivl::from(t));
+        if (p - b.curve.point_over(Ivl::from(u))).norm().hi < zone.mm() {
+            return true;
+        }
+        // Newton's step to where the tangents pass nearest.
+        let (j, k) = (
+            a.curve.jet::<1>(t, Approach::Above),
+            b.curve.jet::<1>(u, Approach::Above),
+        );
+        let (d, e, w) = (j.d[0], k.d[0], k.point - j.point);
+        let (dd, de, ee) = (d.dot(d), d.dot(e), e.dot(e));
+        let det = dd * ee - de * de;
+        t += (w.dot(d) * ee - w.dot(e) * de) / det;
+        u += (w.dot(d) * de - w.dot(e) * dd) / det;
+    }
+    false
+}
+
 /// Whether the two pieces of curve are proved at least `zone` apart.
 fn apart(a: &Side<'_>, b: &Side<'_>, zone: Length, stop: &Stop) -> Result<bool, TessError> {
     let over = |s: &Side<'_>| Extent1d::new(s.over[0], s.over[1]);
@@ -341,15 +383,23 @@ fn vertex_on(on: &Side<'_>, v: u32, wire: &Mesh, zone: Length) -> Option<Cut> {
         return None;
     };
     let at = |i: u32| wire.positions.get(i as usize).copied();
+    if on.ends.contains(&v) {
+        return None;
+    }
     let p = at(v)?;
     for end in on.ends {
-        if end == v || (at(end)? - p).length() <= zone.mm() {
+        if (at(end)? - p).length() <= zone.mm() {
             return None;
         }
     }
     let [lo, hi] = on.over;
     let at = (line.closest(p).at - lo) / (hi - lo);
-    let off = off(on.curve, lo + (hi - lo) * at, p);
+    let t = lo + (hi - lo) * at;
+    // Plainly past the zone: no bound on it is within.
+    if (on.curve.point(t) - p).length() > 2.0 * zone.mm() {
+        return None;
+    }
+    let off = off(on.curve, t, p);
     (0.0 < at && at < 1.0 && off <= zone.mm()).then_some(Cut {
         line: on.line,
         segment: on.segment,
@@ -449,5 +499,45 @@ mod tests {
         let (on, l) = (&mut on, &line_of);
         assert!(!repair(&b, zone, &ids, must, on, l, idle, &Stop::new()).unwrap());
         assert_eq!(rounds, MEND_ROUNDS);
+    }
+
+    /// Chords that cross: of edges that cross, a common point is found, so no search for a
+    /// distance between them is made; of edges that do not, none is.
+    #[test]
+    fn a_crossing_of_edges_is_told_from_one_of_chords() {
+        for (text, cross) in [
+            (include_str!("../tests/data/wrong_loops_cross.txt"), true),
+            (
+                include_str!("../tests/data/wrong_loop_crosses_itself.txt"),
+                true,
+            ),
+            (
+                include_str!("../tests/data/rounds_nearer_than_their_chords.txt"),
+                false,
+            ),
+        ] {
+            let b = read_text(text, &Document::default(), Limits::default()).unwrap();
+            let bx = b.bounding_box().unwrap();
+            let chord = Length::from_mm(0.005 * (bx.max() - bx.min()).length());
+            let spec = TessSpec::new(chord, b.resolution()).unwrap();
+            let on = wire(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let line_of = lines_of(&b, &on.0);
+            let zone = spec.resolution().zone();
+            let mut seen = 0;
+            for face in b.faces() {
+                let Some(plane) = plane_of(face) else {
+                    continue;
+                };
+                let s = segments(&b, &on, &line_of, face, plane).unwrap();
+                for [i, j] in close(&s, zone.mm()) {
+                    let (p, q) = (s.get(i).unwrap(), s.get(j).unwrap());
+                    let Some(at) = crossing(p, q) else { continue };
+                    seen += 1;
+                    assert_eq!(near(p, q, at, zone), cross);
+                    assert_eq!(apart(p, q, zone, &Stop::new()).unwrap(), !cross);
+                }
+            }
+            assert!(seen > 0);
+        }
     }
 }
