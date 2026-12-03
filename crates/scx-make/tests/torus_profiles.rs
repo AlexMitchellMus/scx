@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -59,9 +60,14 @@ fn tube(r: f64, profile: Profile, turn: Turn) -> Brep {
         ],
     };
     let region = Region::new(segs, vec![], Document::default().resolution()).unwrap();
-    revolve(&region, &plain(), turn, &Document::default())
-        .unwrap()
-        .body
+    revolve(
+        &region,
+        &plain(),
+        turn,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn vol(b: &Brep) -> f64 {

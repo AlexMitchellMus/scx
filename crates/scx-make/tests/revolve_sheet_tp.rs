@@ -28,6 +28,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -129,7 +130,7 @@ fn an_arc_from_the_axis_turned_half_a_turn_is_a_lune() {
                 from: 0.3,
                 to: 0.3 + PI,
             },
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
         let a = area_of(&m.body, face_of(&m.faces.walls[0][1]));
@@ -157,7 +158,7 @@ fn a_slanted_line_turned_a_quarter_is_a_cone_strip() {
                     from,
                     to: from + FRAC_PI_2,
                 },
-                &Document::default(),
+                &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap();
             // the hypotenuse is the third segment as given
@@ -182,7 +183,13 @@ fn a_whole_circle_turned_a_whole_turn_is_a_torus_with_its_seam_in_the_profile() 
     for (name, frame) in [("plain", plain()), ("tilted", tilted())] {
         for sense in [Sense::Forward, Sense::Reversed] {
             let r = circle_region([30.0, 0.0], 3.0, sense);
-            let m = revolve(&r, &frame, Turn::Full, &Document::default()).unwrap();
+            let m = revolve(
+                &r,
+                &frame,
+                Turn::Full,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap();
             assert_eq!(m.body.faces().len(), 1, "{name} {sense:?}");
             let v = vol(&m.body);
             assert!(
@@ -239,7 +246,7 @@ fn a_round_bar_united_with_a_square_ring_has_the_swept_union_volume() {
         &circle_region([30.0, 0.0], 3.0, Sense::Forward),
         &plain(),
         Turn::Full,
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -247,7 +254,7 @@ fn a_round_bar_united_with_a_square_ring_has_the_swept_union_volume() {
         &polygon(&[[27.5, -2.5], [32.5, -2.5], [32.5, 2.5], [27.5, 2.5]]),
         &plain(),
         Turn::Full,
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -268,7 +275,7 @@ fn two_overlapping_walls_with_coplanar_ends_unite_to_the_closed_form() {
             &polygon(&[[r0, 0.0], [r1, 0.0], [r1, 60.0], [r0, 60.0]]),
             &plain(),
             Turn::Partial { from, to },
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap()
         .body
@@ -306,7 +313,7 @@ fn a_scaled_torus_less_a_ball_in_its_tube_has_the_closed_form_volume() {
             &circle_region([6.0, 0.0], 2.0, Sense::Forward),
             &frame,
             Turn::Full,
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap()
         .body;

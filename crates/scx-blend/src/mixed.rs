@@ -43,6 +43,7 @@ mod round;
 pub(crate) mod three_two;
 
 use core::fmt;
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
@@ -953,13 +954,17 @@ pub(crate) fn corner(
     let e = mixed_edges(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
     // the two patches, the pin's chamfer patches (`coons_chamfer`: L kept on X's side of
     // the wall F1), each side within the zone of its curve
-    let mut patch = |sides: &[PatchSide; 4]| -> Result<(Surface, f64), CornerError> {
-        let made =
-            coons_chamfer(sides, tolerance, &doc, budget, stop).map_err(|cause| match cause {
-                PatchError::Exhausted(x) => CornerError::Exhausted(x),
-                PatchError::Stopped => CornerError::Stopped,
-                _ => CornerError::Patch,
-            })?;
+    let patch = |sides: &[PatchSide; 4]| -> Result<(Surface, f64), CornerError> {
+        let made = coons_chamfer(
+            sides,
+            tolerance,
+            &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
+        )
+        .map_err(|cause| match cause {
+            PatchError::Exhausted(x) => CornerError::Exhausted(x),
+            PatchError::Stopped => CornerError::Stopped,
+            _ => CornerError::Patch,
+        })?;
         let mut bound = 0.0_f64;
         for side in &made.faces.sides {
             match side {

@@ -2,9 +2,10 @@
 //! [`blend_edges`]: the section blend between an edge of one sheet and an edge of another,
 //! as a one-face NURBS sheet.
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -91,10 +92,12 @@ pub fn blend_edges(
     to: BlendSide<'_>,
     stations: usize,
     crown: [f64; 2],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<EdgeBlend, SheetBlendError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     let res = doc.resolution();
     for (operand, side) in [from, to].iter().enumerate() {
         if side.body.resolution() != res {

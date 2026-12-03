@@ -57,6 +57,7 @@
 mod tangency;
 
 use std::borrow::Cow;
+use scx_brep::op::PlainCx;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{Cx, Done, Outcome, Report, Skipped};
@@ -624,19 +625,35 @@ fn place(
         .ok()
         .filter(|_| plain && convex_corners(&sides));
     let made = if let Some(four) = four {
-        coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
+        coons(
+            four,
+            &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
+        )
+        .map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
     } else {
         match continuity {
-            Continuity::G0 => n_sided(&patch, &doc, budget, stop)
-                .map(|m| (m.body, Fill::NSided, m.faces.joins, Vec::new())),
+            Continuity::G0 => n_sided(
+                &patch,
+                &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
+            )
+            .map(|m| (m.body, Fill::NSided, m.faces.joins, Vec::new())),
             Continuity::G1 => {
                 let nb = neighbours(body, runs, &edges)?;
-                n_sided_tangent(&patch, &nb, &doc, budget, stop)
-                    .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
+                n_sided_tangent(
+                    &patch,
+                    &nb,
+                    &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
+                )
+                .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
             }
             Continuity::G2 => {
                 let nb = neighbours(body, runs, &edges)?;
-                n_sided_curvature(&patch, &nb, &doc, budget, stop).map(|m| {
+                n_sided_curvature(
+                    &patch,
+                    &nb,
+                    &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
+                )
+                .map(|m| {
                     let f = m.faces;
                     (m.body, Fill::Tangent, f.tangent.fill.joins, f.outer)
                 })

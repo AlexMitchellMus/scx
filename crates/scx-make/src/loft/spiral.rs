@@ -18,8 +18,7 @@
 //! within half the tolerance ([`LoftRefusal::SpiralFit`]); and [`loft_rails`](super::loft_rails)'s
 //! own.
 
-use scx_brep::Document;
-use scx_num::budget::{Budget, Stop};
+use scx_brep::op::Cx;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::trig::Trig;
@@ -29,7 +28,7 @@ use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 
 use super::build::{Loft, LoftFaces};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::rails::loft_rails;
+use super::rails::loft_rails_within;
 use super::section::Section;
 use crate::Made;
 use crate::error::MakeError;
@@ -112,10 +111,12 @@ pub fn loft_spirals(
     spirals: &[Spiral],
     fit: RailFit,
     tolerance: Accuracy,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     let res = doc.resolution().zone().mm();
     let half = Accuracy::new(Length::from_mm(tolerance.length().mm() / 2.0)).ok_or_else(|| {
         LoftError::Refused(LoftRefusal::Tolerance {
@@ -155,5 +156,5 @@ pub fn loft_spirals(
         }
         rails.push(fitted.curve);
     }
-    loft_rails(sections, how, &rails, fit, half, doc, budget, stop)
+    loft_rails_within(sections, how, &rails, fit, half, cx, budget)
 }

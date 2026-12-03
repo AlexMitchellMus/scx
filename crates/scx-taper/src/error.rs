@@ -5,6 +5,7 @@ use core::fmt;
 
 use scx_brep::TableFull;
 use scx_curve::CurveError;
+use scx_num::budget::Stopped;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
@@ -25,6 +26,8 @@ pub enum TaperError {
     Defect(TaperDefect),
     /// A table ran out of ids.
     Full(TableFull),
+    /// The caller stopped the constructor.
+    Stopped(Stopped),
 }
 
 /// What is wrong with the input.
@@ -139,6 +142,7 @@ impl TaperError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Full(_) => ErrorKind::Exhausted,
+            Self::Stopped(e) => e.kind(),
         }
     }
 
@@ -165,6 +169,7 @@ impl TaperError {
                 TaperDefect::Plan => "Plan",
             },
             Self::Full(_) => "Full",
+            Self::Stopped(e) => e.name(),
         }
     }
 }
@@ -221,6 +226,12 @@ impl core::error::Error for TaperError {}
 impl From<scx_make::Defect> for TaperError {
     fn from(d: scx_make::Defect) -> Self {
         Self::Defect(TaperDefect::Build(d))
+    }
+}
+
+impl From<Stopped> for TaperError {
+    fn from(e: Stopped) -> Self {
+        Self::Stopped(e)
     }
 }
 

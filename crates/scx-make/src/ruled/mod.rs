@@ -38,8 +38,9 @@ mod planar;
 mod tests;
 
 use core::fmt;
+use scx_brep::op::Cx;
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
 use scx_curve::Curve;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -198,8 +199,10 @@ pub fn ruled(
     a: &RuledSide,
     b: &RuledSide,
     join: Join,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<FaceId>, RuledError> {
+    let doc = cx.doc;
+    cx.stop.check().map_err(MakeError::from)?;
     let zone = doc.resolution().zone().mm();
     for (side, which) in [(a, Which::First), (b, Which::Second)] {
         if !(side.interval.min().is_finite() && side.interval.max().is_finite()) {
@@ -213,7 +216,7 @@ pub fn ruled(
             return Err(RuledError::Refused(RuledRefusal::Closed(which)));
         }
     }
-    if let Some(made) = planar::ruled(a, b, join, *doc)? {
+    if let Some(made) = planar::ruled(a, b, join, cx)? {
         return Ok(made);
     }
     nurbs::ruled(a, b, join, *doc)

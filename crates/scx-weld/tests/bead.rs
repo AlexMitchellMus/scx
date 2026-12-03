@@ -30,6 +30,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -114,7 +115,7 @@ fn corner(alpha: f64) -> Corner {
         &region,
         &Frame::WORLD,
         Span::new(Length::ZERO, mm(LENGTH)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
     let walls = &made.faces.walls[0];
@@ -136,8 +137,8 @@ fn run(body: &Brep, joint: Joint, crown: Crown) -> Result<Bead, BeadError> {
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    bead(body, joint, crown, &cx)
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    bead(body, joint, crown, &mut cx)
 }
 
 fn joint(c: &Corner, legs: Legs) -> Joint {
@@ -389,7 +390,7 @@ fn outside_curved_joint_is_refused() {
         &region,
         &Frame::WORLD,
         Span::new(Length::ZERO, mm(10.0)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
     let rim = made
@@ -507,7 +508,7 @@ fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
             &region,
             &Frame::WORLD,
             Span::new(mm(-10.0), Length::ZERO),
-            &doc,
+            &mut PlainCx::new().cx(&doc),
         )
         .unwrap()
         .body
@@ -524,9 +525,14 @@ fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
             arc(p(-ROD, 0.0), p(ROD, 0.0)),
         ];
         let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
-        extrude(&region, &Frame::WORLD, Span::new(mm(-5.0), mm(20.0)), &doc)
-            .unwrap()
-            .body
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(-5.0), mm(20.0)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
     };
     let settings = Settings::new();
     let mut scratch = Scratch::new();

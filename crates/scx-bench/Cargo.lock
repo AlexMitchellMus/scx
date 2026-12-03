@@ -678,6 +678,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-interchange"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
@@ -891,6 +899,7 @@ version = "0.1.0"
 dependencies = [
  "scx-brep",
  "scx-curve",
+ "scx-interchange",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",

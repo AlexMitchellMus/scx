@@ -162,7 +162,7 @@ pub fn sweep_point_path(
     }
     if !segs.iter().any(|s| matches!(s, PathSeg::Bezier(_))) {
         let p = path.path(doc.resolution())?;
-        let made = scx_make::sweep(region, plane, &p, frame, &doc)?;
+        let made = scx_make::sweep(region, plane, &p, frame, cx)?;
         return Ok(Made {
             body: made.body,
             faces: PathSwept {
@@ -183,10 +183,11 @@ pub fn sweep_point_path(
             .collect()
     };
     let outer = loop_sections(region.outer().segments())?;
-    let mut body = loft(&outer, &Loft::new(), &doc, budget, cx.stop)?.body;
+    let limit = cx.settings.with_budget(budget.remaining());
+    let mut body = loft(&outer, &Loft::new(), &mut cx.under(&limit))?.body;
     for hole in region.holes() {
         let sections = loop_sections(hole.segments())?;
-        let tool = loft(&sections, &Loft::new(), &doc, budget, cx.stop)?.body;
+        let tool = loft(&sections, &Loft::new(), &mut cx.under(&limit))?.body;
         body = boolean(&body, &tool, BooleanOp::Subtract, cx)
             .map_err(PathSweepCause::Boolean)?
             .body;

@@ -432,7 +432,7 @@ pub(crate) fn concave(
         return Ok(None);
     };
     budget.charge(1)?;
-    let Ok(w) = revolve(&section, &frame, Turn::Full, doc) else {
+    let Ok(w) = revolve(&section, &frame, Turn::Full, cx) else {
         return Ok(None);
     };
     // P: E's face extruded along the axis past the round
@@ -443,7 +443,7 @@ pub(crate) fn concave(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(-r), Length::from_mm(2.0 * r));
-    let Ok(prism) = extrude(&face, &flat, span, doc) else {
+    let Ok(prism) = extrude(&face, &flat, span, cx) else {
         return Ok(None);
     };
     budget.charge(1)?;

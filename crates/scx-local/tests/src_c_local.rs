@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -63,11 +64,22 @@ fn rel(a: f64, b: f64, tol: f64) {
 }
 
 fn block(size: f64) -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&frame_at(0.0), [mm(size); 3], &Document::default()).unwrap()
+    scx_make::block(
+        &frame_at(0.0),
+        [mm(size); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
 }
 
 fn cylinder() -> scx_make::Made<scx_make::CylinderFaces> {
-    scx_make::cylinder(&frame_at(0.0), mm(5.0), mm(10.0), &Document::default()).unwrap()
+    scx_make::cylinder(
+        &frame_at(0.0),
+        mm(5.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -138,7 +150,13 @@ fn a_surface_given_its_own_changes_nothing_for_every_analytic_kind() {
             ("cylinder", m.body, m.faces.wall, PI * 25.0 * 10.0)
         },
         {
-            let m = scx_make::cone(&id, [mm(2.0), mm(1.0)], mm(3.0), &doc).unwrap();
+            let m = scx_make::cone(
+                &id,
+                [mm(2.0), mm(1.0)],
+                mm(3.0),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
             (
                 "frustum",
                 m.body,
@@ -147,7 +165,7 @@ fn a_surface_given_its_own_changes_nothing_for_every_analytic_kind() {
             )
         },
         {
-            let m = scx_make::sphere(&id, mm(1.5), &doc).unwrap();
+            let m = scx_make::sphere(&id, mm(1.5), &mut PlainCx::new().cx(&doc)).unwrap();
             (
                 "sphere",
                 m.body,
@@ -156,7 +174,7 @@ fn a_surface_given_its_own_changes_nothing_for_every_analytic_kind() {
             )
         },
         {
-            let m = scx_make::torus(&id, mm(3.0), mm(1.0), &doc).unwrap();
+            let m = scx_make::torus(&id, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc)).unwrap();
             ("torus", m.body, m.faces.face, 2.0 * PI * PI * 3.0)
         },
     ];
@@ -174,7 +192,7 @@ fn a_surface_given_its_own_changes_nothing_for_every_analytic_kind() {
 fn a_torus_given_a_wider_coaxial_torus_grows_to_it_with_the_same_topology() {
     let doc = Document::default();
     let id = frame_at(0.0);
-    let m = scx_make::torus(&id, mm(3.0), mm(1.0), &doc).unwrap();
+    let m = scx_make::torus(&id, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc)).unwrap();
     let before = counts(&m.body);
     let wider = Surface::Torus(Torus::new(id, mm(3.0), mm(1.5), Sense::Forward).unwrap());
     let done = replace(&m.body, &[(m.faces.face, wider)]).unwrap();

@@ -46,9 +46,9 @@
 //! on top of each other; a rail that misses a section, or whose parameters at the sections
 //! turn back; two rails meeting on a section; and the rail loft's refusals for its stations.
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::Document;
 use scx_curve::{Curve, CurveError, Foot};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Accuracy;
@@ -105,10 +105,12 @@ pub fn loft_rails_space(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: Accuracy,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<RailSheet>, MakeError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
     if sections.len() < 2 {
         return Err(refused(LoftRefusal::TooFewSections {

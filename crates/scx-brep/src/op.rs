@@ -55,10 +55,60 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// This context under other `settings` (a smaller budget, say): the same document, memo,
+    /// stop and trace.
+    pub fn under<'b>(&'b mut self, settings: &'b Settings) -> Cx<'b> {
+        Cx::new(
+            self.doc,
+            settings,
+            &mut *self.scratch,
+            self.stop,
+            self.trace,
+        )
+    }
+
     /// A fresh budget of the settings' limit, for one operation.
     #[must_use]
     pub const fn budget(&self) -> Budget {
         self.settings.budget()
+    }
+}
+
+/// The owned pieces of a [`Cx`] for a caller with no settings, memo or cancellation of its own:
+/// the default settings, an empty scratch, a clear stop and no trace. [`PlainCx::cx`] lends the
+/// context over a document.
+#[derive(Default)]
+#[allow(missing_debug_implementations)] // `Scratch` has no `Debug`.
+pub struct PlainCx {
+    settings: Settings,
+    scratch: Scratch,
+    stop: Stop,
+}
+
+impl PlainCx {
+    /// Fresh pieces.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fresh pieces whose settings carry a budget of `limit` units.
+    #[must_use]
+    pub fn with_budget(limit: u64) -> Self {
+        Self {
+            settings: Settings::new().with_budget(limit),
+            ..Self::default()
+        }
+    }
+
+    /// The context over `doc`.
+    pub fn cx<'a>(&'a mut self, doc: &'a Document) -> Cx<'a> {
+        Cx::new(doc, &self.settings, &mut self.scratch, &self.stop, &NoTrace)
+    }
+
+    /// The context over `doc` that polls the caller's `stop` in place of its own.
+    pub fn cx_stopping<'a>(&'a mut self, doc: &'a Document, stop: &'a Stop) -> Cx<'a> {
+        Cx::new(doc, &self.settings, &mut self.scratch, stop, &NoTrace)
     }
 }
 

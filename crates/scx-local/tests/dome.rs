@@ -20,6 +20,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
@@ -146,7 +147,7 @@ fn prism(outer: Vec<Segment>, height: f64) -> (Brep, FaceId) {
         &region(outer),
         &plain(),
         Span::new(mm(0.0), mm(height)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     (made.body, made.faces.end)
@@ -190,12 +191,17 @@ fn u_shape() -> Vec<Segment> {
 }
 
 fn the_block() -> (Brep, FaceId) {
-    let made = block(&plain(), [mm(30.0), mm(20.0), mm(10.0)], &doc()).unwrap();
+    let made = block(
+        &plain(),
+        [mm(30.0), mm(20.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     (made.body, made.faces.top)
 }
 
 fn the_cylinder() -> (Brep, FaceId, FaceId) {
-    let made = cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let made = cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     (made.body, made.faces.top, made.faces.wall)
 }
 
@@ -297,7 +303,12 @@ fn a_dome_on_a_box_top_has_a_face_per_side_and_an_edge_per_corner() {
 
 #[test]
 fn a_bottom_face_domes_downward_along_its_outward_normal() {
-    let made = block(&plain(), [mm(30.0), mm(20.0), mm(10.0)], &doc()).unwrap();
+    let made = block(
+        &plain(),
+        [mm(30.0), mm(20.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let domed = run(&made.body, made.faces.bottom, 10.0, outward()).unwrap();
     volume_is(&domed, 6000.0 + 4000.0);
     let low = domed
@@ -325,7 +336,13 @@ fn a_dome_on_a_face_with_a_hole_is_refused() {
     let outer = polygon(&[[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]]);
     let hole = vec![Segment::circle(p(15.0, 10.0), 3.0, Sense::Reversed)];
     let r = Region::new(outer, vec![hole], doc().resolution()).unwrap();
-    let made = extrude(&r, &plain(), Span::new(mm(0.0), mm(10.0)), &doc()).unwrap();
+    let made = extrude(
+        &r,
+        &plain(),
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let err = run(&made.body, made.faces.end, 4.0, outward()).err();
     assert_eq!(
         err,
@@ -434,7 +451,12 @@ fn the_cap_face_is_what_make_builds_on_its_surface_with_its_pole_edge() {
         let Surface::Nurbs(n) = cap.surface() else {
             unreachable!()
         };
-        let rebuilt = face(cap.surface(), &Bound::Box(n.domain()), &doc()).unwrap();
+        let rebuilt = face(
+            cap.surface(),
+            &Bound::Box(n.domain()),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         let sheet = &rebuilt.body;
         assert_eq!((sheet.vertices().len(), sheet.edges().len()), (3, 4));
         let poles = sheet

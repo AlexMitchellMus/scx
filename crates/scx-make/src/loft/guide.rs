@@ -32,6 +32,7 @@
 //! one banded solve per column, cheap next to the certificates. A skin of degree 1 is local,
 //! but it is only a loft of two free sections without a station.
 
+use scx_brep::op::Cx;
 use scx_brep::op::Raise;
 use scx_brep::{Document, Entity};
 use scx_num::budget::{Budget, Stop};
@@ -141,10 +142,12 @@ pub fn loft_guided(
     how: &Loft,
     guides: &dyn Guides,
     tolerance: Accuracy,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, *doc, budget, stop)?;
     guided(&plan, guides, tolerance, *doc, budget, stop)

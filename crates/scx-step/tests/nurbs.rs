@@ -16,6 +16,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -23,7 +24,7 @@ use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_curve::Curve;
 use scx_make::loft::{Loft, LoftEnd, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -63,15 +64,9 @@ fn square(h: f64, cx: f64, cy: f64) -> Vec<Segment> {
 }
 
 fn lofted(sections: &[Section], how: &Loft) -> Brep {
-    loft(
-        sections,
-        how,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .body
+    loft(sections, how, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
 }
 
 /// The square of side 10 at `z = 0` to the same square moved 6 in x at `z = 8`, square ends
@@ -298,9 +293,14 @@ fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let body = scx_make::revolve(&region, &axis, scx_make::Turn::Full, &doc)
-        .unwrap()
-        .body;
+    let body = scx_make::revolve(
+        &region,
+        &axis,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let Some(Surface::Procedural(p)) = body
         .faces()
         .map(|f| f.surface())

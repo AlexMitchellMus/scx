@@ -17,6 +17,7 @@
 
 mod common;
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 
 use common::{class, doc, mm, with_cx};
@@ -67,9 +68,14 @@ fn turned(pts: &[(f64, f64)]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc())
-        .unwrap()
-        .body
+    scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The groove's faces (inside `8 <= z <= 12`) and its two supports, lower first.
@@ -273,7 +279,7 @@ fn a_reach_on_a_closure_that_does_not_measure_it_is_unsupported() {
         &region,
         &common::plain(),
         scx_make::Span::new(mm(0.0), mm(10.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let chamfer = m.faces.walls[0][2];

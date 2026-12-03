@@ -2,6 +2,7 @@
 //! The n-sided patch: `n` bicubically blended Coons patches round a centre, written as one sheet with its inner
 //! sides shared (module docs of `patch`).
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
 use scx_brep::{
@@ -50,12 +51,11 @@ use crate::error::{Defect, MakeError};
 /// otherwise as [`super::coons`], and [`PatchUnsupported::Centre`] where a side's middle is
 /// within the zone of the centre, [`PatchUnsupported::CentrePlane`] where the middles'
 /// first harmonic spans no plane.
-pub fn n_sided(
-    sides: &[PatchSide],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Made<NSidedFaces>, PatchError> {
+pub fn n_sided(sides: &[PatchSide], cx: &mut Cx<'_>) -> Result<Made<NSidedFaces>, PatchError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     Ok(build(sides, None, *doc, budget, stop)?.made)
 }
 
@@ -75,10 +75,12 @@ pub fn n_sided(
 pub fn n_sided_tangent(
     sides: &[PatchSide],
     neighbours: &[Neighbour],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<TangentFaces>, PatchError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     Ok(tangent(sides, neighbours, *doc, budget, stop)?.0)
 }
 
@@ -98,10 +100,12 @@ pub fn n_sided_tangent(
 pub fn n_sided_curvature(
     sides: &[PatchSide],
     neighbours: &[Neighbour],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<CurvedFaces>, PatchError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     let (made, patches) = tangent(sides, neighbours, *doc, budget, stop)?;
     let n = patches.len();
     let mut outer = Vec::with_capacity(n);

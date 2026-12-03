@@ -36,11 +36,11 @@
 //! whose ends are not on the rails' starts; rails starting the opposite ways; a station where
 //! the rails come together, or run along the chord; and a tolerance not above the resolution.
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
 use scx_brep::op::Raise;
 use scx_brep::{Document, Entity, FaceId};
-use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
@@ -86,10 +86,12 @@ pub fn sweep_two_rails(
     rails: &[NurbsCurve<3>; 2],
     fit: RailFit,
     tolerance: Accuracy,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<RailSheet>, MakeError> {
+    let doc = cx.doc;
+    let mut budget = cx.budget();
+    let budget = &mut budget;
+    let stop = cx.stop;
     check_tolerance(tolerance, *doc)?;
     let res = doc.resolution().zone().mm();
     let birail = Birail::new(profile, rails, fit, res)?;

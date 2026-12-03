@@ -480,7 +480,7 @@ fn lofted(
     }
     cx.stop.check()?;
     budget.charge(1)?;
-    let Ok(lofted) = loft(&sections, &Loft::new(), cx.doc, budget, cx.stop) else {
+    let Ok(lofted) = loft(&sections, &Loft::new(), cx) else {
         return Ok(None);
     };
     Ok(Some((lofted, all, middle)))
@@ -548,7 +548,7 @@ fn end_plane(body: &Brep, v: VertexId, chain_faces: &[FaceId], keep: Point3) -> 
 
 /// The slab kept by both cuts about the points `all`: a hexahedron whose four sides run
 /// along the line between the cuts' sides, padded past the points.
-fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &Cx<'_>) -> Option<Brep> {
+fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
     let n = all.len().max(1) as f64;
     let centre = Point3::ORIGIN
         + all.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, p| {
@@ -608,5 +608,5 @@ fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &Cx<'_>) -> Option<Brep> {
             vec![3, 0, 4, 7],
         ],
     );
-    polyhedron(&corners, &rings, cx.doc).ok().map(|m| m.body)
+    polyhedron(&corners, &rings, cx).ok().map(|m| m.body)
 }

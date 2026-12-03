@@ -14,6 +14,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -71,9 +72,7 @@ fn to_point(sections: &[Section], apex: [f64; 3], start: LoftEnd) -> Made<LoftFa
         sections,
         Point3::new(apex[0], apex[1], apex[2]),
         start,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     assert_sound(&m.body);
@@ -87,9 +86,7 @@ fn refused(sections: &[Section], apex: [f64; 3]) -> LoftError {
         sections,
         Point3::new(apex[0], apex[1], apex[2]),
         LoftEnd::Free,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     ) {
         Err(MakeError::Loft(e)) => e,
         other => panic!("not a loft error: {other:?}"),
@@ -100,7 +97,7 @@ fn hull(section: Vec<Segment>, apex: [f64; 3]) -> Result<Made<ApexFaces>, MakeEr
     let m = loft_hull_to_point(
         &Section::new(level(0.0), section),
         Point3::new(apex[0], apex[1], apex[2]),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )?;
     assert_sound(&m.body);
     Ok(m)
@@ -110,7 +107,7 @@ fn hull_refused(section: Vec<Segment>, apex: [f64; 3]) -> LoftError {
     match loft_hull_to_point(
         &Section::new(level(0.0), section),
         Point3::new(apex[0], apex[1], apex[2]),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     ) {
         Err(MakeError::Loft(e)) => e,
         other => panic!("not a loft error: {other:?}"),
@@ -285,7 +282,7 @@ fn a_cone_beside_flat_walls_is_built() {
     let m = loft_hull_to_point(
         &Section::new(level(0.0), segs),
         Point3::new(0.0, 0.0, 30.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     assert_eq!(m.faces.walls.len(), 8);
@@ -301,7 +298,7 @@ fn a_flat_wall_that_cuts_the_cone_at_its_apex_is_built() {
     let m = loft_hull_to_point(
         &Section::new(level(0.0), half_disk(10.0)),
         Point3::new(2.0, 3.0, 12.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     assert_eq!(m.faces.walls.len(), 2);
