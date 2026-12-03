@@ -110,6 +110,26 @@ struct State {
     at: [Eval; 2],
 }
 
+impl State {
+    /// The unit tangent here, along `along`'s side; `None` where the surfaces touch.
+    fn tangent(&self, along: Vec3) -> Option<Vec3> {
+        let [a, b] = self.at;
+        let (na, nb) = (a.su.cross(a.sv), b.su.cross(b.sv));
+        let (la, lb) = (na.length(), nb.length());
+        if !(la > 0.0 && lb > 0.0) {
+            return None;
+        }
+        let d = na.cross(nb) * (1.0 / (la * lb));
+        let len = d.length();
+        // Under a thousandth of a radian between the normals: tangent surfaces.
+        if len.is_nan() || len <= 1e-3 {
+            return None;
+        }
+        let d = d * (1.0 / len);
+        Some(if d.dot(along) < 0.0 { d * -1.0 } else { d })
+    }
+}
+
 /// One surface's point and first partials.
 #[derive(Debug, Clone, Copy)]
 struct Eval {
@@ -236,24 +256,6 @@ impl Pair<'_> {
         let e = self.eval(k, uv)?;
         let ok = (e.p - q).length() <= self.tol && self.inside(k, uv);
         ok.then_some((uv, e))
-    }
-
-    /// The unit tangent at `st`, along `along`'s side; `None` where the surfaces touch.
-    fn tangent(&self, st: &State, along: Vec3) -> Option<Vec3> {
-        let [a, b] = st.at;
-        let (na, nb) = (a.su.cross(a.sv), b.su.cross(b.sv));
-        let (la, lb) = (na.length(), nb.length());
-        if !(la > 0.0 && lb > 0.0) {
-            return None;
-        }
-        let d = na.cross(nb) * (1.0 / (la * lb));
-        let len = d.length();
-        // Under a thousandth of a radian between the normals: tangent surfaces.
-        if len.is_nan() || len <= 1e-3 {
-            return None;
-        }
-        let d = d * (1.0 / len);
-        Some(if d.dot(along) < 0.0 { d * -1.0 } else { d })
     }
 
     /// The chord from `s0` to `s1` with its pcurves' middles on the cut there. `None` where
@@ -408,7 +410,7 @@ pub(crate) fn between(
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
     // A tangent end (row `BL7s`) has no direction: the march runs from the other end
     // toward it and closes on it (see [`march`]); two tangent ends decline.
-    match (pair.tangent(&start, chord), pair.tangent(&fin, chord)) {
+    match (start.tangent(chord), fin.tangent(chord)) {
         (Some(t0), Some(t1)) => {
             let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
             let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
@@ -490,7 +492,7 @@ pub(crate) fn from_tangent_end(
     }
     let start = pair.state(uv0).ok_or(Miss::Declined)?;
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
-    let reverse = match (pair.tangent(&start, chord), pair.tangent(&fin, chord)) {
+    let reverse = match (start.tangent(chord), fin.tangent(chord)) {
         (None, Some(_)) => false,
         (Some(_), None) => true,
         _ => return Err(Miss::Declined),
@@ -784,7 +786,7 @@ fn march(
     let hmax = len / 8.0;
     let mut h = len / 32.0;
     let mut cur = first;
-    let mut t = pair.tangent(&cur, chord).ok_or(Miss::Declined)?;
+    let mut t = cur.tangent(chord).ok_or(Miss::Declined)?;
     let mut rib = Rib {
         states: vec![cur],
         middles: Vec::new(),
@@ -809,7 +811,7 @@ fn march(
                 h = h.min(0.5 * to_end.length());
             }
         } else if to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 {
-            let tl = pair.tangent(&last, t).ok_or(Miss::Declined)?;
+            let tl = last.tangent(t).ok_or(Miss::Declined)?;
             let d = to_end.length();
             let landed = (|| {
                 let ra = cur.at[0].rates(t)?;
@@ -837,7 +839,7 @@ fn march(
                 Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
             ];
             let st = pair.correct(guess, cur.p + t * h, t)?;
-            let tn = pair.tangent(&st, t)?;
+            let tn = st.tangent(t)?;
             let step = (st.p - cur.p).length();
             if !(t.dot(tn) > fmath::cos(TURN) && step <= 2.0 * h && step > 0.25 * h) {
                 return None;
