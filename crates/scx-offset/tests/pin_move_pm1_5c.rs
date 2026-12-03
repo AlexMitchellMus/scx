@@ -631,3 +631,162 @@ fn notches_that_touch_overlap_or_lean_are_exact_or_refused() {
         }
     }
 }
+
+/// A drill of radius `r` from `base`, 20 long, square to z at `angle` from x about the origin.
+fn radial(base: [f64; 3], r: f64, angle: f64) -> Brep {
+    let (c, s) = (fmath::cos(angle), fmath::sin(angle));
+    let at = Frame::new(
+        Point3::new(
+            c * base[0] - s * base[1],
+            s * base[0] + c * base[1],
+            base[2],
+        ),
+        Vec3::new(c, s, 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(20.0), cx))
+        .unwrap()
+        .body
+}
+
+/// What `radial([10, y, z], r, _)` takes out of a cylinder r 20 about z: the integral over the
+/// drill's section of `sqrt(400 - (y + r sin t)^2) - 10`, by the midpoint rule in `t` (a
+/// smooth periodic integrand, so to rounding).
+fn radial_volume(y: f64, r: f64) -> f64 {
+    let n = 2000;
+    (0..n)
+        .map(|i| {
+            let t = 2.0 * PI * (f64::from(i) + 0.5) / f64::from(n);
+            let (c, s) = (r * fmath::cos(t), y + r * fmath::sin(t));
+            c * c * ((400.0 - s * s).sqrt() - 10.0)
+        })
+        .sum::<f64>()
+        * (2.0 * PI / f64::from(n))
+}
+
+/// #23106 for holes across the side: a cylinder r 20, 60 high, its rim rounded r 2, drilled
+/// square to its axis through the round alone (z 59) or across its lower rail (z 58), the top
+/// moved up 2. The round is then above z 60 and each hole comes out on the cylinder. The holes
+/// lie on the cylinder's seam, off it, with their own seam on it, and beside and above each
+/// other.
+#[test]
+fn radial_holes_into_a_rim_round_follow_the_top() {
+    let hole =
+        |z: f64, r: f64, angle: f64| (radial([10.0, 0.0, z], r, angle), radial_volume(0.0, r));
+    let cases = [
+        ("on the seam", vec![hole(59.0, 0.5, 0.0)]),
+        ("off the seam", vec![hole(59.0, 0.5, 2.0)]),
+        ("across the seam", vec![hole(59.0, 0.5, 0.01)]),
+        ("touching the seam", vec![hole(59.0, 0.5, 0.025)]),
+        (
+            "off the axis",
+            vec![(radial([10.0, 5.0, 59.0], 0.5, 1.0), radial_volume(5.0, 0.5))],
+        ),
+        ("two", vec![hole(59.0, 0.5, 0.0), hole(59.0, 0.5, 2.0)]),
+        (
+            "side by side",
+            vec![hole(59.0, 0.5, 2.0), hole(59.0, 0.5, 2.11)],
+        ),
+        (
+            "one above the other",
+            vec![hole(58.6, 0.4, 0.0), hole(59.5, 0.3, 0.0)],
+        ),
+        ("across the rail", vec![hole(58.0, 0.8, 0.0)]),
+        ("across the rail, askew", vec![hole(58.0, 0.8, 0.02)]),
+        (
+            "across the rail and above",
+            vec![hole(58.0, 0.8, 0.0), hole(59.3, 0.3, 0.0)],
+        ),
+        (
+            "across the rail and beside",
+            vec![hole(58.0, 0.8, 0.0), hole(59.0, 0.5, 2.0)],
+        ),
+    ];
+    for (what, holes) in cases {
+        let body = holes
+            .iter()
+            .fold(rim_rounded(20.0, 60.0, 2.0), |b, (d, _)| {
+                op(&b, d, BooleanOp::Subtract)
+            });
+        let want = rim_rounded_volume(20.0, 62.0, 2.0) - holes.iter().map(|h| h.1).sum::<f64>();
+        let top = flat_at(&body, 60.0);
+        for (way, b) in [("", body.clone()), (", turned", turned(&body))] {
+            let got = with_cx(|cx| offset_faces(&b, &[(top, mm(2.0))], Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{what}{way}: {e:?}"))
+                .body;
+            assert_eq!(class(&got), Class::Solid, "{what}{way}");
+            close(&format!("{what}{way}"), vol(&got), want, 1e-9);
+        }
+    }
+}
+
+/// Holes into a rim round with the top moved by `d`: the part made again at its new height, or
+/// refused. `builds` says which; the pin refuses the two marked.
+#[test]
+fn holes_into_a_rim_round_are_exact_or_refused() {
+    let side = |z: f64, r: f64, angle: f64| radial([10.0, 0.0, z], r, angle);
+    let down = |x: f64, y: f64, r: f64| cylinder([x, y, 50.0], r, 30.0);
+    let through = {
+        let at = Frame::new(Point3::new(-30.0, 0.0, 59.0), Vec3::X, Vec3::Y).unwrap();
+        with_cx(|cx| scx_make::cylinder(&at, mm(0.5), mm(60.0), cx))
+            .unwrap()
+            .body
+    };
+    let one = || vec![side(59.0, 0.5, 2.0)];
+    let cases = [
+        ("through both sides", true, 2.0, vec![through]),
+        (
+            "one drill through another",
+            true,
+            2.0,
+            vec![side(59.0, 0.5, 2.0), side(59.0, 0.5, 2.06)],
+        ),
+        (
+            "with a hole down the top's rail",
+            true,
+            2.0,
+            vec![side(59.0, 0.5, 2.0), down(17.0, 1.0, 2.0)],
+        ),
+        (
+            "across the rail, with one down the top's",
+            true,
+            2.0,
+            vec![side(58.0, 0.8, 0.0), down(8.0, 15.0, 2.0)],
+        ),
+        // the pin refuses these two
+        (
+            "across the rail off the seam",
+            false,
+            2.0,
+            vec![side(58.0, 0.8, 2.0)],
+        ),
+        (
+            "two across the rail that overlap",
+            false,
+            2.0,
+            vec![side(58.0, 0.8, 0.0), side(58.0, 0.8, 0.05)],
+        ),
+        // the new round is to be cut by a hole that does not reach its rails
+        (
+            "a hole down the round",
+            false,
+            2.0,
+            vec![down(16.6, 9.6, 0.3)],
+        ),
+        ("up less than the round", false, 0.5, one()),
+        ("down less than the round", false, -0.25, one()),
+        ("down past the hole", false, -3.0, one()),
+    ];
+    for (what, builds, d, cuts) in cases {
+        let part = |h: f64| {
+            cuts.iter().fold(rim_rounded(20.0, h, 2.0), |b, c| {
+                op(&b, c, BooleanOp::Subtract)
+            })
+        };
+        match both_ways(&part(60.0), 60.0, d) {
+            Ok(v) => close(what, v, vol(&part(60.0 + d)), 1e-9),
+            Err(e) => assert!(!builds, "{what}: {e:?}"),
+        }
+    }
+}
