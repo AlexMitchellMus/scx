@@ -973,14 +973,21 @@ impl Grid {
                     continue;
                 }
                 // The stretch cut at the cells' lines across it, then at the lattice side.
-                let (cuts, sc) = match c.axis {
-                    ParamAxis::U => (&self.vs, self.scale.1),
-                    ParamAxis::V => (&self.us, self.scale.0),
+                let (cuts, sc, length) = match c.axis {
+                    ParamAxis::U => (&self.vs, self.scale.1, self.hi.y - self.lo.y),
+                    ParamAxis::V => (&self.us, self.scale.0, self.hi.x - self.lo.x),
                 };
+                // A cut within the snap of an end is that end: a second point a rounding
+                // from it makes triangles whose centroids are one point.
+                let near = SNAP * length;
                 // Points already on the stretch (the lattice's) are stops too, so no slit
                 // passes through a point.
                 let mut stops = vec![y0];
-                stops.extend(cuts.iter().copied().filter(|&v| v > y0 && v < y1));
+                stops.extend(
+                    cuts.iter()
+                        .copied()
+                        .filter(|&v| v - y0 > near && y1 - v > near),
+                );
                 stops.extend(
                     s.uv.iter()
                         .filter(|p| c.across(**p) == c.at)
@@ -1202,8 +1209,10 @@ fn key_of(p: Point2) -> (u64, u64) {
 }
 
 /// The crossings of the line `c` by `curve` in `(lo, hi)`, pushed onto `out` (see
-/// [`Grid::crease_params`]); `None` where one could not be proved found. A piece within
-/// `tol` of the line has none: its points are moved onto it.
+/// [`Grid::crease_params`]); `None` where one could not be proved found. Neighbouring pieces
+/// within `tol` of the line are one stretch, whose points are moved onto it: it has one
+/// crossing where the curve leaves it on the other side (an inflection on the line), and none
+/// where it touches an end of `[lo, hi]`, which is a point already.
 fn crossings(
     curve: &scx_curve::Curve2,
     c: Crease,
@@ -1220,10 +1229,26 @@ fn crossings(
         x - Ivl::new(c.at, c.at)
     };
     let holds_zero = |x: Ivl| !(x.lo > 0.0 || x.hi < 0.0);
+    let f = |t: f64| c.across(curve.point(t)) - c.at;
+    let pass = |(a, b): (f64, f64), out: &mut Vec<f64>| {
+        let (fa, fb) = (f(a), f(b));
+        if a > lo && b < hi && ((fa < 0.0 && fb > 0.0) || (fa > 0.0 && fb < 0.0)) {
+            out.push(bisect(f, a, b));
+        }
+    };
+    // The stretch within `tol` so far: the pieces come in ascending order.
+    let mut stretch: Option<(f64, f64)> = None;
     let mut stack = vec![(lo, hi, 0u32)];
     while let Some((a, b, depth)) = stack.pop() {
         let g = across(curve.enclose_over(a, b));
-        if !holds_zero(g) || (g.lo >= -tol && g.hi <= tol) {
+        if g.lo >= -tol && g.hi <= tol {
+            stretch = Some((stretch.map_or(a, |s| s.0), b));
+            continue;
+        }
+        if !holds_zero(g) {
+            if let Some(s) = stretch.take() {
+                pass(s, out);
+            }
             continue;
         }
         let d = curve.enclose_jet_over(a, b).d[0];
@@ -1232,6 +1257,9 @@ fn crossings(
             ParamAxis::V => d.y,
         };
         if !holds_zero(dg) {
+            if let Some(s) = stretch.take() {
+                pass(s, out);
+            }
             let end = |t: f64| across(curve.point_over(Ivl::new(t, t)));
             let (ga, gb) = (end(a), end(b));
             if holds_zero(ga) || holds_zero(gb) {
@@ -1242,7 +1270,7 @@ fn crossings(
                         .filter_map(|(t, g)| (holds_zero(g) && t > lo && t < hi).then_some(t)),
                 );
             } else if (ga.hi < 0.0) != (gb.hi < 0.0) {
-                let t = bisect(|t| c.across(curve.point(t)) - c.at, a, b);
+                let t = bisect(f, a, b);
                 if t > lo && t < hi {
                     out.push(t);
                 }
@@ -1256,6 +1284,7 @@ fn crossings(
         stack.push((mid, b, depth + 1));
         stack.push((a, mid, depth + 1));
     }
+    // A stretch still open reaches `hi`, a point already.
     Some(())
 }
 
@@ -1338,6 +1367,95 @@ mod tests {
         assert_eq!(found(&across).unwrap(), vec![0.5]);
         let along = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
         assert_eq!(found(&along).unwrap(), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn a_cut_a_rounding_from_a_creases_end_is_that_end() {
+        // The unit square, its top vertex on the crease `u = 0.5` one rounding above the
+        // cells' last cut `v = 1`: a point there would be a twin of the vertex, and the
+        // triangles on the two would have one centroid.
+        let top = 1.0 + f64::EPSILON;
+        let net = Net::new(
+            2,
+            2,
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+        )
+        .unwrap();
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+        let spec = TessSpec::new(
+            scx_num::units::Length::from_mm(0.1),
+            scx_num::units::Resolution::default(),
+        )
+        .unwrap();
+        let grid = Grid {
+            chord: 0.1,
+            zone: 1e-6,
+            edge: None,
+            ask: spec.ask(),
+            angle: None,
+            poles: Vec::new(),
+            creases: vec![Crease {
+                axis: ParamAxis::U,
+                at: 0.5,
+            }],
+            scale: (1.0, 1.0),
+            lo: Point2::new(0.0, 0.0),
+            hi: Point2::new(1.0, 1.0),
+            delta: 0.0,
+            snapped: None,
+            us: vec![0.0, 1.0],
+            vs: vec![0.0, 0.5, 1.0],
+            m: vec![Bend::ZERO; 2],
+        };
+        let mut s = Points::default();
+        let ring = [
+            (0.0, 0.0),
+            (0.5, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.5, top),
+            (0.0, 1.0),
+        ];
+        for (i, (x, y)) in (0u32..).zip(ring) {
+            let uv = Point2::new(x, y);
+            s.push(uv, surface.point(uv), Some(i), false);
+            s.segments.push([i, (i + 1) % 6]);
+        }
+        grid.constrain(&surface, &mut s).unwrap();
+        // The crease's one inner point is the cut at `v = 0.5`.
+        assert_eq!(s.uv.get(6..), Some(&[Point2::new(0.5, 0.5)][..]));
+    }
+
+    #[test]
+    fn an_inflection_on_the_crease_is_one_crossing() {
+        // `0.5 + (t - 0.4)³`: no piece holding the root is monotone by its derivative's
+        // enclosure, yet the curve changes side there.
+        let y = |a: f64, b: f64, c: f64| 0.5 + (a - 0.4) * (b - 0.4) * (c - 0.4);
+        let pts = vec![
+            [0.0, y(0.0, 0.0, 0.0)],
+            [1.0 / 3.0, y(0.0, 0.0, 1.0)],
+            [2.0 / 3.0, y(0.0, 1.0, 1.0)],
+            [1.0, y(1.0, 1.0, 1.0)],
+        ];
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = Curve2::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+        let t = found(&c).unwrap();
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!((c.point(t[0]).y - 0.5).abs() <= 1e-9);
+    }
+
+    #[test]
+    fn a_crossing_within_the_snap_of_an_end_is_the_end() {
+        // The line crossed `1e-10` from the start, which is moved onto it.
+        let c =
+            Curve2::Line(Line2::new(Point2::new(0.0, 0.5 - 1e-10), Vec2::new(1.0, 1e-10)).unwrap());
+        assert_eq!(found(&c).unwrap(), Vec::<f64>::new());
     }
 
     #[test]
