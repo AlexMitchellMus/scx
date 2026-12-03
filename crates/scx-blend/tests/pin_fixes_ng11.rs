@@ -5,6 +5,7 @@
 //!   top edge, runs on to the box's end under the chamfer.
 //! - #24996: rounds of one radius on one chamfered edge either side of a notch (one cylinder
 //!   either side) build, apart and together.
+//! - WR-24294: rounds on the upright edges of a cavity sealed inside a block fill its corners.
 
 #![allow(
     clippy::unwrap_used,
@@ -300,5 +301,51 @@ fn rounds_either_side_of_a_notch_in_one_chamfered_edge_build() {
                 "{case}: took {took}, want {want}"
             );
         }
+    }
+}
+
+// ------------------------------------------------------------------- WR-24294
+
+/// WR-24294: rounds on the upright edges of a cavity sealed inside a block. The block
+/// [-20, 20]² x [0, 21] less the cavity [-8, 8] x [-6, 6] x [10, 20] holds 33600 - 1920 =
+/// 31680; each R2 round of a right-angled inside corner fills the corner's square less its
+/// quarter disc, (1 - π/4) 2², along the cavity's height 10. The round's faces join the
+/// cavity's shell, so the cavity stays empty and the corners it fills are material. Each
+/// round trades the cavity's upright edge for a face, two lines, two arcs and two vertices
+/// (the pin's `blend.rs` test, ported).
+#[test]
+fn rounds_on_the_upright_edges_of_a_sealed_cavity_fill_its_corners() {
+    let corners = [[-8.0, -6.0], [8.0, -6.0], [8.0, 6.0], [-8.0, 6.0]];
+    let r = 2.0;
+    let stock = block([-20.0, -20.0, 0.0], [40.0, 40.0, 21.0]);
+    let cavity = block([-8.0, -6.0, 10.0], [16.0, 12.0, 10.0]);
+    let body = with_cx(|cx| boolean(&stock, &cavity, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    assert!((vol(&body) - 31680.0).abs() < 31680.0 * 1e-12);
+    for n in [1_usize, 4] {
+        let edges: Vec<EdgeId> = corners[..n]
+            .iter()
+            .map(|&[x, y]| edge_at(&body, [x, y, 15.0]))
+            .collect();
+        let case = format!("{n} rounds");
+        let made = blended(&case, &body, edges, Size::Radius(mm(r)), Section::Circle);
+        assert_eq!(class(&made), Class::Solid, "{case}");
+        let k = f64::from(u8::try_from(n).unwrap());
+        let want = 31680.0 + k * (1.0 - PI / 4.0) * r * r * 10.0;
+        let got = vol(&made);
+        assert!(
+            (got - want).abs() < want * 1e-9,
+            "{case}: {got} against {want}"
+        );
+        assert_eq!(
+            [
+                made.faces().count(),
+                made.edges().count(),
+                made.vertices().count()
+            ],
+            [12 + n, 24 + 3 * n, 16 + 2 * n],
+            "{case}"
+        );
     }
 }
