@@ -11,7 +11,9 @@
 //! its cause, framed ([`ReadCause::Frame`], [`ReadCause::Curve`], [`ReadCause::Surface`]).
 //!
 //! Every record is canonical: `encode(decode(x)) == x` for every `x` that decodes, and
-//! `decode(encode(v)) == v` to the bit for every value the constructors and edits build.
+//! `decode(encode(v)) == v` to the bit for every value the constructors and edits build, but
+//! for the certified bounds of a blend face's net beside a rail joint: they are proved on
+//! reading, not stored, and may grow once, on the first read (`crate::blend`).
 //! Two places need care for that:
 //!
 //! - A frame's axes are read back as they are ([`Frame::from_axes`]), not normalized again

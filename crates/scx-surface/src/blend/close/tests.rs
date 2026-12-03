@@ -198,10 +198,9 @@ fn a_closed_net_reads_back_the_same() {
         .unwrap();
     let closing = |s: &super::super::SpanBound| matches!(s.proof(), SpanProof::Closing { .. });
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut closed = |fit| {
-        let run = Extent1d::new(t0, 0.1).unwrap();
+    let mut closed = |run, fit| {
         let net = b.to_nurbs(run, 1e-12, fit, &mut budget, &stop).unwrap();
-        (run, net.closed(&[close]).unwrap())
+        net.closed(&[close]).unwrap()
     };
     let check = |n: &super::super::BlendNet| {
         assert!(closing(&n.spans()[0]) && !closing(&n.spans()[n.spans().len() - 1]));
@@ -211,36 +210,33 @@ fn a_closed_net_reads_back_the_same() {
             let run = Extent1d::new(0.0, end).unwrap();
             n.edited(run, &mut budget, &stop).unwrap()
         };
-        assert_eq!(edit(0.1), *n);
-        for end in [0.03, 0.05, 0.12] {
-            let cut = edit(end);
+        let end = n.along().max();
+        assert_eq!(edit(end), *n);
+        for part in [0.3, 0.5, 1.2] {
+            let cut = edit(part * end);
             assert!(closing(&cut.spans()[0]));
             assert_eq!(super::super::net::tests::stored(&cut).unwrap(), cut);
         }
     };
-    check(&closed(NetFit::Reduce { bound: 1e-6 }).1);
-    // a tapered allowance is measured over the run less its closing piece: one that just takes
-    // a span's bound there, and over all of the run would not
-    let (run, loose) = closed(NetFit::Taper { bound: 1e-4 });
-    let (far, bound) = loose
-        .spans()
-        .iter()
-        .filter_map(|s| match s.proof() {
-            SpanProof::Certified { bound } => Some((s.along(), bound)),
-            _ => None,
+    let run = Extent1d::new(t0, 0.1).unwrap();
+    check(&closed(run, NetFit::Reduce { bound: 1e-6 }));
+    // a tapered allowance is measured over the run less its closing piece: of these bounds, the
+    // first whose net has a span allowed over that run and not over all of it
+    let run = Extent1d::new(t0, 5e-3).unwrap();
+    let n = (0..200)
+        .find_map(|k| {
+            let fit = NetFit::Taper {
+                bound: 1e-6 * scx_num::fmath::powi(0.95, k),
+            };
+            let n = closed(run, fit);
+            let only_open = n.spans().iter().any(|s| {
+                let (a, b) = (s.along().min(), s.along().max());
+                matches!(s.proof(), SpanProof::Certified { bound }
+                    if fit.allowance(1e-12, n.along(), a, b) < bound)
+            });
+            only_open.then_some(n)
         })
-        .filter(|(s, _)| s.min() > run.mid() && s.max() < run.max())
-        .max_by(|a, b| a.1.total_cmp(&b.1))
         .unwrap();
-    let share = (run.max() - far.max()) / (0.5 * run.length());
-    let fit = NetFit::Taper {
-        bound: 1e-12 + (1.002 * bound - 1e-12) / share,
-    };
-    let (_, n) = closed(fit);
-    let all = fit.allowance(1e-12, n.along(), far.min(), far.max());
-    let open = fit.allowance(1e-12, run, far.min(), far.max());
-    assert!(all < bound && bound < open, "{all:e} {bound:e} {open:e}");
-    assert!(n.spans().iter().any(|s| s.along() == far));
     check(&n);
 }
 

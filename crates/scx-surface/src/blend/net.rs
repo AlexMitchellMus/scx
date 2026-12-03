@@ -2505,6 +2505,11 @@ impl BlendNet {
     /// same allowance; its bound is that proof's. A span claimed sampled or closing carries
     /// no proof of the net and stays what it was.
     ///
+    /// Only a bound beside a rail joint may differ from the one built: the joint's box is
+    /// proved again from its middle and the bound covers both boxes. The allowance limits a
+    /// span's own bound, before its joints' share is added, here as in the build, so that
+    /// growth never refuses a net; and the joints stay as stored, so it does not add up.
+    ///
     /// # Errors
     ///
     /// [`NetError::Refused`] and [`NetError::ContactNeedsExact`] as [`Blend::to_nurbs`];

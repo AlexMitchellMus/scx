@@ -15,6 +15,10 @@
 //! the net is no function of the definition, so it is stored, as in the pin's record. Which
 //! spans are certified is stored too, but no bound: reading proves those spans against the
 //! blend again, as the pin does before the face is an operand, and the bound is that proof's.
+//! So a face read back has the net, joints and labels of the face written, to the bit, and
+//! writes the same record. Beside a rail joint a bound may be larger than the one written,
+//! once, on the first read: the joint's box is proved again from its own middle, and the
+//! bound covers both boxes. Later reads give the bound the first gave.
 
 use std::sync::Arc;
 
@@ -434,8 +438,9 @@ fn net_refused(at: usize) -> impl Fn(NetError) -> ReadError {
 /// to, the rail joints it meets, what each span claims, the net, then the placement (its
 /// three axes and translation, 12 numbers) and the two flips. The net is the blend's own,
 /// before the placement: the face's is that one mapped, the same for a face built and one
-/// read. So the face read is the face written, to the bit, however its net was made: built
-/// in one run, closed at a tangent end, widened, or sampled.
+/// read. So the face read is the face written, to the bit but for the bounds beside a joint
+/// (the module doc), however its net was made: built in one run, closed at a tangent end,
+/// widened, or sampled.
 pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
     let base = b.base();
     base.blend().put(w)?;

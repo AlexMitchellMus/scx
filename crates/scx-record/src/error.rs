@@ -278,10 +278,9 @@ impl fmt::Display for ReadCause {
             Self::Frame(_) => f.write_str("a frame record is no frame"),
             Self::Curve(_) => f.write_str("a curve record does not build"),
             Self::Surface(_) => f.write_str("a surface record does not build"),
-            Self::NotCertified { face, .. } => write!(
-                f,
-                "the stored net of face {face:?} is not proved against its definition"
-            ),
+            Self::NotCertified { .. } => {
+                f.write_str("a blend face's stored net is not proved against its definition")
+            }
             Self::Blend(_) => f.write_str("a blend record does not build"),
             Self::Section(_) => f.write_str("a blend section record does not build"),
             Self::Law(_) => f.write_str("a blend size law record does not build"),

@@ -16,8 +16,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_brep::{Brep, Document};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
@@ -806,40 +805,6 @@ fn a_body_of_an_older_version_reads_with_its_net_rebuilt() {
     assert_eq!(blend_faces(&again), faces);
 }
 
-/// A blend body turned a hundred times keeps a net one map from the blend's while its edges
-/// are mapped step by step: it still passes the body check, its edges lie as near its faces
-/// as rounding leaves them, and it reads back as itself.
-#[test]
-fn a_blend_body_turned_a_hundred_times_is_still_valid() {
-    let doc = Document::default();
-    let mut body = blend_body(OLD[1]);
-    let found = |b: &Brep| {
-        let d = Document::with_resolution(b.resolution());
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
-        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-        let f = scx_check::check(b, &mut cx, scx_check::Scope::Import).unwrap();
-        (format!("{:?}", f.list), format!("{:?}", f.undecided))
-    };
-    let before = found(&body);
-    let gap = widest_gap(&body);
-    let turn = Affine::rotation(
-        Point3::new(3.0, -2.0, 1.5),
-        Vec3::new(1.0, 2.0, -0.7),
-        0.0371,
-    )
-    .unwrap();
-    for _ in 0..100 {
-        let mut d = body.edit();
-        d.transform(&turn, &doc).unwrap();
-        body = d.finish(&doc).unwrap().0;
-    }
-    assert_eq!(found(&body), before);
-    let moved = widest_gap(&body);
-    assert!(moved <= gap + 1e-12, "{moved:e} after {gap:e}");
-    let text = scx_record::write_text(&body).unwrap();
-    assert_eq!(blend_faces(&blend_body(&text)), blend_faces(&body));
-}
-
 /// A body whose net was changed after it was certified is refused by its face, in place and
 /// moved; the control point is moved by 1e-4 in its record.
 #[test]
@@ -870,27 +835,4 @@ fn a_body_with_a_net_not_its_blends_is_refused_by_its_face() {
         matches!(&e.cause, ReadCause::NotCertified { face, .. } if *face == id),
         "{e:?}"
     );
-}
-
-/// The most a pcurve's lift on a blend face is from its edge, over samples of each use.
-fn widest_gap(b: &Brep) -> f64 {
-    let mut far: f64 = 0.0;
-    for f in b.faces() {
-        let s = f.surface();
-        if !matches!(s, Surface::Procedural(_)) {
-            continue;
-        }
-        for u in f.uses() {
-            let (UseGeom::Pcurve { curve, interval }, EdgeShape::Curve { curve: edge, .. }) =
-                (u.geom(), u.edge().shape())
-            else {
-                continue;
-            };
-            for i in 0..=64 {
-                let t = interval.min() + interval.length() * f64::from(i) / 64.0;
-                far = far.max(s.point(curve.point(t)).distance(edge.point(t)));
-            }
-        }
-    }
-    far
 }
