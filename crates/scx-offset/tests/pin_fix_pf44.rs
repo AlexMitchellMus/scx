@@ -169,8 +169,6 @@ fn a_cylinder_just_inside_a_ball_at_its_seam_is_cut_from_it() {
 /// closed with walls of 120. The hole's offset, r 235, stands 1e-4 inside the ball's, r
 /// 1080, on that sphere's seam meridian. The pin's closed form: 1989793649.4459616.
 #[test]
-#[ignore = "Open (PF611): the cut ball's inset changes topology on its curved faces \
-            (TopologyChanges, research 80 OF as built: the pin's cut ball)"]
 fn a_cut_ball_with_a_hole_just_inside_its_rim_shells_closed_to_its_closed_form() {
     let cut = op(
         &ball(1200.0),

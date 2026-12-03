@@ -290,10 +290,7 @@ const EXPECT: &[(&str, &str)] = &[
     ("apex boolean subtract", "REFUSED SsiPair"),
     ("apex boolean intersect", "REFUSED SsiPair"),
     ("cut ball with a hole near the rim", "BODY"),
-    (
-        "shell cut ball with a hole near the rim",
-        "REFUSED TopologyChanges",
-    ),
+    ("shell cut ball with a hole near the rim", "BODY"),
     ("dome on chamfered block", "TRUTH"),
     ("shell dome on chamfered block", "TRUTH"),
     // BO23k: the neck's NURBS edge foot is placed as the pin places it (Sampled), so the
