@@ -11876,3 +11876,85 @@ blend replay, Boolean, intersection and slice difftests; in their count files on
 - `bug:zero-offset-refused`.
 - `bug:oblique-g2-corner-weight`.
 - `bug:tray-fillet-volume-low`.
+
+## PF729 as built (12-03)
+
+Branch `pf729`. A body with blend faces was written as the blends' definitions only, and reading built each net again. The net built again was often not the one written, and for five bodies it could not be built at all. A record now keeps the net, and reading proves it.
+
+**Causes on main.** A face's net is the result of its history: trims, widenings, closing pieces and moves. None of that is in the definition, so building afresh gave other knots and other control points. `3779-fillet-all-spline-spans#3` read back with 37456 triangles where it had 11700. Of the bodies of the fillets and blend_replay corpora, each written plain, moved and moved many times in both encodings, 430 comparisons differed (324 and 106) and 15 reads failed. The 15 are five bodies: `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`, `cov-junction-tee-equal-round#3`, `report-peg-front-and-concave-rounds-together-r2#5` and `-r5#5`, `report-peg-step-front-and-concave-rounds-together-r2#5`. All are `Station(Undecided)` from building the net again over a closed end where the blend has no section.
+
+**The shape.**
+- *One net a face, placed once.* Every blend face keeps its base net, the one its blend was built with, and a placement. `transformed` maps the base net once by the product of the moves and not the last net again, so rounding does not build up with the number of moves.
+- *The record.* `FORMAT_VERSION` 3. Surface tag 8, `blend_net`: the blend, the tolerance, the fit, the joints, a claim for each span, the net, the placement and the flips. Histories (`scx-fates`) carry the same version and layout. Versions 1 and 2 hold tag 6, with no net: they read as before, the net built again, and are written back as version 3. A record of each is kept (`tests/data/blend_body_{1,2}.txt`).
+- *Claims, not bounds.* A span's claim is `Certified`, `Unproven` with its sampled distance and the reason, or `Closing` with its gap and sampled distance. A certified span's bound is not stored.
+- *Reading proves.* `BlendNet::from_parts` checks the structure, then `proved` runs `certify` on each certified span against the stored net and the definition: the certifier and the allowance the build uses (`decide`), at the same tolerance. The bound kept is the one just proved. There is no switch to turn this off.
+- *Refusals.* A span that fails is `NetError::NotProved` and the read is refused with `ReadCause::NotCertified`, which names the face. Parts that do not fit together are `NetError::Parts` with a `PartsCause`. No net is rebuilt in their place, and no span is taken as sampled instead.
+- *Labels.* Unproven and closing spans stay as labelled. A record cannot make a sampled span a certified one, as the claim is proved.
+
+**What a round trip keeps.** Geometry, knots, joints and labels, to the bit, and the record's own bytes. Bounds too, but for one case: a joint's box is proved again about the stored box's middle and the hull of the two is used, so a bound beside a joint can grow on the first read by what the hull adds. The joint stays as stored, so later round trips add nothing. Six comparisons of one body differ in this (`a_window_rim_round_runs_through_its_near_tangent_joins`, f8 and f9; plain, moved and moved many times): three joints, 3.75e-13, 4.32e-13 and 1.39e-13 mm. All others are equal.
+- *Can the growth make a body unreadable?* Not by its bound: `certify`'s own bound is compared with the allowance before the joint's share is added, on reading as in the build. What can still refuse is the joint's own proof, or the crossing over the hull, which is wider by about 1e-13. Both are typed. A test widens a joint's box by the station tolerance and it still proves.
+- *Content keys.* A body and its read-back copy do not get different keys by this. `scx-brep`'s content hash takes a procedural surface by its tag, and `scx-mass`'s memo key is the record's bytes, which hold no bound. `same_content` compares procedural surfaces by address, so it is false for any re-read blend face; that was so on main.
+
+**Results** (every body the fillets, blend_replay and booleans corpora build, those with blend faces moved as well: 363, 283 and 365 round trips). With PF106 merged the fillets have 373, and the branch's column is the same.
+
+| | Main | Branch |
+|---|---|---|
+| Comparisons that differ: fillets, blend_replay, booleans | 324, 106, 0 | 0, 6 (the bounds above), 0 |
+| Reads that fail | 15 (the five bodies) | 0 |
+
+- *Meshes.* The nine bodies of PF725's list read back with the mesh they have in process, and that mesh is main's.
+- *Trims and widenings.* 774 (552 and 222). None differs from main: the nets and proofs have equal hashes, and the same 19 fail, all `Station(Undecided)`. `BlendNet` no longer keeps a list of its knots, and that changes nothing in them, the closing pieces and end joints included.
+- *Sampled distance against the stated bound,* every trim that gives a net: 755, none over its bound. The worst ratio is 0.893, on `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` f17 (3.98e-8 mm sampled). In blend_replay it is 0.022.
+- *Uncertified spans of `cov-junction-tee-equal-round#3` f5.* The trims 0 to 0.7 and 0 to 1.1 have 14 each: 4 closing and 10 unproven. All are spans of the face's own net, none is made by the trim, and both trims are main's.
+- *The allowance's run.* `NetFit::Taper` measures a span's allowance along the run, and a closing piece is added after the spans are decided. `open` gives an edit and a read the run the spans were decided over. Every span it allows goes through `certify`. `a_closed_net_reads_back_the_same` fails without it in either place.
+- *Moves.* 60 bodies pass the check after 100 small rotations as they did on main, and read back so. The largest gap between a net and its edges grows by at most 1.4e-13 mm (`a_window_rim_of_two_cubics_rounds`, 5.2e-14 to 1.9e-13).
+- *What moves.* A moved blend face's net, as it is mapped once. By at most 3.4e-13 mm after one move, and 2.8e-12 after many (`cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3` f8). That is above the 1e-14 asked for: it is the rounding main built up by mapping each time, plus that of the product. No row of a count file moves. Records change by their version, and a blend face's by its layout.
+
+**A wrong net.** One that passes the proof is within its proved bound of the blend, so it is a net of the blend with that bound. An unproven or closing span is taken at the sampled distance the record states, as labelled. That is what is left of PF775.
+
+The corruption suite:
+- `a_corrupt_net_is_refused_by_name`: claims of the wrong number or kind; 250 flipped bits, where nothing panics and what reads writes itself back; every truncation refused.
+- `a_body_with_a_net_not_its_blends_is_refused_by_its_face`: a control point moved by 1e-4.
+- `a_claim_of_a_certificate_is_proved`: a point moved in any row; a sampled net called certified, refused; the same net called unproven, read as that.
+
+**The pin.** Its record holds the net and the definition (the leader, seeds, supports, radius, stated bound and map). Its reader proves the net again (`adopt` in `solidcore-convert`, `adopt_definitions` in `procedural_blend/convert.rs`) and refuses with `DefinitionNotCertified`. Faces the record names `unchecked` are adopted unproved and marked. It remembers proofs within a session (`RecertifyMemo`), so a second read of the same face skips the proof. scx does not remember them.
+
+**Cost, the corpora** (instructions, one core, best of 3, main 4e3a26ff7 against the branch with it merged).
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| mesh | 101.93G | 101.94G | 0.00% |
+| slice | 166.21G | 166.19G | -0.01% |
+| blend_replay, without the new test | 659.72G | 660.70G | +0.15% |
+| fillets | 1840.45G | 1842.21G | +0.10% |
+| booleans | 6772.94G | 6772.22G | -0.01% |
+
+**Cost, the records** (instructions for one read and one write, 891 bodies of the three corpora in binary).
+
+| Bodies | Read, main | Read, branch | Write, main | Write, branch | Bytes, main | Bytes, branch |
+|---|---|---|---|---|---|---|
+| 831 with no blend net | as main | +0.001% | as main | +0.005% | as main | the same |
+| 55 with blend nets that main can read | 1054.3G | 237.5G | 50.9M | 81.5M | 21.4M | 32.8M |
+| 5 main cannot read | refused | 3.3G to 11.2G each | | 1.5M to 5.7M each | | 0.6M to 2.3M each |
+
+- No body's write plus read is dearer than main's. The nearest is equal to 0.01% (`every-l-bracket-inside-bend-r3-curvature#3`). Proving is never dearer than main's rebuild.
+- A write costs up to 2.57 times main's and a record is up to 2.45 times the size (`every-hole-top-rim-r1-curvature#3`), as the net is now in it.
+- With no blend net the worst read is +0.16%, on a read of 0.6M. The worst write is +5.7%, which is 700 instructions on a write of 12,268.
+
+**Against the pin** (47 blend bodies of the fillets corpus, the pin's own records of them; each read is the first in its process, so its proof is made and not remembered; reading its JSON text is left out, and its sizes do not compare with a binary record).
+- 29 bodies whose pin record has a procedural surface to prove: scx 134.0G, the pin 419.6G, 0.32 times. Two are over 1.5 times: `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` 26.1G against 3.4G (7.7 times; main 35.6G) and `1207-fillet-bar-top-edge-after-boss-arc-round#3` 5.9G against 3.1G (1.9 times).
+- 18 bodies where the pin's record has no procedural surface, so it proves nothing: 7M to 26M a read. scx has blend faces there and proves them: 0.03G to 11.2G. That is the price of the proof. Main pays more, to build the nets again (where it can read them).
+- A second read in one process: the pin remembers its proofs, and all 47 bodies cost it 2M to 42M. scx proves again.
+- Writes: scx 0.15 times the pin's over the 47, at most 1.46 times.
+
+**Tests.** scx-record `blend.rs`: the first two above, `a_body_of_an_older_version_reads_with_its_net_rebuilt`, `a_net_no_rebuild_gives_back_round_trips`, `a_blend_face_without_its_net_is_rebuilt`. scx-surface: `a_claim_of_a_certificate_is_proved`, `a_stored_net_reads_back_the_same`, `a_net_that_is_not_a_blends_is_refused`, `a_stored_span_is_proved_on_its_side_of_a_spines_knot`, `a_closed_net_reads_back_the_same`, `a_face_moved_again_is_the_face_placed_once`. scx-blend `a_blend_body_turned_a_hundred_times_is_still_valid`. Difftest `a_blend_across_joints_grows_its_bounds_on_the_first_read_alone`. `a_blend_face_round_trips_as_its_definition` is now `a_blend_face_round_trips_as_its_net`; none is removed.
+
+**Left.**
+
+| Row | What is left |
+|---|---|
+| PF775 | Certificates are proved on reading, built here. Left: the sampled distances of unproven spans and the gaps of closing ones are still taken from the record |
+
+**Checks.** With main merged, PF106 included: fmt; clippy `-D warnings` on scx-surface, scx-record, scx-fates, scx-blend and scx-difftest, every target; `cargo xtask lint`; `pin-ledger --check`; nextest on the first four (1350 passed, 19 skipped); the round trips again; `t_mesh`, `t_slice`, `t_blend_replay`, `t_fillets`, `t_booleans`. The costs were taken before PF687 and PF106 were merged in.
+
+Sampled: none added. Solidcore bugs: none.

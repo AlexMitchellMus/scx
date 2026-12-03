@@ -6,8 +6,10 @@
 //! ([`BlendNet`]): a point, a jet and an enclosure read the net, so they are exact on the
 //! surface the face carries; the definition (the blend, the run, the tolerance) says what
 //! the net stands for, and [`BlendSurface::bound`] how far it is from it. Reversing reverses
-//! the net exactly; an affine map applies to its control points and grows the bound by the
-//! map's norm and the mapped points' rounding (as [`super::InVolume`]); continuing it along
+//! the net exactly; an affine map joins the placement, which is applied to the blend's net
+//! once, however many maps made it, and grows the bound by its norm and the mapped points'
+//! rounding (as [`super::InVolume`]), so the face is a function of the net, the placement
+//! and the flips and a record of those reads back as the same face; continuing it along
 //! `u` is an edit of the net, which certifies only the spans it adds.
 
 use std::sync::Arc;
@@ -41,15 +43,7 @@ pub struct BlendSurface {
 
 impl From<BlendNet> for BlendSurface {
     fn from(base: BlendNet) -> Self {
-        let bound = base.bound().unwrap_or(f64::INFINITY);
-        let net = Arc::new(base.net().clone());
-        Self {
-            base: Arc::new(base),
-            place: Affine::IDENTITY,
-            flip: [false, false],
-            net,
-            bound,
-        }
+        Self::unplaced(Arc::new(base))
     }
 }
 
@@ -61,17 +55,39 @@ impl BlendSurface {
     ///
     /// Those of [`BlendSurface::transformed`].
     pub fn placed(base: BlendNet, place: &Affine, flip: [bool; 2]) -> Result<Self, SurfaceError> {
-        let mut s = Self::from(base);
+        Self::of(Arc::new(base), place, flip)
+    }
+
+    fn unplaced(base: Arc<BlendNet>) -> Self {
+        Self {
+            place: Affine::IDENTITY,
+            flip: [false, false],
+            net: Arc::new(base.net().clone()),
+            bound: base.bound().unwrap_or(f64::INFINITY),
+            base,
+        }
+    }
+
+    fn of(base: Arc<BlendNet>, place: &Affine, flip: [bool; 2]) -> Result<Self, SurfaceError> {
+        let mut s = Self::unplaced(base);
         for (axis, f) in [ParamAxis::U, ParamAxis::V].into_iter().zip(flip) {
             if f {
                 s = s.reversed(axis);
             }
         }
         if *place == Affine::IDENTITY {
-            Ok(s)
-        } else {
-            s.transformed(place)
+            return Ok(s);
         }
+        // `mapped_net` refuses a bound that is not finite, so an unproven net's is mapped
+        // as 0 (for the points' rounding check) and stays infinite.
+        let proven = s.bound.is_finite();
+        let (net, grown) = mapped_net(&s.net, if proven { s.bound } else { 0.0 }, place)?;
+        Ok(Self {
+            place: *place,
+            net: Arc::new(net),
+            bound: if proven { grown } else { f64::INFINITY },
+            ..s
+        })
     }
 
     /// The blend's net, with its definition and certificates.
@@ -144,8 +160,9 @@ impl BlendSurface {
         }
     }
 
-    /// The image under `a`, on the same uv: the net's control points mapped, the bound grown
-    /// ([`super::InVolume`]'s rule). An infinite bound stays infinite.
+    /// The image under `a`, on the same uv: the blend's net mapped by `a` after the
+    /// placement, the bound grown ([`super::InVolume`]'s rule). An infinite bound stays
+    /// infinite.
     ///
     /// # Errors
     ///
@@ -153,17 +170,7 @@ impl BlendSurface {
     /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where a
     /// certified bound grows past finite.
     pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
-        // `mapped_net` refuses a bound that is not finite, so an unproven net's is mapped
-        // as 0 (for the points' rounding check) and stays infinite.
-        let proven = self.bound.is_finite();
-        let (net, grown) = mapped_net(&self.net, if proven { self.bound } else { 0.0 }, a)?;
-        let bound = if proven { grown } else { f64::INFINITY };
-        Ok(Self {
-            place: *a * self.place,
-            net: Arc::new(net),
-            bound,
-            ..self.clone()
-        })
+        Self::of(Arc::clone(&self.base), &(*a * self.place), self.flip)
     }
 
     /// The face over a domain covering `to`: along `u` (the spine) the net edited to the

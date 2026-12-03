@@ -178,8 +178,71 @@ fn closes_an_equal_tee_at_its_tangent_point() {
     }
 }
 
+/// The net run on over the closing piece, stored and read back, is the net: a second build
+/// could not give it, the blend having no section at the tangent point.
+#[test]
+fn a_closed_net_reads_back_the_same() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::{NetFit, SpanProof};
+
+    let tee = &TEES[0];
+    let b = tee.blend();
+    let cyls = tee.cylinders();
+    let t0 = 1e-3;
+    let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+    let k = b.rail_knot(&s).unwrap();
+    let close = b
+        .tangent_close(&k, 0.0, tee.uv(&cyls, tee.centre(0.0)), 1e-6)
+        .unwrap();
+    let closing = |s: &super::super::SpanBound| matches!(s.proof(), SpanProof::Closing { .. });
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut closed = |run, fit| {
+        let net = b.to_nurbs(run, 1e-12, fit, &mut budget, &stop).unwrap();
+        net.closed(&[close]).unwrap()
+    };
+    let check = |n: &super::super::BlendNet| {
+        assert!(closing(&n.spans()[0]) && !closing(&n.spans()[n.spans().len() - 1]));
+        assert_eq!(super::super::net::tests::stored(n).unwrap(), *n);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut edit = |end| {
+            let run = Extent1d::new(0.0, end).unwrap();
+            n.edited(run, &mut budget, &stop).unwrap()
+        };
+        let end = n.along().max();
+        assert_eq!(edit(end), *n);
+        for part in [0.3, 0.5, 1.2] {
+            let cut = edit(part * end);
+            assert!(closing(&cut.spans()[0]));
+            assert_eq!(super::super::net::tests::stored(&cut).unwrap(), cut);
+        }
+    };
+    let run = Extent1d::new(t0, 0.1).unwrap();
+    check(&closed(run, NetFit::Reduce { bound: 1e-6 }));
+    // a tapered allowance is measured over the run less its closing piece: of these bounds, the
+    // first whose net has a span allowed over that run and not over all of it
+    let run = Extent1d::new(t0, 5e-3).unwrap();
+    let n = (0..200)
+        .find_map(|k| {
+            let fit = NetFit::Taper {
+                bound: 1e-6 * scx_num::fmath::powi(0.95, k),
+            };
+            let n = closed(run, fit);
+            let only_open = n.spans().iter().any(|s| {
+                let (a, b) = (s.along().min(), s.along().max());
+                matches!(s.proof(), SpanProof::Certified { bound }
+                    if fit.allowance(1e-12, n.along(), a, b) < bound)
+            });
+            only_open.then_some(n)
+        })
+        .unwrap();
+    check(&n);
+}
+
 /// The net's last knot is the end its closing piece was given, also where stepping there from
-/// the piece's other end rounds off it: the run is the net's own.
+/// the piece's other end rounds off it: the run is the net's own, read back and
+/// trimmed.
 #[test]
 fn a_closed_net_ends_at_the_end_it_was_given() {
     use scx_num::budget::{Budget, Stop};
@@ -210,6 +273,7 @@ fn a_closed_net_ends_at_the_end_it_was_given() {
     let n = net.closed(&[close]).unwrap();
     assert_eq!(n.along().min().to_bits(), end.to_bits());
     assert_eq!(n.net().domain().x_interval().min().to_bits(), end.to_bits());
+    assert_eq!(super::super::net::tests::stored(&n).unwrap(), n);
     // a trim from the closed end keeps its spans: there is nothing between it and the net
     let half = n
         .edited(Extent1d::new(end, 0.05).unwrap(), &mut budget, &stop)

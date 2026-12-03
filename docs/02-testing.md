@@ -99,7 +99,7 @@ deterministic; see 01 §9.1).
 | `scx-nurbs` | evaluation, derivatives, knot insertion, fitting | a slow reference evaluator; derivatives against finite differences; insertion leaves the curve unchanged; the pin as a smoke check |
 | `scx-curve`, `scx-surface` | each kind's evaluation, closed forms, projection, intersection, certified bounds | analytic formulas; evaluate then project returns the parameter; a sampled distance never exceeds a bound; the ratio of bound to sampled distance is tracked so looseness is visible; the pin as a smoke check |
 | `scx-brep` | construction, edits, sharing, `Changes` and `carry` | invariants: adjacency and sides consistent, every cell empty after both edit paths, an edit leaves untouched faces shared (`assert_kept`); the pin's provenance and history tests, ported |
-| `scx-record` | the stored form | round trip keeps ids and bytes; a second trip changes nothing |
+| `scx-record` | the stored form | round trip keeps ids and bytes (a certified bound beside a blend's rail joint is no part of the record, and may grow once, on the first read); a second trip changes nothing |
 | `scx-bodyq` | mass, classification, validity check, contact | mass against analytic values; the checker's findings on bodies broken on purpose; outcome against the pin as a smoke check |
 | operation crates | Boolean, blend, offset, sweep, repair, ... | the properties of section 5; outcome against the pin as a smoke check |
 | helpers (`scx-fates`, the feature families, ...) | what they add | the same properties, per feature, over the design corpus |

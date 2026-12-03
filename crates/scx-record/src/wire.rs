@@ -21,7 +21,9 @@ use crate::tag::{SlotKind, Tag};
 /// - 1: the first format.
 /// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
 ///   read unchanged: version 2 only adds a tag, so the layout is the same.
-pub const FORMAT_VERSION: u16 = 2;
+/// - 3: adds the blend face that stores its net (row PF729). The kind versions 1 and 2 wrote
+///   is still read, its net built again; this version writes only the new one.
+pub const FORMAT_VERSION: u16 = 3;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.
@@ -237,11 +239,11 @@ pub trait Source {
     /// runs of deleted slots, each run at least 1, never two in a row, and none past the
     /// table's end ([`ReadCause::BadRun`]). A table longer than `limit` slots is refused
     /// before anything is allocated ([`ReadCause::TooMany`]): a run costs a few bytes here
-    /// and a slot each in memory.
+    /// and a slot each in memory. `take` is given the record's id.
     fn slots<R>(
         &mut self,
         limit: u32,
-        mut take: impl FnMut(&mut Self) -> Result<R, ReadError>,
+        mut take: impl FnMut(&mut Self, u32) -> Result<R, ReadError>,
     ) -> Result<Vec<Option<R>>, ReadError> {
         let at = self.at();
         let count = self.u32()?;
@@ -256,7 +258,9 @@ pub trait Source {
             let at = self.at();
             match self.tag()? {
                 SlotKind::Live => {
-                    out.push(Some(take(self)?));
+                    // below `count`
+                    let id = u32::try_from(out.len()).unwrap_or(count);
+                    out.push(Some(take(self, id)?));
                     after_gap = false;
                 }
                 SlotKind::Gap => {

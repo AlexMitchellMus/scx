@@ -128,7 +128,7 @@ fn take(r: &mut impl Source) -> Result<Sample, ReadError> {
     r.line();
     let nested = r.list(|r| r.list(|r| r.u32()))?;
     r.line();
-    let table = r.slots(LIMIT, |r| Ok((r.tag()?, r.f64()?)))?;
+    let table = r.slots(LIMIT, |r, _| Ok((r.tag()?, r.f64()?)))?;
     Ok(Sample {
         a,
         b,
@@ -313,11 +313,11 @@ fn the_text_reads_as_written() {
     };
     assert_eq!(
         txt(&s),
-        "TEST 2\n7 300 0 18446744073709551615 true circle\n3 -0 0.5 1000000000000000000000\n\
+        "TEST 3\n7 300 0 18446744073709551615 true circle\n3 -0 0.5 1000000000000000000000\n\
          2 0 2 1 2\n4\ngap 2\nlive line 2\ngap 1\n"
     );
     let b = bin(&s);
-    assert_eq!(&b[..6], &[b'T', b'E', b'S', b'T', 2, 0]);
+    assert_eq!(&b[..6], &[b'T', b'E', b'S', b'T', 3, 0]);
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn magic_and_version() {
         assert_eq!(e.kind(), kind);
         assert_eq!(e.name(), "bad_version");
 
-        let t = txt(&s).replacen(" 2\n", &format!(" {version}\n"), 1);
+        let t = txt(&s).replacen(&format!(" {FORMAT_VERSION}\n"), &format!(" {version}\n"), 1);
         let e = from_txt(&t).unwrap_err();
         assert_eq!(
             (e.at, e.cause.clone(), e.kind()),
@@ -579,7 +579,7 @@ fn table_bytes(entries: &[(u8, u32)], total: u32) -> Vec<u8> {
 
 fn read_table(bytes: &[u8], limit: u32) -> Result<Vec<Option<(Shape, f64)>>, ReadError> {
     let mut r = Reader::new(bytes);
-    let t = r.slots(limit, |r| Ok((r.tag()?, r.f64()?)))?;
+    let t = r.slots(limit, |r, _| Ok((r.tag()?, r.f64()?)))?;
     r.finish()?;
     Ok(t)
 }

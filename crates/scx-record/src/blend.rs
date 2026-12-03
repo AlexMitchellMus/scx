@@ -10,6 +10,15 @@
 //! The surfaces and rails are the geometry records ([`Surface`], [`Curve2`], [`Curve`]); a
 //! support whose surface has no record (a procedural one, until it has) refuses to write with
 //! [`WriteCause::NoRecord`], and writes nothing it could not read.
+//!
+//! A blend's face ([`BlendSurface`]) is its blend with the net that stands for it (row PF729):
+//! the net is no function of the definition, so it is stored, as in the pin's record. Which
+//! spans are certified is stored too, but no bound: reading proves those spans against the
+//! blend again, as the pin does before the face is an operand, and the bound is that proof's.
+//! So a face read back has the net, joints and labels of the face written, to the bit, and
+//! writes the same record. Beside a rail joint a bound may be larger than the one written,
+//! once, on the first read: the joint's box is proved again from its own middle, and the
+//! bound covers both boxes. Later reads give the bound the first gave.
 
 use std::sync::Arc;
 
@@ -17,15 +26,19 @@ use scx_curve::{Curve, Curve2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    Blend, Fullness, Law, LawRound, Measure, NetFit, Rho, Section, Side, Size, SmoothOrder, Support,
+    Blend, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit, NetJoint,
+    NetParts, PartsCause, Rho, Section, Side, Size, SmoothOrder, SpanClaim, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
 use crate::error::{ReadCause, ReadError, WriteError};
 use crate::geom::{Record, surface_at};
+use crate::tag::Tag;
 use crate::tags;
 use crate::wire::{Sink, Source};
 
@@ -281,58 +294,226 @@ impl Record for Blend {
 
 // ---- a blend's face ----------------------------------------------------------------------
 
-/// A blend's face ([`BlendSurface`], row BL3): the blend, the run of spine parameters and the
-/// tolerance its net was built to, then the placement (its three axes and translation, 12
-/// numbers) and the two flips. The net and its certificates are not stored: reading builds
-/// the net again and certifies it, so the face read is the face written, to the bit, and no
-/// stored certificate can disagree with the definition.
+tags! {
+    /// A [`NetFit`] on the wire.
+    pub(crate) enum FitTag: "blend_fit" {
+        Exact = 0, "exact";
+        Reduce = 1, "reduce";
+        Taper = 2, "taper";
+    }
+}
+
+tags! {
+    /// A crossed knot line's parameter.
+    pub(crate) enum LineTag: "joint_axis" {
+        U = 0, "u";
+        V = 1, "v";
+    }
+}
+
+tags! {
+    /// A [`SpanProof`] on the wire.
+    pub(crate) enum ProofTag: "span_proof" {
+        Certified = 0, "certified";
+        NoSeries = 1, "no_series";
+        Break = 2, "break";
+        Floor = 3, "floor";
+        Budget = 4, "budget";
+        Sampled = 5, "sampled";
+        Closing = 6, "closing";
+    }
+}
+
+/// A sampled distance: whether one was found, then it. An infinite one is the net's word
+/// for none, and a record holds only finite numbers.
+fn put_sampled<S: Sink>(w: &mut S, sampled: f64) -> Result<(), WriteError> {
+    let found = sampled != f64::INFINITY;
+    w.bool(found);
+    if found { w.f64(sampled) } else { Ok(()) }
+}
+
+fn take_sampled<R: Source>(r: &mut R) -> Result<f64, ReadError> {
+    if r.bool()? {
+        r.f64()
+    } else {
+        Ok(f64::INFINITY)
+    }
+}
+
+fn put_claim<S: Sink>(w: &mut S, claim: SpanClaim) -> Result<(), WriteError> {
+    match claim {
+        SpanClaim::Certified => {
+            w.tag(ProofTag::Certified);
+            Ok(())
+        }
+        SpanClaim::Unproven { sampled, why } => {
+            w.tag(match why {
+                Undecided::NoSeries => ProofTag::NoSeries,
+                Undecided::Break => ProofTag::Break,
+                Undecided::Floor => ProofTag::Floor,
+                Undecided::Budget => ProofTag::Budget,
+                Undecided::Sampled => ProofTag::Sampled,
+                _ => return Err(no_record(w, ProofTag::RECORD)),
+            });
+            put_sampled(w, sampled)
+        }
+        SpanClaim::Closing { gap, sampled } => {
+            w.tag(ProofTag::Closing);
+            w.f64(gap)?;
+            put_sampled(w, sampled)
+        }
+    }
+}
+
+fn take_claim<R: Source>(r: &mut R) -> Result<SpanClaim, ReadError> {
+    let why = match r.tag()? {
+        ProofTag::Certified => return Ok(SpanClaim::Certified),
+        ProofTag::Closing => {
+            return Ok(SpanClaim::Closing {
+                gap: r.f64()?,
+                sampled: take_sampled(r)?,
+            });
+        }
+        ProofTag::NoSeries => Undecided::NoSeries,
+        ProofTag::Break => Undecided::Break,
+        ProofTag::Floor => Undecided::Floor,
+        ProofTag::Budget => Undecided::Budget,
+        ProofTag::Sampled => Undecided::Sampled,
+    };
+    let sampled = take_sampled(r)?;
+    Ok(SpanClaim::Unproven { sampled, why })
+}
+
+/// A rail joint: its parameter, the line crossed (support, axis, knot), the side the
+/// stations below it are on, then the box its proof holds over.
+fn put_joint<S: Sink>(w: &mut S, j: &NetJoint) -> Result<(), WriteError> {
+    let (line, (ts, x)) = (j.line(), j.over());
+    w.f64(j.t())?;
+    w.bool(line.support != 0);
+    w.tag(match line.axis {
+        ParamAxis::U => LineTag::U,
+        ParamAxis::V => LineTag::V,
+    });
+    w.f64(line.knot)?;
+    w.bool(j.low_below());
+    for i in [ts].into_iter().chain(x) {
+        w.f64(i.lo)?;
+        w.f64(i.hi)?;
+    }
+    Ok(())
+}
+
+fn take_joint<R: Source>(r: &mut R, at: usize) -> Result<NetJoint, ReadError> {
+    let t = r.f64()?;
+    let line = KnotLine {
+        support: usize::from(r.bool()?),
+        axis: match r.tag()? {
+            LineTag::U => ParamAxis::U,
+            LineTag::V => ParamAxis::V,
+        },
+        knot: r.f64()?,
+    };
+    let low_below = r.bool()?;
+    let mut over = [Ivl::from(0.0); 5];
+    for i in &mut over {
+        *i = Ivl {
+            lo: r.f64()?,
+            hi: r.f64()?,
+        };
+    }
+    let [ts, x @ ..] = over;
+    NetJoint::new(t, line, low_below, ts, x)
+        .ok_or_else(|| net_refused(at)(NetError::Parts(PartsCause::Joint)))
+}
+
+fn face_refused(at: usize) -> impl Fn(ProceduralError) -> ReadError {
+    move |e| surface_at(at)(SurfaceError::Procedural(e))
+}
+
+fn net_refused(at: usize) -> impl Fn(NetError) -> ReadError {
+    move |e| face_refused(at)(ProceduralError::BlendNet(e))
+}
+
+/// A blend's face ([`BlendSurface`]): the blend, the tolerance and the fit its net was built
+/// to, the rail joints it meets, what each span claims, the net, then the placement (its
+/// three axes and translation, 12 numbers) and the two flips. The net is the blend's own,
+/// before the placement: the face's is that one mapped, the same for a face built and one
+/// read. So the face read is the face written, to the bit but for the bounds beside a joint
+/// (the module doc), however its net was made: built in one run, closed at a tangent end,
+/// widened, or sampled.
 pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
     let base = b.base();
     base.blend().put(w)?;
     w.line();
-    let along = base.along();
-    w.f64(along.min())?;
-    w.f64(along.max())?;
     w.f64(base.tolerance())?;
-    // the fit: 0 exact, 1 reduce, 2 taper, then its bound (0 for exact)
-    let (code, bound) = match base.fit() {
-        NetFit::Reduce { bound } => (1, bound),
-        NetFit::Taper { bound } => (2, bound),
-        _ => (0, 0.0),
+    let (tag, bound) = match base.fit() {
+        NetFit::Exact => (FitTag::Exact, None),
+        NetFit::Reduce { bound } => (FitTag::Reduce, Some(bound)),
+        NetFit::Taper { bound } => (FitTag::Taper, Some(bound)),
+        _ => return Err(no_record(w, FitTag::RECORD)),
     };
-    w.u8(code);
-    w.f64(bound)?;
-    w.line();
-    let a = b.place();
-    for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
-        w.f64(v.x)?;
-        w.f64(v.y)?;
-        w.f64(v.z)?;
+    w.tag(tag);
+    if let Some(bound) = bound {
+        w.f64(bound)?;
     }
-    let [fu, fv] = b.flip();
-    w.bool(fu);
-    w.bool(fv);
-    Ok(())
+    w.list(base.joints(), put_joint)?;
+    w.list(base.spans(), |w, s| put_claim(w, s.proof().into()))?;
+    w.line();
+    base.net().put(w)?;
+    w.line();
+    put_placing(w, b)
 }
 
-/// The face [`put_face`] wrote, its net built and certified again (no budget: the record
-/// was built once within one).
+/// The face [`put_face`] wrote. The net's form is checked against the blend's
+/// and every span claimed certified is proved again ([`BlendNet::from_parts`]), so a
+/// certificate is never the writer's word; a net that fails is refused
+/// ([`NetError::NotProved`]), not rebuilt.
 pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+    let blend = Blend::take(r)?;
+    r.line();
+    let tolerance = r.f64()?;
+    let fit = match r.tag()? {
+        FitTag::Exact => NetFit::Exact,
+        FitTag::Reduce => NetFit::Reduce { bound: r.f64()? },
+        FitTag::Taper => NetFit::Taper { bound: r.f64()? },
+    };
+    let joints = r.list(|r| take_joint(r, at))?;
+    let claims = r.list(take_claim)?;
+    r.line();
+    let net = NurbsSurface::take(r)?;
+    r.line();
+    let parts = NetParts {
+        blend,
+        tolerance,
+        fit,
+        joints,
+        claims,
+        net,
+    };
+    let (place, flip) = take_placing(r)?;
+    face(
+        BlendNet::from_parts(parts).map_err(net_refused(at))?,
+        &place,
+        flip,
+        at,
+    )
+}
+
+/// The blend's face of format versions 1 and 2, which stored no net: the blend, the run, the
+/// tolerance and the fit, then the placing. Its net is built again (no budget: the record
+/// was built once within one). That is the face written where its net was built in one
+/// certified run; a net sampled, closed at a tangent end, joined or widened reads back as
+/// another one or is refused, which is why version 3 stores it.
+pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
     let blend = Blend::take(r)?;
     r.line();
     let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
     let at_fit = r.at();
     let (code, bound) = (r.u8()?, r.f64()?);
     r.line();
-    let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
-    for slot in &mut v {
-        *slot = Vec3::new(r.f64()?, r.f64()?, r.f64()?);
-    }
-    let flip = [r.bool()?, r.bool()?];
-    let [x, y, z, o] = v;
-    let place = Affine::from_axes(x, y, z, Point3::ORIGIN + o);
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
-    let along = Extent1d::new(t0, t1).ok_or_else(|| refused(ProceduralError::NotFinite))?;
+    let (place, flip) = take_placing(r)?;
+    let along =
+        Extent1d::new(t0, t1).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?;
     let fit = match code {
         0 => NetFit::Exact,
         1 => NetFit::Reduce { bound },
@@ -347,16 +528,39 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
             ));
         }
     };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let net = blend
-        .to_nurbs(
-            along,
-            tolerance,
-            fit,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .map_err(|e| refused(ProceduralError::BlendNet(e)))?;
-    let face = BlendSurface::placed(net, &place, flip).map_err(surface_at(at))?;
-    let p = Procedural::new(face).map_err(refused)?;
+        .to_nurbs(along, tolerance, fit, &mut budget, &stop)
+        .map_err(net_refused(at))?;
+    face(net, &place, flip, at)
+}
+
+fn face(net: BlendNet, place: &Affine, flip: [bool; 2], at: usize) -> Result<Surface, ReadError> {
+    let face = BlendSurface::placed(net, place, flip).map_err(surface_at(at))?;
+    let p = Procedural::new(face).map_err(face_refused(at))?;
     Ok(Surface::Procedural(Arc::new(p)))
+}
+
+/// A face's placement and flips.
+fn put_placing<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
+    let a = b.place();
+    for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
+        w.f64(v.x)?;
+        w.f64(v.y)?;
+        w.f64(v.z)?;
+    }
+    let [fu, fv] = b.flip();
+    w.bool(fu);
+    w.bool(fv);
+    Ok(())
+}
+
+fn take_placing<R: Source>(r: &mut R) -> Result<(Affine, [bool; 2]), ReadError> {
+    let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
+    for slot in &mut v {
+        *slot = Vec3::new(r.f64()?, r.f64()?, r.f64()?);
+    }
+    let flip = [r.bool()?, r.bool()?];
+    let [x, y, z, o] = v;
+    Ok((Affine::from_axes(x, y, z, Point3::ORIGIN + o), flip))
 }
