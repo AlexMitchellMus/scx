@@ -109,7 +109,8 @@ fn check(triangles: &[[VertexId; 3]]) -> Result<Option<[VertexId; 2]>, MeshError
             uses.push((a.0.min(b.0), a.0.max(b.0), t, a < b));
         }
     }
-    uses.sort_unstable();
+    let vertices = vertex_count(triangles);
+    let uses = sorted_by_vertex(uses, vertices, |u| u.0);
     let mut open = None;
     for group in uses.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
         match group {
@@ -136,8 +137,55 @@ fn check(triangles: &[[VertexId; 3]]) -> Result<Option<[VertexId; 2]>, MeshError
         }
     }
     drop(uses);
-    fans(triangles)?;
+    fans(triangles, vertices)?;
     Ok(open)
+}
+
+/// One more than the largest vertex a triangle names.
+fn vertex_count(triangles: &[[VertexId; 3]]) -> usize {
+    triangles
+        .iter()
+        .flatten()
+        .map(|v| v.index() + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+/// `items` in ascending order, for items whose first key is `vertex`, below `vertices`: what
+/// `sort_unstable` gives, by a counting sort on the vertex and a sort of each vertex's few
+/// items, so in time linear in the items for a mesh of bounded valence.
+pub(crate) fn sorted_by_vertex<T: Copy + Ord>(
+    items: Vec<T>,
+    vertices: usize,
+    vertex: impl Fn(&T) -> u32,
+) -> Vec<T> {
+    let Some(&any) = items.first() else {
+        return items;
+    };
+    // Where each vertex's items start; then, as they are placed, where its next one goes.
+    let mut next = vec![0_usize; vertices];
+    for item in &items {
+        if let Some(n) = next.get_mut(vertex(item) as usize) {
+            *n += 1;
+        }
+    }
+    let mut start = 0;
+    for n in &mut next {
+        start += core::mem::replace(n, start);
+    }
+    let mut out = vec![any; items.len()];
+    for item in &items {
+        if let Some(n) = next.get_mut(vertex(item) as usize) {
+            if let Some(slot) = out.get_mut(*n) {
+                *slot = *item;
+            }
+            *n += 1;
+        }
+    }
+    for run in out.chunk_by_mut(|x, y| vertex(x) == vertex(y)) {
+        run.sort_unstable();
+    }
+    out
 }
 
 /// Whether each vertex's triangles form one fan, given every edge is used at most once
@@ -146,14 +194,14 @@ fn check(triangles: &[[VertexId; 3]]) -> Result<Option<[VertexId; 2]>, MeshError
 /// The triangle `(v, a, b)` gives `v` the wedge from `a` to `b`. Each directed edge has at
 /// most one triangle, so at `v` each `a` starts at most one wedge and each `b` ends at most
 /// one: the wedges form paths and cycles, and the vertex is manifold when they form one.
-fn fans(triangles: &[[VertexId; 3]]) -> Result<(), MeshError> {
+fn fans(triangles: &[[VertexId; 3]], vertices: usize) -> Result<(), MeshError> {
     let mut wedges: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len() * 3);
     for [p, q, r] in triangles {
         wedges.push((p.0, q.0, r.0));
         wedges.push((q.0, r.0, p.0));
         wedges.push((r.0, p.0, q.0));
     }
-    wedges.sort_unstable();
+    let wedges = sorted_by_vertex(wedges, vertices, |w| w.0);
     let mut ends: Vec<u32> = Vec::new();
     for fan in wedges.chunk_by(|x, y| x.0 == y.0) {
         let Some(&(v, first, _)) = fan.first() else {
@@ -165,6 +213,16 @@ fn fans(triangles: &[[VertexId; 3]]) -> Result<(), MeshError> {
                 .and_then(|i| fan.get(i))
                 .map(|w| w.2)
         };
+        // A closed fan, almost every one: the walk from any wedge comes back after all.
+        let mut steps = 0;
+        let mut at = Some(first);
+        while steps < fan.len() && (steps == 0 || at != Some(first)) {
+            at = at.and_then(next);
+            steps += 1;
+        }
+        if steps == fan.len() && at == Some(first) {
+            continue;
+        }
         // A path's start: a wedge's `a` that no wedge ends at. With none, the fan is a
         // cycle and any wedge starts it.
         ends.clear();

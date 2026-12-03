@@ -45,6 +45,26 @@ impl Default for Limits {
     }
 }
 
+/// What a body's mesh says of each of its triangles, for [`body_violations`]: plain data, as
+/// [`Mesh`] is, in the triangles' order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Surfaces {
+    /// The face each triangle is of, by any numbering that tells faces apart.
+    pub face: Vec<usize>,
+    /// Its face's own outward unit normal at each corner.
+    pub normals: Vec<[[f64; 3]; 3]>,
+}
+
+/// The least cosine between a triangle and its surface's normals for the triangle to agree
+/// with the surface: 30 degrees.
+///
+/// A triangle that stands off its surface is near 90 degrees from it, and one within a sound
+/// chord follows it to much less than 30 (the knife edges this is for: 12 at most, at a chord
+/// of 0.5% of the body). At the default [`Limits::fold_cos`] the two triangles turn by at
+/// least 171 degrees, so with each within 30 of its own surface the two surfaces turn by at
+/// least 111 there: the body itself has the sharp edge, and no triangulation is without it.
+const AGREES_COS: f64 = 0.866_025_403_784_438_6;
+
 /// One invariant a mesh fails.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Violation {
@@ -182,6 +202,35 @@ impl Sum {
 /// Every invariant the mesh fails, in a fixed order (index and finiteness first, then edges,
 /// vertices, triangle shapes, folds). Empty if none.
 pub fn violations(mesh: &Mesh, limits: Limits) -> Vec<Violation> {
+    check(mesh, None, limits)
+}
+
+/// As [`violations`], for the mesh of a body whose faces may meet at a knife edge: two
+/// triangles turned back over each other are no fold when they are of different faces and
+/// each agrees with its own surface's normal at all its corners (to 30 degrees). A fold within
+/// one face, or beside a triangle standing off its surface, is still one.
+pub fn body_violations(mesh: &Mesh, surfaces: &Surfaces, limits: Limits) -> Vec<Violation> {
+    check(mesh, Some(surfaces), limits)
+}
+
+/// Whether triangles `a` and `b`, with normals `na` and `nb`, are two faces' that meet at a
+/// knife edge of the body.
+fn knife_edge(s: &Surfaces, (a, na): (usize, [f64; 3]), (b, nb): (usize, [f64; 3])) -> bool {
+    let agrees = |t: usize, n: [f64; 3]| {
+        s.normals.get(t).is_some_and(|corners| {
+            corners.iter().all(|&c| {
+                let cos = dot(n, c) / (dot(n, n).sqrt() * dot(c, c).sqrt());
+                cos >= AGREES_COS
+            })
+        })
+    };
+    match (s.face.get(a), s.face.get(b)) {
+        (Some(f), Some(g)) => f != g && agrees(a, na) && agrees(b, nb),
+        _ => false,
+    }
+}
+
+fn check(mesh: &Mesh, surfaces: Option<&Surfaces>, limits: Limits) -> Vec<Violation> {
     let mut out = Vec::new();
     for (i, v) in mesh.vertices.iter().enumerate() {
         if v.iter().any(|x| !x.is_finite()) {
@@ -275,7 +324,8 @@ pub fn violations(mesh: &Mesh, limits: Limits) -> Vec<Violation> {
             && let (Some(na), Some(nb)) = (mesh.normal(*a), mesh.normal(*b))
         {
             let c = dot(na, nb) / (dot(na, na).sqrt() * dot(nb, nb).sqrt());
-            if c < limits.fold_cos {
+            let knife = || surfaces.is_some_and(|s| knife_edge(s, (*a, na), (*b, nb)));
+            if c < limits.fold_cos && !knife() {
                 out.push(Violation::Fold { a: *a, b: *b });
             }
         }

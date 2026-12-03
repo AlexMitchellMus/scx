@@ -367,15 +367,21 @@ fn what_stands_over_a_round_and_is_not_apart_is_refused_naming_the_round() {
 /// rounds' corners, `r^2 (tan(p / 2) - p / 2)` each where the side turns `p` into the top.
 #[test]
 fn a_slot_through_the_mitred_rounds_leaves_two_chains_that_follow() {
-    let b = rounded_block();
-    let slot = block_at([-1.0, -30.0, 20.0], [2.0, 60.0, 10.0]);
-    let cut = join(&b, &slot, BooleanOp::Subtract);
     let t = tan(THREE);
     let sharp = 4.0 * (20.0 * 5.0 - t * (25.0 * 25.0 - 20.0 * 20.0) / 2.0);
     let turn = PI / 2.0 - THREE;
     let corners = 4.0 * 4.0 * (tan(turn / 2.0) - turn / 2.0);
-    let d = drafted(&cut, &sides(&cut), THREE).unwrap();
-    assert_solid("slot", &d.body, BLOCK - sharp + corners);
+    // Two slots leave a middle piece of each long round that no mitre ends, between the same two
+    // faces as the pieces beside it.
+    for slots in [&[0.0][..], &[-10.0, 10.0]] {
+        let cut = slots.iter().fold(rounded_block(), |b, x| {
+            let slot = block_at([x - 1.0, -30.0, 20.0], [2.0, 60.0, 10.0]);
+            join(&b, &slot, BooleanOp::Subtract)
+        });
+        let d = drafted(&cut, &sides(&cut), THREE).unwrap();
+        let off = slots.len() as f64 * (sharp - corners);
+        assert_solid("slot", &d.body, BLOCK - off);
+    }
 }
 
 /// At 25 degrees the cylinder's side closes to a point at z 42.9, below the top at 60: the
