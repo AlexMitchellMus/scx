@@ -93,6 +93,10 @@ pub fn check(root: &Path) -> Result<String, String> {
     for f in &files {
         let text = super::read(f)?;
         let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
+        // This file's test fixtures hold Display impls with Debug, as text.
+        if f.ends_with("xtask/src/display_lint.rs") {
+            continue;
+        }
         for (line, src) in debug_in_display(&text) {
             let _ = writeln!(bad, "{shown}:{line}: {src}");
         }
