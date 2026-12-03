@@ -1715,6 +1715,43 @@ fn cases_tail(v: &mut Vec<Case>) {
         Act::SheetOffset { d: -1.5 },
         Truth::Vol(want - PI * 2.5 * 2.5 * 3.0),
     ));
+    cases_round_ended(v);
+}
+
+/// #25614 (research 80 `PM1-8c-d`, `PF119`): a 45 x 25 plate 27.5 tall with its end at
+/// `x = 0` rounded by the arc about `(C, 12.5)` of radius `R` (the cylinder cut to
+/// `x <= 0`), shelled in open at its side `y = 0` past the wall `R - 12.5` at which the
+/// arc's inset still meets the opening. The pin's cavity there: the tube of the wall's
+/// radius about the arc's edge on the opening, from the opening to where it touches the
+/// inset circle (`y = 12.5 t / R`), then the inset circle and the moved flat walls.
+fn cases_round_ended(v: &mut Vec<Case>) {
+    const C: f64 = 2.8125;
+    const R: f64 = 12.8125;
+    let plate = || {
+        un(
+            bx([0.0; 3], [45.0, 25.0, 27.5]),
+            ix(
+                cyl([C, 12.5, 0.0], R, 27.5),
+                bx([-11.0, 0.0, 0.0], [11.0, 25.0, 27.5]),
+            ),
+        )
+    };
+    // The integral of sqrt(a^2 - s^2) from 0 to y.
+    let i = |a: f64, y: f64| (y * (a * a - y * y).sqrt() + a * a * (y / a).asin()) / 2.0;
+    let section = 45.0 * 25.0 + R * R * (C / R).acos() - C * (R * R - C * C).sqrt();
+    for t in [0.375_f64, 1.5] {
+        let join = 12.5 * t / R;
+        let cavity = (45.0 - t) * join - i(t, join)
+            + (25.0 - t - join) * (45.0 - t - C)
+            + i(R - t, 12.5 - t)
+            - i(R - t, join - 12.5);
+        v.push(case(
+            &format!("issue25614-round-ended-plate-shell-in-{t}-open-side"),
+            plate(),
+            shell_of(&[y_at(0.0)], -t),
+            Truth::Vol(27.5 * section - (27.5 - 2.0 * t) * cavity),
+        ));
+    }
 }
 
 // ---------------------------------------------------------------------------------------
