@@ -28,6 +28,34 @@ pub enum Quantity {
     CrestTolerance,
     /// A pitch diameter tolerance.
     PitchTolerance,
+    /// A number of threads per inch.
+    ThreadsPerInch,
+    /// A length of engagement.
+    LengthOfEngagement,
+    /// The allowance of an external thread.
+    Allowance,
+    /// A basic pitch diameter.
+    BasicPitchDiameter,
+    /// A basic minor diameter.
+    BasicMinorDiameter,
+    /// A major diameter.
+    MajorDiameter,
+    /// A major diameter tolerance.
+    MajorTolerance,
+    /// A minor diameter.
+    MinorDiameter,
+    /// A minor diameter tolerance.
+    MinorTolerance,
+    /// A class's pitch diameter tolerance (a factor times the class 2A tolerance).
+    ClassTolerance,
+    /// A pitch diameter.
+    PitchDiameter,
+    /// A root radius.
+    RootRadius,
+    /// A cell of a standard's table kept as printed.
+    PrintedCell,
+    /// A constant of a standard's table of constants.
+    TableConstant,
 }
 
 impl Quantity {
@@ -41,6 +69,20 @@ impl Quantity {
             Self::LimitInMillimetres => "a limit in millimetres",
             Self::CrestTolerance => "crest diameter tolerance",
             Self::PitchTolerance => "pitch diameter tolerance",
+            Self::ThreadsPerInch => "threads per inch",
+            Self::LengthOfEngagement => "length of engagement",
+            Self::Allowance => "allowance",
+            Self::BasicPitchDiameter => "basic pitch diameter",
+            Self::BasicMinorDiameter => "basic minor diameter",
+            Self::MajorDiameter => "major diameter",
+            Self::MajorTolerance => "major diameter tolerance",
+            Self::MinorDiameter => "minor diameter",
+            Self::MinorTolerance => "minor diameter tolerance",
+            Self::ClassTolerance => "class tolerance",
+            Self::PitchDiameter => "pitch diameter",
+            Self::RootRadius => "root radius",
+            Self::PrintedCell => "a printed cell",
+            Self::TableConstant => "constant of the standard's table",
         }
     }
 }
@@ -65,6 +107,24 @@ pub enum Sought {
     ClassToleranceAtPitch,
     /// A diameter range of ISO 965-1's tables 4 and 5.
     Iso965DiameterRange,
+    /// A unified thread of a designation.
+    UnifiedDesignation,
+    /// A unified thread with that diameter and threads per inch, in any series.
+    UnifiedThread,
+    /// A UNJ thread of a designation.
+    UnjDesignation,
+    /// A UNJ thread in a series with that diameter and threads per inch.
+    UnjThreadInSeries,
+    /// A UNJ thread with that diameter and threads per inch, in any series.
+    UnjThread,
+    /// An STI thread of a designation.
+    StiDesignation,
+    /// An inch STI thread.
+    InchSti,
+    /// A metric STI thread.
+    MetricSti,
+    /// The limits of a metric STI thread, which no free source gives.
+    MetricStiLimits,
 }
 
 impl Sought {
@@ -82,6 +142,15 @@ impl Sought {
             }
             Self::ClassToleranceAtPitch => "ISO 965-1 tolerance of that class at this pitch",
             Self::Iso965DiameterRange => "diameter range of ISO 965-1",
+            Self::UnifiedDesignation => "unified thread of that designation",
+            Self::UnifiedThread => "unified thread",
+            Self::UnjDesignation => "UNJ thread of that designation",
+            Self::UnjThreadInSeries => "UNJ thread in this series",
+            Self::UnjThread => "UNJ thread",
+            Self::StiDesignation => "STI thread of that designation",
+            Self::InchSti => "inch STI thread",
+            Self::MetricSti => "metric STI thread",
+            Self::MetricStiLimits => "limits of a metric STI thread (no free source gives them)",
         }
     }
 }
@@ -108,6 +177,17 @@ pub enum Broken {
     DeviationFOffTable,
     /// The rule gives the deviation e only from pitch 1 mm.
     DeviationEBelow1,
+    /// The pitch is so fine that the rounded minor diameters of the external and internal
+    /// threads would cross.
+    MinorDiametersCross,
+    /// The pitch is too coarse for the diameter: the smallest minor diameter would not be
+    /// above zero.
+    SmallestMinorNotPositive,
+    /// A screw thread's pitch diameter tolerance is not larger than the amount the sheet
+    /// takes off it.
+    ToleranceBelowAmountOff,
+    /// A minor diameter tolerance would not be above zero.
+    MinorToleranceNotPositive,
 }
 
 impl Broken {
@@ -134,6 +214,18 @@ impl Broken {
                 "ISO 965-1 gives the deviation f only for the pitches of its table"
             }
             Self::DeviationEBelow1 => "the deviation e is not given by the rule below pitch 1 mm",
+            Self::MinorDiametersCross => {
+                "the pitch is so fine that the rounded minor diameters of the external and internal threads would cross"
+            }
+            Self::SmallestMinorNotPositive => {
+                "the pitch is too coarse for the diameter: the smallest minor diameter would not be positive"
+            }
+            Self::ToleranceBelowAmountOff => {
+                "the screw thread's pitch diameter tolerance is not larger than the amount the sheet takes off"
+            }
+            Self::MinorToleranceNotPositive => {
+                "the minor diameter tolerance would not be above zero"
+            }
         }
     }
 }

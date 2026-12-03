@@ -6,6 +6,10 @@
 //!
 //! - [`metric`]: ISO metric (ISO 261, ISO 724, ISO 965-1/-2/-3) and MJ (ISO 5855,
 //!   FED-STD-H28/21B), with the ISO 965-1 tolerance rule and tables in [`metric::iso965`].
+//! - [`unified`], [`unj`], [`sti`]: the inch families: the unified threads UNC, UNF, UNEF, the
+//!   constant-pitch series and the special threads (the federal handbook H28), the UNJ threads
+//!   with a controlled root radius (MIL-S-8879C), and the tapped holes for helical coil inserts
+//!   (MS33537E).
 //! - [`types`]: what every family shares: [`Limits`], [`Side`], where a value comes from
 //!   ([`Provenance`]), the typed units [`Inches`] and [`Microns`].
 //! - [`ThreadError`]: every refusal as data, never text.
@@ -18,7 +22,10 @@
 mod error;
 pub mod metric;
 pub(crate) mod num;
+pub mod sti;
 pub mod types;
+pub mod unified;
+pub mod unj;
 
 #[cfg(test)]
 mod oracle;
