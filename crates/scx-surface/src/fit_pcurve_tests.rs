@@ -10,7 +10,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::KnotVector;
 use scx_nurbs::fit::{End, interpolate};
+use scx_nurbs_surface::Net;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -510,5 +512,105 @@ fn a_line_on_a_nurbs_plane_fits() {
             (p.x - t).abs() < 1e-6 && (p.y - 0.5).abs() < 1e-6,
             "{t} {p:?}"
         );
+    }
+}
+
+/// A circle run down from the seam of a NURBS cylinder: its start's foot is found a rounding
+/// off the seam's low copy, and the curve leaves from the high one. Each fits whole, from one
+/// copy of the seam to the other. The centre's height and the radius vary the rounding.
+#[test]
+fn a_circle_run_down_from_a_seam_starts_on_the_high_copy() {
+    let mut off_the_seam = 0;
+    for (r, h) in [(18.0, 100.0), (2.0, 0.3), (7.3, 41.7), (24.0, -63.1)] {
+        for lean in [0.0, 1e-16] {
+            let net = Cylinder::new(world(), mm(r), Sense::Forward)
+                .unwrap()
+                .to_nurbs(&Extent2d::from_bounds(0.0, h - 1.0, TAU * r, h + 1.0).unwrap())
+                .unwrap();
+            let face = Surface::Nurbs(Arc::new(net));
+            let frame = Frame::new(
+                Point3::new(0.0, 0.0, h),
+                Vec3::new(0.0, 0.0, -1.0),
+                Vec3::new(1.0, lean, 0.0),
+            )
+            .unwrap();
+            let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+            let truth = |t: f64| Point3::new(r * fmath::cos(t), -r * fmath::sin(t), h);
+            let over = span(0.0, TAU);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let Surface::Nurbs(n) = &face else {
+                panic!("a net");
+            };
+            let start = invert(n, circle.point(0.0), None, None, &mut budget, &stop).unwrap();
+            let u = start.into_foot().at.x;
+            off_the_seam += usize::from(u != 0.0 && u != TAU * r);
+            let aim = PcurveAim::within(1e-5);
+            let fit = spline_pcurve(&circle, &face, over, aim, res(1e-9), &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{r} {h} {lean} {u}: {e}"));
+            assert!(fit.bound <= 1e-5, "{}", fit.bound);
+            let pc = fit.curve();
+            let (to_edge, to_truth) = sampled(&face, &pc, &circle, truth, over, 1000);
+            assert!(to_edge <= 1e-5 && to_truth <= 1e-5 + 1e-12);
+            let (a, b) = (pc.point(0.0).x, pc.point(TAU).x);
+            assert!((a - TAU * r).abs() <= 1e-5 && b.abs() <= 1e-5, "{a} {b}");
+        }
+    }
+    assert!(off_the_seam > 0, "no start's foot stands off the seam");
+}
+
+/// A line along the seam of a closed net keeps to one copy of it, both ways and whichever
+/// direction closes (the pin's motion along a seam). The tube is a triangle's, straight up.
+#[test]
+fn a_line_along_a_seam_keeps_to_one_copy() {
+    let ring = [(1.0, 0.0), (-0.5, 1.0), (-0.5, -1.0), (1.0, 0.0)];
+    let open = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let closed = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+    for closes_in_u in [false, true] {
+        let (ku, kv) = if closes_in_u {
+            (closed.clone(), open.clone())
+        } else {
+            (open.clone(), closed.clone())
+        };
+        let at = |i: usize, j: usize| {
+            let (along, round) = if closes_in_u { (j, i) } else { (i, j) };
+            [ring[round].0, ring[round].1, along as f64]
+        };
+        let (rows, cols) = if closes_in_u { (4, 2) } else { (2, 4) };
+        let net: Vec<[f64; 3]> = (0..rows)
+            .flat_map(|i| (0..cols).map(move |j| (i, j)))
+            .map(|(i, j)| at(i, j))
+            .collect();
+        let face = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(ku, kv, Net::new(rows, cols, net).unwrap(), None).unwrap(),
+        ));
+        for (from, way) in [(0.2, 1.0), (0.8, -1.0)] {
+            let line = Curve::Line(
+                Line::new(Point3::new(1.0, 0.0, from), Vec3::new(0.0, 0.0, way)).unwrap(),
+            );
+            let fit = spline_pcurve(
+                &line,
+                &face,
+                span(0.0, 0.6),
+                PcurveAim::within(1e-6),
+                res(1e-9),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let pc = fit.curve();
+            let round = |t: f64| {
+                let p = pc.point(t);
+                if closes_in_u { p.x } else { p.y }
+            };
+            let side = round(0.0);
+            assert!(side.abs() <= 1e-6 || (side - 3.0).abs() <= 1e-6, "{side}");
+            for i in 0..=60 {
+                let x = round(0.6 * f64::from(i) / 60.0);
+                assert!(
+                    (x - side).abs() <= 1e-6,
+                    "{closes_in_u} {way}: {x} from {side}"
+                );
+            }
+        }
     }
 }

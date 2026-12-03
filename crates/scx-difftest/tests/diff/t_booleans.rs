@@ -364,11 +364,16 @@ fn chosen(name: &str) -> bool {
 }
 
 fn calls() -> Vec<Call> {
+    calls_of(chosen)
+}
+
+/// The Boolean calls of the cases whose names pass `wanted`.
+fn calls_of(wanted: impl Fn(&str) -> bool) -> Vec<Call> {
     let mut out = Vec::new();
     for p in case_files() {
         let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let name = case["case"].as_str().unwrap().to_owned();
-        if !chosen(&name) {
+        if !wanted(&name) {
             continue;
         }
         let area = case["area"].as_str().unwrap_or("").to_owned();
@@ -1104,6 +1109,31 @@ fn rank_of(text: &str) -> u8 {
         (Some("failed"), _) => 1,
         _ => 0,
     }
+}
+
+/// A flange flush on the end of a bent, tapered loft (research 88 `N1a`): a flange plane
+/// touches the side of a flat loft wall beside it. The pin's volume and area, and the faces
+/// scx leaves today.
+#[test]
+fn a_flange_flush_on_a_loft_end_builds_with_its_walls_apart() {
+    let case = "1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg";
+    let key = format!("sweeps/{case}#6");
+    let c = calls_of(|n| n == case)
+        .into_iter()
+        .find(|c| c.key == key)
+        .unwrap();
+    let src = Src::Op(c.key, c.op, c.kind, c.operands.unwrap());
+    let Ok(b) = scx_build(&src, &Document::default()) else {
+        panic!("{key}: refused");
+    };
+    let (v, a) = (scx_volume(&b).unwrap(), scx_area(&b).unwrap());
+    let same = |got: f64, want: f64| (got - want).abs() <= SAME * want;
+    assert!(same(v, 203_903.448_103_765), "volume {v}");
+    assert!(same(a, 70_547.933_870_633), "area {a}");
+    // PF687: the pin has 10. It merges a flat NURBS face into a coplanar plane, and scx's
+    // `merge` skips two faces of different surface kinds: two loft walls stay apart from the
+    // flange planes beside them. The fix takes this to 10.
+    assert_eq!(b.faces().count(), 12);
 }
 
 /// The traced operands of pin #22878 (`issue_17118`): a grooved target with rounds and ten

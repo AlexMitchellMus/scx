@@ -29,7 +29,7 @@ Settled 12-03:
 
 | # | Task | Kind | Size | Queue |
 |---|---|---|---|---|
-| N1 | Booleans read NURBS and procedural faces wherever the operands meet (`BooleanUnsupported::Nurbs`) | Parity: solidcore does these | Large, Opus | Already port work (boolean and ssi areas). Rank it within the boolean area by the refused-as-NURBS count. |
+| N1 | Booleans read NURBS and procedural faces wherever the operands meet (`BooleanUnsupported::Nurbs`) | Parity: solidcore does these | Large, Opus | Already port work (boolean and ssi areas). Rank it within the boolean area by the refused-as-NURBS count. A line in a flat patch, the NURBS edge foot and a coplanar neighbour built (12-03), see 88 N1a as built. |
 | N2 | Tessellator: the three remaining refusals: a NURBS edge whose speed may vanish; a pole whose turn is unproved under an angle bound; a C0 crease crossed between samples | Fix row | Built (12-03), see 88 PF515 as built | PF515 |
 | N3 | Every maker takes `Cx` (stop flag and work budget): `extrude`, `revolve`, `sweep`, `scx_taper::extrude`, the primitives, and any other maker that takes only `&Document` | Idiom: one signature per op | Medium, mechanical, Sonnet | PF516 |
 | N4a | One `Featured`: it is defined four times (scx-prismatic, scx-gears, scx-plastic, scx-surfacing), and the prismatic copy already differs. Move it to scx-check beside `Proved`; the family crates re-export it. | One implementation per behaviour | Small, Sonnet | PF517 |
