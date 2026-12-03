@@ -19,6 +19,15 @@
 //! `parallel_walls_in_contact`, #23277: a hole whose wall grazes a hollow cone's inner wall
 //! at its rim, which a traced lens left in no region).
 //!
+//! **Parallel walls sloping alike.** Where the overlap crosses, two cones whose axes are
+//! parallel and whose walls slope alike, `k_b = +- k_a` (crossed chamfers, the pin's #24197),
+//! still meet in one conic: in `a`'s axes, with `q` the cut's point and `c` `b`'s axis,
+//! `|q|^2 = (r_a + k_a h)^2` and `|q - c|^2 = (r_b + k_b h)^2` differ by an equation linear in
+//! `q` and `h`, the squares of the heights cancelling, so the curve is `a`'s section by that
+//! plane, on `b` too, clipped to both extents (the rest of the quartic is at infinity). The
+//! pin traces these; the section is the exact curve. `General` where tilting or resloping
+//! `b` onto `a` moves a point past the tolerance, or the section grazes `a`.
+//!
 //! **Miller-Goldman.** With the sphere `S(x) = |x - O|^2 - rho^2` centred where the axes
 //! meet, a cylinder or cone tangent to it along a circle is `S = L^2`, `L` linear: a
 //! cylinder's `L = (x - O) . z`, a cone's `L = ((x - O) . V - rho^2) / sqrt(|V|^2 - rho^2)`,
@@ -61,6 +70,9 @@ pub(super) fn pair(
         return answer;
     }
     if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
+        if matches!(answer, Closed::General) {
+            return equal_slopes((a, ae), [ra, rb], clip, tol);
+        }
         return answer;
     }
     if let Some(answer) = super::nodal::nodal([ra, rb], clip, tol) {
@@ -226,6 +238,62 @@ fn parallel_walls(
         [] => {}
     }
     Some(section::clipped(clip, found, tol))
+}
+
+/// Two cones whose axes are parallel within the tolerance and whose walls slope alike
+/// (module docs): `a`'s section by the plane the two cones' equations differ by, clipped to
+/// both extents. `General` where moving `b` onto `a`'s direction and slope moves a point by
+/// past the tolerance, where the plane is no plane (the axes one), or where the section
+/// grazes `a` (the walls touch; [`parallel_walls`] measured the touches it can).
+fn equal_slopes(
+    (a, ae): (&Surface, &Extent2d),
+    [ra, rb]: [&Revolution; 2],
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Closed<Intersection> {
+    let (Surface::Cone(cone), Form::Cone { r: r1, k: k1 }, Form::Cone { r: r2, k: k2 }) =
+        (a, ra.form, rb.form)
+    else {
+        return Closed::General;
+    };
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let dir = zb.dot(za).signum();
+    // `b`'s slope in `a`'s heights, moved onto `a`'s up to its sign.
+    let slope_b = k2 * dir;
+    let s = k1.abs().copysign(slope_b);
+    let tilt = (zb - za * dir).length() * rb.reach;
+    let reslope = (slope_b - s).abs() * rb.reach;
+    // As for Miller-Goldman: the section lies on `b` moved, so the move must clear the
+    // tolerance by the rounding of evaluating it.
+    let [x, y, h0] = ra.axes.local(rb.axes.o);
+    let rounding = 16.0 * f64::EPSILON * (ra.axes.o.to_vec().length() + ra.reach + rb.reach);
+    if tilt + reslope > tol - rounding {
+        return Closed::General;
+    }
+    // With `q` the cut's point and `c` `b`'s axis there, `|q|^2 = (r1 + k1 h)^2` and
+    // `|q - c|^2 = (beta + s h)^2`; their difference is linear, `k1^2 = s^2`:
+    // `2 c . q - 2 (r1 k1 - beta s) h = |c|^2 + r1^2 - beta^2`.
+    let beta = r2 - s * h0;
+    let c = ra.axes.point([x, y, 0.0]) - ra.axes.o;
+    let m = r1 * k1 - beta * s;
+    let normal = c * 2.0 - za * (2.0 * m);
+    let length = normal.length();
+    let rhs = x * x + y * y + r1 * r1 - beta * beta;
+    if length * ra.reach <= tol {
+        // The plane's equation all but constant over `a`'s extent: no plane, the cones
+        // one (`coaxial`'s) or apart.
+        return Closed::General;
+    }
+    let n = normal / length;
+    let p0 = ra.axes.o + n * (rhs / length);
+    let mut found = Found::default();
+    if section::cone(cone, ae, n, p0, tol, &mut found).is_none()
+        || !found.touches.is_empty()
+        || found.raws.iter().any(|r| r.contact == Tangent)
+    {
+        return Closed::General;
+    }
+    section::clipped(clip, found, tol)
 }
 
 /// The linear `L(x) = g . (x - O) + c` of a cylinder or cone about a sphere centred at `O`

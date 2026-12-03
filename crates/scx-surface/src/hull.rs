@@ -16,7 +16,9 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use scx_nurbs_surface::NurbsSurface;
 
-use crate::nurbs_invert::patches;
+use scx_num::vector2d::Point2;
+
+use crate::nurbs_invert::{Hb, Patch, halved, patches, split_at};
 
 use crate::surface::Surface;
 
@@ -119,6 +121,25 @@ impl Surface {
     }
 }
 
+impl Surface {
+    /// The Bézier patches of a NURBS surface's knot spans, or of a procedural surface's
+    /// net's with the net's bound carried; `None` for the analytic kinds.
+    #[must_use]
+    pub fn bezier_patches(&self) -> Option<Vec<BezierPatch>> {
+        let (n, pad) = match self {
+            Self::Nurbs(n) => (&**n, 0.0),
+            Self::Procedural(p) => (p.net(), p.bound()),
+            _ => return None,
+        };
+        Some(
+            patches(n)
+                .into_iter()
+                .map(|patch| BezierPatch { patch, pad })
+                .collect(),
+        )
+    }
+}
+
 /// The hulls of `n`'s patches, each control point's box widened by `pad` (a procedural
 /// surface's net bound, so the hulls hold its definition; zero for a NURBS surface).
 fn net_hulls(n: &NurbsSurface<3>, pad: f64) -> Option<Hulls> {
@@ -144,31 +165,138 @@ fn net_hulls(n: &NurbsSurface<3>, pad: f64) -> Option<Hulls> {
             .map(|p| p.hi.y)
             .fold(f64::NEG_INFINITY, f64::max),
     );
-    let mut cells = Vec::with_capacity(patches.len());
-    for p in &patches {
-        let mut pts = Vec::with_capacity(p.net.len());
-        for (h, e) in &p.net {
-            let [hx, hy, hz, hw] = *h;
-            let [ex, ey, ez, ew] = *e;
-            let w = Ivl::from(hw) + Ivl::new(-ew, ew);
-            if !(w.lo > 0.0 && w.hi.is_finite()) {
-                return None;
-            }
-            let mut q = [(hx, ex), (hy, ey), (hz, ez)]
-                .map(|(x, ex)| (Ivl::from(x) + Ivl::new(-ex, ex)) / w);
-            if pad > 0.0 {
-                q = q.map(|c| c + Ivl::new(-pad, pad));
-            }
-            if !q.iter().all(|r| r.is_finite()) {
-                return None;
-            }
-            pts.push(q);
-        }
-        let uv = Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)?;
-        let axis = mean_normal(&pts, p.degrees);
-        cells.push(Hull { uv, pts, axis });
-    }
+    let cells = patches
+        .iter()
+        .map(|p| hull_of(p, pad))
+        .collect::<Option<Vec<_>>>()?;
     Some(Hulls { us, vs, cells })
+}
+
+/// The hull of one patch, each control point's box widened by `pad`; `None` where a weight
+/// is not provably positive or a value is not finite.
+fn hull_of(p: &Patch, pad: f64) -> Option<Hull> {
+    let mut pts = Vec::with_capacity(p.net.len());
+    for (h, e) in &p.net {
+        let [hx, hy, hz, hw] = *h;
+        let [ex, ey, ez, ew] = *e;
+        let w = Ivl::from(hw) + Ivl::new(-ew, ew);
+        if !(w.lo > 0.0 && w.hi.is_finite()) {
+            return None;
+        }
+        let mut q =
+            [(hx, ex), (hy, ey), (hz, ez)].map(|(x, ex)| (Ivl::from(x) + Ivl::new(-ex, ex)) / w);
+        if pad > 0.0 {
+            q = q.map(|c| c + Ivl::new(-pad, pad));
+        }
+        if !q.iter().all(|r| r.is_finite()) {
+            return None;
+        }
+        pts.push(q);
+    }
+    let uv = Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)?;
+    let axis = mean_normal(&pts, p.degrees);
+    Some(Hull { uv, pts, axis })
+}
+
+/// One Bézier patch of a NURBS or procedural surface that can be split further: its hull
+/// stays certified at every split (de Casteljau with the error bounds carried), so a search
+/// can narrow a range over the surface by subdivision.
+#[derive(Clone, Debug)]
+pub struct BezierPatch {
+    patch: Patch,
+    pad: f64,
+}
+
+impl BezierPatch {
+    /// The uv rectangle the patch covers.
+    #[must_use]
+    pub fn uv(&self) -> Option<Extent2d> {
+        let p = &self.patch;
+        Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)
+    }
+
+    /// The patch's certified hull; `None` where a weight is not provably positive or a value
+    /// is not finite.
+    #[must_use]
+    pub fn hull(&self) -> Option<Hull> {
+        hull_of(&self.patch, self.pad)
+    }
+
+    /// The two halves of the patch, split at the middle of its `u` range (`along_u`) or of
+    /// its `v` range.
+    #[must_use]
+    pub fn halves(&self, along_u: bool) -> (Self, Self) {
+        let p = &self.patch;
+        let (a, b) = halved(&p.net, p.degrees, along_u);
+        let m = if along_u {
+            Point2::new(0.5 * (p.lo.x + p.hi.x), p.hi.y)
+        } else {
+            Point2::new(p.hi.x, 0.5 * (p.lo.y + p.hi.y))
+        };
+        let n = if along_u {
+            Point2::new(m.x, p.lo.y)
+        } else {
+            Point2::new(p.lo.x, m.y)
+        };
+        (self.part(p.lo, m, a), self.part(n, p.hi, b))
+    }
+
+    /// The part of the patch over its rectangle's overlap with `uv`; `None` where they do
+    /// not overlap in a rectangle of positive size.
+    #[must_use]
+    pub fn clipped(&self, uv: &Extent2d) -> Option<Self> {
+        let mut out = self.clone();
+        for along_u in [true, false] {
+            let pick = |q: Point2| if along_u { q.x } else { q.y };
+            let (lo, hi) = (pick(uv.min()), pick(uv.max()));
+            let (a, b) = (pick(out.patch.lo), pick(out.patch.hi));
+            let (lo, hi) = (lo.max(a), hi.min(b));
+            (lo < hi).then_some(())?;
+            if lo > a {
+                out = out.cut(along_u, lo).1;
+            }
+            let a = pick(out.patch.lo);
+            if hi < pick(out.patch.hi) && hi > a {
+                out = out.cut(along_u, hi).0;
+            }
+        }
+        Some(out)
+    }
+
+    /// The patch's two parts either side of the parameter `t` inside its `u` range
+    /// (`along_u`) or `v` range.
+    fn cut(&self, along_u: bool, t: f64) -> (Self, Self) {
+        let p = &self.patch;
+        let (a, b, lower_hi, upper_lo) = if along_u {
+            (
+                p.lo.x,
+                p.hi.x,
+                Point2::new(t, p.hi.y),
+                Point2::new(t, p.lo.y),
+            )
+        } else {
+            (
+                p.lo.y,
+                p.hi.y,
+                Point2::new(p.hi.x, t),
+                Point2::new(p.lo.x, t),
+            )
+        };
+        let (x, y) = split_at(&p.net, p.degrees, along_u, (t - a) / (b - a));
+        (self.part(p.lo, lower_hi, x), self.part(upper_lo, p.hi, y))
+    }
+
+    fn part(&self, lo: Point2, hi: Point2, net: Vec<Hb>) -> Self {
+        Self {
+            patch: Patch {
+                lo,
+                hi,
+                degrees: self.patch.degrees,
+                net,
+            },
+            pad: self.pad,
+        }
+    }
 }
 
 /// The mean of the unit normals over the quadrilaterals of the net (index `i (q + 1) + j`),

@@ -881,10 +881,235 @@ fn blend_uncut(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    match turned_over_in_turns(body, asks, opts, cx)? {
-        Some(made) => Ok(made),
-        None => blend_seams(body, asks, opts, cx),
+    if let Some(made) = turned_over_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
     }
+    match blend_seams(body, asks, opts, cx) {
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+        Err(refused) => Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?),
+        done => done,
+    }
+}
+
+/// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
+/// line between two planes as long as the round's diameter (to the body's resolution), at
+/// each end a corner where exactly three asked edges meet, lines square to each other between
+/// planes, so the two corner balls are one ball (a plate's upright edge rounded at half the
+/// plate's thickness). With the radius; `None` unless every ask is a circular round of that
+/// one radius, no setback is asked, at least one edge is such a short edge, every such edge
+/// is convex (not an L plate's inner corner), and no corner holds two of them (a cube's or a
+/// square bar's corner, which is not a full round).
+///
+/// # Errors
+///
+/// A spent budget or a stop reading an edge's bend.
+fn full_round_shorts(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Result<Option<(Length, Vec<EdgeId>)>, InsertError> {
+    let Some(first) = asks.first() else {
+        return Ok(None);
+    };
+    let crate::Size::Radius(radius) = first.size else {
+        return Ok(None);
+    };
+    let one_round = |a: &BlendAsk| {
+        a.size == crate::Size::Radius(radius) && a.section == scx_surface::blend::Section::Circle
+    };
+    if !opts.setbacks.is_empty() || !asks.iter().all(one_round) {
+        return Ok(None);
+    }
+    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let res = body.resolution().approx().mm();
+    let r = radius.mm();
+    // a line between two planes: its unit direction from `from` and its length
+    let line_from = |e: EdgeId, from: VertexId| -> Option<(Vec3, f64)> {
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = edge.shape()
+        else {
+            return None;
+        };
+        let planes = edge.fins().len() == 2
+            && edge.fins().all(|f| {
+                body.face(f.face)
+                    .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+            });
+        let (a, b) = (edge.start(), edge.end());
+        let d = if a.id() == from {
+            b.point() - a.point()
+        } else {
+            a.point() - b.point()
+        };
+        let length = d.length();
+        (planes && length > 0.0).then(|| (d * (1.0 / length), length))
+    };
+    // three asked lines meet at `v`, square to each other
+    let square_corner = |v: VertexId, own: EdgeId| -> Option<[EdgeId; 3]> {
+        let star: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
+        let [a, b, c] = <[EdgeId; 3]>::try_from(star).ok()?;
+        if !([a, b, c].contains(&own) && [a, b, c].iter().all(|e| asked.contains(e))) {
+            return None;
+        }
+        let dirs = [a, b, c].map(|e| line_from(e, v));
+        let [Some((u, _)), Some((w, _)), Some((x, _))] = dirs else {
+            return None;
+        };
+        let square = |p: Vec3, q: Vec3| p.dot(q).abs() <= res / (2.0 * r);
+        (square(u, w) && square(w, x) && square(u, x)).then_some([a, b, c])
+    };
+    let mut budget = cx.budget();
+    let mut shorts = Vec::new();
+    let mut corners: Vec<[EdgeId; 3]> = Vec::new();
+    for &e in &asked {
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        let [va, vb] = [edge.start().id(), edge.end().id()];
+        let Some((_, length)) = line_from(e, va) else {
+            continue;
+        };
+        if (length - 2.0 * r).abs() > res {
+            continue;
+        }
+        let (Some(at_a), Some(at_b)) = (square_corner(va, e), square_corner(vb, e)) else {
+            continue;
+        };
+        // a concave short (an L plate's inner corner) is no full round: the request stands
+        if !crate::plan::convex(body, e, r, &mut budget, cx.stop).map_err(InsertError::Plan)? {
+            return Ok(None);
+        }
+        shorts.push(e);
+        corners.extend([at_a, at_b]);
+    }
+    let two_at_a_corner = corners
+        .iter()
+        .any(|c| c.iter().filter(|e| shorts.contains(e)).count() > 1);
+    if shorts.is_empty() || two_at_a_corner {
+        return Ok(None);
+    }
+    Ok(Some((radius, shorts)))
+}
+
+/// (pin #25477, #23551) Rounds of one radius refused at once where some asked edges have no
+/// length at it ([`full_round_shorts`]): a plate's twelve edges at half its thickness, each
+/// upright edge's two corner balls one ball. Built in two turns: those short edges first, then
+/// the other asked edges with the arcs the first turn left on the faces it rounds to (the
+/// sharp edges of the faces it made), so no round of no length is ever asked. Here (one
+/// radius, convex edges, square corners whose balls coincide) either order takes the same
+/// solid. The changes are the two turns' composed; each [`MadeFace`] names its ask in `asks`,
+/// a cap's face the ask of the short edge whose face it bounds, its chain numbered on from the
+/// first turn's chains.
+///
+/// `None` where the rounds are not such, or a turn is refused: the first refusal then stands.
+/// Runs on a refusal only, never on a blend that builds.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the decision or a turn.
+fn full_round_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Some((radius, shorts)) = full_round_shorts(body, asks, opts, cx)? else {
+        return Ok(None);
+    };
+    let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
+    let round = |edges: Vec<EdgeId>| BlendAsk {
+        edges,
+        size: crate::Size::Radius(radius),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let first = match blend_seams(body, &[round(shorts.clone())], opts, cx) {
+        Ok(done) => done,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    // the second turn: each ask's other edges, and each cap with the ask of its face's short
+    let mut second: Vec<(usize, Vec<EdgeId>)> = asks
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            (
+                i,
+                a.edges
+                    .iter()
+                    .copied()
+                    .filter(|e| !shorts.contains(e))
+                    .collect(),
+            )
+        })
+        .collect();
+    let at = &first.done.body;
+    let mut budget = cx.budget();
+    for m in &first.made {
+        let Some(face) = at.face(m.face) else {
+            continue;
+        };
+        let place = ask_of(m.edge).unwrap_or(m.ask);
+        for e in face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(|u| u.edge().id())
+        {
+            if second.iter().any(|(_, edges)| edges.contains(&e)) {
+                continue;
+            }
+            let sharp = match crate::plan::character(at, e, radius.mm(), &mut budget, cx.stop) {
+                Ok(c) => c != crate::plan::Character::Smooth,
+                Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                    return Err(InsertError::Plan(e));
+                }
+                Err(_) => return Ok(None),
+            };
+            if let (true, Some((_, edges))) = (sharp, second.get_mut(place)) {
+                edges.push(e);
+            }
+        }
+    }
+    second.retain(|(_, edges)| !edges.is_empty());
+    let turn: Vec<BlendAsk> = second
+        .iter()
+        .map(|(_, edges)| round(edges.clone()))
+        .collect();
+    let done = match blend_seams(at, &turn, opts, cx) {
+        Ok(done) => done,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let chains = first.made.iter().map(|x| x.chain + 1).max().unwrap_or(0);
+    let mut made: Vec<MadeFace> = first
+        .made
+        .into_iter()
+        .map(|mut x| {
+            x.ask = ask_of(x.edge).unwrap_or(x.ask);
+            x
+        })
+        .collect();
+    made.extend(done.made.into_iter().map(|mut x| {
+        x.ask = second.get(x.ask).map_or(x.ask, |(i, _)| *i);
+        x.chain += chains;
+        x
+    }));
+    let mut fills = first.fills;
+    fills.extend(done.fills);
+    let work = first.done.report.work + done.done.report.work;
+    let changes = first
+        .done
+        .changes
+        .then(done.done.changes, &done.done.body, |o| o);
+    let report = reported(&done.done.body, work);
+    Ok(Some(Blended {
+        done: Done::new(done.done.body, changes, report),
+        made,
+        fills,
+    }))
 }
 
 /// (pin #24186) Equal chamfers some of whose edges turn over
@@ -1822,6 +2047,17 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
+    // the ball rolls on that edge (row LP1-NG2), built whole
+    if plan
+        .overflows()
+        .iter()
+        .any(|o| matches!(o, Overflow::Off { .. }))
+        && let Some(made) = crate::on_edge::roll(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     // a concave chain along a plane's whole boundary on a cylinder, ending where the
     // cylinder runs on into rounds at a rim (research 80 `BL15r`): built whole, where the
     // routed path refuses its ends

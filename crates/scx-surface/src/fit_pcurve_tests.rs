@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{Cylinder, Plane, Sphere, Torus};
-use core::f64::consts::TAU;
+use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_curve::{Circle, Line};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -379,6 +379,24 @@ fn a_circle_on_a_nurbs_cylinder_fits_within_each_aim() {
             a.abs() <= within && (b - TAU * r).abs() <= within,
             "{a} {b}"
         );
+        // The circle crosses the net's quarter lines, where `u` is only C1: the fit is cut
+        // there, each crossing a knot of multiplicity the degree (a C2 fit across it would
+        // need ever shorter spans).
+        let kv = fit.pcurve.knot_vector();
+        for k in 1..4 {
+            let at = FRAC_PI_2 * f64::from(k);
+            let knot = fit
+                .pcurve
+                .knots()
+                .iter()
+                .copied()
+                .find(|&x| (x - at).abs() <= 1e-6);
+            assert!(
+                knot.is_some_and(|x| kv.multiplicity(x) == fit.pcurve.degree()),
+                "{within}: {at} {:?}",
+                fit.pcurve.knots()
+            );
+        }
     }
     // Past the seam: refused where it crosses, at `t = 2 pi`.
     let mut budget = Budget::unlimited();
@@ -430,7 +448,7 @@ fn a_meridian_to_a_nurbs_sphere_pole_fits() {
     )
     .unwrap();
     let meridian = Curve::Circle(Circle::new(frame, mm(1.0), Sense::Forward).unwrap());
-    let over = span(0.0, core::f64::consts::FRAC_PI_2);
+    let over = span(0.0, FRAC_PI_2);
     let mut budget = Budget::unlimited();
     let aim = PcurveAim::within(1e-6);
     let fit = spline_pcurve(
@@ -452,7 +470,7 @@ fn a_meridian_to_a_nurbs_sphere_pole_fits() {
         .into_foot()
         .at
         .x;
-    for t in [0.0, 0.5, 1.0, 1.5, core::f64::consts::FRAC_PI_2] {
+    for t in [0.0, 0.5, 1.0, 1.5, FRAC_PI_2] {
         assert!(
             (pc.point(t).x - u).abs() < 1e-4,
             "{t} {:?} {u}",

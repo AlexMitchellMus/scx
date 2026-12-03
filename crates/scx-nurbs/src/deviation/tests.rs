@@ -247,6 +247,50 @@ fn the_largest_span_bound_is_the_distance_bit_for_bit() {
 }
 
 #[test]
+fn within_a_range_the_bound_is_the_largest_of_the_spans_meeting_it_bit_for_bit() {
+    // PF34: a piece of a long curve reads its own spans, each bound as the whole read gives it.
+    let ranges = [
+        [0.0, 1.0],
+        [0.0, 0.2],
+        [0.1, 0.2],
+        [0.3, 0.7],
+        [1.0 / 3.0, 2.0 / 3.0],
+        [0.5, 0.5 + 1e-9],
+        [0.9, 1.0],
+    ];
+    for (a, b) in pairs() {
+        let spans = distance_by_span(&a, &b).unwrap();
+        for [from, to] in ranges {
+            let want = spans
+                .iter()
+                .filter(|s| s.to > from && s.from < to)
+                .map(|s| s.bound)
+                .fold(0.0, f64::max);
+            let got = distance_within(&a, &b, [from, to]).unwrap();
+            // A span touching the range at an end may be read too: never below.
+            let touching = spans
+                .iter()
+                .filter(|s| s.to >= from && s.from <= to)
+                .map(|s| s.bound)
+                .fold(0.0, f64::max);
+            assert!(
+                want <= got && got <= touching,
+                "{from}..{to}: {want} {got} {touching}"
+            );
+        }
+        let whole = distance_within(&a, &b, [0.0, 1.0]).unwrap();
+        assert_eq!(whole.to_bits(), distance(&a, &b).unwrap().to_bits());
+    }
+    let c = spline(&WAVE, 3);
+    for bad in [[-0.1, 0.5], [0.5, 1.1], [0.6, 0.4]] {
+        assert!(matches!(
+            distance_within(&c, &c, bad),
+            Err(DeviationError::Curve(NurbsError::ParameterOutside { .. }))
+        ));
+    }
+}
+
+#[test]
 fn the_spans_are_the_union_of_the_breakpoints_in_order() {
     let a = spline(&WAVE, 3); // breakpoints 1/3, 2/3
     let b = a
