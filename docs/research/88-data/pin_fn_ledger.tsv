@@ -10078,15 +10078,15 @@ solidcore::curve::conic_projection::plane_relation	solidcore-kernel	curve/conic_
 solidcore::curve::conic_projection::project_points	solidcore-kernel	curve/conic_projection.rs	106	6	planar	ported	scx_planar::sketch_projection::project_points	JUDGED	R10K	IN3 as built
 solidcore::curve::conic_projection::project_ellipse	solidcore-kernel	curve/conic_projection.rs	115	52	planar	ported	scx_planar::sketch_projection::project_ellipse	JUDGED	R10K	IN3 as built
 solidcore::curve::conic_projection::projection_scale	solidcore-kernel	curve/conic_projection.rs	169	6	planar	ported	scx_planar::sketch_projection::projection_scale	JUDGED	R10K	IN3 as built
-solidcore::curve::conic_projection::project_control_between	solidcore-kernel	curve/conic_projection.rs	177	19	planar	not-ported	R10K2	JUDGED	R10K	control-spline projection between sketch planes (module docs of sketch_projection: Open)
-solidcore::curve::conic_projection::classify_control	solidcore-kernel	curve/conic_projection.rs	201	60	planar	not-ported	R10K2	JUDGED	R10K	classifier of a projected control spline (point, line, planar curve)
-solidcore::curve::conic_projection::classify_control_at_plane	solidcore-kernel	curve/conic_projection.rs	263	14	planar	not-ported	R10K2	JUDGED	R10K	edge-on case of classify_control
-solidcore::curve::conic_projection::classify_pieces	solidcore-kernel	curve/conic_projection.rs	279	47	planar	not-ported	R10K2	JUDGED	R10K	classifier of projected Bezier pieces
+solidcore::curve::conic_projection::project_control_between	solidcore-kernel	curve/conic_projection.rs	177	19	planar	ported	scx_planar::sketch_projection::project_control	JUDGED	R10K	R10K2 as built: control points projected, classified at the projection scale
+solidcore::curve::conic_projection::classify_control	solidcore-kernel	curve/conic_projection.rs	201	60	planar	ported	scx_planar::sketch_projection::classify_control	JUDGED	R10K	R10K2 as built: ControlSpline (uniform points and degree, or a NurbsCurve) classified; representability checked before anything is built
+solidcore::curve::conic_projection::classify_control_at_plane	solidcore-kernel	curve/conic_projection.rs	263	14	planar	ported	scx_planar::sketch_projection::classify_control_at_plane	JUDGED	R10K	R10K2 as built
+solidcore::curve::conic_projection::classify_pieces	solidcore-kernel	curve/conic_projection.rs	279	47	planar	ported	scx_planar::sketch_projection::classify_pieces	JUDGED	R10K	R10K2 as built: SketchPiece (Seg2 or NurbsCurve), joints merged, cut to the limit by split_to_limit
 solidcore::curve::conic_projection::line_or_point	solidcore-kernel	curve/conic_projection.rs	328	7	planar	ported	scx_planar::sketch_projection::line_or_point	JUDGED	R10K	IN3 as built
 solidcore::curve::conic_projection::coalesce_linear	solidcore-kernel	curve/conic_projection.rs	337	48	planar	ported	scx_planar::sketch_projection::coalesce_linear	JUDGED	R10K	IN3 as built
 solidcore::curve::conic_projection::circle_plane	solidcore-kernel	curve/conic_projection.rs	390	46	planar	ported	scx_planar::sketch_projection::circle_plane	JUDGED	R10K	IN3 as built
-solidcore::curve::conic_projection::one_arc_chain	solidcore-kernel	curve/conic_projection.rs	441	37	planar	not-ported	R10K2	JUDGED	R10K	joins projected arcs into one arc chain
-solidcore::curve::conic_projection::project_arcs	solidcore-kernel	curve/conic_projection.rs	481	94	planar	not-ported	R10K2	JUDGED	R10K	projection of certified circular arcs between sketch planes
+solidcore::curve::conic_projection::one_arc_chain	solidcore-kernel	curve/conic_projection.rs	441	37	planar	ported	scx_planar::sketch_projection::one_arc_chain	JUDGED	R10K	R10K2 as built
+solidcore::curve::conic_projection::project_arcs	solidcore-kernel	curve/conic_projection.rs	481	94	planar	ported	scx_planar::sketch_projection::project_arcs	JUDGED	R10K	R10K2 as built: a kept piece is Seg2::Conic with its weight
 solidcore::curve::contact::NativeSupport::point	solidcore-kernel	curve/contact.rs	38	6	surface	replaced	direct call of `Point` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::contact::NativeSupport::curve	solidcore-kernel	curve/contact.rs	46	24	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
 solidcore::curve::contact::NativeSupport::disjoint	solidcore-kernel	curve/contact.rs	73	48	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
@@ -10968,20 +10968,20 @@ solidcore::curve::fit_projection::bounded	solidcore-kernel	curve/fit_projection.
 solidcore::curve::fit_projection::divided	solidcore-kernel	curve/fit_projection.rs	40	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::fit_projection::distance	solidcore-kernel	curve/fit_projection.rs	43	4	planar	replaced	direct call of `hypot` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::fit_projection::lerp	solidcore-kernel	curve/fit_projection.rs	47	3	planar	not-needed	-	JUDGED	R10K	three-line helper; written again with its first user (R10K3)
-solidcore::curve::fit_projection::check_control	solidcore-kernel	curve/fit_projection.rs	53	51	planar	not-ported	R10K3	JUDGED	R10K	checks a clamped polynomial or positive-weight rational spline's explicit metadata (degree at most 9, control limit); scx control splines take points and a degree only
+solidcore::curve::fit_projection::check_control	solidcore-kernel	curve/fit_projection.rs	53	51	planar	ported	scx_planar::control_spline::check_control	JUDGED	R10K	R10K3 as built: NurbsCurve::new checks knots, points and weights; this adds degree, limit, clamped and weight ratio
 solidcore::curve::fit_projection::uniform_knots	solidcore-kernel	curve/fit_projection.rs	107	11	planar	replaced	scx_planar::spline::clamped_knots	JUDGED	R10K	effective degree and clamped uniform knots of an implicit control spline (effective_degree lowers the degree as the pin does)
 solidcore::curve::fit_projection::natural_spans	solidcore-kernel	curve/fit_projection.rs	121	76	planar	ported	scx_planar::spline::natural_spans	JUDGED	R10K	whole; difftest t_spline_fit
 solidcore::curve::fit_projection::check_periodic	solidcore-kernel	curve/fit_projection.rs	199	28	planar	ported	scx_planar::spline::check_periodic	JUDGED	R10K	whole
 solidcore::curve::fit_projection::cyclic_beziers	solidcore-kernel	curve/fit_projection.rs	229	91	planar	ported	scx_planar::spline::cyclic_beziers	JUDGED	R10K	whole
 solidcore::curve::fit_projection::fit_beziers	solidcore-kernel	curve/fit_projection.rs	322	10	planar	ported	scx_planar::spline::fit_beziers	JUDGED	R10K	whole; 20 difftest inputs agree
-solidcore::curve::fit_projection::fit_splines	solidcore-kernel	curve/fit_projection.rs	335	51	planar	partial	scx_planar::spline::fit_pieces	JUDGED	R10K	exact cubic Bezier pieces of the fit are built; the pin's compact chord-knot control splines and the split to a control limit per entity are not (R10K3)
-solidcore::curve::fit_projection::compact_fit	solidcore-kernel	curve/fit_projection.rs	388	96	planar	not-ported	R10K3	JUDGED	R10K	compact C2 spans on chord knots accepted only after a whole-Bezier coefficient certificate
-solidcore::curve::fit_projection::homogeneous_controls	solidcore-kernel	curve/fit_projection.rs	487	17	planar	not-ported	R10K3	JUDGED	R10K	homogeneous controls with a shared weight normalisation
-solidcore::curve::fit_projection::linear_image	solidcore-kernel	curve/fit_projection.rs	507	54	planar	not-ported	R10K3	JUDGED	R10K	a point or the full line interval when every control lies on one line (projection of a spline to an edge-on plane)
+solidcore::curve::fit_projection::fit_splines	solidcore-kernel	curve/fit_projection.rs	335	51	planar	ported	scx_planar::control_spline::fit_splines	JUDGED	R10K	R10K3 as built: compact chord-knot controls where certified, else Bezier-joined chunks, at most limit controls each
+solidcore::curve::fit_projection::compact_fit	solidcore-kernel	curve/fit_projection.rs	388	96	planar	ported	scx_planar::control_spline::fit_splines	JUDGED	R10K	R10K3 as built: private compact_fit with the pin certificate
+solidcore::curve::fit_projection::homogeneous_controls	solidcore-kernel	curve/fit_projection.rs	487	17	planar	replaced	scx_planar::control_spline::linear_image	JUDGED	R10K	R10K3 as built: the shared weight normalisation is in linear_image; NurbsCurve holds weighted points itself
+solidcore::curve::fit_projection::linear_image	solidcore-kernel	curve/fit_projection.rs	507	54	planar	ported	scx_planar::control_spline::linear_image	JUDGED	R10K	R10K3 as built: extent by scx_curve::Curve2::extent_over (certified)
 solidcore::curve::fit_projection::next_up	solidcore-kernel	curve/fit_projection.rs	564	11	planar	ported	scx_num::math::step_up	JUDGED	R9	body shape Jaccard 1.00
 solidcore::curve::fit_projection::next_down	solidcore-kernel	curve/fit_projection.rs	576	3	planar	replaced	direct call of `next_up` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::fit_projection::bezier_scalar_range	solidcore-kernel	curve/fit_projection.rs	582	107	planar	not-ported	R10K3	JUDGED	R10K	directed outer bounds of x/w on a rational Bezier span, depth 48 and a work budget
-solidcore::curve::fit_projection::reversed_metadata	solidcore-kernel	curve/fit_projection.rs	692	6	planar	not-ported	R10K3	JUDGED	R10K	reverse explicit spline knots and weights
+solidcore::curve::fit_projection::bezier_scalar_range	solidcore-kernel	curve/fit_projection.rs	582	107	planar	replaced	scx_curve::Curve2::extent_over	JUDGED	R10K	R10K3 as built: the certified extent search already in scx (truth-tested in tp_src_d); a certified overshoot at its cap where the pin refuses at its budget
+solidcore::curve::fit_projection::reversed_metadata	solidcore-kernel	curve/fit_projection.rs	692	6	planar	replaced	scx_nurbs::NurbsCurve::reversed	JUDGED	R10K	R10K3 as built: a curve reverses with its knots and weights
 solidcore::curve::from_parameters::zone_tolerance	solidcore-kernel	curve/from_parameters.rs	67	3	curve	replaced	scx_record::curve	JUDGED	PI-curve	curve from a record numbers and an interval, pcurve record trims: scx_record carries curve records, the Brep takes them as built
 solidcore::curve::from_parameters::approx_tolerance	solidcore-kernel	curve/from_parameters.rs	74	3	curve	replaced	scx_record::curve	JUDGED	PI-curve	curve from a record numbers and an interval, pcurve record trims: scx_record carries curve records, the Brep takes them as built
 solidcore::curve::from_parameters::from_parameters	solidcore-kernel	curve/from_parameters.rs	104	45	curve	replaced	scx_record::curve	JUDGED	PI-curve	curve from a record numbers and an interval, pcurve record trims: scx_record carries curve records, the Brep takes them as built
@@ -26192,12 +26192,12 @@ solidcore_ops::conic_projection::record_projection	solidcore-ops	conic_projectio
 solidcore_ops::conic_projection::kernel_projection	solidcore-ops	conic_projection.rs	51	36	ops	not-needed	-	JUDGED	R10K	record to kernel type conversion; scx has one type (SketchImage)
 solidcore_ops::conic_projection::plane_relation	solidcore-ops	conic_projection.rs	89	8	ops	ported	scx_planar::sketch_projection::plane_relation	JUDGED	R10K	IN3 as built
 solidcore_ops::conic_projection::project_points	solidcore-ops	conic_projection.rs	99	10	ops	ported	scx_planar::sketch_projection::project_points	JUDGED	R10K	IN3 as built
-solidcore_ops::conic_projection::project_control	solidcore-ops	conic_projection.rs	111	21	ops	not-ported	R10K2	JUDGED	R10K	record-level control-spline projection and choice of representation and control budget
+solidcore_ops::conic_projection::project_control	solidcore-ops	conic_projection.rs	111	21	ops	ported	scx_planar::sketch_projection::project_control	JUDGED	R10K	R10K2 as built: one function with the kernel row
 solidcore_ops::conic_projection::coalesce_linear	solidcore-ops	conic_projection.rs	134	6	ops	ported	scx_planar::sketch_projection::coalesce_linear	JUDGED	R10K	IN3 as built
-solidcore_ops::conic_projection::project_beziers	solidcore-ops	conic_projection.rs	142	15	ops	not-ported	R10K2	JUDGED	R10K	projection of Bezier pieces of a spline
-solidcore_ops::conic_projection::project_fit	solidcore-ops	conic_projection.rs	159	34	ops	not-ported	R10K2	JUDGED	R10K	projection of a fit spline (fits the projected points, then converts)
-solidcore_ops::conic_projection::project_arcs	solidcore-ops	conic_projection.rs	201	17	ops	not-ported	R10K2	JUDGED	R10K	projection of certified arcs
-solidcore_ops::conic_projection::classify_pieces	solidcore-ops	conic_projection.rs	220	33	ops	not-ported	R10K2	JUDGED	R10K	classify projected pieces
+solidcore_ops::conic_projection::project_beziers	solidcore-ops	conic_projection.rs	142	15	ops	ported	scx_planar::sketch_projection::project_beziers	JUDGED	R10K	R10K2 as built
+solidcore_ops::conic_projection::project_fit	solidcore-ops	conic_projection.rs	159	34	ops	ported	scx_planar::sketch_projection::project_fit	JUDGED	R10K	R10K2 as built
+solidcore_ops::conic_projection::project_arcs	solidcore-ops	conic_projection.rs	201	17	ops	ported	scx_planar::sketch_projection::project_arcs	JUDGED	R10K	R10K2 as built: one function with the kernel row
+solidcore_ops::conic_projection::classify_pieces	solidcore-ops	conic_projection.rs	220	33	ops	ported	scx_planar::sketch_projection::classify_pieces	JUDGED	R10K	R10K2 as built: one function with the kernel row
 solidcore_ops::constraint::of	solidcore-ops	constraint.rs	13	3	ops	replaced	direct call of `of` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::constraint::point_on_curve	solidcore-ops	constraint.rs	19	7	ops	ported	scx_sketch::residual::point_on_curve	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::constraint::circle_points	solidcore-ops	constraint.rs	28	3	ops	ported	scx_sketch::operand::circle_points	JUDGED	R8	distinct name elsewhere in scx
@@ -26426,14 +26426,14 @@ solidcore_ops::file::bytes	solidcore-ops	file.rs	26	13	ops	not-ported		MEASURED	
 solidcore_ops::file::Body::from_smb	solidcore-ops	file.rs	46	17	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
 solidcore_ops::file::Body::to_smb	solidcore-ops	file.rs	68	3	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
 solidcore_ops::fit_projection::points	solidcore-ops	fit_projection.rs	12	3	ops	not-needed	-	JUDGED	R10K	record to kernel point conversion
-solidcore_ops::fit_projection::fit_splines	solidcore-ops	fit_projection.rs	17	15	ops	partial	scx_planar::spline::fit_pieces	JUDGED	R10K	Bezier pieces only; compact chord-knot controls and the control limit are R10K3
+solidcore_ops::fit_projection::fit_splines	solidcore-ops	fit_projection.rs	17	15	ops	ported	scx_planar::control_spline::fit_splines	JUDGED	R10K	R10K3 as built: one function with the kernel row
 solidcore_ops::fit_projection::fit_beziers	solidcore-ops	fit_projection.rs	34	10	ops	ported	scx_planar::spline::fit_beziers	JUDGED	R10K	whole
 solidcore_ops::fit_projection::natural_spans	solidcore-ops	fit_projection.rs	46	17	ops	ported	scx_planar::spline::natural_spans	JUDGED	R10K	whole
 solidcore_ops::fit_projection::check_periodic	solidcore-ops	fit_projection.rs	65	3	ops	ported	scx_planar::spline::check_periodic	JUDGED	R10K	whole
-solidcore_ops::fit_projection::check_control	solidcore-ops	fit_projection.rs	70	9	ops	not-ported	R10K3	JUDGED	R10K	explicit-metadata check of a control spline
+solidcore_ops::fit_projection::check_control	solidcore-ops	fit_projection.rs	70	9	ops	ported	scx_planar::control_spline::check_control	JUDGED	R10K	R10K3 as built: one function with the kernel row
 solidcore_ops::fit_projection::uniform_knots	solidcore-ops	fit_projection.rs	81	3	ops	replaced	scx_planar::spline::clamped_knots	JUDGED	R10K	implicit control spline knots
-solidcore_ops::fit_projection::linear_image	solidcore-ops	fit_projection.rs	86	11	ops	not-ported	R10K3	JUDGED	R10K	linear image of a spline
-solidcore_ops::fit_projection::homogeneous_controls	solidcore-ops	fit_projection.rs	99	3	ops	not-ported	R10K3	JUDGED	R10K	homogeneous controls with a shared weight normalisation
+solidcore_ops::fit_projection::linear_image	solidcore-ops	fit_projection.rs	86	11	ops	ported	scx_planar::control_spline::linear_image	JUDGED	R10K	R10K3 as built: one function with the kernel row
+solidcore_ops::fit_projection::homogeneous_controls	solidcore-ops	fit_projection.rs	99	3	ops	replaced	scx_planar::control_spline::linear_image	JUDGED	R10K	R10K3 as built: as the kernel row
 solidcore_ops::fit_projection::reversed_metadata	solidcore-ops	fit_projection.rs	104	3	ops	replaced	direct call of `reversed_metadata` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::foot_blend::foot_blend_body	solidcore-ops	foot_blend.rs	29	19	ops	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
 solidcore_ops::frame_gusset::Support::data	solidcore-ops	frame_gusset.rs	20	3	ops	replaced	direct call of `record_support` (forwarder: no logic of its own)	JUDGED	R5	
@@ -30321,7 +30321,7 @@ solidcore::curve::proximity::Form::tube_observed	solidcore-kernel	curve/proximit
 solidcore::curve::proximity::Curve::proved_together_with_work	solidcore-kernel	curve/proximity.rs	1136	30	curve	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::curve::spline_projection::planar_controls	solidcore-kernel	curve/spline_projection.rs	299	13	planar	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::curve::spline_projection::planar_of	solidcore-kernel	curve/spline_projection.rs	314	15	planar	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::curve::spline_projection::merge_planar_joints	solidcore-kernel	curve/spline_projection.rs	345	67	planar	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
+solidcore::curve::spline_projection::merge_planar_joints	solidcore-kernel	curve/spline_projection.rs	345	67	planar	ported	scx_planar::sketch_projection::classify_pieces	JUDGED	R10K	R10K2 as built: private merge_joints by scx_nurbs::NurbsCurve::remove_knot (certified), ends restored
 solidcore::curve::spline_projection::split_planar_at	solidcore-kernel	curve/spline_projection.rs	424	78	planar	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::deform::brep::<DeformOptions as Default>::default	solidcore-kernel	deform/brep.rs	81	6	surface	replaced	scx_deform::morph::morph	JUDGED	LP2	options struct (tolerance, face subset): scx takes the aim and Faces choice as morph arguments
 solidcore::deform::brep::deform_brep_by_surface	solidcore-kernel	deform/brep.rs	97	92	surface	ported	scx_deform::morph::morph + scx_deform::morph::Reference::of_face	JUDGED	LP2	
