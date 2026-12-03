@@ -69,10 +69,12 @@
 //! nearest its middle on either face (`scx_surface::curve_curve_gap`): no point lies
 //! further from a face's boundary than from one of its edges, so a crossing that runs
 //! beside an edge at the allowance is decided whole, not cut to the allowance's length. A
-//! middle past the allowance from every edge of a face asks none of them: the distance would
-//! settle nothing. Each edge distance is
-//! `scx_surface::point_curve_gap`'s bracket, edges taken nearest box first and skipped once
-//! their box is past the nearest distance found. The spans of a curve that follow an edge
+//! middle farther from every edge of a face than the width left to [`Why::AtAllowance`]
+//! reaches past the allowance asks none of them, where its side of that face is decided and
+//! its foot lies within half the allowance: the distance would settle nothing, and cutting
+//! the piece does. Where cutting would not either, the distance still orders the search.
+//! Each edge distance is `scx_surface::point_curve_gap`'s bracket, edges taken nearest box
+//! first and skipped once their box is past the nearest distance found. The spans of a curve that follow an edge
 //! the pair shares are not scored: there the faces meet along their common boundary, and
 //! whether that edge lies on both faces is the gap check's question (`CF2a`). A traced branch
 //! that stops short of the edge's end is cut over the part both cover, and scored past it.
@@ -398,6 +400,7 @@ fn pair(
             }
         }
     };
+    let claims = traced.iter().flat_map(|t| &t.branches).map(claim_of);
     let pair = Pair {
         body,
         faces: [a, b],
@@ -405,6 +408,7 @@ fn pair(
         caps: [a, b].map(span_of),
         width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
         allowed,
+        settles: settles(allowed, claims.fold(0.0, f64::max)),
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
         .iter()
@@ -444,9 +448,7 @@ fn pair(
         _ => {}
     }
     for (curve, br) in &fitted {
-        let c = br.certificate.to_intersection.mm();
-        // Three times the certificate (module doc), rounded up.
-        let claim = 3.0 * c * (1.0 + 4.0 * f64::EPSILON);
+        let claim = claim_of(br);
         let tol = 2.0 * allowed + claim;
         let spans = unshared(
             curve,
@@ -530,6 +532,19 @@ fn pair(
         }),
     }
     Ok(())
+}
+
+/// What a traced branch's points may be off by in their scores: three times its certificate
+/// (module doc), rounded up.
+fn claim_of(br: &Branch) -> f64 {
+    3.0 * br.certificate.to_intersection.mm() * (1.0 + 4.0 * f64::EPSILON)
+}
+
+/// The farthest an edge may lie from a piece and its distance still settle the piece, as
+/// clean or as [`Why::AtAllowance`]: the width [`Pair::search`] leaves to that verdict past
+/// the allowance, rounded up.
+fn settles(allowed: f64, claims: f64) -> f64 {
+    (allowed + NEAR * allowed + 2.0 * claims) * (1.0 + 8.0 * f64::EPSILON)
 }
 
 /// How a side of a face's box is cut (module doc, rim strips).
@@ -1018,6 +1033,8 @@ struct Pair<'a> {
     caps: [f64; 2],
     width: f64,
     allowed: f64,
+    /// [`settles`] at the pair's largest claim.
+    settles: f64,
 }
 
 impl Pair<'_> {
@@ -1165,7 +1182,8 @@ impl Pair<'_> {
     }
 
     /// The signed distance from `p` to face `k`'s boundary, `p`'s distance from the face's
-    /// surface, and the boundary edge found nearest where it may lie within the allowance.
+    /// surface, and the boundary edge found nearest where it may lie near enough to settle
+    /// `p`'s piece ([`settles`]).
     fn sd(
         &self,
         k: usize,
@@ -1228,8 +1246,11 @@ impl Pair<'_> {
             Some(UvSide::Outside) => Ivl::new(-hi, -lo),
             Some(UvSide::Near) | None => Ivl::new(-hi, hi),
         };
-        // `p` lies `lo` or more from every edge: past the allowance none settles its piece.
-        let beside = nearest.filter(|_| lo <= self.allowed);
+        // `p` lies `lo` or more from every edge, so no edge that far settles its piece; with
+        // its side decided and its foot this near, cutting does. Otherwise the edge is asked.
+        let cut = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside))
+            && 2.0 * foot.gap.mm() <= self.allowed;
+        let beside = nearest.filter(|_| !cut || lo <= self.settles);
         Ok((signed, foot.gap.mm(), beside))
     }
 
@@ -1527,8 +1548,9 @@ mod tests {
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
     }
 
-    /// A point farther from a face's edges than the allowance names none to measure its piece
-    /// against, and a point beside a rim names the rim (#24728's shells, halved by it).
+    /// A point too far from a face's edges for them to settle its piece names none to
+    /// measure it against, and a point beside a rim names the rim (#24728's shells, halved
+    /// by it).
     #[test]
     fn only_a_point_near_an_edge_names_it() {
         let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
@@ -1556,6 +1578,7 @@ mod tests {
             caps: [side, cap].map(span_of),
             width: NEAR * allowed * 0.25,
             allowed,
+            settles: settles(allowed, 0.0),
         };
         let near = |v: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -1566,6 +1589,9 @@ mod tests {
         assert_eq!(near(0.5 * (lo + hi)), Some(None));
         assert_eq!(near(lo + 2.0 * allowed), Some(None));
         assert!(near(lo + 0.5 * allowed).is_some_and(|n| n.is_some()));
+        // Just past the allowance an edge still settles its piece, as at the allowance.
+        let past = lo + (1.0 + 0.5 * NEAR) * allowed;
+        assert!(near(past).is_some_and(|n| n.is_some()));
     }
 
     /// A traced curve cut at a seam is shorter than the edge it follows: none of it is left
