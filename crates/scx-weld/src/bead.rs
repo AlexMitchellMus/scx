@@ -2,7 +2,7 @@
 //! The bead along one edge: a line between two planes swept here, any other joint (and legs
 //! that leave a toe obtuse) by toes along it ([`crate::foot`]).
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{Span, extrude};
@@ -14,6 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, fmath};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use std::borrow::Cow;
 
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::room::{Strip, room};
@@ -58,6 +59,20 @@ pub struct Bead {
     /// Its section, the same all along a straight joint between planes; `None` along any
     /// other joint, where the toes' chord changes.
     pub section: Option<Section>,
+}
+
+impl Outcome for Bead {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// One of the joint's faces as the bead reads it.

@@ -9016,6 +9016,34 @@ Test binaries (106 of scx-blend and scx-offset, main vs branch): all within 0.5%
 
 **Checks.** fmt; clippy `-p scx-blend -p scx-offset --all-targets -D warnings`; nextest scx-blend and scx-offset 684 pass; the three difftest corpora through `case-cost.sh`; xtask lint; pin-ledger `--check`.
 
+## PF518 as built (12-03)
+
+NodeCraft N4b (research 90 §3). One trait, `scx_brep::op::Outcome`, beside `Done`: `body() -> &Brep`, `changes() -> Cow<'_, Changes>`, `into_body() -> Brep` (`where Self: Sized`, so `&dyn Outcome` and `Box<dyn Outcome>` work). Each family keeps its own type and typed records; the trait is one adapter over them.
+
+**Design pass.**
+- *Where it lives.* scx-brep, beside `Done`: every result crate already depends on it, and scx-check depends on scx-brep, not the other way. Each wrapper's own crate implements it (the trait is foreign, the type local, so coherence allows it). No crate gains a dependency.
+- *By value or by reference.* What the wrappers hold decides it. `Done` and every wrapper of a `Done`, and `Featured`, hold a `Changes`; `Made` holds none on purpose (72 S6). `&Changes` cannot be given for `Made`, and `Changes` by value would clone on every `Done`. So `changes()` returns `Cow`: borrowed where the result holds its changes (no copy, asking costs nothing), owned `Changes::made(body)` (every live entity created, with no origin) where the body was made from nothing, built only when asked. No op calls the trait, so no op path gains work.
+- *Which wrappers.* Holding their changes (borrowed): `Done<C>`; `Featured<C>` (scx-check); the `Done` wrappers `Sides`, `Cells`, `Imprinted` (scx-boolean), `Blended` (scx-blend), `Removal`, `Untrimmed` (scx-local), `Framed`, `Plated` (scx-frames), `Patched`, `Rebuild` (scx-repair), `OffsetSheets` (scx-offset), `Sewn`, `Merged`, `Stitched`, `Rebased` (scx-stitch), `Bead` (scx-weld). Made from nothing (`Changes::made`): `Made<R>`, `Swept` (scx-make); the loaders `Opened` (scx-import-sc), `Built` (scx-step), `Loaded` (scx-cadir); the mesh recognisers `Parted`, `Mixed`, `Reconstructed` (scx-mesh). `Opened.changes` stays as it is (the stitch's map of the build's ids); its `Outcome::changes` is against no input, so all new.
+- *Not implemented.* `Proved` is a proof of a body, not an operation's result (`Featured` carries it). Types named like results that hold no body (`scx_make::Blended`, a surface; `scx_bodyq::Sides`, `scx_threads::Sides`, `scx_boolean::Swept`) and crate-private carriers are left out.
+- *Not added.* No `into_parts` (body and changes owned together): an app that keeps both reads the fields today. Asked for by PF595 if the Boolean join wants it.
+
+**Test.** `scx-local/tests/outcome.rs`: a block (`Made`), a Boolean union (`Done`), a split (`Sides`), a face removal (`Removal`) and the union proved (`Featured`) read through `&dyn Outcome` and a generic `impl Outcome`: `body()` is the result's own body (pointer-equal), held changes are lent (pointer-equal, `Cow::Borrowed`), a made body's changes are `Changes::made` (6 faces, 12 edges, 8 vertices, every origin free), and `into_body()` gives up the same body.
+
+No pin fix (a scx API row), so no pin tests to port. No behaviour change; no Owed tag.
+
+**Cost.** No op calls the trait, so no case changes; no slow-case gate (a design cleanup). Test binaries, `instructions:u`, one pinned core, best of 3, main `94cb807f` against the branch:
+
+| Test binary | Main | Branch | Change |
+|---|---|---|---|
+| scx-brep lib | 9,106,417,644 | 9,106,418,770 | +0.00001% |
+| scx-make lib | 3,504,591,194 | 3,504,591,557 | +0.00001% |
+| scx-local `remove` | 117,466,913 | 117,467,171 | +0.0002% |
+| scx-check lib | 9,891,203 | 9,890,942 | -0.003% |
+| scx-weld lib | 6,691,293 | 6,691,431 | +0.002% |
+| scx-local lib | 5,717,960 | 5,717,860 | -0.002% |
+| scx-frames lib | 476,270 | 476,021 | -0.05% |
+
+All within noise.
 ## LP3-CD as built (2026-12-03)
 
 Builder LP3-CD, branch `lp3cd`. It ports the pin's planar section entries (LP3-C) and the proved region bound (LP3-D). Each is composed from parts scx already has. No new tolerance is added.

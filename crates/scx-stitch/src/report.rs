@@ -1,9 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! What a stitch is asked for and what it says besides the body.
 
-use scx_brep::op::Done;
+use scx_brep::op::{Done, Outcome};
+use scx_brep::{Brep, Changes};
 use scx_brep::{EdgeId, Entity, Operand, VertexId};
 use scx_num::units::Length;
+use std::borrow::Cow;
 
 /// What the caller wants of the stitch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +37,20 @@ pub struct Stitched {
     pub done: Done<NoItems>,
     /// What the stitch joined.
     pub report: StitchReport,
+}
+
+impl Outcome for Stitched {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// What a stitch joined.

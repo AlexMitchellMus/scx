@@ -38,7 +38,10 @@ mod extrude;
 mod face;
 mod face_nurbs;
 // MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
+use scx_brep::op::Outcome;
+use scx_brep::{Brep, Changes};
 use scx_surface::frames;
+use std::borrow::Cow;
 pub mod loft;
 mod nurbs_form;
 mod nurbs_solid;
@@ -111,8 +114,6 @@ pub use sweep_solid::{
 };
 pub use torus::{TorusFaces, torus};
 
-use scx_brep::Brep;
-
 /// A body just made, with its faces by role.
 ///
 /// `R` is the constructor's record ([`BlockFaces`] for [`block`]). A new body has no inputs,
@@ -123,4 +124,19 @@ pub struct Made<R> {
     pub body: Brep,
     /// Its faces, by role.
     pub faces: R,
+}
+
+impl<R> Outcome for Made<R> {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }

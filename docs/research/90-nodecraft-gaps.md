@@ -52,3 +52,5 @@ A trait gives an app one adapter and keeps the types honest. N3 and N4 should la
 switches: both get harder as the API grows.
 
 N4a is built: see research 88, "PF517 as built (12-03)".
+
+N4b is built: see research 88, "PF518 as built (12-03)".

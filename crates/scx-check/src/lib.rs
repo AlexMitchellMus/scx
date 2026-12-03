@@ -109,10 +109,11 @@ mod structure;
 mod trims;
 mod tube;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use core::f64::consts::TAU;
-use scx_brep::op::{Cx, Report, Scratch};
+use scx_brep::op::{Cx, Outcome, Report, Scratch};
 use scx_brep::{
     Brep, Changes, ContractProof, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, ShellId, Since,
     UseGeom,
@@ -188,6 +189,20 @@ pub struct Featured<C> {
     pub changes: Changes,
     /// What the feature says besides.
     pub report: Report<C>,
+}
+
+impl<C> Outcome for Featured<C> {
+    fn body(&self) -> &Brep {
+        self.body.body()
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.body.into_body()
+    }
 }
 
 impl<C> Featured<C> {
