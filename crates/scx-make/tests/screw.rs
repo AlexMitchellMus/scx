@@ -24,9 +24,12 @@
 
 use core::f64::consts::{PI, TAU};
 use scx_brep::op::PlainCx;
+use scx_check::{Class, Contacts, Scope};
 
-use scx_brep::{Brep, Document, EdgeShape};
-use scx_make::{LawPoint, MakeError, Refusal, Screw, ScrewAxis, ScrewFault, Walls, screw};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_make::{
+    LawPoint, MakeError, MeetingFault, Refusal, Screw, ScrewAxis, ScrewFault, Walls, screw,
+};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -167,7 +170,21 @@ fn approx() -> f64 {
     Document::default().resolution().approx().mm()
 }
 
+/// The paths are the net's rows, within `approx` of the definition (the certified gap), so
+/// the oracle reads at that: still well inside the resolution.
+fn rows() -> Tolerance {
+    Tolerance {
+        space: approx(),
+        ..Tolerance::default()
+    }
+}
+
 fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
+    make_to(loops, frame, m, rows())
+}
+
+/// `make`, read to `tol`.
+fn make_to(loops: &[Vec<Seg>], frame: &Frame, m: &Screw, tol: Tolerance) -> Brep {
     let b = screw(
         &region(loops),
         frame,
@@ -177,12 +194,6 @@ fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
     )
     .unwrap()
     .body;
-    // The paths are the net's rows, within `approx` of the definition (the certified gap),
-    // so the oracle reads at that: still well inside the resolution.
-    let tol = Tolerance {
-        space: approx(),
-        ..Tolerance::default()
-    };
     let bad = violations(&b.edit(), tol);
     assert!(bad.is_empty(), "{bad:?}");
     b
@@ -667,13 +678,15 @@ fn refusals() {
         refusal(&across, &m(2.0, 1.0, &[])),
         ScrewFault::Axis { .. }
     ));
-    assert_eq!(
-        refusal(&sq, &m(1.0, 1.0, &[])),
-        ScrewFault::Coils {
-            height: 1.0,
-            pitch: 1.0
-        }
-    );
+    // Turns that meet are a union, but not under a law.
+    assert!(matches!(
+        refusal(&sq, &m(1.0, 2.0, &[(0.0, 0.0), (1.0, 1.0)])),
+        ScrewFault::Coils { .. }
+    ));
+    assert!(matches!(
+        refusal(&sq, &m(1.0, 5000.0, &[])),
+        ScrewFault::TooFine { .. }
+    ));
     assert!(matches!(
         refusal(&sq, &m(2.0, 5000.0, &[])),
         ScrewFault::TooFine { .. }
@@ -824,18 +837,11 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
     assert_volume(&b, &plain(), 96.0 * PI, "axis apart");
 }
 
-/// solidcore #24205's coils that touch the axis where scx refuses: turns that meet (the
-/// rectangle at pitch 1.5, which the pin builds as a union of its coils) are
-/// [`ScrewFault::Coils`] for every section in scx; two runs on the axis and an arc or circle
+/// Sections that touch the axis where scx refuses: two runs on the axis and an arc or circle
 /// reaching it inside are [`ScrewFault::Axis`].
 #[test]
 fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
     let m = |pitch| motion(pitch, 3.0, &[], Walls::Pieces);
-    let rectangle = [polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]])];
-    assert!(matches!(
-        refusal(&rectangle, &m(1.5)),
-        ScrewFault::Coils { .. }
-    ));
     let twice = [polygon(&[
         [0.0, 0.0],
         [4.0, 0.0],
@@ -854,4 +860,339 @@ fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
         Seg::Line([2.0, -1.0], [2.0, 1.0]),
     ]];
     assert!(matches!(refusal(&bulge, &m(8.0)), ScrewFault::Axis { .. }));
+}
+
+/// The trapezoid thread of solidcore #22576, overlapping at its root.
+fn trapezoid() -> Vec<Seg> {
+    polygon(&[[8.0, -1.3], [8.0, -0.7], [6.0, -0.15], [6.0, -1.85]])
+}
+
+/// `make`, with every edge on the profile's screw and the volume `want`, about an ordinary
+/// frame and a tilted one, either hand.
+fn assert_union(loops: &[Vec<Seg>], side: f64, pitch: f64, turns: f64, want: f64) {
+    let all: Vec<Seg> = loops.iter().flatten().cloned().collect();
+    for pitch in [pitch, -pitch] {
+        for walls in [Walls::Pieces, Walls::Joined] {
+            let b = make(loops, &plain(), &motion(pitch, turns, &[], walls));
+            assert_volume(&b, &plain(), want, &format!("{pitch} x {turns} {walls:?}"));
+            assert_on_screw(&b, &plain(), side, pitch, turns, &[], &all, approx());
+        }
+    }
+}
+
+/// solidcore #24205: a 4 x 2 rectangle with an edge on the axis at pitch 1.5. A half-plane
+/// holds `n` copies, `2 + 1.5 (n - 1)` tall, and each height sweeps `16 / 2` per radian.
+/// - 3 turns: `8 x 2 pi x 5 = 80 pi`; the same on the far side of the axis, and where the
+///   last turn ends within the resolution of a whole one.
+/// - 2.6 turns: 3 copies over 0.6 of a turn, 2 over the rest: `16 pi (0.6 x 5 + 0.4 x 3.5)`.
+/// - 1.5 turns, the last end at the half plane: `16 pi (0.5 x 3.5 + 0.5 x 2)`.
+#[test]
+fn meeting_turns_on_the_axis_build_their_union() {
+    let rectangle = [polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]])];
+    let far = [polygon(&[
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-4.0, 1.0],
+        [-4.0, -1.0],
+    ])];
+    assert_union(&rectangle, 1.0, 1.5, 3.0, 80.0 * PI);
+    assert_union(&far, -1.0, 1.5, 3.0, 80.0 * PI);
+    assert_union(&rectangle, 1.0, 1.5, 2.6, 16.0 * PI * 4.4);
+    assert_union(&far, -1.0, 1.5, 2.6, 16.0 * PI * 4.4);
+    assert_union(&rectangle, 1.0, 1.5, 1.5, 16.0 * PI * 2.75);
+    for turns in [3.0 + 1e-12, 3.0 - 1e-12] {
+        let b = make(
+            &rectangle,
+            &plain(),
+            &motion(1.5, turns, &[], Walls::Pieces),
+        );
+        assert_volume(&b, &plain(), 80.0 * PI, "near whole");
+    }
+    // Half of it, cut along a diagonal: `2 - r/2` tall at `r`, over its neighbour to r = 1.
+    let half = [polygon(&[[0.0, -1.0], [4.0, -1.0], [0.0, 1.0]])];
+    assert_union(&half, 1.0, 1.5, 3.0, TAU * 95.0 / 6.0);
+    // On the axis at a corner only: `r/2` tall, over its neighbour from r = 3.
+    let corner = [polygon(&[[0.0, 0.0], [4.0, -1.0], [4.0, 1.0]])];
+    assert_union(&corner, 1.0, 1.5, 3.0, TAU * 181.0 / 6.0);
+    // Far from the origin, its axes along no coordinate direction.
+    let b = make(&rectangle, &tilted(), &motion(1.5, 2.6, &[], Walls::Pieces));
+    assert_volume(&b, &tilted(), 16.0 * PI * 4.4, "tilted");
+}
+
+/// What the oracle reads a coil of `turns` at pitch 1.5 to. A path on the axis that closed to
+/// a point has its vertex midway between the path's ends, so up to half the resolution from
+/// where a wall or a cap's profile puts it: on top of `approx` in space (together still
+/// within the resolution), and alone in a cap's plane, where uv is a length.
+fn near_whole(turns: f64) -> Tolerance {
+    let zone = Document::default().resolution().zone().mm();
+    let off = 1.5 * (turns - turns.round()).abs();
+    if off > 0.0 && off <= zone {
+        Tolerance {
+            space: approx() + 0.5 * zone,
+            uv: 0.5 * zone,
+        }
+    } else {
+        rows()
+    }
+}
+
+/// The coil's union about the ordinary frame, both hands, its volume `want`. Walls join
+/// exactly in uv. The check finds nothing wrong (no edge within the resolution, no two
+/// vertices within it) and the contract holds.
+fn assert_near_whole(loops: &[Vec<Seg>], turns: f64, want: f64) {
+    let all: Vec<Seg> = loops.iter().flatten().cloned().collect();
+    let doc = Document::default();
+    let tol = near_whole(turns);
+    for (pitch, walls) in [(1.5, Walls::Pieces), (-1.5, Walls::Joined)] {
+        let what = format!("{pitch} x {turns} {walls:?}");
+        let b = make_to(loops, &plain(), &motion(pitch, turns, &[], walls), tol);
+        assert_volume(&b, &plain(), want, &what);
+        assert_on_screw(&b, &plain(), 1.0, pitch, turns, &[], &all, tol.space);
+        for f in b.faces() {
+            if matches!(f.surface(), Surface::Procedural(_)) {
+                assert_walls_join(&f, &what);
+            }
+        }
+        let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert_eq!(found.class, Class::Solid, "{what}");
+        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+        scx_check::contract(&b, &mut PlainCx::new().cx(&doc), Contacts::Refused).unwrap();
+    }
+}
+
+/// Each use of `f` ends in uv where the next starts.
+fn assert_walls_join(f: &scx_brep::Face<'_>, what: &str) {
+    for l in f.loops() {
+        let ends: Vec<[Point2; 2]> = l
+            .uses()
+            .map(|u| {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    panic!("{what}: no pcurve");
+                };
+                let mut e = [interval.min(), interval.max()].map(|t| curve.point(t));
+                if u.sense() == Sense::Reversed {
+                    e.reverse();
+                }
+                e
+            })
+            .collect();
+        for (a, b) in ends.iter().zip(ends.iter().cycle().skip(1)) {
+            let gap = (b[0] - a[1]).length();
+            assert!(gap <= 1e-9, "{what}: {gap}");
+        }
+    }
+}
+
+/// How far past a whole turn (negative: short of it) a point at `r` has moved by `arc`, at
+/// pitch 1.5, in turns.
+fn past(arc: f64, r: f64) -> f64 {
+    arc / fmath::hypot(TAU * r, 1.5)
+}
+
+/// The last turn ends near a whole one: the profile's far corner has passed it by more than
+/// the resolution, and the corners on the axis have not. Those paths close to a point. The
+/// volume at `T` turns is `2 pi (a + (T - 1) d)`, `a` the profile's moment about the axis
+/// and `d` what one more copy adds. `slow` is the radius of the slowest corner off the axis:
+/// the outer one, or where the turns cross. One zone at the far corner moves the volume by
+/// 1e-7 of itself.
+fn assert_ends_on_the_axis(profile: &[Vec<Seg>], a: f64, d: f64, slow: f64) {
+    let zone = Document::default().resolution().zone().mm();
+    let volume = |turns: f64| TAU * (a + (turns - 1.0) * d);
+    // Just past the resolution at the slowest corner, then at the axis just within it and
+    // just past it. A half turn is no plane of its own there.
+    for (whole, e) in [
+        (3.0, past(1.02 * zone, slow)),
+        (2.0, past(0.98 * zone, 0.0)),
+        (3.0, past(1.02 * zone, 0.0)),
+        (2.5, past(1.02 * zone, slow)),
+    ] {
+        for turns in [whole - e, whole + e] {
+            assert_near_whole(profile, turns, volume(turns));
+        }
+    }
+    // Within the resolution at every corner, the turn is whole.
+    let count = |turns| {
+        let m = motion(1.5, turns, &[], Walls::Pieces);
+        faces(&make(profile, &plain(), &m))
+    };
+    assert_eq!(count(3.0 + past(0.98 * zone, 4.0)), count(3.0));
+    assert_eq!(count(3.0 - past(0.98 * zone, 4.0)), count(3.0));
+}
+
+#[test]
+fn meeting_turns_end_near_a_whole_turn_rectangle_on_the_axis() {
+    let rectangle = [polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]])];
+    assert_ends_on_the_axis(&rectangle, 16.0, 12.0, 4.0);
+    let zone = Document::default().resolution().zone().mm();
+    let turns = 3.0 + past(5.0 * zone, 4.0);
+    let m = motion(1.5, turns, &[], Walls::Pieces);
+    let b = make_to(&rectangle, &tilted(), &m, near_whole(turns));
+    assert_volume(&b, &tilted(), TAU * (16.0 + (turns - 1.0) * 12.0), "tilted");
+}
+
+#[test]
+fn meeting_turns_end_near_a_whole_turn_half_on_the_axis() {
+    let half = [polygon(&[[0.0, -1.0], [4.0, -1.0], [0.0, 1.0]])];
+    assert_ends_on_the_axis(&half, 16.0 / 3.0, 21.0 / 4.0, 1.0);
+}
+
+#[test]
+fn meeting_turns_end_near_a_whole_turn_corner_on_the_axis() {
+    let corner = [polygon(&[[0.0, 0.0], [4.0, -1.0], [4.0, 1.0]])];
+    assert_ends_on_the_axis(&corner, 32.0 / 3.0, 39.0 / 4.0, 3.0);
+}
+
+/// Off the axis a corner's path between the last turn's end and the whole turn is an edge,
+/// and no body holds one within the resolution: the coil is refused until the nearest corner
+/// has passed the whole turn too. The rectangle from `r = 1` to 4 has moments 15 and 45/4.
+#[test]
+fn meeting_turns_end_near_a_whole_turn_off_the_axis() {
+    let zone = Document::default().resolution().zone().mm();
+    let rectangle = [polygon(&[[1.0, -1.0], [4.0, -1.0], [4.0, 1.0], [1.0, 1.0]])];
+    let half = [polygon(&[[0.0, -1.0], [4.0, -1.0], [0.0, 1.0]])];
+    for side in [-1.0, 1.0] {
+        for e in [past(1.02 * zone, 4.0), past(0.98 * zone, 1.0)] {
+            for profile in [&rectangle, &half] {
+                let m = motion(1.5, 3.0 + side * e, &[], Walls::Pieces);
+                let fault = ScrewFault::Meeting(MeetingFault::LastTurn);
+                assert_eq!(refusal(profile, &m), fault);
+            }
+        }
+        let turns = 3.0 + side * past(1.02 * zone, 1.0);
+        let want = TAU * (15.0 + (turns - 1.0) * 45.0 / 4.0);
+        assert_near_whole(&rectangle, turns, want);
+        let turns = 2.5 + side * past(1.02 * zone, 4.0);
+        let want = TAU * (15.0 + (turns - 1.0) * 45.0 / 4.0);
+        assert_near_whole(&rectangle, turns, want);
+    }
+}
+
+/// solidcore #22576 (`issue_22576_turns_that_overlap_build_their_union`): the trapezoid
+/// thread, whose flanks cross their neighbours' above the root.
+#[test]
+fn meeting_threads_build_their_union() {
+    // `r h(r)` integrated: the trapezoid is `2.5 - 0.55 r ... ` tall, from 1.7 to 0.6.
+    let whole = |a: f64, b: f64| {
+        let at = |r: f64| 2.5 * r * r - 0.55 / 3.0 * r * r * r;
+        at(b) - at(a)
+    };
+    let over = |a: f64, b: f64| {
+        let at = |r: f64| 1.7 * r * r - 0.55 / 3.0 * r * r * r;
+        at(b) - at(a)
+    };
+    let want = TAU * (8.0 * whole(6.0, 8.0) - 7.0 * over(6.0, 3.4 / 0.55));
+    assert_union(&[trapezoid()], 1.0, 1.6, 8.0, want);
+}
+
+/// solidcore #22576 (`issue_22576_round_wires_that_overlap_build_their_union`): a disc of
+/// radius 2 at 20, pitch 1, 3 turns: three copies' union area, about 20.
+#[test]
+fn meeting_round_wires_build_their_union() {
+    let disc = [vec![Seg::Circle([20.0, 0.0], 2.0, true)]];
+    let area = 12.0 * PI - 16.0 * fmath::acos(0.25) + 15.0_f64.sqrt();
+    assert_union(&disc, 1.0, 1.0, 3.0, TAU * 20.0 * area);
+}
+
+/// Turns flank to flank have no gap between them: the 1 x 1 square at pitch 1 is a solid
+/// ring with a step in it, `3 x 2 pi x 5.5`. With one turn only its two ends meet, along a
+/// line, and round wires a diameter apart touch along one too
+/// (`issue_22576_touching_round_wires_are_refused_with_the_reason`).
+#[test]
+fn turns_flank_to_flank_join_and_touching_turns_are_refused() {
+    assert_union(&[square()], 1.0, 1.0, 3.0, 33.0 * PI);
+    assert_union(&[square()], 1.0, 1.0, 1.5, 16.5 * PI);
+    let m = |pitch, turns| motion(pitch, turns, &[], Walls::Pieces);
+    let touch = ScrewFault::Meeting(MeetingFault::Touch);
+    assert_eq!(refusal(&[square()], &m(1.0, 1.0)), touch);
+    let wire = [vec![Seg::Circle([10.0, 0.0], 1.0, true)]];
+    assert_eq!(refusal(&wire, &m(2.0, 3.0)), touch);
+    assert!(touch.to_string().contains("touch along a line"), "{touch}");
+    // Points up and down, each on its neighbour's.
+    let diamond = [polygon(&[[5.0, 0.0], [6.0, -1.0], [7.0, 0.0], [6.0, 1.0]])];
+    assert_eq!(refusal(&diamond, &m(2.0, 3.0)), touch);
+}
+
+/// A hollow section (the pin refuses one): a 4 x 4 square tube at radius 20, its hole 2 x 2.
+/// - Pitch 3.5: the walls overlap by half their thickness and the bore runs through,
+///   `4 x 11 - 3 x 4` in a half-plane.
+/// - Pitch 2.5: each turn's walls narrow its neighbours' bores, `4 x 9 - 2 (1.5 + 1 + 1.5)`.
+///
+/// A bore both of whose ends the neighbours cover is a hollow, and refused.
+#[test]
+fn meeting_hollow_sections_build_their_union() {
+    let outer = polygon(&[[18.0, -2.0], [22.0, -2.0], [22.0, 2.0], [18.0, 2.0]]);
+    let hole = polygon(&[[19.0, -1.0], [19.0, 1.0], [21.0, 1.0], [21.0, -1.0]]);
+    let tube = [outer, hole];
+    assert_union(&tube, 1.0, 3.5, 3.0, 40.0 * PI * 32.0);
+    assert_union(&tube, 1.0, 2.5, 3.0, 40.0 * PI * 28.0);
+    let pipe = [
+        vec![Seg::Circle([20.0, 0.0], 2.0, true)],
+        vec![Seg::Circle([20.0, 0.0], 0.4, false)],
+    ];
+    // Its bore clear of the neighbours at pitch 3.5: three discs less two lenses and three bores.
+    let lens = 8.0 * fmath::acos(0.875) - 1.75 * 3.75_f64.sqrt();
+    let area = 12.0 * PI - 2.0 * lens - 3.0 * 0.16 * PI;
+    assert_union(&pipe, 1.0, 3.5, 3.0, 40.0 * PI * area);
+    // At pitch 1.5 the neighbours fill the bore from end to end: three discs less two lenses.
+    let lens = 8.0 * fmath::acos(0.375) - 0.75 * 13.75_f64.sqrt();
+    assert_union(&pipe, 1.0, 1.5, 3.0, 40.0 * PI * (12.0 * PI - 2.0 * lens));
+    assert_eq!(
+        refusal(&pipe, &motion(1.0, 1.5, &[], Walls::Pieces)),
+        ScrewFault::Meeting(MeetingFault::Hollow)
+    );
+}
+
+/// solidcore #22576 (`issue_22576_every_trimmed_wall_reports_its_profile_curve`): every face
+/// but the two caps is a wall, listed once under the profile segment that swept it.
+#[test]
+fn every_trimmed_wall_is_listed_under_its_segment() {
+    const PITCH: f64 = 1.6;
+    let corners = [[8.0, -1.3], [8.0, -0.7], [6.0, -0.15], [6.0, -1.85]];
+    // The same loop given clockwise is turned inside, and its walls are still listed as given.
+    let mut turned = corners;
+    turned.reverse();
+    for corners in [corners, turned] {
+        let m = screw(
+            &region(&[polygon(&corners)]),
+            &plain(),
+            ScrewAxis::of(&plain()),
+            &motion(PITCH, 8.0, &[], Walls::Pieces),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        assert_eq!((m.faces.start.len(), m.faces.end.len()), (1, 1));
+        let walls = &m.faces.walls[0];
+        assert!(walls.iter().all(|w| !w.is_empty()));
+        let mut listed: Vec<_> = walls.iter().flatten().collect();
+        listed.extend(m.faces.start.iter().chain(&m.faces.end));
+        listed.sort();
+        listed.dedup();
+        assert_eq!(listed.len(), m.body.faces().len());
+        for (i, walls) in walls.iter().enumerate() {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let (lo, span) = (a[1].min(b[1]), (a[1] - b[1]).abs());
+            for &f in walls {
+                let face = m.body.face(f).unwrap();
+                let uv = face.uv_box().unwrap();
+                for j in 0..=4 {
+                    let v = uv.y_min() + (uv.y_max() - uv.y_min()) * f64::from(j) / 4.0;
+                    let p = face
+                        .surface()
+                        .point(Point2::new(0.5 * (uv.x_min() + uv.x_max()), v));
+                    // The frame's y is the world's y here, and the angle runs from x to -z.
+                    let r = fmath::hypot(p.x, p.z);
+                    assert!(r >= a[0].min(b[0]) - 1e-9 && r <= a[0].max(b[0]) + 1e-9);
+                    if matches!(face.surface(), Surface::Cylinder(_)) {
+                        continue;
+                    }
+                    let turn = fmath::atan2(-p.z, p.x).rem_euclid(TAU) / TAU;
+                    let z = (p.y - PITCH * turn - lo).rem_euclid(PITCH);
+                    assert!(
+                        z <= span + approx() || z >= PITCH - approx(),
+                        "segment {i}: {p:?}"
+                    );
+                }
+            }
+        }
+    }
 }

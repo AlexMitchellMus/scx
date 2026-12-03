@@ -5,8 +5,9 @@
 //! [`extend`](crate::extend) and [`replace`](crate::replace).
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Face, UseGeom};
+use scx_brep::{EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -66,6 +67,186 @@ pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
         loops.push(segs);
     }
     Some(loops)
+}
+
+/// A plane face's loops where they pass a vertex more than once, as where two walls standing
+/// on the face touch along an edge (the pin's #25285): split there into the simple loops they
+/// are made of.
+pub(crate) struct Lobes {
+    /// Each lobe's segments, with whether it starts at such a vertex, the outer loop's first.
+    lobes: Vec<Vec<(Segment, Option<VertexId>)>>,
+    /// The loop each lobe comes from.
+    pub(crate) from: Vec<usize>,
+}
+
+impl Lobes {
+    /// The lobes of `face`, whose loops `loops` are [`plane_loops`]'s (one segment a use):
+    /// `None` when its loops pass every vertex once.
+    pub(crate) fn of(face: Face<'_>, loops: &[Vec<Segment>]) -> Option<Self> {
+        let starts: Vec<Vec<VertexId>> = face
+            .loops()
+            .map(|lp| lp.uses().map(|u| u.start().id()).collect())
+            .collect();
+        let mut seen = BTreeSet::new();
+        let shared: BTreeSet<VertexId> = starts
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&v| !seen.insert(v))
+            .collect();
+        if shared.is_empty() {
+            return None;
+        }
+        let Surface::Plane(pl) = face.surface() else {
+            return None;
+        };
+        let place: BTreeMap<VertexId, Point3> = face
+            .uses()
+            .map(|u| (u.start().id(), u.start().point()))
+            .collect();
+        let fr = pl.frame();
+        // A whole circle through a shared vertex is the arc from there round to there.
+        let opened = |s: Segment, v: VertexId| match (s, place.get(&v)) {
+            (Segment::Circle { centre, sense, .. }, Some(&p)) if shared.contains(&v) => {
+                let d = p - fr.origin();
+                let at = Point2::new(d.dot(fr.x().as_vec()), d.dot(fr.y().as_vec()));
+                Segment::arc(centre, at, at, sense)
+            }
+            _ => s,
+        };
+        let mut lobes = Vec::new();
+        let mut from = Vec::new();
+        for (i, (segs, vs)) in loops.iter().zip(&starts).enumerate() {
+            // The walk so far; a vertex met again closes the lobe walked since.
+            let mut walk: Vec<(Segment, VertexId)> = Vec::new();
+            let mut close = |lobe: Vec<(Segment, VertexId)>| {
+                if !lobe.is_empty() {
+                    let at = |v: VertexId| shared.contains(&v).then_some(v);
+                    lobes.push(lobe.into_iter().map(|(s, v)| (s, at(v))).collect());
+                    from.push(i);
+                }
+            };
+            for (&s, &v) in segs.iter().zip(vs) {
+                if let Some(k) = walk.iter().position(|&(_, w)| w == v) {
+                    close(walk.split_off(k));
+                }
+                walk.push((opened(s, v), v));
+            }
+            close(walk);
+        }
+        // The outer loop's widest lobe is the face's outer one.
+        let width = |l: &Vec<(Segment, Option<VertexId>)>| {
+            let b = l.iter().map(|(s, _)| seg_box(s, 0.0));
+            let b = b.reduce(|a, q| {
+                [
+                    a[0].min(q[0]),
+                    a[1].max(q[1]),
+                    a[2].min(q[2]),
+                    a[3].max(q[3]),
+                ]
+            });
+            b.map_or(0.0, |b| (b[1] - b[0]).max(b[3] - b[2]))
+        };
+        let outer = (0..lobes.len())
+            .filter(|&k| from.get(k) == Some(&0))
+            .max_by(|&a, &b| {
+                let w = |k: usize| lobes.get(k).map_or(0.0, width);
+                w(a).total_cmp(&w(b)).then(b.cmp(&a))
+            })?;
+        lobes.swap(0, outer);
+        from.swap(0, outer);
+        Some(Self { lobes, from })
+    }
+
+    /// The lobes with each corner at a shared vertex cut off by the chord between the points
+    /// `s` along its two segments, and the most, over those vertices, that the nearest cut
+    /// ends of two corners there stand apart. `None` where a segment is not longer than four
+    /// such cuts.
+    pub(crate) fn cut(&self, s: f64) -> Option<(Vec<Vec<Segment>>, f64)> {
+        let mut ends: BTreeMap<VertexId, Vec<[Point2; 2]>> = BTreeMap::new();
+        let mut out = Vec::new();
+        for lobe in &self.lobes {
+            let n = lobe.len();
+            let mut segs = Vec::new();
+            for (i, &(seg, at)) in lobe.iter().enumerate() {
+                let next = lobe.get((i + 1) % n).and_then(|l| l.1);
+                segs.push(shortened(&seg, at.is_some(), next.is_some(), s)?);
+            }
+            let mut closed = Vec::new();
+            for (i, &(_, at)) in lobe.iter().enumerate() {
+                let (before, seg) = (segs.get((i + n - 1) % n)?, *segs.get(i)?);
+                if let Some(v) = at {
+                    let chord = [before.end(), seg.start()];
+                    closed.push(Segment::line(chord[0], chord[1]));
+                    ends.entry(v).or_default().push(chord);
+                }
+                closed.push(seg);
+            }
+            out.push(closed);
+        }
+        let nearest = |corners: &Vec<[Point2; 2]>| {
+            let mut near = f64::INFINITY;
+            for (i, a) in corners.iter().enumerate() {
+                for b in corners.iter().skip(i + 1) {
+                    for (p, q) in a.iter().flat_map(|p| b.iter().map(move |q| (p, q))) {
+                        near = near.min(p.distance(*q));
+                    }
+                }
+            }
+            near
+        };
+        let apart = ends.values().map(nearest).fold(0.0, f64::max);
+        Some((out, apart))
+    }
+}
+
+/// `seg` less the length `s` at its start and its end, where asked: `None` where it is not
+/// longer than four such lengths, or is neither a line nor of a circle. An arc with equal
+/// ends is a whole circle started there.
+fn shortened(seg: &Segment, start: bool, end: bool, s: f64) -> Option<Segment> {
+    if !(start || end) {
+        return Some(*seg);
+    }
+    let turn = |c: Point2, p: Point2, a: f64| {
+        let (sin, cos) = fmath::sin_cos(a);
+        let d = p - c;
+        c + Vec2::new(cos * d.x - sin * d.y, sin * d.x + cos * d.y)
+    };
+    match *seg {
+        Segment::Line { start: a, end: b } => {
+            let l = a.distance(b);
+            let step = (b - a) * (s / l);
+            (l > 4.0 * s).then(|| {
+                Segment::line(
+                    if start { a + step } else { a },
+                    if end { b - step } else { b },
+                )
+            })
+        }
+        Segment::Arc {
+            centre,
+            start: a,
+            end: b,
+            sense,
+        } => {
+            let r = centre.distance(a);
+            let (da, db) = (a - centre, b - centre);
+            let sweep =
+                sense.sign() * fmath::atan2(da.x * db.y - da.y * db.x, da.x * db.x + da.y * db.y);
+            // A whole turn where the ends are one point (a circle started at its vertex).
+            let sweep = if a == b { TAU } else { sweep.rem_euclid(TAU) };
+            let by = sense.sign() * s / r;
+            (sweep * r > 4.0 * s).then(|| {
+                Segment::arc(
+                    centre,
+                    if start { turn(centre, a, by) } else { a },
+                    if end { turn(centre, b, -by) } else { b },
+                    sense,
+                )
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A curved face's loops in its uv, outer first, when every pcurve is straight there or a
@@ -1120,5 +1301,125 @@ mod tests {
             (0.0, 20.0),
         ];
         assert_ne!(verdict(&spike), BoxVerdict::NearItself);
+    }
+
+    /// A square's loop and a hole of two circles of radius 0.07 through the vertex at the
+    /// origin, the second's centre turned `a` from opposite the first's.
+    fn two_circles(a: f64) -> Lobes {
+        let side = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let at = |i: usize| Point2::new(side[i % 4].0, side[i % 4].1);
+        let square = (0..4).map(|i| (Segment::line(at(i), at(i + 1)), None));
+        let o = Point2::new(0.0, 0.0);
+        let (s, c) = fmath::sin_cos(a);
+        let v = Some(VertexId::from_raw(0));
+        let round = |x: f64, y: f64| {
+            let centre = Point2::new(0.07 * x, 0.07 * y);
+            vec![(Segment::arc(centre, o, o, Sense::Reversed), v)]
+        };
+        Lobes {
+            lobes: vec![square.collect(), round(-1.0, 0.0), round(c, s)],
+            from: vec![0, 1, 1],
+        }
+    }
+
+    #[test]
+    fn lobes_touching_at_a_vertex_hold_and_crossing_ones_are_refused() {
+        use crate::error::{LocalError, LocalRefusal};
+        use crate::replace::{ReplaceRefusal, touches_hold};
+        let res = Document::default().resolution();
+        let f = scx_brep::FaceId::from_raw(0);
+        // Tangent there, and within the zone of it: the circles cross at the vertex and again
+        // `2 r sin(a / 2)` on, `r (1 - cos(a / 2))` deep.
+        for a in [0.0, 1e-3, -1e-3] {
+            assert!(touches_hold(f, &two_circles(a), res).is_ok(), "turned {a}");
+        }
+        // 1e-4 deep and more.
+        for a in [0.11, -0.11, 0.5, 2.0] {
+            let got = touches_hold(f, &two_circles(a), res);
+            assert!(
+                matches!(
+                    got,
+                    Err(LocalError::Refused(LocalRefusal::Replace(
+                        ReplaceRefusal::LoopCrossesItself { .. }
+                    )))
+                ),
+                "turned {a}: {got:?}"
+            );
+        }
+    }
+
+    /// What `touches_hold` says of `lobes`, `None` where they hold.
+    fn refused(lobes: &Lobes) -> Option<crate::replace::ReplaceRefusal> {
+        use crate::error::{LocalError, LocalRefusal};
+        let f = scx_brep::FaceId::from_raw(0);
+        match crate::replace::touches_hold(f, lobes, Document::default().resolution()) {
+            Ok(()) => None,
+            Err(LocalError::Refused(LocalRefusal::Replace(r))) => Some(r),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn wrong_loops_on_a_face_whose_loops_touch_are_refused() {
+        use crate::replace::ReplaceRefusal as R;
+        let circle = |x: f64, y: f64, radius: f64| {
+            let centre = Point2::new(x, y);
+            let sense = Sense::Reversed;
+            vec![(
+                Segment::Circle {
+                    centre,
+                    radius,
+                    sense,
+                },
+                None,
+            )]
+        };
+        // The touching circles, and one more hole: `(where, whether it is refused)`.
+        for (what, hole, crosses) in [
+            ("clear of both", circle(0.5, 0.5, 0.07), false),
+            ("across a lobe", circle(0.1, 0.07, 0.05), true),
+            ("in a lobe", circle(0.07, 0.0, 0.02), true),
+            ("round both lobes", circle(0.0, 0.0, 0.5), true),
+            ("outside the outer loop", circle(3.0, 0.0, 0.07), true),
+            ("across the outer loop", circle(1.0, 0.0, 0.07), true),
+            (
+                "a hair inside a lobe",
+                circle(0.14 + 0.0699, 0.0, 0.07),
+                true,
+            ),
+        ] {
+            let mut lobes = two_circles(0.0);
+            lobes.lobes.push(hole);
+            lobes.from.push(2);
+            let got = refused(&lobes);
+            let ok = match got {
+                None => !crosses,
+                Some(R::LoopsCross { .. }) => crosses,
+                Some(_) => false,
+            };
+            assert!(ok, "{what}: {got:?}");
+        }
+        // Two loops, not one, that cross at their shared vertex.
+        let mut two = two_circles(0.5);
+        two.from = vec![0, 1, 2];
+        assert!(matches!(refused(&two), Some(R::LoopsCross { .. })));
+        // A lobe beyond the outer loop, and one the size of the cut: nothing to judge it by.
+        let mut out = two_circles(0.0);
+        out.lobes[0] = out.lobes[0]
+            .iter()
+            .map(|&(s, v)| match s {
+                Segment::Line { start, end } => {
+                    let by = Vec2::new(3.0, 0.0);
+                    (Segment::line(start + by, end + by), v)
+                }
+                _ => (s, v),
+            })
+            .collect();
+        assert!(matches!(refused(&out), Some(R::LoopsCross { .. })));
+        let mut tiny = two_circles(0.0);
+        let (o, v) = (Point2::new(0.0, 0.0), tiny.lobes[2][0].1);
+        let centre = Point2::new(2e-5, 0.0);
+        tiny.lobes[2] = vec![(Segment::arc(centre, o, o, Sense::Reversed), v)];
+        assert!(matches!(refused(&tiny), Some(R::LoopsUnchecked { .. })));
     }
 }

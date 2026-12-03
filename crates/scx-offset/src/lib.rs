@@ -36,6 +36,7 @@ mod sheets;
 mod shell;
 mod smooth;
 mod spline_rim;
+mod standing;
 mod surface;
 mod sweep;
 mod terms;

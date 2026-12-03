@@ -332,6 +332,9 @@ pub enum BlendWhy {
     Size,
     /// The supports no longer meet in one edge after the offset.
     NoEdge,
+    /// Something stands over the blend on its flat support (a boss past a rounded edge), and
+    /// it does not come off the body, or go back on the drafted one, whole.
+    Standing,
 }
 
 /// Why a shell is not built ([`OffsetUnsupported::Shell`]).
