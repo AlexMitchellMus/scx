@@ -794,8 +794,29 @@ impl Draft {
             .into());
         }
         let mut stars = Stars::of(&self.t);
-        let plan = self.plan_join(vertex, protected, &stars)?;
+        let plan = self.plan_join(vertex, protected, &stars, false)?;
         Ok(self.apply_join(plan, &mut stars))
+    }
+
+    /// [`Draft::join_edges_at`] with no edge protected for a caller that writes the faces'
+    /// pcurves again: where two uses' pcurves are not one curve running on, the first's
+    /// stands in for the joined use. Returns the join and the faces whose pcurves the
+    /// caller must write (each face of the two edges); on the writer's refusal the caller
+    /// puts the draft back.
+    pub(crate) fn join_edges_at_rewriting(
+        &mut self,
+        vertex: VertexId,
+    ) -> Result<(EdgeJoin, Vec<FaceId>), Refusal> {
+        if self.t.vertices.get(vertex).is_none() {
+            return Err(Absent {
+                entity: vertex.into(),
+            }
+            .into());
+        }
+        let mut stars = Stars::of(&self.t);
+        let plan = self.plan_join(vertex, &BTreeSet::new(), &stars, true)?;
+        let faces = plan.faces.iter().map(|(f, _)| *f).collect();
+        Ok((self.apply_join(plan, &mut stars), faces))
     }
 
     /// Joins every pair of edges that [`Draft::join_edges_at`] would, in the order of the
@@ -848,7 +869,7 @@ impl Draft {
         stars: &mut Stars,
         out: &mut Healed,
     ) {
-        match self.plan_join(v, protected, stars) {
+        match self.plan_join(v, protected, stars, false) {
             Ok(plan) => out.edges.push(self.apply_join(plan, stars)),
             Err(Skip::Left(why)) => out.left.push(Left { at: v.into(), why }),
             Err(Skip::Silent) => {}
@@ -1225,6 +1246,7 @@ impl Draft {
         v: VertexId,
         protected: &BTreeSet<EdgeId>,
         stars: &Stars,
+        rewrite: bool,
     ) -> Result<JoinPlan, Skip> {
         let t = &self.t;
         let link = self.link(v, protected, stars)?;
@@ -1240,7 +1262,7 @@ impl Draft {
             let rec = t.faces.get(f).ok_or(Skip::Left(Why::Uses))?;
             let mut loops = Vec::with_capacity(rec.loops.len());
             for lp in &rec.loops {
-                let uses = join_uses(&lp.uses, first, second, keep, link.interval)
+                let uses = join_uses(&lp.uses, first, second, keep, link.interval, rewrite)
                     .ok_or(Skip::Left(Why::Uses))?;
                 loops.push(LoopRecord::new(uses));
             }
@@ -1456,13 +1478,15 @@ impl Draft {
 
 /// A loop's uses with each pass of `first` then `second` (forward) or `second` then `first`
 /// (reversed) made one use of `keep` over `interval`. `None` when a use of either is not in
-/// such a pair, or a pair's pcurves are not equal and running on.
+/// such a pair, or a pair's pcurves are not equal and running on (unless `rewrite`: the
+/// caller writes the pcurves again, and the pair's first stands in till then).
 fn join_uses(
     uses: &[EdgeUse],
     first: EdgeId,
     second: EdgeId,
     keep: EdgeId,
     interval: Extent1d,
+    rewrite: bool,
 ) -> Option<Vec<EdgeUse>> {
     let n = uses.len();
     let mut consumed = vec![false; n];
@@ -1482,7 +1506,12 @@ fn join_uses(
         {
             return None;
         }
-        let geom = joined_geom(&a.geom, &b.geom, interval)?;
+        // A caller that writes the faces' pcurves again takes the first's for now.
+        let geom = match joined_geom(&a.geom, &b.geom, interval) {
+            Some(g) => g,
+            None if rewrite => a.geom.clone(),
+            None => return None,
+        };
         let mut merged = EdgeUse::new(keep, u.sense, geom);
         merged.bound = larger(a.bound.as_ref(), b.bound.as_ref());
         *replace.get_mut(i)? = Some(merged);

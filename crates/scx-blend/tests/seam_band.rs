@@ -175,3 +175,220 @@ fn centred_sweep_equals_twin() {
     let got = blend_opening(seam, 0.0, Size::Radius(mm(0.5)), Section::Circle);
     assert_twin(got, twin, "seam 68");
 }
+
+/// #24554 (the pin's `seam_pieces`): the seam at 60.001 degrees cuts the opening of a hole
+/// 0.5 off the axis into three edges, two of them 0.0095 long, which a round r 0.6 cannot
+/// blend apart (the trace folds). The seam is turned off the chain, the pieces joined, and
+/// the round builds as the twin's.
+#[test]
+fn a_seam_through_the_opening_turns_off_its_short_pieces() {
+    let (_, _, twin_seam) = opening_span(0.5);
+    let section = Section::Circle;
+    let twin = blend_opening(twin_seam, 0.5, Size::Radius(mm(0.6)), section);
+    let got = blend_opening(60.001, 0.5, Size::Radius(mm(0.6)), section);
+    assert_twin(got, twin, "seam 60.001");
+}
+
+/// The seam at 60.0001 degrees touches the opening at one vertex, the opening one closed
+/// edge there; blended across it, the round loops on the pin's face. The seam is turned
+/// off the opening, and the round builds as the twin's.
+#[test]
+fn a_seam_touching_the_opening_turns_off_it() {
+    let (_, _, twin_seam) = opening_span(0.5);
+    let section = Section::Circle;
+    let twin = blend_opening(twin_seam, 0.5, Size::Radius(mm(0.6)), section);
+    let got = blend_opening(60.0001, 0.5, Size::Radius(mm(0.6)), section);
+    assert_twin(got, twin, "seam 60.0001");
+}
+
+/// The edge of `b` through `at` (sampled to 1e-6).
+fn edge_at(b: &Brep, at: Point3) -> EdgeId {
+    b.edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (0..=4096).any(|i| {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 4096.0;
+                (curve.point(t) - at).length() < 1e-3
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .unwrap()
+}
+
+/// The unit tangent of `e` at its end `end` (0 start, 1 end), along the edge (central
+/// difference).
+fn end_tangent(b: &Brep, e: EdgeId, end: usize) -> Vec3 {
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        return Vec3::new(0.0, 0.0, 0.0);
+    };
+    let h = 1e-6 * (interval.max() - interval.min());
+    let t = if end == 0 {
+        interval.min() + h
+    } else {
+        interval.max() - h
+    };
+    (curve.point(t + h) - curve.point(t - h))
+        .normalized()
+        .unwrap()
+        .as_vec()
+}
+
+/// `pick` and the edges that run on from it tangent within `degrees` at shared vertices.
+fn tangent_chain(b: &Brep, pick: EdgeId, degrees: f64) -> Vec<EdgeId> {
+    let cos = fmath::sin_cos(degrees.to_radians()).1;
+    let mut chain = vec![pick];
+    let mut i = 0;
+    while i < chain.len() {
+        let e = chain[i];
+        let ends = b.edge(e).unwrap().ends();
+        for (k, v) in ends.into_iter().enumerate() {
+            let out = end_tangent(b, e, k) * if k == 1 { 1.0 } else { -1.0 };
+            for n in b.edges() {
+                if chain.contains(&n.id()) {
+                    continue;
+                }
+                for (m, w) in n.ends().into_iter().enumerate() {
+                    if w != v {
+                        continue;
+                    }
+                    let on = end_tangent(b, n.id(), m) * if m == 0 { 1.0 } else { -1.0 };
+                    if out.dot(on) > cos {
+                        chain.push(n.id());
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    chain
+}
+
+/// #24782: a cut swept along a line, a quarter turn and a line out through a cylinder's
+/// wall rounds r 0.25 alike wherever the cylinder's seam lies against the cut (the pin's
+/// `a_swept_cut_rounds_at_the_cylinder_seam`, its truths: the cut part 6128.769529474,
+/// rounded 6128.069499031). The stock's seam stays where it was given. The cut builds to
+/// the pin's volume at every placement; the round runs out (`RunOut`) at the picked edge's
+/// end at every placement, the seam's included, so the gap is the run-out, not the seam.
+#[test]
+#[ignore = "Open: the round runs out at the cut's corner at every seam placement (RunOut), research 88 LP1-NG1b"]
+fn a_swept_cut_rounds_at_the_cylinder_seam() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let doc = Document::default();
+    for (seam, angle) in [
+        (0.0_f64, 10.0_f64),
+        (0.0, 0.0),
+        (0.0, 5.0),
+        (90.0, 0.0),
+        (90.0, 90.0),
+        (90.0, 95.0),
+    ] {
+        let (seam_sin, seam_cos) = fmath::sin_cos(seam.to_radians());
+        let (sin, cos) = fmath::sin_cos(angle.to_radians());
+        let rot = |x: f64, y: f64, z: f64| Point3::new(cos * x - sin * y, sin * x + cos * y, z);
+        let rotv = |x: f64, y: f64, z: f64| Vec3::new(cos * x - sin * y, sin * x + cos * y, z);
+        let stock_frame = Frame::new(
+            Point3::new(0.0, 0.0, -20.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(seam_cos, seam_sin, 0.0),
+        )
+        .unwrap();
+        let stock = cylinder(&stock_frame, mm(10.0), mm(20.0), &doc)
+            .unwrap()
+            .body;
+        // The profile in the plane x = 0 at the path's start (0, 0, -12): its x the world's
+        // +Y and its y the world's +Z, so (y, z + 12).
+        let corners = [
+            [1.25, 1.5],
+            [-1.25, 1.5],
+            [-1.25, 5.75],
+            [0.0, 7.0],
+            [1.25, 5.75],
+        ];
+        let segments: Vec<Segment> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(Point2::from(a), Point2::from(b)))
+            .collect();
+        let profile = Region::new(segments, Vec::new(), doc.resolution()).unwrap();
+        let plane = Frame::new(
+            rot(0.0, 0.0, -12.0),
+            rotv(1.0, 0.0, 0.0),
+            rotv(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let pieces = [
+            Piece::Line {
+                from: rot(0.0, 0.0, -12.0),
+                to: rot(7.25, 0.0, -12.0),
+            },
+            Piece::Arc {
+                centre: rot(7.25, -1.5, -12.0),
+                axis: Vec3::new(0.0, 0.0, -1.0).normalized().unwrap(),
+                start: rot(7.25, 0.0, -12.0),
+                angle: FRAC_PI_2,
+            },
+            Piece::Line {
+                from: rot(8.75, -1.5, -12.0),
+                to: rot(8.75, -9.5, -12.0),
+            },
+        ];
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let cut = sweep(
+            &profile,
+            &plane,
+            &path,
+            &PathFrame::Shaped(Shape::PLAIN),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let part = with_cx(|cx| boolean(&stock, &cut, BooleanOp::Subtract, cx).unwrap().body);
+        let cut_volume = vol(&part);
+        assert!(
+            (cut_volume - 6_128.769_529_474).abs() < 1e-5,
+            "cut at {angle}: {cut_volume}"
+        );
+        let pick = edge_at(&part, rot(9.951_362_435, -0.985_081_565, -8.0));
+        let edges = tangent_chain(&part, pick, 2.0);
+        let made = with_cx(|cx| {
+            let asks = [BlendAsk {
+                edges,
+                size: Size::Radius(mm(0.25)),
+                section: Section::Circle,
+            }];
+            blend_with(&part, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("round at {angle} with the seam at {seam}: {e:?}"))
+                .done
+                .body
+        });
+        let rounded = vol(&made);
+        assert!(
+            (rounded - 6_128.069_499_031).abs() < 1e-5,
+            "round at {angle} with the seam at {seam}: {rounded}"
+        );
+        // The stock's seam: an edge used twice by one face, on r 10, at `seam` degrees.
+        let mut stock_seams = 0;
+        for e in made.edges() {
+            let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+            if faces.len() != 2 || faces[0] != faces[1] {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            if (fmath::hypot(middle.x, middle.y) - 10.0).abs() < 1e-7 {
+                assert!((middle.x - 10.0 * seam_cos).abs() < 1e-7, "{seam} {angle}");
+                assert!((middle.y - 10.0 * seam_sin).abs() < 1e-7, "{seam} {angle}");
+                stock_seams += 1;
+            }
+        }
+        assert!(stock_seams > 0, "the stock's seam at {seam}");
+    }
+}
