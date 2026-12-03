@@ -12652,3 +12652,43 @@ The lip case: 0.0862G to 0.0982G (1.14 times), and 1.00 times the pin (0.092G ea
 **Open.** PF822: the end section of a blend whose surface is a net (a law, a curvature section) is not judged, nor is a crossing not settled in 2048 units. Those ends are trimmed as before.
 
 **Checks.** fmt; scx-blend clippy `--all-targets`; xtask lint; nextest scx-blend (467 passed, 13 skipped); difftest groups fillets, blend_replay and booleans (4 passed, 2 ignored), no count row moved. Main was not merged in after 20330d005. No new Owed tag.
+
+## PF820 as built (12-03)
+
+Builder PF820, branch `pf820`, on main 20330d005. `report-chamfer-slanted-side-into-upright-corner#17` was built wrong: the chamfer's new face was a bow-tie.
+
+**Cause.** The chamfer's rails leave onto two end faces, the upright's end `F` (x = 10) and its front `G`. The edge they share passes beside the blend and never meets it between the rails. `PT11g`'s grown search then took the crossing on the blend's continuation, past a rail that `F` had already cut. The cut to that point and back crossed the rail.
+
+**Built** (`scx-blend` `geom.rs`, `insert.rs`), for the exact chamfers and rounds.
+
+- **The rail ends on `F`** (`Ctx::short`). Where `F`'s surface cuts the rail at `C` before the rail's own end, and the cut from the other rail's end to `C` does not meet `G`'s surface, the blend ends on `F` alone and the rail at `C`. The crossings are certified (`intersect_curve`). The rail must cross `F`'s surface at `C` the same way as the other rail does at its end, both at a sine of `STEEP` (1e-3) or more. Without this, four rounds of `the_upright_round_runs_on_until_it_leaves_the_material` (r 0.55 to 0.7) ended on the far side of a cylinder, wrong by 2.7e-6 to 4.9e-6; `blend_replay` caught it.
+- **Not asked where the shared edge meets the blend strictly between the rails** (`Ctx::met_between`): the two cuts meet there.
+- **One crowded-end step.** `short_end` hands such an end to PT15g's `extend_crowded`. Its edge between two planes is now the exact line; any other pair is marched as before, Sampled under `RibTrace`.
+- **Where PT11g's search stays**, `clear_of_rails` asks whether a cut crosses a rail's kept run off its end, and refuses `GeomError::Crossing` if so or if not settled. A cut lies on its face's surface, so it can cross the rail only where the rail meets that surface.
+
+**Corpus.** The case is built with 13 faces, 30 edges and 19 vertices and V = 32608.370273, the closed form and the pin's. PF776's loop probe finds no crossing. One corpus end, this one, is short. No other fillets, blend_replay or booleans case gets a cut out of PT11g's search, so `clear_of_rails` rejects none of them; an end refused inside the search was not counted. No count row moved, so none went from sampled to truth.
+
+**Rounds.** Main refuses every round on this body with `Crossing`, and the branch builds them. With planar end faces a round could not double back: the search grows along the cylinder's axis and not round it. That is an argument and the runs below, not a proof for curved end faces, which `clear_of_rails` covers.
+
+**Tests.** `tests/short_end.rs`, five tests on the body with its lean, chamfer drop and size as parameters. Each result is checked Solid, its volume is a closed form to 1e-11 and no face's edges cross.
+
+- The corpus body, its counts and the corner the bow-tie lacked.
+- Leans 0.02, 0.25, 0.6 and 1, drops 2, 4 and 7, sizes 0.05, 1 and 2.5, chamfer and round, both ends of the slab, the world's frame and a turned one.
+- The side leaning out and in by 0.25, 0.02 and 1e-3: the body just before the crossing appears and just after it.
+- Both ends in one call and in turn; the mould, where the same edge is concave.
+
+No scx-blend test has a curved end face's far side; only the `blend_replay` rounds above do.
+
+**Cost** (instructions, one core, main 20330d005 against the branch, 980 cases, no status changed, none above main by more than 0.5%).
+
+| Corpus | Main | Branch | Ratio |
+|---|---|---|---|
+| fillets | 2058.66G | 2058.68G | 1.00001 |
+| blend_replay | 935.20G | 935.05G | 0.99984 |
+| booleans | 4877.03G | 4877.08G | 1.00001 |
+
+The corpus case is 0.999 of main. Against the pin its two calls cost at most 1.66 times (0.279G with the judging in it, pin 0.092G and 0.076G); the operation alone was not separated from the judging. About half of the whole run is the rail march, which this row does not touch. Before `met_between`, `4141-fillet-corner-after-wedge-cut-beside-bspline` was 1.047 of main; it is 1.001.
+
+**Open.** PF823: variable and net blends at such an end keep the old path. PF824: larger rounds at a steeper lean (2 and 2.5 at 1.5, some at 1.2) are refused `Unrolled { Off, Crowded }` by the plan, on main too; whether a solid exists there was not worked out.
+
+**Checks.** On 7f28e1617, whose source is the final one: fmt; scx-blend clippy `--all-targets`; xtask lint; nextest scx-blend (463 passed, 13 skipped); difftest groups fillets, blend_replay and booleans (4 passed, 2 ignored). Main was not merged in after 20330d005. No new Owed tag.
