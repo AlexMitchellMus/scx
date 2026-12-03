@@ -15,6 +15,11 @@
 //!   finest turns the intersector leaves the two rounds' faces, nearly tangent along their
 //!   mitre, undecided, a pair that meets along an edge.
 //!
+//! The mitre is asked there (the pin's default turn). By default (row `PF505`) the rounds at a
+//! turn away from the plate (their side edge concave) swing round it on the ball's horn torus
+//! instead, which takes off `a kink x̄` (Pappus; `x̄ = (10 − 3π) / (3(4 − π))` the section's
+//! centroid from the side edge), equal to the mitre's `2 m tan(kink / 2)` but for `m kink³ / 12`.
+//!
 //! Where the turn is so near straight that the mitre's place along the rounds is not
 //! certified within the reach, the round is refused by name (`blend_near_straight`).
 
@@ -27,7 +32,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, TurnChoice, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Contacts, Undecided};
@@ -41,6 +46,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -142,14 +148,17 @@ fn ask(edges: &[EdgeId], round: bool) -> BlendAsk {
 }
 
 /// The blend, checked against the contract and for crossing faces when built.
-fn run(p: &Plate, round: bool) -> Result<Brep, InsertError> {
+fn run(p: &Plate, round: bool, turn: TurnChoice) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let out = blend_with(
         &p.body,
         &[ask(&p.edges, round)],
-        &BlendOptions::default(),
+        &BlendOptions {
+            turn,
+            ..BlendOptions::default()
+        },
         &mut cx,
     )?
     .done
@@ -210,7 +219,7 @@ fn rounds_and_chamfers_mitre_at_near_straight_turns() {
             for round in [true, false] {
                 let tag = format!("kink {kink} convex {convex} round {round}");
                 let p = plate(kink, convex, 0.0);
-                let b = run(&p, round).unwrap_or_else(|e| panic!("{tag}: {e}"));
+                let b = run(&p, round, TurnChoice::Mitre).unwrap_or_else(|e| panic!("{tag}: {e}"));
                 let (a, m) = if round {
                     (1.0 - PI / 4.0, 5.0 / 6.0 - PI / 4.0)
                 } else {
@@ -240,6 +249,30 @@ fn rounds_and_chamfers_mitre_at_near_straight_turns() {
     }
 }
 
+/// The default turn, for rounds about a concave side edge: the ball's corner, to the torus's
+/// volume. The torus is built where its arc across the turn, `r sin(kink)`, is wider than the
+/// section tolerance (2e-5: from 1.15e-3 degrees); within it the two meridians are one rib
+/// and the turn is the mitre, refused for the torus before the blend is built
+/// (`SweptRefusal::NearStraight`).
+#[test]
+fn rounds_swing_on_the_ball_at_near_straight_concave_turns_by_default() {
+    let x = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+    let a = 1.0 - PI / 4.0;
+    // either side of the torus's bound, and the replay's finest turn
+    for kink in [1e-5, 1e-3, 1.14e-3, 1.15e-3, 1e-2] {
+        let p = plate(kink, false, 0.0);
+        let b = run(&p, true, TurnChoice::default()).unwrap_or_else(|e| panic!("kink {kink}: {e}"));
+        let want = 90.0 * a + a * kink.to_radians() * x;
+        let off = p.volume - vol(&b);
+        assert!(
+            (off - want).abs() <= 1e-11 * want,
+            "kink {kink}: off {off}, want {want}"
+        );
+        let torus = b.faces().any(|f| matches!(f.surface(), Surface::Torus(_)));
+        assert_eq!(torus, sin(kink.to_radians()) > 2e-5, "kink {kink}");
+    }
+}
+
 /// Far from the origin the rounding of the coordinates grows: at `x = 1e5` a turn of 1e-5
 /// degrees can no longer place the mitre within the reach, and the round is refused by name
 /// with the bound that refused it; a turn a hundred times larger there builds.
@@ -247,7 +280,7 @@ fn rounds_and_chamfers_mitre_at_near_straight_turns() {
 fn a_turn_too_near_straight_to_place_is_refused_by_name() {
     for convex in [true, false] {
         let p = plate(1e-5, convex, 1e5);
-        let e = run(&p, true).expect_err("built");
+        let e = run(&p, true, TurnChoice::default()).expect_err("built");
         assert_eq!(e.name(), "blend_near_straight", "{e}");
         assert_eq!(e.kind(), ErrorKind::Refused);
         let InsertError::NearStraight { sine, drift, .. } = e else {
@@ -260,6 +293,7 @@ fn a_turn_too_near_straight_to_place_is_refused_by_name() {
         );
         assert!(drift > 2e-5, "drift {drift}");
         let p = plate(1e-3, convex, 1e5);
-        run(&p, true).unwrap_or_else(|e| panic!("1e-3 at 1e5 (convex {convex}): {e}"));
+        run(&p, true, TurnChoice::default())
+            .unwrap_or_else(|e| panic!("1e-3 at 1e5 (convex {convex}): {e}"));
     }
 }
