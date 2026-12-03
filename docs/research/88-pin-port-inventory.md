@@ -10139,16 +10139,16 @@ Groups measured before the crack-scan change, which only lowers them. Test binar
 
 **The sag is proved again.** A dropped or added point sends the face back to the top of `refine`: all of it is triangulated again and every triangle goes through `bound` again. No triangle, and no sag, is kept from before the change, and `chord_bound` is the last round's worst. There is no step that flips a side of a finished mesh.
 
-**How `TessDefect::Folded` is reached.** A folded triangle all of whose sides are the boundary's (`Stuck`); folds after 16 passes; a fold across an edge still there after its face was meshed again. Of every mesh below, one ends there: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` at chord 0.02 with a least angle of 0.2. Main's mesh of it there, given longer than the sweep's limit, is wrong (87,074 triangles). At 0.005 with 0.35 the same body is refused as `Duplicate`, where main's mesh is wrong too (146,786 triangles, 3,339 folds). The cause is not the folds: the shaping cuts a 10.5 mm circle into 4,202 segments, down to 1e-4 mm, beside a sliver corner. PF727. Unshaped the body meshes right and is unchanged.
+**How `TessDefect::Folded` is reached.** A folded triangle all of whose sides are the boundary's (`Stuck`); folds after 16 passes; a fold across an edge still there after its face was meshed again. Of every mesh below, one body ends there, and only with a least angle: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` at chord 0.02 with 0.2 and at 0.005 with 0.35. Main's meshes of both are wrong (37,096 and 79,430 triangles). The cause is not the folds: the shaping over-cuts an edge beside a sliver corner. Before PF728's step A it cut a 10.5 mm circle into 4,202 segments, down to 1e-4 mm. PF727. Unshaped the body meshes right and is unchanged.
 
 **A flat triangle on a plane.** A planar triangle whose height is under 1e-9 of its longest side (the testkit oracle's limit) is now refused as `TessDefect::Duplicate` in a shaped mesh too. Before, only two corners at one point were. The case is `23835-cylinder-boss-round-touches-floor-round#7` as recorded before `lp1ng7`: a round's closed rail touches a straight edge at (-19, 0, 3), where no vertex is. Shaped at 0.005 with a least angle of 0.1 to 0.5, main returned a mesh with one triangle 8e-14 high on a side of 3.4e-4. Only the finished mesh is judged, since a shaping round can have such a triangle and the next be rid of it: the same body at 0.02 with 0.2 does, and meshes right. Two corners at one point are refused at once, as before, because no cut takes them apart. The body as built now has a vertex at the touch and meshes right. Unshaped, `1080-fillet-notched-block-top-outline-r7#3` is refused as `Duplicate` and no longer as `Crack`, which is found later.
 
-**Every body at three chords** (513 bodies; the chord in shares of the box diagonal; `1213-round-end-circle-of-bent-tube#3` apart, for its length; checked with the testkit's oracle. The recorded chord was run again after the last merge of main, with the same result line for line). Every change is a wrong mesh that is now right.
+**Every body at three chords** (513 bodies; the chord in shares of the box diagonal; `1213-round-end-circle-of-bent-tube#3` apart, for its length; checked with the testkit's oracle; main 25a7127be and the branch merged with it). Every change is a wrong mesh that is now right.
 
 | Chord | Same mesh, or refused on both | Wrong on main | Wrong on the branch | Refused, both | `Folded` |
 |---|---|---|---|---|---|
 | 0.005 (recorded) | 499 | 14 | 0 | 14 | 0 |
-| 0.02 (coarser) | 485 | 28 | 0 | 21 | 0 |
+| 0.02 (coarser) | 485 | 28 | 0 | 20 | 0 |
 | 0.002 (finer) | 499 | 14 | 0 | 12 | 0 |
 
 The refusals are the same but for `1080-...-r7#3`'s name, above. They count the five bodies whose records do not read back. Three of the 17 are right on main now, with the mesh they have on the branch: `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3`, `1213-round-end-circle-of-bent-tube#3` and `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3`. PF543 changed the nets their blends are read back with (PF729). On the main before it (98e3570b2) all three were wrong, and the branch mended them.
@@ -10157,37 +10157,47 @@ The refusals are the same but for `1080-...-r7#3`'s name, above. They count the 
 
 | Chord, angle | Same | Wrong on main | Wrong on the branch | `Folded` | Out of time, main / branch |
 |---|---|---|---|---|---|
-| 0.005, 0.35 | 509 | 2 | 0 | 0 | 46 / 44 |
-| 0.02, 0.2 | 502 | 9 | 0 | 1 | 25 / 25 |
+| 0.005, 0.35 | 509 | 3 | 0 | 1 | 41 / 42 |
+| 0.02, 0.2 | 500 | 11 | 0 | 1 | 19 / 23 |
 
-No body right on main changed. Of the 11 wrong ones, 8 are right now within the time, and two are refused: `23835-cylinder-boss-...#7` (the flat triangle) and 16654 at 0.02 (`Folded`). The last, `1207-fillet-bar-top-edge-after-boss-arc-round#3` at 0.02 with 0.2, ran out of time. Given longer it meshes right with 70,266 triangles, in 880 s of processor time against 72 s for main's wrong 43,416: the mend's passes on a mesh far too fine, as above, and shaped again after each. The bodies out of time on both sides were not compared. These two sweeps ran before the last change to the flat-triangle check, which only saves it work; the three plain ones were the same line for line before and after it.
+Run on a busy host on main f3644492c and the branch merged with it. Of the 14 wrong meshes, 8 are right now within the time. Three are refused: `23835-cylinder-boss-...#7` (the flat triangle) and 16654 twice (`Folded`). The other three ran out of time and were run again without the limit, as were the two bodies right on main that did:
 
-**Costs.** One mesh, instructions in user code, best of 3, one thread, main and branch built with one profile. The bodies over 3e8 were counted pinned to a core.
+| Body | Chord, angle | Main | Branch | Main, instructions | Branch |
+|---|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.02, 0.2 | 42,652 wrong | 69,310 right | 613,925,546,433 | 5,859,423,225,862 (9.5 times) |
+| `14755-round-between-cone-and-plane-chamfers#0` | 0.02, 0.2 | 34,068 wrong | 33,782 right | 992,738,306,415 | 3,267,203,147,869 (3.3 times) |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 0.02, 0.2 | 134,414 wrong | 218,360 right | 2,133,637,795,320 | 10,677,784,758,196 (5.0 times) |
+| `2893-chamfer-two-distances-elliptical-rim#3` | 0.005, 0.35 | 63,406 right | same mesh | 1,604,639,804,974 | 1,604,727,572,326 (+0.005%) |
+| `blends_join_at_a_near_straight_corner...#k0.00115_concave_round` | 0.02, 0.2 | 169,402 right | same mesh | 2,320,445,122,061 | 2,321,013,240,510 (+0.02%) |
 
-- Unchanged good bodies (486): none over +0.5%. Median -1.4%, +0.02% together; the worst is +0.49% (`2672-chamfer-one-pick-large-plate#3`, about 8,200 instructions). The crack check pays for the new ones: it sorts a side as one 64-bit number, not a pair.
+So no body right on main changed, of those that ended. The first three pay for the mend's passes on a mesh far too fine, and for shaping after each. The bodies out of time on both sides were not compared.
+
+**Costs.** Measured on main f3644492c, with PF728's step A, and the branch merged with it. One mesh, instructions in user code, best of 3, one thread, main and branch built with one profile. The bodies over 3e8 were counted pinned to a core.
+
+- Unchanged good bodies (486): none over +0.5%. Median -1.4%, +0.03% together; the worst is +0.49% (`2672-chamfer-one-pick-large-plate#3`, about 8,200 instructions). The crack check pays for the new ones: it sorts a side as one 64-bit number, not a pair.
 - Refused on both (9): -1.5% to +0.18% for 8 of them; `1080-fillet-notched-block-top-outline-r7#3`, refused sooner, is -97%.
 - The 14 mended, with the pin's cost of the same body at the same chord:
 
 | Body | Triangles, main / branch / pin | Main | Branch | Branch over main | Branch over pin |
 |---|---|---|---|---|---|
-| the 8 concave rounds at a near straight corner | 36 / 34 / 118 | 536,434 to 649,796 | 578,119 to 692,076 | +6.5% to +8.1% | 0.07 to 0.09 |
-| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 8,168 / 8,054 / 270 | 1,931,355,216 | 2,140,468,567 | +11% | 89.61 |
-| `14755-round-between-cone-and-plane-chamfers#0` | 10,112 / 9,320 / 162 | 21,791,249,380 | 59,238,661,124 | +172% | 4,586.89 |
-| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 142 / 238 / 204 | 2,011,909 | 4,509,406 | +124% | 0.25 |
-| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 34,026 / 28,374 / 266 | 13,469,754,484 | 15,690,857,484 | +16% | 844.13 |
-| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 39,950 / 35,518 / 150 | 8,618,445,853 | 10,178,434,911 | +18% | 844.47 |
-| `report-drafted-peg-front-round-r2#3` | 5,180 / 5,404 / 210 | 616,076,538 | 2,493,818,098 | +305% | 182.76 |
+| the 8 concave rounds at a near straight corner | 36 / 34 / 118 | 536,537 to 649,846 | 578,183 to 692,116 | +6.5% to +8.1% | 0.07 to 0.09 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 8,068 / 7,954 / 270 | 1,891,056,710 | 2,069,682,204 | +9% | 86.64 |
+| `14755-round-between-cone-and-plane-chamfers#0` | 6,974 / 6,182 / 162 | 6,337,542,857 | 14,648,608,233 | +131% | 1,134.25 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 142 / 238 / 204 | 2,011,922 | 4,509,420 | +124% | 0.25 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 33,902 / 28,250 / 266 | 13,446,511,661 | 15,645,245,323 | +16% | 841.67 |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 39,950 / 35,518 / 150 | 8,630,600,428 | 10,192,072,303 | +18% | 845.60 |
+| `report-drafted-peg-front-round-r2#3` | 3,422 / 3,452 / 210 | 384,710,341 | 635,170,186 | +65% | 46.55 |
 
-9 cost under 1.5 times the pin's (0.25 at most). 5 are over it, by 90 to 4,587 times. Main's wrong meshes of those five already cost 45 to 1,687 times the pin's, at 25 to 266 times its triangles: that part is PF728's. The rest is the mend's own, and it is not small for `14755-...#0` (2.7 times main) and `report-drafted-peg-front-round-r2#3` (4.0 times): each pass triangulates and bounds the whole face again, so it costs in proportion to a mesh that is too fine to begin with. The two `every-...` bodies are +16% and +18%. `1213-round-end-circle-of-bent-tube#3`, right on both with one mesh, is 10,188,241,701 on main and 10,207,215,792 here (+0.19%).
+9 cost under 1.5 times the pin's (0.25 at most). 5 are over it, by 47 to 1,134 times. Main's wrong meshes of those five already cost 28 to 723 times the pin's, at 16 to 266 times its triangles: that part is PF728's. The rest is the mend's own, and it is not small for `14755-...#0` (2.3 times main) and `report-drafted-peg-front-round-r2#3` (1.65 times): each pass triangulates and bounds the whole face again, so it costs in proportion to a mesh that is too fine to begin with. The two `every-...` bodies are +16% and +18%. `1213-round-end-circle-of-bent-tube#3`, right on both with one mesh, is 10,190,691,447 on main and 10,209,889,320 here (+0.19%).
 
-**Difftest groups** (branch against main 70e3eaa12, instructions, best of 3, each passing in all three runs):
+**Difftest groups** (branch against main 25a7127be, instructions, best of 3, each passing in all three runs):
 
 | Group | Main | Branch | Change |
 |---|---|---|---|
-| `t_mesh` | 101,934,348,726 | 101,932,734,626 | -0.002% |
-| `t_slice` | 180,346,216,251 | 180,179,927,730 | -0.092% |
-| `t_blend_replay` | 659,926,432,101 | 659,869,689,200 | -0.009% |
-| `t_fillets` | 1,839,359,047,198 | 1,839,357,591,108 | 0.000% |
+| `t_mesh` | 101,933,683,834 | 101,932,514,192 | -0.001% |
+| `t_slice` | 166,191,607,681 | 166,178,787,182 | -0.008% |
+| `t_blend_replay` | 660,096,689,203 | 660,075,582,941 | -0.003% |
+| `t_fillets` | 1,841,071,337,560 | 1,841,121,284,404 | +0.003% |
 
 **Tests.** `scx-tess/tests/boundary.rs`: `an_inner_point_out_of_step_with_a_strips_sides_is_left_out` (T1, the concave round of a corner 0.005 degrees off straight), `a_strip_whose_two_sides_samples_do_not_match_gets_points_between` (T2, `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit`, plain and shaped). `a_triangle_flat_on_an_edge_another_touches_is_refused` (the flat triangle above, plain, shaped and refused). Unit: `a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one`, `a_fold_across_an_edge_is_found_against_the_other_face_alone`. No pin fix PR belongs to this row, so no pin test was ported. Gap: no small body folds across two faces (T3), so `meet`'s mend of one is run by the sweeps alone.
 
