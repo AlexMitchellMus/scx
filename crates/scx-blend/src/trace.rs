@@ -2732,6 +2732,8 @@ impl Tracer<'_> {
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         let dir = (t1 - cur.t()).signum();
         let least = CONTRACTION / cur.row_rate();
+        // the least step's end: a try that ends there is the last one, whatever `h` rounds to
+        let last = cur.t() + dir * least;
         let vanishes = self.vanishes(dir).is_some();
         let mut t1 = t1;
         for _ in 0..SAMPLED_HALVINGS {
@@ -2750,7 +2752,7 @@ impl Tracer<'_> {
                 }) => return tried,
                 Err(_) => 0.5,
             };
-            if !(h > least) {
+            if !(h > least) || t1 == last {
                 return tried;
             }
             if part * h <= least {
@@ -2758,7 +2760,7 @@ impl Tracer<'_> {
             }
             t1 = cur.t() + dir * part * h;
         }
-        self.knot_at_once(cur, cur.t() + dir * least, budget)
+        self.knot_at_once(cur, last, budget)
     }
 
     /// [`Tracer::knot_at`]'s one try at `t1`.
