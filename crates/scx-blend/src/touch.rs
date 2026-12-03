@@ -17,23 +17,40 @@
 //! | `foot`: an end of one rail dropped on the other | the meeting's own parameter on the other rail: one search answers both |
 //! | `rail_side`, `insert_rail_pieces_after`: the pseudo-B-rep's rail lists | none: a rail's pieces are its slot's, in spine order |
 //!
+//! Two rails that **cross** are not a touch: between their crossings each blend's band covers
+//! the support the other keeps, and a body split there has faces that run through each other
+//! (row `PF711`). [`Cross`] refuses them, before anything is written.
+//!
 //! **Search.** Two straight rails one of which stays clear of the other's line, or on it, are
 //! dropped unsampled. Each other pair of rails on one support, of different faces, is sampled at
 //! [`SAMPLES`] points each; a pair whose nearest samples lie further apart than the two
 //! sample spacings cannot meet, and one whose nearest samples are an end of both within the
-//! reach (neighbours on a chain, a corner's rails) meets there and is not searched. Otherwise
-//! the nearest pair is refined by golden-section
+//! reach (neighbours on a chain, a corner's rails) meets there and is not searched for a
+//! touch. Otherwise the nearest pair is refined by golden-section
 //! search, the distance to the other rail itself a golden-section minimum around its sample:
-//! a meeting is a point where the two lie within the reach. One meeting per pair is taken
-//! (rails that cross twice overlap, and the room check refuses that), so a touch inside two
-//! rails that also share an end is not found.
+//! a meeting is a point where the two lie within the reach. One meeting per pair is taken, so
+//! a touch inside two rails that also share an end is not found (row `PF785`).
+//!
+//! **Crossing.** A pair that comes within the reach is judged over its whole overlap, not at
+//! the one meeting ([`crosses`]): the signed offset of one rail across the other, in the
+//! support, at each sample near it, and at the least offset between samples. Rails that touch
+//! keep one sign, to the reach that makes two points one vertex; rails that cross lie further
+//! than it on both sides. Each is judged across the other: a rail that ends just past the
+//! other shows it at its own end, where the other's nearest samples may lie either side of the
+//! place and have no foot between. The sign is only compared with itself, so neither rail's kept side
+//! is asked. Rails that never come within the reach share no vertex, and the room check
+//! ([`crate::room`]) judges their blends. Rails that share an end do share a vertex: they are
+//! judged too where they close up again past that end, or leave it nearly along each other.
 
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
-use crate::BlendFace;
+use crate::{BlendFace, FaceRail};
+use scx_brep::FaceId;
 use scx_curve::Curve;
+use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 /// Points each rail is sampled at before the nearest pair is refined.
 const SAMPLES: usize = 32;
@@ -61,10 +78,26 @@ pub(crate) struct Meeting {
     pub(crate) point: Point3,
 }
 
+/// Two rails of different faces on one support that cross: their chains and faces, and where.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cross {
+    pub(crate) faces: [(usize, usize); 2],
+    pub(crate) support: FaceId,
+    pub(crate) point: Point3,
+}
+
+/// Why the rails' meetings are not answered.
+#[derive(Debug)]
+pub(crate) enum TouchError {
+    Cross(Cross),
+    Exhausted(Exhausted),
+}
+
 struct Sampled<'a> {
     chain: usize,
     face: usize,
     rail: usize,
+    on: &'a FaceRail,
     curve: &'a Curve,
     over: Extent1d,
     points: Vec<Point3>,
@@ -76,14 +109,15 @@ fn param(over: Extent1d, k: usize) -> f64 {
     over.min() + over.length() * (k as f64) / ((SAMPLES - 1) as f64)
 }
 
-/// The minimum of `g` over `[lo, hi]` by golden-section search: its argument and value.
-fn golden(lo: f64, hi: f64, g: impl Fn(f64) -> f64) -> (f64, f64) {
+/// The minimum of `g` over `[lo, hi]` by golden-section search of `steps` steps: its argument
+/// and value.
+fn golden(lo: f64, hi: f64, steps: usize, g: impl Fn(f64) -> f64) -> (f64, f64) {
     const R: f64 = 0.618_033_988_749_894_9;
     let (mut a, mut b) = (lo, hi);
     let mut c = b - R * (b - a);
     let mut d = a + R * (b - a);
     let (mut gc, mut gd) = (g(c), g(d));
-    for _ in 0..STEPS {
+    for _ in 0..steps {
         if gc <= gd {
             b = d;
             d = c;
@@ -101,13 +135,44 @@ fn golden(lo: f64, hi: f64, g: impl Fn(f64) -> f64) -> (f64, f64) {
     if gc <= gd { (c, gc) } else { (d, gd) }
 }
 
+impl<'a> Sampled<'a> {
+    fn of([chain, face, rail]: [usize; 3], on: &'a FaceRail) -> Self {
+        let over = on.over();
+        let points: Vec<Point3> = (0..SAMPLES)
+            .map(|k| on.curve().point(param(over, k)))
+            .collect();
+        let spacing = points
+            .windows(2)
+            .map(|w| match w {
+                [p, q] => (*q - *p).length(),
+                _ => 0.0,
+            })
+            .fold(0.0, f64::max);
+        Self {
+            chain,
+            face,
+            rail,
+            on,
+            curve: on.curve(),
+            over,
+            points,
+            spacing,
+        }
+    }
+}
+
 /// The meetings of every pair of rails of different faces on one support, `reach` the
-/// distance within which two points are one vertex.
-pub(crate) fn meetings(
+/// distance within which two points are one vertex and `surface` a support's surface.
+///
+/// # Errors
+///
+/// Two rails that cross, and a spent budget.
+pub(crate) fn meetings<'s>(
     all: &[Vec<BlendFace>],
+    surface: impl Fn(FaceId) -> Option<&'s Surface>,
     reach: f64,
     budget: &mut Budget,
-) -> Result<Vec<Meeting>, Exhausted> {
+) -> Result<Vec<Meeting>, TouchError> {
     // the rails, unsampled: a blend with no two faces' rails on one support, or only straight
     // ones that lie apart, pays nothing past this list
     let mut found = Vec::new();
@@ -150,26 +215,7 @@ pub(crate) fn meetings(
             if slot.is_some() {
                 continue;
             }
-            let over = r.over();
-            let points: Vec<Point3> = (0..SAMPLES)
-                .map(|k| r.curve().point(param(over, k)))
-                .collect();
-            let spacing = points
-                .windows(2)
-                .map(|w| match w {
-                    [p, q] => (*q - *p).length(),
-                    _ => 0.0,
-                })
-                .fold(0.0, f64::max);
-            *slot = Some(Sampled {
-                chain,
-                face,
-                rail,
-                curve: r.curve(),
-                over,
-                points,
-                spacing,
-            });
+            *slot = Some(Sampled::of([chain, face, rail], r));
         }
     }
     let mut out = Vec::new();
@@ -177,9 +223,16 @@ pub(crate) fn meetings(
         let (Some(Some(a)), Some(Some(b))) = (sampled.get(i), sampled.get(j)) else {
             continue;
         };
-        budget.charge(1)?;
-        if let Some(m) = meet(a, b, reach) {
-            out.push(m);
+        budget.charge(1).map_err(TouchError::Exhausted)?;
+        match judge(a, b, || surface(a.on.face()), reach) {
+            Ok(met) => out.extend(met),
+            Err(point) => {
+                return Err(TouchError::Cross(Cross {
+                    faces: [(a.chain, a.face), (b.chain, b.face)],
+                    support: a.on.face(),
+                    point,
+                }));
+            }
         }
     }
     Ok(out)
@@ -224,25 +277,258 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
     (p + e * t).length() > reach
 }
 
-/// Where rails `a` and `b` meet, if they do at a point inside one of them.
-fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
-    let mut best = (f64::INFINITY, 0, 0);
-    for (k, p) in a.points.iter().enumerate() {
-        for (l, q) in b.points.iter().enumerate() {
-            let d = (*q - *p).length();
-            if d < best.0 {
-                best = (d, k, l);
+/// Where rails `a` and `b` touch, if they do, or the point they cross at. `on` is their
+/// support, asked only for a pair that may cross.
+fn judge<'s>(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    on: impl FnOnce() -> Option<&'s Surface>,
+    reach: f64,
+) -> Result<Option<Meeting>, Point3> {
+    let near = Near::of(a, b);
+    let (met, judged) = meet(a, b, &near, reach);
+    if judged
+        && let Some(on) = on()
+        && let Some(p) =
+            crosses(a, b, &near, on, reach).or_else(|| crosses(b, a, &Near::of(b, a), on, reach))
+    {
+        return Err(p);
+    }
+    Ok(met)
+}
+
+/// Each sample of one rail's nearest sample of another.
+struct Near {
+    /// Its distance and index, by the first rail's samples.
+    to: Vec<(f64, usize)>,
+    /// The first rail's nearest sample.
+    at: usize,
+}
+
+impl Near {
+    fn of(a: &Sampled<'_>, b: &Sampled<'_>) -> Self {
+        let mut at = (f64::INFINITY, 0);
+        let mut to = Vec::with_capacity(a.points.len());
+        for (k, p) in a.points.iter().enumerate() {
+            let mut best = (f64::INFINITY, 0);
+            for (l, q) in b.points.iter().enumerate() {
+                let d = (*q - *p).length();
+                if d < best.0 {
+                    best = (d, l);
+                }
+            }
+            if best.0 < at.0 {
+                at = (best.0, k);
+            }
+            to.push(best);
+        }
+        Self { to, at: at.1 }
+    }
+}
+
+/// Whether two rails that share the end at `a`'s sample `k` may meet again inside: `a`'s
+/// samples come nearer `b` again past that end, or the two leave it nearly along each other,
+/// where they may cross before the next sample.
+fn returns(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, k: usize, reach: f64) -> bool {
+    /// The cosine within which two rails leave an end nearly along each other.
+    const ALONG: f64 = 0.9;
+    let mut d: Vec<f64> = near.to.iter().map(|x| x.0).collect();
+    if k != 0 {
+        d.reverse();
+    }
+    let window = a.spacing + b.spacing + reach;
+    if d.windows(2)
+        .any(|w| matches!(w, [p, q] if q < p && *q <= window))
+    {
+        return true;
+    }
+    let leaves = |s: &Sampled<'_>, k: usize| {
+        let on = if k == 0 { 1 } else { SAMPLES - 2 };
+        match (s.points.get(k), s.points.get(on)) {
+            (Some(p), Some(q)) => *q - *p,
+            _ => Vec3::ZERO,
+        }
+    };
+    let l = near.to.get(k).map_or(0, |x| x.1);
+    let (u, v) = (leaves(a, k), leaves(b, l));
+    u.dot(v) > ALONG * u.length() * v.length()
+}
+
+/// `b`'s foot under `p`, from `b`'s parameter `from`, as the signed offset of `p` across `b`
+/// in the support `on`. `None` where the foot is past `b`'s end, or nothing points across.
+fn offset(b: &Sampled<'_>, on: &Surface, closed: bool, from: f64, p: Point3) -> Option<f64> {
+    /// Newton steps for a foot: it starts within a sample of it.
+    const NEWTON: usize = 12;
+    let (lo, hi) = (b.over.min(), b.over.max());
+    let mut u = from;
+    let mut last = f64::INFINITY;
+    for _ in 0..NEWTON {
+        let jet = b.curve.jet::<2>(u, Approach::Above);
+        let w = jet.point - p;
+        let speed = jet.d[0].dot(jet.d[0]);
+        let bend = speed + w.dot(jet.d[1]);
+        let step = -w.dot(jet.d[0]) / if bend > 0.25 * speed { bend } else { speed };
+        let mut next = u + step;
+        if closed {
+            if next < lo {
+                next += hi - lo;
+            } else if next > hi {
+                next -= hi - lo;
+            }
+        }
+        let next = next.clamp(lo, hi);
+        // held at an end the foot lies past
+        if next == u && step.abs() > 1e-9 * (hi - lo) {
+            return None;
+        }
+        u = next;
+        // done at rounding, where the steps stop closing
+        if step.abs() <= 1e-14 * (hi - lo) || step.abs() >= last {
+            break;
+        }
+        last = step.abs();
+    }
+    let jet = b.curve.jet::<1>(u, Approach::Above);
+    let (uv, _) = crate::unroll::home(on, b.on.on_support().point(u));
+    let n = on.normal(uv, [Approach::Above; 2])?;
+    let across = jet.d[0].cross(Vec3::from(n));
+    let long = across.length();
+    (long > 0.0).then(|| (p - jet.point).dot(across) / long)
+}
+
+/// Where rails `a` and `b` cross on their support `on`: `a` lies further than `reach` from
+/// `b` on both its sides, and passes over it between. Every stretch of `a` near `b` is
+/// judged, at its samples and at its least offset between them.
+fn crosses(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    near: &Near,
+    on: &Surface,
+    reach: f64,
+) -> Option<Point3> {
+    /// Golden-section steps for a least offset: the bracket closes to 1e-5 of a sample, and
+    /// the offset, level there, to 1e-10 of its change over one.
+    const LEAST: usize = 24;
+    /// Bisection steps for the point crossed at, and for the last point with a foot.
+    const HALVE: usize = 40;
+    let window = a.spacing + b.spacing + reach;
+    let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
+    let at = |t: f64, l: usize| offset(b, on, closed, param(b.over, l), a.curve.point(t));
+    // each sample of `a` near `b`: its parameter, `b`'s nearest sample and the offset
+    let sample = |k: usize| {
+        let &(_, l) = near.to.get(k).filter(|x| x.0 <= window)?;
+        let t = param(a.over, k);
+        Some(at(t, l).map(|s| (t, l, s)))
+    };
+    // between a sample with a foot on `b` and one past its end, the last point with one:
+    // where both rails end just past each other, only it shows the near side
+    let last = |from: (f64, usize, f64), past: f64| {
+        let (mut on, mut off) = (from, past);
+        for _ in 0..HALVE {
+            let t = 0.5 * (on.0 + off);
+            match at(t, from.1) {
+                Some(s) => on = (t, from.1, s),
+                None => off = t,
+            }
+        }
+        on
+    };
+    let mut samples: Vec<Option<(f64, usize, f64)>> = Vec::with_capacity(near.to.len());
+    let mut before = None;
+    for k in 0..near.to.len() {
+        let here = sample(k);
+        match (before, here) {
+            (Some(Some(x)), Some(None)) => {
+                samples.push(Some(last(x, param(a.over, k))));
+            }
+            (Some(None), Some(Some(x))) => {
+                samples.push(Some(last(x, param(a.over, k - 1))));
+            }
+            _ => {}
+        }
+        samples.push(here.flatten());
+        before = here;
+    }
+    // `a` passes over `b` between `t0` and `t1`, on either side of it
+    let passes = |t0: (f64, f64), t1: (f64, f64), l: usize| {
+        let (mut lo, mut hi) = (t0, t1);
+        for _ in 0..HALVE {
+            let mid = 0.5 * (lo.0 + hi.0);
+            let s = at(mid, l)?;
+            if (s > 0.0) == (lo.1 > 0.0) {
+                lo = (mid, s);
+            } else {
+                hi = (mid, s);
+            }
+        }
+        // a foot that jumps from one stretch of `b` to another is no crossing
+        (lo.1.abs().min(hi.1.abs()) <= reach).then(|| a.curve.point(lo.0))
+    };
+    for stretch in samples.split(Option::is_none) {
+        let s: Vec<(f64, usize, f64)> = stretch.iter().flatten().copied().collect();
+        // further than the reach on both sides, at two samples
+        let mut far: Option<(f64, usize, f64)> = None;
+        for &x in s.iter().filter(|x| x.2.abs() > reach) {
+            if let Some(f) = far
+                && (f.2 > 0.0) != (x.2 > 0.0)
+                && let Some(p) = passes((f.0, f.2), (x.0, x.2), x.1)
+            {
+                return Some(p);
+            }
+            far = Some(x);
+        }
+        let Some(side) = far.map(|f| f.2.signum()) else {
+            continue;
+        };
+        // or at a sample and between two
+        for (i, x) in s.iter().enumerate() {
+            let before = i.checked_sub(1).and_then(|j| s.get(j));
+            let after = s.get(i + 1);
+            let here = side * x.2;
+            let drop = |y: &&(f64, usize, f64)| side * y.2 < here;
+            if before.as_ref().is_some_and(drop) || after.as_ref().is_some_and(drop) {
+                continue;
+            }
+            // the least a parabola through the three has, less its own drop again
+            if let (Some(p), Some(q)) = (before, after) {
+                let (p, q) = (side * p.2, side * q.2);
+                let bend = p - 2.0 * here + q;
+                if here - 0.5 * bend > reach {
+                    continue;
+                }
+            }
+            let (lo, hi) = (before.map_or(x.0, |p| p.0), after.map_or(x.0, |q| q.0));
+            let (t, least) = golden(lo, hi, LEAST, |t| {
+                at(t, x.1).map_or(f64::INFINITY, |s| side * s)
+            });
+            if least < -reach
+                && let Some(f) = [before, after]
+                    .into_iter()
+                    .flatten()
+                    .find(|y| side * y.2 > reach)
+                && let Some(p) = passes((f.0, f.2), (t, side * least), x.1)
+            {
+                return Some(p);
             }
         }
     }
-    let (d0, k, l) = best;
+    None
+}
+
+/// Where rails `a` and `b` meet, if they do at a point inside one of them, and whether they
+/// come within the reach at all, to be judged for a crossing ([`crosses`]).
+fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Meeting>, bool) {
+    let k = near.at;
+    let Some(&(d0, l)) = near.to.get(k) else {
+        return (None, false);
+    };
     if d0 > a.spacing + b.spacing + reach {
-        return None;
+        return (None, false);
     }
     // an end of both: a meeting there splits neither
     let at_end = |k: usize| k == 0 || k == SAMPLES - 1;
     if d0 <= reach && at_end(k) && at_end(l) {
-        return None;
+        return (None, returns(a, b, near, k, reach));
     }
     let bracket = |s: &Sampled<'_>, k: usize| {
         let lo = param(s.over, k.saturating_sub(1));
@@ -260,18 +546,18 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
     let near = bracket(b, l);
     let on_b = |p: Point3| {
         let dist = |u: f64| (b.curve.point(u) - p).length();
-        let one = golden(near.0, near.1, dist);
+        let one = golden(near.0, near.1, STEPS, dist);
         match across {
             Some((lo, hi)) => {
-                let two = golden(lo, hi, dist);
+                let two = golden(lo, hi, STEPS, dist);
                 if two.1 < one.1 { two } else { one }
             }
             None => one,
         }
     };
-    let (ta, d) = golden(alo, ahi, |t| on_b(a.curve.point(t)).1);
+    let (ta, d) = golden(alo, ahi, STEPS, |t| on_b(a.curve.point(t)).1);
     if d > reach {
-        return None;
+        return (None, false);
     }
     let gap = |t: f64| on_b(a.curve.point(t)).1;
     // a stretch where the rails run together is not a point: a quarter sample on either
@@ -282,7 +568,7 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
         .into_iter()
         .any(|t| a.over.contains_value(t, 0.0) && gap(t) <= reach)
     {
-        return None;
+        return (None, true);
     }
     let pa = a.curve.point(ta);
     let (tb, _) = on_b(pa);
@@ -294,7 +580,7 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
     };
     let (ea, eb) = (end(a, pa), end(b, pb));
     if ea.is_some() && eb.is_some() {
-        return None;
+        return (None, true);
     }
     let at = |s: &Sampled<'_>, t: f64, end: Option<usize>| RailAt {
         chain: s.chain,
@@ -303,20 +589,115 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
         t,
         end,
     };
-    Some(Meeting {
+    let met = Meeting {
         a: at(a, ta, ea),
         b: at(b, tb, eb),
         point: pa + (pb - pa) * 0.5,
-    })
+    };
+    (Some(met), true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Point3, misses_line};
+    use super::{
+        Extent1d, FaceId, FaceRail, Meeting, Point3, Sampled, Surface, Vec3, judge, misses_line,
+    };
+    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_surface::Plane;
+
+    const REACH: f64 = 4e-5;
+
+    fn p(x: f64, y: f64) -> Point3 {
+        Point3::new(x, y, 0.0)
+    }
+
+    /// `curve` over `[lo, hi]`, a rail on the plane `z = 0`.
+    fn rail(curve: Curve, lo: f64, hi: f64) -> FaceRail {
+        // a plane's normal is the same at every parameter, so any pcurve answers it
+        let flat = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        FaceRail {
+            face: FaceId::from_raw(0),
+            curve,
+            over: Extent1d::new(lo, hi).unwrap(),
+            on_blend: flat.clone(),
+            on_support: flat,
+            closed_form: true,
+            bound: None,
+            pole: false,
+        }
+    }
+
+    fn line(a: Point3, b: Point3) -> FaceRail {
+        let along = Line::new(a, b - a).unwrap();
+        rail(Curve::Line(along), 0.0, 1.0)
+    }
+
+    /// The circle of radius 10 about `(x, 0)`, from angle `lo` to `hi`.
+    fn arc(x: f64, lo: f64, hi: f64) -> FaceRail {
+        let frame = Frame::new(
+            p(x, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        rail(
+            Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap()),
+            lo,
+            hi,
+        )
+    }
+
+    /// The judgement of the two, the same in either order.
+    fn both(a: &FaceRail, b: &FaceRail) -> Result<Option<Meeting>, Point3> {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
+        let one = judge(&s, &t, || Some(&plane), REACH);
+        let two = judge(&t, &s, || Some(&plane), REACH);
+        assert_eq!(one.is_err(), two.is_err(), "{one:?} {two:?}");
+        one
+    }
+
+    /// Two circles meet at `(0, 8)` and `(0, -8)`; their arcs leave the first together.
+    #[test]
+    fn rails_that_share_an_end_cross_where_they_meet_again_inside() {
+        let up = scx_num::fmath::asin(0.8);
+        let left = |past: f64| arc(-6.0, -up - past, up);
+        let right = |past: f64| {
+            let pi = core::f64::consts::PI;
+            arc(6.0, pi - up, pi + up + past)
+        };
+        // on past the second by 0.5, by five reaches, and by less than the reach
+        for past in [0.05, 5.0 * REACH / 10.0] {
+            let at = both(&left(past), &right(past)).unwrap_err();
+            assert!((at - p(0.0, -8.0)).length() < REACH, "{past}: {at:?}");
+        }
+        for past in [0.5 * REACH / 10.0, 0.0, -0.001, -0.05] {
+            assert!(both(&left(past), &right(past)).is_ok(), "{past}");
+        }
+    }
+
+    /// A rail at a slant that ends past another: the other's points beyond the place have no
+    /// foot on it, so only its own end shows the crossing.
+    #[test]
+    fn a_rail_that_ends_past_another_crosses_it() {
+        let a = line(p(0.0, 0.0), p(10.0, 0.0));
+        let to = |y: f64| line(p(0.1, 5.0), p(5.1 - y, y));
+        for k in [1000.0, 20.0, 5.0, 1.5] {
+            let at = both(&a, &to(-k * REACH)).unwrap_err();
+            assert!((at - p(5.1, 0.0)).length() < 2.0 * REACH, "{k}: {at:?}");
+        }
+        // ending on it, or short of it by less than the reach, is a touch
+        for k in [0.5, 0.0, -0.5] {
+            assert!(both(&a, &to(k * REACH)).unwrap().is_some(), "{k}");
+        }
+        assert!(both(&a, &to(20.0 * REACH)).unwrap().is_none());
+    }
 
     #[test]
     fn a_segment_misses_a_line_it_is_clear_of_or_runs_along() {
-        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
         let line = [p(0.0, 0.0), p(3.0, 4.0)];
         // parallel, 1 apart: clear of it, and running along it once the reach covers the gap
         let beside = [p(-0.8, 0.6), p(2.2, 4.6)];
