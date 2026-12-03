@@ -42,6 +42,7 @@ mod since;
 mod table;
 mod tables;
 mod touched;
+mod use_proof;
 mod view;
 
 pub use body::{FaceNode, FaceTree};
@@ -59,13 +60,16 @@ pub use draft::{
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
-pub use pcurve::{ExactLoop, FitCause, FittedUse, Given, PcurveWriteError, Projected, chart_gap};
+pub use pcurve::{
+    ExactLoop, FitCause, FittedUse, Given, PcurveWriteError, Projected, Written, chart_gap,
+};
 pub use proof::{Contacts, ContractProof};
 pub use record::{
     EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
     ShellRecord, UseGeom, VertexRecord,
 };
 pub use since::Since;
+pub use use_proof::{OnSurface, UseProof};
 pub use view::{Drafting, Edge, Face, Finished, Loop, Region, Shell, Stage, Use, Vertex};
 
 // A body crosses threads whole (01 §2.3, §8): every public type is `Send + Sync`.

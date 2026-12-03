@@ -27,7 +27,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve, read_as,
+    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve_ranged,
+    read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -146,6 +147,9 @@ pub(crate) struct Span {
     pub(crate) face: FaceId,
     /// The edge's parameters.
     pub(crate) t: Extent1d,
+    /// Whether the span is a stretch the pin's coincident drop reads, sampled
+    /// ([`Owed::CoincidentRange`], 80 `BO23m`).
+    pub(crate) ranged: bool,
 }
 
 /// What stage 2 found: contacts and spans, each in candidate order.
@@ -390,22 +394,33 @@ pub(crate) fn interferences(
 ) -> Result<Found, BooleanError> {
     let touched = Touched::of(ops, pairs);
     let mut found = Found::default();
-    for c in candidates(ops, &touched) {
-        stop.check()?;
-        match c {
-            Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, va, vb)),
-            Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget, stop)?),
-            Candidate::Vf(s, v, f) => {
-                found
-                    .contacts
-                    .extend(vf(ops, &touched, s, v, f, budget, stop)?);
-            }
-            Candidate::Ef(s, e, f) => {
-                let (contacts, spans) = ef(ops, &touched, given, s, e, f, budget, stop)?;
-                found.contacts.extend(contacts);
-                found.spans.extend(spans);
+    let mut run = |found: &mut Found| -> Result<(), BooleanError> {
+        for c in candidates(ops, &touched) {
+            stop.check()?;
+            match c {
+                Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, va, vb)),
+                Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget, stop)?),
+                Candidate::Vf(s, v, f) => {
+                    found
+                        .contacts
+                        .extend(vf(ops, &touched, s, v, f, budget, stop)?);
+                }
+                Candidate::Ef(s, e, f) => {
+                    let (contacts, spans) = ef(ops, &touched, given, s, e, f, budget, stop)?;
+                    found.contacts.extend(contacts);
+                    found.spans.extend(spans);
+                }
             }
         }
+        Ok(())
+    };
+    if let Err(e) = run(&mut found) {
+        // the work past a sampled range is not bounded by what the stages read of it: the
+        // call is refused at that edge, as it was before the range answered (80 `BO23m`)
+        return Err(match (e, found.spans.iter().find(|s| s.ranged)) {
+            (BooleanError::Exhausted { .. }, Some(s)) => crate::geom::nurbs_at(s.edge, s.side),
+            (e, _) => e,
+        });
     }
     found.touched = touched;
     Ok(found)
@@ -499,6 +514,16 @@ fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
     })
 }
 
+/// Whether an edge is a conic arc held as one rational quadratic span (three control points
+/// and weights), whose foot is the conic's own closest-point problem.
+fn is_conic_arc(shape: &EdgeShape) -> bool {
+    matches!(
+        shape,
+        EdgeShape::Curve { curve: Curve::Nurbs(n), .. }
+            if n.degree() == 2 && n.points().len() == 3 && n.weights().is_some()
+    )
+}
+
 /// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
 fn ve(
     ops: Operands<'_>,
@@ -519,16 +544,24 @@ fn ve(
     {
         return Ok(None);
     }
-    // A point on a curved NURBS edge read from a vertex is not ported yet: refused at the
-    // edge, as before (80 `BO23j` as built, the `ve` bucket; `BO41` as built measured the
-    // port: no row builds past it yet, at up to 61 times the work).
+    // A vertex on an edge that is a conic arc held as one rational quadratic span is placed
+    // through the edge's foot, as the pin's `drop_point` does, and owes `NurbsEdgeFoot` for
+    // it. A vertex on any other curved NURBS edge is refused at the edge as before: lifting
+    // it let four rows run on to the floor box that refuses them, at up to 700 times the
+    // work (80 `BO23m` as built).
     let Some(EdgeFoot {
         t,
         point: foot,
         distance: d,
-        ..
+        owed,
     }) = edge_foot(ed, side.other(), p, reach, budget, stop)?
-        .map(|f| f.certified(e, side.other()))
+        .map(|f| {
+            if is_conic_arc(ed.shape()) {
+                Ok(f)
+            } else {
+                f.certified(e, side.other())
+            }
+        })
         .transpose()?
     else {
         return Ok(None);
@@ -547,6 +580,7 @@ fn ve(
             reach,
             false,
         )
+        .owing(owed, side.other(), e)
     }))
 }
 
@@ -655,9 +689,15 @@ fn ef(
     let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
+    let mut ranged = false;
     let hits = match given.edge(side, e, f) {
-        None => intersect_curve(curve, interval, &surface, &uv_box, res, budget, stop)
-            .map_err(on_surface)?,
+        None => {
+            let (hits, r) =
+                intersect_curve_ranged(curve, interval, &surface, &uv_box, res, budget, stop)
+                    .map_err(on_surface)?;
+            ranged = r;
+            hits
+        }
         Some(lies) => {
             match curve_on_surface(curve, interval, &surface, &uv_box, res, budget, stop)
                 .map_err(on_surface)?
@@ -759,6 +799,7 @@ fn ef(
                 edge: e,
                 face: f,
                 t,
+                ranged,
             }),
         }
     }

@@ -182,9 +182,12 @@ fn spheres_thicken_to_their_shells() {
         },
         2.0 / 3.0 * PI * (216.0 - 64.0),
     );
-    // Past its centre: refused as a collapse.
+    // In by its radius: the cap's offset collapses to the centre, so the layered thicken
+    // refuses and the meridian section builds the half ball (BB5). Past its centre the
+    // section crosses the axis: still refused as a collapse.
+    held(&half, Thicken::In(mm(5.0)), 2.0 / 3.0 * PI * 125.0);
     assert!(matches!(
-        thick(&half, Thicken::In(mm(5.0))),
+        thick(&half, Thicken::In(mm(6.0))),
         Err(OffsetError::Faces(_))
     ));
 }

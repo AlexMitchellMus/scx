@@ -28,7 +28,9 @@
 //! **Not built** (research 74 §91 Open): a crease between faces not both planes (the
 //! offsets meet in an intersection curve, not a closed form here); a crease ending at a
 //! vertex that is not met by a plane; [`Join::Round`]; a layer whose topology changes
-//! (a face collapsing, an edge turning back) is refused, not trimmed.
+//! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
+//! of revolution, which is read in a meridian half-plane instead
+//! (`thick_section`: a bend thickened toward its centre past its radius).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,6 +145,13 @@ fn defect() -> OffsetError {
     OffsetError::Defect(OffsetDefect::Geometry)
 }
 
+/// One layer of the sheet moved, or (a face collapsing in a sheet of revolution) the whole
+/// thickened solid read from its meridian.
+enum Moved {
+    Layer(Layer),
+    Whole(Box<Done<Thickened>>),
+}
+
 /// `sheet` made a solid `how` thick (module docs). `join` is how the offsets of two faces
 /// meet across a sharp edge of the sheet: [`Join::Extend`] extends them until they meet;
 /// [`Join::Round`] is refused.
@@ -157,7 +166,8 @@ fn defect() -> OffsetError {
 ///   body with a solid; [`OffsetError::SideOnPlane`] for a [`Thicken::Toward`] point on
 ///   the sheet;
 /// - [`OffsetError::Faces`] for a face whose offset collapses (a cylinder, sphere or tube
-///   thickened past its radius, a cone past its apex);
+///   thickened past its radius, a cone past its apex), unless the sheet is one of
+///   revolution whose thickened meridian is one region off the axis (built from that);
 /// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`],
 ///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross or an edge of
 ///   the offset turns back;
@@ -204,14 +214,33 @@ pub fn thicken(
         (0.0, lo)
     };
     let mut draft = sheet_body.edit();
+    // A face whose offset collapses (a bend thickened toward its centre past its radius):
+    // a sheet of revolution is read in its meridian instead (`crate::thick_section`), else
+    // the collapse is the refusal.
+    let mut layer = |d: f64, budget: &mut Budget| match read.layer(sheet_body, d, budget, stop) {
+        Ok(l) => Ok(Moved::Layer(l)),
+        Err(e @ OffsetError::Faces(_)) => {
+            crate::thick_section::revolved(sheet_body, &read.sigma, [lo, hi], cx)
+                .map(|done| Moved::Whole(Box::new(done)))
+                .ok_or(e)
+        }
+        Err(e) => Err(e),
+    };
     let kept_layer = if kept == 0.0 {
         Layer::own(sheet_body)
     } else {
-        let layer = read.layer(sheet_body, kept, &mut budget, stop)?;
-        layer.write_over(&mut draft, &read.faces, cx)?;
-        layer
+        match layer(kept, &mut budget)? {
+            Moved::Layer(l) => l,
+            Moved::Whole(done) => return Ok(*done),
+        }
     };
-    let new_layer = read.layer(sheet_body, new, &mut budget, stop)?;
+    let new_layer = match layer(new, &mut budget)? {
+        Moved::Layer(l) => l,
+        Moved::Whole(done) => return Ok(*done),
+    };
+    if kept != 0.0 {
+        kept_layer.write_over(&mut draft, &read.faces, cx)?;
+    }
     let work = build(
         &mut draft,
         sheet_body,

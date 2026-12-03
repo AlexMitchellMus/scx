@@ -2270,6 +2270,8 @@ pub(crate) fn trace(
                     bar,
                     d2,
                     rim: *ne,
+                    j,
+                    partners: piece.partners.clone(),
                 };
                 match valley::piece(&uv, &cell.g, &wk, &margins, budget, stop)? {
                     Some(f) => {
@@ -2291,6 +2293,8 @@ pub(crate) fn trace(
                 bar,
                 d2,
                 rim: *ne,
+                j,
+                partners: piece.partners.clone(),
             };
             touched.push((uv, margins, near.len()..near.len() + o.touches.len()));
         }
