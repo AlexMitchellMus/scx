@@ -369,7 +369,7 @@ fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<
         ([r.y_min(), r.y_max()], [r.x_min(), r.x_max()], m.j[0])
     };
     let w = (Ivl::from(m.tol) / (Ivl::from(8.0) * Ivl::from(jd))).lo;
-    if !(w > 0.0) {
+    if w.is_nan() || w <= 0.0 {
         return None;
     }
     let fixed = if upper { across[1] } else { across[0] };
