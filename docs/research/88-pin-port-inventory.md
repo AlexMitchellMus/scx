@@ -9179,3 +9179,81 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 | refuse_angle | 4366 | 62 | 0.01 |
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
+## FB-c as built (12-03)
+
+Builder FB-c, branch `fbc`, off main `ed815bdb`. The rest of the pin's foot blend after LP1a and FB-b (#15129, #23931): spans, shaped ends (taper and round), their leg laws and `ends_fit`. It extends `scx-weld` `foot.rs`; there is still one foot implementation.
+
+**What.**
+- `run.rs` (new): `BeadEnd` (Square, Taper, Round), `BeadSpan` and `BeadRun` (the pin's `BeadSpan::new` and `along`: spans in order, none overlapping, spans that meet merged; typed `Span`, `NoSpan`, `SpansOverlap`), and `Ramp`, the pin's `FootRamp` (`share`: taper x, round sqrt(x(2 - x)); `station_of`, `params`, `piece`). Spans are fractions of arc length (`run::length`, Gauss–Legendre to 1e-12; `run::at_length`, Newton kept in its bracket).
+- `bead(body, joint, crown, run, cx)` takes a `BeadRun`; `BeadRun::whole()` is the old call, and a whole run takes main's path unchanged (same edges, faces, cut order, proofs and check). `BeadFaces.ends` is now a `Vec` of the square caps in order.
+- `Joint::plan`: each span's zones (`span_segments`: a taper's zone is the section's height, a round's its reach, read at the whole section in closed form, `section_size`; `SpanShort` where the zones outrun the span), the pieces (start zone, middle, end zone) and the shapes at each piece's ends. Two spans that meet across a closed joint's seam are one piece (`meets_across_seam`); a whole ring is built as four quarters as before.
+- `Joint::check` reads only the stations inside the spans. In a zone the toes are read at the scaled legs (`toe_laws`; a station whose scaled legs are within the zone is skipped, as the pin does) and the bound at the whole legs. A sagitta past its bound is named (`ends_fit`) only where every span holds its shaped ends at it; otherwise the refusal is the spans' (`SpanShort`).
+- `Joint::build` cuts each span at its zones and quarters. A zone's rows are the section scaled by the share at each station (`ramp_sagitta` checks each scaled arc against its own station bound, `EndCutsFace`; skipped on a straight joint between planes, where it holds in closed form). The tip row is the root repeated (`tip_station`), weighted from its neighbours (`weigh_tips`), and the crown and sides collapse to the tip (scx-make `spline_body` gains face pcurves and collapsed edges for that). Caps only at square ends.
+- A straight joint between two planes with spans or shaped ends goes through the foot path at the planar section's legs; a planar `BeadCutsFace` there is passed to `ends_fit`.
+
+**Sampled.** Over a zone the feet are Newton's at each station and the net interpolates the scaled rows: `Recorded { FIT, Sampled { owed: FootRamp } }` (Owed 62), the only FootRamp site. Whole pieces keep FB-b's proofs (Owed 50 for their nets).
+
+**Not ported** (filed):
+- PF590: spans and shaped ends in `scx_weld::beads` (several joints, one sagitta); `beads` builds whole runs.
+- PF591: the zone feet's proof under the leg law (`prove_law` with a ramp, `LegLaw::proved`, `FootRamp::at_share`); zones are searched.
+- PF592: the straight planar joint with spans reads its toes on the foot path (`ToeOffFace`) rather than the room's `LegPastFace`, as the pin's foot blend does; the leg named under the law is FB-d (`leg_fit`).
+
+**Tests** (`scx-weld` `tests/bead.rs`, closed-form truths on the square corner, legs 5, A = 12.5):
+- `a_run_refuses_bad_spans`: Span, NoSpan, SpansOverlap, merged spans.
+- `square_spans_are_the_prism_over_their_lengths`: three spans, A times their lengths (1e-9), six caps.
+- `tapered_ends_take_a_third_of_their_zone`: span (0.1, 0.6), A (15 - 4H/3), flat, convex 1 and concave 1 (1e-5).
+- `rounded_ends_take_two_thirds_of_their_zone`: A (15 - 2R/3), R = 5 (miss 1.9e-4, 0.027 mm^3, held at 3e-4; the pin's test, same legs and 0.01 mm net on a bead four times as long, states 0.005 %, about 0.029 mm^3, and holds 1e-4).
+- `mixed_ends_cap_only_the_square_one`, `a_span_shorter_than_its_ends_is_refused` (`SpanShort` 0.6 vs sqrt(50)).
+- `a_sagitta_too_high_for_the_span_names_the_fit`: convex 9 refused `SpanShort` on a short span; on a long one `BeadCutsFace` with a fit at or under the bound, which builds.
+- `rod_spans_across_the_seam_are_one_piece` (0.6 of Pappus, 5e-4; two caps), `rod_shaped_spans_take_less_than_square`.
+- `a_tapered_end_s_toes_are_checked_under_its_leg_law`: the floor cut back to 8 over the last 5 mm; square refused `LegPastFace` room 8, tapered builds.
+
+Pin tests (`solidcore/tests/blend_bead_section.rs`) on spans and shaped ends:
+- Ported in scx's idiom, on scx's own bodies: part of the edge, broken along the edge, spans off the edge or overlapping, spans that meet, the closed joint's seam, tapered end, rounded end, the fit named only where the span holds its ends, shaped ends and short spans round a joint (a rod, not the pin's tube), and the first half of the tapered toes under the leg law.
+- Not ported: the second half of that test (the leg named, FB-d), a shaped end rebuilt from its record (FB-e), shaped ends at a corner, beads that meet at a vertex in spans, spans round a tube as one body of lumps and the legs refused on every joint before a sagitta (several joints, PF590), the span lengths (`span_lengths`, not needed in the ledger), and the pictures.
+- Not ported and no scx test stands in (coord test-gaps): a stitch too deep names the least depth of its spans; shaped ends on a T of sheets beside a curved face.
+
+**Ledger.** 26 `foot_blend` and `BeadSpan` rows move to rule FB-c: 21 ported, 3 replaced, and 2 not ported (`at_share` and `LegLaw::proved`, PF591). `prove_law` stays partial.
+
+**Against the pin and the truth.** The ramp law is the pin's: a zone's length is set by arc length, and the share is linear (taper) in the edge's own parameter. On the ell (a line) both give 23.272077939 tapered and 27.005877110 rounded. On the rod the two differ, and the closed form depends on how the circle is parametrised:
+
+| rod, legs 3 and 4 | closed form, circle by angle (scx's) | scx | closed form, rational circle | pin |
+|---|---:|---:|---:|---:|
+| taper (0.2, 0.6) | 137.396 | 137.429 (+2.4e-4) | 137.119 | 137.115 (-3e-5) |
+| round (0.2, 0.6) | 147.904 | 147.965 (+4.1e-4) | 147.508 | 147.544 (+2.4e-4) |
+| square (0, 0.3) + (0.7, 1) | 248.814 | 248.882 (+2.7e-4) | 248.814 | 248.805 (-3.6e-5) |
+
+The rational column assumes the pin's circle is in quarter arcs from the seam; that fits its volumes, but its stored curve was not read. By angle the share is linear in length. scx's error on the rod is larger than the pin's, most plainly on the square spans, where the parametrisation plays no part; the whole rod is +1.3e-4 off on main already. Open: a finer foot net.
+
+**Cost** (instructions:u, one pinned core, best of 3; op = op run minus no-op run), after the rebase, against main `fc0691ab`.
+
+| built case | pin op | scx op | scx/pin |
+|---|---:|---:|---:|
+| rod-taper (0.2, 0.6) | 6,761,943,367 | 75,847,959 | 0.011 |
+| rod-round | 6,956,645,873 | 83,298,346 | 0.012 |
+| rod-seam (0, 0.3) + (0.7, 1) | 8,019,842,425 | 113,892,974 | 0.014 |
+| ell-taper (0.1, 0.9) | 464,397,381 | 23,816,326 | 0.051 |
+| ell-round | 645,514,725 | 37,095,928 | 0.057 |
+| rod-short (refused, new) | 8,985,124 | 95,869 | 0.011 |
+
+| refused case | main | branch |
+|---|---:|---:|
+| rim (NotInsideCorner), whole run (op, about 4,000, under noise) | 1,330,667 | 1,331,168 (+0.04%) |
+| angle (CurvedJoint), whole run (op under noise) | 5,244,735 | 5,244,977 (+0.005%) |
+| rod sagitta 1 (BeadCutsFace), op | 611,046 | 611,932 (+0.14%) |
+| whole rod flat, op (built) | 192,827,013 | 192,794,681 (-0.02%) |
+| whole rod convex 0.5, op (built) | 1,014,417,188 | 1,014,263,980 (-0.02%) |
+
+A whole run allocates nothing (`BeadRun::whole` holds no span; `spans()` gives the static whole one). Before that change, the early refusals paid for an allocation.
+
+The refused whole-run totals include building the body; repeated runs of one binary differ by some hundreds of instructions, more than the rim's and the angle's op.
+
+| test binary or group | main `ed815bdb` | branch before the rebase |
+|---|---:|---:|
+| scx-weld lib | 7,205,110 | 7,205,215 |
+| bead, main's 17 tests | 7,527,650,786 | 7,527,491,142 |
+| bead, all tests (the new ones added) | 7,527,400,567 | 26,257,607,240 |
+| beads | 1,684,629,025 | 1,684,590,333 |
+| symbol | 1,395,678 | 1,395,126 |
+| t_blend_replay | 221,943,001,893 | 221,942,993,213 |
+| t_step_replay | 572,605,416,657 | 572,605,217,841 |

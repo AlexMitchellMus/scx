@@ -196,6 +196,7 @@ tags! {
         ColumnRise = 51, "column_rise";
         FacesJoint = 54, "faces_joint";
         TrimShape = 56, "trim_shape";
+        FootRamp = 62, "foot_ramp";
     }
 }
 
@@ -391,6 +392,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::ColumnRise => OwedKind::ColumnRise,
                 Owed::FacesJoint => OwedKind::FacesJoint,
                 Owed::TrimShape => OwedKind::TrimShape,
+                Owed::FootRamp => OwedKind::FootRamp,
             });
         }
     }
@@ -644,6 +646,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::ColumnRise => Owed::ColumnRise,
                 OwedKind::FacesJoint => Owed::FacesJoint,
                 OwedKind::TrimShape => Owed::TrimShape,
+                OwedKind::FootRamp => Owed::FootRamp,
             },
         },
     };
