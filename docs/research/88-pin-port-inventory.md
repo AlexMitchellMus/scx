@@ -10058,7 +10058,7 @@ Builder PF656, branch `pf656`. The pin's #24205, `sweep_meeting_turns`: a coil w
 **Refused, typed** (`ScrewFault::Meeting`): `Touch` (the turns touch along a line or at a point without overlapping, as in the pin), `LastTurn` (a last turn shorter than the resolution), `Hollow` (the turns close over a void) and `Planar` (the arrangement could not be settled). More than 12000 spans is `TooFine`.
 
 **Departures from the pin.**
-- `LastTurn` refuses a narrow band the pin builds. The pin measures the sliver at the section's farthest point, scx at its nearest, so that no edge is shorter than the resolution. The 4 x 2 rectangle on the axis, pitch 1.5, 3 turns and `zone / TAU` of a turn more: the pin builds 31 faces, scx refuses.
+- (Narrowed by PF706: refused only where a corner off the axis is within the resolution.) `LastTurn` refuses a narrow band the pin builds. The pin measures the sliver at the section's farthest point, scx at its nearest, so that no edge is shorter than the resolution. The 4 x 2 rectangle on the axis, pitch 1.5, 3 turns and `zone / TAU` of a turn more: the pin builds 31 faces, scx refuses.
 - A last turn whose every point ends within the resolution of a whole one is made whole.
 - Sections with holes build; the pin takes none.
 - A point is on the axis within the resolution's zone.
@@ -10100,7 +10100,7 @@ Difftest corpora (`case-cost.sh`, fillets, booleans and blend_replay, 969 cases 
 
 **Ledger.** 27 rows of `sweep::screw` judged.
 
-**Open.** PF706: the last-turn band above. PF707: coils that close over a hollow, which also ends that refusal's cost.
+**Open.** PF706: the last-turn band above (built on the axis, see "PF706 as built"). PF707: coils that close over a hollow, which also ends that refusal's cost.
 ## N1f as built (12-03)
 
 Branch `n1f`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6` joins two pleated skins of 96 bilinear walls each; scx refuses it (`unsupported nurbs`), the pin builds it. Two stages go wrong. This section is the first. **The row needs both this and PF730**; with this one alone it still refuses.
@@ -10450,3 +10450,56 @@ Same branch. The pin's #25360 (#25310): the boss is clear of the round, and only
 **Merged with PF645 (main 2447f4ae1).** In `follow`, blends on the same supports are still checked alike and the later ones skipped first; then every edge `made_between` a round's supports goes into its chain's ask, and one piece in a chain puts all of them there. The tables above are from before this merge. Counted again (M, the op alone; before the merge / main / merged): boss at rho 17, 254.078 / 44.056 wrong / 253.861; block with four rounds, 12.564 / refused 1.207 / 13.597; #23106's notched rim, top up 2, refused 79.639 / 1178.557 / 1178.547; with two notches, refused 86.265 / 2189.043 / 2188.876. The four rounds' +1.03M is the touching-rails search `scx_blend::touch` (LP1-NG7) that every blend ask now runs (by symbol, 0.65M in it and most of the rest in the curve points it reads), not `follow`.
 
 **Checks on the merge.** nextest of scx-offset and scx-local (513 passed, 21 skipped), clippy on both, fmt, xtask lint, `pin-ledger --check`, difftest `offset_replay`, `t_local` and `t_local_controls`.
+
+## PF706 as built (12-03)
+
+Branch `pf706`. A coil whose turns meet and whose last turn ends just off a whole one was refused as `LastTurn` where any corner of the section, the axis included, moved no further than the resolution between the two. A corner on the axis only rises, so it is the slowest.
+
+**Built.** Every such coil whose corners off the axis all move further than the resolution. On the axis, heights within the resolution of one another are one vertex, midway between them, and a path whose two ends are that vertex is a collapsed edge of its wall. Where a path still has edges, its first and last take the turn's own ends in `u`, so a wall's loop has no gap.
+
+**Still refused, `LastTurn`.** A corner off the axis within the resolution while the farthest is past it. Its path would be an edge no longer than the resolution, which no body holds (`GeometryCause::EdgeTooShort`). Closing those paths too would need vertices merged across planes and the walls with both ends closed taken out. Nothing is refused near a half turn: that plane is only added a sixteenth of a turn or more from the last turn's end.
+
+**The pin in the band.** It returns a body in some of it, and its own check (`check_brep`, Level2) fails every one tried; it finds nothing on the same rectangle at 3 turns. Pitch 1.5 throughout, zone 1e-5 mm:
+
+| Case | Turns past whole, by the path's length | scx | Pin |
+|---|---|---|---|
+| 4 x 2 rectangle on the axis (PF656's case) | 3, `zone / TAU` of a turn | 31 faces | 31 faces, 2 failures |
+| the same, just short | 3, -2 zones at r = 4 | 27 faces | 22 faces, 11 failures |
+| the same, two turns | 2, +2 zones at r = 4 | 25 faces | 18 faces, 2 failures |
+| triangle with a corner on the axis | 3, +2 zones at r = 3 | 51 faces | 43 faces, 36 failures |
+| the rectangle's half | 3, +2 zones at r = 1 | 20 faces | refused, not a closed manifold solid |
+| rectangle, outside the band | 3, +20 zones at r = 4 | 31 faces (main too) | refused, the same |
+| rectangle r = 1 to 4, inside | 3, +2 zones at r = 4 | `LastTurn` | 36 faces, 2 failures |
+| the same, outside | 3, +1.02 zones at r = 1 | 54 faces (main too) | refused, the same |
+| the rectangle's half, inside | 3, +2 zones at r = 4 | `LastTurn` | 14 faces, 14 failures |
+
+**Validity.** Tests in scx-make `screw`, `meeting_turns_end_near_a_whole_turn_*`: the rectangle, its half and the triangle on the axis, and the rectangle off it. Each ends just past the resolution at the slowest corner off the axis, and (on the axis) just within and just past it there, on both sides of 2 or 3 turns, and near 2.5 turns, right-handed with walls in pieces and left-handed with walls joined. Each has its closed-form volume `2 pi (A + (T - 1) D)`, every point on the screw, the full check with no finding, the contract, and walls whose loops join to 1e-9 in uv. One tilted frame by volume. The triangle meshes of the cases above are closed, every side matched once, with the tessellator as of this merge.
+
+The merged vertex is up to half the zone from where a wall or a cap's profile puts it. So for those bodies only, the test oracle reads pcurves to `approx` plus half the zone (together the zone, which is what a body allows) and a cap's joins to half the zone.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, per op; main `58de28967`).
+
+| Newly built | Main | Branch | Pin | Branch / pin |
+|---|---|---|---|---|
+| rectangle, `zone / TAU` of a turn past 3 | refused, 0.180M | 231.7M | 8561.3M | 0.027 |
+| rectangle, just short of 3 | refused, 0.269M | 225.8M | 7735.9M | 0.029 |
+| rectangle, just past 2 | refused, 0.177M | 175.6M | 6977.0M | 0.025 |
+| triangle | refused, 0.125M | 328.9M | 9743.9M | 0.034 |
+| the rectangle's half | refused, 0.161M | 77.6M | 575.7M (refuses) | 0.135 |
+
+| Unchanged | Main | Branch | Change |
+|---|---|---|---|
+| rectangle on the axis, 3 turns | 217.709M | 217.743M | +0.016% |
+| the same, 2.6 turns | 205.487M | 205.512M | +0.012% |
+| the same, 20 zones past 3 | 231.682M | 231.708M | +0.011% |
+| rectangle off the axis, just outside the band | 431.495M | 431.496M | +0.000% |
+| trapezoid thread | 1007.674M | 1007.657M | -0.002% |
+| disc of radius 2 | 151.527M | 151.527M | +0.000% |
+| square flank to flank | 174.383M | 174.383M | -0.000% |
+| turns apart: square | 679.021M | 679.021M | +0.000% |
+| turns apart: disc | 57.938M | 57.938M | +0.001% |
+| turns apart: rectangle on the axis | 228.403M | 228.442M | +0.017% |
+| `LastTurn`, rectangle off the axis | 0.18064M | 0.18070M | +0.035% |
+| `LastTurn`, the rectangle's half | 0.16105M | 0.16123M | +0.112% |
+
+**Open.** PF707 as before.
