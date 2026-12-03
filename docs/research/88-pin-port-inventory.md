@@ -11644,3 +11644,83 @@ None removed.
 | Row | What is left |
 |---|---|
 | PF834 | A knot line the field follows to rounding along part of an edge only: the edge is not flat, and its signs there are still noise |
+
+## PF855 as built (12-03)
+
+Every ledger row noted "new at pin" was read in the pin and looked for in scx, for all crates but `solidcore-kernel` and `solidcore` (PF856). Mapping only: no library code. 990 rows were `unmapped`, 2 are left.
+
+| Area | Unmapped before | After | ported | replaced | partial | not-ported | not-needed |
+|---|---|---|---|---|---|---|---|
+| ops | 605 | 0 | 17 | 251 | 23 | 310 | 4 |
+| make | 141 | 0 | 0 | 63 | 5 | 73 | 0 |
+| io | 100 | 0 | 5 | 61 | 10 | 23 | 1 |
+| offset | 48 | 0 | 0 | 21 | 9 | 17 | 1 |
+| weld | 25 | 0 | 0 | 11 | 2 | 12 | 0 |
+| planar | 22 | 0 | 4 | 0 | 0 | 18 | 0 |
+| tess | 16 | 2 | 1 | 4 | 3 | 6 | 0 |
+| core | 16 | 0 | 0 | 16 | 0 | 0 | 0 |
+| blend | 9 | 0 | 0 | 8 | 1 | 0 | 0 |
+| brep | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
+| taper | 2 | 0 | 0 | 0 | 0 | 2 | 0 |
+| bodyq | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| all | 990 | 2 | 28 | 440 | 53 | 461 | 6 |
+
+**Left unmapped.** `mesher::sag::overlapping_seam_edges` (a side of the chart that gets a third triangle once its seam is joined): scx keeps a seam's two uses apart by their pcurves, but that a closed face can't end so was not checked. `Mesh::buffers_within` (size and index checks on a display mesh): no caller in scx takes one.
+
+**How the rows were judged.** By reading, not by running: no body was built for this. A row is `replaced` where scx does the job by another design, and its note says which. The notes of `partial` and `not-ported` rows name what is missing and the PF or PT row that has it, where there is one. Rows with the rule `PF855` are these.
+
+**What is missing, by size.** The loft with placed connectors, runs, open sections and end handles (PF123) is the largest, then Forms (PF858), the corner where two weld beads meet (PF530) and walls that pass through each other (PT500). The helper functions of SolidCraft's tools in `solidcore-ops` are many and small.
+
+## PF856 as built: the kernel functions new since the pin moved
+
+The 1,382 `unmapped` rows of the crates `solidcore-kernel` and `solidcore` are decided; none is left unmapped. Only these rows changed, each with rule `PF856`. Before, every area below was all unmapped.
+
+| area | functions | ported | replaced | not needed | duplicate | partial | not ported | unmapped | lines, partial and not ported |
+|---|---|---|---|---|---|---|---|---|---|
+| num | 484 | 0 | 113 | 0 | 0 | 0 | 371 | 0 | 8737 |
+| nurbs | 144 | 7 | 53 | 5 | 0 | 5 | 74 | 0 | 3120 |
+| bodyq | 127 | 17 | 42 | 19 | 0 | 14 | 35 | 0 | 1439 |
+| boolean | 92 | 0 | 27 | 4 | 0 | 9 | 52 | 0 | 1760 |
+| curve | 88 | 5 | 41 | 31 | 0 | 2 | 9 | 0 | 512 |
+| core | 71 | 0 | 16 | 50 | 0 | 0 | 5 | 0 | 81 |
+| make | 58 | 1 | 27 | 0 | 0 | 6 | 24 | 0 | 970 |
+| brep | 55 | 3 | 35 | 7 | 0 | 0 | 10 | 0 | 174 |
+| planar | 51 | 0 | 22 | 0 | 0 | 4 | 25 | 0 | 948 |
+| sheetmetal | 35 | 0 | 0 | 0 | 0 | 2 | 33 | 0 | 761 |
+| offset | 28 | 0 | 11 | 0 | 0 | 0 | 17 | 0 | 653 |
+| algo | 27 | 0 | 7 | 1 | 0 | 0 | 19 | 0 | 170 |
+| mesh | 24 | 0 | 7 | 0 | 0 | 0 | 17 | 0 | 491 |
+| stitch | 22 | 0 | 0 | 0 | 0 | 0 | 22 | 0 | 998 |
+| nurbs-surface | 15 | 1 | 6 | 0 | 0 | 3 | 5 | 0 | 124 |
+| mass | 14 | 0 | 2 | 2 | 0 | 7 | 3 | 0 | 380 |
+| check | 13 | 3 | 0 | 1 | 0 | 6 | 3 | 0 | 523 |
+| ssi | 12 | 0 | 0 | 0 | 0 | 1 | 11 | 0 | 590 |
+| hlr | 7 | 0 | 1 | 0 | 0 | 0 | 6 | 0 | 151 |
+| frames | 6 | 2 | 0 | 0 | 0 | 0 | 4 | 0 | 80 |
+| taper | 5 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 217 |
+| weld | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| blend | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| all | 1382 | 42 | 411 | 120 | 0 | 59 | 750 | 0 | 22879 |
+
+**How they were judged.** A function split out of an older one, or given a work or cancel hook (#23414), follows the older one's row. Where a pin fix row is built, or scx has a truth test of the case, the row is ported or replaced. Where the fix row is open, the row is partial or not ported and names it. `JUDGED` rows were read, not run: the pin cases of #25021, #24630, #24715 and #23689 have not been run in scx. The Forms modules (#8877, 276 functions) were read by module and public function, not line by line: scx has no subdivision body at all.
+
+**Files that left solidcore.** 127 of the rows are in files that the pin has since moved from the crate `solidcore` to other crates. One (the weld bead) is now in `solidcore-blend`. The others are in SolidCraft's feature crates (holes, drawing, mesh fit, cell grid, sheet metal, frames), outside this ledger's scan; their notes say so. They are judged all the same, because the logic is still kernel geometry.
+
+**Missing with no fix row yet, most lines first** (functions, lines of the pin):
+
+1. Forms: subdivision cages with creases, pipes and junctions, guide curves, fills, and the body made of them (#8877; 276, 6,909).
+2. Curve network surfaces (#23841, #24169; 65, 2,442 with the two drivers that scx has in part). scx's `gordon_across` holds tangent or curvature on two opposite sides. It has no conditions on both families, no tangent strength, no proof against folds, no side collapsed to a point and no curve given as a chain with corners.
+3. Edge history of a 2D Boolean (#23414; 53, 1,845). scx says which regions lie beside a piece, not which source segment a result segment came from.
+4. Construction datums (#23716, #6297; 60, 1,220): planes, axes and points from faces and edges with typed refusals, and the point at a fraction of a curve or chain enclosed within the tolerance.
+5. Voronoi infill cells (18, 639).
+6. Mid-surface of drafted walls (#23826) and of curved joints (#24166); 21, 559.
+7. A separating cylinder for a flush peg in a bore (#23563; 11, 446, all partial).
+8. A block with crossing bores read back from its mesh (#23546; 9, 288).
+9. Draft of a spline extrusion's side (#23104; 5, 217).
+10. Repeated triangles taken out before a mesh is reduced (#23061; 7, 190).
+11. Freehand strokes in 3D thinned, and met by an eraser (#23588; 4, 152).
+12. An extrusion to a face carried past its edges (#22794; 2, 93).
+13. Frame members: an end run on past a coped body, a gap copy, a trim to a point or line (4, 80), and a cut's reach from every point of the section (#23490; 3, 57).
+14. Small: a projected spline cut at saved joints (#23883; 78 lines), a flange laid in a hole proved clear (70, and 81 for its extents), the distance at which a ray enters a box (#21693; 50), which bores of a pattern are one hole (#24117; 42), a hatch line through a corner (#23528; 40), nesting of mesh shells (#24441; 13).
+
+The other partial and not-ported rows name an existing row.
