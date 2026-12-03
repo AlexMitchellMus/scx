@@ -89,3 +89,24 @@ The first two leave the ten at about 4x. Reaching 1.5x needs the Boolean and the
 something much cheaper, as in solidcore, which trims at the creases without a Boolean.
 
 **Follow-up:** PF851, for the ten rows and the slot.
+
+### The first read of two blend bodies (PF729, 2026-12-03)
+
+Reading a record proves each certified span of a blend face's net again. Instructions of the read, best
+of three, against solidcore 08ddd4cd09's first read of the same body:
+
+| Body | Ratio | Note |
+|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 7.7 | 26.1G; 35.6G before PF729 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 1.9 | writing plus reading is no dearer than before PF729 |
+
+Over the 29 bodies where solidcore has a surface to prove, the first reads together cost 0.32 times
+its own. Solidcore also remembers its proofs within a session, so its repeat reads cost 2M to 42M;
+scx proves them again each time. How to measure again is in research 88, "PF729 as built".
+
+**Where the time goes.** In proving the spans. It has not been split by stage.
+
+**Ideas left** (estimates, not measured): remember a proof by the record's bytes; the cheaper enclosure
+planned as PF755 step 2.
+
+**Follow-up:** PF890.
