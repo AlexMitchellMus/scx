@@ -16,6 +16,7 @@
 //! `SCXT`, declared with its record by the catalogue (row `LP2-A6`).
 
 pub mod acme;
+pub mod buttress;
 mod error;
 pub mod knuckle;
 pub mod metric;

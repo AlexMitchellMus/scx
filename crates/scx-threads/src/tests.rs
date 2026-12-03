@@ -12,6 +12,7 @@
 )]
 
 mod acme;
+mod buttress;
 mod common;
 mod harness;
 mod knuckle;

@@ -77,6 +77,14 @@ pub enum Sought {
     ClassToleranceAtPitch,
     /// A diameter range of ISO 965-1's tables 4 and 5.
     Iso965DiameterRange,
+    /// A buttress thread of a designation.
+    ButtressDesignation,
+    /// An inch buttress thread of the preferred list with that diameter and pitch.
+    ButtressInchThread,
+    /// A metric buttress thread of the series with that diameter and pitch.
+    ButtressMetricThread,
+    /// The limits of a metric buttress thread (no free source gives them).
+    MetricButtressLimits,
     /// An Acme thread with that diameter and threads per inch.
     AcmeThread,
     /// An Acme thread of a designation.
@@ -120,6 +128,12 @@ impl Sought {
             }
             Self::ClassToleranceAtPitch => "ISO 965-1 tolerance of that class at this pitch",
             Self::Iso965DiameterRange => "diameter range of ISO 965-1",
+            Self::ButtressDesignation => "buttress thread of that designation",
+            Self::ButtressInchThread => "inch buttress thread of the preferred list",
+            Self::ButtressMetricThread => "metric buttress thread of the series",
+            Self::MetricButtressLimits => {
+                "limits of a metric buttress thread (no free source gives them)"
+            }
             Self::AcmeThread => "Acme thread of that diameter and pitch",
             Self::AcmeDesignation => "Acme thread of that designation",
             Self::ClassOfThread => "class of this thread",
@@ -163,6 +177,14 @@ pub enum Broken {
     DeviationFOffTable,
     /// The rule gives the deviation e only from pitch 1 mm.
     DeviationEBelow1,
+    /// The threads per inch are not one of the handbook's preferred pitches.
+    TpiNotPreferred,
+    /// The pitch diameter tolerance would not be above zero.
+    PitchToleranceNotPositive,
+    /// The crest tolerance would not be above zero.
+    CrestToleranceNotPositive,
+    /// The allowance would not be above zero.
+    AllowanceNotPositive,
     /// The pitch is too coarse for the diameter: the minor diameter would not be above zero (an inch thread).
     PitchTooCoarseForDiameter,
     /// The class is not one of the series.
@@ -199,6 +221,14 @@ impl Broken {
                 "ISO 965-1 gives the deviation f only for the pitches of its table"
             }
             Self::DeviationEBelow1 => "the deviation e is not given by the rule below pitch 1 mm",
+            Self::TpiNotPreferred => {
+                "the threads per inch are not one of the handbook's preferred pitches (20, 16, 12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.25, 1)"
+            }
+            Self::PitchToleranceNotPositive => {
+                "the pitch diameter tolerance would not be above zero"
+            }
+            Self::CrestToleranceNotPositive => "the crest tolerance would not be above zero",
+            Self::AllowanceNotPositive => "the allowance would not be above zero",
             Self::PitchTooCoarseForDiameter => "the pitch is too coarse for the diameter",
             Self::ClassNotInSeries => "the class is not one of the series",
             Self::CentralizingBelowHalfInch => "the centralizing classes begin at 1/2 in",
