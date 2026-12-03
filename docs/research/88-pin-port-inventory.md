@@ -3706,6 +3706,8 @@ Spike only; no code. PT19 was sized for 2 refused Boolean calls (`no_exact_pcurv
 
 Making face-face coincidence resolution-only (`faceface.rs`, the pair's `reach`) changes nothing alone, and with layer 1 it still reaches `classify_seeds`. The On pieces come from point and edge-on-face tests that use the face accuracy, not from the face-pair overlap.
 
+**Since (12-03).** PF606 removed layer 1 and the call builds at truth (see PF606 as built).
+
 **Next.** After PT13 and PT18b land, port the pin's near-coincidence decision for planes (angle and gap, not reach alone) in faceface and classify, together with the layer 1 pcurve rule. Add a truth test against the closed-form volume above.
 
 ## PT10 and PT11b as built (12-02)
@@ -9422,7 +9424,7 @@ Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #2382
 | #22459 `coplanar_pocket_with_narrow_gap_cuts_cleanly_across_record_roundtrip` | ported as `a_coplanar_pocket_with_a_narrow_gap_cuts_across_a_record_round_trip` |
 | #22458 `shifted_shelf_join_succeeds_across_coincidence_tolerance_window` | ported as `a_shifted_shelf_joins_across_the_coincidence_window`, except d = 1e-5 (PF605) |
 | #22458 golden `boolean_distance_1.99e-05` | not ported; line in the test-gaps list |
-| #24029 `a_vertex_near_an_edge_end_inside_the_end_vertex_tolerance_unions` | ported; it accepts the typed `Unsupported(Pcurve)` refusal (PF606), else validates |
+| #24029 `a_vertex_near_an_edge_end_inside_the_end_vertex_tolerance_unions` | ported; built both ways round since PF606, with two edges and two vertices fewer than the pin's |
 
 The shelf test checks d = 0, 4.9e-6, 5e-6, 7e-6 and 9.9e-6 within the coincidence. It checks 1.000001e-5, 1.01e-5, 1.1e-5, 1.3169768e-5, 1.9e-5, 1.99e-5, 2e-5 and 2.01e-5 apart. Every case must be one proved solid, with its volume within 1e-9.
 
@@ -9457,7 +9459,7 @@ The other `scx-boolean` binaries and all of `scx-make`'s were not measured. Thes
 
 **Open.**
 - PF605: at exactly d = 1e-5 (1e-5 plus a rounding), one shelf corner merges onto the rim edge and its twin, at the same distance, does not. The result is `Defect(Trace)`.
-- PF606: #24029 is refused `Unsupported(Pcurve)`. The merged corner's new edges need a written accuracy, where the pin grows the tolerance.
+- PF606: #24029 was refused `Unsupported(Pcurve)`. Done (see PF606 as built): the gap of the edge that lies off the face is recorded as its accuracy, where the pin grows the tolerance.
 
 **Checks.**
 - fmt.
@@ -9753,7 +9755,7 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 
 **Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
-**Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
+**Open.** PF661: the same union with the block first was refused as `Unsupported(Pcurve)`, with and without this fix. Done (see PF661 as built).
 
 ## N1d as built (12-03)
 
@@ -10423,6 +10425,59 @@ Test binaries of scx-surface, scx-check and scx-blend on the same two commits, t
 - PF712: a zero end beside a round of some width.
 - PF713: on main too. The mesher refuses some chords on a cone face that ends in an ellipse. This takes in the rolling-ball cone of a zero end (4 to 0 is refused at 0.002, 0.0005 and 0.0002) and that of a positive law ([4,0.5]). The net faces mesh.
 
+## PF661 as built (12-03)
+
+Builder PF661/PF606, branch `pf661`. The union of a block and a screw thread grown from its start face was refused as `Unsupported(Pcurve { operand: 1, face: 0 })` with the block first, and built with the thread first.
+
+**Cause.** Where an edge of B lies along an edge of A, one edge is written, A's. B's face then uses a curve that is not its own. A NURBS or procedural face has no chart to write a pcurve from, so its pieces keep the operand's pcurve, but a shared piece was left out: its pcurve runs on the other edge's parameter. For a NURBS face the fitter then finds one. A procedural surface (the thread's wall) has no fitter, so the face was refused. With the thread first the surviving edges are the thread's own.
+
+**Fix** (`scx-boolean` `imprint.rs`, `Build::carried`). A shared piece of a procedural face of B keeps its own pcurve, moved by the affine map of A's interval onto the piece's, reversed where the two edges run opposite ways. The distance between the two curves under that map is bounded in closed form, as the larger of the two ends for two lines, and joins the pcurve's recorded gap. It is refused past the edge's reach plus the zone. NURBS faces go as before. `Curve2::reparametrized` moves from `scx-brep` to `scx-curve`, where both users see it.
+
+**Tests** (`scx-make/tests/screw_boolean.rs`). `a_block_grown_from_the_start_face_owes_no_edge_foot` runs both orders. `a_block_grown_from_the_start_face_builds_on_any_edge_parameter`: the block set out from its far corner, twice as wide, from a millimetre below, and a fifth of the zone aside, both orders, against the closed-form volume. No test is removed.
+
+**Open.**
+- PF745: a block that runs past the thread's inner corner (from x = 4, 2 long) is refused as `Defect(UndecidedSpan)`, in both orders.
+- PF746: `carried` takes two lines or two equal curves. Any other shared edge of a procedural face of B (a helix or an arc on another parameter) is still `Unsupported(Pcurve)`.
+
+## PF606 as built (12-03)
+
+Same branch; the two rows do not share a cause. #24029: the unit block with its edges at 0.005 and its corner at 0.01, joined with a turned 0.2 block whose corner is within the 0.01.
+
+**Cause.** The small block's corner merges with the point on the unit block's face, so the small block's edge is written as a cut of that face and stands 0.0015 off it. That is within the coincidence of the edge and the face, but past the edge's own accuracy (the zone), so the writer refused the pcurve.
+
+**Fix** (`imprint.rs`, `Build::write_loops`). Where the writer finds an edge off the face by no more than the two entities' coincidence, the certified `curve_surface_gap` of that edge and surface is recorded as the edge's accuracy (Measured; a Sampled edge stays Sampled), and the loops are written again. An edge is recorded once for a face, and past the coincidence the refusal stands. No coincidence is widened: the gap is recorded after every entity has been matched, as `points::merge` records a vertex's. The pin grows its tolerances there.
+
+**Test.** `a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions` now demands the build, both orders, proved by the contract check. It is not the pin's test word for word:
+
+| | pin | scx, unit block first / small block first |
+|---|---|---|
+| faces, edges, vertices | 12, 29, 19 | 12, 27, 17 |
+| volume off the closed form `1.008 - d^3/40` | 1.4e-7 / 1.4e-7 | 1.13e-6 / 1.2e-7 |
+| volume asserted within | 1e-6 | 2e-6 |
+
+The pin keeps three vertices at the merged corner, two of them moved. scx merges them into one, at the first operand's corner: the small block's corner is 0.0083 from it, inside its 0.01, and the unit block's edge from there to the small block's face at x = 0.0155 lies within its 0.005 of that face. The pin's assertion that a vertex lies within 0.005 of (0.0155, 0, 0) does not hold for scx. Every recorded accuracy is an operand's own or a measured gap within them.
+
+**Corpus.** `booleans/21687-insert-intersect-chamfered-block-corner#7` goes from `unsupported no_exact_pcurve` to `built truth`, the call PT19 left open. V 2.286585285 and A 11.726311426, where the closed form and the pin have V 2.286579660 and the pin A 11.726311215. scx keeps the insert's side, up to 1.1e-5 outside the block's facet and within its faces' recorded 4e-5, so the volume is 5.6e-6 more. No other status changes.
+
+**Ledger.** `topology_intersector::p2::split_edges_at_vertices`: the note says what is built instead of the refusal.
+
+**Cost, both rows** (`instructions:u`, release, one pinned core; main `633a421e5`, branch `0f4414104`, library code the same as `69e9051ee`, where the corpora were run). The op cost is the op run less the build-only run, the pin's the same way at the pin.
+
+| what | pin / main | branch |
+|---|---:|---:|
+| PF661 block first, op, best of 3 (main refuses) | pin 287.7M | 150.5M (0.52x) |
+| PF661 thread first, op, best of 3 | pin 135.5M | 116.5M (0.86x) |
+| PF606 #24029 unit first, op, best of 3 (main refuses) | pin 633.3M | 3.1M (0.005x) |
+| PF606 #24029 small first, op, best of 3 (main refuses) | pin 649.0M | 3.2M (0.005x) |
+| corpus 21687#7, op, one run (main refuses) | pin 0.361G | 0.038G (0.11x) |
+| fillets, booleans and blend replay corpora, 969 cases, one run a side | 9856.1G | 9856.3G |
+| worst case refused on both sides (`4726-fine-pitch-m48x0.75-thread-25-mm`) | 1 | 1.002 |
+| scx-boolean test binaries, best of 3, the tests above skipped | 24102.206G | 24102.602G (+0.002%) |
+| scx-brep | 19.165G | 19.170G (+0.026%) |
+| scx-curve | 83.670G | 83.675G (+0.006%) |
+| scx-make | 1219.294G | 1219.249G (-0.004%) |
+
+**Checks, both rows**, with main `98e3570b2` merged: fmt, clippy over the workspace with all targets, nextest of scx-curve, scx-brep, scx-boolean and scx-make (1451 passed), `booleans_corpus_progress` unfiltered, xtask lint, `xtask pin-ledger --check`.
 ## PF111 (draft) as built (12-03)
 
 Builder PF111a, branch `pf111a`. The draft half of PF111: the pin's #24982 and #25136. PF116 (#25360) builds on it and has its own section below. Nothing is sampled, so there is no new `Owed`.
