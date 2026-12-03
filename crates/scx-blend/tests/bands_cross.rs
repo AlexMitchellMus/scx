@@ -487,10 +487,7 @@ fn issue_1073_rounds_past_half_the_posts_end_are_refused() {
     }
     // `the_default_kernels_radius_law_notes_the_overlap`
     let law = edges.map(|p| (p, Ask::Law([3.5; 3], ROUND)));
-    match run(&b, &law) {
-        Err(e) => eprintln!("constant law: {e}"),
-        Ok(x) => panic!("{}", vol(&x)),
-    }
+    assert_eq!(run(&b, &law).unwrap_err().name(), "blend_trim");
 }
 
 /// #1073's `all_edges_that_fit_are_kept`.
