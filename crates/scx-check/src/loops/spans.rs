@@ -59,19 +59,6 @@ impl<'a> Spans<'a> {
         self.breaks.len() - 1
     }
 
-    /// Where to halve `[lo, hi]`: the knot nearest its middle, if that is in its middle half.
-    pub(super) fn middle(&self, lo: f64, hi: f64) -> f64 {
-        let m = lo + 0.5 * (hi - lo);
-        let k = self.breaks.partition_point(|t| *t < m);
-        let near = |k: Option<usize>| k.and_then(|k| self.breaks.get(k)).copied();
-        [near(k.checked_sub(1)), near(Some(k))]
-            .into_iter()
-            .flatten()
-            .filter(|t| (t - m).abs() <= 0.25 * (hi - lo))
-            .min_by(|x, y| (x - m).abs().total_cmp(&(y - m).abs()))
-            .unwrap_or(m)
-    }
-
     /// [`Curve::enclose_jet_over`]'s enclosure over `[lo, hi]`.
     pub(super) fn jet(&self, lo: f64, hi: f64) -> Over<1> {
         self.over(

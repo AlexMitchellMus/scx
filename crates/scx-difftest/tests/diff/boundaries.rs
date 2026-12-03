@@ -7,12 +7,12 @@
 //! A finding on a case not in [`EXPECTED`] fails the suite, and so does a case in it without
 //! its finding: its fix takes the line off. An undecided pair fails nothing; the suite prints
 //! them. A body with either is asked again with its vertices, edges, faces and loops in
-//! another order, which must say the same. `SCX_BOUNDARIES=1` prints every finding and undecided pair in full.
+//! another order, which must say the same. `SCX_BOUNDARIES=1` prints every finding and
+//! undecided pair in full.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::thread::{self, ThreadId};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
@@ -52,9 +52,8 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ),
 ];
 
-thread_local! {
-    static CASE: RefCell<(&'static str, String)> = const { RefCell::new(("", String::new())) };
-}
+/// The suite and the case each thread runs.
+static RUNS: Mutex<Vec<(ThreadId, &'static str, String)>> = Mutex::new(Vec::new());
 
 #[derive(Default)]
 struct Seen {
@@ -67,14 +66,17 @@ struct Seen {
     /// The bodies that say something else in another order.
     turned: Vec<String>,
     work: u64,
-    took: Duration,
 }
 
 static SEEN: Mutex<BTreeMap<&'static str, Seen>> = Mutex::new(BTreeMap::new());
 
 /// The case this thread runs from here on.
 pub fn enter(suite: &'static str, case: &str) {
-    CASE.with_borrow_mut(|c| *c = (suite, case.to_owned()));
+    let me = thread::current().id();
+    let mut runs = RUNS.lock().unwrap();
+    runs.retain(|(t, ..)| *t != me);
+    runs.push((me, suite, case.to_owned()));
+    drop(runs);
     SEEN.lock()
         .unwrap()
         .entry(suite)
@@ -85,13 +87,12 @@ pub fn enter(suite: &'static str, case: &str) {
 
 /// Asks a body the case built. Nothing outside a named case (a test of its own) is kept.
 pub fn look(body: &Brep) {
-    let (suite, case) = CASE.with_borrow(Clone::clone);
-    if suite.is_empty() {
+    let me = thread::current().id();
+    let runs = RUNS.lock().unwrap().clone();
+    let Some((_, suite, case)) = runs.into_iter().find(|(t, ..)| *t == me) else {
         return;
-    }
-    let from = Instant::now();
+    };
     let told = ask(body);
-    let took = from.elapsed();
     let turned = (!told.is_clean()).then(|| {
         let (other, edges, faces) = turned(body);
         let same = |e: EdgeId| edges.get(&e).copied().unwrap();
@@ -106,7 +107,6 @@ pub fn look(body: &Brep) {
     let seen = all.entry(suite).or_default();
     seen.bodies += 1;
     seen.work += told.spent.work;
-    seen.took += took;
     if let Some((want, got)) = turned.filter(|(w, g)| w != g) {
         seen.turned
             .push(format!("{case}: {want:?} in one order, {got:?} in another"));
@@ -133,11 +133,7 @@ pub fn look(body: &Brep) {
         *seen.undecided.entry(format!("{case} {why}")).or_default() += 1;
     }
     if full {
-        eprintln!(
-            "BOUNDARY {suite}:{case} work {} us {}",
-            told.spent.work,
-            took.as_micros()
-        );
+        eprintln!("BOUNDARY {suite}:{case} work {}", told.spent.work);
     }
 }
 
@@ -243,12 +239,8 @@ pub fn settle(suite: &'static str) -> Vec<String> {
         return Vec::new();
     };
     eprintln!(
-        "{suite} boundaries: {} bodies, work {}, {:.2} s; found {:?}; undecided {:?}",
-        seen.bodies,
-        seen.work,
-        seen.took.as_secs_f64(),
-        seen.found,
-        seen.undecided
+        "{suite} boundaries: {} bodies, work {}; found {:?}; undecided {:?}",
+        seen.bodies, seen.work, seen.found, seen.undecided
     );
     let listed = |case: &str, what: &str| {
         EXPECTED

@@ -89,8 +89,8 @@
 //!
 //! **Not tested** here: the self-intersection and coincidence of faces, and a face whose own
 //! edges cross or lie along each other (`PF776`), which [`check`] owns. Asking the second of
-//! every op's result costs a median 3% of the op, and several times the op on the worst
-//! bodies; [`loops_cross`] asks it alone.
+//! every body the corpora build adds 0.7% to the instructions of the fillets suite and 4.6%
+//! to the booleans suite's, most of it on threads and coils; [`loops_cross`] asks it alone.
 //!
 //! **Reads only.** The body is `&Brep`; the [`Proved`] holds a clone, which shares every
 //! table and cell. The work goes to a fresh budget of `cx`'s settings and polls `cx.stop`.

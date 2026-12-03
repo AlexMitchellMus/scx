@@ -79,7 +79,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap, point_curve_gap};
 
@@ -179,7 +179,7 @@ impl Bound<'_> {
     }
 
     fn halves(&self, p: &Piece) -> [Piece; 2] {
-        let m = self.spans.middle(p.lo, p.hi);
+        let m = p.lo + 0.5 * (p.hi - p.lo);
         let [first, last] = p.ends;
         [
             self.piece(p.lo, m, [first, false], p.cuts + 1),
@@ -279,7 +279,7 @@ impl Frame {
         let up =
             a.uv.first()
                 .and_then(|(_, c)| surface.normal(c.point(s), [Approach::Above; 2]))
-                .map(|n| n.as_vec())
+                .map(UnitVec3::as_vec)
                 .filter(|n| dir.dot(*n).abs() < 0.5)?;
         let n = up.cross(dir).normalized()?.as_vec();
         let up = dir.cross(n).normalized()?.as_vec();
@@ -526,10 +526,8 @@ fn look(w: &Window, allowed: f64, end: f64) -> Look {
         } else {
             (-l, -r, -w.all)
         };
-        if (l.hi < 0.0 && r.hi < 0.0)
-            || (stops(l, l_end) && r.hi < 0.0)
-            || (stops(r, r_end) && l.hi < 0.0)
-        {
+        let (below_l, below_r) = (l.hi < 0.0, r.hi < 0.0);
+        if (below_r && (below_l || stops(l, l_end))) || (below_l && stops(r, r_end)) {
             return Look::Clear;
         }
         let (above_l, above_r) = (l.lo > 0.0 || stops(l, l_end), r.lo > 0.0 || stops(r, r_end));
@@ -586,7 +584,7 @@ enum Settled {
         at: Point3,
         depth: Bracket,
         /// The parameters of the first edge it was proved over, and of the second.
-        over: [(f64, f64); 2],
+        over: Over,
     },
     Open(Why),
 }
@@ -683,9 +681,8 @@ impl Pair<'_, '_> {
         };
         // No arm gets further from the crossing than it is long.
         let arm = |c: &Bound<'_>, lo: f64, hi: f64| {
-            let p = c.spans.jet(lo.min(hi), lo.max(hi)).point;
-            let w = |x: Ivl| x - x;
-            Vec3::new(w(p.x), w(p.y), w(p.z)).norm().hi
+            let [p, q] = [c.spans.jet(lo.min(hi), lo.max(hi)).point; 2];
+            (q - p).norm().hi
         };
         let longest = [
             arm(a, a.lo, s),
@@ -756,13 +753,9 @@ impl Pair<'_, '_> {
     }
 
     /// The crossings of the two pieces, halved until each pair of parts is told.
-    fn search(
-        &self,
-        start: (Piece, Piece),
-        budget: &mut Budget,
-    ) -> (Vec<(Point3, Bracket)>, Option<(Point3, Why)>) {
+    fn search(&self, start: (Piece, Piece), budget: &mut Budget) -> Told {
         let (a, b) = (self.a, self.b);
-        let mut found: Vec<(Point3, Bracket, [(f64, f64); 2])> = Vec::new();
+        let mut found: Vec<(Point3, Bracket, Over)> = Vec::new();
         let mut open: Option<(Point3, Why)> = None;
         let mut stack = vec![start];
         let mut used = 0;
@@ -792,7 +785,7 @@ impl Pair<'_, '_> {
             used += 1;
             let middle = |p: &Piece| p.lo + 0.5 * (p.hi - p.lo);
             if used > PIECES || budget.charge(2).is_err() {
-                open = open.or(Some((a.curve.point(middle(&pa)), Why::Exhausted)));
+                open = open.or_else(|| Some((a.curve.point(middle(&pa)), Why::Exhausted)));
                 break;
             }
             let (s, t) = (middle(&pa), middle(&pb));
@@ -808,7 +801,7 @@ impl Pair<'_, '_> {
                     Look::Once => {
                         let x = w.root(&ga, &gb);
                         let (s, t) = (param(&ga, x), param(&gb, x));
-                        let inside = |c: &[(f64, f64); 2]| {
+                        let inside = |c: &Over| {
                             let [p, q] = c;
                             p.0 <= s && s <= p.1 && q.0 <= t && t <= q.1
                         };
@@ -825,7 +818,7 @@ impl Pair<'_, '_> {
                                 continue;
                             }
                             Settled::Open(why @ (Why::AtAllowance | Why::Exhausted)) => {
-                                open = open.or(Some((a.curve.point(s), why)));
+                                open = open.or_else(|| Some((a.curve.point(s), why)));
                                 continue;
                             }
                             Settled::Open(_) => {}
@@ -837,12 +830,12 @@ impl Pair<'_, '_> {
             let (la, lb) = (side(&pa.p), side(&pb.p));
             if pa.cuts.min(pb.cuts) >= CUTS || la.max(lb) <= NEAR * self.allowed {
                 if shared.is_none() && !self.by_joint(&pa, &pb) {
-                    open = open.or(Some((a.curve.point(s), Why::Precision)));
+                    open = open.or_else(|| Some((a.curve.point(s), Why::Precision)));
                 }
                 continue;
             }
             if budget.charge(2).is_err() {
-                open = open.or(Some((a.curve.point(s), Why::Exhausted)));
+                open = open.or_else(|| Some((a.curve.point(s), Why::Exhausted)));
                 break;
             }
             if (la >= lb && pa.cuts < CUTS) || pb.cuts >= CUTS {
@@ -866,8 +859,8 @@ impl Pair<'_, '_> {
                 }
             }
         }
-        let [a0, a1] = [0, 1].map(|i| self.joint.iter().nth(i).is_some_and(|r| r.contains(&true)));
-        let [b0, b1] = [0, 1].map(|j| self.joint.iter().any(|r| r.iter().nth(j) == Some(&true)));
+        let [a0, a1] = [0, 1].map(|i| self.joint.get(i).is_some_and(|r| r.contains(&true)));
+        let [b0, b1] = [0, 1].map(|j| self.joint.iter().any(|r| r.get(j) == Some(&true)));
         for (from, onto, i, shared) in [(a, b, 0, a0), (a, b, 1, a1), (b, a, 0, b0), (b, a, 1, b1)]
         {
             if shared {
@@ -1174,7 +1167,7 @@ fn two(
         b,
         joint,
         allowed,
-        end: 2.0f64.mul_add(wide, allowed),
+        end: 2.0 * wide + allowed,
     };
     let mm = Length::from_mm(allowed);
     if let Some(run) = pair.overlap(budget, stop)? {
@@ -1223,6 +1216,10 @@ fn starved(f: Face<'_>, a: &Bound<'_>, b: &Bound<'_>, allowed: Length) -> Undeci
     }
 }
 
+/// The parameter ranges of the two edges one crossing was told over.
+type Over = [(f64, f64); 2];
+
+/// The crossings of a pair, and where and why it is undecided.
 type Told = (Vec<(Point3, Bracket)>, Option<(Point3, Why)>);
 
 fn report(f: Face<'_>, pair: &Pair<'_, '_>, told: Told, out: &mut Found) {
@@ -1277,7 +1274,9 @@ fn own(
             continue;
         }
         if budget.charge(2).is_err() || p.cuts >= CUTS {
-            all.1 = all.1.or(Some((e.curve.point(p.lo), Why::Exhausted)));
+            all.1 = all
+                .1
+                .or_else(|| Some((e.curve.point(p.lo), Why::Exhausted)));
             break;
         }
         let [mut l, mut r] = e.halves(&p);
@@ -1300,7 +1299,7 @@ fn own(
             joint: [[false, closed], [true, false]],
             allowed,
             end: if closed {
-                2.0f64.mul_add(wide, allowed)
+                2.0 * wide + allowed
             } else {
                 allowed
             },
