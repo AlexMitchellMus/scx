@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Properties of the inch families over the whole range their functions accept, beyond the rows of the database:
+//! Properties of the inch families (and the hose coupling threads) over the whole range their functions accept, beyond the rows of the database:
 //! every limits result is a sound thread (ordered limits, an external thread that fits the internal one, no jump
 //! for a tiny step in the diameter), the tolerance grows with the diameter and the pitch, and the pairs the review
 //! found refused stay refused. The grids are those of the pin's tests, thinned: the exact comparison with every
@@ -8,6 +8,10 @@
 
 use scx_num::fmath;
 
+use std::collections::BTreeSet;
+
+use crate::hose;
+use crate::pipe;
 use crate::sti;
 use crate::types::{Inches, Limits, Side};
 use crate::unified;
@@ -143,7 +147,7 @@ fn unified_limits(
 #[test]
 fn unified_series_sorted_and_designations_unique() {
     let mut r = Report::default();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for s in unified::Series::ALL {
         let threads = s.threads();
         for w in threads.windows(2) {
@@ -325,4 +329,136 @@ fn unj_beyond_the_tables() {
         "{points} points, {refused} refused"
     );
     r.finish("unj beyond the tables");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Hose coupling threads
+// ---------------------------------------------------------------------------------------------------------------
+
+fn hose_checks(r: &mut Report, ctx: &str, l: &hose::ClassLimits) {
+    limits_sound(r, ctx, &l.limits);
+    let (tolerance, allowance) = (l.pitch_tolerance.inches(), l.allowance.inches());
+    r.check(tolerance > 0.0 && allowance >= 0.0, || {
+        format!("{ctx}: tolerance {tolerance} allowance {allowance}")
+    });
+    if let (Some(hi), Some(lo)) = (l.limits.pitch_max, l.limits.pitch_min) {
+        let w = hi.inches() - lo.inches();
+        r.check((w - tolerance).abs() < 1e-9, || {
+            format!("{ctx}: pitch zone {w} vs {tolerance}")
+        });
+    }
+    // Every limit is given on both members (module doc, "Limits").
+    r.check(l.limits.named().iter().all(|(_, v)| v.is_some()), || {
+        format!("{ctx}: a limit is missing")
+    });
+}
+
+fn hose_pair(r: &mut Report, ctx: &str, n: &hose::ClassLimits, c: &hose::ClassLimits) {
+    // Fit: the coupling's smallest sizes are the nipple's largest plus the allowance (section X par. 4 (a)).
+    fits(r, ctx, &n.limits, &c.limits);
+    for (name, e, i) in [
+        ("major", n.limits.major_max, c.limits.major_min),
+        ("pitch", n.limits.pitch_max, c.limits.pitch_min),
+        ("minor", n.limits.minor_max, c.limits.minor_min),
+    ] {
+        if let (Some(e), Some(i)) = (e, i) {
+            let (e, i) = (e.inches(), i.inches());
+            r.check((i - e - n.allowance.inches()).abs() < 1e-9, || {
+                format!(
+                    "{ctx}: {name}: coupling min {i} - nipple max {e} is not the allowance {:?}",
+                    n.allowance
+                )
+            });
+        }
+    }
+}
+
+#[test]
+fn hose_every_thread_and_class() {
+    let mut r = Report::default();
+    let mut seen = BTreeSet::new();
+    for t in hose::all_threads() {
+        let ctx = t.designation();
+        r.check(seen.insert(ctx.clone()), || format!("{ctx} twice"));
+        r.check(hose::Thread::from_designation(&ctx) == Ok(t), || {
+            format!("{ctx}: from_designation")
+        });
+        r.check(hose::find(t.hose_size().inches(), t.tpi()) == Ok(t), || {
+            format!("{ctx}: find")
+        });
+        let b = t.basic().unwrap();
+        r.check(
+            b.major > b.pitch_diameter && b.pitch_diameter > b.minor,
+            || format!("{ctx}: basic {b:?}"),
+        );
+        // The form constant: the basic height is 0.649519 p (section X, 2.3).
+        r.check(
+            (b.height.inches() - 0.649519 * b.pitch.inches()).abs() < 1e-12,
+            || format!("{ctx}: height"),
+        );
+        let got: Vec<hose::ClassLimits> = t
+            .classes()
+            .into_iter()
+            .map(|c| t.limits(c).unwrap())
+            .collect();
+        for l in &got {
+            hose_checks(&mut r, &format!("{ctx} {}", l.class), l);
+        }
+        if let [n, c] = got.as_slice() {
+            hose_pair(&mut r, &ctx, n, c);
+        }
+    }
+    r.finish("hose");
+}
+
+#[test]
+fn hose_beyond_the_tables() {
+    let mut r = Report::default();
+    let mut refused = 0;
+    // The whole accepted range: a largest nipple major diameter above 0 up to 100 in, each pitch table X.6 has, an
+    // allowance from 0 up to 1 in.
+    for &n in &[4.0, 6.0, 7.5, 8.0, 9.0, 11.5, 14.0] {
+        for &a in &[0.0, 0.01, 0.03, 0.08, 0.5, 1.0] {
+            for d in log_grid(0.001, 100.0, 120) {
+                let (Ok(ni), Ok(co)) = (
+                    hose::limits(inch(d), n, inch(a), hose::Class::Nipple),
+                    hose::limits(inch(d), n, inch(a), hose::Class::Coupling),
+                ) else {
+                    refused += 1;
+                    continue;
+                };
+                let ctx = format!("hose::limits({d}, {n}, {a})");
+                hose_checks(&mut r, &ctx, &ni);
+                hose_checks(&mut r, &ctx, &co);
+                hose_pair(&mut r, &ctx, &ni, &co);
+                if let Ok(n2) =
+                    hose::limits(inch(d * (1.0 + 1e-9)), n, inch(a), hose::Class::Nipple)
+                {
+                    no_jump(&mut r, &ctx, &ni.limits, &n2.limits, 1.0 / n);
+                }
+            }
+        }
+    }
+    // NPSH on every NPT size with allowances over the accepted range (the handbook gives none over 2 in).
+    for size in pipe::Series::Npt.sizes() {
+        for &a in &[0.0, 0.01, 0.1, 1.0] {
+            for class in hose::Class::ALL {
+                if hose::npsh_limits(size, inch(a), class).is_err() {
+                    refused += 1;
+                }
+            }
+            let (Ok(ni), Ok(co)) = (
+                hose::npsh_limits(size, inch(a), hose::Class::Nipple),
+                hose::npsh_limits(size, inch(a), hose::Class::Coupling),
+            ) else {
+                continue;
+            };
+            let ctx = format!("hose::npsh_limits({}, {a})", size.inches().inches());
+            hose_checks(&mut r, &ctx, &ni);
+            hose_checks(&mut r, &ctx, &co);
+            hose_pair(&mut r, &ctx, &ni, &co);
+        }
+    }
+    assert!(refused > 0);
+    r.finish("hose beyond the tables");
 }
