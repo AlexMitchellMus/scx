@@ -36,8 +36,8 @@ use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_make::loft::{Loft, Section, loft};
 use scx_make::{
-    G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, PathFrame, Refusal,
-    Rotation, Shape, Station, placement_at,
+    G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, PathFrame, Refusal, Shape,
+    Station, placement_at,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
@@ -46,6 +46,7 @@ use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::frames::{frame_rotation, reflect};
 
 use crate::error::Caused;
 use crate::point_path::{PathCause, PointPath};
@@ -362,14 +363,15 @@ impl<'a> Walk<'a> {
             for j in 1..=SUBSTEPS {
                 let f = prev + (u - prev) * (j as f64 / SUBSTEPS as f64);
                 let (x1, t1) = self.at(f)?;
-                (r, x, t) = (reflect(r, x, t, x1, t1), x1, t1);
+                (r, x, t) = (reflect(r, x, t, x1, t1).unwrap_or(r), x1, t1);
             }
             prev = u;
             let tu = t.normalized().ok_or(PathSweepCause::Station)?;
             let station = Station {
                 at: x,
                 tangent: tu,
-                turn: rotation((t0, plane.x().as_vec()), (tu, r)).ok_or(PathSweepCause::Station)?,
+                turn: frame_rotation((t0, plane.x().as_vec()), (tu, r))
+                    .ok_or(PathSweepCause::Station)?,
             };
             let placed = placement_at(&station, plane.z(), shape, (p0, t0), u)?;
             let mx = placed.apply(plane.x().as_vec());
@@ -381,41 +383,4 @@ impl<'a> Walk<'a> {
         }
         Ok(out)
     }
-}
-
-/// The double reflection step (module docs): the reference axis `r` at `x` with tangent `t`
-/// carried to `x1` with tangent `t1`.
-fn reflect(r: Vec3, x: Point3, t: Vec3, x1: Point3, t1: Vec3) -> Vec3 {
-    let v1 = x1 - x;
-    let c1 = v1.dot(v1);
-    if c1 == 0.0 {
-        return r;
-    }
-    let rl = r - v1 * (2.0 / c1 * v1.dot(r));
-    let tl = t - v1 * (2.0 / c1 * v1.dot(t));
-    let v2 = t1 - tl;
-    let c2 = v2.dot(v2);
-    let r1 = if c2 == 0.0 {
-        rl
-    } else {
-        rl - v2 * (2.0 / c2 * v2.dot(rl))
-    };
-    // back onto the plane square to t1, unit
-    let r1 = r1 - t1 * r1.dot(t1);
-    r1.normalized().map_or(r, UnitVec3::as_vec)
-}
-
-/// The rotation taking the frame `(t0, r0, t0 x r0)` onto `(t, r, t x r)`, `r0` and `r` taken
-/// square to their tangents.
-fn rotation((t0, r0): (UnitVec3, Vec3), (t, r): (UnitVec3, Vec3)) -> Option<Rotation> {
-    let frame = |t: UnitVec3, r: Vec3| -> Option<[Vec3; 3]> {
-        let tv = t.as_vec();
-        let r = (r - tv * r.dot(tv)).normalized()?.as_vec();
-        Some([tv, r, tv.cross(r)])
-    };
-    let f0 = frame(t0, r0)?;
-    let f1 = frame(t, r)?;
-    // f1 f0^T applied to each axis
-    let col = |e: Vec3| f1[0] * f0[0].dot(e) + f1[1] * f0[1].dot(e) + f1[2] * f0[2].dot(e);
-    Some(Rotation([col(Vec3::X), col(Vec3::Y), col(Vec3::Z)]))
 }

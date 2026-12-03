@@ -434,6 +434,13 @@ pub enum Owed {
     /// enclosed over the whole trim, and the zero-speed stretches at a tangent end certified
     /// (the pin's `stretch_clears_on_surface`).
     TrimShape,
+    /// A frame carried along a NURBS curve (row `R10K6`, the pin's
+    /// `nurbs::srf_adv::p4::create_b_vectors` and `create_b_vectors_closing`,
+    /// `scx_surface::frames::curve_frames`): the rotation-minimising frame stepped from
+    /// station to station by double reflection, at the stations given only, and on a closed
+    /// curve the closing angle spread evenly. Owed: a bound of the frame's drift from the
+    /// exact rotation-minimising frame between and at the stations.
+    SpineFrame,
 }
 
 impl Owed {
@@ -476,6 +483,7 @@ impl Owed {
         Self::ColumnRise,
         Self::FacesJoint,
         Self::TrimShape,
+        Self::SpineFrame,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -519,6 +527,7 @@ impl Owed {
             Self::ColumnRise => "ColumnRise",
             Self::FacesJoint => "FacesJoint",
             Self::TrimShape => "TrimShape",
+            Self::SpineFrame => "SpineFrame",
         }
     }
 
@@ -572,6 +581,7 @@ impl Owed {
             Self::ColumnRise => "query::face_rise",
             Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
             Self::TrimShape => "nurbs::b_spline_curve::p3 (assert_valid tests 11 and 13)",
+            Self::SpineFrame => "nurbs::srf_adv::p4::create_b_vectors",
         }
     }
 }

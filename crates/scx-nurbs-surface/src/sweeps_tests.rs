@@ -105,6 +105,19 @@ fn the_translational_sweep_is_the_sum_of_its_curves() {
     let p = sur.point([1.0, 1.0], AT).unwrap();
     assert_eq!(p, [1.0, 2.0, 1.0]);
     assert_eq!(sur.weights().unwrap().get(1, 1), Some(&2.0));
+    // The pin's swung half: the profile in [x, z], the trajectory in [x, y], weights' product.
+    let sw = NurbsSurface::swung(
+        &line([0.0, 0.0], [1.0, 0.0]),
+        &NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [0.0, 2.0]],
+            Some(vec![2.0, 2.0]),
+        )
+        .unwrap(),
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(sw.weights().unwrap().get(1, 1), Some(&2.0));
     // A rational section: the circle plus a line is a cylinder's patch.
     let lift = line([0.0, 0.0], [0.0, 0.0]);
     let tube = NurbsSurface::translational(&unit_circle(), &lift).unwrap();

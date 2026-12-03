@@ -591,4 +591,16 @@ fn hermite_knots_are_the_pins() {
         assert!((a - b).abs() < 1e-15, "{a} {b}");
     }
     assert_eq!(hermite_knots(&[0.0, 1.0], 3).unwrap().knots().len(), 8);
+    // The pin's `knot_vectors` and `absurd_degree_is_an_error` (`knots_derivs`).
+    let u = [0.0, 0.2, 0.5, 0.7, 1.0];
+    let k = hermite_knots(&u, 2).unwrap();
+    assert_eq!(k.knots().len(), 13);
+    assert_eq!(k.knots().get(3..5), Some(&[0.1, 0.2][..]));
+    assert_eq!(hermite_knots(&u, 3).unwrap().knots().len(), 14);
+    assert!(hermite_knots(&u[..1], 2).is_err());
+    let big = usize::try_from(i64::MAX).unwrap();
+    assert_eq!(
+        hermite_knots(&u[..3], big).unwrap_err(),
+        FitError::HermiteDegree { degree: big }
+    );
 }

@@ -131,6 +131,9 @@ pub fn interpolate_on<const N: usize>(
 /// Errors for fewer than two parameters, parameters that are not finite or not strictly
 /// increasing, and [`FitError::HermiteDegree`] for a degree other than 2 or 3.
 pub fn hermite_knots(t: &[f64], degree: usize) -> Result<KnotVector, FitError> {
+    if !matches!(degree, 2 | 3) {
+        return Err(FitError::HermiteDegree { degree });
+    }
     check_increasing(t)?;
     let (&first, &last) =
         t.first()
