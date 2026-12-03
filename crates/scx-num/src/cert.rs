@@ -419,6 +419,12 @@ pub enum Owed {
     /// search, but the height kept is the best sampled point. Owed: a certified bound on the
     /// face's height over the disc and on the material's gaps over the column.
     ColumnRise,
+    /// A round capped at its crest past the vertex where its rail misses a dipping side edge
+    /// (row `LP1-NG4`, the pin's `cap_end_whose_rail_misses_side_edge`,
+    /// `scx_blend::geom::Ctx::round_crest`): the cap's cut on the end face and its crossing
+    /// of the cap plane are marched at stations to a hundredth of the part's accuracy. Owed:
+    /// a certified bound of the two ribs from their exact intersections (PF526).
+    CrestMarch,
     /// A weld bead between two faces, of one part or two, along a curve where they meet
     /// (row `LP3-A`, the pin's `FootBlend::of_faces`, `scx_weld::beads`): the joint is read on
     /// both faces, each face's side of it and the inside corner at 11 stations, then built as
@@ -438,7 +444,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -474,6 +480,7 @@ impl Owed {
         Self::MorphFit,
         Self::FootNet,
         Self::ColumnRise,
+        Self::CrestMarch,
         Self::FacesJoint,
         Self::TrimShape,
     ];
@@ -517,6 +524,7 @@ impl Owed {
             Self::MorphFit => "MorphFit",
             Self::FootNet => "FootNet",
             Self::ColumnRise => "ColumnRise",
+            Self::CrestMarch => "CrestMarch",
             Self::FacesJoint => "FacesJoint",
             Self::TrimShape => "TrimShape",
         }
@@ -570,6 +578,7 @@ impl Owed {
             Self::MorphFit => "deform::brep::deform_brep",
             Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
             Self::ColumnRise => "query::face_rise",
+            Self::CrestMarch => "blend::blend_corner::end::cap_end_whose_rail_misses_side_edge",
             Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
             Self::TrimShape => "nurbs::b_spline_curve::p3 (assert_valid tests 11 and 13)",
         }
