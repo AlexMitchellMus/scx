@@ -111,9 +111,10 @@ mod tube;
 use std::collections::BTreeMap;
 
 use core::f64::consts::TAU;
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::{Cx, Report, Scratch};
 use scx_brep::{
-    Brep, ContractProof, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, ShellId, Since, UseGeom,
+    Brep, Changes, ContractProof, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, ShellId, Since,
+    UseGeom,
 };
 use scx_mass::{MassError, MassRefusal, Sign, SignedVolume};
 use scx_num::budget::{Budget, Stop};
@@ -170,6 +171,34 @@ impl Proved {
 impl AsRef<Brep> for Proved {
     fn as_ref(&self) -> &Brep {
         &self.body
+    }
+}
+
+/// What a feature returns: a proved body, what changed and the report. One type for every
+/// feature family; each family's exit builds it from a [`scx_brep::op::Done`] once the
+/// contract has proved the body (R19).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Featured<C> {
+    /// The body, proved manifold, closed and outward. The next feature reads
+    /// `featured.body.body()`.
+    pub body: Proved,
+    /// What the feature changed in the body it was given, by entity id (R21).
+    pub changes: Changes,
+    /// What the feature says besides.
+    pub report: Report<C>,
+}
+
+impl<C> Featured<C> {
+    /// The proved `body` with what changed and the report. A [`Proved`] only comes from
+    /// [`contract`] or [`contract_since`], so a `Featured` always holds a proved body.
+    #[must_use]
+    pub const fn new(body: Proved, changes: Changes, report: Report<C>) -> Self {
+        Self {
+            body,
+            changes,
+            report,
+        }
     }
 }
 

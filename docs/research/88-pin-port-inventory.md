@@ -8743,3 +8743,17 @@ Builder R10K2, branch `r10k23`. Projection of control splines and arcs between s
 Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (every edge-on extent went through `extent_over`). Tests, main `965cd0ab5` / branch (G): difftest `sketch_replay` 19.4813 / 19.4813; every other scx-planar binary within 0.0003; `sketch_projection` 0.0009 / 0.0017 (8 new tests); `control_spline` new, 0.1843. No refused case costs more than main (the refusals are new paths).
 
 **Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).
+
+## PF517 as built (12-03)
+
+NodeCraft N4a (research 90). `Featured<C>` was written four times (scx-prismatic, scx-gears,
+scx-plastic, scx-surfacing). It now lives once in scx-check beside `Proved`, with `Featured::new`
+as its constructor: a `Proved` only comes from `contract`/`contract_since`, so a `Featured`
+always holds a proved body. Each family's `exit.rs` keeps its own `exit`/`exit_since` (they differ
+in error type and stage) and builds the shared type; gears, plastic and surfacing re-export it.
+
+The prismatic copy differed in one thing: `Featured<C = crate::Cause>`, a default cause. scx-check
+cannot name prismatic's `Cause`, so prismatic keeps the default as a type alias,
+`pub type Featured<C = Cause> = scx_check::Featured<C>`; nothing is lost, and every path
+(`scx_prismatic::Featured`) still works. Fields and `#[non_exhaustive]` are as before, so the type
+is ready for the `Outcome` trait (PF518, N4b). No behaviour change; no op cost.
