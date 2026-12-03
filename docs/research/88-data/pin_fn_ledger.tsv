@@ -9929,18 +9929,18 @@ solidcore::cell_grid::check_seg	solidcore	cell_grid.rs	699	69	planar	replaced	sc
 solidcore::cell_grid::flatten	solidcore	cell_grid.rs	781	31	planar	replaced	scx_planar::cell_grid::plan	JUDGED	PI-planar	the lattice cell planner: scx plan
 solidcore::cell_grid::flatten_conic	solidcore	cell_grid.rs	867	63	planar	replaced	scx_planar::cell_grid::plan	JUDGED	PI-planar	the lattice cell planner: scx plan
 solidcore::curve::arc::frame_error	solidcore-kernel	curve/arc.rs	55	3	curve	replaced	direct call of `unit_error` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::arc::ArcDefinition::sweep	solidcore-kernel	curve/arc.rs	82	3	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::ArcDefinition::placement	solidcore-kernel	curve/arc.rs	95	27	curve	not-ported	PT45	JUDGED	R10	
+solidcore::curve::arc::ArcDefinition::sweep	solidcore-kernel	curve/arc.rs	82	3	curve	ported	scx_curve::arc_def::ArcDefinition::sweep	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::ArcDefinition::placement	solidcore-kernel	curve/arc.rs	95	27	curve	ported	scx_curve::arc_def::ArcDefinition::frame	JUDGED	R10K	PT43 as built: same checks (finite centre, axis and reference with a length, square within 1e-9), onto Frame::new; typed ArcError
 solidcore::curve::arc::ArcDefinition::point_at	solidcore-kernel	curve/arc.rs	128	3	curve	replaced	direct call of `point_at_bounded` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::arc::ArcDefinition::point_at_bounded	solidcore-kernel	curve/arc.rs	142	13	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::ArcDefinition::from_points	solidcore-kernel	curve/arc.rs	167	43	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::ArcDefinition::angle_of	solidcore-kernel	curve/arc.rs	217	11	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::Ellipse::arc	solidcore-kernel	curve/arc.rs	243	45	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::arcs_on_one_circle	solidcore-kernel	curve/arc.rs	311	31	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::curves_meet	solidcore-kernel	curve/arc.rs	349	4	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::at_angle	solidcore-kernel	curve/arc.rs	361	15	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::running	solidcore-kernel	curve/arc.rs	380	12	curve	not-ported	PT45	JUDGED	R10	
-solidcore::curve::arc::join_arcs	solidcore-kernel	curve/arc.rs	425	92	curve	not-ported	PT45	JUDGED	R10	
+solidcore::curve::arc::ArcDefinition::point_at_bounded	solidcore-kernel	curve/arc.rs	142	13	curve	ported	scx_curve::arc_def::ArcDefinition::point_at_bounded	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::ArcDefinition::from_points	solidcore-kernel	curve/arc.rs	167	43	curve	ported	scx_curve::arc_def::ArcDefinition::from_points	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::ArcDefinition::angle_of	solidcore-kernel	curve/arc.rs	217	11	curve	ported	scx_curve::arc_def::ArcDefinition::angle_of	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::Ellipse::arc	solidcore-kernel	curve/arc.rs	243	45	curve	replaced	scx_curve::arc_def::ArcDefinition::circle	JUDGED	R10K	the pin built a rotated-frame degrees circle in a kernel; scx gives a Circle in the arc's own frame over [start, end] in radians (PT43 as built). The near-full-turn NURB closing (make_open_arc_nurb) has no counterpart: scx arcs have no 360-degree closing limit
+solidcore::curve::arc::arcs_on_one_circle	solidcore-kernel	curve/arc.rs	311	31	curve	ported	scx_curve::arc_def::arcs_on_one_circle	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::curves_meet	solidcore-kernel	curve/arc.rs	349	4	curve	replaced	scx_curve::arc_def::join_arcs	JUDGED	R10K	a point distance with both bounds, inline in join_arcs (PT43 as built)
+solidcore::curve::arc::at_angle	solidcore-kernel	curve/arc.rs	361	15	curve	ported	scx_curve::arc_def::at_angle	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::running	solidcore-kernel	curve/arc.rs	380	12	curve	ported	scx_curve::arc_def::running	JUDGED	R10K	PT43 as built: whole
+solidcore::curve::arc::join_arcs	solidcore-kernel	curve/arc.rs	425	92	curve	ported	scx_curve::arc_def::join_arcs	JUDGED	R10K	PT43 as built: takes definitions, not path pieces
 solidcore::curve::arc_of::v3	solidcore-kernel	curve/arc_of.rs	21	3	curve	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::arc_of::arc_of_circle	solidcore-kernel	curve/arc_of.rs	36	58	curve	replaced	scx_curve::arc_def	JUDGED	PI-curve	arc of a circle as data: scx arc_def
 solidcore::curve::blend::Contact::order	solidcore-kernel	curve/blend.rs	64	7	curve	not-ported	PT412	JUDGED	PI-curve	blend curve between two curve ends at G0, G1 or G2 (one Bezier of least degree): no scx counterpart
@@ -10070,23 +10070,23 @@ solidcore::curve::conic::Conic::class_string	solidcore-kernel	curve/conic.rs	896
 solidcore::curve::conic::Conic::is_kind_of	solidcore-kernel	curve/conic.rs	902	3	curve	replaced	direct call of `is_kind_of` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::conic_projection::invalid	solidcore-kernel	curve/conic_projection.rs	56	3	planar	replaced	direct call of `invalid_input` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::conic_projection::vec3	solidcore-kernel	curve/conic_projection.rs	60	4	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::conic_projection::normal	solidcore-kernel	curve/conic_projection.rs	65	3	planar	not-ported	PT49	JUDGED	R10	
+solidcore::curve::conic_projection::normal	solidcore-kernel	curve/conic_projection.rs	65	3	planar	not-needed	-	JUDGED	R10K	scx frames and unit vectors carry their normal (Frame, UnitVec3)
 solidcore::curve::conic_projection::length2	solidcore-kernel	curve/conic_projection.rs	69	3	planar	replaced	direct call of `hypot` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::conic_projection::distance2	solidcore-kernel	curve/conic_projection.rs	73	3	planar	replaced	direct call of `length2` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::conic_projection::normalized3	solidcore-kernel	curve/conic_projection.rs	77	4	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::plane_relation	solidcore-kernel	curve/conic_projection.rs	94	10	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::project_points	solidcore-kernel	curve/conic_projection.rs	106	6	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::project_ellipse	solidcore-kernel	curve/conic_projection.rs	115	52	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::projection_scale	solidcore-kernel	curve/conic_projection.rs	169	6	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::project_control_between	solidcore-kernel	curve/conic_projection.rs	177	19	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::classify_control	solidcore-kernel	curve/conic_projection.rs	201	60	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::classify_control_at_plane	solidcore-kernel	curve/conic_projection.rs	263	14	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::classify_pieces	solidcore-kernel	curve/conic_projection.rs	279	47	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::line_or_point	solidcore-kernel	curve/conic_projection.rs	328	7	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::coalesce_linear	solidcore-kernel	curve/conic_projection.rs	337	48	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::circle_plane	solidcore-kernel	curve/conic_projection.rs	390	46	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::one_arc_chain	solidcore-kernel	curve/conic_projection.rs	441	37	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::conic_projection::project_arcs	solidcore-kernel	curve/conic_projection.rs	481	94	planar	not-ported	PT49	JUDGED	R10	
+solidcore::curve::conic_projection::normalized3	solidcore-kernel	curve/conic_projection.rs	77	4	planar	not-needed	-	JUDGED	R10K	scx_num unit vectors
+solidcore::curve::conic_projection::plane_relation	solidcore-kernel	curve/conic_projection.rs	94	10	planar	ported	scx_planar::sketch_projection::plane_relation	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::project_points	solidcore-kernel	curve/conic_projection.rs	106	6	planar	ported	scx_planar::sketch_projection::project_points	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::project_ellipse	solidcore-kernel	curve/conic_projection.rs	115	52	planar	ported	scx_planar::sketch_projection::project_ellipse	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::projection_scale	solidcore-kernel	curve/conic_projection.rs	169	6	planar	ported	scx_planar::sketch_projection::projection_scale	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::project_control_between	solidcore-kernel	curve/conic_projection.rs	177	19	planar	not-ported	R10K2	JUDGED	R10K	control-spline projection between sketch planes (module docs of sketch_projection: Open)
+solidcore::curve::conic_projection::classify_control	solidcore-kernel	curve/conic_projection.rs	201	60	planar	not-ported	R10K2	JUDGED	R10K	classifier of a projected control spline (point, line, planar curve)
+solidcore::curve::conic_projection::classify_control_at_plane	solidcore-kernel	curve/conic_projection.rs	263	14	planar	not-ported	R10K2	JUDGED	R10K	edge-on case of classify_control
+solidcore::curve::conic_projection::classify_pieces	solidcore-kernel	curve/conic_projection.rs	279	47	planar	not-ported	R10K2	JUDGED	R10K	classifier of projected Bezier pieces
+solidcore::curve::conic_projection::line_or_point	solidcore-kernel	curve/conic_projection.rs	328	7	planar	ported	scx_planar::sketch_projection::line_or_point	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::coalesce_linear	solidcore-kernel	curve/conic_projection.rs	337	48	planar	ported	scx_planar::sketch_projection::coalesce_linear	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::circle_plane	solidcore-kernel	curve/conic_projection.rs	390	46	planar	ported	scx_planar::sketch_projection::circle_plane	JUDGED	R10K	IN3 as built
+solidcore::curve::conic_projection::one_arc_chain	solidcore-kernel	curve/conic_projection.rs	441	37	planar	not-ported	R10K2	JUDGED	R10K	joins projected arcs into one arc chain
+solidcore::curve::conic_projection::project_arcs	solidcore-kernel	curve/conic_projection.rs	481	94	planar	not-ported	R10K2	JUDGED	R10K	projection of certified circular arcs between sketch planes
 solidcore::curve::contact::NativeSupport::point	solidcore-kernel	curve/contact.rs	38	6	surface	replaced	direct call of `Point` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::contact::NativeSupport::curve	solidcore-kernel	curve/contact.rs	46	24	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
 solidcore::curve::contact::NativeSupport::disjoint	solidcore-kernel	curve/contact.rs	73	48	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
@@ -10961,27 +10961,27 @@ solidcore::curve::ellipse::RadialSupport::curve	solidcore-kernel	curve/ellipse.r
 solidcore::curve::ellipse::RadialSupport::disjoint	solidcore-kernel	curve/ellipse.rs	74	8	curve	replaced	scx_curve::conic	JUDGED	PI-curve	conic as a class (validity, db read and write, 2D conversion, accessors): plain validated data in scx
 solidcore::curve::ellipse::RadialSupport::gap	solidcore-kernel	curve/ellipse.rs	83	17	curve	replaced	scx_curve::conic	JUDGED	PI-curve	conic as a class (validity, db read and write, 2D conversion, accessors): plain validated data in scx
 solidcore::curve::fit_projection::bad	solidcore-kernel	curve/fit_projection.rs	19	3	planar	replaced	direct call of `invalid_input` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::fit_projection::at	solidcore-kernel	curve/fit_projection.rs	22	5	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::put	solidcore-kernel	curve/fit_projection.rs	27	5	planar	not-ported	PT49	JUDGED	R10	
+solidcore::curve::fit_projection::at	solidcore-kernel	curve/fit_projection.rs	22	5	planar	not-needed	-	JUDGED	R10K	bounds-checked index helper; Rust slices and typed SplineError
+solidcore::curve::fit_projection::put	solidcore-kernel	curve/fit_projection.rs	27	5	planar	not-needed	-	JUDGED	R10K	bounds-checked index helper; Rust slices and typed SplineError
 solidcore::curve::fit_projection::finite	solidcore-kernel	curve/fit_projection.rs	32	3	planar	replaced	direct call of `is_finite` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::fit_projection::bounded	solidcore-kernel	curve/fit_projection.rs	35	3	planar	not-ported	PT49	JUDGED	R10	
+solidcore::curve::fit_projection::bounded	solidcore-kernel	curve/fit_projection.rs	35	3	planar	ported	scx_planar::spline::bounded	JUDGED	R10K	whole
 solidcore::curve::fit_projection::divided	solidcore-kernel	curve/fit_projection.rs	40	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::fit_projection::distance	solidcore-kernel	curve/fit_projection.rs	43	4	planar	replaced	direct call of `hypot` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::fit_projection::lerp	solidcore-kernel	curve/fit_projection.rs	47	3	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::check_control	solidcore-kernel	curve/fit_projection.rs	53	51	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::uniform_knots	solidcore-kernel	curve/fit_projection.rs	107	11	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::natural_spans	solidcore-kernel	curve/fit_projection.rs	121	76	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::check_periodic	solidcore-kernel	curve/fit_projection.rs	199	28	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::cyclic_beziers	solidcore-kernel	curve/fit_projection.rs	229	91	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::fit_beziers	solidcore-kernel	curve/fit_projection.rs	322	10	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::fit_splines	solidcore-kernel	curve/fit_projection.rs	335	51	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::compact_fit	solidcore-kernel	curve/fit_projection.rs	388	96	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::homogeneous_controls	solidcore-kernel	curve/fit_projection.rs	487	17	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::linear_image	solidcore-kernel	curve/fit_projection.rs	507	54	planar	not-ported	PT49	JUDGED	R10	
+solidcore::curve::fit_projection::lerp	solidcore-kernel	curve/fit_projection.rs	47	3	planar	not-needed	-	JUDGED	R10K	three-line helper; written again with its first user (R10K3)
+solidcore::curve::fit_projection::check_control	solidcore-kernel	curve/fit_projection.rs	53	51	planar	not-ported	R10K3	JUDGED	R10K	checks a clamped polynomial or positive-weight rational spline's explicit metadata (degree at most 9, control limit); scx control splines take points and a degree only
+solidcore::curve::fit_projection::uniform_knots	solidcore-kernel	curve/fit_projection.rs	107	11	planar	replaced	scx_planar::spline::clamped_knots	JUDGED	R10K	effective degree and clamped uniform knots of an implicit control spline (effective_degree lowers the degree as the pin does)
+solidcore::curve::fit_projection::natural_spans	solidcore-kernel	curve/fit_projection.rs	121	76	planar	ported	scx_planar::spline::natural_spans	JUDGED	R10K	whole; difftest t_spline_fit
+solidcore::curve::fit_projection::check_periodic	solidcore-kernel	curve/fit_projection.rs	199	28	planar	ported	scx_planar::spline::check_periodic	JUDGED	R10K	whole
+solidcore::curve::fit_projection::cyclic_beziers	solidcore-kernel	curve/fit_projection.rs	229	91	planar	ported	scx_planar::spline::cyclic_beziers	JUDGED	R10K	whole
+solidcore::curve::fit_projection::fit_beziers	solidcore-kernel	curve/fit_projection.rs	322	10	planar	ported	scx_planar::spline::fit_beziers	JUDGED	R10K	whole; 20 difftest inputs agree
+solidcore::curve::fit_projection::fit_splines	solidcore-kernel	curve/fit_projection.rs	335	51	planar	partial	scx_planar::spline::fit_pieces	JUDGED	R10K	exact cubic Bezier pieces of the fit are built; the pin's compact chord-knot control splines and the split to a control limit per entity are not (R10K3)
+solidcore::curve::fit_projection::compact_fit	solidcore-kernel	curve/fit_projection.rs	388	96	planar	not-ported	R10K3	JUDGED	R10K	compact C2 spans on chord knots accepted only after a whole-Bezier coefficient certificate
+solidcore::curve::fit_projection::homogeneous_controls	solidcore-kernel	curve/fit_projection.rs	487	17	planar	not-ported	R10K3	JUDGED	R10K	homogeneous controls with a shared weight normalisation
+solidcore::curve::fit_projection::linear_image	solidcore-kernel	curve/fit_projection.rs	507	54	planar	not-ported	R10K3	JUDGED	R10K	a point or the full line interval when every control lies on one line (projection of a spline to an edge-on plane)
 solidcore::curve::fit_projection::next_up	solidcore-kernel	curve/fit_projection.rs	564	11	planar	ported	scx_num::math::step_up	JUDGED	R9	body shape Jaccard 1.00
 solidcore::curve::fit_projection::next_down	solidcore-kernel	curve/fit_projection.rs	576	3	planar	replaced	direct call of `next_up` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::curve::fit_projection::bezier_scalar_range	solidcore-kernel	curve/fit_projection.rs	582	107	planar	not-ported	PT49	JUDGED	R10	
-solidcore::curve::fit_projection::reversed_metadata	solidcore-kernel	curve/fit_projection.rs	692	6	planar	not-ported	PT49	JUDGED	R10	
+solidcore::curve::fit_projection::bezier_scalar_range	solidcore-kernel	curve/fit_projection.rs	582	107	planar	not-ported	R10K3	JUDGED	R10K	directed outer bounds of x/w on a rational Bezier span, depth 48 and a work budget
+solidcore::curve::fit_projection::reversed_metadata	solidcore-kernel	curve/fit_projection.rs	692	6	planar	not-ported	R10K3	JUDGED	R10K	reverse explicit spline knots and weights
 solidcore::curve::from_parameters::zone_tolerance	solidcore-kernel	curve/from_parameters.rs	67	3	curve	replaced	scx_record::curve	JUDGED	PI-curve	curve from a record numbers and an interval, pcurve record trims: scx_record carries curve records, the Brep takes them as built
 solidcore::curve::from_parameters::approx_tolerance	solidcore-kernel	curve/from_parameters.rs	74	3	curve	replaced	scx_record::curve	JUDGED	PI-curve	curve from a record numbers and an interval, pcurve record trims: scx_record carries curve records, the Brep takes them as built
 solidcore::curve::from_parameters::from_parameters	solidcore-kernel	curve/from_parameters.rs	104	45	curve	replaced	scx_record::curve	JUDGED	PI-curve	curve from a record numbers and an interval, pcurve record trims: scx_record carries curve records, the Brep takes them as built
@@ -11367,27 +11367,27 @@ solidcore::curve::projected_curve::ProjectedCurve::transform_at_depth	solidcore-
 solidcore::curve::projected_curve::ProjectedCurve::evaluate	solidcore-kernel	curve/projected_curve.rs	641	67	surface	replaced	certified search (nurbs_hits, nurbs_invert, scx_ssi general) replaces the Newton problem objects	JUDGED	PI4	solver problem trait impl
 solidcore::curve::projected_curve::ProjectedCurve::evaluate_point	solidcore-kernel	curve/projected_curve.rs	714	29	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
 solidcore::curve::projected_curve::ProjectedCurve::read_from_db	solidcore-kernel	curve/projected_curve.rs	755	64	surface	not-needed		JUDGED	PI4	SMLib db record I/O; scx_import_sc reads .sc records and scx_step reads STEP
-solidcore::curve::proximity::form	solidcore-kernel	curve/proximity.rs	128	11	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::native_piece_box	solidcore-kernel	curve/proximity.rs	142	25	curve	not-ported	PT43	JUDGED	R10	
+solidcore::curve::proximity::form	solidcore-kernel	curve/proximity.rs	128	11	curve	replaced	scx_curve::proximity::piece_boxes	JUDGED	R10K	exact conic hulls from the rational quadratic, no B-spline twin (PT43 as built)
+solidcore::curve::proximity::native_piece_box	solidcore-kernel	curve/proximity.rs	142	25	curve	replaced	scx_curve::curve::Curve::enclose_over	JUDGED	R10K	duplicate of enclose_over in scx (PT43 as built)
 solidcore::curve::proximity::soft	solidcore-kernel	curve/proximity.rs	170	7	curve	duplicate	pin:solidcore::blend::fillet_geom::p2::ignore_status	JUDGED	R3	exact clone
-solidcore::curve::proximity::foot_on	solidcore-kernel	curve/proximity.rs	181	13	curve	not-ported	PT43	JUDGED	R10	
+solidcore::curve::proximity::foot_on	solidcore-kernel	curve/proximity.rs	181	13	curve	ported	scx_curve::proximity::foot_on	JUDGED	R10K	via Curve::invert_within under the caller's Budget and Stop
 solidcore::curve::proximity::segment_distance	solidcore-kernel	curve/proximity.rs	224	11	curve	ported	scx_bodyq::geom::segment_distance	JUDGED	R8	distinct name elsewhere in scx
 solidcore::curve::proximity::spline_breaks	solidcore-kernel	curve/proximity.rs	353	3	curve	duplicate	pin:solidcore::curve::length_bound::breaks	JUDGED	R3	exact clone
-solidcore::curve::proximity::spline_piece_connected	solidcore-kernel	curve/proximity.rs	402	26	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Form::breaks	solidcore-kernel	curve/proximity.rs	431	3	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Form::tube	solidcore-kernel	curve/proximity.rs	447	3	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::angle	solidcore-kernel	curve/proximity.rs	541	3	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::proved_disjoint	solidcore-kernel	curve/proximity.rs	553	63	curve	not-ported	PT43	JUDGED	R10	
+solidcore::curve::proximity::spline_piece_connected	solidcore-kernel	curve/proximity.rs	402	26	curve	replaced	scx_nurbs::knots::KnotVector::check_continuous	JUDGED	R10K	a discontinuous curve cannot be built: NurbsCurve::new refuses it, so the per-piece test is not needed
+solidcore::curve::proximity::Form::breaks	solidcore-kernel	curve/proximity.rs	431	3	curve	ported	scx_curve::proximity::hull_breaks	JUDGED	R10K	whole; conics cut every quarter turn
+solidcore::curve::proximity::Form::tube	solidcore-kernel	curve/proximity.rs	447	3	curve	ported	scx_curve::proximity::tube	JUDGED	R10K	whole
+solidcore::curve::proximity::angle	solidcore-kernel	curve/proximity.rs	541	3	curve	ported	scx_curve::proximity::angle	JUDGED	R10K	whole
+solidcore::curve::proximity::Curve::proved_disjoint	solidcore-kernel	curve/proximity.rs	553	63	curve	ported	scx_curve::proximity::Curve::proved_disjoint	JUDGED	R10K	whole
 solidcore::curve::proximity::Curve::tangent_cone	solidcore-kernel	curve/proximity.rs	630	74	curve	ported	scx_planar::general::tangent_cone	JUDGED	R8	distinct name elsewhere in scx
-solidcore::curve::proximity::Curve::hull_breaks	solidcore-kernel	curve/proximity.rs	712	9	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::piece_ball	solidcore-kernel	curve/proximity.rs	730	16	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::crossing_reach	solidcore-kernel	curve/proximity.rs	764	63	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::stray_from_line	solidcore-kernel	curve/proximity.rs	845	81	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::proved_near	solidcore-kernel	curve/proximity.rs	936	190	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::can_be_proved	solidcore-kernel	curve/proximity.rs	1130	3	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::proved_together	solidcore-kernel	curve/proximity.rs	1174	14	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::proved_overlap	solidcore-kernel	curve/proximity.rs	1198	96	curve	not-ported	PT43	JUDGED	R10	
-solidcore::curve::proximity::Curve::loop_along	solidcore-kernel	curve/proximity.rs	1301	33	curve	not-ported	PT43	JUDGED	R10	
+solidcore::curve::proximity::Curve::hull_breaks	solidcore-kernel	curve/proximity.rs	712	9	curve	ported	scx_curve::proximity::Curve::hull_breaks	JUDGED	R10K	whole
+solidcore::curve::proximity::Curve::piece_ball	solidcore-kernel	curve/proximity.rs	730	16	curve	ported	scx_curve::proximity::Curve::piece_ball	JUDGED	R10K	whole
+solidcore::curve::proximity::Curve::crossing_reach	solidcore-kernel	curve/proximity.rs	764	63	curve	ported	scx_curve::proximity::Curve::crossing_reach	JUDGED	R10K	whole
+solidcore::curve::proximity::Curve::stray_from_line	solidcore-kernel	curve/proximity.rs	845	81	curve	ported	scx_curve::proximity::Curve::stray_from_line	JUDGED	R10K	whole
+solidcore::curve::proximity::Curve::proved_near	solidcore-kernel	curve/proximity.rs	936	190	curve	ported	scx_curve::proximity::Curve::proved_near	JUDGED	R10K	whole; DEPTH 32 and MAX_PIECES 4096 as the pin
+solidcore::curve::proximity::Curve::can_be_proved	solidcore-kernel	curve/proximity.rs	1130	3	curve	not-needed	-	JUDGED	R10K	every scx curve kind has a hull, so no curve is unprovable (PT43 as built)
+solidcore::curve::proximity::Curve::proved_together	solidcore-kernel	curve/proximity.rs	1174	14	curve	ported	scx_curve::proximity::Curve::proved_together	JUDGED	R10K	whole
+solidcore::curve::proximity::Curve::proved_overlap	solidcore-kernel	curve/proximity.rs	1198	96	curve	ported	scx_curve::proximity::Curve::proved_overlap	JUDGED	R10K	whole, but an infinite interval end is skipped rather than refused (PT43 decision)
+solidcore::curve::proximity::Curve::loop_along	solidcore-kernel	curve/proximity.rs	1301	33	curve	ported	scx_curve::proximity::Curve::loop_along	JUDGED	R10K	whole
 solidcore::curve::spline_projection::invalid	solidcore-kernel	curve/spline_projection.rs	17	3	planar	replaced	direct call of `invalid_input` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::spline_projection::validate	solidcore-kernel	curve/spline_projection.rs	22	25	planar	replaced	scx_planar::sketch_projection::project_points	JUDGED	PI-planar	exact projection of splines and ellipses onto a plane with control budget: scx sketch_projection (Sampled fitter; the control-budget workflow is PT803)
 solidcore::curve::spline_projection::insert_knot	solidcore-kernel	curve/spline_projection.rs	50	76	planar	ported	scx_nurbs::curve::NurbsCurve::insert_knot	MEASURED	PI-planar	insert one knot with the coefficients from differences: scx insert_knot
@@ -16682,20 +16682,20 @@ solidcore::nurbs::b_spline_curve::speed::weighted	solidcore-kernel	nurbs/b_splin
 solidcore::nurbs::b_spline_curve::speed::basis	solidcore-kernel	nurbs/b_spline_curve/speed.rs	354	28	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve::speed::difference_of_products	solidcore-kernel	nurbs/b_spline_curve/speed.rs	386	5	curve	duplicate	pin:solidcore::curve::length_bound::difference_of_products	JUDGED	R3	exact clone
 solidcore::nurbs::b_spline_curve::speed::exact_product	solidcore-kernel	nurbs/b_spline_curve/speed.rs	394	4	curve	replaced	direct call of `mul_add` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::nurbs::b_spline_curve::trim_image::radius_clears_on_surface	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	135	10	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::has_corner_knot	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	281	44	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::sliver_within	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	354	102	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::jacobian_over	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	467	53	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::piece_clears	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	525	41	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::piece_range	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	577	24	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::spans_met	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	604	24	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::patch_clears	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	633	173	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::mul	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	808	14	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::add_into	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	824	8	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::deriv	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	834	7	surface	not-ported	PT48	JUDGED	R10	
-solidcore::nurbs::b_spline_curve::trim_image::range	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	844	8	surface	not-ported	PT48	JUDGED	R10	
+solidcore::nurbs::b_spline_curve::trim_image::radius_clears_on_surface	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	135	10	surface	not-ported	R10K1	JUDGED	R10K	certified lower bound on the radius of curvature of a UV trim's image on its surface; scx has no trim-image bound (R10K1)
+solidcore::nurbs::b_spline_curve::trim_image::has_corner_knot	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	281	44	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate
+solidcore::nurbs::b_spline_curve::trim_image::sliver_within	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	354	102	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate
+solidcore::nurbs::b_spline_curve::trim_image::jacobian_over	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	467	53	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate
+solidcore::nurbs::b_spline_curve::trim_image::piece_clears	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	525	41	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate
+solidcore::nurbs::b_spline_curve::trim_image::piece_range	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	577	24	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate
+solidcore::nurbs::b_spline_curve::trim_image::spans_met	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	604	24	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate
+solidcore::nurbs::b_spline_curve::trim_image::patch_clears	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	633	173	surface	not-ported	R10K1	JUDGED	R10K	part of the trim-image certificate (the polynomial-patch composition)
+solidcore::nurbs::b_spline_curve::trim_image::mul	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	808	14	surface	not-ported	R10K1	JUDGED	R10K	interval-polynomial helper of the certificate
+solidcore::nurbs::b_spline_curve::trim_image::add_into	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	824	8	surface	not-ported	R10K1	JUDGED	R10K	interval-polynomial helper of the certificate
+solidcore::nurbs::b_spline_curve::trim_image::deriv	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	834	7	surface	not-ported	R10K1	JUDGED	R10K	interval-polynomial helper of the certificate
+solidcore::nurbs::b_spline_curve::trim_image::range	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	844	8	surface	not-ported	R10K1	JUDGED	R10K	interval-polynomial helper of the certificate
 solidcore::nurbs::b_spline_curve::trim_image::lower_bound	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	854	3	surface	replaced	direct call of `range` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::nurbs::b_spline_curve::trim_image::upper_magnitude	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	859	5	surface	not-ported	PT48	JUDGED	R10	
+solidcore::nurbs::b_spline_curve::trim_image::upper_magnitude	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	859	5	surface	not-ported	R10K1	JUDGED	R10K	interval-polynomial helper of the certificate
 solidcore::nurbs::b_spline_curve_n_lib::invalid	solidcore-kernel	nurbs/b_spline_curve_n_lib.rs	300	3	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve_n_lib::knot_at	solidcore-kernel	nurbs/b_spline_curve_n_lib.rs	304	5	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve_n_lib::cpt_at	solidcore-kernel	nurbs/b_spline_curve_n_lib.rs	310	5	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
@@ -17167,13 +17167,13 @@ solidcore::nurbs::crv_adv::p2::Curve::reparam_rat_in_place	solidcore-kernel	nurb
 solidcore::nurbs::crv_adv::p2::Curve::reparam_weights	solidcore-kernel	nurbs/crv_adv/p2.rs	894	31	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve advanced operations plumbing
 solidcore::nurbs::crv_adv::p2::Curve::reparam_mult_knots	solidcore-kernel	nurbs/crv_adv/p2.rs	935	68	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve advanced operations plumbing
 solidcore::nurbs::crv_adv::p2::Curve::reparam_end_weights	solidcore-kernel	nurbs/crv_adv/p2.rs	1015	81	nurbs	not-ported	PT902	MEASURED	PI-nurbs	sum or difference of two curves, reparametrisation by a rational linear function: absent in scx
-solidcore::nurbs::crv_approx::arc_cpts_function	solidcore-kernel	nurbs/crv_approx.rs	134	10	nurbs	not-ported	PT46	JUDGED	R10	
-solidcore::nurbs::crv_approx::calc_num_cpts_to_approx_arc	solidcore-kernel	nurbs/crv_approx.rs	156	35	nurbs	not-ported	PT46	JUDGED	R10	
-solidcore::nurbs::crv_approx::unit_axis	solidcore-kernel	nurbs/crv_approx.rs	217	5	nurbs	not-ported	PT46	JUDGED	R10	
-solidcore::nurbs::crv_approx::project	solidcore-kernel	nurbs/crv_approx.rs	224	9	nurbs	not-ported	PT46	JUDGED	R10	
-solidcore::nurbs::crv_approx::lst_sq_data	solidcore-kernel	nurbs/crv_approx.rs	245	58	nurbs	not-ported	PT46	JUDGED	R10	
-solidcore::nurbs::crv_approx::approx_circ_arc_with_crv_data	solidcore-kernel	nurbs/crv_approx.rs	318	142	nurbs	not-ported	PT46	JUDGED	R10	
-solidcore::nurbs::crv_approx::approx_nurbs_with_non_rat_crv	solidcore-kernel	nurbs/crv_approx.rs	479	141	nurbs	not-ported	PT46	JUDGED	R10	
+solidcore::nurbs::crv_approx::arc_cpts_function	solidcore-kernel	nurbs/crv_approx.rs	134	10	nurbs	replaced	scx_nurbs::fit::within::fit_within	JUDGED	R10K	scx has no table fit of control counts: a curve is refitted by a certified halving search to the aim
+solidcore::nurbs::crv_approx::calc_num_cpts_to_approx_arc	solidcore-kernel	nurbs/crv_approx.rs	156	35	nurbs	replaced	scx_nurbs::fit::within::fit_within	JUDGED	R10K	the control count is found by the halving search to a certified distance (FT3), not by the pin's table
+solidcore::nurbs::crv_approx::unit_axis	solidcore-kernel	nurbs/crv_approx.rs	217	5	nurbs	not-needed	-	JUDGED	R10K	helper of the arc fit that scx does not have
+solidcore::nurbs::crv_approx::project	solidcore-kernel	nurbs/crv_approx.rs	224	9	nurbs	not-needed	-	JUDGED	R10K	helper of the arc fit that scx does not have
+solidcore::nurbs::crv_approx::lst_sq_data	solidcore-kernel	nurbs/crv_approx.rs	245	58	nurbs	replaced	scx_nurbs::fit::lsq::least_squares	JUDGED	R10K	least squares at given parameters is scx_nurbs::fit::lsq
+solidcore::nurbs::crv_approx::approx_circ_arc_with_crv_data	solidcore-kernel	nurbs/crv_approx.rs	318	142	nurbs	replaced	scx_nurbs::fit::within::fit_within	JUDGED	R10K	a non-rational polynomial fit of an arc within an aim, with a certified bound, is fit_within on the arc's exact NURBS. The pin's fixed-control-count arc form (end tangents, N control points chosen up front) is not built
+solidcore::nurbs::crv_approx::approx_nurbs_with_non_rat_crv	solidcore-kernel	nurbs/crv_approx.rs	479	141	nurbs	replaced	scx_nurbs::fit::within::fit_within	JUDGED	R10K	non-rational polynomial approximation of a (rational) NURBS within a tolerance, certified. The pin's fixed parametrisation choices (uniform, chord, centripetal, inherited) are not exposed
 solidcore::nurbs::crv_basic::invalid	solidcore-kernel	nurbs/crv_basic.rs	128	3	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve object structure, accessors and validity: a NurbsCurve is validated when built
 solidcore::nurbs::crv_basic::Curve::new	solidcore-kernel	nurbs/crv_basic.rs	158	17	nurbs	ported	scx_testkit::nurbs::Curve::new	JUDGED	R8	owner and name match
 solidcore::nurbs::crv_basic::Curve::with_indices	solidcore-kernel	nurbs/crv_basic.rs	183	21	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve object structure, accessors and validity: a NurbsCurve is validated when built
@@ -17385,22 +17385,22 @@ solidcore::nurbs::crv_offset::count	solidcore-kernel	nurbs/crv_offset.rs	127	6	n
 solidcore::nurbs::crv_offset::Curve::offset_pt_sampling	solidcore-kernel	nurbs/crv_offset.rs	156	11	nurbs	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::nurbs::crv_offset::Curve::offset_pt_sampling_cancellable	solidcore-kernel	nurbs/crv_offset.rs	176	210	nurbs	not-ported	PT411	MEASURED	PI-nurbs	offset of a planar NURBS curve by point sampling, interpolation and knot removal
 solidcore::nurbs::crv_proportion::invalid	solidcore-kernel	nurbs/crv_proportion.rs	70	3	nurbs	replaced	direct call of `invalid_input` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::nurbs::crv_proportion::not_met	solidcore-kernel	nurbs/crv_proportion.rs	74	7	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::Polygon::of	solidcore-kernel	nurbs/crv_proportion.rs	91	24	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::Polygon::length	solidcore-kernel	nurbs/crv_proportion.rs	116	3	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::Polygon::at	solidcore-kernel	nurbs/crv_proportion.rs	121	22	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::Polygon::stretched	solidcore-kernel	nurbs/crv_proportion.rs	145	4	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::Curve::extend_keeping_proportion	solidcore-kernel	nurbs/crv_proportion.rs	161	131	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::largest	solidcore-kernel	nurbs/crv_proportion.rs	315	3	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::largest_xyz	solidcore-kernel	nurbs/crv_proportion.rs	321	5	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::moved_length	solidcore-kernel	nurbs/crv_proportion.rs	331	5	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::recentred	solidcore-kernel	nurbs/crv_proportion.rs	343	10	nurbs	not-ported	PT45	JUDGED	R10	
+solidcore::nurbs::crv_proportion::not_met	solidcore-kernel	nurbs/crv_proportion.rs	74	7	nurbs	replaced	scx_nurbs::proportion::NurbsCurve::extend_keeping_proportion	JUDGED	R10K	typed ProportionError causes replace the status number
+solidcore::nurbs::crv_proportion::Polygon::of	solidcore-kernel	nurbs/crv_proportion.rs	91	24	nurbs	ported	scx_nurbs::proportion::Polygon::of	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::Polygon::length	solidcore-kernel	nurbs/crv_proportion.rs	116	3	nurbs	ported	scx_nurbs::proportion::Polygon::length	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::Polygon::at	solidcore-kernel	nurbs/crv_proportion.rs	121	22	nurbs	ported	scx_nurbs::proportion::Polygon::at	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::Polygon::stretched	solidcore-kernel	nurbs/crv_proportion.rs	145	4	nurbs	ported	scx_nurbs::proportion::Polygon::stretched	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::Curve::extend_keeping_proportion	solidcore-kernel	nurbs/crv_proportion.rs	161	131	nurbs	ported	scx_nurbs::proportion::NurbsCurve::extend_keeping_proportion	JUDGED	R10K	whole; an unclamped curve is refused (typed Unclamped)
+solidcore::nurbs::crv_proportion::largest	solidcore-kernel	nurbs/crv_proportion.rs	315	3	nurbs	ported	scx_nurbs::proportion::largest	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::largest_xyz	solidcore-kernel	nurbs/crv_proportion.rs	321	5	nurbs	ported	scx_nurbs::proportion::largest_xyz	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::moved_length	solidcore-kernel	nurbs/crv_proportion.rs	331	5	nurbs	ported	scx_nurbs::proportion::moved_length	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::recentred	solidcore-kernel	nurbs/crv_proportion.rs	343	10	nurbs	ported	scx_nurbs::proportion::recentred	JUDGED	R10K	whole
 solidcore::nurbs::crv_proportion::Piece::new	solidcore-kernel	nurbs/crv_proportion.rs	356	27	nurbs	ported	scx_curve::nurbs_invert::Piece::new	JUDGED	R8	owner and name match
 solidcore::nurbs::crv_proportion::Piece::halves	solidcore-kernel	nurbs/crv_proportion.rs	388	30	nurbs	ported	scx_planar::cross::Piece::halves	JUDGED	R8	owner and name match
-solidcore::nurbs::crv_proportion::bounds	solidcore-kernel	nurbs/crv_proportion.rs	444	79	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::binomial	solidcore-kernel	nurbs/crv_proportion.rs	527	12	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::speed_bounds	solidcore-kernel	nurbs/crv_proportion.rs	567	62	nurbs	not-ported	PT45	JUDGED	R10	
-solidcore::nurbs::crv_proportion::length_enclosure	solidcore-kernel	nurbs/crv_proportion.rs	642	79	nurbs	not-ported	PT45	JUDGED	R10	
+solidcore::nurbs::crv_proportion::bounds	solidcore-kernel	nurbs/crv_proportion.rs	444	79	nurbs	ported	scx_nurbs::proportion::bounds	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::binomial	solidcore-kernel	nurbs/crv_proportion.rs	527	12	nurbs	ported	scx_nurbs::proportion::binomial	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::speed_bounds	solidcore-kernel	nurbs/crv_proportion.rs	567	62	nurbs	ported	scx_nurbs::proportion::speed_bounds	JUDGED	R10K	whole
+solidcore::nurbs::crv_proportion::length_enclosure	solidcore-kernel	nurbs/crv_proportion.rs	642	79	nurbs	ported	scx_nurbs::proportion::NurbsCurve::length_enclosure	JUDGED	R10K	whole; Bezier pieces by knot insertion (bound gamma(8N+8) for N rounds), not decompose_bez
 solidcore::nurbs::crv_tool::p1::oob	solidcore-kernel	nurbs/crv_tool/p1.rs	68	6	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve tool plumbing
 solidcore::nurbs::crv_tool::p1::sx	solidcore-kernel	nurbs/crv_tool/p1.rs	76	3	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve tool plumbing
 solidcore::nurbs::crv_tool::p1::ux	solidcore-kernel	nurbs/crv_tool/p1.rs	81	3	nurbs	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-nurbs	NURBS curve tool plumbing
@@ -17851,59 +17851,59 @@ solidcore::nurbs::spiral::Volume::cpt	solidcore-kernel	nurbs/spiral.rs	412	3	nur
 solidcore::nurbs::spiral::Volume::cpt_mut	solidcore-kernel	nurbs/spiral.rs	417	3	nurbs	replaced	scx_make::loft::spiral	JUDGED	PI-nurbs	cubic B-spline spiral approximation: scx-make loft spiral
 solidcore::nurbs::spiral::allocate_nurb_volume	solidcore-kernel	nurbs/spiral.rs	429	25	nurbs	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::nurbs::spiral::copy_nurb_volume	solidcore-kernel	nurbs/spiral.rs	457	3	nurbs	replaced	direct call of `clone` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::nurbs::srf_adv::p1::offset_get_max_deriv	solidcore-kernel	nurbs/srf_adv/p1.rs	113	85	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p1::wrap	solidcore-kernel	nurbs/srf_adv/p1.rs	214	25	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p1::extend_to	solidcore-kernel	nurbs/srf_adv/p1.rs	242	42	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p1::eval_pt_derivs_unbounded	solidcore-kernel	nurbs/srf_adv/p1.rs	306	72	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p1::SkinDerivs::flag	solidcore-kernel	nurbs/srf_adv/p1.rs	396	7	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p1::SkinDerivs::from_flag	solidcore-kernel	nurbs/srf_adv/p1.rs	406	8	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p1::create_skin_spine	solidcore-kernel	nurbs/srf_adv/p1.rs	489	310	nurbs-surface	not-ported	PT47	JUDGED	R10	
+solidcore::nurbs::srf_adv::p1::offset_get_max_deriv	solidcore-kernel	nurbs/srf_adv/p1.rs	113	85	nurbs-surface	replaced	scx_offset::net::certified_offset_net	JUDGED	R10K	scx's offset net is certified from the surface directly, with no second-derivative bound step
+solidcore::nurbs::srf_adv::p1::wrap	solidcore-kernel	nurbs/srf_adv/p1.rs	214	25	nurbs-surface	replaced	scx_nurbs_surface::surface::NurbsSurface::home	JUDGED	R10K	periodic parameter wrap by whole periods is NurbsSurface::home
+solidcore::nurbs::srf_adv::p1::extend_to	solidcore-kernel	nurbs/srf_adv/p1.rs	242	42	nurbs-surface	partial	scx_nurbs_surface::edit::NurbsSurface::extended	JUDGED	R10K	scx continues a surface to a larger box smooth to every order; the pin's steps of at most 0.9 domain length are not needed
+solidcore::nurbs::srf_adv::p1::eval_pt_derivs_unbounded	solidcore-kernel	nurbs/srf_adv/p1.rs	306	72	nurbs-surface	partial	scx_nurbs_surface::surface::NurbsSurface::home	JUDGED	R10K	a point outside the domain is wrapped by home on periodic directions or the surface is first extended by extended; no one call that returns derivatives at an out-of-domain parameter (R10K4)
+solidcore::nurbs::srf_adv::p1::SkinDerivs::flag	solidcore-kernel	nurbs/srf_adv/p1.rs	396	7	nurbs-surface	not-needed	-	JUDGED	R10K	C flag to enum conversion
+solidcore::nurbs::srf_adv::p1::SkinDerivs::from_flag	solidcore-kernel	nurbs/srf_adv/p1.rs	406	8	nurbs-surface	not-needed	-	JUDGED	R10K	C flag to enum conversion
+solidcore::nurbs::srf_adv::p1::create_skin_spine	solidcore-kernel	nurbs/srf_adv/p1.rs	489	310	nurbs-surface	not-ported	R10K5	JUDGED	R10K	skinning along a spine curve with derivative options (profiles aligned along a spine, optional subdivision); scx skin has no spine
 solidcore::nurbs::srf_adv::p1::transpose	solidcore-kernel	nurbs/srf_adv/p1.rs	801	6	nurbs-surface	ported	scx_nurbs_surface::iges::transpose	JUDGED	R9	body shape Jaccard 1.00
-solidcore::nurbs::srf_adv::p1::cross_boundary_derivs_vector_field	solidcore-kernel	nurbs/srf_adv/p1.rs	821	53	nurbs-surface	not-ported	PT47	JUDGED	R10	
+solidcore::nurbs::srf_adv::p1::cross_boundary_derivs_vector_field	solidcore-kernel	nurbs/srf_adv/p1.rs	821	53	nurbs-surface	not-ported	R10K5	JUDGED	R10K	cross-boundary derivative strips from a vector field
 solidcore::nurbs::srf_adv::p2::eval_pt_normal_deriv	solidcore-kernel	nurbs/srf_adv/p2.rs	51	87	nurbs-surface	ported	scx_nurbs_surface::collapse::NurbsSurface::pole_normal	JUDGED	PI-nurbs-surface	first and second derivatives of the unit normal: scx surface jet and pole normal
-solidcore::nurbs::srf_adv::p3::g2	solidcore-kernel	nurbs/srf_adv/p3.rs	105	4	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::s2	solidcore-kernel	nurbs/srf_adv/p3.rs	111	4	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::net	solidcore-kernel	nurbs/srf_adv/p3.rs	118	5	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::at	solidcore-kernel	nurbs/srf_adv/p3.rs	125	3	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::grid_output_bytes	solidcore-kernel	nurbs/srf_adv/p3.rs	132	5	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::admit_grid_output	solidcore-kernel	nurbs/srf_adv/p3.rs	139	6	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::grid_output	solidcore-kernel	nurbs/srf_adv/p3.rs	147	12	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::grid_pts_normals	solidcore-kernel	nurbs/srf_adv/p3.rs	186	119	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::ExtendContinuity::flag	solidcore-kernel	nurbs/srf_adv/p3.rs	325	8	nurbs-surface	not-ported	PT47	JUDGED	R10	
+solidcore::nurbs::srf_adv::p3::g2	solidcore-kernel	nurbs/srf_adv/p3.rs	105	4	nurbs-surface	not-needed	-	JUDGED	R10K	bounds-checked index helper
+solidcore::nurbs::srf_adv::p3::s2	solidcore-kernel	nurbs/srf_adv/p3.rs	111	4	nurbs-surface	not-needed	-	JUDGED	R10K	bounds-checked index helper
+solidcore::nurbs::srf_adv::p3::net	solidcore-kernel	nurbs/srf_adv/p3.rs	118	5	nurbs-surface	not-needed	-	JUDGED	R10K	allocation helper; scx_nurbs_surface::net::Net
+solidcore::nurbs::srf_adv::p3::at	solidcore-kernel	nurbs/srf_adv/p3.rs	125	3	nurbs-surface	not-needed	-	JUDGED	R10K	bounds-checked index helper
+solidcore::nurbs::srf_adv::p3::grid_output_bytes	solidcore-kernel	nurbs/srf_adv/p3.rs	132	5	nurbs-surface	not-needed	-	JUDGED	R10K	local allocation budget of the pin's grid output; scx_nurbs_surface::eval::NurbsSurface::eval_grid writes into a caller slice
+solidcore::nurbs::srf_adv::p3::admit_grid_output	solidcore-kernel	nurbs/srf_adv/p3.rs	139	6	nurbs-surface	not-needed	-	JUDGED	R10K	local allocation budget of the pin's grid output
+solidcore::nurbs::srf_adv::p3::grid_output	solidcore-kernel	nurbs/srf_adv/p3.rs	147	12	nurbs-surface	not-needed	-	JUDGED	R10K	allocation helper
+solidcore::nurbs::srf_adv::p3::grid_pts_normals	solidcore-kernel	nurbs/srf_adv/p3.rs	186	119	nurbs-surface	partial	scx_nurbs_surface::eval::NurbsSurface::eval_grid	JUDGED	R10K	points of a parameter grid are eval_grid; the unit normal at each grid point (with pole handling) is not paired with it (NurbsSurface::pole_normal is the pole piece) (R10K4)
+solidcore::nurbs::srf_adv::p3::ExtendContinuity::flag	solidcore-kernel	nurbs/srf_adv/p3.rs	325	8	nurbs-surface	not-needed	-	JUDGED	R10K	C flag to enum conversion
 solidcore::nurbs::srf_adv::p3::ExtendContinuity::from_flag	solidcore-kernel	nurbs/srf_adv/p3.rs	336	9	nurbs-surface	duplicate	pin:solidcore::nurbs::crv_basic::Boundary::from_flag	JUDGED	R3	renamed clone
-solidcore::nurbs::srf_adv::p3::ruled_far_row	solidcore-kernel	nurbs/srf_adv/p3.rs	378	14	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::mixed_ratio	solidcore-kernel	nurbs/srf_adv/p3.rs	397	21	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::reorient	solidcore-kernel	nurbs/srf_adv/p3.rs	420	6	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::extend_by_param_dist	solidcore-kernel	nurbs/srf_adv/p3.rs	445	16	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::extend_rec	solidcore-kernel	nurbs/srf_adv/p3.rs	463	522	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::max_weight_ratio	solidcore-kernel	nurbs/srf_adv/p3.rs	989	21	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::map4	solidcore-kernel	nurbs/srf_adv/p3.rs	1012	18	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::shetty_white	solidcore-kernel	nurbs/srf_adv/p3.rs	1042	32	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::cmax_points	solidcore-kernel	nurbs/srf_adv/p3.rs	1078	105	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::combined_weight	solidcore-kernel	nurbs/srf_adv/p3.rs	1188	11	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::create_swung_srf	solidcore-kernel	nurbs/srf_adv/p3.rs	1208	30	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::create_trans_sweep_srf	solidcore-kernel	nurbs/srf_adv/p3.rs	1246	27	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p3::create_skin_srf	solidcore-kernel	nurbs/srf_adv/p3.rs	1294	157	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::bare	solidcore-kernel	nurbs/srf_adv/p4.rs	101	6	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::first_derivs	solidcore-kernel	nurbs/srf_adv/p4.rs	109	4	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::ends	solidcore-kernel	nurbs/srf_adv/p4.rs	115	6	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::create_b_vectors	solidcore-kernel	nurbs/srf_adv/p4.rs	134	21	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::create_b_vectors_closing	solidcore-kernel	nurbs/srf_adv/p4.rs	175	3	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::projection_b_vectors	solidcore-kernel	nurbs/srf_adv/p4.rs	228	3	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::closing_gap	solidcore-kernel	nurbs/srf_adv/p4.rs	265	10	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::create_coons_srf	solidcore-kernel	nurbs/srf_adv/p4.rs	291	82	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::combine_coons	solidcore-kernel	nurbs/srf_adv/p4.rs	375	23	nurbs-surface	not-ported	PT47	JUDGED	R10	
+solidcore::nurbs::srf_adv::p3::ruled_far_row	solidcore-kernel	nurbs/srf_adv/p3.rs	378	14	nurbs-surface	not-ported	R10K4	JUDGED	R10K	far row of the ruled-G1 extension (not upstream, #21383)
+solidcore::nurbs::srf_adv::p3::mixed_ratio	solidcore-kernel	nurbs/srf_adv/p3.rs	397	21	nurbs-surface	not-ported	R10K4	JUDGED	R10K	weight ratio along a side for the ruled-G1 row (#21383)
+solidcore::nurbs::srf_adv::p3::reorient	solidcore-kernel	nurbs/srf_adv/p3.rs	420	6	nurbs-surface	replaced	scx_nurbs_surface::edit::NurbsSurface::swapped	JUDGED	R10K	u and v exchange
+solidcore::nurbs::srf_adv::p3::extend_by_param_dist	solidcore-kernel	nurbs/srf_adv/p3.rs	445	16	nurbs-surface	partial	scx_nurbs_surface::edit::NurbsSurface::extended	JUDGED	R10K	scx extends by continuing the surface to a larger box (every-order smooth, the C-max kind); the G1, ruled G1 and G2 continuations, and the extension by a parameter distance at one end, are not built (R10K4)
+solidcore::nurbs::srf_adv::p3::extend_rec	solidcore-kernel	nurbs/srf_adv/p3.rs	463	522	nurbs-surface	not-ported	R10K4	JUDGED	R10K	the recursive extension of one side by G1, G1R, G2 or C-max with knot insertion and removal, 522 lines
+solidcore::nurbs::srf_adv::p3::max_weight_ratio	solidcore-kernel	nurbs/srf_adv/p3.rs	989	21	nurbs-surface	not-ported	R10K4	JUDGED	R10K	weight ratio search for the rational G2 extension
+solidcore::nurbs::srf_adv::p3::map4	solidcore-kernel	nurbs/srf_adv/p3.rs	1012	18	nurbs-surface	not-needed	-	JUDGED	R10K	coordinatewise map helper
+solidcore::nurbs::srf_adv::p3::shetty_white	solidcore-kernel	nurbs/srf_adv/p3.rs	1042	32	nurbs-surface	not-ported	R10K4	JUDGED	R10K	4x2 system of the rational G2 extension
+solidcore::nurbs::srf_adv::p3::cmax_points	solidcore-kernel	nurbs/srf_adv/p3.rs	1078	105	nurbs-surface	replaced	scx_nurbs_surface::edit::NurbsSurface::extended	JUDGED	R10K	C-max extension control points: derivatives of the boundary span re-expanded at the new end is what extended does
+solidcore::nurbs::srf_adv::p3::combined_weight	solidcore-kernel	nurbs/srf_adv/p3.rs	1188	11	nurbs-surface	not-ported	R10K4	JUDGED	R10K	weight of an extension point from the generating control points
+solidcore::nurbs::srf_adv::p3::create_swung_srf	solidcore-kernel	nurbs/srf_adv/p3.rs	1208	30	nurbs-surface	not-ported	R10K5	JUDGED	R10K	swung NURBS surface of a profile and trajectory with a scale (30 lines); scx has no NURBS swung constructor
+solidcore::nurbs::srf_adv::p3::create_trans_sweep_srf	solidcore-kernel	nurbs/srf_adv/p3.rs	1246	27	nurbs-surface	not-ported	R10K5	JUDGED	R10K	translational sweep NURBS surface P[i][j] = S[i] + T[j] with product weights (27 lines); scx extrudes analytically only
+solidcore::nurbs::srf_adv::p3::create_skin_srf	solidcore-kernel	nurbs/srf_adv/p3.rs	1294	157	nurbs-surface	replaced	scx_nurbs_surface::skin::skin	JUDGED	R10K	skin through compatible sections, with closed skins and weight checks. The pin's per-curve parametrisation flags and the boundary-derivative variant are not built
+solidcore::nurbs::srf_adv::p4::bare	solidcore-kernel	nurbs/srf_adv/p4.rs	101	6	nurbs-surface	not-needed	-	JUDGED	R10K	error helper
+solidcore::nurbs::srf_adv::p4::first_derivs	solidcore-kernel	nurbs/srf_adv/p4.rs	109	4	nurbs-surface	not-needed	-	JUDGED	R10K	forwarder to the curve's first derivatives
+solidcore::nurbs::srf_adv::p4::ends	solidcore-kernel	nurbs/srf_adv/p4.rs	115	6	nurbs-surface	not-needed	-	JUDGED	R10K	first and last knot accessor
+solidcore::nurbs::srf_adv::p4::create_b_vectors	solidcore-kernel	nurbs/srf_adv/p4.rs	134	21	nurbs-surface	partial	scx_surface::frames::frames	JUDGED	R10K	the rotation-minimising (projection normal) frame along a path of lines, arcs and screws; the pin's B vectors along a NURBS curve at given parameters, with the closed-curve correction, are not built (R10K6)
+solidcore::nurbs::srf_adv::p4::create_b_vectors_closing	solidcore-kernel	nurbs/srf_adv/p4.rs	175	3	nurbs-surface	not-ported	R10K6	JUDGED	R10K	closing correction of the B vectors on a closed curve (#18117)
+solidcore::nurbs::srf_adv::p4::projection_b_vectors	solidcore-kernel	nurbs/srf_adv/p4.rs	228	3	nurbs-surface	not-ported	R10K6	JUDGED	R10K	projection-normal B vectors with their rate
+solidcore::nurbs::srf_adv::p4::closing_gap	solidcore-kernel	nurbs/srf_adv/p4.rs	265	10	nurbs-surface	not-ported	R10K6	JUDGED	R10K	gap of the closed B vectors
+solidcore::nurbs::srf_adv::p4::create_coons_srf	solidcore-kernel	nurbs/srf_adv/p4.rs	291	82	nurbs-surface	partial	scx_make::patch::coons::coons	JUDGED	R10K	the bilinear (G0) Coons patch of four compatible curves; the bicubic patch with cross-boundary derivatives is not built (R10K7)
+solidcore::nurbs::srf_adv::p4::combine_coons	solidcore-kernel	nurbs/srf_adv/p4.rs	375	23	nurbs-surface	partial	scx_make::patch::coons::net	JUDGED	R10K	the net of the bilinear Coons sum; the bicubic terms are not built (R10K7)
 solidcore::nurbs::srf_adv::p4::create_skin_srf_boundary_derivs	solidcore-kernel	nurbs/srf_adv/p4.rs	410	40	nurbs-surface	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::nurbs::srf_adv::p4::merge_knot_vectors	solidcore-kernel	nurbs/srf_adv/p4.rs	465	85	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::rotation_rate_of_change	solidcore-kernel	nurbs/srf_adv/p4.rs	592	87	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::sweep_cross_tangent_crv	solidcore-kernel	nurbs/srf_adv/p4.rs	692	81	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::cross_tangent_row	solidcore-kernel	nurbs/srf_adv/p4.rs	775	14	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::adjust_deriv_srf	solidcore-kernel	nurbs/srf_adv/p4.rs	802	44	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::adjust_weight_scale	solidcore-kernel	nurbs/srf_adv/p4.rs	856	36	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::approx_cross_boundary_derivs	solidcore-kernel	nurbs/srf_adv/p4.rs	911	134	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::make_four_compatible	solidcore-kernel	nurbs/srf_adv/p4.rs	1074	11	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::create_coons_boundary_crvs	solidcore-kernel	nurbs/srf_adv/p4.rs	1099	222	nurbs-surface	not-ported	PT47	JUDGED	R10	
-solidcore::nurbs::srf_adv::p4::create_cross_boundary_deriv_crv	solidcore-kernel	nurbs/srf_adv/p4.rs	1336	83	nurbs-surface	not-ported	PT47	JUDGED	R10	
+solidcore::nurbs::srf_adv::p4::merge_knot_vectors	solidcore-kernel	nurbs/srf_adv/p4.rs	465	85	nurbs-surface	replaced	scx_nurbs::compatible::knot_union	JUDGED	R10K	knots to insert to merge two knot vectors is the knot union of CompatibleCurves
+solidcore::nurbs::srf_adv::p4::rotation_rate_of_change	solidcore-kernel	nurbs/srf_adv/p4.rs	592	87	nurbs-surface	not-ported	R10K6	JUDGED	R10K	rate of change of the sweep frame along a NURBS trajectory (z from a curve, up direction or rotation-minimising)
+solidcore::nurbs::srf_adv::p4::sweep_cross_tangent_crv	solidcore-kernel	nurbs/srf_adv/p4.rs	692	81	nurbs-surface	not-ported	R10K6	JUDGED	R10K	cross-tangent curve of a sweep along a NURBS trajectory
+solidcore::nurbs::srf_adv::p4::cross_tangent_row	solidcore-kernel	nurbs/srf_adv/p4.rs	775	14	nurbs-surface	not-ported	R10K6	JUDGED	R10K	row of the cross-tangent construction
+solidcore::nurbs::srf_adv::p4::adjust_deriv_srf	solidcore-kernel	nurbs/srf_adv/p4.rs	802	44	nurbs-surface	not-ported	R10K7	JUDGED	R10K	adjusts a derivative surface to the boundary
+solidcore::nurbs::srf_adv::p4::adjust_weight_scale	solidcore-kernel	nurbs/srf_adv/p4.rs	856	36	nurbs-surface	not-ported	R10K7	JUDGED	R10K	adjusts weight scale of a derivative strip
+solidcore::nurbs::srf_adv::p4::approx_cross_boundary_derivs	solidcore-kernel	nurbs/srf_adv/p4.rs	911	134	nurbs-surface	not-ported	R10K7	JUDGED	R10K	approximation of cross-boundary derivative curves
+solidcore::nurbs::srf_adv::p4::make_four_compatible	solidcore-kernel	nurbs/srf_adv/p4.rs	1074	11	nurbs-surface	replaced	scx_nurbs::compatible::CompatibleCurves::from_curves	JUDGED	R10K	makes curves compatible
+solidcore::nurbs::srf_adv::p4::create_coons_boundary_crvs	solidcore-kernel	nurbs/srf_adv/p4.rs	1099	222	nurbs-surface	not-ported	R10K7	JUDGED	R10K	boundary and cross-boundary derivative curves of a bicubic Coons patch
+solidcore::nurbs::srf_adv::p4::create_cross_boundary_deriv_crv	solidcore-kernel	nurbs/srf_adv/p4.rs	1336	83	nurbs-surface	not-ported	R10K7	JUDGED	R10K	cross-boundary derivative curve of a boundary
 solidcore::nurbs::srf_adv::p5::BoundaryContinuity::flag	solidcore-kernel	nurbs/srf_adv/p5.rs	89	6	nurbs-surface	partial	scx_nurbs_surface::skin::skin	JUDGED	PI-nurbs-surface	skin surface through curves with boundary continuity and maps (N_CreateSkinSrfBoundaryContinuity, 962 LOC): scx skin through compatible sections with a certified miss bound; boundary continuity composition is not an entry (PT1300)
 solidcore::nurbs::srf_adv::p5::BoundaryContinuity::from_flag	solidcore-kernel	nurbs/srf_adv/p5.rs	99	7	nurbs-surface	partial	scx_nurbs_surface::skin::skin	JUDGED	PI-nurbs-surface	skin surface through curves with boundary continuity and maps (N_CreateSkinSrfBoundaryContinuity, 962 LOC): scx skin through compatible sections with a certified miss bound; boundary continuity composition is not an entry (PT1300)
 solidcore::nurbs::srf_adv::p5::<SkinBoundaryOptions as Default>::default	solidcore-kernel	nurbs/srf_adv/p5.rs	140	14	nurbs-surface	replaced	scx types' own derives and impls (std trait `Default`)	JUDGED	R2	
@@ -19784,26 +19784,26 @@ solidcore::prism::extrude::plane_raised	solidcore-sweep	prism/extrude.rs	239	22	
 solidcore::prism::extrude::slab_sides	solidcore-sweep	prism/extrude.rs	272	5	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::extrude::affine_extremes	solidcore-sweep	prism/extrude.rs	282	50	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::extrude::span_extremes	solidcore-sweep	prism/extrude.rs	356	66	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
-solidcore::prism::fill::fill	solidcore-sweep	prism/fill.rs	253	4	planar	not-ported	PT34	JUDGED	R10	
+solidcore::prism::fill::fill	solidcore-sweep	prism/fill.rs	253	4	planar	ported	scx_planar::fill::fill	JUDGED	R10K	PT34 as built: whole
 solidcore::prism::fill::second	solidcore-sweep	prism/fill.rs	277	3	planar	replaced	direct call of `unwrap_or` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::fill::build	solidcore-sweep	prism/fill.rs	282	378	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::check_input	solidcore-sweep	prism/fill.rs	661	82	planar	not-ported	PT34	JUDGED	R10	
+solidcore::prism::fill::build	solidcore-sweep	prism/fill.rs	282	378	planar	ported	scx_planar::fill::build	JUDGED	R10K	PT34 as built: whole
+solidcore::prism::fill::check_input	solidcore-sweep	prism/fill.rs	661	82	planar	ported	scx_planar::fill::check_input	JUDGED	R10K	PT34 as built: 14 typed FillInvalid causes
 solidcore::prism::fill::finite	solidcore-sweep	prism/fill.rs	744	3	planar	replaced	direct call of `is_finite` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::fill::scale	solidcore-sweep	prism/fill.rs	758	20	planar	not-ported	PT34	JUDGED	R10	
+solidcore::prism::fill::scale	solidcore-sweep	prism/fill.rs	758	20	planar	ported	scx_planar::fill::scale	JUDGED	R10K	PT34 as built
 solidcore::prism::fill::left_normal	solidcore-sweep	prism/fill.rs	780	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::fill::deepest_points	solidcore-sweep	prism/fill.rs	786	10	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::close	solidcore-sweep	prism/fill.rs	801	3	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::sagitta_arc	solidcore-sweep	prism/fill.rs	872	4	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::shallow	solidcore-sweep	prism/fill.rs	887	35	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::toes	solidcore-sweep	prism/fill.rs	932	35	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::check_face	solidcore-sweep	prism/fill.rs	971	18	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::unbuilt	solidcore-sweep	prism/fill.rs	992	22	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::arc_clearance	solidcore-sweep	prism/fill.rs	1034	160	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::leaving	solidcore-sweep	prism/fill.rs	1196	32	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::roots	solidcore-sweep	prism/fill.rs	1230	15	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::arc_about	solidcore-sweep	prism/fill.rs	1296	12	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::cut_chain	solidcore-sweep	prism/fill.rs	1315	62	planar	not-ported	PT34	JUDGED	R10	
-solidcore::prism::fill::part	solidcore-sweep	prism/fill.rs	1379	20	planar	not-ported	PT34	JUDGED	R10	
+solidcore::prism::fill::deepest_points	solidcore-sweep	prism/fill.rs	786	10	planar	ported	scx_planar::fill::deepest_points	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::close	solidcore-sweep	prism/fill.rs	801	3	planar	ported	scx_planar::fill::close	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::sagitta_arc	solidcore-sweep	prism/fill.rs	872	4	planar	ported	scx_planar::fill::sagitta_arc	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::shallow	solidcore-sweep	prism/fill.rs	887	35	planar	partial	scx_planar::fill::shallow	JUDGED	R10K	the conic-window term of the arc sweep floor is dropped (the pin's C++ circle builder limit; scx arcs have none), so faces between the zone and the pin's floor build here and are refused there (PT34 as built)
+solidcore::prism::fill::toes	solidcore-sweep	prism/fill.rs	932	35	planar	ported	scx_planar::fill::toes	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::check_face	solidcore-sweep	prism/fill.rs	971	18	planar	ported	scx_planar::fill::check_face	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::unbuilt	solidcore-sweep	prism/fill.rs	992	22	planar	ported	scx_planar::fill::unbuilt	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::arc_clearance	solidcore-sweep	prism/fill.rs	1034	160	planar	ported	scx_planar::fill::arc_clearance	JUDGED	R10K	PT34 as built: Sampled, owed ChannelFill (decides at the near-miss tolerance, not a proved bound)
+solidcore::prism::fill::leaving	solidcore-sweep	prism/fill.rs	1196	32	planar	ported	scx_planar::fill::leaving	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::roots	solidcore-sweep	prism/fill.rs	1230	15	planar	ported	scx_planar::fill::roots	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::arc_about	solidcore-sweep	prism/fill.rs	1296	12	planar	ported	scx_planar::fill::arc_about	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::cut_chain	solidcore-sweep	prism/fill.rs	1315	62	planar	ported	scx_planar::fill::cut_chain	JUDGED	R10K	PT34 as built
+solidcore::prism::fill::part	solidcore-sweep	prism/fill.rs	1379	20	planar	ported	scx_planar::fill::part	JUDGED	R10K	PT34 as built
 solidcore::prism::fit::sub	solidcore-sweep	prism/fit.rs	36	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::fit::dot	solidcore-sweep	prism/fit.rs	40	3	planar	replaced	scx_planar::fit::fit_path	JUDGED	PI-planar	fit a loop through points to lines and arcs: scx fit_path
 solidcore::prism::fit::cross	solidcore-sweep	prism/fit.rs	44	3	planar	replaced	scx_planar::fit::fit_path	JUDGED	PI-planar	fit a loop through points to lines and arcs: scx fit_path
@@ -21410,34 +21410,34 @@ solidcore::query::tube_cope::fit	solidcore	query/tube_cope.rs	272	50	bodyq	porte
 solidcore::query::tube_cope::template	solidcore	query/tube_cope.rs	373	81	bodyq	ported	scx_frames::cope::cope	JUDGED	PI-bodyq	tube cope fit and template: scx_frames::cope (FR3)
 solidcore::query::tube_cope::ends_cross	solidcore	query/tube_cope.rs	459	3	bodyq	replaced	direct call of `is_finite` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::query::vertex_meet::points_meet	solidcore-kernel	query/vertex_meet.rs	21	13	bodyq	ported	scx_surface::meet::points_meet	JUDGED	PI-bodyq	points_meet
-solidcore::surface::b_spline_volume::VolumeParam::from_code	solidcore-kernel	surface/b_spline_volume.rs	125	3	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume::fixup_knots	solidcore-kernel	surface/b_spline_volume.rs	164	7	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume::are_equal_nurb_volumes	solidcore-kernel	surface/b_spline_volume.rs	175	9	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume::load_nlib_transform	solidcore-kernel	surface/b_spline_volume.rs	192	7	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume::BSplineVolume::new	solidcore-kernel	surface/b_spline_volume.rs	204	8	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume::BSplineVolume::copy	solidcore-kernel	surface/b_spline_volume.rs	217	9	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume::VolumeParam::from_code	solidcore-kernel	surface/b_spline_volume.rs	125	3	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::new	JUDGED	R10K	typed axes replace the C code (PT44 as built)
+solidcore::surface::b_spline_volume::fixup_knots	solidcore-kernel	surface/b_spline_volume.rs	164	7	surface	not-ported	R10K8	JUDGED	R10K	PT44 as built: Open (no fixup_knot_vector in scx)
+solidcore::surface::b_spline_volume::are_equal_nurb_volumes	solidcore-kernel	surface/b_spline_volume.rs	175	9	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::new	JUDGED	R10K	derived PartialEq: exact, no tolerance (PT44 as built)
+solidcore::surface::b_spline_volume::load_nlib_transform	solidcore-kernel	surface/b_spline_volume.rs	192	7	surface	not-needed	-	JUDGED	R10K	loads the pin's database form; scx has no db (PT44 as built)
+solidcore::surface::b_spline_volume::BSplineVolume::new	solidcore-kernel	surface/b_spline_volume.rs	204	8	surface	ported	scx_surface::volume_map::b_spline::BSplineVolume::new	JUDGED	R10K	PT44 as built
+solidcore::surface::b_spline_volume::BSplineVolume::copy	solidcore-kernel	surface/b_spline_volume.rs	217	9	surface	not-needed	-	JUDGED	R10K	Clone
 solidcore::surface::b_spline_volume::BSplineVolume::nurb	solidcore-kernel	surface/b_spline_volume.rs	230	3	surface	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::surface::b_spline_volume::BSplineVolume::out_of_bounds_enabled	solidcore-kernel	surface/b_spline_volume.rs	236	3	surface	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::surface::b_spline_volume::BSplineVolume::set_out_of_bounds_enabled	solidcore-kernel	surface/b_spline_volume.rs	241	3	surface	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::surface::b_spline_volume::BSplineVolume::approx_eq	solidcore-kernel	surface/b_spline_volume.rs	249	3	surface	replaced	direct call of `are_equal_nurb_volumes` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::surface::b_spline_volume::BSplineVolume::degree	solidcore-kernel	surface/b_spline_volume.rs	257	9	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume::BSplineVolume::degree	solidcore-kernel	surface/b_spline_volume.rs	257	9	surface	ported	scx_surface::volume_map::b_spline::BSplineVolume::degree	JUDGED	R10K	PT44 as built
 solidcore::surface::b_spline_volume::BSplineVolume::natural_param_domain	solidcore-kernel	surface/b_spline_volume.rs	270	14	surface	ported	scx_num::transform::Transform::natural_param_domain	JUDGED	R8	distinct name elsewhere in scx
-solidcore::surface::b_spline_volume::BSplineVolume::knots	solidcore-kernel	surface/b_spline_volume.rs	292	14	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume::BSplineVolume::knots	solidcore-kernel	surface/b_spline_volume.rs	292	14	surface	ported	scx_surface::volume_map::b_spline::BSplineVolume::knot_vector	JUDGED	R10K	PT44 as built
 solidcore::surface::b_spline_volume::BSplineVolume::evaluate_simple	solidcore-kernel	surface/b_spline_volume.rs	313	12	surface	ported	scx_num::transform::Transform::evaluate_simple	JUDGED	R8	distinct name elsewhere in scx
-solidcore::surface::b_spline_volume::BSplineVolume::evaluate_bounding_box_simple	solidcore-kernel	surface/b_spline_volume.rs	336	81	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume::BSplineVolume::evaluate_iso_parametric_curve_simple	solidcore-kernel	surface/b_spline_volume.rs	425	14	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume::BSplineVolume::evaluate_bounding_box_simple	solidcore-kernel	surface/b_spline_volume.rs	336	81	surface	partial	scx_surface::volume_map::b_spline::BSplineVolume::bound	JUDGED	R10K	control hull of the whole lattice, not the pin's pseudo box of a sub-box (PT44 as built)
+solidcore::surface::b_spline_volume::BSplineVolume::evaluate_iso_parametric_curve_simple	solidcore-kernel	surface/b_spline_volume.rs	425	14	surface	not-ported	R10K8	JUDGED	R10K	PT44 as built: Open
 solidcore::surface::b_spline_volume::BSplineVolume::inv_evaluate_guess_point_simple	solidcore-kernel	surface/b_spline_volume.rs	448	48	surface	ported	scx_num::transform::Transform::inv_evaluate_guess_point_simple	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::b_spline_volume::BSplineVolume::is_bounded_simple	solidcore-kernel	surface/b_spline_volume.rs	499	3	surface	ported	scx_num::transform::Transform::is_bounded_simple	JUDGED	R8	distinct name elsewhere in scx
-solidcore::surface::b_spline_volume::BSplineVolume::transform_simple	solidcore-kernel	surface/b_spline_volume.rs	511	22	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume::BSplineVolume::transform_simple	solidcore-kernel	surface/b_spline_volume.rs	511	22	surface	ported	scx_surface::volume_map::b_spline::BSplineVolume::transformed	JUDGED	R10K	whole; a mirror is an Affine
 solidcore::surface::b_spline_volume::BSplineVolume::mirror_simple	solidcore-kernel	surface/b_spline_volume.rs	542	22	surface	ported	scx_num::transform::Transform::mirror_simple	JUDGED	R8	distinct name elsewhere in scx
-solidcore::surface::b_spline_volume::BSplineVolume::read_from_db	solidcore-kernel	surface/b_spline_volume.rs	571	7	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume::BSplineVolume::read_from_db	solidcore-kernel	surface/b_spline_volume.rs	571	7	surface	not-needed	-	JUDGED	R10K	reads the pin's database form; scx has no db (PT44 as built)
 solidcore::surface::b_spline_volume::to_euclid	solidcore-kernel	surface/b_spline_volume.rs	581	3	surface	replaced	direct call of `to_euclid` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::surface::b_spline_volume_n_lib::lower	solidcore-kernel	surface/b_spline_volume_n_lib.rs	67	3	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume_n_lib::knot_continuity	solidcore-kernel	surface/b_spline_volume_n_lib.rs	73	13	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume_n_lib::knot	solidcore-kernel	surface/b_spline_volume_n_lib.rs	88	6	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume_n_lib::sample_knots	solidcore-kernel	surface/b_spline_volume_n_lib.rs	97	18	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume_n_lib::BSplineVolume::calculate_continuities_simple	solidcore-kernel	surface/b_spline_volume_n_lib.rs	134	152	surface	not-ported	PT44	JUDGED	R10	
-solidcore::surface::b_spline_volume_n_lib::BSplineVolume::has_discontinuities_simple	solidcore-kernel	surface/b_spline_volume_n_lib.rs	294	23	surface	not-ported	PT44	JUDGED	R10	
+solidcore::surface::b_spline_volume_n_lib::lower	solidcore-kernel	surface/b_spline_volume_n_lib.rs	67	3	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::joins	JUDGED	R10K	helper of the continuity scan; parametric continuity from multiplicity (PT44 as built)
+solidcore::surface::b_spline_volume_n_lib::knot_continuity	solidcore-kernel	surface/b_spline_volume_n_lib.rs	73	13	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::joins	JUDGED	R10K	parametric continuity from multiplicity
+solidcore::surface::b_spline_volume_n_lib::knot	solidcore-kernel	surface/b_spline_volume_n_lib.rs	88	6	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::joins	JUDGED	R10K	helper of the continuity scan
+solidcore::surface::b_spline_volume_n_lib::sample_knots	solidcore-kernel	surface/b_spline_volume_n_lib.rs	97	18	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::joins	JUDGED	R10K	helper of the continuity scan
+solidcore::surface::b_spline_volume_n_lib::BSplineVolume::calculate_continuities_simple	solidcore-kernel	surface/b_spline_volume_n_lib.rs	134	152	surface	partial	scx_surface::volume_map::b_spline::BSplineVolume::joins	JUDGED	R10K	parametric continuity from knot multiplicity only; the pin's geometric continuity path (sampled position and derivative comparison across a knot) is not built (R10K8)
+solidcore::surface::b_spline_volume_n_lib::BSplineVolume::has_discontinuities_simple	solidcore-kernel	surface/b_spline_volume_n_lib.rs	294	23	surface	ported	scx_surface::volume_map::b_spline::BSplineVolume::has_breaks	JUDGED	R10K	whole
 solidcore::surface::b_spline_volume_n_lib::BSplineVolume::is_curve_in_param_domain_simple	solidcore-kernel	surface/b_spline_volume_n_lib.rs	327	56	surface	ported	scx_num::transform::Transform::is_curve_in_param_domain_simple	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::ball_patch::xyz	solidcore-kernel	surface/ball_patch.rs	98	3	surface	replaced	scx_surface::recognize, Surface::from_step and scx_brep face windows and seams	JUDGED	PI4	small STEP/record helpers
 solidcore::surface::ball_patch::surface_form	solidcore-kernel	surface/ball_patch.rs	104	12	surface	ported	scx_p21::part42::read::surface_form	JUDGED	R8	distinct name elsewhere in scx
@@ -26188,16 +26188,16 @@ solidcore_ops::check::Body::check_scoped	solidcore-ops	check.rs	125	14	ops	porte
 solidcore_ops::check::text	solidcore-ops	check.rs	342	7	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
 solidcore_ops::check::report_line	solidcore-ops	check.rs	352	16	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
 solidcore_ops::check::collect	solidcore-ops	check.rs	372	7	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
-solidcore_ops::conic_projection::record_projection	solidcore-ops	conic_projection.rs	14	36	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::kernel_projection	solidcore-ops	conic_projection.rs	51	36	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::plane_relation	solidcore-ops	conic_projection.rs	89	8	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::project_points	solidcore-ops	conic_projection.rs	99	10	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::project_control	solidcore-ops	conic_projection.rs	111	21	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::coalesce_linear	solidcore-ops	conic_projection.rs	134	6	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::project_beziers	solidcore-ops	conic_projection.rs	142	15	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::project_fit	solidcore-ops	conic_projection.rs	159	34	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::project_arcs	solidcore-ops	conic_projection.rs	201	17	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::conic_projection::classify_pieces	solidcore-ops	conic_projection.rs	220	33	ops	not-ported	PT49	JUDGED	R10	
+solidcore_ops::conic_projection::record_projection	solidcore-ops	conic_projection.rs	14	36	ops	not-needed	-	JUDGED	R10K	record to kernel type conversion; scx has one type (SketchImage)
+solidcore_ops::conic_projection::kernel_projection	solidcore-ops	conic_projection.rs	51	36	ops	not-needed	-	JUDGED	R10K	record to kernel type conversion; scx has one type (SketchImage)
+solidcore_ops::conic_projection::plane_relation	solidcore-ops	conic_projection.rs	89	8	ops	ported	scx_planar::sketch_projection::plane_relation	JUDGED	R10K	IN3 as built
+solidcore_ops::conic_projection::project_points	solidcore-ops	conic_projection.rs	99	10	ops	ported	scx_planar::sketch_projection::project_points	JUDGED	R10K	IN3 as built
+solidcore_ops::conic_projection::project_control	solidcore-ops	conic_projection.rs	111	21	ops	not-ported	R10K2	JUDGED	R10K	record-level control-spline projection and choice of representation and control budget
+solidcore_ops::conic_projection::coalesce_linear	solidcore-ops	conic_projection.rs	134	6	ops	ported	scx_planar::sketch_projection::coalesce_linear	JUDGED	R10K	IN3 as built
+solidcore_ops::conic_projection::project_beziers	solidcore-ops	conic_projection.rs	142	15	ops	not-ported	R10K2	JUDGED	R10K	projection of Bezier pieces of a spline
+solidcore_ops::conic_projection::project_fit	solidcore-ops	conic_projection.rs	159	34	ops	not-ported	R10K2	JUDGED	R10K	projection of a fit spline (fits the projected points, then converts)
+solidcore_ops::conic_projection::project_arcs	solidcore-ops	conic_projection.rs	201	17	ops	not-ported	R10K2	JUDGED	R10K	projection of certified arcs
+solidcore_ops::conic_projection::classify_pieces	solidcore-ops	conic_projection.rs	220	33	ops	not-ported	R10K2	JUDGED	R10K	classify projected pieces
 solidcore_ops::constraint::of	solidcore-ops	constraint.rs	13	3	ops	replaced	direct call of `of` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::constraint::point_on_curve	solidcore-ops	constraint.rs	19	7	ops	ported	scx_sketch::residual::point_on_curve	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::constraint::circle_points	solidcore-ops	constraint.rs	28	3	ops	ported	scx_sketch::operand::circle_points	JUDGED	R8	distinct name elsewhere in scx
@@ -26268,16 +26268,16 @@ solidcore_ops::curve::stretch_cvs	solidcore-ops	curve.rs	1281	65	ops	not-needed	
 solidcore_ops::curve::tube_on_surface	solidcore-ops	curve.rs	2681	87	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve::offset_planar	solidcore-ops	curve.rs	2813	83	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve::offset_on_surface	solidcore-ops	curve.rs	2924	10	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve_fit::ep_curve	solidcore-ops	curve_fit.rs	44	18	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::curve_fit::ep_curve_with_ends	solidcore-ops	curve_fit.rs	71	40	ops	not-ported	PT49	JUDGED	R10	
+solidcore_ops::curve_fit::ep_curve	solidcore-ops	curve_fit.rs	44	18	ops	replaced	scx_nurbs::fit::interp::interpolate	JUDGED	R10K	global interpolation at chord-length parameters with averaged knots, and the certified bound is scx_nurbs::deviation::interpolation_bound. The ops argument checks and the (curve, bound) pairing have no scx ops layer
+solidcore_ops::curve_fit::ep_curve_with_ends	solidcore-ops	curve_fit.rs	71	40	ops	replaced	scx_nurbs::fit::interp::interpolate	JUDGED	R10K	interpolation with end derivative conditions (End); same note as ep_curve
 solidcore_ops::curve_fit::ep_curve_with_end_conditions	solidcore-ops	curve_fit.rs	148	43	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve_fit::closed_cv_curve	solidcore-ops	curve_fit.rs	203	17	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve_fit::rebuild	solidcore-ops	curve_fit.rs	233	39	ops	not-ported	PT49	JUDGED	R10	
+solidcore_ops::curve_fit::rebuild	solidcore-ops	curve_fit.rs	233	39	ops	partial	scx_nurbs::fit::within::fit_within	JUDGED	R10K	the tolerance route (fewest spans within an aim) is fit_within; the fixed degree-and-span-count rebuild with a certified bound is not wrapped (R10K10)
 solidcore_ops::curve_fit::rebuild_within	solidcore-ops	curve_fit.rs	316	70	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve_fit::fit_spline_bounds	solidcore-ops	curve_fit.rs	407	64	ops	not-ported	PT49	JUDGED	R10	
+solidcore_ops::curve_fit::fit_spline_bounds	solidcore-ops	curve_fit.rs	407	64	ops	partial	scx_nurbs::deviation::distance	JUDGED	R10K	the certified distance between two curves exists; the bounds of a cubic-piece fit against its fit points (per-point and per-span) are not wrapped (R10K10)
 solidcore_ops::curve_fit::edge_as_curve	solidcore-ops	curve_fit.rs	495	71	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve_fit::as_itself	solidcore-ops	curve_fit.rs	570	19	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::curve_fit::kernel_curve	solidcore-ops	curve_fit.rs	592	7	ops	not-ported	PT49	JUDGED	R10	
+solidcore_ops::curve_fit::as_itself	solidcore-ops	curve_fit.rs	570	19	ops	not-ported	R10K10	JUDGED	R10K	keeps a spline as itself when it fits the asked degree and span count, raised exactly with a certified bound
+solidcore_ops::curve_fit::kernel_curve	solidcore-ops	curve_fit.rs	592	7	ops	not-needed	-	JUDGED	R10K	record to kernel curve conversion
 solidcore_ops::curve_gap::GapCurve::new	solidcore-ops	curve_gap.rs	26	22	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
 solidcore_ops::curve_gap::GapCurve::of_conic	solidcore-ops	curve_gap.rs	57	24	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
 solidcore_ops::curve_gap::curve_face_gap_bound	solidcore-ops	curve_gap.rs	88	12	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
@@ -26425,15 +26425,15 @@ solidcore_ops::facing_trough::facing_trough	solidcore-ops	facing_trough.rs	65	20
 solidcore_ops::file::bytes	solidcore-ops	file.rs	26	13	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
 solidcore_ops::file::Body::from_smb	solidcore-ops	file.rs	46	17	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
 solidcore_ops::file::Body::to_smb	solidcore-ops	file.rs	68	3	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
-solidcore_ops::fit_projection::points	solidcore-ops	fit_projection.rs	12	3	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::fit_splines	solidcore-ops	fit_projection.rs	17	15	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::fit_beziers	solidcore-ops	fit_projection.rs	34	10	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::natural_spans	solidcore-ops	fit_projection.rs	46	17	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::check_periodic	solidcore-ops	fit_projection.rs	65	3	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::check_control	solidcore-ops	fit_projection.rs	70	9	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::uniform_knots	solidcore-ops	fit_projection.rs	81	3	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::linear_image	solidcore-ops	fit_projection.rs	86	11	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::fit_projection::homogeneous_controls	solidcore-ops	fit_projection.rs	99	3	ops	not-ported	PT49	JUDGED	R10	
+solidcore_ops::fit_projection::points	solidcore-ops	fit_projection.rs	12	3	ops	not-needed	-	JUDGED	R10K	record to kernel point conversion
+solidcore_ops::fit_projection::fit_splines	solidcore-ops	fit_projection.rs	17	15	ops	partial	scx_planar::spline::fit_pieces	JUDGED	R10K	Bezier pieces only; compact chord-knot controls and the control limit are R10K3
+solidcore_ops::fit_projection::fit_beziers	solidcore-ops	fit_projection.rs	34	10	ops	ported	scx_planar::spline::fit_beziers	JUDGED	R10K	whole
+solidcore_ops::fit_projection::natural_spans	solidcore-ops	fit_projection.rs	46	17	ops	ported	scx_planar::spline::natural_spans	JUDGED	R10K	whole
+solidcore_ops::fit_projection::check_periodic	solidcore-ops	fit_projection.rs	65	3	ops	ported	scx_planar::spline::check_periodic	JUDGED	R10K	whole
+solidcore_ops::fit_projection::check_control	solidcore-ops	fit_projection.rs	70	9	ops	not-ported	R10K3	JUDGED	R10K	explicit-metadata check of a control spline
+solidcore_ops::fit_projection::uniform_knots	solidcore-ops	fit_projection.rs	81	3	ops	replaced	scx_planar::spline::clamped_knots	JUDGED	R10K	implicit control spline knots
+solidcore_ops::fit_projection::linear_image	solidcore-ops	fit_projection.rs	86	11	ops	not-ported	R10K3	JUDGED	R10K	linear image of a spline
+solidcore_ops::fit_projection::homogeneous_controls	solidcore-ops	fit_projection.rs	99	3	ops	not-ported	R10K3	JUDGED	R10K	homogeneous controls with a shared weight normalisation
 solidcore_ops::fit_projection::reversed_metadata	solidcore-ops	fit_projection.rs	104	3	ops	replaced	direct call of `reversed_metadata` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::foot_blend::foot_blend_body	solidcore-ops	foot_blend.rs	29	19	ops	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
 solidcore_ops::frame_gusset::Support::data	solidcore-ops	frame_gusset.rs	20	3	ops	replaced	direct call of `record_support` (forwarder: no logic of its own)	JUDGED	R5	

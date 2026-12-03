@@ -8324,3 +8324,43 @@ Every other new test (86) is at or below 1.00x its twin; the catalogue's grooves
 - The `SCXT` record: its layout and declaration (a thread spec as a record); `scx-threads` stays free of `scx-record`.
 - The link from a thread's groove to `scx_make::screw` (the catalogue gives the polygon; the screw sweep takes it).
 - The pin's cross-family `hostile` harness, if a shared one is wanted (each family's own hostile test stands in).
+
+## R10-K audit (12-03)
+
+Row R10-K: the ledger rows (outside `solidcore-tess`, which R10-T audits) that rule R10 had marked `not-ported -> PTnn` only because their file was named by a whole-module PT row. 202 rows, 7,871 pin LOC, in 16 files: `curve/proximity.rs` (PT43), `curve/arc.rs` and `nurbs/crv_proportion.rs` (PT45), `nurbs/crv_approx.rs` (PT46), `nurbs/srf_adv/{p1,p3,p4}.rs` (PT47), `nurbs/b_spline_curve/trim_image.rs` (PT48), the two `conic_projection` and two `fit_projection` files and ops `curve_fit.rs` (PT49), `surface/b_spline_volume{,_n_lib}.rs` (PT44) and `prism/fill.rs` (PT34). None was PT42: its rows are all in `solidcore-tess`. Docs and ledger only; nothing was run except `cargo xtask pin-ledger --check`.
+
+**Method.** Each row's pin function was read in the pin (`08ddd4cd09`) and matched to the scx code that does the same job, using the "PTn as built" sections (PT34, PT43, PT44, IN3, PT26) as the map and reading the scx function where a section did not name it. Every row now has rule `R10K` and a note saying why. A `ported`, `replaced` or `partial` target is one existing scx function (the check passes); a `not-ported` row's target is the port row below.
+
+**Result (202 rows, 7,871 pin LOC).**
+
+| status | rows | pin LOC |
+|---|---|---|
+| ported | 74 | 2,663 |
+| replaced | 28 | 1,102 |
+| partial | 14 | 812 |
+| not-needed | 29 | 238 |
+| not-ported | 57 | 3,056 |
+
+By file: PT43 proximity, PT45 arc and proportion, PT34 fill and PT44 volume are done (the as-built sections were right: only 3 volume rows and no fill rows stay open). PT46 `crv_approx` is `replaced` by the certified `fit_within` search (FT3). PT49's fit-spline half and the planar projection core are built (PT26, IN3); the control-spline and arc projection half is not. PT47 (`srf_adv`), PT48 (`trim_image`) are mostly unbuilt. The partial rows are: `shallow` (fill, the conic-window sweep floor), `evaluate_bounding_box_simple` and `calculate_continuities_simple` (volume), `fit_splines` (both files), `eval_pt_derivs_unbounded`, `extend_to`, `extend_by_param_dist`, `grid_pts_normals`, `create_b_vectors`, `create_coons_srf`, `combine_coons`, `rebuild`, `fit_spline_bounds`. The `replaced` rows of ops `curve_fit` (`ep_curve`, `ep_curve_with_ends`) cover the fit and its certified bound, not the ops argument checks or the pairing of curve and bound, because scx has no ops layer.
+
+**Port rows from the real not-ported behaviour (57 rows, 3,056 pin LOC).** Sizes are pin LOC of the rows still not ported. All are Sampled-or-certified decisions for the builder; none changes an existing path.
+
+| row | what | pin rows / LOC | note |
+|---|---|---|---|
+| R10K1 | A certified lower bound on the radius of curvature and the speed of a UV trim's image on its surface (`trim_image.rs`: `patch_clears`, `piece_clears`, `sliver_within`, `jacobian_over`, interval-polynomial helpers, and the three rows of the file that the ledger already had as not-ported: `speed_clears_on_surface`, `image_clears`, `ImageBound::tol`). Lets a trim sharp in (u, v) but smooth on the surface (near a sphere's pole) pass the check | 13 / 513, plus 3 more rows | Not upstream. A validity check: scx-check or `scx-nurbs-surface`. Interval arithmetic already in scx (`Ivl`, `enclose`). About 560 LOC. |
+| R10K2 | Projection of control splines and certified arcs between sketch planes: `classify_control`, `classify_control_at_plane`, `project_control_between`, `classify_pieces`, `one_arc_chain`, `project_arcs`, and the ops wrappers `project_control`, `project_beziers`, `project_fit`, `project_arcs`, `classify_pieces` | 11 / 391 | Finishes IN3 in `scx-planar::sketch_projection` (its module docs name these as Open). Needs R10K3's `linear_image`. About 400 LOC. |
+| R10K3 | Compact and certified fit-spline controls: `fit_splines` as compact chord-knot controls split to a control limit, `compact_fit` (accepted only after a whole-Bezier coefficient certificate), `check_control`, `homogeneous_controls`, `linear_image`, `bezier_scalar_range`, `reversed_metadata` | 9 / 354 | In `scx-planar::spline` beside `fit_pieces`. The certificate is the bound `compact_fit` needs, so it can be certified rather than Sampled. About 350 LOC. |
+| R10K4 | Surface extension by a parameter distance with the G1, ruled G1 (#21383), G2 (rational, Shetty-White) and C-max continuations (`extend_rec` and its helpers); a surface point and derivatives outside the domain (`eval_pt_derivs_unbounded`); the grid of points and unit normals with pole handling (`grid_pts_normals`) | 6 / 621, plus the 3 partial rows | scx's `NurbsSurface::extended` is the C-max kind only (every-order smooth). A builder should decide whether G1/G2 extension is wanted before staffing: the app call sites are `BSplineSurface` and the offset surface's pending extension (check by grep before spawning). About 700 LOC. |
+| R10K5 | NURBS surface constructions from curves: swung surface (`create_swung_srf`, 30 lines), translational sweep surface (`create_trans_sweep_srf`, 27 lines), skin along a spine with derivative options (`create_skin_spine`, 310 lines), and cross-boundary derivative strips from a vector field | 4 / 420 | Smallest first: the two sweeps are about 60 lines of net arithmetic in `scx-nurbs-surface`. About 450 LOC. |
+| R10K6 | Sweep frames along a NURBS trajectory: B vectors (projection normal) with the closed-curve correction (#18117), the rotation rate of change (curve, up and rotation-minimising z), and the cross-tangent curve and row | 6 / 198, plus 2 partial rows | `scx_surface::frames` covers a path of lines, arcs and screws only. About 300 LOC; belongs with R10K5's skin along a spine. |
+| R10K7 | The bicubic Coons patch with cross-boundary derivatives: boundary and cross-boundary derivative curves, their approximation, derivative strip and weight-scale adjustment, and the bicubic combination | 5 / 519, plus 2 partial rows | `scx_make::patch::coons::coons` is the bilinear G0 patch. Ledger note on WR-547/613 (PT67b) says the corner fallback's one bicubic patch is not in scx. Check whether the fillet corner needs it before staffing (it is the only pin caller besides the NURBS library). About 600 LOC. |
+| R10K8 | B-spline volume leftovers: `fixup_knots`, the iso-parametric curve of a volume, the geometric continuity scan | 2 / 21, plus 1 partial row | Small, about 150 LOC. Beyond the pin's own use (`USE_VOLUMES` is off in the pin, so most of the volume code there is a stub). Lowest priority. |
+| R10K10 | `as_itself` of ops `curve_fit`, and the fixed degree-and-span rebuild and fit-point bounds of `rebuild` and `fit_spline_bounds` | 1 / 19, plus 2 partial rows | A thin ops-level wrapper over `scx_nurbs::fit` and `scx_nurbs::deviation`; only if an app-facing ops layer is built. About 100 LOC. |
+
+
+
+**Order by value.** R10K1 is a validity check the pin has and scx lacks (the pin uses it so that a trim sharp in (u, v) but smooth on the surface passes test 13; whether scx refuses such a trim today is unchecked); R10K3 then R10K2 finish IN3's open half and are mostly mechanical; R10K5 and R10K6 are the NURBS constructions with no scx counterpart; R10K4 and R10K7 are large and have no known corpus case, so check the corpus before staffing them; R10K8 and R10K10 are tail.
+
+**Not touched.** The `solidcore-tess` rows (R10-T). The 3 PT-tagged rows of `trim_image.rs` that already had no rule (`speed_clears_on_surface`, `ImageBound::tol`, `image_clears`) stay as they were; R10K1 names them.
+
+**Ledger.** 202 rows moved from rule `R10` to `R10K`. `cargo xtask pin-ledger --check` passes (33,431 pin functions, 35,084 rows).
