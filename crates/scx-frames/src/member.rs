@@ -22,7 +22,7 @@
 //! R17). Bend clearance is the sweep's refusal of a section reaching an arc's axis.
 
 use scx_boolean::{BooleanOp, boolean_all};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, FaceId};
 use scx_make::{
     Path, PathFrame, Piece, Shape, Station, Stop, SweepFaces, block, cylinder, frames, sweep,
@@ -32,6 +32,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Region;
+use std::borrow::Cow;
 
 use crate::cope::{Cope, Mate, Tube, cope};
 use crate::cut::{MIN_CROSSING, MIN_LENGTH, Plan, faces_in, faces_on, plan, reach, section_box};
@@ -339,6 +340,20 @@ pub struct Framed {
     /// face of a cut one (several where the cut meets a bent member more than once), the faces
     /// on the mates' cylinders of a coped one.
     pub ends: Ends<Vec<FaceId>>,
+}
+
+impl Outcome for Framed {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// A member has no items to skip: it is made whole or refused.

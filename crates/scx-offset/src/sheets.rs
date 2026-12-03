@@ -21,11 +21,12 @@
 //! route, and an edge whose image is neither a line nor a circle, are refused by name:
 //! their edges need a curve-on-surface kind or a certified fit (research 77, `PK2`'s Open).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Outcome};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
     FaceRecord, FinishCause, LoopRecord, Operand, Origin, PcurveWriteError, RegionId, ShellRecord,
@@ -74,6 +75,20 @@ pub struct OffsetSheets {
     pub joined: StitchReport,
     /// Each asked face's offset and its face in the result, in the order asked.
     pub faces: Vec<SheetFace>,
+}
+
+impl Outcome for OffsetSheets {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// Why an edge's image on the offset surface is no edge here.

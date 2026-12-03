@@ -223,7 +223,13 @@ impl AngleLine2 {
     pub fn jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet2<D, T> {
         let l = T::lift;
         let (a, da) = angle_jet::<T, D>(self.arcs, self.start, self.sense, t, side);
-        let a = a + l(self.offset);
+        // Only a single arc's map is relative to its middle; the quarter arcs' value is
+        // left as the map gives it (an added zero is not free in every ring).
+        let a = if self.arcs.is_mobius() {
+            a + l(self.offset)
+        } else {
+            a
+        };
         let b = l(self.other) + l(self.rate) * t;
         let mut d = [Vec2::new(l(0.0), l(0.0)); D];
         for (n, (out, &da)) in d.iter_mut().zip(da.iter()).enumerate() {
@@ -489,6 +495,26 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A quarter arcs' line's angle coordinate is the arc map's enclosure as it is: only a
+    /// single arc adds its middle, since an interval sum widens even by an exact zero
+    /// (`FIX-500`: the widened seam turned valid NURBS twins' checks into refusals).
+    #[test]
+    fn a_quarter_arc_line_does_not_widen_the_arc_map() {
+        for line in lines() {
+            for t in [-0.9, 0.0, 0.3, 1.7] {
+                let ti = Ivl::from(t);
+                let (a, _) =
+                    angle_jet::<Ivl, 1>(line.arcs, line.start, line.sense, ti, Approach::Above);
+                let j = line.jet_over::<Ivl, 1>(ti, Approach::Above);
+                let got = match line.axis {
+                    AngleAxis::U => j.point.x,
+                    AngleAxis::V => j.point.y,
+                };
+                assert_eq!((got.lo, got.hi), (a.lo, a.hi), "{line:?} at {t}");
+            }
+        }
     }
 
     #[test]

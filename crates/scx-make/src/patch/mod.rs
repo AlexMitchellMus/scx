@@ -66,6 +66,7 @@
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
 mod across;
+mod bicubic;
 mod coons;
 mod curvature;
 mod gordon;
@@ -416,6 +417,48 @@ pub enum PatchRefusal {
         /// The bound.
         bound: SpanBound,
     },
+    /// A curve of [`coons_bicubic`] is not on its family's domain (the bottom's for the top
+    /// and the derivatives across the bottom and the top, the left's for the others).
+    Domain(CoonsCurve),
+    /// A derivative across, given [`Corners::Checked`], is further than
+    /// [`CORNER_TOLERANCE`] at its end `end` (0 the start) from the side's derivative there.
+    CornerDerivative {
+        /// The derivative across.
+        curve: CoonsCurve,
+        /// Its end.
+        end: usize,
+        /// The distance between the two derivatives.
+        gap: f64,
+    },
+    /// The two twists at a corner of [`coons_bicubic`], given [`Corners::Checked`], are
+    /// further apart than [`TWIST_TOLERANCE`] (the corners `(u0, v0)`, `(u1, v0)`, `(u0, v1)`,
+    /// `(u1, v1)` counted 0 to 3).
+    Twist {
+        /// The corner.
+        corner: usize,
+        /// The distance between the twists.
+        gap: f64,
+    },
+    /// The side of [`cross_derivative`] has no derivative at an end (0 the start), or runs
+    /// along the normal given there, so it has no direction across.
+    NoTangent {
+        /// The end.
+        end: usize,
+    },
+    /// A derivative across given to [`fit_cross_ends`] has a zero end vector or second
+    /// point at an end (0 the start), or its moved point there is zero.
+    ZeroAcross {
+        /// The end.
+        end: usize,
+    },
+    /// The knot [`fit_cross_ends`] would insert near an end (0 the start) falls outside its
+    /// end span.
+    EndKnot {
+        /// The end.
+        end: usize,
+    },
+    /// The angle given to [`fit_cross_ends`] is not in `(0, pi]`.
+    AcrossAngle,
 }
 
 /// What this build does not make.
@@ -445,6 +488,14 @@ pub enum PatchUnsupported {
         /// The curve.
         curve: usize,
     },
+    /// A curve of [`coons_bicubic`] is rational (the pin's too: a derivative across a
+    /// rational side is not the homogeneous derivative the blend needs).
+    Rational(CoonsCurve),
+    /// The curve given to [`cross_derivative`] or [`fit_cross_ends`] is rational.
+    RationalAcross,
+    /// The side given to [`cross_derivative`] is only continuous at an inner knot: its
+    /// derivative, so the derivative across, jumps there.
+    Kinked,
 }
 
 /// Why no patch was made.
@@ -514,6 +565,13 @@ impl PatchError {
             Self::Refused(PatchRefusal::TurnsBack { .. }) => "patch_held_turns_back",
             Self::Refused(PatchRefusal::CrossNotTangent { .. }) => "patch_cross_not_tangent",
             Self::Refused(PatchRefusal::CrossCurvature { .. }) => "patch_cross_curvature",
+            Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
+            Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
+            Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
+            Self::Refused(PatchRefusal::NoTangent { .. }) => "patch_cross_no_tangent",
+            Self::Refused(PatchRefusal::ZeroAcross { .. }) => "patch_across_zero",
+            Self::Refused(PatchRefusal::EndKnot { .. }) => "patch_across_end_knot",
+            Self::Refused(PatchRefusal::AcrossAngle) => "patch_across_angle",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
@@ -521,6 +579,9 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
+            Self::Unsupported(PatchUnsupported::Rational(_)) => "patch_coons_rational",
+            Self::Unsupported(PatchUnsupported::RationalAcross) => "patch_across_rational",
+            Self::Unsupported(PatchUnsupported::Kinked) => "patch_cross_kink",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -573,6 +634,10 @@ const fn defect(why: &'static str) -> PatchError {
 }
 
 pub use across::{AcrossFace, HeldLoftFaces, loft_curves_across};
+pub use bicubic::{
+    CORNER_TOLERANCE, CoonsCurve, CoonsData, Corners, TWIST_TOLERANCE, coons_bicubic,
+    cross_derivative, fit_cross_ends,
+};
 pub use coons::{coons, coons_chamfer};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,

@@ -11,6 +11,7 @@
 //!   reports whatever order the parts were found in.
 
 use core::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_num::budget::{Budget, Stop};
@@ -647,6 +648,45 @@ impl<C> Done<C> {
             report,
         }
     }
+}
+
+impl<C> Outcome for Done<C> {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
+}
+
+/// What every operation's result gives, whatever its family: the body, what changed and the
+/// body given up. One adapter for an app that chains results of every family; each family's
+/// own type keeps its typed records (roles, regions, open edges) and its report beside.
+///
+/// [`Outcome::changes`] is against the body the operation was given. A result that made its
+/// body from nothing (a maker, a loader) has no input, so every live entity in it is new:
+/// it gives [`Changes::made`], built when asked (72 S6). A result that holds its changes
+/// lends them, so asking costs nothing.
+///
+/// Object safe: an app may hold `&dyn Outcome` (or `Box<dyn Outcome>`, without
+/// [`Outcome::into_body`]).
+pub trait Outcome {
+    /// The body.
+    fn body(&self) -> &Brep;
+
+    /// What the operation changed in the body it was given: borrowed where the result holds
+    /// it, made ([`Changes::made`], every entity new) where the body was made from nothing.
+    fn changes(&self) -> Cow<'_, Changes>;
+
+    /// The body, given up.
+    fn into_body(self) -> Brep
+    where
+        Self: Sized;
 }
 
 #[cfg(test)]
