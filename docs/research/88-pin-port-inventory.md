@@ -7772,6 +7772,50 @@ The replaced rows are the pin's solver and join plumbing (`set_bridge_join_verti
 **Cost.** No library change, so built and refused cases are as on main (fillets and blend_replay difftests run on the merged tip). New test binary `seam_band`: 426G instructions:u, 15 s wall in the dev profile, six blends. Each blend of the opening costs about 4.3 s, most of it interval-series work on the round over the cylinder-cylinder rail (`scx_num::interval` multiply, `scx_nurbs::eval_over`, `blend::net::ser`); the full check and contract (about 3.5 s and 2.2 s each) are left out of the tests for that reason.
 
 
+## LP1-NG6 as built (12-03)
+
+**Scope.** The pin's keep-edge round section (`blend/keep_edge_section.rs`, nine rows, 77 lines; #22860): `unit_between`, `wall_frame`, `wall_height`, `top_edge`, `round_section`, `arc_clears_wall`, `prism_span`, `plane_end`, `cylinder_is_upright`.
+
+**Found.** scx-blend had none of this geometry (`geom::round_section` is the rolling blend's rib, a different thing; `scx_bodyq::wall_frame` is a thin wall's mid-sheet), so the rows are ported, not replaced. New `scx-blend/src/keep_edge.rs`, public as `scx_blend::keep_edge`. Nothing in the trace or the corpus calls it yet: the pin's caller (SolidCraft's `keep_edge`) is an app layer scx has no counterpart of. One target per row: `unit_between`, `Lean::new` (wall_frame), `Lean::height` (wall_height), `TopEdge::new`, `Section::new` (round_section), `Section::clears_wall` (arc_clears_wall), `prism_span`, `plane_end`, `cylinder_is_upright`.
+
+**Idiom.**
+- Directions are `UnitVec3` and points `Point3`, not `[f64; 3]`; the pin's local dot, cross and length helpers are gone.
+- Every refusal has a cause in `KeepEdgeError` (`NoDirection`, `NotConcave`, `NoCircle`, `EdgeInSectionPlane`) in place of `None`, and `Lean`, `TopEdge`, `Section` are built by their constructors with no setters or out-params.
+- `prism_span` returns an `Extent1d`, and refuses an edge that lies in the section plane: the pin gave it the sign -1 there (a failing default).
+- `Section::new` refuses a radius that is not positive and finite (the pin took a negative radius with a height between `2r` and 0 and gave a section on the wrong side of the floor).
+- The refusals and the exact minimum are changes from the pin, as truth over pin; the numbers it gives agree with the pin's wherever the sampled arc has no dip between samples.
+
+**Exact forms.**
+- `arc_clears_wall` sampled the arc at 17 angles. The signed distance of the arc's point at angle `a` from the wall's line is `cx wy - r wx + r m cos(a + b)`, `m = |(wx, wy)|`, `b = atan2(wx, wy)`; its least over the arc is at an end or at `a + b = pi` (mod `2 pi`) where the arc reaches it, so `clears_wall` takes that minimum exactly. The pin could miss a dip between its samples (a wall leaning over the floor and a sweep over a half circle).
+- The wall as high as the diameter is the half circle (`c = 0`, `theta = pi`), as the pin computed; its doc said it had none.
+
+**Tests.** New `scx-blend/tests/keep_edge.rs`, nine tests: the pin's four (square wall, concavity, end classes, prism span) with the truths worked by hand (square wall `c = sqrt 3`, `theta = pi/3`; prism span `-13..2` from `f x nf = -y`), and five new: a 3-4-5 leaning wall (`c^2 = 0.96`, `theta = atan2(c, 0.2)`), the half circle at `h = 2r` and the refusals (`h > 2r`, `h < 0`, `r <= 0`, NaN), `clears_wall` against 200000 samples of the arc for six leans (flipping between a tolerance 1e-6 under and over the sampled least, including the overhanging arcs whose least is inside it), the top edge and heights, and the unit direction.
+
+**Cost.** No library path calls the module, so a built or refused case does the same work as on main. Measured as `cpu_core/instructions/u` on one pinned core, best of 3, base (main `b1df3f63`, the module line removed) against the tip (the `#[inline]` change in scx-num is the only code change that reaches the corpus):
+
+| Measured | main `b1df3f63` | tip | Note |
+|---|---|---|---|
+| `scx-blend` lib test binary, instructions:u | 278,484,374 | 270,993,338 | best of 3; -2.7%, from the `#[inline]` below |
+| `blend_replay_progress` | 218,828,503,234 | 218,159,798,825 | base best of 4, tip 1 run |
+| `fillets_corpus_progress` | 3,233,916,219,044 | 3,232,581,424,389 | base best of 2, tip 1 run (each run is about 25 minutes under load) |
+| refused cases | as main | as main | nothing calls the module; counts above are never higher than main |
+
+Op alone, instructions per call (a loop calling the op, minus the empty loop, best of 3; the pin's file copied beside it with `fmath` for the trig, so both run the same trig):
+
+| op | pin | scx |
+|---|---|---|
+| `wall_frame` / `Lean::new` | 50 | 58 |
+| `round_section` / `Section::new` | 303 | 340 |
+| `arc_clears_wall` / `clears_wall` | 7454 | 1413 |
+| `plane_end` | 18 | 19 |
+| `top_edge` / `TopEdge::new` | 32 | 22 |
+| `prism_span` | 18 | 34 (16 of it the `Extent1d::min` accessor the loop reads, not inlined across crates) |
+
+`scx_num::vector3d` gained `#[inline]` on `UnitVec3::as_vec`, `Deref`, `From<UnitVec3>`, `Vec3::length`, `length_squared` and `sqrt`: these small leaf functions were calls across the crate boundary, and the first measurement of this module was 2 to 7 times the pin for that reason alone. No result changes. The small keep-edge functions are `#[inline]` for the same reason.
+
+`clears_wall` is one `atan2` and two `cos`/`sin` pairs, where the pin took 17 samples. The pin's recorder has no keep-edge case (its caller is app code), so the op comparison is the pin's file beside scx's.
+
+
 ## LP1a as built (2026-12-03)
 
 Builder LP1a, branch `lp1a`, off main `87dbfce4` (LP1-map). The pin's foot blend (#15129, FB-a) with FB-b's Newton feet, in `scx-weld` `foot.rs`. PF110's foot blend part (#25235) is folded in here.
