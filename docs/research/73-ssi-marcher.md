@@ -942,6 +942,9 @@ from §4.10 and §4.11, and the case for and against each choice.
   - `Certificate::curve_cert(reads)` and `OnSurface::cert(reads)` give the `scx_num::cert::Cert`
     records (`CurveToIntersection` by `Krawczyk`, `PcurveOnSurface` by `Interval`). The caller
     supplies the keys. An exact pcurve has no record.
+  - Since row `PF816` the field is `curve: CurveBound`: `ToIntersection(d)` for a crossing and
+    `ToSurfaces(d)` for a contact, whose record is `CurveOnSurfaces` by `Bernstein`
+    (`CurveBound::cert`). See research 88, "PF816 as built".
 - In `scx-boolean`:
   - `BooleanUnsupported::SsiPair` gains `cause: SsiError`, and its Display appends the cause's
     line.

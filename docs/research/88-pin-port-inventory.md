@@ -11036,7 +11036,7 @@ A slow-down in scx's own method (research 73 §38), so there is no pin function 
 - `a_dip_closing_at_its_ends_is_a_contact_found_early`: 2891's shape. A contact at 0.01, 0.5 and 0.99 in at most 15,000 units, never at 1.01, 1.1 or 2.0.
 
 **Against.**
-- **Contact branches still carry a wrong claim (PF816).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
+- **Contact branches still carry a wrong claim (fixed by PF816, below).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
 - 2891 is still refused `ssi_pair`, cause `Uncertified`: the sampled refit of the helix contact fails, also with PT13f's `TangentContact`. That is the second half of the row and is not built here.
 
 ### PF805 as built (2026-12-03)

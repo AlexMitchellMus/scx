@@ -24,7 +24,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_ssi::analytic::Contact;
-use scx_ssi::general::{Branch, Ends, NodeKind, Traced};
+use scx_ssi::general::{Branch, CurveBound, Ends, NodeKind, Traced};
 use scx_ssi::{Answer, SsiError, intersect};
 use scx_surface::Surface;
 
@@ -115,10 +115,14 @@ fn verts(b: &Branch) -> Vec<Point3> {
 }
 
 /// A tangent branch's vertices lie within its claim of the truth curve `off` (a distance),
-/// and its claim is within the tolerance and its own rounding.
+/// and its claim, of the two surfaces and not of their intersection, is within the tolerance
+/// and its own rounding.
 fn on_truth(name: &str, b: &Branch, off: impl Fn(Point3) -> f64) {
     assert_eq!(b.contact(), Contact::Tangent, "{name}");
-    let claim = b.certificate.curve.to_surfaces().mm();
+    let CurveBound::ToSurfaces(claim) = b.certificate.curve else {
+        panic!("{name}: {:?}", b.certificate)
+    };
+    let claim = claim.mm();
     assert!(claim <= 2.0 * TOL, "{name}: claim {claim}");
     let worst = verts(b).iter().map(|q| off(*q)).fold(0.0_f64, f64::max);
     assert!(
@@ -481,7 +485,21 @@ fn a_wall_moved_off_its_tangency_is_clear_or_crosses_twice() {
 #[test]
 fn a_dip_is_a_contact_only_within_the_tolerance() {
     let dip = |k: f64| walled("dip", &wall(FLAT.0, FLAT.1, -k * TOL)).0;
-    on_the_line("under", &dip(0.99));
+    let under = dip(0.99);
+    on_the_line("under", &under);
+    // The contact is within its bound of both surfaces. Their intersection, the two lines
+    // where the wall crosses, is thousands of times further off (row PF816).
+    let b = &under.unwrap()[0];
+    let bound = b.certificate.curve.to_surfaces().mm();
+    let d = 0.99 * TOL;
+    let crossing = (d * (20.0 - d)).sqrt();
+    for q in verts(b) {
+        let on_wall = (q.x - (10.0 - d)).abs();
+        let on_bar = (hypot(q.x, q.y) - 10.0).abs();
+        assert!(on_wall.max(on_bar) <= bound, "{on_wall} {on_bar} {bound}");
+        let off = hypot(q.x - (10.0 - d), q.y.abs() - crossing);
+        assert!(off >= 1000.0 * bound, "{off} {bound}");
+    }
     let just = dip(1.01);
     assert!(
         just.iter()

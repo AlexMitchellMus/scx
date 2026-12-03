@@ -140,13 +140,15 @@ fn sheet(open: Option<([f64; 2], f64)>) -> Brep {
         s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
             .unwrap();
     }
-    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0)
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, |_| true)
 }
 
-/// `body` with every face rewritten as the NURBS image of its surface over its uv box.
-fn twin(body: &Brep) -> Brep {
+/// `body` with every face whose surface `pick` takes rewritten as the NURBS image of its
+/// surface over its uv box.
+fn twin(body: &Brep, pick: impl Fn(&Surface) -> bool) -> Brep {
     let images: Vec<(FaceId, Surface)> = body
         .faces()
+        .filter(|f| pick(f.surface()))
         .map(|f| {
             let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
             (f.id(), Surface::Nurbs(Arc::new(image)))
@@ -238,4 +240,56 @@ fn a_shared_edge_tangent_to_a_boxs_side_is_not_searched() {
     sound(&b);
     let f = found(&b);
     assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+}
+
+/// Two faces that touch along a line in the middle of both, the plane dipping `dip` into the
+/// cylinder's top: `y` from -1 to 1 on the plane and to 1.5 on the cylinder.
+fn touching(dip: f64) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let z = R - dip;
+    let corners = [(-0.7, -1.0), (0.8, -1.0), (0.8, 1.0), (-0.7, 1.0)];
+    let vs = corners.map(|(x, y)| s.v(Point3::new(x, y, z)));
+    let flat = (0..4).map(|i| s.line(vs[i], vs[(i + 1) % 4])).collect();
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let (t0, t1) = (-0.5, 0.6);
+    let corners = [(t0, -1.5), (t1, -1.5), (t1, 1.5), (t0, 1.5)];
+    let vs = corners.map(|(t, y)| s.v(at(R, t, y)));
+    let wall = vec![
+        s.arc(-1.5, t0, t1, vs[0], vs[1]),
+        s.line(vs[1], vs[2]),
+        s.arc(1.5, t1, t0, vs[2], vs[3]),
+        s.line(vs[3], vs[0]),
+    ];
+    let cylinder =
+        Surface::Cylinder(Cylinder::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap());
+    for (surface, uses) in [(plane, flat), (cylinder, wall)] {
+        let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let uses: Vec<(EdgeId, Sense)> = uses;
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    let flat = |s: &Surface| matches!(s, Surface::Plane(_));
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, flat)
+}
+
+/// Faces that touch along a line are no crossing, though the line runs through the middle of
+/// both (row PF816): its bound is of the two surfaces and says nothing of where they cross.
+/// Dipped a hundred tolerances they cross, as deep as the plane's face reaches.
+#[test]
+fn faces_that_touch_within_the_tolerance_do_not_cross() {
+    for dip in [0.0, 0.9e-6] {
+        let f = found(&touching(dip));
+        assert!(f.is_clean(), "{dip}: {:?} {:?}", f.list, f.undecided);
+    }
+    let f = found(&touching(1e-4));
+    assert!(
+        matches!(f.list[..], [Finding::FacesCross { .. }]),
+        "{:?} {:?}",
+        f.list,
+        f.undecided
+    );
 }
