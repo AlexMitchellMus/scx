@@ -1,13 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! What exists only to reproduce the database's file `all/limits-hose.csv`: its rows, the database's spellings of
-//! the designations, its ids, its words for the hose sizes, and which threads it lists. (The NPSH rows of
-//! `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! the designations, its ids, its words for the hose sizes, and which threads it lists. (Its rows of `catalogue/threads.csv` are here too.)
 
 use scx_num::units::Length;
 
 use super::{Class, HoseSize, Series, Service, TABLE_X2, TableRow, Thread};
-use crate::oracle::{Cell, Row};
+use crate::error::{Quantity, ThreadError};
+use crate::num::{mm_as_written, py_round};
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
 use crate::pipe::Spelling;
+use crate::ratio::{Ratio, Tie};
 use crate::types::Inches;
 
 /// The database's `family_id` of every hose thread.
@@ -166,4 +168,70 @@ fn column_mm(stem: &str) -> &'static str {
         "minor_max" => "minor_max_mm",
         _ => "minor_min_mm",
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// catalogue/threads.csv
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The catalogue's group of the NPSH item.
+pub const CATALOGUE_GROUP: &str = "2. Pipe and sealing threads";
+/// The catalogue's item of this family (the NH threads are not in the catalogue).
+pub const CATALOGUE_ITEM: &str = "NPSH";
+/// The catalogue's column `dimensions_from` of every NPSH row: the collection worked the diameters out.
+pub const DIMENSIONS_FROM: &str = "computed when collected";
+
+/// The NPSH rows of `catalogue/threads.csv`, by nominal size: the nipple's largest major diameter in millimetres as
+/// the limits files write them (`round(D * 25.4, 4)`), the pitch to five places, the nipple's largest pitch
+/// diameter (E1 to four places) in millimetres to five places (`round(E * 25.4, 5)`), and `limits-hose.csv` for the
+/// sizes that have limits.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let arith = || ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    };
+    let mut out = Vec::new();
+    for t in Series::Npsh.threads() {
+        let b = t.basic()?;
+        let des = designation(t);
+        let n = Ratio::new(i128::from(t.tpi_halves()), 2).ok_or_else(arith)?;
+        let p = Ratio::new(254, 10)
+            .and_then(|i| i.checked_div(n))
+            .and_then(|x| x.round(5, Tie::Even))
+            .and_then(Ratio::to_f64)
+            .ok_or_else(arith)?;
+        let mut r = Row::new(format!("{CATALOGUE_ITEM}|{des}"));
+        r.push("group", Cell::text(CATALOGUE_GROUP));
+        r.push("item", Cell::text(CATALOGUE_ITEM));
+        r.push("designation", Cell::text(des));
+        r.push("nominal", Cell::text(decimal_nominal(t.hose_size())));
+        r.push(
+            "major_diameter_mm",
+            mm_as_written(b.major.inches())
+                .map(Cell::Number)
+                .ok_or_else(arith)?,
+        );
+        r.push("pitch_mm", Cell::Number(p));
+        r.push("tpi", Cell::Number(t.tpi()));
+        // Of the catalogue's dimension columns an NPSH row fills only the pitch diameter; the others are empty.
+        r.push(
+            "pitch_diameter_mm",
+            py_round(b.pitch_diameter.inches() * 25.4, 5)
+                .map(Cell::Number)
+                .ok_or_else(arith)?,
+        );
+        r.push("dimensions_from", Cell::text(DIMENSIONS_FROM));
+        r.push(
+            "class_limits_in",
+            if t.classes().is_empty() {
+                Cell::Empty
+            } else {
+                Cell::text("limits-hose.csv")
+            },
+        );
+        r.push("source_family", Cell::text(FAMILY_ID));
+        r.push("series", Cell::text(series_id(t)));
+        fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
+        out.push(r);
+    }
+    Ok(out)
 }

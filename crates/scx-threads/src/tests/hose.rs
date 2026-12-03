@@ -597,3 +597,231 @@ fn hostile_text_never_panics() {
     }
     assert!(Thread::from_designation(&"1-".repeat(10_000)).is_err());
 }
+
+/// The pin's sweep of the hose family (`hostile::hose`): every public function of `hose.rs` and its oracle is
+/// called with hostile values under `catch_unwind`, and no answer is a number that is not finite, limits of size
+/// pass [`Limits::checked_as_thread`] unchanged and the basic diameters are in order; a call that answers with an
+/// error answers with words. Every public function of the two files must have been called, but the oracle's
+/// generators of a whole file (`*_rows`), which the oracle tests call.
+#[test]
+fn sweep_calls_every_public_function() {
+    use crate::types::{Limits, checked_basic_in_order};
+    use std::collections::BTreeSet;
+    use std::fmt::Debug;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[derive(Default)]
+    struct Sweep {
+        called: BTreeSet<String>,
+        problems: Vec<String>,
+    }
+    fn not_finite(text: &str) -> bool {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|t| t == "NaN" || t == "inf")
+    }
+    impl Sweep {
+        fn val<T: Debug>(&mut self, key: &str, f: impl FnOnce() -> T) -> Option<T> {
+            self.called.insert(key.to_string());
+            match catch_unwind(AssertUnwindSafe(f)) {
+                Err(_) => {
+                    self.problems.push(format!("PANIC {key}"));
+                    None
+                }
+                Ok(v) => {
+                    if not_finite(&format!("{v:?}")) {
+                        self.problems.push(format!("NOT FINITE {key}: {v:?}"));
+                    }
+                    Some(v)
+                }
+            }
+        }
+        fn result<T: Debug>(
+            &mut self,
+            key: &str,
+            f: impl FnOnce() -> crate::Result<T>,
+        ) -> Option<T> {
+            match self.val(key, f)? {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    if e.to_string().is_empty() {
+                        self.problems.push(format!("ERROR WITHOUT WORDS {key}"));
+                    }
+                    None
+                }
+            }
+        }
+        fn limits(&mut self, key: &str, l: &Limits<Inches>) {
+            if l.checked_as_thread() != Ok(*l) {
+                self.problems.push(format!("NOT A THREAD {key}: {l:?}"));
+            }
+        }
+    }
+
+    let numbers: Vec<f64> = HOSTILE_F64
+        .iter()
+        .copied()
+        .chain([0.25, 0.5, 1.0, 2.0, 4.0, 8.0])
+        .collect();
+    let few: Vec<f64> = [f64::NAN, 0.0, -1.0, 0.01, 0.75, 1.0, 8.0, 1e9].to_vec();
+    let mut s = Sweep::default();
+    for &d in &numbers {
+        for &n in &numbers {
+            s.result("find", || hose::find(inches(d), n));
+            s.result("tolerances", || hose::tolerances(d, inches(n)));
+        }
+    }
+    for &d in &few {
+        for &n in &few {
+            for &a in &few {
+                for c in Class::ALL {
+                    if let Some(l) = s.result("limits", || hose::limits(inches(d), n, inches(a), c))
+                    {
+                        s.limits("limits", &l.limits);
+                    }
+                }
+            }
+        }
+    }
+    for series in Series::ALL {
+        s.val("Series::name", || series.name());
+        s.val("Series::threads", || series.threads().len());
+    }
+    for c in Class::ALL {
+        s.val("Class::name", || c.name());
+        s.val("Class::side", || c.side());
+    }
+    let whole: Vec<u32> = HOSTILE_U64
+        .iter()
+        .filter_map(|&u| u32::try_from(u).ok())
+        .chain([16, 32])
+        .collect();
+    for &u in &whole {
+        let ps = Size::sixteenths(u);
+        for &a in &few {
+            for c in Class::ALL {
+                if let Some(l) = s.result("npsh_limits", || hose::npsh_limits(ps, inches(a), c)) {
+                    s.limits("npsh_limits", &l.limits);
+                }
+            }
+        }
+        if let Some(Some(h)) = s.val("HoseSize::sixteenths", || HoseSize::sixteenths(u)) {
+            s.val("HoseSize::in_sixteenths", || h.in_sixteenths());
+            s.val("HoseSize::inches", || h.inches());
+            s.val("HoseSize::as_pipe_size", || h.as_pipe_size());
+            s.val("HoseSize::label", || h.label(Spelling::Hyphenated));
+            s.val("oracle::decimal_nominal", || oracle::decimal_nominal(h));
+            for &v in &whole {
+                for series in Series::ALL {
+                    s.val("Thread::new", || Thread::new(series, h, v));
+                }
+            }
+        }
+    }
+    let all = hose::all_threads();
+    s.val("all_threads", || all.len());
+    s.val("oracle::database_threads", || {
+        oracle::database_threads().len()
+    });
+    for t in &all {
+        for text in HOSTILE_TEXT
+            .iter()
+            .map(|x| (*x).to_string())
+            .chain([t.designation()])
+        {
+            s.result("Thread::from_designation", || {
+                Thread::from_designation(&text)
+            });
+            s.val("HoseSize::parse", || HoseSize::parse(&text));
+            s.val("Series::from_name", || Series::from_name(&text));
+            s.val("Class::from_name", || Class::from_name(&text));
+        }
+    }
+    for &t in &all {
+        s.val("Thread::series", || t.series());
+        s.val("Thread::hose_size", || t.hose_size());
+        s.val("Thread::tpi", || t.tpi());
+        s.val("Thread::tpi_halves", || t.tpi_halves());
+        s.val("Thread::pipe_size", || t.pipe_size());
+        s.val("Thread::designation", || t.designation());
+        s.val("oracle::series_id", || oracle::series_id(t));
+        s.val("oracle::designation", || oracle::designation(t));
+        if let Some(Some(row)) = s.val("Thread::table_row", || t.table_row()) {
+            s.val("oracle::database_hose_sizes", || {
+                oracle::database_hose_sizes(row)
+            });
+            s.val("oracle::hose_sizes_text", || oracle::hose_sizes_text(row));
+        }
+        if let Some(service) = s.val("Thread::service", || t.service()) {
+            s.val("Service::words", || service.words());
+        }
+        s.result("Thread::tolerances", || t.tolerances());
+        if let Some(b) = s.result("Thread::basic", || t.basic())
+            && checked_basic_in_order(
+                [b.minor.inches(), b.minor.inches()],
+                b.pitch_diameter.inches(),
+                b.major.inches(),
+                None,
+            )
+            .is_err()
+        {
+            s.problems.push(format!("BASIC {t}: {b:?}"));
+        }
+        for c in s.val("Thread::classes", || t.classes()).unwrap_or_default() {
+            if let Some(l) = s.result("Thread::limits", || t.limits(c)) {
+                s.limits("Thread::limits", &l.limits);
+                s.val("ClassLimits::side", || l.side());
+            }
+        }
+    }
+    assert!(s.problems.is_empty(), "{:#?}", s.problems);
+
+    // Every public function of the two files has been called.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut public: BTreeSet<String> = BTreeSet::new();
+    for (file, prefix) in [("hose.rs", ""), ("hose/oracle.rs", "oracle::")] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let mut owner: Option<String> = None;
+        for line in text.lines() {
+            if line.starts_with("#[cfg(test)]") && file == "hose.rs" {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("impl ") {
+                owner = (!rest.contains(" for ")).then(|| {
+                    rest.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                });
+                continue;
+            }
+            let (method, rest) = match (line.strip_prefix("    pub "), line.strip_prefix("pub ")) {
+                (Some(r), _) => (true, r),
+                (None, Some(r)) => (false, r),
+                _ => continue,
+            };
+            let Some(rest) = rest
+                .strip_prefix("const fn ")
+                .or_else(|| rest.strip_prefix("fn "))
+            else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if name.ends_with("_rows") {
+                continue;
+            }
+            match (&owner, method) {
+                (Some(t), true) => public.insert(format!("{prefix}{t}::{name}")),
+                (_, false) => public.insert(format!("{prefix}{name}")),
+                (None, true) => panic!("{file}: method {name} outside an inherent impl"),
+            };
+        }
+    }
+    let missing: Vec<&String> = public.iter().filter(|p| !s.called.contains(*p)).collect();
+    assert!(
+        missing.is_empty(),
+        "public functions the sweep does not call: {missing:?}"
+    );
+}
