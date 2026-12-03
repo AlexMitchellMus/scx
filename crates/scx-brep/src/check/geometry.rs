@@ -25,11 +25,14 @@ use std::sync::Arc;
 use scx_num::cert::Recorded;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::Collapse;
 use scx_surface::{Pole, Surface};
 
 use super::{Sel, each};
@@ -80,7 +83,7 @@ fn dist(a: Point3, b: Point3) -> f64 {
 /// The surface's speeds `(|S_u|, |S_v|)` at `uv`.
 fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
     let jet = surface.jet::<1>(uv, [Approach::Above; 2]);
-    let len = |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+    let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
     (len(jet.get(1, 0)), len(jet.get(0, 1)))
 }
 
@@ -92,16 +95,20 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
 /// its turn is 300 times faster (`QK3c`).
 pub(crate) fn joint_off_pole(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
     let p = surface.point(end);
-    let at_pole = poles(surface)
-        .iter()
-        .filter_map(|&i| pole(surface, i))
-        .any(|q| dist(q.point, p) <= budget);
-    if at_pole {
+    if at_pole(surface, p, budget) {
         return false;
     }
     let (su, sv) = speeds(surface, end);
     (end.x - start.x).abs() * su + (end.y - start.y).abs() * sv <= budget
         && dist(surface.point(start), p) <= budget
+}
+
+/// Whether `p` stands within `budget` of one of the surface's [`poles`].
+fn at_pole(surface: &Surface, p: Point3, budget: f64) -> bool {
+    poles(surface)
+        .iter()
+        .filter_map(|&i| pole(surface, i))
+        .any(|q| dist(q.point, p) <= budget)
 }
 
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's one. A NURBS surface's collapsed
@@ -134,6 +141,68 @@ fn outside(dom: &ParamDomain, x: f64) -> f64 {
         _ if x.is_nan() => f64::INFINITY,
         _ => 0.0,
     }
+}
+
+/// The parameter of `dom` nearest `x`: `x` itself inside it, else the end it is past.
+fn nearest_in(dom: &ParamDomain, x: f64) -> f64 {
+    match *dom {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        ParamDomain::AtLeast { from, .. } => x.max(from),
+        ParamDomain::AtMost { to, .. } => x.min(to),
+        _ => x,
+    }
+}
+
+/// Whether `uv`, past `surface`'s domain, stands within `budget` (3-D) of the surface at the
+/// domain's nearest parameter.
+///
+/// Away from a pole that is the rule of a loop's joint ([`joint_off_pole`]): each
+/// direction's overshoot by its own speed at `uv`, summed, and the distance between the two
+/// lifted points. The second is the distance itself, so a speed that changes over the
+/// overshoot cannot hide one. Where the sum is over the budget the overshoot may still be
+/// within it (two that cancel): the enclosed displacement decides ([`displacement`]).
+///
+/// At a pole, a NURBS side collapsed within `budget` included, a direction may have no speed
+/// and any overshoot along it would pass: there the larger overshoot is taken by the larger
+/// speed.
+fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
+    let dom = surface.domain();
+    let over = outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
+    if !over.is_finite() {
+        return false;
+    }
+    let nearest = Point2::new(nearest_in(&dom.u, uv.x), nearest_in(&dom.v, uv.y));
+    let (su, sv) = speeds(surface, uv);
+    let by_larger = over * su.max(sv) <= budget;
+    let by_own = joint_off_pole(surface, uv, nearest, budget);
+    if by_larger && by_own {
+        return true;
+    }
+    let collapsed = match surface {
+        // a line not decided is taken as a pole
+        Surface::Nurbs(n) => n.collapse([nearest.x, nearest.y], budget) != Ok(Collapse::Neither),
+        _ => at_pole(surface, surface.point(uv), budget),
+    };
+    if collapsed {
+        return by_larger;
+    }
+    by_own || displacement(surface, nearest, uv).is_some_and(|d| d <= budget)
+}
+
+/// At least the distance between the surface's points at `from` and `to`: the length of
+/// `S_u du + S_v dv`, the partials enclosed over the box between them (the mean value form).
+/// `None` where they have no enclosure.
+fn displacement(surface: &Surface, from: Point2, to: Point2) -> Option<f64> {
+    let jet = surface.jet1_over(Extent2d::hull([from, to])?)?;
+    let du = Ivl::from(to.x) - Ivl::from(from.x);
+    let dv = Ivl::from(to.y) - Ivl::from(from.y);
+    let along = |a: Ivl, b: Ivl| a * du + b * dv;
+    let d = Vec3::new(
+        along(jet.su.x, jet.sv.x),
+        along(jet.su.y, jet.sv.y),
+        along(jet.su.z, jet.sv.z),
+    );
+    Some(d.norm().hi)
 }
 
 /// Every check on the selected edges, then the selected faces.
@@ -518,20 +587,16 @@ fn use_check(
             .map(|r| (r.point, reach(r.accuracy.as_ref(), res)))
     };
     let cause = |at: f64| (id, u.edge, u.sense, at);
-    let out = |uv: Point2| outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
     let off_domain = |uv: Point2, at: f64| -> Result<(), GeometryCause> {
-        let over = out(uv);
-        if over > 0.0 {
-            let (su, sv) = speeds(surface, uv);
-            if over.is_nan() || over * su.max(sv) > rb || !over.is_finite() {
-                let (face, edge, sense, at) = cause(at);
-                return Err(GeometryCause::OutsideDomain {
-                    face,
-                    edge,
-                    sense,
-                    at,
-                });
-            }
+        let off = outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
+        if off > 0.0 && !near_domain(surface, uv, rb) {
+            let (face, edge, sense, at) = cause(at);
+            return Err(GeometryCause::OutsideDomain {
+                face,
+                edge,
+                sense,
+                at,
+            });
         }
         Ok(())
     };
@@ -751,6 +816,84 @@ mod tests {
             dog_leg(&uv, 1.0, 1e-12, 1e-12).is_some(),
             passes_pole(&uv, 1.0, 1e-12).is_some(),
         )
+    }
+
+    /// The degree one patch on `c`: its corners at (0, 0), (0, 1), (1, 0) and (1, 1).
+    fn patch(c: [[f64; 3]; 4]) -> Surface {
+        let line = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = scx_nurbs_surface::Net::new(2, 2, c.to_vec()).unwrap();
+        let n = scx_nurbs_surface::NurbsSurface::new(line(), line(), net, None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// A flat patch 50 long in `u` and 2 in `v`, the budget 1e-5: an overshoot is off the
+    /// domain by its own direction's speed.
+    #[test]
+    fn an_overshoot_is_measured_by_its_own_directions_speed() {
+        let s = patch([
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [50.0, 0.0, 0.0],
+            [50.0, 2.0, 0.0],
+        ]);
+        let near = |u: f64, v: f64| near_domain(&s, Point2::new(u, v), 1e-5);
+        // 8e-6 along v, and the same parameters along u: 2e-4
+        assert!(near(0.5, 1.0 + 4e-6) && near(0.5, -4e-6));
+        assert!(!near(1.0 + 4e-6, 0.5) && !near(-4e-6, 0.5));
+        // just over and just under the budget, each way
+        assert!(!near(0.5, 1.0 + 5.1e-6) && !near(0.5, -5.1e-6));
+        assert!(near(0.5, 1.0 + 4.9e-6) && near(0.5, -4.9e-6));
+        assert!(!near(1.0 + 2.04e-7, 0.5) && !near(-2.04e-7, 0.5));
+        assert!(near(1.0 + 1.96e-7, 0.5) && near(-1.96e-7, 0.5));
+        assert!(!near(0.5, f64::INFINITY));
+    }
+
+    /// Both directions past the domain of a square patch, the budget 1e-5: 6e-6 each is
+    /// 8.5e-6 off it (the sum, 1.2e-5, is over); 8e-6 each is 1.13e-5 off it, which the
+    /// larger overshoot alone would take as 8e-6.
+    #[test]
+    fn two_overshoots_are_off_by_their_displacement() {
+        let s = patch([
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ]);
+        let near = |d: f64| near_domain(&s, Point2::new(1.0 + d, 1.0 + d), 1e-5);
+        assert!(near(4e-6) && near(6e-6) && !near(8e-6));
+        let d = displacement(
+            &s,
+            Point2::new(1.0, 1.0),
+            Point2::new(1.0 + 3e-6, 1.0 + 4e-6),
+        );
+        assert!((d.unwrap() - 5e-6).abs() < 1e-14);
+    }
+
+    /// At a pole the larger speed decides: a patch whose side `v = 0` is one point has no
+    /// speed along `u` there, and an overshoot of a half in `u` moves nothing, but is
+    /// outside.
+    #[test]
+    fn at_a_pole_the_larger_speed_decides() {
+        let o = [0.0; 3];
+        let s = patch([o, [0.0, 1.0, 0.0], o, [1.0, 1.0, 0.0]]);
+        let near = |u: f64, v: f64| near_domain(&s, Point2::new(u, v), 1e-5);
+        let (su, _) = speeds(&s, Point2::new(1.5, 0.0));
+        assert!(su <= 0.0);
+        assert!(!near(1.5, 0.0) && !near(1.0 + 1e-4, 0.0));
+        assert!(near(1.0 + 1e-6, 0.0));
+        // a sphere's: past the north pole by 1e-4 and by 1e-6
+        let ball = sphere();
+        let top = poles_at(&ball);
+        assert!(!near_domain(&ball, Point2::new(0.3, top + 1e-4), 1e-5));
+        assert!(near_domain(&ball, Point2::new(0.3, top + 1e-6), 1e-5));
+    }
+
+    /// The largest `v` of a sphere's domain: its north pole.
+    fn poles_at(s: &Surface) -> f64 {
+        match s.domain().v {
+            ParamDomain::Bounded(e) => e.max(),
+            _ => f64::NAN,
+        }
     }
 
     /// Two uses meeting at the origin of the world plane (speed 1). `a` ends there within
