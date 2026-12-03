@@ -416,7 +416,7 @@ fn walled(name: &'static str, w: &Nb) -> (Result<Vec<Branch>, SsiError>, u64) {
             assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
             t.branches
         }
-        other => panic!("{name}: {other:?}"),
+        other @ Answer::Closed(_) => panic!("{name}: {other:?}"),
     });
     (r, used)
 }

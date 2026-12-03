@@ -401,7 +401,7 @@ enum PieceOut {
 /// where it paused.
 fn trace_or_floors<'a>(
     cell: &Cell<'_, FieldRules<'_>>,
-    wk: Bounded,
+    wk: &Bounded,
     margins: impl Fn() -> Margins<'a>,
     budget: &mut Budget,
     stop: &Stop,
@@ -410,9 +410,9 @@ fn trace_or_floors<'a>(
     let first = trace.run(cell, SHARE, budget, stop);
     let paused = matches!(first, Ok(None));
     let floors = |budget: &mut Budget| {
-        valley::piece(&cell.uv, &cell.g, &wk, &margins(), budget, stop).map_err(Halt::Rule)
+        valley::piece(&cell.uv, &cell.g, wk, &margins(), budget, stop).map_err(Halt::Rule)
     };
-    let tried = paused && valley::likely(&cell.g, &wk, cell.rules.b.coincident);
+    let tried = paused && valley::likely(&cell.g, wk, cell.rules.b.coincident);
     if tried && let Some(f) = floors(budget)? {
         return Ok(PieceOut::Floors(f));
     }
@@ -2317,7 +2317,7 @@ pub(crate) fn trace(
             j,
             partners: piece.partners.clone(),
         };
-        let o = match trace_or_floors(&cell, wk, margins, budget, stop) {
+        let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
                 floors.extend(f);
