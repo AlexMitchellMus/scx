@@ -37,6 +37,7 @@ mod shell;
 mod smooth;
 mod surface;
 mod terms;
+mod thick_section;
 mod thicken;
 mod thin;
 

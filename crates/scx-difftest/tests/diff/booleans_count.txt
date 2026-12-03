@@ -310,7 +310,7 @@ sweeps/3191-revolve-cut-leaves-a-cone#6 built truth+pin pin=built
 sweeps/3505-extrude-the-flat-wall-of-a-sweep-with-a-corner#6 built truth+pin pin=built
 sweeps/3528-revolved-dome-cut-by-a-ball-on-its-seam#6 built truth+pin pin=built
 sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6 built truth+pin pin=built
-sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 unsupported ssi_pair pin=built
+sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built truth+pin pin=built
 sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built

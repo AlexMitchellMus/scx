@@ -21,7 +21,6 @@ pub use diff::*;
 
 const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
-    ("cell_grid", t_cell_grid::record),
     ("line_family", t_line_family::record),
     ("booleans", t_booleans::record),
     ("fillets", t_fillets::record),
@@ -31,7 +30,6 @@ const RECORDERS: &[(&str, fn())] = &[
     ("offset", t_offset_replay::record),
     ("p21", t_p21::record),
     ("seam", t_seam::record),
-    ("sheet", t_sheet::record),
     ("slice", t_slice::record),
     ("spline_fit", t_spline_fit::record),
     ("slice7", t_slice7::record),

@@ -250,7 +250,7 @@ impl Model {
         let edges = self.edges_at(i, pts)?;
         let ask = BlendAsk {
             edges,
-            size: *size,
+            size: size.clone(),
             section,
         };
         let b = self

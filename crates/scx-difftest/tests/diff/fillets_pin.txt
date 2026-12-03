@@ -1,4 +1,4 @@
-# pin ca720fa791dbd50fbadcda6916574ae11872b529 driver 3a6b6baa61b2dbdc
+# pin 5ef0aba802002972bf4d690a70a82b026808406c driver 3a6b6baa61b2dbdc
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -49,10 +49,10 @@
 1557-fillet-vertical-corners-after-bottom-rounds%233 b311c4c7bef913e7 built ok 40b7f72e0e7e0a00 ok
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5%233 8cf55798d417a01e built ok 40e57148f466b8b3 ok
 15768-fillet-ledge-concave-edge-beside-bore-r0-5%233 7edc5da3461c26d7 built ok 40e57148f466b8b3 ok
-15858-chamfer-spline-loft-larger-end-rim%234 92b7aca31e5535de built ok 40ec412d81df8915 ok
+15858-chamfer-spline-loft-larger-end-rim%234 92b7aca31e5535de built ok 40ec412d81df8917 ok
 15858-round-circle-loft-larger-end-rim%234 16c7b110f6489ac6 built ok 40ec510ac2e50e78 ok
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11%234 32260ef59ef6a6be built ok 40ec4efed974157b ok
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9%234 6fd0c543a09e25e4 built ok 40ec4b1f09104f42 ok
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11%234 32260ef59ef6a6be built ok 40ec4efed974157d ok
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9%234 6fd0c543a09e25e4 built ok 40ec4b1f09104f43 ok
 15858-round-spline-loft-equal-sections-rim%234 e0479c8a64cfd4f1 built ok 40e4aa4a766fe8bc ok
 15858-round-spline-loft-larger-end-rim%234 bfc299b8038a6a94 built ok 40ec4f763482e360 ok
 15934-round-cylinder-wall-edge-across-the-cylinders-split%235 cdc74d2b593e67e8 built ok 40a0fde5c5106cf1 ok

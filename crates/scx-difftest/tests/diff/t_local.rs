@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The local-operation outcome difftest (research 78 LO10): `scx-local`'s `move_faces`,
 //! `remove_faces`, `delete_faces`, `untrim` and `dome` on the same parts as the pin's
-//! `offset_faces`, `remove_faces`, `untrim_face` and `dome`, each judged against closed forms.
+//! `offset_faces`, `remove_faces` and `untrim_face`, each judged against closed forms. The
+//! pin's `dome` (and `delete_face`) is the app's, so those cases have no pin side.
 //!
 //! **Truth, not the other side.** Every case states its truths (`Want`):
 //! - volumes and areas of boxes, and a box with a face moved, a face removed or a boss deleted
@@ -423,16 +424,6 @@ mod pin_side {
             Err(e) => vec![("error", Err(pin_err(e)))],
         }
     }
-
-    pub fn pin_dome_top() -> Got {
-        let b = pin_block();
-        let o = b.to_record().expect("a record").1;
-        let f = pin_face(&b, &o, [15.0, 10.0, 10.0]);
-        match ops::dome::dome(&b, &o, f, 4.0, ops::dome::DomeShape::Elliptical, false) {
-            Ok(d) => pin_read(&d, VA),
-            Err(e) => vec![("error", Err(pin_err(e)))],
-        }
-    }
 }
 #[cfg(scx_pin_recorder)]
 use pin_side::*;
@@ -544,7 +535,9 @@ fn cases() -> Vec<Case> {
             wants: vec![both("volume", a * b * c + 2.0 / 3.0 * a * b * 4.0)],
             kind: Kind::Solid,
             scx: scx_dome_top,
-            pin: Ok(pin_call!(pin_dome_top())),
+            pin: Err(
+                "the pin's dome is the app's since the restructure (#25327), not in solidcore-ops",
+            ),
         },
         Case {
             name: "delete-boss",

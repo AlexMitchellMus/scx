@@ -66,7 +66,7 @@
 //!   not proved bounds, and say so in their `basis`.
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::interval::Ivl;
@@ -549,6 +549,24 @@ pub fn faces_cross_pairs(
 /// [`CheckError::Exhausted`] when the budget runs out in the structure part,
 /// [`CheckError::Cancelled`] when `cx.stop` is set. Neither says anything about the body.
 pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
+    check_proved(body, &[], cx, scope)
+}
+
+/// [`check`], taking what the body's builder proved of its uses (`PF107`): under
+/// [`Scope::Import`] and [`Scope::Stitched`], a use with no recorded bound whose pcurve,
+/// edge curve, interval and surface are exactly those of one of `proved`, with a bound
+/// within the zone, is taken as decided, as a recorded certificate is. Any other use is
+/// proved as [`check`] proves it.
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_proved(
+    body: &Brep,
+    proved: &[UseProof],
+    cx: &mut Cx<'_>,
+    scope: Scope,
+) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
     let uses: usize = body
@@ -567,7 +585,7 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
         })
         .collect();
     list.extend(shells.into_iter().map(|shell| Finding::NotSolid { shell }));
-    let found = gaps::run(body, scope, &mut budget, cx.stop)?;
+    let found = gaps::run(body, scope, proved, &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
     let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
     let order = radial::run(body, &mut budget, cx.stop)?;
