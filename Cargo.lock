@@ -662,6 +662,7 @@ dependencies = [
  "scx-algo",
  "scx-curve",
  "scx-num",
+ "scx-nurbs",
  "scx-testkit",
 ]
 

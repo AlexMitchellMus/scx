@@ -3,7 +3,9 @@
 //! `curve::conic_projection` tests): a circle in a plane tilted by `a` projects to the
 //! ellipse of semi-axes `r` and `r cos a`; parallel, edge-on and flipped planes are told
 //! apart; points map through world space; linear images coalesce to their whole extent; a
-//! circle's samples give its plane, and non-circles none.
+//! circle's samples give its plane, and non-circles none. Arcs
+//! and control splines project between planes (research 88 R10K2; the pin's
+//! `conic_projection` tests in kernel and ops).
 
 #![allow(
     missing_docs,
@@ -19,10 +21,13 @@
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::spline::Closure;
 use scx_planar::{
-    SketchImage, SketchProjectionError, circle_plane, coalesce_linear, line_or_point,
-    plane_relation, project_ellipse, project_points,
+    ControlSpline, Seg2, SketchImage, SketchPiece, SketchProjectionError, circle_plane,
+    classify_control, classify_pieces, coalesce_linear, line_or_point, one_arc_chain,
+    plane_relation, project_arcs, project_beziers, project_ellipse, project_fit, project_points,
 };
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 fn xy(z: f64) -> Frame {
     Frame::new(
@@ -159,7 +164,7 @@ fn circle_samples_give_its_plane() {
         f.origin() + Vec3::from(f.x()) * (4.0 * t.cos()) + Vec3::from(f.y()) * (4.0 * t.sin())
     };
     // An open arc and a closed run.
-    for (n, turn) in [(9usize, 2.0), (13, std::f64::consts::TAU)] {
+    for (n, turn) in [(9usize, 2.0), (13, TAU)] {
         let s: Vec<Point3> = (0..n)
             .map(|k| on(turn * k as f64 / (n - 1) as f64))
             .collect();
@@ -175,4 +180,231 @@ fn circle_samples_give_its_plane() {
     assert_eq!(circle_plane(&s[..3]), None);
     let line: Vec<Point3> = (0..5).map(|k| Point3::new(k as f64, 0.0, 0.0)).collect();
     assert_eq!(circle_plane(&line), None);
+}
+
+fn frame(o: [f64; 3], x: [f64; 3], y: [f64; 3]) -> Frame {
+    let (x, y) = (Vec3::new(x[0], x[1], x[2]), Vec3::new(y[0], y[1], y[2]));
+    Frame::new(Point3::new(o[0], o[1], o[2]), x.cross(y), x).unwrap()
+}
+
+#[test]
+fn a_short_certified_arc_far_from_the_origin_keeps_its_selected_sweep() {
+    let source = frame([1e6, 0., 0.], [1., 0., 0.], [0., 1., 0.]);
+    let target = frame([1e6, 0., 0.], [0.8, 0., 0.6], [0., 1., 0.]);
+    let arc = Seg2::Arc {
+        centre: Point2::new(0., 0.),
+        radius: 1.,
+        start: 0.,
+        sweep: 0.0005,
+    };
+    let projected = project_arcs(&source, &target, &[arc], 1e9)
+        .unwrap()
+        .unwrap();
+    assert_eq!(projected.len(), 1);
+    let points = match &projected[0] {
+        SketchImage::Segment(Seg2::Conic { a, apex, b, .. }) => vec![*a, *apex, *b],
+        SketchImage::Spline { curve, .. } => curve
+            .points()
+            .iter()
+            .map(|p| Point2::new(p[0], p[1]))
+            .collect(),
+        SketchImage::Line(a, b) => vec![*a, *b],
+        other => panic!("a tiny selected arc must not become a full ellipse: {other:?}"),
+    };
+    let expected = |t: f64| {
+        let w =
+            source.origin() + Vec3::from(source.x()) * t.cos() + Vec3::from(source.y()) * t.sin();
+        let d = w - target.origin();
+        Point2::new(d.dot(Vec3::from(target.x())), d.dot(Vec3::from(target.y())))
+    };
+    assert!(points.first().unwrap().distance(expected(0.)) < 1e-7);
+    assert!(points.last().unwrap().distance(expected(0.0005)) < 1e-7);
+    assert!(points.iter().all(|p| p.distance(expected(0.)) < 0.001));
+}
+
+#[test]
+fn a_full_certified_circle_projects_to_an_ellipse() {
+    let source = frame([0., 0., 0.], [1., 0., 0.], [0., 1., 0.]);
+    let target = frame([0., 0., 0.], [0.8, 0., 0.6], [0., 1., 0.]);
+    let arc = Seg2::Arc {
+        centre: Point2::new(0., 0.),
+        radius: 5.,
+        start: 0.,
+        sweep: TAU,
+    };
+    let projected = project_arcs(&source, &target, &[arc], 1e9)
+        .unwrap()
+        .unwrap();
+    let [
+        SketchImage::Ellipse {
+            centre,
+            major,
+            minor,
+        },
+    ] = projected.as_slice()
+    else {
+        panic!("{projected:?}");
+    };
+    assert_eq!(*centre, Point2::new(0., 0.));
+    assert!((major.distance(*centre) - 5.).abs() < 1e-14);
+    assert!((minor - 4.).abs() < 1e-14);
+}
+
+#[test]
+fn representability_is_checked_before_a_projection_is_stored() {
+    let pts = [Point2::new(1e10, 0.), Point2::new(1e10, 5.)];
+    let got = classify_control(
+        ControlSpline::Uniform {
+            points: &pts,
+            degree: 1,
+        },
+        1e10,
+        true,
+        1e9,
+    );
+    assert_eq!(got, Err(SketchProjectionError::OutOfRange));
+}
+
+fn half(start: f64) -> Seg2 {
+    Seg2::Arc {
+        centre: Point2::new(-35.0, 0.0),
+        radius: 6.0,
+        start,
+        sweep: PI,
+    }
+}
+
+/// A plane tilted 45 degrees about x, so a circle on XY is seen as an ellipse.
+fn tilted45() -> Frame {
+    frame([0.; 3], [1., 0., 0.], [0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2])
+}
+
+#[test]
+fn two_identical_semicircles_are_not_a_full_circle() {
+    assert!(!one_arc_chain(&[half(0.0), half(0.0)]));
+    let got = project_arcs(&xy(0.), &tilted45(), &[half(0.0), half(0.0)], 1e6).unwrap();
+    assert!(got.is_none(), "{got:?}");
+    let gap = project_arcs(&xy(0.), &tilted45(), &[half(0.0), half(PI + 0.1)], 1e6).unwrap();
+    assert!(gap.is_none(), "{gap:?}");
+    assert!(!one_arc_chain(&[]));
+    assert!(!one_arc_chain(&[Seg2::Line {
+        a: Point2::new(0., 0.),
+        b: Point2::new(1., 0.)
+    }]));
+}
+
+#[test]
+fn two_halves_end_to_end_are_the_whole_circle() {
+    let got = project_arcs(&xy(0.), &tilted45(), &[half(0.0), half(PI)], 1e6).unwrap();
+    assert!(
+        matches!(got.as_deref(), Some([SketchImage::Ellipse { .. }])),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_circle_seen_edge_on_is_its_whole_diameter() {
+    let xz = frame([0.; 3], [1., 0., 0.], [0., 0., 1.]);
+    let got = project_arcs(&xy(0.), &xz, &[half(0.0), half(PI)], 1e6).unwrap();
+    let Some([SketchImage::Line(a, b)]) = got.as_deref() else {
+        panic!("{got:?}");
+    };
+    let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+    assert!(
+        (lo + 41.0).abs() < 1e-9 && (hi + 29.0).abs() < 1e-9,
+        "{a:?} {b:?}"
+    );
+    assert!(a.y.abs() < 1e-9 && b.y.abs() < 1e-9, "{a:?} {b:?}");
+}
+
+#[test]
+fn control_splines_project_and_collapse_edge_on() {
+    let piece = [
+        Point2::new(0., 0.),
+        Point2::new(1., 2.),
+        Point2::new(3., -1.),
+        Point2::new(4., 0.),
+    ];
+    // Parallel planes keep the spline; edge-on, its controls fall on one line.
+    let kept = project_beziers(&xy(0.), &xy(3.), &[piece], true, 1e9).unwrap();
+    let [SketchImage::Spline { curve, uniform }] = kept.as_slice() else {
+        panic!("{kept:?}");
+    };
+    assert_eq!(*uniform, Some(3));
+    assert_eq!(curve.points()[1], [1., 2.]);
+    let xz = frame([0.; 3], [1., 0., 0.], [0., 0., 1.]);
+    let flat = project_beziers(&xy(0.), &xz, &[piece], true, 1e9).unwrap();
+    let [SketchImage::Line(a, b)] = flat.as_slice() else {
+        panic!("{flat:?}");
+    };
+    assert!(a.x <= 0. && b.x >= 4. && b.x < 4. + 1e-9, "{a:?} {b:?}");
+    let fit = [
+        Point2::new(0., 0.),
+        Point2::new(1., 1.),
+        Point2::new(2., 0.),
+        Point2::new(3., 1.),
+    ];
+    let kept = project_fit(&xy(0.), &xy(1.), &fit, Closure::Open, 500, true, 1e9).unwrap();
+    assert!(matches!(
+        kept.as_slice(),
+        [SketchImage::Spline { uniform: None, .. }]
+    ));
+    let pieces = [
+        SketchPiece::Seg(Seg2::Line {
+            a: Point2::new(0., 0.),
+            b: Point2::new(1., 0.),
+        }),
+        SketchPiece::Seg(Seg2::Cubic {
+            p0: Point2::new(1., 0.),
+            p1: Point2::new(2., 0.),
+            p2: Point2::new(3., 0.),
+            p3: Point2::new(4., 0.),
+        }),
+    ];
+    let joined = classify_pieces(&xy(0.), &pieces, 500, 1e9).unwrap();
+    assert!(
+        matches!(joined.as_slice(), [SketchImage::Line(..)]),
+        "{joined:?}"
+    );
+}
+
+#[test]
+fn a_native_spline_loses_its_joint_copies_and_keeps_its_ends() {
+    let points: Vec<Point2> = (0..7)
+        .map(|i| Point2::new(i as f64, (i as f64 * 0.9).sin()))
+        .collect();
+    let plain = scx_planar::control_spline::uniform_spline(&points, 3).unwrap();
+    // Two more copies of an interior knot: the same curve, two more controls.
+    let u = plain.knot_vector().knots()[5];
+    let padded = plain.insert_knot(u, 2).unwrap();
+    assert_eq!(padded.points().len(), plain.points().len() + 2);
+    let got = classify_pieces(&xy(0.), &[SketchPiece::Spline(padded.clone())], 500, 1e9).unwrap();
+    let [
+        SketchImage::Spline {
+            curve,
+            uniform: None,
+        },
+    ] = got.as_slice()
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(curve.points().len(), plain.points().len());
+    assert_eq!(curve.points().first(), plain.points().first());
+    assert_eq!(curve.points().last(), plain.points().last());
+    // A rational spline is kept as it is.
+    let w = vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let rational = scx_nurbs::NurbsCurve::new(
+        padded.knot_vector().clone(),
+        padded.points().to_vec(),
+        Some(w),
+    )
+    .unwrap();
+    let got = classify_pieces(&xy(0.), &[SketchPiece::Spline(rational)], 500, 1e9).unwrap();
+    let [SketchImage::Spline { curve, .. }] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    assert_eq!(curve.points().len(), padded.points().len());
+    // A limit cuts it.
+    let got = classify_pieces(&xy(0.), &[SketchPiece::Spline(padded)], 4, 1e9).unwrap();
+    assert!(got.len() > 1);
 }
