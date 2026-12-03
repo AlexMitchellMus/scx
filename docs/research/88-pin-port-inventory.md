@@ -10826,3 +10826,94 @@ PF611's target (the pin's #23785: the closed shell of the cut ball r 1200), the 
 | shell of the cut ball, hole near the rim | 414.00G | 29.70G | 0.072 | 75.1G |
 
 **Checks.** fmt; clippy `-p scx-surface --all-targets -D warnings`; nextest scx-surface (740 passed, 3 skipped) and scx-boolean (569 passed, 11 skipped); the difftests above pass; xtask lint passed. No error type, setter or out-param added; no Owed tag.
+
+## PF711 as built (12-03)
+
+Two blends whose rails cross on a face they share, away from any vertex, built a wrong body. They are now refused.
+
+**Cause.** `touch::meetings` took a crossing for a touch. `touch_knots` split both rails at one new vertex there, and the body was written with faces that run through each other. The room check (`room.rs`) does not see it: it skips face pairs that share a vertex, and the split had given them one.
+
+**Did LP1-NG7 cause it?** For one case of the 14. `touch.rs` came with LP1-NG7, so the 14 were run on main just before it (a5e6474d2): 13 already built wrong there, and chamfers of 2 on two hole rims 9.5 apart were refused there (`blend_breaks_through`). LP1-NG7 turned that refusal into a wrong body. Why the room check let the other 13 through before is read from its code, not measured.
+
+**Built.** scx-blend `touch.rs`: a pair of rails that comes within the split's own reach (`4 tol + bound`, about 4e-5 mm) is judged before it is split. `crosses` reads the signed offset of one rail across the other in the support, at every sample near it, at the least offset between samples, and at the last point of each stretch that still has a foot on the other rail. Rails that lie further than the reach on both sides cross: `InsertError::BandsCross { edges, face, at }`, `blend_bands_cross`, a refusal. Nothing is written before it.
+
+- **The whole overlap, not one meeting.** `meet` takes one meeting per pair, and [3,9,3] on two edges of a cube crosses twice, so the one meeting settles nothing and is not used. The sign change is looked for along every stretch.
+- **Both ways.** Each rail is judged across the other. A rail that ends just past a slanted one shows it only at its own end.
+- **Sizes that scale** go on to `refit` and come back as `blend_too_large` with the largest size that builds. Laws keep `blend_bands_cross`.
+- **Rails that share an end (PF785, PF760).** PF760 drops a pair whose nearest samples are an end of both, which would hide a crossing further in. `returns` still has such a pair judged where the rails close up again past the end, or leave it nearly along each other. This is tested on rails only: no body was found that reaches it. Laws that meet at a corner and a two-arc leaf are refused at the corner, and a dumbbell of cubics by `plan_trace`, on main too. The touch half of PF785 stays open.
+
+**Moved.** The 14 wrong bodies are refused; each clear partner still builds.
+
+| body | wrong on main, refused now | exact fit / found | builds |
+|---|---|---|---|
+| two hole rims of 3, rounds 2 | 9.99 apart | 1.995 / 1.994975 | 10.1, 12 |
+| the same | 9.5 apart | 1.75 / 1.74998 | |
+| the same, chamfers 2 | 9.5 apart | 1.75 / 1.74998 | 10.1 |
+| boss of 3 by an edge, rounds 2 | 6.99 from the edge | 1.995 / 1.994975 | 7.1, 8 |
+| the same | 6 from the edge | 1.5 / 1.49998 | |
+| the same, chamfers 2 | 6 from the edge | 1.5 / 1.49998 | 7.1 |
+| the same, round 2 and law [1, 8/3, 1] on the edge | 6 from the edge | `blend_bands_cross` | 7.1 |
+| cube of 10, law [3, m, 3] on two edges | m 7.001, 7.1, 9 | `blend_bands_cross` | m 6.9, 6.999 |
+| the same, chords | m 9 | `blend_bands_cross` | m 6.9 |
+| cube of 10, law [3, 9, 3] and a round | 4.5 | `blend_bands_cross` | 3.5 |
+| face tapering 14 to 6, laws [2, m, 2] | m 10 | `blend_bands_cross` | m 5 |
+| cylinder of 10, laws [1, m, 1] | m 10 | `blend_bands_cross` | m 4, 6, 8 |
+
+Three refusals of laws changed name, from `blend_trim` to `blend_bands_cross`.
+
+**Either side of the touch**, in reaches of 4e-5 mm. Rounds 2 on two hole rims, rounds 2 on a boss and an edge, laws on two edges of a cube; each built body removes what its blends remove alone.
+
+| reaches clear | main | branch |
+|---|---|---|
+| -5, -2, -1 | all three build | all three refused |
+| -0.5, 0 | all three build | the same |
+| +0.5 | hole rims refused `blend_too_large`, the others build | the same |
+| +1, +2, +5 | all three build | the same |
+
+The volume cannot tell a wrong body here: faces that run through each other count the overlap twice, so it reads what the blends remove alone (the boss with the law reads the same at 6 and at 7.1). Nor do the checks (PF776). So between -1 and +1 a built body is right only to the reach, within which the two rails are one vertex. At -0.5 the touch is put at one of the two crossings: PF575, open.
+
+**Tests.** `scx-blend/tests/bands_cross.rs` (13): the 14 cases with their clear partners, against closed forms where there is one; the sweep; the pin's tests below. Two unit tests of rails in `touch.rs`: `rails_that_share_an_end_cross_where_they_meet_again_inside`, `a_rail_that_ends_past_another_crosses_it`.
+
+| pin test | |
+|---|---|
+| WR-542, hole rims far apart, hole rims whose bands overlap | ported |
+| #1073, the post's upright edges | ported |
+| #18178 `chamfers_crossing_at_a_ring_corner_...` | ported; **0.8 builds right where the pin refuses**: 18732.785533399707 against 18732.785533399714 by hand |
+| #871 `overlapping_rounds_are_refused_...` | ported; **r 1 builds right where the pin refuses**: 3839.9128042871203 against 3839.9128042871193 |
+| #21417, both tests of a narrow land | ported; a land as good as parallel is refused by `blend_breaks_through`, `blend_corner` or `blend_unrolled`, without the pin's fit, as on main. At skew 1 the fit is now given (0.49845, exactly 0.498466) |
+| #18563 rails crossing past their edges' ends on a sphere | covered by `pin_move_pm1_3cbd.rs` |
+| #24996 rounds either side of a notch | covered by `pin_fixes_ng11.rs` |
+| #16729 a round ending at a crease | not ported: scx refuses its first round alone (`blend_unrolled`, BL16), on main too |
+| #21749, both tests of a tab corner | not ported: scx refuses the outline alone at r 1.4 (`blend_too_large`, fits 0.358), on main too |
+
+The two bodies scx builds and the pin refuses go through the crease trim, not this check, and build the same on main. The last two rows are parity gaps, in the test gaps list.
+
+**Cost.** User instructions on one pinned core, main 2df113ac7 against the branch at a24789f4b. Main ccc3c6b2e was merged after that; the branch's own patch to the crates is the same on both. The op alone, in millions (pin: the pin's op on the same body):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| hole rims, r 2, 12 apart | 7.535 | 7.535 | 309.728 |
+| hole rims, r 2, 10.1 apart | 9.372 | 9.372 | 309.738 |
+| hole rims, chamfers 2, 10.1 apart | 9.283 | 9.283 | 211.525 |
+| boss and edge, r 2, 8 | 5.498 | 5.497 | 118.621 |
+| boss and edge, r 2, 7.1 | 5.505 | 5.503 | 118.705 |
+| boss and edge, chamfers 2, 7.1 | 62.929 | 62.928 | 77.490 |
+| two laws to 6.9 | 881.586 | 881.377 | 6544.641 |
+| two chord laws to 6.9 | 158.249 | 158.142 | 882.505 |
+| chamfers 4.9 on the cube | 111.562 | 111.559 | 49.449 |
+| two laws to 7.1 | 894.159, wrong | 780.229, refused | 3727.880, refused |
+| two laws crossing twice | 1912.681, wrong | 876.359, refused | 258808.689, refused |
+| hole rims, r 2, 9.5 apart | 9.906, wrong | 101.788, refused | 7136.614, refused |
+| hole rims, chamfers 2, 9.5 apart | 9.792, wrong | 150.431, refused | 7099.571, refused |
+| boss and edge, r 2, 6 | 5.799, wrong | 43.282, refused | 3440.383, refused |
+| chamfers 6 on the cube | 2117.993, refused | 2117.950, refused | 28.227, refused |
+
+The nine cases that build are flat or cheaper. The constant-size refusals cost 7 to 15 times main's wrong build, because `refit` searches for the size that fits; they are about 2% of the pin's refusal or less. The two chamfer pairs on the cube cost 2.3 and 75 times the pin's, on main as here.
+
+Over the corpora no case changed status. blend_replay (295 cases) is +0.003% in total and +0.30% at worst. Fillets (332) are +0.005% in total, and +0.446% at worst among the 157 cases above 200M. Below that, 92 fillet cases read more than 0.5% higher, up to 2.44%, which is at most about 1M each. That figure subtracts the harness's own start, which reads 0.6M lower in the branch's binary; before subtracting, the two worst cases I reran are +0.2M and +0.4M. I did not trace that remainder to a function. The op alone on one edge (rim, hole, boss and straight edge, rounds and chamfers) is flat, from −0.08% to 0.00%, so it isn't the new check. The booleans, which don't call it, show the same spread (21 cases over 0.5%, up to 2.49%). The scx-blend tests without the new ones are −0.010%.
+
+**Ledger.** `geometry_bands_clear_other_rails`, `refuse_overlapping_bands` and the rows around them said "replaced" by the room check; they now name `scx_blend::touch::meetings`, four as ported and four as replaced. `band_pairs_sampled` stays unmapped. The `round_room` rows stay partial, for PF776.
+
+**Open.** PF776: no check tests a face's loops against each other or themselves; `contract` passes 12 of the 14 wrong bodies and is undecided on two, and `Scope::Full` calls the boss with chamfers at 6 clean. PF575 and the touch half of PF785, above.
+
+**Checks.** On the merge with main ccc3c6b2e: scx-blend's tests, clippy (scx-blend, scx-difftest, scx-record), `fillets_corpus_progress`, `blend_replay_progress`, fmt, `cargo xtask lint` and `pin-ledger --check`.
