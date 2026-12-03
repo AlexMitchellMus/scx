@@ -19,6 +19,8 @@
 //!
 //! - [`span_tree`]: a curve's knot spans in a hierarchy of control-point boxes, built once
 //!   per curve ([`NurbsCurve::span_tree`]), for searches that reach only the spans they need;
+//! - [`step`]: whether a derivative steps at a knot, or only the representation has one there
+//!   ([`NurbsCurve::steps`]);
 //! - [`fit`]: parameterisations, knot vectors, interpolation with end conditions and
 //!   least squares, on banded solves (FT2).
 //!
@@ -51,6 +53,7 @@ mod removal;
 mod reverse;
 mod run_tree;
 pub mod span_tree;
+pub mod step;
 mod trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};

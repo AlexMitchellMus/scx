@@ -1,7 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Tangent curves on the field path (research 73 row `SM6b`, §38): a net piece whose trace
-//! refuses, where the surfaces run tangent (a contact of order 2 along a curve), is cut
-//! into valley squares and squares with no exact zero.
+//! refuses or runs long, where the surfaces run tangent (a contact of order 2 along a curve),
+//! is cut into valley squares and squares with no exact zero.
+//!
+//! The proof does not lean on the trace: it holds whether the trace was refused, or only
+//! paused (row `PF692`). Along the floor `|g| < coincident W^k`, so the floor is within the
+//! tolerance of the field side; the columns' least value is above `-coincident W^k`, so in a
+//! valley square the net side passes the field side by no more than the tolerance; and no
+//! exact zero lies outside the band about the floor given below. Two crossings may lie inside
+//! that band: they are a contact here, the surfaces between them being within the tolerance.
 //!
 //! In a *valley square* one second partial of `sigma g` (say `g_dd`, `d` the square's
 //! second parameter after orienting it) is proved at least `lambda > 0`, and
@@ -81,6 +88,10 @@ const MAX_DEPTH: u32 = 14;
 
 /// The most chords a valley square's floor is cut into before the square is split.
 const MAX_CHORDS: usize = 256;
+
+/// The bisection steps of a column's least point in [`likely`]: its value there is off by the
+/// square of the step.
+const LIKELY_STEPS: usize = 24;
 
 /// The bisection steps of a floor vertex.
 const ROOT_STEPS: usize = 64;
@@ -242,10 +253,34 @@ pub(super) fn piece(
             }
         }
     }
-    // The piece's trace refused it, so something in it is within the coincidence: a piece
-    // with no floor of its own and none beside it (a near miss, the surfaces within the
-    // coincidence but apart) stays refused.
+    // A piece with no floor of its own and none beside it is left to its trace.
     Ok((!floors.is_empty() || shoulders).then_some(floors))
+}
+
+/// Whether the piece with field `g` (weights `wk`) may hold one floor from side to side:
+/// the least value of three of its columns (the two ends and the middle), or rows, within
+/// the coincidence. It only says whether [`piece`] is worth trying before the trace is done;
+/// it proves nothing.
+pub(super) fn likely(g: &Bounded, wk: &Bounded, coincident: f64) -> bool {
+    let cw = coincident * range(wk).lo;
+    let across = |g: &Bounded| {
+        let h = g.deriv_v();
+        [0.0, 0.5, 1.0].iter().all(|&u| {
+            let (c, hc) = (at_first(&g.f, u), at_first(&h.f, u));
+            let rising = eval1(&hc, 1.0) > eval1(&hc, 0.0);
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for _ in 0..LIKELY_STEPS {
+                let mid = 0.5 * (lo + hi);
+                if (eval1(&hc, mid) < 0.0) == rising {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            eval1(&c, 0.5 * (lo + hi)).abs() < cw
+        })
+    };
+    across(g) || transpose(g).is_some_and(|g| across(&g))
 }
 
 /// The square's extent in the net side's uv.
