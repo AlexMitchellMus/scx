@@ -9787,3 +9787,5 @@ No case is over the case-cost threshold. The refused case was 1.145 before the c
 - The touch search is sampled. It claims no bound, so it carries no Owed tag. It finds one meeting per pair: rails that cross twice overlap, and room refuses that.
 - PF575: the pin's third gap, the bands overlapping by 1e-5, is not built yet. The meeting is put at the nearest point, which there is one of the two crossings, about 0.01 from the touch. The middle of the run within reach fixes that case but moved the seam-at-the-touch case off the touch; it was backed out.
 - NG10 has no truth test of its own yet (planned: a stadium hollow with a 2 mm wall; r 7 refused `blend_breaks_through`, r 5 built, Pappus).
+
+**Checks** (after the last merge of main): fmt; clippy on the workspace, all targets; nextest on scx-blend (435 passed); difftest fillets and blend_replay pass; xtask lint; pin-ledger check. The costs above are from before that merge.
