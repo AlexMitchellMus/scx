@@ -25,7 +25,8 @@
 //!   parameter step `s` deviates by at most `M2 s² / 8`. A piece is bisected while that
 //!   lowers its count. Neighbours across a knot that need one segment each become one
 //!   while the knots' own jumps of `C'` leave it inside the bounds ([`across`]), so a curve
-//!   of many short spans is not sampled at each of its knots.
+//!   of many short spans is not sampled at each of its knots. A cubic's spans are merged
+//!   first where that hardly moves it, the bounds charged the difference ([`nurbs`]).
 //!
 //! **A face's need** is a longest segment `L_f = 0.8 sqrt(3) sqrt(c (2ρ − c))` (and
 //! `angle / κ_f` when a turning bound is set), `ρ = 1/κ_f` the face's least radius of
@@ -56,7 +57,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
-use crate::grid::{self, Grid};
+use crate::grid::{self, Grid, Grids};
 use crate::spec::{Ask, TessSpec};
 
 /// The most segments one edge may have: what a mesh's `u32` indices leave room for, with
@@ -144,7 +145,7 @@ pub fn sample_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
-    sample_edge_for(edge, spec, |_| true, budget, stop)
+    sample_edge_for(edge, spec, |_| true, None, budget, stop)
 }
 
 /// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need.
@@ -152,6 +153,7 @@ pub(crate) fn sample_edge_for(
     edge: Edge<'_>,
     spec: &TessSpec,
     meshed: impl Fn(FaceId) -> bool,
+    grids: Option<&Grids>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
@@ -169,7 +171,14 @@ pub(crate) fn sample_edge_for(
             Err(kind) => {
                 // A NURBS face: its segments short enough in its scaled `uv` for a triangle
                 // on them to pass (crate::grid).
-                let grid = Grid::of(u.face(), spec).ok_or_else(|| {
+                let own;
+                let grid = if let Some(g) = grids {
+                    g.of(u.face(), spec)
+                } else {
+                    own = Grid::of(u.face(), spec);
+                    own.as_ref()
+                };
+                let grid = grid.ok_or_else(|| {
                     TessError::Unsupported(TessUnsupported::FaceKind {
                         face: u.face().id(),
                         kind,
@@ -177,7 +186,7 @@ pub(crate) fn sample_edge_for(
                 })?;
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
-                    param_step = param_step.min(grid::step(&grid, curve, lo, hi));
+                    param_step = param_step.min(grid::step(grid, curve, lo, hi));
                     // A crossing not proved found could leave a triangle across the
                     // crease, where neither bound is proved: the face is refused here,
                     // before any of it is meshed.
@@ -201,6 +210,7 @@ pub(crate) fn sample_edge_for(
         angle: spec.angle(),
         floor: spec.angle_floor().map_or(0.0, Length::mm),
         edge_length: spec.edge_length().map(Length::mm),
+        slope: 0.0,
         face_len,
         param_step,
         least: if start == end { 3 } else { 2 },
@@ -467,6 +477,9 @@ struct Need {
     /// for none. A NURBS edge keeps `angle` everywhere.
     floor: f64,
     edge_length: Option<f64>,
+    /// How far `C'` lies from that of the curve the bounds read (a NURBS edge's, its spans
+    /// merged).
+    slope: f64,
     face_len: f64,
     /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
     param_step: f64,
@@ -719,7 +732,41 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
 /// needs no more segments than its parts apart. Inside one knot span the curve is twice
 /// differentiable and the chord's `M2 s² / 8` holds; a segment runs over knots only where
 /// [`across`] proves it with their jumps.
+///
+/// A cubic's spans are merged first where that keeps it within a small share of the chord
+/// ([`NurbsCurve::coarsened`]), and the bounds read the merged curve: its samples are the
+/// curve's own, so a chord is within the merged curve's sag and twice the gap of the curve, a
+/// length is longer by the slopes' difference, and two tangents lie at most twice the two
+/// curves' tilt further apart.
 fn nurbs(
+    edge: EdgeId,
+    curve: &NurbsCurve<3>,
+    lo: f64,
+    hi: f64,
+    need: &Need,
+    budget: &mut Budget,
+) -> Result<Plan, TessError> {
+    if let Some(c) = curve.coarsened(grid::MERGE * need.chord) {
+        let read = Need {
+            chord: need.chord - 2.0 * c.gap,
+            slope: c.slope,
+            breaks: Vec::new(),
+            ..*need
+        };
+        let plan = spans(edge, &c.shape, lo, hi, &read, budget).map(|mut plan| {
+            plan.chord += 2.0 * c.gap;
+            plan
+        });
+        // Where the merged curve's tangent may stop, the curve's own bounds can still hold.
+        if !matches!(plan, Err(TessError::Unsupported(_))) {
+            return plan;
+        }
+    }
+    spans(edge, curve, lo, hi, need, budget)
+}
+
+/// [`nurbs`] on `curve`, its own or the merged one.
+fn spans(
     edge: EdgeId,
     curve: &NurbsCurve<3>,
     lo: f64,
@@ -799,6 +846,9 @@ fn sag(m2: f64, kink: f64, h: f64) -> f64 {
     m2 * h * h / 8.0 + 0.25 * h * kink
 }
 
+/// The most of the angle bound a merged curve's tangents may lie from the curve's.
+const TILT: f64 = 1.0 / 16.0;
+
 /// Enclosures of a NURBS curve's derivatives over `[lo, hi]`.
 #[derive(Debug, Clone, Copy)]
 struct Bound {
@@ -826,16 +876,28 @@ impl Bound {
     /// they bound none (an enclosure that is not finite, or a turning bound asked of a speed
     /// that may vanish).
     fn raw(&self, need: &Need) -> f64 {
-        let (m1, m2) = (self.m1, self.m2);
+        let (m1, m2) = (self.m1 + need.slope, self.m2);
         if !(m1.is_finite() && m2.is_finite()) {
             return f64::INFINITY;
         }
+        // Each tangent within `tilt` of the curve's own: no bound where that takes much of
+        // the angle.
+        let angle = match need.angle {
+            Some(a) if need.slope > 0.0 => {
+                let tilt = need.slope / self.least_speed * HALF_PI * ROUNDING;
+                if tilt.partial_cmp(&(TILT * a)) != Some(core::cmp::Ordering::Less) {
+                    return f64::INFINITY;
+                }
+                Some(a - 2.0 * tilt)
+            }
+            a => a,
+        };
         let h = self.hi - self.lo;
         if self.kink > 0.0 {
             let most = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
             let one = sag(m2, self.kink, h) <= need.chord
                 && h * m1 <= most
-                && need.angle.is_none_or(|a| self.turn <= a);
+                && angle.is_none_or(|a| self.turn <= a);
             return if one { 1.0 } else { f64::INFINITY };
         }
         // A tangent turns by at most `|C''| / |C'|` per unit of parameter; where the speed
@@ -856,7 +918,7 @@ impl Bound {
         if let Some(l) = need.edge_length {
             k = k.max(h * m1 / l);
         }
-        if let Some(angle) = need.angle {
+        if let Some(angle) = angle {
             k = k.max(turn(angle));
         }
         k
@@ -1127,6 +1189,7 @@ mod tests {
             angle: None,
             floor: 0.0,
             edge_length: None,
+            slope: 0.0,
             face_len: f64::INFINITY,
             param_step: f64::INFINITY,
             breaks: Vec::new(),
