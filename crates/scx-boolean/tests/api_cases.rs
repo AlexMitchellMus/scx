@@ -704,12 +704,9 @@ fn a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(strict: bool) {
     log.expect(&WALL_REFUSED, strict);
 }
 
-/// At radius 1 and `d` 5e-6 a new loop of the union needs a fitted pcurve in both orders;
-/// the other eight unions are built.
-const WALL_REFUSED: [&str; 2] = [
-    "r 1 d 5e-6 box first Union: no_exact_pcurve",
-    "r 1 d 5e-6 cylinder first Union: no_exact_pcurve",
-];
+/// All ten unions are built. At radius 1 and `d` 5e-6 a new loop's line, off the wall, has
+/// its projection's exact pcurve (a ruling) where a fit aimed at half the zone missed (PF46).
+const WALL_REFUSED: [&str; 0] = [];
 
 /// Strict only: no defect is left, so the strict run asserts all a lenient twin did (the
 /// lenient twin was dropped, XT12).
