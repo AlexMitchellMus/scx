@@ -443,6 +443,15 @@ pub enum Stop {
     Corner(usize),
 }
 
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At(u) => write!(f, "the fraction {u} of the path"),
+            Self::Corner(j) => write!(f, "the mitre of corner {j}"),
+        }
+    }
+}
+
 /// A station: a point of the path, its tangent and the rotation of the frame from the
 /// path's start.
 #[derive(Debug, Clone, Copy, PartialEq)]

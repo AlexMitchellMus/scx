@@ -99,7 +99,7 @@ impl core::fmt::Display for FilletRefusal {
                 f,
                 "both lines' ends at the corner are fixed, each by its own coordinates ({first} and {second})"
             ),
-            Self::Corner(why) => write!(f, "no round of that radius: {why:?}"),
+            Self::Corner(why) => write!(f, "no round of that radius: {why}"),
         }
     }
 }
