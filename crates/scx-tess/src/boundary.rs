@@ -1,0 +1,453 @@
+// Written for solidcorex. Apache-2.0.
+//! Planar faces whose edges' polylines do not bound a region though the edges do, mended on the
+//! polylines alone, after a face was refused and before any is meshed again.
+//!
+//! Each edge is sampled to its own chord, apart from the others of its face. Two faults come of
+//! it:
+//!
+//! - **A near miss.** Two curves run closer than their chords sag, and the chords cross. Both
+//!   segments are cut on their curves at the crossing (the pin's `untangle`), at most
+//!   [`MEND_ROUNDS`] times over. A pair is cut only where the two pieces of curve are proved
+//!   at least the body's zone apart ([`Curve::proved_apart`]): edges that cross stay refused,
+//!   however fine their chords.
+//! - **A spike of no width.** One straight edge runs back along another, its end vertex inside
+//!   the other, which has no point there. The vertex goes into the other's polyline, so every
+//!   face on that edge has it, and the shared run is two sides that bound nothing between them.
+//!   Only a vertex proved within the zone of the edge is put in, its distance is added to the
+//!   polyline's chord, and only where the two runs are then one segment, once each way round
+//!   the face: edges that only touch stay refused.
+//!
+//! What a face needs is read from the polylines of one round and put in for all faces at once,
+//! so neither the faces' order nor the edges' changes it. A face with anything else amiss is
+//! left as it is, and refused as it was.
+
+use core::cmp::Ordering;
+use std::collections::BTreeSet;
+
+use scx_brep::{Brep, EdgeShape, Face, FaceId};
+use scx_curve::Curve;
+use scx_num::budget::Stop;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
+use scx_num::predicates::orient2d;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::{Plane, Surface};
+
+use crate::error::{TessDefect, TessError};
+use crate::mesh::Mesh;
+
+/// The most rounds of cuts at crossings (the pin's `MAX_UNTANGLE`).
+const MEND_ROUNDS: usize = 16;
+
+/// A point to put inside a segment of an edge's polyline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cut {
+    /// The polyline, by its place in the mesh's edges, and the segment in it.
+    pub(crate) line: usize,
+    pub(crate) segment: usize,
+    /// The fraction of the segment's parameters to put it at.
+    pub(crate) at: f64,
+    /// The vertex to put there, with a bound on its distance from the curve at `at`; `None` for
+    /// the curve's own point.
+    pub(crate) vertex: Option<(u32, f64)>,
+}
+
+impl Cut {
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
+        (self.line, self.segment)
+            .cmp(&(other.line, other.segment))
+            .then(self.at.total_cmp(&other.at))
+            .then(self.vertex.map(|v| v.0).cmp(&other.vertex.map(|v| v.0)))
+    }
+}
+
+/// A segment of a face's boundary.
+struct Side<'b> {
+    line: usize,
+    segment: usize,
+    /// Its ends' mesh indices and places in the plane, in the polyline's own sense.
+    ends: [u32; 2],
+    uv: [Point2; 2],
+    /// Whether the face runs it in that sense.
+    sense: Sense,
+    curve: &'b Curve,
+    /// The curve's parameters at its ends.
+    over: [f64; 2],
+}
+
+impl Side<'_> {
+    fn straight(&self) -> bool {
+        matches!(self.curve, Curve::Line(_))
+    }
+
+    fn cut(&self, at: f64) -> Option<Cut> {
+        (0.0 < at && at < 1.0).then_some(Cut {
+            line: self.line,
+            segment: self.segment,
+            at,
+            vertex: None,
+        })
+    }
+}
+
+/// Whether `e` is a refusal [`repair`] may mend: of a planar face, or a crack.
+pub(crate) fn mendable(body: &Brep, e: &TessError) -> bool {
+    match faulty(e) {
+        Some(face) => body.face(face).and_then(plane_of).is_some(),
+        None => matches!(e, TessError::Defect(TessDefect::Crack { .. })),
+    }
+}
+
+/// The face whose boundary `e` names.
+pub(crate) fn faulty(e: &TessError) -> Option<FaceId> {
+    match *e {
+        TessError::Defect(TessDefect::Crossing { face } | TessDefect::Duplicate { face }) => {
+            Some(face)
+        }
+        _ => None,
+    }
+}
+
+fn plane_of(face: Face<'_>) -> Option<&Plane> {
+    match face.surface() {
+        Surface::Plane(plane) => Some(plane),
+        _ => None,
+    }
+}
+
+/// Mends the polylines of the wireframe `on` ([`crate::wire::wire`]) for the planar faces of
+/// `ids`, sorted, by `put` ([`crate::face::cut_edges`]). Whether any changed; with `must`, not unless that face
+/// has no fault left that is known.
+pub(crate) fn repair(
+    body: &Brep,
+    zone: Length,
+    ids: &[FaceId],
+    must: Option<FaceId>,
+    on: &mut (Mesh, Vec<Vec<f64>>),
+    line_of: &[usize],
+    mut put: impl FnMut(&mut (Mesh, Vec<Vec<f64>>), &[Cut]) -> Result<(), TessError>,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    let mut look: BTreeSet<FaceId> = ids.iter().copied().collect();
+    let mut changed = false;
+    for round in 0..=MEND_ROUNDS {
+        let mut cuts = Vec::new();
+        // The refused face first: with no mend for it the rest is not looked at.
+        let first = must.filter(|f| look.contains(f));
+        let rest = look.iter().copied().filter(|f| Some(*f) != first);
+        for id in first.into_iter().chain(rest) {
+            stop.check()?;
+            let Some((face, plane)) = body.face(id).and_then(|f| Some((f, plane_of(f)?))) else {
+                continue;
+            };
+            let found = segments(body, on, line_of, face, plane)
+                .map(|s| faults(&s, &on.0, body.vertices().len(), zone, stop))
+                .transpose()?
+                .flatten();
+            match found {
+                // The refused face's fault is not one of these.
+                Some(found) if round == 0 && must == Some(id) && found.is_empty() => {
+                    return Ok(false);
+                }
+                Some(found) => cuts.extend(found),
+                None if must == Some(id) => return Ok(false),
+                None => {}
+            }
+        }
+        if cuts.is_empty() {
+            return Ok(changed);
+        }
+        if round == MEND_ROUNDS {
+            break;
+        }
+        cuts.sort_unstable_by(Cut::order);
+        cuts.dedup_by(|a, b| a.order(b) == Ordering::Equal);
+        look = cuts
+            .iter()
+            .filter_map(|c| body.edge(on.0.edges.get(c.line)?.edge))
+            .flat_map(|e| e.uses().map(|u| u.face().id()).collect::<Vec<_>>())
+            .filter(|f| ids.binary_search(f).is_ok())
+            .collect();
+        put(on, &cuts)?;
+        changed = true;
+    }
+    // Still crossing: the refused face's own refusal stands.
+    Ok(changed && must.is_none())
+}
+
+/// The planar `face`'s boundary, or `None` where a polyline is missing.
+fn segments<'b>(
+    body: &'b Brep,
+    (wire, params): &(Mesh, Vec<Vec<f64>>),
+    line_of: &[usize],
+    face: Face<'b>,
+    plane: &Plane,
+) -> Option<Vec<Side<'b>>> {
+    let frame = plane.frame();
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let mut out = Vec::new();
+    for lp in face.loops() {
+        for u in lp.uses() {
+            let edge = u.edge().id();
+            let line = *line_of.get(edge.index())?;
+            let (points, inner) = (&wire.edges.get(line)?.points, params.get(line)?);
+            let EdgeShape::Curve { curve, interval } = body.edge(edge)?.shape() else {
+                continue;
+            };
+            if points.len() != inner.len() + 2 {
+                return None;
+            }
+            let ts = core::iter::once(interval.min())
+                .chain(inner.iter().copied())
+                .chain(core::iter::once(interval.max()));
+            let mut last: Option<(u32, Point2, f64)> = None;
+            for (segment, (&i, t)) in points.iter().zip(ts).enumerate() {
+                // As the face's own boundary is placed ([`crate::face`]).
+                let d = *wire.positions.get(i as usize)? - o;
+                let here = (i, Point2::new(d.dot(x), d.dot(y)), t);
+                if let Some(from) = last {
+                    out.push(Side {
+                        line,
+                        segment: segment - 1,
+                        ends: [from.0, here.0],
+                        uv: [from.1, here.1],
+                        sense: u.sense(),
+                        curve,
+                        over: [from.2, here.2],
+                    });
+                }
+                last = Some(here);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The cuts that mend a face's boundary `s`, none for one with no fault; `None` where one of its
+/// faults has no mend.
+fn faults(
+    s: &[Side<'_>],
+    wire: &Mesh,
+    vertices: usize,
+    zone: Length,
+    stop: &Stop,
+) -> Result<Option<Vec<Cut>>, TessError> {
+    let mut cuts = Vec::new();
+    let mut inside = Vec::new();
+    for [i, j] in close(s, zone.mm()) {
+        let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
+            continue;
+        };
+        // A run along each other first: rounding may have its two sides cross.
+        let before = inside.len();
+        if a.straight() && b.straight() && a.line != b.line {
+            for (on, of) in [(a, b), (b, a)] {
+                for &v in &of.ends {
+                    if (v as usize) < vertices
+                        && let Some(cut) = vertex_on(on, v, wire, zone)
+                    {
+                        inside.push((on, cut));
+                    }
+                }
+            }
+        }
+        if inside.len() > before {
+            continue;
+        }
+        let Some(at) = crossing(a, b) else { continue };
+        if !apart(a, b, zone, stop)? {
+            return Ok(None);
+        }
+        // A straight edge is its chord already.
+        for (seg, at) in [(a, at[0]), (b, at[1])] {
+            if !seg.straight() {
+                let Some(cut) = seg.cut(at) else {
+                    return Ok(None);
+                };
+                cuts.push(cut);
+            }
+        }
+    }
+    if !inside.is_empty() {
+        inside.sort_by(|a, b| a.1.order(&b.1));
+        inside.dedup_by(|a, b| a.1.order(&b.1) == Ordering::Equal);
+        if !runs_back(s, &inside) {
+            return Ok(None);
+        }
+        cuts.extend(inside.iter().map(|(_, c)| *c));
+    }
+    Ok(Some(cuts))
+}
+
+/// The pairs of segments whose boxes, grown by `reach`, meet: a sweep in `x`.
+fn close(s: &[Side<'_>], reach: f64) -> Vec<[usize; 2]> {
+    let mut boxes: Vec<_> = s
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let [a, b] = g.uv;
+            let (lo, hi) = (a.x.min(b.x) - reach, a.x.max(b.x) + reach);
+            (lo, hi, a.y.min(b.y) - reach, a.y.max(b.y) + reach, i)
+        })
+        .collect();
+    boxes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.4.cmp(&b.4)));
+    let mut out = Vec::new();
+    for (k, a) in boxes.iter().enumerate() {
+        let after = boxes.get(k + 1..).unwrap_or_default();
+        for b in after.iter().take_while(|b| b.0 <= a.1) {
+            if a.2 <= b.3 && b.2 <= a.3 {
+                out.push([a.4.min(b.4), a.4.max(b.4)]);
+            }
+        }
+    }
+    out
+}
+
+/// Where the chords of `a` and `b` cross, each's ends strictly on either side of the other's
+/// line (exact), as the fraction along each (rounded).
+fn crossing(a: &Side<'_>, b: &Side<'_>) -> Option<[f64; 2]> {
+    let ([p, q], [r, t]) = (a.uv, b.uv);
+    let sides = |p, q, r, t| {
+        let (l, m) = (orient2d(p, q, r), orient2d(p, q, t));
+        l != Ordering::Equal && m != Ordering::Equal && l != m
+    };
+    if !(sides(p, q, r, t) && sides(r, t, p, q)) {
+        return None;
+    }
+    let (d, e, w) = (q - p, t - r, r - p);
+    let det = d.x * e.y - d.y * e.x;
+    Some([(w.x * e.y - w.y * e.x) / det, (w.x * d.y - w.y * d.x) / det])
+}
+
+/// Whether the two pieces of curve are proved at least `zone` apart.
+fn apart(a: &Side<'_>, b: &Side<'_>, zone: Length, stop: &Stop) -> Result<bool, TessError> {
+    let over = |s: &Side<'_>| Extent1d::new(s.over[0], s.over[1]);
+    let (Some(x), Some(y)) = (over(a), over(b)) else {
+        return Ok(false);
+    };
+    // Only a stop ends the proof in an error.
+    a.curve
+        .proved_apart(x, b.curve, y, zone, stop)
+        .map_err(|_| TessError::Cancelled)
+}
+
+/// The cut putting the vertex `v` into the straight segment `on`: proved within `zone` of its
+/// curve, and not within it of either end.
+fn vertex_on(on: &Side<'_>, v: u32, wire: &Mesh, zone: Length) -> Option<Cut> {
+    let Curve::Line(line) = on.curve else {
+        return None;
+    };
+    let at = |i: u32| wire.positions.get(i as usize).copied();
+    let p = at(v)?;
+    for end in on.ends {
+        if end == v || (at(end)? - p).length() <= zone.mm() {
+            return None;
+        }
+    }
+    let [lo, hi] = on.over;
+    let at = (line.closest(p).at - lo) / (hi - lo);
+    let off = off(on.curve, lo + (hi - lo) * at, p);
+    (0.0 < at && at < 1.0 && off <= zone.mm()).then_some(Cut {
+        line: on.line,
+        segment: on.segment,
+        at,
+        vertex: Some((v, off)),
+    })
+}
+
+/// A bound on the distance from `p` to the curve's point at `t`.
+fn off(curve: &Curve, t: f64, p: Point3) -> f64 {
+    let c = curve.point_over(Ivl::from(t));
+    (c - Point3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)))
+        .norm()
+        .hi
+}
+
+/// Whether each vertex of `inside` (sorted) put into its segment makes a side there that
+/// another straight edge of the boundary `s` has too, run the other way round the face.
+fn runs_back(s: &[Side<'_>], inside: &[(&Side<'_>, Cut)]) -> bool {
+    // Every straight side with the vertices in, as the face runs it, by its edge.
+    let mut sides = Vec::new();
+    let mut made = Vec::new();
+    for g in s.iter().filter(|g| g.straight()) {
+        let mut push = |p: u32, q: u32| {
+            let side = match g.sense {
+                Sense::Forward => (p, q),
+                Sense::Reversed => (q, p),
+            };
+            sides.push((side, g.line));
+            (side, g.line)
+        };
+        let mut from = g.ends[0];
+        let mut before = None;
+        for (_, c) in inside
+            .iter()
+            .filter(|(_, c)| (c.line, c.segment) == (g.line, g.segment))
+        {
+            let Some((v, _)) = c.vertex else { continue };
+            let side = push(from, v);
+            if let Some(b) = before.replace(side) {
+                made.push([b, side]);
+            }
+            from = v;
+        }
+        let side = push(from, g.ends[1]);
+        if let Some(b) = before {
+            made.push([b, side]);
+        }
+    }
+    sides.sort_unstable();
+    let back = |((p, q), line): &((u32, u32), usize)| {
+        let k = sides.partition_point(|s| s.0 < (*q, *p));
+        let here = sides.iter().skip(k).take_while(|s| s.0 == (*q, *p));
+        here.filter(|s| s.1 != *line).count() == 1
+    };
+    made.iter().all(|[a, b]| back(a) || back(b))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::Document;
+    use scx_num::budget::Budget;
+    use scx_record::{Limits, read_text};
+
+    use super::*;
+    use crate::face::lines_of;
+    use crate::spec::TessSpec;
+    use crate::wire::wire;
+
+    /// Cuts that never part the chords: a fixed number of rounds, and then no mend.
+    #[test]
+    fn rounds_of_cuts_end_at_their_limit() {
+        let text = include_str!("../tests/data/rounds_nearer_than_their_chords.txt");
+        let b = read_text(text, &Document::default(), Limits::default()).unwrap();
+        let bx = b.bounding_box().unwrap();
+        let chord = Length::from_mm(0.005 * (bx.max() - bx.min()).length());
+        let spec = TessSpec::new(chord, b.resolution()).unwrap();
+        let mut on = wire(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let line_of = lines_of(&b, &on.0);
+        let ids: Vec<FaceId> = b.faces().map(Face::id).collect();
+        let zone = spec.resolution().zone();
+        let mut rounds = 0;
+        let idle = |_: &mut (Mesh, Vec<Vec<f64>>), cuts: &[Cut]| {
+            assert!(!cuts.is_empty());
+            rounds += 1;
+            Ok(())
+        };
+        let must = ids.iter().copied().find(|&id| {
+            let face = b.face(id).unwrap();
+            plane_of(face)
+                .and_then(|p| segments(&b, &on, &line_of, face, p))
+                .and_then(|s| faults(&s, &on.0, b.vertices().len(), zone, &Stop::new()).unwrap())
+                .is_some_and(|cuts| !cuts.is_empty())
+        });
+        assert!(must.is_some());
+        let (on, l) = (&mut on, &line_of);
+        assert!(!repair(&b, zone, &ids, must, on, l, idle, &Stop::new()).unwrap());
+        assert_eq!(rounds, MEND_ROUNDS);
+    }
+}

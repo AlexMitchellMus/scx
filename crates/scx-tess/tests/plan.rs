@@ -22,6 +22,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_record::{Limits, read_text};
 use scx_surface::Surface;
 use scx_tess::{
     DISPLAY_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget, TessDefect, TessError,
@@ -305,59 +306,52 @@ fn thin_walled(gap: f64) -> Brep {
         .body
 }
 
+/// The rim's chords sag up to the spec's inwards, across the hole's corners 1 µm in: they are
+/// cut until they clear them, in the plan as in the mesh.
+#[test]
+fn a_plan_of_a_wall_thinner_than_its_chords_is_its_mesh() {
+    let body = thin_walled(1e-3);
+    for chord in [0.01, 5e-4] {
+        let s = spec(chord);
+        let (whole, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(stats.unmeshed.is_empty(), "{stats:?}");
+        closed("thin-walled", &whole);
+        assert_eq!(whole, mesh_of(&body, &s));
+    }
+}
+
 #[test]
 fn a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest() {
-    // The rim's chords sag 0.01 mm inwards, across the hole's corners 1 µm in: the disc's
-    // two faces cannot be triangulated within that chord. The rim's side and the hole's
-    // four walls can.
-    let body = thin_walled(1e-3);
+    // A wrong body: one plane's two loops cross. Its other faces can be meshed.
+    let text = include_str!("data/wrong_loops_cross.txt");
+    let body = read_text(text, &Document::default(), Limits::default()).unwrap();
     let s = spec(0.01);
     let e = tessellate(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap_err();
-    assert!(
-        matches!(e, TessError::Defect(TessDefect::Crossing { .. })),
-        "{e:?}"
-    );
+    let TessError::Defect(TessDefect::Crossing { face: left }) = e else {
+        panic!("{e:?}");
+    };
     let (mesh, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let discs: Vec<_> = body
-        .faces()
-        .filter(|f| matches!(f.surface(), Surface::Plane(_)) && f.loops().count() == 2)
-        .map(scx_brep::Face::id)
-        .collect();
-    assert_eq!(discs.len(), 2);
-    let mut out: Vec<_> = stats.unmeshed.iter().map(|r| r.face).collect();
-    out.sort();
-    let mut want = discs.clone();
-    want.sort();
-    assert_eq!(out, want, "{stats:?}");
-    for r in &stats.unmeshed {
-        assert_eq!(
-            r.reason,
-            TessError::Defect(TessDefect::Crossing { face: r.face })
-        );
-    }
+    let out: Vec<_> = stats.unmeshed.iter().map(|r| (r.face, &r.reason)).collect();
+    assert_eq!(out, [(left, &e)]);
     assert!(stats.unsampled_edges.is_empty());
-    assert_eq!((stats.planar, stats.curved, stats.grid), (4, 1, 0));
-    // Every other face has triangles, the two left out none.
+    let planes = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .count();
+    assert_eq!(stats.planar, planes - 1);
+    assert_eq!(
+        stats.planar + stats.curved + stats.grid + 1,
+        body.faces().len()
+    );
+    // Every other face has triangles, the one left out none.
     let with = mesh.faces_with_triangles(body.face_slots());
     for f in body.faces() {
-        assert_eq!(
-            with[f.id().index()],
-            !discs.contains(&f.id()),
-            "{:?}",
-            f.id()
-        );
+        assert_eq!(with[f.id().index()], f.id() != left, "{:?}", f.id());
     }
     for (f, c) in &mesh.chord_bound {
-        assert!(!discs.contains(f) && *c <= mm(0.01), "{f:?}");
+        assert!(*f != left && *c <= mm(0.01), "{f:?}");
     }
     for &f in &mesh.face_of {
-        assert!(!discs.contains(&f));
+        assert!(f != left);
     }
-    // Finer than the gap, the chords stay clear of the corners: the whole body, as
-    // `tessellate` meshes it.
-    let fine = spec(5e-4);
-    let (whole, stats) = plan(&body, &fine, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    assert!(stats.unmeshed.is_empty(), "{stats:?}");
-    closed("thin-walled", &whole);
-    assert_eq!(whole, mesh_of(&body, &fine));
 }
