@@ -1498,10 +1498,14 @@ pub fn pcurve_edge_gap(
         let mut breaks = nurbs::breaks_c1(curve).unwrap_or_else(|| knots3(curve));
         breaks.extend(knots2(pcurve));
         // A first pass from the control points alone: a blend's rail is the row of its net
-        // the pcurve runs along, and that bound needs no search.
-        if pad.is_none()
-            && let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi))
-        {
+        // the pcurve runs along, and that bound needs no search; so is a screw wall's row
+        // through a profile point, inside its net or through a procedural surface's (`PF34`).
+        let row = match pad {
+            None => nurbs::row_gap(n, pcurve, curve, (lo, hi))
+                .or_else(|| nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), None)),
+            Some(_) => nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), pad),
+        };
+        if let Some(upper) = row {
             let b = Bracket { lower: 0.0, upper };
             if aim.met(b) {
                 return Ok(b);

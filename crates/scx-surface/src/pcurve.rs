@@ -628,10 +628,12 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
 /// curve that is the surface's iso curve at a side of the domain drops to the exact line on
 /// that side. The iso curve keeps the surface's parameter along it, so its point at `t` is
 /// the surface point at `(f, t)`. The pin takes the curve for the iso curve when they are
-/// equal knot for knot; here, when the certified bound of their distance at every common
-/// parameter ([`scx_nurbs::deviation::distance`], which reads curves of other knots or
+/// equal knot for knot; here, when the certified bound of their distance at every parameter
+/// of `over` ([`scx_nurbs::deviation::distance_within`], which reads curves of other knots or
 /// degrees exactly) is within `tol`, on the same domain: so a side row of other knots (a
-/// straight row of a linear neighbour) is the line too. A side is tried first; then the
+/// straight row of a linear neighbour) is the line too. Only `over` is read, the part the
+/// pcurve serves (PF34: an edge on a piece of a long curve read the whole curve, each of a
+/// thread's edges the whole helix). A side is tried first; then the
 /// `f` of the surface point nearest the curve's start (an iso inside the domain, a
 /// trimmed sheet's edge), where the pin's drop takes the start's point inversion too. The
 /// inversion is on `surface` itself: for a procedural surface's net ([`procedural_iso`]) that
@@ -662,7 +664,8 @@ fn nurbs_iso(
         .collect();
     let on = |axis: ParamAxis, f: f64| {
         let iso = surface.iso(axis, f).ok()?;
-        let d = scx_nurbs::deviation::distance(&iso, curve).ok()?;
+        let d =
+            scx_nurbs::deviation::distance_within(&iso, curve, [over.min(), over.max()]).ok()?;
         (d <= tol).then(|| line(axis, f)).flatten()
     };
     for &axis in &axes {
