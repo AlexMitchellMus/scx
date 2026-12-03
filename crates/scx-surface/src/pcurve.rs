@@ -759,23 +759,10 @@ fn conic_iso(
             (None, None) => {}
         }
     }
-    let foot = crate::nurbs_invert::invert(
-        surface,
-        circle.point(over.min()),
-        None,
-        None,
-        &mut Budget::new(ISO_BUDGET),
-        &Stop::new(),
-    )
-    .ok()?
-    .into_foot();
-    axes.into_iter().find_map(|axis| {
-        let f = match axis {
-            ParamAxis::U => foot.at.x,
-            ParamAxis::V => foot.at.y,
-        };
-        on(axis, f)
-    })
+    // Only a side of the domain, where the iso is a row of the net: an inner iso would
+    // need the inversion of a point, which every circle on every other quadratic net would
+    // pay to be refused.
+    None
 }
 
 /// [`conic_iso`] for the iso curve `iso` of `surface` at `f` along `axis`.
@@ -800,6 +787,15 @@ fn arc_pcurve(
         *circle.frame().x(),
         *circle.frame().y() * circle.sense().sign(),
     );
+    // The arc's ends stand on the circle: the cheap refusal for the rest.
+    let radius = circle.radius().mm();
+    let off = |p: [f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - o;
+        ((d.length() - radius).abs()).max(d.dot(*circle.frame().z()).abs())
+    };
+    if !(off(p0) <= tol && off(p2) <= tol) {
+        return None;
+    }
     let at = |p: [f64; 3]| {
         let d = Point3::new(p[0], p[1], p[2]) - o;
         fmath::atan2(d.dot(sy), d.dot(fx))
