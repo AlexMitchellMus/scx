@@ -833,7 +833,8 @@ fn circle_chord(m: &Meridian, a: &Analysis) -> Option<ExactRound> {
 /// The pin's law round (`NetForm::station_rows`) moves the arc's centre from `m` to
 /// `m + k m'` with `k = (rho_1 - m)·m' / m'·m'`; on a straight spine between planes `m` is
 /// affine in the spine parameter, so every station's circle lies on one cone, built here
-/// from two stations (the seed and one unit on).
+/// from two stations (the seed and one unit on; for a law zero at an end, two inside its
+/// run, as the seed may be where there is no ball).
 pub(super) fn law_cone(
     supports: &[Support; 2],
     spine: &Curve,
@@ -873,8 +874,15 @@ pub(super) fn law_cone(
         let y = (n1.cross(dir) * d0 + dir.cross(n0) * d1) * (1.0 / det);
         (det != 0.0 && y.is_finite() && r > 0.0).then(|| (q + y, r))
     };
-    let (c0, r0) = centre(t0)?;
-    let (c1, r1) = centre(t0 + 1.0)?;
+    // a law that runs to zero at an end is above zero from its middle to its other end
+    let [ta, tb] = if law.zero_end() {
+        let (mid, width) = (law.origin() + 0.5 / law.scale(), 0.25 / law.scale().abs());
+        [mid - width, mid + width]
+    } else {
+        [t0, t0 + 1.0]
+    };
+    let (c0, r0) = centre(ta)?;
+    let (c1, r1) = centre(tb)?;
     let dc = c1 - c0;
     let w = dc.length();
     let sin = (r1 - r0) / w;
@@ -900,8 +908,10 @@ pub(super) fn law_cone(
     .map(ExactRound::Cone)
 }
 
-/// Whether Bernstein values lie on a line: the polynomial is of degree one at most.
-fn linear(values: &[f64]) -> bool {
+/// Whether Bernstein values lie on a line: the polynomial is of degree one at most. A
+/// varying rolling-ball law off a line has no closed form ([`super::BlendError::RollingBallLaw`]).
+#[must_use]
+pub fn linear(values: &[f64]) -> bool {
     let (Some(&first), Some(&last)) = (values.first(), values.last()) else {
         return false;
     };

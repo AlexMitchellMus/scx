@@ -173,6 +173,7 @@ impl Rolling<'_> {
             scale: s.offsets().into_iter().fold(0.0, |m, o| m.max(o.abs())),
             entry: None,
             vanish: [None, None],
+            zeros: [None, None],
             past: self.run.past(),
             unrolled: [None, None],
             sampled: None,

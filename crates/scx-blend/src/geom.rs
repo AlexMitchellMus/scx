@@ -1471,9 +1471,10 @@ fn ready(
     if law_varies(blend)
         && (exact.is_none()
             || run.closed().is_some()
-            || !ends
-                .iter()
-                .all(|at| matches!(at, EndAt::Cut(..) | EndAt::Cuts(..))))
+            || !ends.iter().zip(kinds).all(|(at, kind)| {
+                matches!(at, EndAt::Cut(..) | EndAt::Cuts(..))
+                    || kind == Some(CornerKind::End(EndKind::Vanishes))
+            }))
     {
         return Err(GeomError::RollingBallLaw { edge: e });
     }
