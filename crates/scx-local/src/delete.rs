@@ -673,9 +673,10 @@ fn plan(
         let mut near = Vec::new();
         let mut meets = Vec::new();
         for f in others() {
+            let b = f.bounding_box();
             let within = |by: f64| {
-                f.bounding_box()
-                    .is_none_or(|b| !b.are_disjoint(&hull, by) && meets_zone(&b, by))
+                b.as_ref()
+                    .is_none_or(|b| !b.are_disjoint(&hull, by) && meets_zone(b, by))
             };
             if within(0.0) {
                 near.push(f.id());
@@ -685,32 +686,33 @@ fn plan(
             }
         }
         meets.sort_unstable();
+        // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
-        for &f in &near {
-            if let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? {
-                clear.insert(f);
-                for n in rests {
-                    plan.apart.insert(n, Some(f));
-                }
-            }
-        }
-        if !clear.is_empty() {
-            near.retain(|f| !clear.contains(f));
-            meets.retain(|f| !clear.contains(f));
-        }
         if !near.is_empty() {
             let carriers = carriers(body, cycles, &faces)?;
-            if let Some(r) = patch_meets(work, &near, &meets, &carriers, &gaps, &zones)? {
-                return Err(r.into());
+            let mut rest = near.as_slice();
+            while let Some((at, r)) = patch_meets(work, rest, &meets, &carriers, &gaps, &zones)? {
+                let f = *nth(rest, at)?;
+                let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? else {
+                    return Err(r.into());
+                };
+                clear.insert(f);
+                plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
+                rest = rest.get(at + 1..).unwrap_or_default();
             }
         }
         // A face on a cylinder about a neighbour cylinder's axis, wider than the hull's
         // farthest corner from that axis, is clear of everything the heal adds (CO28: the
         // tube's outer wall round a bore groove).
-        let mut clear = BTreeSet::new();
         for &f in &meets {
+            if clear.contains(&f) {
+                continue;
+            }
             if beyond(body, f, cycles, &hull, work.tol)? {
                 clear.insert(f);
+            } else if let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? {
+                clear.insert(f);
+                plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
             }
         }
         meets.retain(|f| !clear.contains(f));
@@ -923,8 +925,8 @@ fn carriers(
     Ok(out)
 }
 
-/// A retained face the heal's extended surfaces meet inside the patch's reach, if any (the
-/// least by id). Certificates only, from the face's own vertices and box: vertices strictly
+/// The first face of `near` the heal's extended surfaces meet inside the patch's reach, if any,
+/// with its place in `near`. Certificates only, from the face's own vertices and box: vertices strictly
 /// on both sides of a carrier, or one on it and inside the hull, mean the face meets the
 /// patch; a face whose box lies strictly on the material side of a carrier, with every
 /// vertex there, is swallowed. A face with no certificate is left to the box test.
@@ -935,10 +937,10 @@ fn patch_meets(
     carriers: &[Carrier],
     gaps: &[Extent3d],
     zones: &[Extent3d],
-) -> Result<Option<DeleteRefusal>, LocalError> {
+) -> Result<Option<(usize, DeleteRefusal)>, LocalError> {
     let body = work.body;
     let tol = work.tol;
-    for &f in near {
+    for (at, &f) in near.iter().enumerate() {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let pts = face_points(body, f)?;
         let b = face.bounding_box().ok_or(LocalDefect::NoBox)?;
@@ -952,7 +954,7 @@ fn patch_meets(
             });
             let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);
             if on_in_hull || (wide && both) {
-                return Ok(Some(DeleteRefusal::PatchIntersectsFace { face: f }));
+                return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
             // Wholly on the material side: every corner of the box (the farthest point of a
             // convex distance), and every vertex, strictly inside, and the box within the
@@ -969,7 +971,7 @@ fn patch_meets(
                     .iter()
                     .any(|z| corners.iter().all(|p| z.contains_point(*p, 0.0)));
             if inner && c.inside < 0.0 {
-                return Ok(Some(DeleteRefusal::PatchEnclosesFace { face: f }));
+                return Ok(Some((at, DeleteRefusal::PatchEnclosesFace { face: f })));
             }
         }
         // The heal takes material away (every carrier has the deleted faces on its outer
@@ -986,7 +988,7 @@ fn patch_meets(
                     .all(|p| c.dist(*p).is_some_and(|x| x > tol))
             });
             if outside {
-                return Ok(Some(DeleteRefusal::PatchEnclosesFace { face: f }));
+                return Ok(Some((at, DeleteRefusal::PatchEnclosesFace { face: f })));
             }
         }
     }
@@ -1767,23 +1769,29 @@ fn ring_bitten(
         [None, Some(r)] => (r, cycles[0]),
         _ => return Ok(None),
     };
-    let Some(runs) = runs_of(c).filter(|r| r.len() == 2) else {
+    let (rail, rest) = rail;
+    // The last bound of each run: a mouth that crosses the sharp rim is refused on these, before
+    // any list is made.
+    let mut ends = c
+        .iter()
+        .zip(c.iter().cycle().skip(1))
+        .filter(|(x, y)| x.face != y.face)
+        .map(|(x, _)| x);
+    let (Some(x), Some(y), None) = (ends.next(), ends.next(), ends.next()) else {
         return Ok(None);
     };
-    let (rail, rest) = rail;
-    let plane = |r: &Run| {
+    let plane = |b: &Bound| {
         matches!(
-            body.face(r.face).map(scx_brep::Face::surface),
+            body.face(b.face).map(scx_brep::Face::surface),
             Some(Surface::Plane(_))
         )
     };
     // The rim's plane is the run whose loop the ring goes round: the only plane of the two.
-    let t = match [plane(nth(&runs, 0)?), plane(nth(&runs, 1)?)] {
-        [true, false] => 0,
-        [false, true] => 1,
+    let (top, wall) = match (plane(x), plane(y)) {
+        (true, false) => (x, y),
+        (false, true) => (y, x),
         _ => return Ok(None),
     };
-    let (top, wall) = (nth(&runs, t)?, nth(&runs, 1 - t)?);
     let ok = |f: FaceId| {
         body.face(f).is_some_and(|x| {
             is_analytic(x.surface())
@@ -1793,6 +1801,38 @@ fn ring_bitten(
     if rail.face == top.face || rail.face == wall.face || !ok(rail.face) || !ok(wall.face) {
         return Ok(None);
     }
+    // The junctions: each on one edge of the plane and the wall, which does not move.
+    let mouth_at = |work: &Work<'_, '_>, v: VertexId| -> Result<Option<EdgeId>, LocalError> {
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut off = vx
+            .edges()
+            .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+            .map(scx_brep::Edge::id);
+        let (Some(s), None) = (off.next(), off.next()) else {
+            return Ok(None);
+        };
+        let f = work.fins(s)?;
+        Ok((f == [top.face, wall.face] || f == [wall.face, top.face]).then_some(s))
+    };
+    let Some(m_top) = mouth_at(work, top.to)? else {
+        return Ok(None);
+    };
+    if mouth_crosses(body, m_top, rail.face, top.face, work.tol) {
+        return Ok(None);
+    }
+    let Some(m_wall) = mouth_at(work, wall.to)? else {
+        return Ok(None);
+    };
+    let Some(runs) = runs_of(c) else {
+        return Ok(None);
+    };
+    let t = usize::from(nth(&runs, 0)?.face != top.face);
+    let (top, wall) = (nth(&runs, t)?, nth(&runs, 1 - t)?);
+    let mouth = if t == 0 {
+        [m_top, m_wall]
+    } else {
+        [m_wall, m_top]
+    };
     let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         Ok(vx
@@ -1801,21 +1841,6 @@ fn ring_bitten(
             .map(scx_brep::Edge::id)
             .collect())
     };
-    // The junctions: each on one edge of the plane and the wall, which does not move.
-    let mut mouth = Vec::with_capacity(2);
-    for r in &runs {
-        let [s] = off_gap(r.junction)?[..] else {
-            return Ok(None);
-        };
-        let f = work.fins(s)?;
-        if f != [top.face, wall.face] && f != [wall.face, top.face] {
-            return Ok(None);
-        }
-        mouth.push(s);
-    }
-    if mouth_crosses(body, *nth(&mouth, t)?, rail.face, top.face, work.tol) {
-        return Ok(None);
-    }
     // Inside the runs: the wall's own seams, carried up to the plane.
     let mut carried: Vec<Carry> = Vec::new();
     for (i, r) in runs.iter().enumerate() {
@@ -2622,7 +2647,7 @@ fn runs_of(c: &[Bound]) -> Option<Vec<Run>> {
     let n = c.len();
     let start =
         (0..n).find(|&i| c.get(i).map(|b| b.face) != c.get((i + n - 1) % n).map(|b| b.face))?;
-    let mut runs: Vec<Run> = Vec::new();
+    let mut runs: Vec<Run> = Vec::with_capacity(n.min(4));
     for k in 0..n {
         let b = *c.get((start + k) % n)?;
         match runs.last_mut() {

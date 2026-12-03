@@ -815,9 +815,9 @@ impl Work<'_, '_> {
     /// The edge's two faces, the same face twice for a seam.
     pub(crate) fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        match fins[..] {
-            [a, b] => Ok([a, b]),
+        let mut fins = edge.fins().map(|f| f.face);
+        match (fins.next(), fins.next(), fins.next()) {
+            (Some(a), Some(b), None) => Ok([a, b]),
             _ => Err(ReplaceUnsupported::NonManifold { edge: e }.into()),
         }
     }
