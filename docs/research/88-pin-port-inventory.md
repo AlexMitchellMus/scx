@@ -9342,6 +9342,6 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 
 **4829.** The row `booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6` is re-recorded from `unsupported ssi_pair` to `built sampled owed=NurbsEdgeFoot`. An earlier change on main moved it, not this one: it lands the same at a821a297d. Its volume and area (9699.977756921, 3789.594777967) match the pin's. The test fails only a row that lands worse, so the old line had stayed. No other row changes.
 
-**Checks.** The whole `booleans_corpus_progress`, unfiltered: 393 rows, passed.
+**Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
