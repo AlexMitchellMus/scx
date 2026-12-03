@@ -75,6 +75,31 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| s.exact.iter().all(Option::is_none) && s.close)
 }
 
+/// Whether the turn at `corner` is a crossed one (row `PF35`, the pin's regular 4x2 bevel
+/// corner, `make_nx2_corner_topology`): two rounds that share no support, at a vertex of
+/// two other edges, each between one support of either round. Each rail then meets the
+/// other round's across one of the other edges, and [`crate::corner::mitre`] pairs them so.
+pub(crate) fn crossed(body: &Brep, corner: &Corner) -> bool {
+    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
+        let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+        fs.try_into().ok()
+    };
+    let ([a, b], [x, y]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    let (Some(fa), Some(fb)) = (faces(*a), faces(*b)) else {
+        return false;
+    };
+    if fa.iter().any(|f| fb.contains(f)) {
+        return false;
+    }
+    [*x, *y].into_iter().all(|e| {
+        faces(e).is_some_and(|[p, q]| {
+            (fa.contains(&p) && fb.contains(&q)) || (fa.contains(&q) && fb.contains(&p))
+        })
+    })
+}
+
 /// Whether the turn at `corner` is [`exact_mitre`]'s (row `NP1`, the pin's
 /// `calc_nx2_vert_fillet_x_fillet`): two analytic rounds on one curved support (not a
 /// plane: [`plane_turn`]'s and [`side_face_turn`]'s there), whose rails beside the sharp

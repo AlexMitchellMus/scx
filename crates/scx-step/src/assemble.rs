@@ -46,8 +46,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
-    FaceSide, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, Tracked, VertexId, VertexRecord,
+    FaceSide, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked,
+    UseProof, VertexId, VertexRecord, Written,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
@@ -63,8 +63,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
-    Aim, Bracket, GapError, PcurveError, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of,
-    vertex_curve_gap,
+    Aim, Bracket, GapError, PcurveError, Surface, pcurve_edge_gap, pcurve_of, vertex_curve_gap,
 };
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
@@ -188,6 +187,9 @@ pub struct Assembled {
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
     pub vertices: Vec<(u64, VertexId)>,
+    /// What the pcurve writer proved of the uses it wrote ([`UseProof`]), for the body's
+    /// check ([`scx_check::check_proved`]).
+    pub proofs: Vec<UseProof>,
 }
 
 /// An edge as the build holds it.
@@ -242,6 +244,10 @@ pub struct Assembler<'a> {
     /// the vertices made for the face being read.
     join: Option<f64>,
     local: Vec<(VertexId, Point3)>,
+    /// Each face's edges proved near its surface by the gaps, by index in `faces`.
+    near: BTreeMap<usize, Vec<OnSurface>>,
+    /// What the pcurve writer proved of the uses it wrote.
+    proofs: Vec<UseProof>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -290,6 +296,8 @@ impl<'a> Assembler<'a> {
             raised: Vec::new(),
             join,
             local: Vec::new(),
+            near: BTreeMap::new(),
+            proofs: Vec::new(),
         }
     }
 
@@ -550,6 +558,7 @@ impl<'a> Assembler<'a> {
                 .map(|e| (e.entity, e.id))
                 .collect(),
             vertices: self.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
+            proofs: self.proofs,
         };
         Ok((body, parts))
     }
@@ -637,11 +646,20 @@ impl<'a> Assembler<'a> {
                 .get(&id)
                 .into_iter()
                 .flatten()
-                .filter_map(|&fi| self.faces.get(fi).map(|f| &f.surface));
-            for s in surfaces {
+                .filter_map(|&fi| self.faces.get(fi).map(|f| (fi, &f.surface)));
+            for (fi, s) in surfaces {
+                // The last search's proof: the closest bound found.
+                let mut proved = None;
                 let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aim| {
-                    curve_surface_gap(&curve, &interval, s, aim, budget, stop)
+                    let (b, p) = OnSurface::prove(id, &curve, &interval, s, aim, budget, stop)?;
+                    if p.is_some() {
+                        proved = p;
+                    }
+                    Ok(b)
                 })?;
+                if let Some(p) = proved {
+                    self.near.entry(fi).or_default().push(p);
+                }
                 worst = match (worst, g) {
                     (Some(w), Some(g)) => Some(w.max(g)),
                     (w, g) => w.or(g),
@@ -761,8 +779,9 @@ impl<'a> Assembler<'a> {
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
         face: &mut FaceIn,
         entity: &BTreeMap<EdgeId, u64>,
+        near: &[OnSurface],
         fit: &mut Fit<'_>,
-    ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>)> {
+    ) -> Result<Written> {
         // A collapsed edge at every joint at a pole: the pole's segment in uv is where the
         // loop meets the pole's line, a whole turn when the uses either side leave it at
         // the same `u` (a face bounded by its seam alone), which no gap would show.
@@ -783,11 +802,17 @@ impl<'a> Assembler<'a> {
             };
             let written = if fitting {
                 let given = Self::givens(draft, doc, &face.surface, &about, entity, fit)?;
-                draft.fitted_loops(&face.surface, &about, &given, &doc, fit.budget, fit.stop)
+                draft.fitted_loops_proved(
+                    &face.surface,
+                    &about,
+                    &given,
+                    near,
+                    &doc,
+                    fit.budget,
+                    fit.stop,
+                )
             } else {
-                draft
-                    .exact_loops(&face.surface, &about, &doc)
-                    .map(|r| (r, Vec::new()))
+                draft.exact_loops_proved(&face.surface, &about, near, &doc)
             };
             match written {
                 Ok(r) => return Ok(r),
@@ -951,22 +976,46 @@ impl<'a> Assembler<'a> {
             self.edges.iter().map(|e| (e.id, e.ends)).collect();
         let entity: BTreeMap<EdgeId, u64> = self.edges.iter().map(|e| (e.id, e.entity)).collect();
         let allowance = self.allowance();
-        for f in &mut self.faces {
+        for (fi, f) in self.faces.iter_mut().enumerate() {
             let pair = shells
                 .get(f.shell)
                 .ok_or(BuildError::NotOrientable { shell: 0 })?;
             let sides = [pair.out, pair.inside];
-            let (mut records, mut fitted) =
-                Self::records(&mut self.draft, *self.doc, &ends, f, &entity, &mut fit)?;
+            let near = self.near.get(&fi).map_or(&[][..], Vec::as_slice);
+            let Written {
+                mut records,
+                mut fitted,
+                mut proofs,
+            } = Self::records(
+                &mut self.draft,
+                *self.doc,
+                &ends,
+                f,
+                &entity,
+                near,
+                &mut fit,
+            )?;
             if f.bounded
                 && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
                     == Some(false)
             {
                 f.natural = !f.natural;
-                (records, fitted) =
-                    Self::records(&mut self.draft, *self.doc, &ends, f, &entity, &mut fit)?;
+                Written {
+                    records,
+                    fitted,
+                    proofs,
+                } = Self::records(
+                    &mut self.draft,
+                    *self.doc,
+                    &ends,
+                    f,
+                    &entity,
+                    near,
+                    &mut fit,
+                )?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
             }
+            self.proofs.append(&mut proofs);
             for u in fitted {
                 let edge = entity.get(&u.edge).copied().unwrap_or(0);
                 self.notes.push(Note::Fitted {
@@ -1281,8 +1330,10 @@ fn uv_line(
     };
     let (a, b) = (foot(t0)?, foot(t1)?);
     let domain = surface.domain();
+    // A period's sides are its base copy's ends, as a bounded direction's are its own.
     let bounded = |d: ParamDomain| match d {
         ParamDomain::Bounded(x) => Some(x),
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
         _ => None,
     };
     let (du, dv) = (bounded(domain.u), bounded(domain.v));

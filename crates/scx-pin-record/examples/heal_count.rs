@@ -330,7 +330,7 @@ fn main() {
         "fixture",
     );
     steps.extend(step_records(
-        &pin().join("crates/step-export/src"),
+        &pin().join("crates/solidcore-step-export/src"),
         "export",
     ));
     report("pin STEP fixtures", &steps);

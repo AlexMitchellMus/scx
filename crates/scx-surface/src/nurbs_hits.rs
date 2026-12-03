@@ -9,8 +9,11 @@
 //!   ([`Search::coincident`]), for a curve that is not a line (the pin answers lines by its
 //!   line intersector first, so a line on the surface keeps its overlap): a curve it reads as lying on the surface is one the pin drops
 //!   to the surface as a range (`Surface::global_curve_intersect`) instead of searching.
-//!   That drop is not ported, so the call is undecided there, as the pin stops searching
-//!   there, not walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built).
+//!   [`intersect`] leaves the call undecided there, as the pin stops searching there, not
+//!   walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built). [`intersect_ranged`]
+//!   answers it by the stretches of the curve that lie on the surface
+//!   ([`Search::coincident_ranges`]: the pin's `coincident_drop`, sampled, owing
+//!   [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange); 80 `BO23m`).
 //! - **Cull.** Each patch's certified hull ([`Surface::hulls`]) grown by `tol` is a box; the
 //!   patches form a balanced tree of them, and a node the curve's slab (a line's `t` range
 //!   through the box, a conic's interval box over its range, a NURBS curve's Bézier pieces'
@@ -223,27 +226,78 @@ pub(crate) fn intersect_fine(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    intersect_core(c, ce, s, n, se, tol, fine, false, budget, stop).map(|(hits, _)| hits)
+}
+
+/// [`intersect`] where a curve the pin's coincidence check reads as lying on the surface is
+/// answered by the stretches of it that do ([`Search::coincident_ranges`], Sampled), as the
+/// pin's `coincident_drop` does, instead of left undecided. The flag is true where the
+/// answer is such ranges (80 `BO23m`).
+pub(crate) fn intersect_ranged(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+    let tol = res.zone().mm();
+    intersect_core(c, ce, s, n, se, tol, tol, true, budget, stop)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intersect_core(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    fine: f64,
+    ranged: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     let Some(clip) = se.intersect(n.domain()) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     if along_linear_boundary(c, ce, n, &clip, tol) {
-        return Ok(vec![CurveSurfaceHit::Overlap { t: *ce }]);
+        return Ok((vec![CurveSurfaceHit::Overlap { t: *ce }], false));
     }
     let Some(hulls) = s.hulls() else {
         return Err(SurfaceError::Undecided { t: ce.mid() });
     };
     let Some(mut search) = Search::new(c, ce, n, &hulls, clip, tol, stop) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     search.floor = FLOOR_TOLS * fine.min(tol);
+    // Only an analytic curve on a rational surface (a conic-swept patch, as a revolve or a
+    // loft of arcs gives) is answered by its stretches: a NURBS curve's, or a polynomial
+    // patch's (a fillet net), is left undecided as before, since the pin trims the drop of
+    // those through machinery that is not ported and the rows that hold them run on to
+    // refusals at many times the work (80 `BO23m`).
+    let ranged = ranged && !matches!(c, Curve::Nurbs(_)) && n.weights().is_some();
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     if !is_line(c) && search.coincident(budget)? {
+        if ranged {
+            let ranges = search.coincident_ranges(budget)?;
+            if !ranges.is_empty() {
+                let hits = ranges
+                    .into_iter()
+                    .map(|t| CurveSurfaceHit::Overlap { t })
+                    .collect();
+                return Ok((hits, true));
+            }
+        }
         return Err(SurfaceError::Undecided { t: ce.mid() });
     }
     search.run(budget).map_err(SurfaceError::from)?;
-    search.answer(budget).map_err(SurfaceError::from)
+    let hits = search.answer(budget).map_err(SurfaceError::from)?;
+    Ok((hits, false))
 }
 
 // ---------------------------------------------------------------- along a straight boundary
@@ -1070,14 +1124,45 @@ impl<'a> Search<'a> {
         (finite(&g) && cols.iter().all(finite)).then_some((g, cols))
     }
 
+    /// `G` at the point `m` for every `t` in `ts`, and its columns at `ts`'s middle `tm`
+    /// (row `PT45d`): `G`'s direct enclosure met with its mean-value form in `t`,
+    /// `G(m, tm) - (C'(ts) . S_u, C'(ts) . S_v) (ts - tm)`. The direct form holds `C` over
+    /// `ts` in a box along the axes, so a curve moving along `S_v` widens the `S_u` row as
+    /// much as the `S_v` row; a grazing curve's foot proof then fails on that width alone
+    /// (fillets case 14755: the `S_u` row 6.6e-6 wide where the feet move 5e-7).
+    fn foot_middle(
+        &self,
+        job: &Job,
+        m: [f64; 2],
+        ts: Ivl,
+        o: [f64; 3],
+    ) -> Option<([Ivl; 2], [[Ivl; 2]; 2])> {
+        let j = self.surface::<2>(job, m.map(Ivl::from), o)?;
+        let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
+        let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+        let tm = ts.mid();
+        let (c, dc) = self.curve(ts, o);
+        let (cm, _) = self.curve(Ivl::from(tm), o);
+        let (r, rm) = (sub(s, c), sub(s, cm));
+        let dt = ts - Ivl::from(tm);
+        let g = [
+            meet(dot(r, su), dot(rm, su) - dot(dc, su) * dt),
+            meet(dot(r, sv), dot(rm, sv) - dot(dc, sv) * dt),
+        ];
+        let uv = dot(su, sv) + dot(rm, suv);
+        let cols = [
+            [dot(su, su) + dot(rm, suu), uv],
+            [uv, dot(sv, sv) + dot(rm, svv)],
+        ];
+        (finite(&g) && cols.iter().all(finite)).then_some((g, cols))
+    }
+
     /// The box holding the one foot in `y` of every `t` in `ts`, proved by Krawczyk (module
     /// docs); `None` where the test does not prove it.
     fn foot_over(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
-        let point = m.map(Ivl::from);
-        let (gm, _) = self.foot_system(job, point, ts, o)?;
-        let (_, cm) = self.foot_system(job, point, Ivl::from(ts.mid()), o)?;
+        let (gm, cm) = self.foot_middle(job, m, ts, o)?;
         let c = mids(&cm).inverse_of_columns()?;
         let (_, cols) = self.foot_system(job, y, ts, o)?;
         match k_test(&m, &c, &gm, &cols, &y) {
@@ -1271,6 +1356,10 @@ impl<'a> Search<'a> {
                         self.foot_tight(job, y, t).map(|k| (y, k))
                     });
                 if let Some((y, k)) = found {
+                    // The feet of `T` lie in `k`: none in `U x V` where `k` misses it, so the
+                    // box holds nothing, but the feet in `k` are another box's to analyse
+                    // (row `PT45d`: marking `y` proved there skipped that box, and a curve
+                    // grazing the surface within `tol` lost its touch).
                     if meets(&k, &[u, v]) {
                         self.pending.push(Pending {
                             job: *job,
@@ -1279,10 +1368,11 @@ impl<'a> Search<'a> {
                             roots: self.roots.len(),
                             stretches: self.stretches.len(),
                         });
+                        // Every root with `(u, v)` in `y` and `t` in `T` is a foot it
+                        // analysed.
+                        let [yu, yv] = y;
+                        proved.push([yu, yv, t]);
                     }
-                    // Every root with `(u, v)` in `y` and `t` in `T` is a foot it analysed.
-                    let [yu, yv] = y;
-                    proved.push([yu, yv, t]);
                     continue;
                 }
             }
@@ -1507,6 +1597,149 @@ impl<'a> Search<'a> {
             }
         }
         Ok(hi > lo && !ends_only)
+    }
+
+    /// The stretches of the curve the pin's drop of a coincident curve keeps (`coincident_drop`,
+    /// `DropAndTrimCurve` over the surface's extent): where the curve lies within `tol` of the
+    /// patch's clip. Sampled: the curve is dropped at `8 (degree + 5) + 1` stations by Newton
+    /// from the station before it (outward from the middle's global foot), a station is on
+    /// where its foot clamped into the clip is within `tol` of it, and a stretch is a run of
+    /// two stations or more, its ends found by bisection on the same test. A short stretch
+    /// off the curve between stations is not seen, which is what the record owes
+    /// ([`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange)).
+    fn coincident_ranges(&self, budget: &mut Budget) -> Result<Vec<Extent1d>, Halt> {
+        let ce = self.ce;
+        let degree = match self.c {
+            Curve::Line(_) => 1,
+            Curve::Nurbs(n) => n.degree(),
+            _ => 2,
+        };
+        let halt = |e: SurfaceError| match e {
+            SurfaceError::Exhausted(x) => Err(Halt::Exhausted(x)),
+            SurfaceError::Stopped => Err(Halt::Stopped),
+            _ => Ok(None),
+        };
+        let [cu, cv] = self.clip;
+        let Some(domain) = Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi) else {
+            return Ok(Vec::new());
+        };
+        // Whether the curve's point at `t` is within `tol` of the clip, and its foot (from
+        // `guess`).
+        let station =
+            |t: f64, guess: Point2, budget: &mut Budget| -> Result<(bool, Point2), Halt> {
+                let p = self.c.point(t);
+                let foot = match nurbs_invert::local_foot(self.n, p, guess, budget, self.stop) {
+                    Ok(f) => f,
+                    Err(e) => halt(e)?,
+                };
+                let Some((uv, _)) = foot else {
+                    return Ok((false, guess));
+                };
+                let at = [uv.x.clamp(cu.lo, cu.hi), uv.y.clamp(cv.lo, cv.hi)];
+                let on = self
+                    .n
+                    .point(at, [Approach::Above; 2])
+                    .is_ok_and(|q| (Point3::new(q[0], q[1], q[2]) - p).length() <= self.tol);
+                Ok((on, uv))
+            };
+        let mid = ce.mid();
+        let seed = match nurbs_invert::invert(
+            self.n,
+            self.c.point(mid),
+            None,
+            Some(&domain),
+            budget,
+            self.stop,
+        ) {
+            Ok(inv) => inv.into_foot().at,
+            Err(e) => {
+                halt(e)?;
+                return Ok(Vec::new());
+            }
+        };
+        let count = 3 * (degree + 5);
+        let at = |i: usize| ce.min() + (ce.max() - ce.min()) * (i as f64 / count as f64);
+        let mid_i = count / 2;
+        // the stations, from the middle outward on each side, then in order of `t`
+        let mut stations: Vec<(f64, bool, Point2)> = Vec::with_capacity(count + 1);
+        let mut guess = seed;
+        for i in (0..=mid_i).rev() {
+            let (is, uv) = station(at(i), guess, budget)?;
+            stations.push((at(i), is, uv));
+            guess = uv;
+        }
+        stations.reverse();
+        guess = stations.last().map_or(seed, |s| s.2);
+        for i in mid_i + 1..=count {
+            let (is, uv) = station(at(i), guess, budget)?;
+            stations.push((at(i), is, uv));
+            guess = uv;
+        }
+        // where the stretch leaves, by bisection between the last station on and the first off
+        let leave = |inside: (f64, Point2), off: f64, budget: &mut Budget| {
+            let (mut inside_t, mut g) = inside;
+            let mut off_t = off;
+            for _ in 0..30 {
+                let m = 0.5 * (off_t + inside_t);
+                let (is, uv) = station(m, g, budget)?;
+                if is {
+                    inside_t = m;
+                    g = uv;
+                } else {
+                    off_t = m;
+                }
+            }
+            Ok::<f64, Halt>(inside_t)
+        };
+        let mut ranges: Vec<(f64, f64)> = Vec::new();
+        let mut run: Option<usize> = None;
+        for k in 0..=stations.len() {
+            let on = stations.get(k).is_some_and(|s| s.1);
+            match (run, on) {
+                (None, true) => run = Some(k),
+                (Some(first), false) => {
+                    run = None;
+                    let last = k - 1;
+                    if last == first {
+                        continue;
+                    }
+                    let (Some(&(lo_t, _, lo_uv)), Some(&(hi_t, _, hi_uv))) =
+                        (stations.get(first), stations.get(last))
+                    else {
+                        continue;
+                    };
+                    let lo = match first.checked_sub(1).and_then(|p| stations.get(p)) {
+                        Some(&(off, _, _)) => leave((lo_t, lo_uv), off, budget)?,
+                        None => lo_t,
+                    };
+                    let hi = match stations.get(last + 1) {
+                        Some(&(off, _, _)) => leave((hi_t, hi_uv), off, budget)?,
+                        None => hi_t,
+                    };
+                    ranges.push((lo, hi));
+                }
+                _ => {}
+            }
+        }
+        // a closed curve's stretches at both ends of its turn are one across the start
+        if self.closed && ranges.len() > 1 {
+            let joined = match (ranges.first(), ranges.last()) {
+                (Some(&(f0, f1)), Some(&(l0, l1))) if f0 <= ce.min() && l1 >= ce.max() => {
+                    Some((l0, f1 + TAU))
+                }
+                _ => None,
+            };
+            if let Some(range) = joined {
+                ranges.pop();
+                if let Some(first) = ranges.first_mut() {
+                    *first = range;
+                }
+            }
+        }
+        Ok(ranges
+            .into_iter()
+            .filter_map(|(lo, hi)| Extent1d::new(lo, hi))
+            .collect())
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within

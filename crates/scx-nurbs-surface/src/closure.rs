@@ -356,6 +356,68 @@ pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
         })
 }
 
+/// The rounding scale [`NurbsSurface::with_period`] proves a closure to: `1000 EFF_ZERO (1 +
+/// |p|max)` over the net's points (the pin's default closure tolerance, [`Tol::Scaled`]).
+fn rounding_scale(s: &NurbsSurface<3>) -> f64 {
+    let m = s
+        .points()
+        .points()
+        .iter()
+        .fold(0.0_f64, |m, p| m.max(max_abs(Vec3::from_array(*p))));
+    1000.0 * EFF_ZERO * (1.0 + m)
+}
+
+impl NurbsSurface<3> {
+    /// The surface repeating along `axis` with the domain's length as its period: every
+    /// evaluation takes a parameter outside the domain into it by whole periods, so a curve
+    /// on the surface may run on across the domain's end (a seam that bows across it), and
+    /// the surface's domain is periodic there (the pin's closed-surface period, PR #19561's
+    /// `is_closed` at the kernel's rounding scale).
+    ///
+    /// Proved, not sampled: the knots of `axis` are clamped, the domain's length is an exact
+    /// difference, and the end iso curves are one curve to the rounding scale
+    /// `1000 EFF_ZERO (1 + |p|max)` ([`ends_within`]: equal weights, each pair of points
+    /// within it). The surface then closes across its ends to within that scale everywhere,
+    /// and what is evaluated past an end is the surface at the other end by definition.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::NotClosed`](crate::NurbsSurfaceError::NotClosed) where any of
+    /// these fails.
+    pub fn with_period(mut self, axis: ParamAxis) -> crate::Result<Self> {
+        let l = self
+            .closed_length(axis)
+            .ok_or(crate::NurbsSurfaceError::NotClosed { axis })?;
+        self.set_period(axis, l);
+        Ok(self)
+    }
+
+    /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
+    /// one in, and in no other: a surface closed in neither is returned as it was.
+    #[must_use]
+    pub fn with_periods(mut self) -> Self {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            if let Some(l) = self.closed_length(axis) {
+                self.set_period(axis, l);
+            }
+        }
+        self
+    }
+
+    /// The domain's length along `axis` where [`NurbsSurface::with_period`]'s proof holds.
+    fn closed_length(&self, axis: ParamAxis) -> Option<f64> {
+        let kv = self.knot_vector(axis);
+        let (a, b) = kv.ends();
+        let (l, err) = scx_num::eft::two_sum(b, -a);
+        (kv.is_clamped()
+            && err == 0.0
+            && l.is_finite()
+            && l > 0.0
+            && ends_within(self, axis, rounding_scale(self)))
+        .then_some(l)
+    }
+}
+
 /// Whether `s` is periodic across the ends of `axis` (the pin's `is_periodic`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Periodic {

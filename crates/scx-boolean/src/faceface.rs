@@ -214,6 +214,10 @@ pub(crate) struct FaceFace {
     /// side: what builds from them owes
     /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot) (80 `BO23k` as built).
     pub(crate) feet: BTreeSet<(Side, EdgeId)>,
+    /// The curved NURBS edges of [`FaceFace::feet`] a stretch of which lies on a face of the
+    /// other side by the pin's coincident drop, sampled: what builds from them owes
+    /// [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange) (80 `BO23m`).
+    pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
 }
 
 impl FaceFace {
@@ -224,6 +228,12 @@ impl FaceFace {
     pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
         match (e, self.feet.first()) {
             (BooleanError::Defect(_), Some(&(side, edge))) => crate::geom::nurbs_at(edge, side),
+            // the work past a sampled range is not bounded by what the stages read of it:
+            // the call is refused at that edge, as it was before the range answered
+            (BooleanError::Exhausted { .. }, _) if !self.ranged.is_empty() => self
+                .ranged
+                .first()
+                .map_or(e, |&(side, edge)| crate::geom::nurbs_at(edge, side)),
             (e, _) => e,
         }
     }
@@ -1718,6 +1728,8 @@ pub(crate) fn face_face(
     let mut out = pairs(ops, found, &mut added, budget, stop)?;
     found.points.extend(added);
     out.feet.extend(found.feet.iter().copied());
+    out.ranged.extend(found.ranged.iter().copied());
+    out.feet.extend(found.ranged.iter().copied());
     Ok(out)
 }
 

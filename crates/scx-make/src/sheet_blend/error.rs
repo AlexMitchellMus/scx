@@ -98,8 +98,8 @@ pub enum SheetBlendUnsupported {
     Section,
     /// A round on a torus that would cross its own axis (minor radius not below the major).
     SpindleTorus,
-    /// Trimming or splitting a sheet that is not a plane: the curve imprint on a curved face
-    /// waits for the curve-curve intersector (`scx_boolean::CutUnsupported::Surface`).
+    /// Trimming or splitting a sheet that is not a plane: the sheet round's cut is not yet
+    /// carried by the uv route of `scx_boolean::imprint_curves` (`PF105`).
     CurvedImprint,
     /// Section `section`'s ends are one point within the resolution: matching a closed
     /// section's winding and seam to the one before is not a turn, and is not built.

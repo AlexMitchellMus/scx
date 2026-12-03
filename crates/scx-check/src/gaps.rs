@@ -27,13 +27,20 @@
 //! [`Claim::CurveToIntersection`] answers its faces. Any other basis, another claim or a
 //! bound past the allowance is proved as before. [`Scope::Full`] proves everything.
 //!
+//! **A builder's proof** (`PF107`): under the same scopes, a use with no recorded bound is
+//! taken as decided by a [`UseProof`] its builder handed in ([`crate::check_proved`]) whose
+//! values are exactly the use's (its pcurve, the edge's curve and interval, the face's
+//! surface) and whose bound is within the zone. The proof answers the use and, as a
+//! recorded one does, the face. Only a pcurve writer makes one, of a pcurve it computed, so
+//! a pcurve read from a file is always proved here.
+//!
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
 
 use core::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
-use scx_brep::{Brep, Edge, EdgeShape, Entity, FaceId, Fin, Use, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Recorded};
@@ -74,6 +81,7 @@ pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
 pub(crate) fn run(
     body: &Brep,
     scope: Scope,
+    proved: &[UseProof],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -85,12 +93,19 @@ pub(crate) fn run(
     if scope == Scope::Full {
         wide(body, res, &mut out);
     }
+    let mut by_edge: BTreeMap<EdgeId, Vec<&UseProof>> = BTreeMap::new();
+    if matches!(scope, Scope::Import | Scope::Stitched) {
+        for p in proved {
+            by_edge.entry(p.edge()).or_default().push(p);
+        }
+    }
     let n = body.edges().len();
     for (i, edge) in body.edges().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        edge_gaps(edge, res, scope, &mut sub, stop, &mut out)?;
+        let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
+        edge_gaps(edge, res, scope, proofs, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -199,6 +214,32 @@ fn certified(
         .flatten()
 }
 
+/// The bracket `[0, bound]` of the builder's proof of `u`, a use with no recorded bound:
+/// one of `proofs` of exactly the use's values, with a bound within the zone. `proofs` are
+/// only ever given under [`Scope::Import`] and [`Scope::Stitched`].
+fn builder_proved(
+    proofs: &[&UseProof],
+    u: Use<'_>,
+    surface: &Surface,
+    curve: &Curve,
+    interval: &Extent1d,
+    res: Resolution,
+) -> Option<Bracket> {
+    if proofs.is_empty() || u.bound().is_some() {
+        return None;
+    }
+    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+        return None;
+    };
+    let cert = proofs
+        .iter()
+        .find_map(|p| p.cert_for(surface, curve, interval, pc))?;
+    let bound = cert.bound.mm();
+    (cert.claim == Claim::PcurveOnSurface && bound <= res.zone().mm())
+        .then(|| Bracket::new(0.0, bound))
+        .flatten()
+}
+
 const fn decide(allowance: f64) -> Aim {
     Aim::Decide {
         allowance,
@@ -210,6 +251,7 @@ fn edge_gaps(
     edge: Edge<'_>,
     res: Resolution,
     scope: Scope,
+    proofs: &[&UseProof],
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -269,7 +311,9 @@ fn edge_gaps(
     for u in edge.uses() {
         let surface = u.face().surface();
         let rb = reach(u.bound(), res);
-        let p = match certified(u.bound(), Claim::PcurveOnSurface, rb, scope) {
+        let p = match certified(u.bound(), Claim::PcurveOnSurface, rb, scope)
+            .or_else(|| builder_proved(proofs, u, surface, curve, interval, res))
+        {
             Some(b) => Verdict::Clean(b),
             None => use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
         };
@@ -366,7 +410,7 @@ fn use_gap(
     Ok(v)
 }
 
-fn use_verdict(edge: scx_brep::EdgeId, fin: Fin, allowed: f64, v: Verdict, out: &mut Found) {
+fn use_verdict(edge: EdgeId, fin: Fin, allowed: f64, v: Verdict, out: &mut Found) {
     let allowed = Length::from_mm(allowed);
     match v {
         Verdict::Clean(_) => {}
@@ -545,7 +589,7 @@ fn lift_gap(
 /// above by the farthest pair of piece boxes; a lower bound past the reach (every real edge)
 /// ends it at once.
 fn degenerate(
-    edge: scx_brep::EdgeId,
+    edge: EdgeId,
     curve: &Curve,
     interval: &Extent1d,
     re: f64,

@@ -400,7 +400,10 @@ pub fn classify(
             via(event, why)
         } else if !planar(event, sharp) {
             via(event, SetbackWhy::NotPlanar)
-        } else if corner.others().len() != sharp {
+        } else if corner.others().len() != sharp
+            // a turn of two rounds crossed by its two other edges (row PF35)
+            && !(sharp == 1 && crate::turn::crossed(body, corner))
+        {
             via(event, SetbackWhy::Crowded)
         } else {
             CornerRoute::Built(event)
@@ -2985,7 +2988,23 @@ pub(crate) fn mitre(
         let rest = if fa1 == fb0 { *pb1 } else { *pb0 };
         ((*pa1, other), (*pa0, rest), [0, usize::from(fa1 == fb0)])
     } else {
-        return Err(CornerError::Faces);
+        // no shared support: a crossed turn (row `PF35`), each rail meeting the other
+        // round's across one of the corner's two other edges
+        let pairs = if (*pa0 - *pb0).length() + (*pa1 - *pb1).length()
+            <= (*pa0 - *pb1).length() + (*pa1 - *pb0).length()
+        {
+            [(*pa0, *pb0), (*pa1, *pb1)]
+        } else {
+            [(*pa0, *pb1), (*pa1, *pb0)]
+        };
+        for (p, q) in pairs {
+            let gap = (p - q).length();
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+        }
+        let ellipse = plane_cut(m, n, ua, r)?;
+        return ends_rounded(all, v, [a, b], &ellipse, pairs[0].0, pairs[1].0, res);
     };
     let gap = (shared.0 - shared.1).length();
     if !(gap <= reach) {
@@ -3012,9 +3031,23 @@ pub(crate) fn mitre(
             stop,
         );
     }
-    let over = ellipse.arc(shared.0, side.0)?;
+    ends_rounded(all, v, [a, b], &ellipse, shared.0, side.0, res)
+}
+
+/// Ends both rounds of a mitre at `v` on the one arc of `ellipse` from `p` to `q`, the
+/// short way.
+fn ends_rounded(
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    ends: [At; 2],
+    ellipse: &PlaneCut,
+    p: Point3,
+    q: Point3,
+    res: Resolution,
+) -> Result<(), CornerError> {
+    let over = ellipse.arc(p, q)?;
     let curve = Curve::Ellipse(ellipse.curve);
-    for x in [a, b] {
+    for x in ends {
         let f = face_at(all, x)?;
         let rib = rib_on(f, &curve, over, res)?;
         if let Some(end) = f.ends.get_mut(x.2) {

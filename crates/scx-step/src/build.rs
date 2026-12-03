@@ -123,7 +123,8 @@ fn finished(
     stitch: Option<scx_stitch::StitchReport>,
     cx: &mut Cx<'_>,
 ) -> Result<Built> {
-    let findings = scx_check::check(&body_out, cx, Scope::Import).map_err(BuildError::Check)?;
+    let findings = scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
+        .map_err(BuildError::Check)?;
     parts.raised.sort_by_key(|r| r.entity);
     Ok(Built {
         entity: body.entity,

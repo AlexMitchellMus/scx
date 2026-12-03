@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use scx_curve::{Curve, Curve2, CurveError, Inversion, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
@@ -19,7 +19,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -72,10 +72,18 @@ const SAMPLED_HALVINGS: u32 = 24;
 const CONTRACTION: f64 = 0.15;
 
 /// How many times shorter than the rails' own step the box test's may be at the first knot
-/// before the trace is the pin's sampled one ([`Tracer::contracted`], row `BB1b`). The
-/// fillets corpus's first knots read at most 544 (one, on an edge 87 long), all others
-/// under 460; the far-centred crown's 505 to 829.
-const CONTRACTED: f64 = 480.0;
+/// before the trace is the pin's sampled one ([`Tracer::contracted`], row `BB1b`).
+///
+/// The ratio measures how far the station system's interval evaluation over a span
+/// overestimates the rails' own curving: past a few hundred, the span series' enclosures
+/// are wrapping, not shape (on `14755-round-between-cone-and-plane-chamfers` the fourth
+/// coefficient over a span reads about 1e9 times its value at a point), and the march and
+/// the net take thousands of knots where the rails ask for tens. The fillets corpus's
+/// first knots fall in two groups with an empty band between them: up to 325, and from 454
+/// on (454 the cone-and-plane round above, 544 one on an edge 87 long; the far-centred
+/// crown reads 505 to 829). The bound sits near the middle of that band, so no case lies
+/// close to it on either side (row `PF100`).
+const CONTRACTED: f64 = 390.0;
 
 /// Each run's trace as an earlier attempt chose it (row `BB1b`): `None` chooses at each run's
 /// first knot ([`Tracer::contracted`]); `Some(edges)` traces the runs of `edges` by the pin's
@@ -1812,10 +1820,12 @@ fn seam_halves(cell: Extent2d, axis: ParamAxis, l: f64, domain: Extent2d) -> Opt
     Some([near, past])
 }
 
+/// A seed blend's rail before it is traced: the seed at every spine parameter, so the
+/// blend's class ([`Blend::exact`], read at the spine's middle) reads the seed's point
+/// (row `PF35`: a line through the seed read a point the spine's middle parameter off it,
+/// and a ring's outer rim took its inner rim's round).
 fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
-    Line2::new(seed, Vec2::new(1.0, 0.0))
-        .map(Curve2::Line)
-        .map_err(|_| TraceError::Stopped)
+    closed::constant2(seed).ok_or(TraceError::Stopped)
 }
 
 impl Tracer<'_> {
