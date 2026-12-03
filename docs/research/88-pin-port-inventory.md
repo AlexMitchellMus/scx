@@ -9828,7 +9828,11 @@ Builder PF596, branch `pf596`, on main 19c80c9a9. `scx_mesh::reduce` with `Repor
 
 **Budget.** `reduce` charges one unit for each pair tested, as before, and tests fewer: on the n=48 sphere both levels use 301,987 units, and used 377,472. A budget that sufficed on these meshes still does; one that ran out may now suffice.
 
-**Results.** Same triangles, positions and normals as main on 33 generated meshes (spheres, sheets, rolls, tori, crossing and near sheets, meshes far from the origin), four targets each, with and without corner normals, and on the two spheres' levels. These are generated shapes, not files from a model corpus.
+**Results.** Same triangles, positions and normals as main, bit for bit, on 33 generated meshes and on the two spheres' levels. Each mesh is reduced to a half, a quarter, a sixteenth and no triangles, with and without corner normals (264 results). They are generated shapes, not files from a model corpus:
+- 7 spheres of radius 50: n = 6, 8, 12, 24, 33, 48, 100.
+- 21 sheets, seven shapes at 8, 20 and 40 squares a side: flat; tilted; a bowl; a wave; the wave at (1e6, -3e6, 2e5); a roll of 1.5 turns whose layers are near; a roll whose layers cross.
+- 3 tori: 60 by 30; 90 by 40 with a varying tube; 60 by 30 crossing itself.
+- 2 pairs: two waves 1e-3 apart; two spheres that cross.
 
 **Tests.** New: `a_certificate_never_contradicts_the_exact_answer` (24,000 pairs on lattice points, moved by nothing, by rounding or by more, near and far from the origin; most pairs apart are proven so whatever they share), `an_overflow_is_not_a_certificate`, `a_proven_side_is_the_exact_one` (against `orient3d`). `refitted_queries_match_brute_force` now also checks `visit`, its break, and that every node's box is its items' union. One assertion changed: a sliver whose normal would be all rounding now has no normal, where it had one that agreed with nothing. No pin function was ported and no test removed.
 
@@ -9841,4 +9845,54 @@ Builder PF596, branch `pf596`, on main 19c80c9a9. `scx_mesh::reduce` with `Repor
 
 The PT42a table above gives these meshes 1104 and 4512 triangles; they have 2208 and 9024. Its costs are right. The 33 generated meshes, whole run: 121.9G to 33.8G.
 
-@@BINS@@
+**Refused and stopped cases**, per call on the n=48 sphere, same measure:
+
+| Case | main | branch | |
+|---|---|---|---|
+| `reduce`, `within` not positive | 2,113 | 2,114 | +0.05% |
+| `levels`, `within` not positive | 2,096 | 2,097 | +0.05% |
+| `reduce`, one corner normal set too few | 2,957 | 2,957 | 0 |
+| `reduce`, last corner normal not finite | 563,376 | 509,248 | -9.6% |
+| `reduce`, budget of 20,000 runs out | 89.06M | 56.12M | -37% |
+| `reduce`, radius 1e160, nothing collapses | 57.60M | 38.69M | -33% |
+
+The search for a normal that is not finite was rewritten as one `find_map`: the old loop, unchanged, came out 4.8% dearer once inlined beside the new code.
+
+**Test binaries and difftest groups** (debug, one thread, main 19c80c9a9 against the branch before that rewrite and before main was merged in; new and extended tests left out; best of 3, one run for `outcome`, `quadrics`, `reconstruct`, `faceted` and the difftest groups):
+
+| Binary | main | branch | |
+|---|---|---|---|
+| `scx-mesh/distance` | 12470.144M | 12450.449M | -0.158% |
+| `scx-mesh/extrusion` | 47010.014M | 46922.457M | -0.186% |
+| `scx-mesh/faceted` | 1383.768M | 1374.002M | -0.706% |
+| `scx-mesh/levels` | 15342.382M | 14917.146M | -2.772% |
+| `scx-mesh/mixed` | 84164.821M | 84072.814M | -0.109% |
+| `scx-mesh/outcome` | 591336.120M | 584194.499M | -1.208% |
+| `scx-mesh/parts` | 28233.604M | 28031.916M | -0.714% |
+| `scx-mesh/quadrics` | 1323933.963M | 1319273.478M | -0.352% |
+| `scx-mesh/reconstruct` | 47544.772M | 47317.776M | -0.477% |
+| `scx-mesh/reduce` | 2242.760M | 2152.094M | -4.043% |
+| `scx-mesh/scx_mesh` | 1513.295M | 1511.859M | -0.095% |
+| `scx-mesh/stl` | 2.155M | 2.149M | -0.279% |
+| `scx-mesh/weld` | 2.519M | 2.470M | -1.945% |
+| `scx-algo/box_tree_points` | 4.499M | 4.496M | -0.060% |
+| `scx-algo/geom_fit_truth` | 6.703M | 6.703M | -0.004% |
+| `scx-algo/global_solve_truth` | 35.864M | 35.863M | -0.003% |
+| `scx-algo/pbox_planar_truth` | 0.973M | 0.973M | +0.004% |
+| `scx-algo/pbox_truth` | 86.207M | 86.206M | -0.001% |
+| `scx-algo/pin_move_truth` | 0.876M | 0.875M | -0.064% |
+| `scx-algo/point_set_truth` | 20.717M | 20.717M | +0.002% |
+| `scx-algo/polynomial_families` | 2959.262M | 2959.262M | +0.000% |
+| `scx-algo/polynomial_truth` | 15249.965M | 15249.965M | -0.000% |
+| `scx-algo/properties` | 435.268M | 435.269M | +0.000% |
+| `scx-algo/scx_algo` | 7565.733M | 7564.882M | -0.011% |
+| `scx-algo/solution_truth` | 1.404M | 1.403M | -0.043% |
+| `scx-algo/truth_tv14` | 0.996M | 0.996M | +0.051% |
+| `scx-algo/xplat_pin` | 73.738M | 73.737M | -0.001% |
+| `difftest t_btree` | 4790.853M | 4787.034M | -0.080% |
+| `difftest t_mesh` | 109660.210M | 109596.680M | -0.058% |
+| `difftest t_sheet` | 15.977M | 15.978M | +0.007% |
+| `difftest t_slice` | 202992.202M | 202981.124M | -0.005% |
+| `difftest t_ssi` | 148419.196M | 148427.823M | +0.006% |
+
+**Checks.** With main 46dd54d71 merged in: fmt; clippy `-D warnings` on every target of scx-mesh, scx-algo, scx-paths, scx-step and scx-difftest; nextest on scx-mesh, scx-algo and scx-paths (426 passed, 1 skipped); difftest `t_btree`, `t_mesh`, `t_slice`, `t_ssi` and `t_sheet` (all pass; on 19c80c9a9 `t_slice` failed with and without this change on a work count that main has since fixed); `xtask lint`; the pin-ledger check.
