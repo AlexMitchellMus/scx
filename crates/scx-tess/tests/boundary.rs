@@ -190,3 +190,14 @@ fn a_strip_whose_two_sides_samples_do_not_match_gets_points_between() {
     unfolded(&b, &spec(&b));
     unfolded(&b, &spec(&b).with_min_angle(0.2).unwrap());
 }
+
+/// At 2% of its size the body's rounds fold back on the next faces' triangles in four places,
+/// each mended by meshing the round's face once more with the normal it folds back on.
+#[test]
+fn a_round_that_folds_back_across_its_edges_is_meshed_again() {
+    let b = body(include_str!("data/round_folds_across_its_edge.txt"));
+    let chord = Length::from_mm(4.0 * spec(&b).chord().mm());
+    let coarse = TessSpec::new(chord, b.resolution()).unwrap();
+    let m = mesh(&b, &coarse).unwrap();
+    assert_eq!(violations(&m), vec![]);
+}
