@@ -206,7 +206,7 @@ impl fmt::Display for ContractError {
             Self::EdgeUndecided { edge, why } => {
                 write!(
                     f,
-                    "{edge}: its radial order along the edge is undecided ({why:?})"
+                    "{edge}: its radial order along the edge is undecided ({why})"
                 )
             }
             Self::NestUndecided { shell, other } => {
