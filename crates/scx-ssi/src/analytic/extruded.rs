@@ -29,13 +29,40 @@
 //! | `net_points` (the split's rounding of the control net) | not needed: the bound reads the stored control points of the spans that meet the range, not a split |
 //! | the region `R = I cut to D` (monotone sweep, slab), its boundary curves, `close_ring`, `merged_corner`, vertex merges | the pieces cut to the plane's extent: the boolean takes a coincident region's boundary from its lying edges (`scx_boolean` stage 4), not from the intersection |
 //! | ranges of the generator in the plane, `past_end`, `extended_ranges`, the point solutions beside them | Open: an extrusion only partly in the plane meets it along curves (the directrices where it leaves) as well as over a region, which [`Intersection`] cannot hold together; such a pair stays [`Closed::General`] |
+//!
+//! A plane across the sweep (PF543; research 88, `PF543` as built): the pin's
+//! `IntersectWithPlane` branch for a planar generator whose plane is parallel to the cutting
+//! one (`Perpendicular`, `Independent`), there the generator projected along `E`
+//! (`create_plane_projection`), here for any NURBS generator (no planarity needed). The
+//! section is the affine image `P(G)`, `P(x) = x + E (n . (p0 - x)) / (n . E)`: a NURBS
+//! curve with the generator's knots and weights and `P` of its control points, exact up to
+//! `P`'s rounding. It is certified on the same control points: their `v` (where each is
+//! carried to) inside the sweep's extent and their plane uv inside the plane's, so the
+//! curve, in their hull, is in both. A plane past the sweep by more than the tolerance
+//! meets nothing ([`Intersection::Empty`]); one through the sweep's end stays
+//! [`Closed::General`]. [`ruled`] takes scx's own extrude of a NURBS generator, a ruled
+//! net of two rows one vector apart (within `off`), as the same extrusion: the pin's
+//! `IsNurbSurfaceSurfOfExtrusion`.
+//!
+//! | pin | here |
+//! |---|---|
+//! | `IsNurbSurfaceSurfOfExtrusion` (any net whose rows are translates) | [`ruled`]: a net of degree 1 and two rows along the sweep, the rows' difference within `off` of one vector (scx's extrude makes no other extrusion net) |
+//! | the plane's distance along `E` snapped to the sweep's ends within `tol` | not snapped: a plane within the tolerance of an end is [`Closed::General`], a plane past it [`Intersection::Empty`] |
+//! | the projected curve's box against the plane's, then `trim_curve_to_plane_domain` | every carried control point inside the plane's extent, else [`Closed::General`] (no trim) |
 
+use std::sync::Arc;
+
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Extrusion, Generator, Plane, Surface};
 
-use super::{Intersection, Overlap};
+use super::section::Order;
+use super::{Contact, Intersection, IntersectionCurve, Overlap};
 
 /// The relative rounding allowed each bound's terms: well above the rounding of a dot
 /// product of a few terms (a few `gamma(8)`), well below any tolerance.
@@ -127,6 +154,231 @@ pub(super) fn in_plane(
         }
     }
     Some(Intersection::Empty)
+}
+
+/// The section of the extrusion `e` over `se` by `plane` over `pe` where the sweep crosses
+/// the plane (row `PF543`; research 88, `PF543` as built): the pin's
+/// `SurfOfExtrusion::IntersectWithPlane` gives the generator carried along the extrusion
+/// onto a plane square to it; here any crossing plane ([`carried`]). `None` for a line or
+/// conic generator (the kinds' own closed forms take their surfaces) and where [`carried`]
+/// gives none.
+pub(super) fn across(
+    e: &Extrusion,
+    se: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
+    let Generator::Nurbs(c) = e.generator() else {
+        return None;
+    };
+    let sweep = Sweep {
+        generator: &c,
+        along: e.along(),
+        u: [se.min().x, se.max().x],
+        v: [se.min().y, se.max().y],
+        off: 0.0,
+        swapped: false,
+    };
+    carried(&sweep, plane, pe, tol, order)
+}
+
+/// The section of a NURBS surface that is an extrusion, by `plane` (row `PF543`): the pin's
+/// `IsNurbSurfaceSurfOfExtrusion` recognises a B-spline surface of degree one and two rows
+/// in one direction whose rows differ by one vector, and intersects it as the extrusion. Here
+/// the two rows `B` and `T` over `[lo, hi]`, with `D = T_0 - B_0`, make the surface
+/// `B(t) + s D + s (T(t) - B(t) - D)` (`s` the place in `[lo, hi]`), within
+/// `max |T_i - B_i - D|` of the extrusion `B(t) + s D` (equal weights in each pair; the
+/// convex hull); that bound and the section's rounding within `tol` give [`carried`]'s
+/// answer for the extrusion. `None` otherwise.
+pub(super) fn ruled(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
+    let (gen_axis, sweep_axis, swapped) = if n.degree(ParamAxis::V) == 1 && n.points().ncols() == 2
+    {
+        (ParamAxis::U, ParamAxis::V, false)
+    } else if n.degree(ParamAxis::U) == 1 && n.points().nrows() == 2 {
+        (ParamAxis::V, ParamAxis::U, true)
+    } else {
+        return None;
+    };
+    let sk = n.knots(sweep_axis);
+    let (lo, hi) = (*sk.first()?, *sk.last()?);
+    if !(sk.len() == 4 && lo < hi) {
+        return None;
+    }
+    let pair = |i: usize| -> Option<([f64; 3], [f64; 3], Option<[f64; 2]>)> {
+        let ((a, b), w) = if swapped {
+            (
+                (*n.points().get(0, i)?, *n.points().get(1, i)?),
+                n.weights().map(|w| Some([*w.get(0, i)?, *w.get(1, i)?])),
+            )
+        } else {
+            (
+                (*n.points().get(i, 0)?, *n.points().get(i, 1)?),
+                n.weights().map(|w| Some([*w.get(i, 0)?, *w.get(i, 1)?])),
+            )
+        };
+        Some((a, b, w.flatten()))
+    };
+    let count = if swapped {
+        n.points().ncols()
+    } else {
+        n.points().nrows()
+    };
+    let (b0, t0, _) = pair(0)?;
+    let d = Vec3::new(t0[0] - b0[0], t0[1] - b0[1], t0[2] - b0[2]);
+    let mut bottom = Vec::with_capacity(count);
+    let mut weights = n.weights().map(|_| Vec::with_capacity(count));
+    let mut off = 0.0_f64;
+    for i in 0..count {
+        let (b, t, w) = pair(i)?;
+        if let (Some(ws), Some([wb, wt])) = (weights.as_mut(), w) {
+            if wb != wt {
+                return None;
+            }
+            ws.push(wb);
+        }
+        let gap = Vec3::new(t[0] - b[0], t[1] - b[1], t[2] - b[2]) - d;
+        off = off.max(gap.length());
+        bottom.push(b);
+    }
+    let c = NurbsCurve::new(n.knot_vector(gen_axis).clone(), bottom, weights).ok()?;
+    let along = d * (1.0 / (hi - lo));
+    let (us, vs) = ([se.min().x, se.max().x], [se.min().y, se.max().y]);
+    let (u, v) = if swapped { (vs, us) } else { (us, vs) };
+    let sweep = Sweep {
+        generator: &c,
+        along,
+        u,
+        v: v.map(|v| v - lo),
+        off,
+        swapped,
+    };
+    carried(&sweep, plane, pe, tol, order)
+}
+
+/// A NURBS generator swept along a vector: `S = G(u) + v along` over `u` and `v`, within
+/// `off` of the surface asked; `swapped` when the surface's own parameters are `(v, u)`
+/// (its natural normal then `along x G'`).
+struct Sweep<'a> {
+    generator: &'a NurbsCurve<3>,
+    along: Vec3,
+    u: [f64; 2],
+    v: [f64; 2],
+    off: f64,
+    swapped: bool,
+}
+
+/// The section of `sweep` by `plane` over `pe` where the sweep crosses the plane: the point
+/// of the line `G(u) + v E` on the plane is `P(G(u))`, with `P(x) = x + E (n . (p0 - x)) /
+/// (n . E)` affine, so the section is the generator with each control point carried by `P`
+/// (an affine map keeps a NURBS curve's weights and knots), exact to the rounding of `P`.
+/// The curve runs along `u` where `n_s x n_plane` does (`n_s = G' x E`:
+/// `(G' x E) x n = -(n . E) P'(G')`), so `order` (and a swapped surface) picks it or its
+/// reversal.
+///
+/// `Some` answer when the control points of the spans that meet `u` (the curve lies in their
+/// hull, positive weights) carry to heights inside `v` and to plane points inside `pe` (the
+/// whole piece), or all to heights more than `tol` from the sweep (`Empty`); `None`
+/// otherwise: a section cut by the extents' sides stays general (Open).
+fn carried(
+    sweep: &Sweep<'_>,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
+    let c = sweep.generator;
+    let f = plane.frame();
+    let (n, p0) = (*f.z(), f.origin());
+    let along = sweep.along;
+    let ne = n.dot(along);
+    let [u0, u1] = sweep.u;
+    let [v0, v1] = sweep.v;
+    let dom = c.domain();
+    if !(ne.is_finite() && ne != 0.0 && dom.min() <= u0 && u1 <= dom.max() && u0 < u1) {
+        return None;
+    }
+    let carry = |q: Point3| -> (Point3, f64) {
+        let v = n.dot(p0 - q) / ne;
+        (q + along * v, v)
+    };
+    let p = c.degree();
+    let knots = c.knots();
+    let weights = c.weights();
+    let mut pts = Vec::with_capacity(c.points().len());
+    let (mut v_lo, mut v_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut in_plane_extent = true;
+    let mut slack = 0.0_f64;
+    for (i, q) in c.points().iter().enumerate() {
+        let q = Point3::new(q[0], q[1], q[2]);
+        let (on, v) = carry(q);
+        if !(on.is_finite() && v.is_finite()) {
+            return None;
+        }
+        pts.push([on.x, on.y, on.z]);
+        // The basis function `N_i` lives on `[t_i, t_(i+p+1)]`.
+        let (lo, hi) = (*knots.get(i)?, *knots.get(i + p + 1)?);
+        if hi <= u0 || lo >= u1 {
+            continue;
+        }
+        if let Some(w) = weights {
+            let w = *w.get(i)?;
+            if !(w > 0.0 && w.is_finite()) {
+                return None;
+            }
+        }
+        v_lo = v_lo.min(v);
+        v_hi = v_hi.max(v);
+        // `P`'s rounding: a few units of the last place of each term, carried by `E / ne`.
+        let d = q - p0;
+        slack = slack.max(
+            REL_SLACK
+                * (d.length() + q.to_vec().length() + p0.to_vec().length())
+                * (1.0 + along.length() / ne.abs()),
+        );
+        let w = on - p0;
+        in_plane_extent &= pe.contains_point(Point2::new(w.dot(*f.x()), w.dot(*f.y())), 0.0);
+    }
+    // Every point of the sweep is `|ne| |v - v*(u)|` from the plane, the surface within
+    // `off` of it.
+    let away = ne.abs() * (v_lo - v1).max(v0 - v_hi);
+    if away > tol + sweep.off {
+        return Some(Intersection::Empty);
+    }
+    if !(slack + sweep.off <= tol && v0 <= v_lo && v_hi <= v1 && in_plane_extent) {
+        return None;
+    }
+    let curve = NurbsCurve::new(
+        KnotVector::new(p, knots.to_vec()).ok()?,
+        pts,
+        weights.map(<[f64]>::to_vec),
+    )
+    .ok()?;
+    let forward = match order {
+        Order::PlaneSecond => ne < 0.0,
+        Order::PlaneFirst => ne > 0.0,
+    } != sweep.swapped;
+    let (curve, span) = if forward {
+        (curve, Extent1d::new(u0, u1)?)
+    } else {
+        (curve.reversed(), Extent1d::new(-u1, -u0)?)
+    };
+    Some(Intersection::pieces(
+        vec![IntersectionCurve {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            span,
+            contact: Contact::Transversal,
+        }],
+        Vec::new(),
+    ))
 }
 
 /// A bound `h` of `|n . (G(u) - p0)|` over `[u0, u1]` and the rounding of its terms; `None`

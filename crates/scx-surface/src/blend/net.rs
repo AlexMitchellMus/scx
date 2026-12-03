@@ -1580,12 +1580,20 @@ impl Blend {
         for (k, (b, run)) in regions.iter().zip(&runs).enumerate() {
             // a spine knot within a run end's joint (its crossing found within the joint's
             // parameter range of the end) bounds no span of its own: the span from the end
-            // to it would be narrower than the crossing is known (research 80, `SE1h`)
-            let (first, last) = (k == 0, k == inside.len());
-            let within_end = |t: f64| {
-                (first && at_ends[0].is_some_and(|j| t <= j.ts.hi))
-                    || (last && at_ends[1].is_some_and(|j| t >= j.ts.lo))
+            // to it would be narrower than the crossing is known (research 80, `SE1h`). So
+            // at a joint inside the blend as at one on its ends: a spine whose knot is the
+            // support's (a section carried along an extrusion, PF543) is crossed there
+            let below = match k.checked_sub(1) {
+                Some(i) => inside.get(i).copied(),
+                None => at_ends[0],
             };
+            let above = if k == inside.len() {
+                at_ends[1]
+            } else {
+                inside.get(k).copied()
+            };
+            let within_end =
+                |t: f64| below.is_some_and(|j| t <= j.ts.hi) || above.is_some_and(|j| t >= j.ts.lo);
             let mut ts = cuts(b.spine(), *run);
             let n_ts = ts.len();
             let mut i = 0;

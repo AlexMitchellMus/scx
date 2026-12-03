@@ -83,6 +83,17 @@ pub(super) fn section(
         // The surface is first here; plane-first swaps it back.
         return Closed::Solved(answer);
     }
+    if let Surface::Procedural(q) = s
+        && let Definition::Extrusion(e) = q.definition()
+        && let Some(answer) = extruded::across(e, se, plane, pe, tol, order)
+    {
+        return Closed::Solved(answer);
+    }
+    if let Surface::Nurbs(n) = s
+        && let Some(answer) = extruded::ruled(n, se, plane, pe, tol, order)
+    {
+        return Closed::Solved(answer);
+    }
     let Some(part) = Part::of(s, se) else {
         return Closed::General;
     };
