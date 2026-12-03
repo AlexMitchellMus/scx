@@ -11,6 +11,17 @@
     clippy::too_many_lines
 )]
 
+mod acme;
+mod buttress;
 mod common;
 mod harness;
+mod hose;
+mod knuckle;
 mod metric;
+mod pipe;
+mod properties;
+mod sti;
+mod trapezoidal;
+mod unified;
+mod unj;
+mod whitworth;

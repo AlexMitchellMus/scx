@@ -475,6 +475,66 @@ fn a_row_of_its_net_is_bounded_by_its_control_points() {
     holds(b, h);
 }
 
+/// `PF34`: an interior row of a net (not a clamped end), the pcurve a line at a parameter
+/// off the knots, is bounded by the net's row there with no search; with a pad its bound
+/// is added inside the box and the row is refused outside it.
+#[test]
+fn an_interior_row_of_its_net_is_bounded_by_the_row_there() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs_surface::ParamAxis;
+    let f = tilted();
+    let s = nurbs_of(&sphere(f, 2.0), (0.0, 0.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &s else {
+        unreachable!()
+    };
+    let (u, v) = (n.domain().x_interval(), n.domain().y_interval());
+    let at = v.min() + 0.37 * v.length();
+    let o = over(u.min(), u.max());
+    let row = Curve::Nurbs(Arc::new(n.iso(ParamAxis::V, at).unwrap()));
+    let p = Curve2::Line(Line2::new(Point2::new(0.0, at), Vec2::new(1.0, 0.0)).unwrap());
+    let span = (u.min(), u.max());
+    // Not a clamped end: the end-row pass refuses it.
+    assert!(nurbs::row_gap(n, &p, &row, span).is_none());
+    let g = nurbs::iso_row_gap(n, &p, &row, span, None).unwrap();
+    assert!(g <= 1e-12, "{g}");
+    let mut budget = Budget::new(1_000_000);
+    let b = pcurve_edge_gap(
+        &s,
+        &p,
+        &row,
+        &o,
+        Aim::Against(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!((b.exceeds(1e-6), budget.used()), (Some(false), 0));
+    let pad = |box_| nurbs::NetPad { bound: 1e-7, box_ };
+    let inside = pad(n.domain());
+    let g = nurbs::iso_row_gap(n, &p, &row, span, Some(inside)).unwrap();
+    assert!((1e-7..=1e-7 + 1e-12).contains(&g), "{g}");
+    let short = Extent2d::from_bounds(u.min(), v.min(), u.max(), at - 0.01).unwrap();
+    assert!(nurbs::iso_row_gap(n, &p, &row, span, Some(pad(short))).is_none());
+    // The row run backwards (the other screw wall's): `p(t) = (-t, at)` over the negated
+    // domain, the curve the row reversed.
+    let Curve::Nurbs(r) = &row else {
+        unreachable!()
+    };
+    let back = Curve::Nurbs(Arc::new(r.reversed()));
+    let p_back = Curve2::Line(Line2::new(Point2::new(0.0, at), Vec2::new(-1.0, 0.0)).unwrap());
+    let g = nurbs::iso_row_gap(n, &p_back, &back, (-u.max(), -u.min()), None).unwrap();
+    assert!(g <= 1e-12, "{g}");
+    assert!(nurbs::iso_row_gap(n, &p_back, &row, span, None).is_none());
+    // The other direction, or a curve on other knots, is not the row.
+    let across = Curve2::Line(Line2::new(Point2::new(at, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+    assert!(nurbs::iso_row_gap(n, &across, &row, span, None).is_none());
+    let finer = Curve::Nurbs(Arc::new(
+        r.insert_knot(u.min() + 0.3 * u.length(), 1).unwrap(),
+    ));
+    assert!(nurbs::iso_row_gap(n, &p, &finer, span, None).is_none());
+}
+
 /// A procedural surface is refused by name in the curve's gap, before any work; a pcurve's gap
 /// reads its net.
 #[test]
@@ -1199,6 +1259,74 @@ mod self_chart {
         let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
         let p = Curve2::OnChart(Arc::new(on));
         let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
+    }
+
+    /// A rational quadratic quarter arc of radius `r` about `f`'s axis at height `h`, its
+    /// middle point moved out by `bow` (exact for `bow = 0`).
+    fn quarter(f: &Frame, r: f64, h: f64, bow: f64) -> Curve {
+        let m = r + bow;
+        let pts = [(r, 0.0, h), (m, m, h), (0.0, r, h)]
+            .map(|(x, y, z)| {
+                let p = at(f, x, y, z);
+                [p.x, p.y, p.z]
+            })
+            .to_vec();
+        let w = vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, Some(w)).unwrap()))
+    }
+
+    /// `PF34`: an exact arc (a screw wall's row) bounds to rounding through the
+    /// homogeneous points, where the hull of `rho^2` alone would not cancel.
+    #[test]
+    fn a_rational_arc_on_its_cylinder_is_decided_by_the_first_pass() {
+        let f = tilted();
+        let s = cylinder(f, 2.0);
+        let o = over(0.0, 1.0);
+        let c = quarter(&f, 2.0, 0.5, 0.0);
+        let p = pcurve_of(&c, &s, o, res()).unwrap();
+        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
+        assert!(g.upper <= 1e-12, "{}", g.upper);
+        let mut budget = Budget::new(1_000_000);
+        let aim = Aim::Decide {
+            allowance: 1e-5,
+            width: 1e-8,
+        };
+        let b = pcurve_edge_gap(&s, &p, &c, &o, aim, &mut budget, &Stop::new()).unwrap();
+        // The pass's span is charged; no search unit is spent.
+        assert_eq!(b.exceeds(1e-5), Some(false));
+        assert!(budget.used() <= g.spans, "{}", budget.used());
+    }
+
+    #[test]
+    fn a_bowed_rational_arc_is_bounded_from_above_and_closely() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let o = over(0.0, 1.0);
+        let c = quarter(&f, r, 0.5, 1e-4);
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        let truth = sampled(&f, &c, r, o);
+        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 0.0).unwrap();
+        assert!(truth > 1e-6, "{truth}");
+        assert!(
+            g.upper >= truth && g.upper <= 1.5 * truth,
+            "{} vs {truth}",
+            g.upper
+        );
+    }
+
+    #[test]
+    fn a_rational_arc_on_a_plane_bounds_the_height() {
+        let f = tilted();
+        let s = plane(f);
+        let o = over(0.0, 1.0);
+        let c = quarter(&f, 2.0, 3e-6, 0.0);
+        let ends = [Point2::new(2.0, 0.0), Point2::new(0.0, 2.0)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-9).unwrap();
         assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
     }
 

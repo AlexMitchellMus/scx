@@ -2,9 +2,9 @@
 # pin input 3
 # pin refused 6
 # pin refused-as-truth 16
-# pin truth 65
+# pin truth 67
 # scx refused-as-truth 16
-# scx truth 81
+# scx truth 83
 # scx unsupported 1
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
@@ -104,3 +104,5 @@ issue1130-dome-r20-shell-in-2-open-flat truth=vol scx=truth pin=truth
 issue1453-frustum-r5-r3-shell-in-1-open-top truth=vol scx=truth pin=truth
 issue865-holed-plate-whole-offset-in-1.5 truth=vol scx=truth pin=truth
 issue865-two-holed-plate-whole-offset-in-1.5 truth=vol scx=truth pin=truth
+issue25614-round-ended-plate-shell-in-0.375-open-side truth=vol scx=truth pin=truth
+issue25614-round-ended-plate-shell-in-1.5-open-side truth=vol scx=truth pin=truth

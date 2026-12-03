@@ -144,17 +144,6 @@ impl<const D: usize> NurbsCurve<D> {
     /// [`NurbsError::Tolerance`] for a `min_turn` that is negative, infinite or NaN; the
     /// derivatives' and the splits' own.
     pub fn split_at_corners(&self, min_turn: f64) -> Result<Vec<Self>> {
-        self.split_at_knots(&self.corner_knots(min_turn)?)
-    }
-
-    /// The C0 knots where the curve turns by more than `min_turn` (radians), increasing:
-    /// those [`NurbsCurve::split_at_corners`] splits at.
-    ///
-    /// # Errors
-    ///
-    /// [`NurbsError::Tolerance`] for a `min_turn` that is negative, infinite or NaN; the
-    /// derivatives' own.
-    pub fn corner_knots(&self, min_turn: f64) -> Result<Vec<f64>> {
         if !(min_turn.is_finite() && min_turn >= 0.0) {
             return Err(NurbsError::Tolerance { value: min_turn });
         }
@@ -166,7 +155,7 @@ impl<const D: usize> NurbsCurve<D> {
                 corners.push(u);
             }
         }
-        Ok(corners)
+        self.split_at_knots(&corners)
     }
 
     /// The pieces between `cuts`, increasing parameters strictly inside the domain.

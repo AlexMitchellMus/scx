@@ -305,10 +305,30 @@ pub fn fit_within_by<const D: usize, C: SpanCertificate<D>>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, C::Error> {
+    fit_within_most_by(source, aim, MAX_CONTROL_POINTS, certificate, budget, stop)
+}
+
+/// [`fit_within_by`] capped at `most` control points (at most [`MAX_CONTROL_POINTS`]): the
+/// same search, ending [`Ended::Cap`] where the next fit would need more. Its fits are
+/// [`fit_within_by`]'s first ones, so a search this ends [`Ended::Within`] is that one's,
+/// bit for bit; with `most` the degree plus one, it is the first round alone.
+///
+/// # Errors
+///
+/// As [`fit_within_by`], and [`FitError::TooFewControlPoints`] for a `most` under the first
+/// fit's.
+pub fn fit_within_most_by<const D: usize, C: SpanCertificate<D>>(
+    source: &impl CurveFn<D>,
+    aim: &FitAim<D>,
+    most: usize,
+    certificate: &mut C,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted<D>, C::Error> {
     search_by(
         source,
         aim,
-        MAX_CONTROL_POINTS,
+        most.min(MAX_CONTROL_POINTS),
         Work::Verdict,
         Some(certificate),
         budget,

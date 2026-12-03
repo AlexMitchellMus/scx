@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
-    LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
-    VertexId,
+    KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom,
+    UvSide, VertexId,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -928,11 +928,15 @@ fn spliced(
         // An edge with no exact pcurve on the survivor's surface (a section of two curved
         // surfaces) where faces of the two operands are joined: fitted, each span accepted
         // by its certified gap as imprint's are (BO24); the pin fits it as it fits any loop's
-        // edge. What the fit does not prove is refused as before. Pieces of one operand
-        // face stay refused: rejoining the two sides of a cut is not a fit's question, and
-        // the cylinders overlapping by the tolerance (`ops_cases`, scx-offset's `ec1_probe`)
-        // build a body that fails its contract through it.
-        Err(PcurveWriteError::NeedsFit { .. }) if !one_face => {
+        // edge. Pieces of one operand face joined across its seam (a cut the other solid
+        // only touches) keep the pcurves imprint wrote and certified for them, as given,
+        // moved by whole periods (PF46: two cylinders overlapping by the tolerance), on an
+        // analytic surface, whose seam and periods are exact. Pieces of one spline or
+        // procedural face stay refused (the coil's common part, `scx-make`'s
+        // `screw_boolean`). What the fit does not prove is refused as before.
+        Err(PcurveWriteError::NeedsFit { .. })
+            if !one_face || !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)) =>
+        {
             let mut given: Vec<scx_brep::Given> = Vec::new();
             for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
                 let view = m.draft.face(f).ok_or_else(defect)?;
@@ -1182,8 +1186,13 @@ fn vertices(m: &mut Imprint) {
 
 /// Joins two edges that meet at a vertex no other edge ends at, run on along one curve and
 /// bound the same faces the same way: the vertex goes.
+///
+/// Each join rewrites its faces' pcurves; the uses it did not change are kept from the
+/// face's last write ([`KeptUses`], PF34), so a face of `n` joins resolves each use about
+/// once rather than `n` times (a helix wall's joins made the union quadratic in the turns).
 fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), BooleanError> {
     let mut kept = BTreeSet::new();
+    let mut uses: BTreeMap<FaceId, KeptUses> = BTreeMap::new();
     loop {
         let mut ends: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
         for e in m.draft.edges() {
@@ -1200,7 +1209,7 @@ fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), B
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {
-                if apply_join(m, v, &plan, doc)? {
+                if apply_join(m, v, &plan, doc, &mut uses)? {
                     joined = true;
                     break;
                 }
@@ -1403,7 +1412,13 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
 /// join into a curve whose angle on a periodic face spans half a period or more, which
 /// neither the closed forms nor the fitter take). The pieces keep their pcurves then.
-fn apply_join(m: &mut Imprint, v: VertexId, j: &Join, doc: Document) -> Result<bool, BooleanError> {
+fn apply_join(
+    m: &mut Imprint,
+    v: VertexId,
+    j: &Join,
+    doc: Document,
+    uses: &mut BTreeMap<FaceId, KeptUses>,
+) -> Result<bool, BooleanError> {
     let (shape, ends) = {
         let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
         let old = (g.shape.clone(), g.ends);
@@ -1431,12 +1446,20 @@ fn apply_join(m: &mut Imprint, v: VertexId, j: &Join, doc: Document) -> Result<b
                     .collect()
             })
             .collect();
-        match m.draft.exact_loops(view.surface(), &loops, &doc) {
+        let kept = uses.entry(f).or_default();
+        kept.forget(j.keep);
+        match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
             Ok(w) => written.push(w),
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
                 g.shape = shape;
                 g.ends = ends;
+                // What was kept of the joined edge's uses was the joined curve's.
+                for f in &faces {
+                    if let Some(k) = uses.get_mut(f) {
+                        k.forget(j.keep);
+                    }
+                }
                 return Ok(false);
             }
             Err(e) => return Err(loops_error(&e, Side::A.operand(), f)),
