@@ -17,6 +17,9 @@
 //! - **Pcurves.** Each use's pcurve is the closed form where there is one; elsewhere (a
 //!   B-spline edge or face) it is fitted by the step-5 fitter ([`Draft::fitted_loops`]), with
 //!   its certified gap recorded on the use where it is past the zone. No pcurve is sampled.
+//!   A use the face states ([`SplineFace::pcurves`]) takes that pcurve instead: an iso line
+//!   of a B-spline net the caller built, or the line a collapsed edge
+//!   ([`SplineBody::collapsed`]) stands on where the net closes to a point.
 //! - **Seams on a B-spline surface.** A B-spline surface whose ends are proved one curve
 //!   takes the domain's length as its period there ([`NurbsSurface::with_periods`]), so its
 //!   seam's two uses and a rim across its cut are placed by whole periods as on an analytic
@@ -33,10 +36,10 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause,
+    Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause, Given,
     PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -72,8 +75,27 @@ pub struct SplineFace {
     pub front: Sense,
     /// Its loops, the outer one first: each a ring of edges (indices into
     /// [`SplineBody::edges`]) and the sense each is run in, counter-clockwise about the
-    /// surface's natural normal.
+    /// surface's natural normal. A loop names a collapsed edge by `edges.len() + k` for
+    /// [`SplineBody::collapsed`]`[k]`.
     pub loops: Vec<Vec<(usize, Sense)>>,
+    /// The pcurves of uses the caller states, each within the zone: needed for a collapsed
+    /// edge (on a surface with no pole there), and taking the place of a fit for a curve
+    /// edge on a B-spline surface. Empty for none.
+    pub pcurves: Vec<SplinePcurve>,
+}
+
+/// A use's pcurve a [`SplineFace`] states: the use of edge `edge` in `sense` runs over
+/// `interval` of `pcurve` (a curve edge's over the edge's own interval).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplinePcurve {
+    /// The edge, by index as the loops name it.
+    pub edge: usize,
+    /// The use's sense.
+    pub sense: Sense,
+    /// The pcurve on the face's surface.
+    pub pcurve: Curve2,
+    /// The interval it runs over: a collapsed edge's own; a curve edge's interval.
+    pub interval: Extent1d,
 }
 
 /// What a [`SplineBody`] is made as.
@@ -92,6 +114,10 @@ pub struct SplineBody {
     pub points: Vec<Point3>,
     /// The edges.
     pub edges: Vec<SplineEdge>,
+    /// The collapsed edges, each at the point it names: where a face's surface closes to a
+    /// point along one of its sides (a net's tip). Loops name collapsed edge `k` as
+    /// `edges.len() + k`; each use takes the pcurve its face states.
+    pub collapsed: Vec<usize>,
     /// The faces.
     pub faces: Vec<SplineFace>,
     /// A solid or a sheet.
@@ -221,7 +247,8 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
     }
     for (face, f) in body.faces.iter().enumerate() {
         for (lp, l) in f.loops.iter().enumerate() {
-            if l.is_empty() || l.iter().any(|&(e, _)| e >= body.edges.len()) {
+            let count = body.edges.len() + body.collapsed.len();
+            if l.is_empty() || l.iter().any(|&(e, _)| e >= count) {
                 return Err(refuse(SplineBodyFault::Loop { face, lp }));
             }
         }
@@ -248,6 +275,14 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
         let mut geom = EdgeGeom::new(shape, ends);
         geom.accuracy.clone_from(&e.accuracy);
         edges.push(draft.add_edge(geom)?);
+    }
+    for (k, &at) in body.collapsed.iter().enumerate() {
+        let v = vertices.get(at).copied().ok_or_else(|| {
+            refuse(SplineBodyFault::EdgePoint {
+                edge: body.edges.len() + k,
+            })
+        })?;
+        edges.push(draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?);
     }
     // The shells either side of each piece's faces: (outside, inside) for a solid, one shell
     // on both sides for a sheet.
@@ -284,8 +319,21 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
             Surface::Nurbs(n) => Surface::Nurbs(Arc::new(NurbsSurface::clone(n).with_periods())),
             s => s.clone(),
         };
+        let given: Vec<Given> = f
+            .pcurves
+            .iter()
+            .filter_map(|p| {
+                edges.get(p.edge).map(|&edge| Given {
+                    edge,
+                    sense: p.sense,
+                    pcurve: p.pcurve.clone(),
+                    interval: p.interval,
+                    bound: None,
+                })
+            })
+            .collect();
         let (records, _fitted) = draft
-            .fitted_loops(&surface, &loops, &[], &doc, &mut budget, cx.stop)
+            .fitted_loops(&surface, &loops, &given, &doc, &mut budget, cx.stop)
             .map_err(pcurve)?;
         let [out, inside] = piece
             .get(i)

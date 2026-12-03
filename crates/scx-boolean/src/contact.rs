@@ -514,6 +514,15 @@ fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
     })
 }
 
+/// Whether the vertex `mine` of `side` and the vertex `theirs` of the other coincide ([`vv`]).
+fn meet(ops: Operands<'_>, side: Side, mine: VertexId, theirs: VertexId) -> bool {
+    let (va, vb) = match side {
+        Side::A => (mine, theirs),
+        Side::B => (theirs, mine),
+    };
+    vv(ops, va, vb).is_some()
+}
+
 /// Whether an edge is a conic arc held as one rational quadratic span (three control points
 /// and weights), whose foot is the conic's own closest-point problem.
 fn is_conic_arc(shape: &EdgeShape) -> bool {
@@ -744,9 +753,13 @@ fn ef(
                     // The vertex tests answer there, and say nothing of a touch: a tangent
                     // hit at the vertex is a touching contact with it, so the merged point
                     // there is a touch (PF46: two parallel cylinders' rims touching at
-                    // their seam vertices).
+                    // their seam vertices). Where the edge ends at that vertex, the two
+                    // vertices place the point and nothing is read on the edge, so a curved
+                    // NURBS edge owes no `NurbsEdgeFoot` there (PF660).
                     Near::Vertex(v, at, r) => {
                         if tangent {
+                            let placed = touch.is_some()
+                                && ed.ends().into_iter().any(|w| meet(ops, side, w, v));
                             contacts.push(
                                 Contact::of(
                                     side,
@@ -758,7 +771,11 @@ fn ef(
                                     r,
                                     true,
                                 )
-                                .owing(touch, side, e),
+                                .owing(
+                                    touch.filter(|_| !placed),
+                                    side,
+                                    e,
+                                ),
                             );
                         }
                     }

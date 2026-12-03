@@ -1541,6 +1541,7 @@ fn edge(curve: Curve, interval: Extent1d, ends: [usize; 2]) -> SplineEdge {
 
 fn face(surface: Surface, front: Sense, loops: Vec<Vec<(usize, Sense)>>) -> SplineFace {
     SplineFace {
+        pcurves: Vec::new(),
         surface,
         front,
         loops,
@@ -1606,6 +1607,7 @@ fn cylinder_with_spline_rims() -> R<Brep> {
         scx_surface::Cylinder::new(world([0.0; 3]), mm(r), FW).map_err(|e| unsup("cylinder", e))?,
     );
     let body = SplineBody {
+        collapsed: Vec::new(),
         points: vec![sp([r, 0.0, 0.0]), at, sp([-a, b, h])],
         edges: vec![
             edge(bottom, whole(0.0, 2.0)?, [0, 0]),
@@ -1710,6 +1712,7 @@ fn spline_band_with_seam(start: f64, bend: f64) -> R<Brep> {
     .map_err(|e| unsup("nurbs_surface", e))?;
     let whole_turn = whole(0.0, TAU)?;
     let body = SplineBody {
+        collapsed: Vec::new(),
         points: vec![sp([r, 0.0, 0.0]), sp([r, 0.0, h])],
         edges: vec![
             edge(rim(0.0)?, whole_turn, [0, 0]),
