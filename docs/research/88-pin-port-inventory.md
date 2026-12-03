@@ -2015,7 +2015,7 @@ code of the pin's `kernel` crate (88 §Flags 1; in scope by 04, 12-02).
 - pin `lip.rs::LipRefusal` and the `fail(..)` strings -> `LipCause` (typed: Size, NotOneShell, NoFace, NotARim, ZeroEdge, OffsetClosesArc, ParallelEdges, ArcAtCorner, ArcOffPlane, RimCurve, BandFillsRim, BandCrossesRim, Placement, Profile, Build, Finish).
 - solidcore `prism/placement.rs::{Loop2::placement, seg_distance, candidates, crossings, line_circle, span_on, covered, point_distance, Seg2::distance_to}` -> `scx_planar::placement` and `Segment::distance_to` (whole; `holds` is `scx_planar`'s `winding`, which decides an arc exactly as the pin's does).
 - pin `helix.rs::sweep_helix` and `sweep_helix_radial` -> `sweep_helix` (one function, `Helix::law` empty or not; `continuous_flanks` is `Walls::Joined`) (partial: an axis out of the profile's plane is refused `AxisOutOfPlane`; the screw turns a profile in a plane of its axis).
-- pin `helix.rs::helix_profile` -> `sweep_helix`'s checks and `scx_make::ScrewFault` (partial: the pin's unwound extent along the axis for a profile across the helix is not computed; the in-plane case is `ScrewFault::Coils`, whose message replaces the pin's "section slightly smaller than the pitch" text).
+- pin `helix.rs::helix_profile` -> `sweep_helix`'s checks and `scx_make::ScrewFault` (partial: the pin's unwound extent along the axis for a profile across the helix is not computed; the in-plane case under a law is `ScrewFault::Coils`, whose message replaces the pin's "section slightly smaller than the pitch" text).
 - pin `helix.rs::rot` -> `scx_surface::frames::Rotation::about` (duplicate, not needed).
 - pin `helix.rs::sweep_helix_mesh` -> not built (Open 1).
 - pin `helix.rs::loft_to_point` -> `loft_to_point` (partial: a convex loop with a cone beside a flat wall, the rounded square, is refused `ApexUndecided`: Open 2).
@@ -9022,7 +9022,7 @@ Builder PF47/PF5, branch `pf4705`. The pin's #24205: a coil whose section has an
 
 **Built** (`scx-make` `screw.rs`). With no law offset, a profile in the axis's plane may touch the axis at a vertex or along a line. A vertex on the axis rises along it, and a line on it sweeps no face. The walls and caps beside it meet along one run of axis edges, cut at every height where a path or a cap's edge ends. The profile may touch in one run of vertices joined by lines on the axis. A second run, or an arc or circle that reaches the axis inside it, is still `ScrewFault::Axis`. `scx_paths::sweep_helix` gets the same through `screw`. No new error type and no Owed tag: nothing is Sampled.
 
-**Departures from the pin.** The pin's `on_axis` reads an end as on the axis within 16 eps; scx uses the resolution's zone, as the rest of the screw does. The pin also builds coils whose turns meet (the 4 x 2 rectangle at pitch 1.5), as a union. scx refuses every such coil (`ScrewFault::Coils`). Open, PF656.
+**Departures from the pin.** The pin's `on_axis` reads an end as on the axis within 16 eps; scx uses the resolution's zone, as the rest of the screw does. The pin also builds coils whose turns meet (the 4 x 2 rectangle at pitch 1.5), as a union. scx refused every such coil (`ScrewFault::Coils`) here; built since in PF656 (below).
 
 **Cost** (`instructions:u`, one pinned core, best of 3, op run less skip run, per op; main `94cb807f7`).
 
@@ -9857,6 +9857,58 @@ Over the 969 cases of fillets, blend_replay and booleans (main to pf705, one run
 
 **Checks.** On main 923875d47: `booleans_corpus_progress` unfiltered, nextest of scx-brep, scx-check and scx-make (842 passed), clippy on scx-brep, fmt, xtask lint.
 
+## PF656 as built (12-03)
+
+Builder PF656, branch `pf656`. The pin's #24205, `sweep_meeting_turns`: a coil whose neighbouring turns touch or overlap is the union of its turns. Main refused every such coil as `ScrewFault::Coils`.
+
+**Built.** `scx_planar::Stack` cuts the profile against its copies a pitch apart and says which side of each strand a range of copies covers. `scx-make` `screw/meeting.rs` sweeps the strands the neighbours leave exposed, slab by slab over one turn, and caps every half-plane whose two sides differ. No 3D boolean runs, no dependency is added and nothing is Sampled. `ScrewFaces.start` and `.end` are now lists, since an end can have several caps. `ScrewFault::Coils` is left for a law and for a tilted axis. `scx_paths::sweep_helix` gets the same through `screw`.
+
+**Refused, typed** (`ScrewFault::Meeting`): `Touch` (the turns touch along a line or at a point without overlapping, as in the pin), `LastTurn` (a last turn shorter than the resolution), `Hollow` (the turns close over a void) and `Planar` (the arrangement could not be settled). More than 12000 spans is `TooFine`.
+
+**Departures from the pin.**
+- `LastTurn` refuses a narrow band the pin builds. The pin measures the sliver at the section's farthest point, scx at its nearest, so that no edge is shorter than the resolution. The 4 x 2 rectangle on the axis, pitch 1.5, 3 turns and `zone / TAU` of a turn more: the pin builds 31 faces, scx refuses.
+- A last turn whose every point ends within the resolution of a whole one is made whole.
+- Sections with holes build; the pin takes none.
+- A point is on the axis within the resolution's zone.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, per op; main `19c80c9a9`, branch `d148d4b1a`).
+
+| Built case | Main | Branch | Pin | Branch / pin |
+|---|---|---|---|---|
+| trapezoid thread, pitch 1.6, 8 turns | refused | 997.5M | 9982.2M | 0.100 |
+| 4 x 2 rectangle on the axis, pitch 1.5, 3 turns | refused | 216.5M | 2517.9M | 0.086 |
+| the same, 2.6 turns | refused | 204.2M | 6371.4M | 0.032 |
+| disc of radius 2, pitch 1, 3 turns | refused | 158.6M | 1138.8M | 0.139 |
+| square flank to flank, pitch 1, 3 turns | refused | 173.4M | 10716.6M | 0.016 |
+| turns apart: square, pitch 2, 8 turns | 671.33M | 671.45M (+0.02%) | 7047.7M | 0.095 |
+| turns apart: disc, pitch 6, 3 turns | 57.610M | 57.612M (+0.003%) | 465.6M | 0.124 |
+| turns apart: rectangle on the axis, pitch 8 | 225.59M | 225.62M (+0.01%) | 9827.9M | 0.023 |
+
+| Refused case | Main | Branch | Pin |
+|---|---|---|---|
+| under a law | 4952 | 4948 | 457231 |
+| 5000 meeting turns | 4867 | 4802 | 4608 |
+| discs touching | 4376 | 107433 | 1773752 |
+| diamonds touching at their points | 4868 | 166801 | 1001455 |
+| last turn too short | 5342 | 187895 | builds it |
+| a hollow closed over | 4597 | 13110392 | takes no holes |
+
+The last four are over the guard (no refused case above main by 0.5%). Main refused them by height alone, as it did every case that now builds. Whether turns touch or overlap is what the arrangement decides, and no shorter exact test for all of them was found. `Hollow` costs most because it is read off the finished shell, after every wall is made; the connection of walls and caps could be decided before that.
+
+| Test binary (dev) | Main, all | Branch, all | Tests on both sides, main to branch |
+|---|---|---|---|
+| scx-planar lib | 1.38M | 9.61M (new tests) | 1.3982M to 1.3990M, +0.06% |
+| scx-make lib | 2758.73M | 2758.73M | 2758.88M both |
+| scx-make `screw` | 109.00G | 177.73G (new tests) | 109.002G to 109.003G, +0.001% |
+| scx-paths `helix` | 325.42G | 325.42G | 325.383G to 325.389G, +0.002% |
+
+Difftest corpora (`case-cost.sh`, fillets, booleans and blend_replay, 969 cases each side): 9855.9G both, no case over the threshold.
+
+**Pin tests.** Ported to scx-make `screw`, each to its closed form: the four `issue_22576_*` tests (`meeting_threads_build_their_union`, `meeting_round_wires_build_their_union`, `turns_flank_to_flank_join_and_touching_turns_are_refused`, `every_trimmed_wall_is_listed_under_its_segment`) and the pitch 1.5 case of `a_section_with_an_edge_on_the_axis_builds_its_coil`, 80 pi (`meeting_turns_on_the_axis_build_their_union`). The round wires' tolerances 1e-3 to 1e-6 become scx's one resolution. The 8 unit tests of `overlap.rs` are ported in `stack.rs`. Added: `meeting_hollow_sections_build_their_union`. Changed because the case now builds: `refusals`, `a_section_touching_the_axis_twice_or_inside_a_curve_is_refused` (its pitch 1.5 refusal is gone) and scx-paths `helical_sweeps_are_refused_by_cause` (pitch 3 to 4, a touch).
+
+**Ledger.** 27 rows of `sweep::screw` judged.
+
+**Open.** PF706: the last-turn band above. PF707: coils that close over a hollow, which also ends that refusal's cost.
 ## N1f as built (12-03)
 
 Branch `n1f`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6` joins two pleated skins of 96 bilinear walls each; scx refuses it (`unsupported nurbs`), the pin builds it. Two stages go wrong. This section is the first. **The row needs both this and PF730**; with this one alone it still refuses.
