@@ -11895,7 +11895,7 @@ Branch `pf729`. A body with blend faces was written as the blends' definitions o
 - *Can the growth make a body unreadable?* Not by its bound: `certify`'s own bound is compared with the allowance before the joint's share is added, on reading as in the build. What can still refuse is the joint's own proof, or the crossing over the hull, which is wider by about 1e-13. Both are typed. A test widens a joint's box by the station tolerance and it still proves.
 - *Content keys.* A body and its read-back copy do not get different keys by this. `scx-brep`'s content hash takes a procedural surface by its tag, and `scx-mass`'s memo key is the record's bytes, which hold no bound. `same_content` compares procedural surfaces by address, so it is false for any re-read blend face; that was so on main.
 
-**Results** (the fillets, blend_replay and booleans corpora: 363, 283 and 365 bodies).
+**Results** (every body the fillets, blend_replay and booleans corpora build, those with blend faces moved as well: 363, 283 and 365 round trips). With PF106 merged the fillets have 373, and the branch's column is the same.
 
 | | Main | Branch |
 |---|---|---|
@@ -11954,5 +11954,7 @@ The corruption suite:
 | Row | What is left |
 |---|---|
 | PF775 | Certificates are proved on reading, built here. Left: the sampled distances of unproven spans and the gaps of closing ones are still taken from the record |
+
+**Checks.** With main merged, PF106 included: fmt; clippy `-D warnings` on scx-surface, scx-record, scx-fates, scx-blend and scx-difftest, every target; `cargo xtask lint`; `pin-ledger --check`; nextest on the first four (1350 passed, 19 skipped); the round trips again; `t_mesh`, `t_slice`, `t_blend_replay`, `t_fillets`, `t_booleans`. The costs were taken before PF687 and PF106 were merged in.
 
 Sampled: none added. Solidcore bugs: none.
