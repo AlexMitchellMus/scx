@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! One face's boundary integral, the pin's method (`boundary_properties`): Green's theorem in
 //! the face's uv turns `∫∫ F du dv` into `∮ -G(u, v) du` with `G(u, v) = ∫_base^v F(u, s) ds`
-//! and `base` the loops' lowest `v`.
+//! and `base` the loops' lowest `v`, or the break line it is a rounding below
+//! ([`base_v`]).
 //!
 //! - The outer integral runs over each trim piece by the 7-point Kronrod rule, split at the
 //!   trim's own knots and where it crosses a break line of the surface; the inner one by the
@@ -36,7 +37,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Definition, Surface, SurfaceJets};
 use std::sync::Arc;
 
-use crate::breaks::{Dir, crossings, curve_breaks, surface_breaks};
+use crate::breaks::{Dir, Extent, base_v, crossings, curve_breaks, surface_breaks};
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
@@ -1197,7 +1198,11 @@ fn attempt(
             error,
         });
     }
-    let base = v_lo;
+    let extents: Vec<Extent> = sampled
+        .iter()
+        .map(|(pts, _)| Extent::of(pts.iter().map(|(_, q)| *q)))
+        .collect();
+    let base = base_v(surface, &extents);
     let sides = bbox.max() - bbox.min();
     let area = area_estimate(sides);
     let powers = set.powers();
