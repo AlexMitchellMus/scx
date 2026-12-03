@@ -277,7 +277,8 @@ impl Pair<'_> {
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
-    /// the same parameter: the largest of the readings at its [`PARTS`] parts, with [`ROOM`].
+    /// the same parameter: the largest of the readings at the ends of its [`PARTS`] parts (its own ends too: a rib's
+    /// last point is the one it was given, not the one solved), with [`ROOM`].
     /// `None` where a curve or a surface has no value there.
     fn apart(
         &self,
@@ -286,7 +287,7 @@ impl Pair<'_> {
         over: (f64, f64),
     ) -> Option<f64> {
         let mut gap: f64 = 0.0;
-        for i in 1..PARTS {
+        for i in 0..=PARTS {
             let t = over.0 + (over.1 - over.0) * (f64::from(i) / f64::from(PARTS));
             let [x, y, z] = curve.point(t, Approach::Above).ok()?;
             for (k, c) in on.iter().enumerate() {
@@ -738,7 +739,7 @@ fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, 
         p: last.p,
     };
     let mut gap: f64 = 0.0;
-    for i in 1..PARTS {
+    for i in 0..=PARTS {
         let f = f64::from(i) / f64::from(PARTS);
         let q = cur.p + c * f;
         for k in 0..2 {
