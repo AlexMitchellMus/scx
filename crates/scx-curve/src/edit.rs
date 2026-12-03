@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Edits by value (04, 11-27): [`Curve::restrict`], [`Curve::reversed`] and
-//! [`Curve::transformed`], with [`Curve2`]'s `restrict` and `reversed` (research 63 §3.9).
+//! [`Curve::transformed`], with [`Curve2`]'s `restrict`, `reversed` and
+//! `reparametrized` (research 63 §3.9).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -16,12 +17,15 @@ use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{KnotVector, NurbsCurve};
 
+use crate::angle_line::{AngleLine2, AngleWave2};
 use crate::curve::{Curve, Curve2};
 use crate::error::{CurveError, Degenerate, Part};
+use crate::line::Line2;
 
 /// How a transformed curve's parameter relates to the original's: the image of the point
 /// at `t` is at `(t + by) / stretch` on the image.
@@ -263,6 +267,64 @@ impl Curve2 {
             Self::Nurbs(n) => Self::Nurbs(Arc::new(n.reversed())),
         }
     }
+
+    /// The same curve on the shifted parameter: `p'(t') = p(stretch t' - by)`, where the new
+    /// parameter is `t' = (t + by) / stretch` ([`ParamShift`]). Exact up to the rounding of
+    /// the new coefficients for a line (any stretch), an angle line or an angle wave (stretch
+    /// one: their angle runs at unit rate), a NURBS curve (its knots moved, where none two
+    /// distinct meet) and an `OnChart` (its shift composed); `None` for any other kind or
+    /// case.
+    #[must_use]
+    pub fn reparametrized(&self, shift: ParamShift) -> Option<Self> {
+        let (by, k) = (shift.by, shift.stretch);
+        match self {
+            Self::Line(l) => {
+                let d = l.direction();
+                Line2::new(l.origin() - d * by, d * k).ok().map(Self::Line)
+            }
+            Self::AngleLine(l) if k == 1.0 => AngleLine2::new(
+                l.arcs(),
+                l.axis(),
+                l.start() - l.sense().sign() * by,
+                l.sense(),
+                l.other() - l.rate() * by,
+                l.rate(),
+            )
+            .ok()
+            .map(Self::AngleLine),
+            Self::AngleWave(w) if k == 1.0 => {
+                // `c cos(t' - b) + d sin(t' - b)` in `cos t'` and `sin t'`.
+                let (c, d) = w.amplitudes();
+                let (cb, sb) = (fmath::cos(by), fmath::sin(by));
+                AngleWave2::new(
+                    w.arcs(),
+                    w.start() - w.sense().sign() * by,
+                    w.sense(),
+                    w.mean(),
+                    c * cb - d * sb,
+                    c * sb + d * cb,
+                )
+                .ok()
+                .map(Self::AngleWave)
+            }
+            Self::OnChart(o) => o.reparametrized(shift).ok().map(Self::from),
+            Self::Nurbs(n) => {
+                let knots: Vec<f64> = n.knots().iter().map(|&t| (t + by) / k).collect();
+                let kept =
+                    n.knots().windows(2).zip(knots.windows(2)).all(
+                        |(a, b)| matches!((a, b), ([a0, a1], [b0, b1]) if (a0 < a1) == (b0 < b1)),
+                    );
+                if !kept {
+                    return None;
+                }
+                let kv = KnotVector::new(n.knot_vector().degree(), knots).ok()?;
+                NurbsCurve::new(kv, n.points().to_vec(), n.weights().map(<[f64]>::to_vec))
+                    .ok()
+                    .map(|c| Self::Nurbs(Arc::new(c)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// An angle kind over `e`: itself (its form holds for every `t`), unless `e` reaches past
@@ -471,7 +533,7 @@ mod tests {
             Curve::Circle(k) => k.radius().mm(),
             Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
             Curve::Parabola(k) => k.focal().mm() * (t * t + 2.0 * t.abs()),
-            Curve::Hyperbola(k) => k.semi_x().mm().max(k.semi_y().mm()) * scx_num::fmath::cosh(t),
+            Curve::Hyperbola(k) => k.semi_x().mm().max(k.semi_y().mm()) * fmath::cosh(t),
             _ => 0.0,
         };
         max_abs(a.translation_part().to_array()) + 3.0 * col * (max_abs(p.to_array()) + size)
