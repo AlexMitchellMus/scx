@@ -48,12 +48,21 @@ const HALF_MIDS: [(f64, f64); 2] = [
 ];
 
 /// Which arcs a direction has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sweep {
     /// Four arcs from angle 0, repeating every turn.
     Turn,
     /// Two arcs from `-pi/2` to `pi/2`; past the ends, the end arc's formula continues.
     Half,
+    /// One arc of any extent, whose formula is the only one: the angle is measured from
+    /// the arc's middle and the parameter is `centre + span tan(angle / 2)` (the `span` of
+    /// the [`Arcs`] is the scale here, not an arc's length), finite while the angle is
+    /// within `pi` of the middle. A standard-form rational quadratic conic arc of any
+    /// extent is this map ([`Arcs::mobius`]).
+    Mobius {
+        /// The parameter at the arc's middle.
+        centre: f64,
+    },
 }
 
 /// An angle direction: quarter arcs each `span` long in the parameter.
@@ -117,6 +126,50 @@ impl Arcs {
         Ok(Self::turn(period))
     }
 
+    /// One arc of any extent `E` over `[lo, hi]` of the parameter, the angle measured from
+    /// its middle: the standard-form rational quadratic `(P0, P1, P2)` with weights
+    /// `(1, cos(E/2), 1)`, whose angle `psi` from the middle has `tan(psi / 2) =
+    /// (2 u - 1) tan(E / 4)` at `u = (t - lo) / (hi - lo)`, so the parameter is
+    /// `centre + scale tan(psi / 2)` with `centre = (lo + hi) / 2` and `scale = (hi - lo) /
+    /// (2 tan(E / 4))`. The two are the map's whole data (the extent only decides where the
+    /// arc ends, and the kind that holds it knows its own ends).
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::NotFinite`] ([`Part::Origin`] for `centre`, [`Part::Period`] for
+    /// `scale`) for one that is not finite; [`Degenerate::Period`] for a `scale` not above
+    /// [`EFF_ZERO`].
+    pub fn mobius(centre: f64, scale: f64) -> crate::Result<Self> {
+        if !centre.is_finite() {
+            return Err(CurveError::NotFinite(Part::Origin));
+        }
+        if !scale.is_finite() {
+            return Err(CurveError::NotFinite(Part::Period));
+        }
+        if scale <= EFF_ZERO {
+            return Err(CurveError::Degenerate(Degenerate::Period { period: scale }));
+        }
+        Ok(Self {
+            span: scale,
+            sweep: Sweep::Mobius { centre },
+        })
+    }
+
+    /// The map's `(centre, scale)` of a single arc ([`Arcs::mobius`]), else `None`.
+    #[must_use]
+    pub const fn mobius_parts(self) -> Option<(f64, f64)> {
+        match self.sweep {
+            Sweep::Mobius { centre } => Some((centre, self.span)),
+            Sweep::Turn | Sweep::Half => None,
+        }
+    }
+
+    /// Whether this is a single arc of any extent ([`Arcs::mobius`]).
+    #[must_use]
+    pub const fn is_mobius(self) -> bool {
+        matches!(self.sweep, Sweep::Mobius { .. })
+    }
+
     /// The latitude, `[-pi/2, pi/2]` over `[0, 1]`.
     pub const fn half() -> Self {
         Self {
@@ -130,19 +183,39 @@ impl Arcs {
         match self.sweep {
             Sweep::Turn => 4,
             Sweep::Half => 2,
+            Sweep::Mobius { .. } => 1,
         }
     }
 
     /// The angle at parameter 0.
     const fn start(self) -> f64 {
         match self.sweep {
-            Sweep::Turn => 0.0,
+            Sweep::Turn | Sweep::Mobius { .. } => 0.0,
             Sweep::Half => -FRAC_PI_2,
+        }
+    }
+
+    /// The angle at the middle of span `k`, where its `psi` is zero.
+    fn mid_angle(self, k: i64) -> f64 {
+        match self.sweep {
+            Sweep::Mobius { .. } => 0.0,
+            Sweep::Turn | Sweep::Half => self.start() + k as f64 * FRAC_PI_2 + FRAC_PI_4,
+        }
+    }
+
+    /// The parameter at the middle of span `k`.
+    fn mid_param(self, k: i64) -> f64 {
+        match self.sweep {
+            Sweep::Mobius { centre } => centre,
+            Sweep::Turn | Sweep::Half => (k as f64 + 0.5) * self.span,
         }
     }
 
     /// The arc that `t` is on, from `side` at a break (research 63 X5).
     pub fn piece(self, t: f64, side: Approach) -> Piece {
+        if self.is_mobius() {
+            return Piece { k: 0, q: 0 };
+        }
         let x = (t / self.span).floor();
         // `t / L` rounds; step the index so that `k L <= t < (k + 1) L` holds as computed.
         let mut k = if x.is_finite() { x as i64 } else { 0 };
@@ -167,11 +240,19 @@ impl Arcs {
                     q: usize::try_from(k).unwrap_or(0),
                 }
             }
+            Sweep::Mobius { .. } => Piece { k: 0, q: 0 },
         }
     }
 
     /// The parameter where span `k` starts.
     fn start_of(self, k: i64) -> f64 {
+        if self.is_mobius() {
+            return if k <= 0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
         k as f64 * self.span
     }
 
@@ -180,18 +261,22 @@ impl Arcs {
         let table: &[(f64, f64)] = match self.sweep {
             Sweep::Turn => &TURN_MIDS,
             Sweep::Half => &HALF_MIDS,
+            Sweep::Mobius { .. } => return (1.0, 0.0),
         };
         table.get(q).copied().unwrap_or((1.0, 0.0))
     }
 
     /// `a = 2 tan(pi/8) / L`, the rate of `tau` in `t`.
     fn rate(self) -> f64 {
-        2.0 * TAN_PI_8 / self.span
+        match self.sweep {
+            Sweep::Mobius { .. } => 1.0 / self.span,
+            Sweep::Turn | Sweep::Half => 2.0 * TAN_PI_8 / self.span,
+        }
     }
 
     /// `tau` at `t` on `piece`, in any ring.
     fn tau<T: Ring>(self, t: T, piece: Piece) -> T {
-        let mid = (piece.k as f64 + 0.5) * self.span;
+        let mid = self.mid_param(piece.k);
         (t - T::lift(mid)) * T::lift(self.rate())
     }
 
@@ -204,7 +289,9 @@ impl Arcs {
     /// can put its turning point inside the arc by a few ulps of its argument, a second-order
     /// excess far below the `8 eps` the hull is widened by.
     pub fn cos_sin<T: Ring>(self, t: T, piece: Piece) -> (T, T) {
+        // (The single arc's `psi` passes zero, so its cosine is not monotone: no hull.)
         if let Some((lo, hi)) = t.range_ends()
+            && !self.is_mobius()
             && lo <= hi
             && self.start_of(piece.k) <= lo
             && hi <= self.start_of(piece.k.saturating_add(1))
@@ -259,13 +346,16 @@ impl Arcs {
     pub fn angle(self, t: f64) -> f64 {
         let piece = self.piece(t, Approach::Above);
         let tau = self.tau(t, piece);
-        self.start() + piece.k as f64 * FRAC_PI_2 + FRAC_PI_4 + 2.0 * fmath::atan(tau)
+        self.mid_angle(piece.k) + 2.0 * fmath::atan(tau)
     }
 
     /// The parameter at angle `phi` (radians): on the turn the one in the turn's copy of
     /// the parameter line that holds `phi`, on the half turn the end arcs' formulas past the
     /// ends (finite while `phi` is within `3 pi/4` past them).
     pub fn parameter(self, phi: f64) -> f64 {
+        if self.is_mobius() {
+            return self.mid_param(0) + fmath::tan(0.5 * phi) / self.rate();
+        }
         let rel = phi - self.start();
         let x = (rel / FRAC_PI_2).floor();
         let mut k = if x.is_finite() { x as i64 } else { 0 };
@@ -312,6 +402,11 @@ impl Arcs {
                 }
                 usize::from(y > 0.0)
             }
+            // The one formula, for every direction short of the opposite of the middle's.
+            Sweep::Mobius { centre } => {
+                let r = (x * x + y * y).sqrt();
+                return centre + y / (r + x) / self.rate();
+            }
         };
         let (cm, sm) = self.mid(q);
         let (xr, yr) = (cm * x + sm * y, cm * y - sm * x);
@@ -335,6 +430,9 @@ impl Arcs {
     /// The span index of the arc that angle `phi` is on, as [`Self::parameter`] picks it,
     /// from `side` at a break.
     fn arc_of_angle(self, phi: f64, side: Approach) -> i64 {
+        if self.is_mobius() {
+            return 0;
+        }
         let rel = phi - self.start();
         let x = (rel / FRAC_PI_2).floor();
         let mut k = if x.is_finite() { x as i64 } else { 0 };
@@ -408,12 +506,16 @@ impl Arcs {
             };
             phi.clip(lo, hi)
         };
-        let psi = (phi - l(self.start())) - l(k as f64 * FRAC_PI_2 + FRAC_PI_4);
+        let psi = if self.is_mobius() {
+            phi
+        } else {
+            (phi - l(self.start())) - l(k as f64 * FRAC_PI_2 + FRAC_PI_4)
+        };
         let (s, c) = psi.sin_cos();
         let one = l(1.0);
         let tau = s / (one + c);
         let rate = l(self.rate());
-        let value = l((k as f64 + 0.5) * self.span) + tau / rate;
+        let value = l(self.mid_param(k)) + tau / rate;
         // tau^(n) for n = 1..=D, in d[n - 1].
         let mut d = [l(0.0); D];
         for n in 0..D {
@@ -476,7 +578,7 @@ impl Arcs {
         let rate = T::lift(self.rate());
         for (i, slot) in out.iter_mut().take(n).enumerate() {
             *slot = if i == 0 {
-                T::lift((q as f64 + 0.5) * self.span) + *slot / rate
+                T::lift(self.mid_param(q as i64)) + *slot / rate
             } else {
                 *slot / rate
             };
@@ -491,6 +593,9 @@ impl Arcs {
     /// The length of the parameter this direction is defined over: a turn's period, or
     /// the half turn's `[0, 1]`.
     pub fn length(self) -> f64 {
+        if self.is_mobius() {
+            return f64::INFINITY;
+        }
         self.count() as f64 * self.span
     }
 
@@ -500,6 +605,8 @@ impl Arcs {
         let quarter = match self.sweep {
             Sweep::Turn => k,
             Sweep::Half => k - 1,
+            // No break (`start_of` is infinite, so `bezier` never asks).
+            Sweep::Mobius { .. } => 0,
         };
         match quarter.rem_euclid(4) {
             0 => (1.0, 0.0),
@@ -556,6 +663,7 @@ impl Arcs {
                 q: match self.sweep {
                     Sweep::Turn => usize::try_from(k.rem_euclid(4)).unwrap_or(0),
                     Sweep::Half => usize::try_from(k.clamp(0, 1)).unwrap_or(0),
+                    Sweep::Mobius { .. } => 0,
                 },
             };
             let (a, b) = (self.start_of(k), self.start_of(k + 1));
@@ -612,6 +720,7 @@ impl Arcs {
             return None;
         }
         let ks = match self.sweep {
+            Sweep::Mobius { .. } => return Some(Vec::new()),
             Sweep::Half => 1..=1,
             Sweep::Turn => {
                 let k0 = (lo / self.span).floor();
@@ -762,6 +871,43 @@ mod tests {
         assert_eq!(h.of_direction(0.0, 2.0), 1.0);
         assert_eq!(Arcs::turn(1.0).of_direction(0.0, 0.0), 0.0);
         assert!(Arcs::turn(1.0).of_direction(f64::NAN, 1.0).is_nan());
+    }
+
+    /// The single arc of any extent: the angle from its middle and the parameter invert,
+    /// the direction gives the parameter back, its cosine and sine are the standard-form
+    /// rational quadratic's, and it has no break.
+    #[test]
+    fn a_single_arc_is_the_standard_form_conic() {
+        let (lo, hi, extent) = (3.0_f64, 5.5_f64, 1.9_f64);
+        let scale = (hi - lo) / (2.0 * fmath::tan(0.25 * extent));
+        let a = Arcs::mobius(0.5 * (lo + hi), scale).unwrap();
+        assert!(a.is_mobius() && !a.is_turn());
+        let w = fmath::cos(0.5 * extent);
+        for i in 0..=100 {
+            let u = f64::from(i) / 100.0;
+            let t = lo + (hi - lo) * u;
+            // The rational quadratic of weights (1, w, 1) over the unit arc, turned to its middle.
+            let (b0, b1, b2) = ((1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u) * w, u * u);
+            let den = b0 + b1 + b2;
+            let h = 0.5 * extent;
+            let x = (b0 * fmath::cos(h) + b1 * (1.0 / w) + b2 * fmath::cos(h)) / den;
+            let y = (-b0 * fmath::sin(h) + b2 * fmath::sin(h)) / den;
+            let (c, s) = a.cos_sin(t, a.piece(t, Approach::Above));
+            assert!(
+                (c - x / (x * x + y * y).sqrt()).abs() < 1e-14
+                    && (s - y / (x * x + y * y).sqrt()).abs() < 1e-14
+            );
+            let psi = a.angle(t);
+            assert!((psi - fmath::atan2(y, x)).abs() < 1e-14, "{u}");
+            assert!((a.parameter(psi) - t).abs() < 1e-13);
+            assert!((a.of_direction(x, y) - t).abs() < 1e-13);
+            assert!((a.of_direction(3.0 * x, 3.0 * y) - t).abs() < 1e-13);
+        }
+        assert_eq!(a.breaks(-10.0, 10.0), Some(vec![]));
+        assert_eq!(a.piece(4.0, Approach::Below), a.piece(4.0, Approach::Above));
+        assert!(Arcs::mobius(f64::NAN, 1.0).is_err() && Arcs::mobius(0.0, 0.0).is_err());
+        assert_eq!(a.mobius_parts(), Some((4.25, scale)));
+        assert_eq!(Arcs::half().mobius_parts(), None);
     }
 
     #[test]

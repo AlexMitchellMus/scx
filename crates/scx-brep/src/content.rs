@@ -229,7 +229,10 @@ fn nurbs_surface(w: &mut dyn Words, n: &NurbsSurface<3>) {
 }
 
 fn arcs(w: &mut dyn Words, a: Arcs) {
-    if a.is_turn() {
+    if let Some((centre, scale)) = a.mobius_parts() {
+        w.word(2);
+        w.all(&[centre, scale]);
+    } else if a.is_turn() {
         w.word(1);
         w.f64(a.length());
     } else {

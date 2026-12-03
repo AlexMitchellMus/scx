@@ -204,10 +204,13 @@ fn angle_domain(arcs: Arcs, start: f64, sense: Sense) -> ParamDomain {
         return ParamDomain::Unbounded;
     }
     let s = sense.sign();
-    let ends = [
-        (-core::f64::consts::FRAC_PI_2 - start) * s,
-        (core::f64::consts::FRAC_PI_2 - start) * s,
-    ];
+    // The half turn's angles run to `pi/2`; the single arc's map is finite short of `pi`.
+    let reach = if arcs.is_mobius() {
+        core::f64::consts::PI
+    } else {
+        core::f64::consts::FRAC_PI_2
+    };
+    let ends = [(-reach - start) * s, (reach - start) * s];
     Extent1d::spanning(ends[0], ends[1]).map_or(ParamDomain::Unbounded, ParamDomain::Bounded)
 }
 
