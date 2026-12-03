@@ -49,12 +49,13 @@
 //! its group's surface (zero for planes that are the same to the bit), and an edge by at
 //! most `approx` onto its neighbour's line. Nothing is merged that is not proved.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_bodyq::BodyqError;
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
-    Brep, Document, Draft, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, FaceMerge,
+    Brep, Changes, Document, Draft, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, FaceMerge,
     PcurveWriteError, Refusal, VertexId, Why,
 };
 use scx_curve::Curve;
@@ -81,6 +82,20 @@ pub struct Merged {
     pub done: Done<NoItems>,
     /// What was merged and left.
     pub report: MergeReport,
+}
+
+impl Outcome for Merged {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// What a [`merge_faces`] did.

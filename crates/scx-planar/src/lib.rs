@@ -59,6 +59,7 @@ pub mod error;
 pub mod fill;
 mod fit;
 mod general;
+mod inward;
 mod join;
 mod offset;
 mod placement;
@@ -81,7 +82,9 @@ pub use arc_conversion::{
     arc_fields_finite, axis_nonzero, bulge_arc, bulged_edge_points, distinct_degrees,
     ellipse_support, exact_piece, finite_degrees, finite_span, path_shapes, recognized_path,
 };
-pub use boolean::{Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on};
+pub use boolean::{
+    Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on, regions_overlap,
+};
 pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
     supporting_circle,
@@ -91,6 +94,7 @@ pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::{Clearance, smooth_joint, walls_apart};
+pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };

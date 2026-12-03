@@ -56,9 +56,10 @@
 
 mod tangency;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
-use scx_brep::op::{Cx, Done, Report, Skipped};
+use scx_brep::op::{Cx, Done, Outcome, Report, Skipped};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
     UseGeom, VertexId,
@@ -88,6 +89,20 @@ pub struct Patched {
     pub done: Done<PatchCause>,
     /// Each hole patched, in item order.
     pub holes: Vec<Hole>,
+}
+
+impl Outcome for Patched {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// One hole, patched.

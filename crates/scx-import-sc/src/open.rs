@@ -23,9 +23,10 @@
 //! [`Opened::changes`] maps those ids through the heal (empty where nothing was stitched).
 
 use core::fmt;
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Raise, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Outcome, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeId, Entity, FaceId, FinishCause, GeometryCause, Unfinished, VertexId,
 };
@@ -110,6 +111,21 @@ pub struct Opened {
     pub stored: Vec<Stored>,
     /// Each use the fitter wrote a pcurve for, with its face's position in the record.
     pub fitted: Vec<(u32, scx_brep::FittedUse)>,
+}
+
+impl Outcome for Opened {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// A record that did not open: the entity, where one is named, and why.

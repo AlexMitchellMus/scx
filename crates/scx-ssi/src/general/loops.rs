@@ -85,6 +85,22 @@
 //! first: a valley refuses the intersection, so its caller need not solve the pairs around
 //! it.
 //!
+//! # Apart before the solve
+//!
+//! Two offset nets a constant distance apart, or two faces leaving a smooth edge together,
+//! have nearly parallel tangent planes over whole pieces: their slabs across the normals
+//! overlap, and the critical system has no isolated roots there, so the solve sweeps the
+//! pair box by box to the resolution (row `PF81`). So the solve of a pair no valley was
+//! found in first runs on its own budget of [`TRIAL`] boxes; a pair with isolated critical
+//! points (every crossing pair) finishes inside it and is answered as before. One that does
+//! not is halved at most [`APART_NODES`] times, each part dropped once [`Candidates::apart`]
+//! proves it or the pieces' ranges along the direction between them within their common
+//! tangent plane are further apart than the tolerance; the piece halved is the one whose
+//! range along that direction its uv halves narrow most. A pair every part of which is
+//! dropped has no intersection and gets no plan; one that is not is solved again on the
+//! caller's budget, so the halving only ever removes work the solve would have proved
+//! empty. The trial is a choice of method, not a cap: what is answered never depends on it.
+//!
 //! # Seeds
 //!
 //! Each piece's four edges (u low, u high, v low, v high: [`Side`]) are intersected with the
@@ -396,10 +412,12 @@ impl<'s> Survey<'s> {
             budget.charge(1)?;
             stop.check()?;
             let split = match self.plan(&p, budget, stop) {
-                Ok(Ok(plan)) => {
+                Ok(Ok(Some(plan))) => {
                     out.push(plan);
                     continue;
                 }
+                // Proved apart by halving before the critical solve: no plan.
+                Ok(Ok(None)) => continue,
                 Ok(Err(which)) => self.split(&p, which, budget, stop)?,
                 // A solve that reached the resolution (a critical set that is not isolated,
                 // such as a line where the tangent planes are parallel): no smaller pair
@@ -415,13 +433,14 @@ impl<'s> Survey<'s> {
         Ok(out)
     }
 
-    /// The plan of one pair, or the piece (0 or 1) to split when it has none.
+    /// The plan of one pair (`None` when halving proves it apart before the critical
+    /// solve), or the piece (0 or 1) to split when it has none.
     fn plan(
         &self,
         p: &PiecePair,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Result<Plan, usize>, SsiError> {
+    ) -> Result<Result<Option<Plan>, usize>, SsiError> {
         let [sa, sb] = self.surfaces;
         let Some(pa) = Patch::new(sa, &p.a.uv) else {
             return Ok(Err(0));
@@ -430,7 +449,8 @@ impl<'s> Survey<'s> {
             return Ok(Err(1));
         };
         let mut loops = match self.loops(p, &pa, &pb, budget, stop)? {
-            Ok(l) => l,
+            Ok(Some(l)) => l,
+            Ok(None) => return Ok(Ok(None)),
             Err(which) => return Ok(Err(which)),
         };
         if let Loops::Critical { points, .. } = &mut loops {
@@ -441,11 +461,11 @@ impl<'s> Survey<'s> {
                 .iter()
                 .any(|c| matches!(c.kind, CriticalKind::Valley { .. }))
             {
-                return Ok(Ok(Plan {
+                return Ok(Ok(Some(Plan {
                     pair: *p,
                     loops,
                     seeds: Vec::new(),
-                }));
+                })));
             }
             for c in points.iter_mut() {
                 if c.may_surround() {
@@ -454,11 +474,11 @@ impl<'s> Survey<'s> {
             }
         }
         let seeds = self.edges(p, &pa, &pb, budget, stop)?;
-        Ok(Ok(Plan {
+        Ok(Ok(Some(Plan {
             pair: *p,
             loops,
             seeds,
-        }))
+        })))
     }
 
     /// `Ok` when every part of `pair` is proved apart by halving it (the larger piece first)
@@ -530,6 +550,119 @@ impl<'s> Survey<'s> {
         Err(p.unresolved())
     }
 
+    /// Whether `pair`, which reached the critical solve, is proved apart by halving it, trying
+    /// at most `nodes` parts (module docs, "Apart before the solve"): every part is apart by
+    /// [`Candidates::apart`] or across the pieces' common tangent plane. `false` is "not
+    /// proved" and leaves the pair to the solve as before.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`]: one unit per part tried and per child.
+    fn apart_by_halving(
+        &self,
+        pair: &PiecePair,
+        bisector: Vec3,
+        nodes: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let across = across_plane(pair, bisector);
+        let mut stack = vec![*pair];
+        let mut tried = 0;
+        while let Some(p) = stack.pop() {
+            tried += 1;
+            if tried > nodes {
+                return Ok(false);
+            }
+            budget.charge(1)?;
+            stop.check()?;
+            if self.found.apart(&p) {
+                continue;
+            }
+            if across.is_some_and(|t| self.found.apart_along(&p, t)) {
+                continue;
+            }
+            // The parts left and this one's two halves would take more tries than are left,
+            // so the pair is left to the solve unsplit (the solve answers it either way).
+            if tried + stack.len() + 2 > nodes {
+                return Ok(false);
+            }
+            let children = match across.and_then(|t| self.halves_across(&p, t)) {
+                Some(c) => c,
+                None => match self.split(&p, larger(&p), budget, stop) {
+                    Ok(c) => c,
+                    Err(SsiError::Unresolved { .. }) => return Ok(false),
+                    Err(e) => return Err(e),
+                },
+            };
+            stack.extend(children.into_iter().rev());
+        }
+        Ok(true)
+    }
+
+    /// The children of `pair` with one piece halved in the uv direction whose partial along
+    /// `t` spreads its range along `t` most (the mean-value form's width), each child kept
+    /// unless [`Candidates::apart`] drops it; `None` when no piece can be halved there.
+    fn halves_across(&self, p: &PiecePair, t: Vec3) -> Option<Vec<PiecePair>> {
+        let lt = lift(t);
+        let mut best: Option<(f64, usize, bool)> = None;
+        for (k, piece) in [p.a, p.b].iter().enumerate() {
+            let s = self.surfaces.get(k)?;
+            if piece.bbox.max_length() <= self.found.floor() {
+                continue;
+            }
+            let Some(j) =
+                Patch::new(s, &piece.uv).and_then(|pa| pa.jet(ivl_u(&piece.uv), ivl_v(&piece.uv)))
+            else {
+                continue;
+            };
+            let (du, dv) = (
+                piece.uv.x_interval().length(),
+                piece.uv.y_interval().length(),
+            );
+            for (spread, along_u) in [
+                (dot(j.su, lt).mag() * du, true),
+                (dot(j.sv, lt).mag() * dv, false),
+            ] {
+                if spread.is_finite() && best.is_none_or(|(b, _, _)| spread > b) {
+                    best = Some((spread, k, along_u));
+                }
+            }
+        }
+        let (_, k, along_u) = best?;
+        let piece = if k == 0 { p.a } else { p.b };
+        let (lo, hi, m) = (piece.uv.min(), piece.uv.max(), piece.uv.mid());
+        let halves = if along_u {
+            if !(lo.x < m.x && m.x < hi.x) {
+                return None;
+            }
+            [
+                Extent2d::from_bounds(lo.x, lo.y, m.x, hi.y)?,
+                Extent2d::from_bounds(m.x, lo.y, hi.x, hi.y)?,
+            ]
+        } else {
+            if !(lo.y < m.y && m.y < hi.y) {
+                return None;
+            }
+            [
+                Extent2d::from_bounds(lo.x, lo.y, hi.x, m.y)?,
+                Extent2d::from_bounds(lo.x, m.y, hi.x, hi.y)?,
+            ]
+        };
+        let mut out = Vec::with_capacity(2);
+        for uv in halves {
+            let child = if k == 0 {
+                PiecePair::new(self.found.piece_of_a(uv)?, p.b)
+            } else {
+                PiecePair::new(p.a, self.found.piece_of_b(uv)?)
+            };
+            if !self.found.apart(&child) {
+                out.push(child);
+            }
+        }
+        Some(out)
+    }
+
     /// The proof for one pair, or the piece (0 or 1) to split when there is none.
     fn loops(
         &self,
@@ -538,7 +671,7 @@ impl<'s> Survey<'s> {
         pb: &Patch<'_>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Result<Loops, usize>, SsiError> {
+    ) -> Result<Result<Option<Loops>, usize>, SsiError> {
         let (ja, jb) = match (
             pa.jet(ivl_u(&p.a.uv), ivl_v(&p.a.uv)),
             pb.jet(ivl_u(&p.b.uv), ivl_v(&p.b.uv)),
@@ -560,7 +693,7 @@ impl<'s> Survey<'s> {
         if along.length_squared() > 0.0 {
             let d = dot(lift(along), na.cross(nb));
             if excludes_zero(d) {
-                return Ok(Ok(Loops::Monotone { along }));
+                return Ok(Ok(Some(Loops::Monotone { along })));
             }
         }
         // Graphs across the axes' bisector.
@@ -581,13 +714,13 @@ impl<'s> Survey<'s> {
         }
         let across = e1.cross(e2);
         if ca.apart_from(&cb) {
-            return Ok(Ok(Loops::NoCritical { across }));
+            return Ok(Ok(Some(Loops::NoCritical { across })));
         }
         if let Some(c) = self.valley(p, pa, pb, [&ca, &cb], budget, stop)? {
-            return Ok(Ok(Loops::Critical {
+            return Ok(Ok(Some(Loops::Critical {
                 across,
                 points: vec![c],
-            }));
+            })));
         }
         let sys = Crit {
             a: *pa,
@@ -601,9 +734,24 @@ impl<'s> Survey<'s> {
             ivl_u(&p.b.uv),
             ivl_v(&p.b.uv),
         ];
-        let roots = solve::roots(&sys, start, self.found.floor(), budget, stop)?;
+        let floor = self.found.floor();
+        // The trial solve (module docs, "Apart before the solve"); a caller's budget below the
+        // trial's is the trial's limit, so running out there is the caller's.
+        let mut trial = Budget::new(TRIAL.min(budget.remaining()));
+        let tried = solve::roots(&sys, start, floor, &mut trial, stop);
+        let past = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == TRIAL;
+        budget.charge(if past { TRIAL } else { trial.used() })?;
+        let roots = match tried {
+            Err(SsiError::Budget(_)) if past => {
+                if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
+                    return Ok(Ok(None));
+                }
+                solve::roots(&sys, start, floor, budget, stop)?
+            }
+            r => r?,
+        };
         if roots.is_empty() {
-            return Ok(Ok(Loops::NoCritical { across }));
+            return Ok(Ok(Some(Loops::NoCritical { across })));
         }
         let tol = self.found.tolerance();
         let mut points = Vec::with_capacity(roots.len());
@@ -613,7 +761,7 @@ impl<'s> Survey<'s> {
             };
             points.push(c);
         }
-        Ok(Ok(Loops::Critical { across, points }))
+        Ok(Ok(Some(Loops::Critical { across, points })))
     }
 
     /// The valley of a pair (module docs, "Valleys"), or `None` when none is proved: the
@@ -918,6 +1066,29 @@ fn graph(j: &Jet, e1: Vec3, e2: Vec3) -> bool {
 /// The most steps of the valley search ([`descend`]). A bound on a search, not on a proof:
 /// a search that stops short proves nothing and the critical solve runs as before.
 const DESCENT: usize = 64;
+
+/// The direction from the second piece's box to the first's within the pieces' common
+/// tangent plane (`bisector`, the bisector of the axes of their normal cones, taken out),
+/// unit; `None` when the boxes lie mostly along it (one piece above the other: the slabs
+/// across the normals are the proof there).
+fn across_plane(p: &PiecePair, bisector: Vec3) -> Option<Vec3> {
+    let d = p.a.bbox.mid() - p.b.bbox.mid();
+    let t = d - bisector * d.dot(bisector);
+    if t.length_squared() < 0.25 * d.length_squared() {
+        return None;
+    }
+    Some(t.normalized()?.as_vec())
+}
+
+/// The most parts [`Survey::apart_by_halving`] tries before leaving a pair to the critical
+/// solve.
+const APART_NODES: usize = 64;
+
+/// The boxes the critical solve may take on a pair before [`Survey::apart_by_halving`] is
+/// tried (module docs, "Apart before the solve"): above all but a few solves of a pair that
+/// crosses (5 of about 1,300 in the survey tests take more), far below a sweep to the
+/// resolution (thousands to hundreds of thousands).
+const TRIAL: u64 = 256;
 
 /// Steps in a row that may fail to halve the residual before [`descend`] stops.
 const PATIENCE: usize = 3;

@@ -426,11 +426,19 @@ pub enum Owed {
     /// strip lies on its face between the stations (`toes_on_bodies`) and that the rise keeps
     /// its sign between them (`prove_rise`).
     FacesJoint,
+    /// A UV trim whose image is slow or turns sharply where test 11 or 13 of the pin's
+    /// curve check samples it (row `R10K1`, the pin's `nurbs::b_spline_curve::p3`
+    /// `assert_valid`, `scx_check`'s trim pass): the minima of the trim's speed and of its
+    /// mapped radius are found at samples, and only the samples below the tolerance are
+    /// passed to the certified image bound (`scx_surface::certify_image`). Owed: the minima
+    /// enclosed over the whole trim, and the zero-speed stretches at a tangent end certified
+    /// (the pin's `stretch_clears_on_surface`).
+    TrimShape,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -467,6 +475,7 @@ impl Owed {
         Self::FootNet,
         Self::ColumnRise,
         Self::FacesJoint,
+        Self::TrimShape,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -509,6 +518,7 @@ impl Owed {
             Self::FootNet => "FootNet",
             Self::ColumnRise => "ColumnRise",
             Self::FacesJoint => "FacesJoint",
+            Self::TrimShape => "TrimShape",
         }
     }
 
@@ -561,6 +571,7 @@ impl Owed {
             Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
             Self::ColumnRise => "query::face_rise",
             Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
+            Self::TrimShape => "nurbs::b_spline_curve::p3 (assert_valid tests 11 and 13)",
         }
     }
 }

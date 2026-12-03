@@ -277,6 +277,24 @@ impl<'s> Candidates<'s> {
         Some(best.map_or((pair.next, None), |(_, w, n)| (w, Some(n))))
     }
 
+    /// Whether the two pieces of `pair` are apart by more than the coincidence along `axis`
+    /// (any direction, not only a piece's normal): their certified ranges along it, as the
+    /// slab proof compares them, with the coincidence scaled by an upper bound of the axis's
+    /// length. `false` is "not proved".
+    pub(crate) fn apart_along(&self, pair: &PiecePair, axis: Vec3) -> bool {
+        let (Some(ra), Some(rb)) = (self.range(0, &pair.a, axis), self.range(1, &pair.b, axis))
+        else {
+            return false;
+        };
+        let len = Vec3::new(Ivl::from(axis.x), Ivl::from(axis.y), Ivl::from(axis.z))
+            .norm()
+            .hi;
+        let tol = (Ivl::from(self.tol) * Ivl::from(len)).hi;
+        let gap_up = Ivl::from(rb.lo) - Ivl::from(ra.hi);
+        let gap_down = Ivl::from(ra.lo) - Ivl::from(rb.hi);
+        gap_up.lo > tol || gap_down.lo > tol
+    }
+
     /// The resolution, in mm: pieces no larger are not halved.
     pub(crate) const fn floor(&self) -> f64 {
         self.floor
