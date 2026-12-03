@@ -1962,6 +1962,7 @@ pub fn seam_angle(
 }
 
 mod chart;
+mod compose;
 mod nurbs;
 mod seam;
 

@@ -487,6 +487,10 @@ impl Field for PcurveOnNurbs<'_> {
 impl PcurveOnNurbs<'_> {
     /// The bound over `[a, b]` of `|N(p(t)) - C(t)|`, `N` the NURBS surface (the net).
     fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
+        // Within one polynomial piece of everything, the gap in closed form, no jets.
+        if let Some(g) = super::compose::composed_bound(self.n, self.pcurve, self.curve, a, b) {
+            return g;
+        }
         let i = Ivl::new(a, b);
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
         let (x, y) = (

@@ -97,7 +97,7 @@ impl PcurveAim {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FittedPcurve {
     /// The pcurve: clamped, of the aim's degree, on the edge's interval, its interior knots
-    /// simple.
+    /// simple but at the curve's corners, where they are of multiplicity the degree.
     pub pcurve: Arc<NurbsCurve<2>>,
     /// Every span and its certified 3-D gap, in order.
     pub spans: Vec<SpanBound>,
@@ -409,14 +409,15 @@ pub fn spline_pcurve(
         end: None,
     };
     let mut gap = EdgeGap { surface, curve };
-    let fitted = match (surface, surface.chart()) {
+    let corners = corners_of(curve, over);
+    let (fit, ended) = match (surface, surface.chart()) {
         (_, Some(chart)) => {
             let source = UvSource::new(curve, surface, chart, over, tol)?;
-            fit_within_by(&source, &fit_aim, &mut gap, budget, stop)?
+            fit_between(&source, &corners, &fit_aim, &mut gap, budget, stop)?
         }
         (Surface::Nurbs(n), None) => {
             let source = InverseSource::new(curve, surface, n.domain(), over, tol, budget, stop)?;
-            let fitted = fit_within_by(&source, &fit_aim, &mut gap, budget, stop);
+            let fitted = fit_between(&source, &corners, &fit_aim, &mut gap, budget, stop);
             // The inversions' work, charged once the fit is made (its samples cannot
             // charge the caller's budget as they go).
             let (fault, used) = source.finish();
@@ -428,20 +429,109 @@ pub fn spline_pcurve(
         }
         _ => return Err(PcurveFitError::ProceduralFace),
     };
-    let fit = FittedPcurve {
-        pcurve: Arc::new(fitted.curve),
-        spans: fitted.spans,
-        bound: fitted.bound,
-        fits: fitted.fits,
-    };
-    if fitted.ended == Ended::Within {
+    if ended == Ended::Within {
         return Ok(fit);
     }
     // A search that ends short on a curve off the surface past the aim is refused for that.
     off_surface(curve, over, surface, within, budget, stop)?;
     Err(PcurveFitError::Missed {
-        ended: fitted.ended,
+        ended,
         fit: Box::new(fit),
+    })
+}
+
+/// The curve's corners inside `over`: the interior knots of a NURBS curve where it is only
+/// C0 by its knots ([`NurbsCurve::c0_knots`]). Every other kind is smooth.
+fn corners_of(curve: &Curve, over: Extent1d) -> Vec<f64> {
+    match curve {
+        Curve::Nurbs(c) => c
+            .c0_knots()
+            .into_iter()
+            .filter(|&k| over.min() < k && k < over.max())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A source seen over one piece of its domain, between two of the curve's corners.
+struct Piece<'s, S> {
+    source: &'s S,
+    over: Extent1d,
+}
+
+impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
+    fn domain(&self) -> Extent1d {
+        self.over
+    }
+
+    fn breaks(&self) -> &[f64] {
+        self.source.breaks()
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        self.source.eval(t)
+    }
+}
+
+/// The fit of `source`, one piece between each two of `corners` (increasing, inside its
+/// domain): a fit's interior knots are simple, so one fit across a corner of the curve
+/// halves there until its spans are at the rounding, where a fit of each piece meets the
+/// next at the corner. Each piece's fit starts and ends on the source's own value there,
+/// the same number from both sides, so the pieces join exactly
+/// ([`NurbsCurve::joined`]), the corner a knot of multiplicity the degree. The search ends
+/// as the first piece that ends short does.
+fn fit_between<S: CurveFn<2>>(
+    source: &S,
+    corners: &[f64],
+    aim: &FitAim<2>,
+    gap: &mut EdgeGap<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FittedPcurve, Ended), PcurveFitError> {
+    let whole = source.domain();
+    let ends = std::iter::once(whole.min())
+        .chain(corners.iter().copied())
+        .chain(std::iter::once(whole.max()));
+    let mut fit: Option<(FittedPcurve, Ended)> = None;
+    let mut from = whole.min();
+    for to in ends.skip(1) {
+        let over = Extent1d::new(from, to).ok_or(FitError::Domain { lo: from, hi: to })?;
+        from = to;
+        let piece = fit_within_by(&Piece { source, over }, aim, gap, budget, stop)?;
+        fit = Some(match fit {
+            None => (
+                FittedPcurve {
+                    pcurve: Arc::new(piece.curve),
+                    spans: piece.spans,
+                    bound: piece.bound,
+                    fits: piece.fits,
+                },
+                piece.ended,
+            ),
+            Some((mut fit, ended)) => {
+                let joined = fit
+                    .pcurve
+                    .joined(&piece.curve, 0.0)
+                    .map_err(FitError::from)?;
+                fit.pcurve = Arc::new(joined);
+                fit.spans.extend(piece.spans);
+                fit.bound = fit.bound.max(piece.bound);
+                fit.fits += piece.fits;
+                let ended = if ended == Ended::Within {
+                    piece.ended
+                } else {
+                    ended
+                };
+                (fit, ended)
+            }
+        });
+    }
+    fit.ok_or_else(|| {
+        FitError::Domain {
+            lo: whole.min(),
+            hi: whole.max(),
+        }
+        .into()
     })
 }
 

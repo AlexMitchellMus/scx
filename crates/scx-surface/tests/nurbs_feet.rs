@@ -284,3 +284,98 @@ fn the_same_edge_with_its_parameter_shifted_fits_the_same_geometric_ends() {
         "{start:?}"
     );
 }
+
+/// A bent sheet, degree two by one, `x = 2u` and `y = 2v`.
+fn bent_sheet() -> NurbsSurface<3> {
+    let pts: Vec<[f64; 3]> = [0.0, 0.5, -0.2]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, z)| {
+            let x = i as f64;
+            [[x, 0.0, z], [x, 2.0, 0.4 - z]]
+        })
+        .collect();
+    NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The cubic B-spline whose piece `i` (over `[i, i + 1]`) is the sheet along the uv line
+/// from `corners[i]` to `corners[i + 1]`: each a cubic (the sheet is of degree three along
+/// a line), interpolated at four parameters, the corners knots of multiplicity three.
+fn made_on_through(n: &NurbsSurface<3>, corners: &[Point2]) -> Curve {
+    let inverse = [
+        [1.0, 0.0, 0.0, 0.0],
+        [-5.0 / 6.0, 3.0, -1.5, 1.0 / 3.0],
+        [1.0 / 3.0, -1.5, 3.0, -5.0 / 6.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let pieces = corners.len() - 1;
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    let mut knots = vec![0.0; 4];
+    for (i, w) in corners.windows(2).enumerate() {
+        let f: Vec<Point3> = (0..4)
+            .map(|k| at(n, w[0] + (w[1] - w[0]) * (f64::from(k) / 3.0)))
+            .collect();
+        for (r, row) in inverse.iter().enumerate() {
+            if i > 0 && r == 0 {
+                continue;
+            }
+            let q = row.iter().zip(&f).fold([0.0; 3], |q, (c, p)| {
+                [q[0] + c * p.x, q[1] + c * p.y, q[2] + c * p.z]
+            });
+            points.push(q);
+        }
+        let k = (i + 1) as f64;
+        knots.extend(if i + 1 == pieces {
+            [k; 4].to_vec()
+        } else {
+            [k; 3].to_vec()
+        });
+    }
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap(),
+    ))
+}
+
+#[test]
+fn a_curve_with_corners_fits_one_piece_between_each_two() {
+    let n = bent_sheet();
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let corners = [
+        (0.2, 0.2),
+        (0.8, 0.25),
+        (0.75, 0.8),
+        (0.25, 0.7),
+        (0.2, 0.2),
+    ]
+    .map(|(u, v)| Point2::new(u, v));
+    let edge = made_on_through(&n, &corners);
+    let over = Extent1d::new(0.0, 4.0).unwrap();
+    let fit = spline_pcurve(
+        &edge,
+        &s,
+        over,
+        PcurveAim::within(AIM),
+        resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(fit.bound <= AIM, "{}", fit.bound);
+    // One fit a piece; a fit across a corner halves toward it, round after round.
+    assert!(fit.fits <= 8, "{} fits", fit.fits);
+    let knots = fit.pcurve.knot_vector();
+    for k in [1.0, 2.0, 3.0] {
+        assert_eq!(knots.multiplicity(k), 3, "{k}");
+    }
+    // The corners are the pcurve's own, to the fit's aim.
+    for (i, c) in corners.iter().enumerate() {
+        let d = (fit.curve().point(i as f64) - *c).length();
+        assert!(d <= 1e-6, "corner {i}: {d}");
+    }
+}
