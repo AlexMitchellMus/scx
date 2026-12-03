@@ -43,7 +43,7 @@ use scx_nurbs_surface::ParamAxis;
 
 use super::net::{FOURTH, feet_coefficients};
 use super::station::{self, Over};
-use super::{Blend, Station, StationError, Support, TangentClose};
+use super::{Blend, FeetNear, Station, StationError, Support, TangentClose};
 use crate::Surface;
 use crate::patch::Patch;
 
@@ -398,10 +398,51 @@ pub struct NetJoint {
 }
 
 impl NetJoint {
+    /// A joint read back from its values. `None` where one is not finite, an interval is
+    /// empty, `t` is outside `ts` or the line's support is not 0 or 1; that the box holds
+    /// the stations across the line is proved where a net is read with it
+    /// ([`super::BlendNet::from_parts`]).
+    #[must_use]
+    pub fn new(t: f64, line: KnotLine, low_below: bool, ts: Ivl, x: [Ivl; 4]) -> Option<Self> {
+        let whole = |i: &Ivl| i.is_finite() && i.lo <= i.hi;
+        (whole(&ts)
+            && x.iter().all(whole)
+            && ts.lo <= t
+            && t <= ts.hi
+            && line.support < 2
+            && line.knot.is_finite())
+        .then_some(Self {
+            t,
+            line,
+            low_below,
+            ts,
+            x,
+        })
+    }
+
     /// The joint's spine parameter.
     #[must_use]
     pub const fn t(&self) -> f64 {
         self.t
+    }
+
+    /// The line crossed.
+    #[must_use]
+    pub const fn line(&self) -> KnotLine {
+        self.line
+    }
+
+    /// Whether the stations below the joint are on the line's low side.
+    #[must_use]
+    pub const fn low_below(&self) -> bool {
+        self.low_below
+    }
+
+    /// The box `ts x x` that holds every station across the line: the spine parameters, then
+    /// the feet's.
+    #[must_use]
+    pub const fn over(&self) -> (Ivl, [Ivl; 4]) {
+        (self.ts, self.x)
     }
 }
 
@@ -631,6 +672,18 @@ impl Blend {
     pub fn station_from(&self, t: f64, seed: [Point2; 2]) -> Result<Station, StationError> {
         let [p, q] = seed;
         station::solve_from(self, t, [p.x, p.y, q.x, q.y])
+    }
+
+    /// The feet and the centre of [`Self::station_from`] without its proof (about a fifth of
+    /// its cost): the same Newton's root, so the same values wherever that answers. A root
+    /// that did not settle shows in its residual.
+    ///
+    /// # Errors
+    ///
+    /// As [`Blend::station_in`], but for what only the proof finds.
+    pub fn feet_from(&self, t: f64, seed: [Point2; 2]) -> Result<FeetNear, StationError> {
+        let [p, q] = seed;
+        station::feet_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
     /// The rail's end at the station `s`: the feet's parameters and their derivative along

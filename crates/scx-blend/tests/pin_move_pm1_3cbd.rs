@@ -272,7 +272,7 @@ fn rounds_on_a_sphere_trimmed_blocks_top_edges_that_do_not_cross_meet_the_closed
     }
 }
 
-/// solidcore #23105, past the crossing: the pin builds two neighbouring rounds in turns and
+/// solidcore #23105, past the crossing (`bug:crossing-rounds-mitred`): the pin builds two neighbouring rounds in turns and
 /// mitres them where their bands cross (volume [`mitred_sphere_block_volume`], 59677.6979 on
 /// all four at 2). scx refuses them as too large, naming the crossing as the fit. Built in
 /// turns by hand (`+x`, then `+y` on the result), scx builds at 1 (the closed form) but the

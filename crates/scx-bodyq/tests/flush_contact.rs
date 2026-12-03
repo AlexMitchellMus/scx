@@ -2,7 +2,8 @@
 // `a_box_sitting_on_another_has_one_flush_contact` and
 // `overlapping_boxes_have_no_flush_contact` (ops `contact.rs`); every expectation is the
 // closed form (an overlap's area, a centre), not the pin's output: the pin compared a face's
-// centroid with the other's plane and never asked whether the faces overlap.
+// centroid with the other's plane and never asked whether the faces overlap
+// (`bug:flush-contact-without-overlap`).
 //! `flush_contact` (research 74 §6, §48b) against closed forms: coplanar blocks, a peg in a
 //! hole of its radius, a ball in a seat of its radius, a frustum in a countersink, a torus in
 //! a seat of its tube (§48c), and their near misses.

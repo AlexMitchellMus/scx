@@ -3764,3 +3764,71 @@ fn blend_replay_progress() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The blend faces' surfaces, their certified bounds cut out of the text, and those bounds.
+fn nets(b: &Brep) -> (String, Vec<f64>) {
+    let (mut text, mut bounds) = (String::new(), Vec::new());
+    for f in b.faces() {
+        let blend = matches!(f.surface(), scx_surface::Surface::Procedural(p)
+            if matches!(p.definition(), scx_surface::Definition::Blend(_)));
+        if !blend {
+            continue;
+        }
+        let all = format!("{:?}", f.surface());
+        let mut parts = all.split("bound: ");
+        text.push_str(parts.next().unwrap());
+        for p in parts {
+            let end = p.find([',', ' ', '}']).unwrap();
+            bounds.push(p[..end].parse().unwrap());
+            text.push_str(&p[end..]);
+        }
+    }
+    (text, bounds)
+}
+
+/// A blend body whose nets cross rail joints reads back with every number and label of its
+/// faces as written, bounds apart (row PF729). Each joint's box is proved again on reading and
+/// the two boxes' hull taken, so a bound beside a joint can be larger by what the hull adds;
+/// the joint stays as stored, so no later round trip adds to it.
+#[test]
+fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
+    let spans = window_spans(0.0, false);
+    let plate = bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]);
+    let body = minus(&plate, &window_tool(0.0));
+    let es = [3, 9].map(|i: usize| {
+        let (q, _) = bezier(&spans[i], 0.0);
+        edge_near(&body, [q.0, 0.0, q.1]).ok().unwrap()
+    });
+    let plain = blend_body(&body, &[round(&es, 1.0)], &BlendOptions::default())
+        .ok()
+        .unwrap();
+    let doc = Document::default();
+    let turn = scx_num::math::Affine::rotation(
+        Point3::new(3.0, -2.0, 1.5),
+        Vec3::new(1.0, 2.0, -0.7),
+        0.37,
+    )
+    .unwrap();
+    let mut d = plain.edit();
+    d.transform(&turn, &doc).unwrap();
+    let moved = d.finish(&doc).unwrap().0;
+    let read = |b: &Brep| {
+        let t = scx_record::encode(b).unwrap();
+        let read = scx_record::decode(&t, &doc, scx_record::Limits::default()).unwrap();
+        (t, read)
+    };
+    let (was, bounds) = nets(&moved);
+    assert!(bounds.len() > 2);
+    let (bytes, once) = read(&moved);
+    let first = nets(&once);
+    assert!(first.0 == was, "more than a bound changed");
+    assert_eq!(first.1.len(), bounds.len());
+    let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
+    assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
+    let (again, twice) = read(&once);
+    assert!(again == bytes, "the second record differs");
+    assert!(
+        nets(&twice) == first,
+        "the second read changed the faces again"
+    );
+}

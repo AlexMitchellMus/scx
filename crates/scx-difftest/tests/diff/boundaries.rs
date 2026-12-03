@@ -39,7 +39,6 @@ const EXPECTED: &[(&str, &str, &str)] = &[
         "overlaps",
         "PF832",
     ),
-    ("fillets:851-fillet-arc-and-upright#3", "crosses", "PF821"),
     (
         "fillets:cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3",
         "crosses",

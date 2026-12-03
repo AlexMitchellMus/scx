@@ -2,8 +2,8 @@
 
 Defects found in software we use or depend on, kept as a record rather than filed (04 §1, 11-27).
 Each row says what is wrong, how it was found, and what solidcorex does about it. Defects in the
-pinned solidcore are not listed here; they live in `crates/scx-difftest/tests/diff/pin_defects.rs`,
-each judged against the truth.
+pinned solidcore are not listed here; they live in
+[12-solidcore-bugs.md](12-solidcore-bugs.md).
 
 | Found | Software | Defect | Evidence | What solidcorex does |
 |---|---|---|---|---|

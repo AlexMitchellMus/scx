@@ -105,12 +105,20 @@
 //! (at least its certified bound, and independent of the aim), split between the directions as
 //! that box's two second-derivative terms are.
 //!
+//! A round needs only its answer, whether every cell is within the aim, and the ranks, so it
+//! takes every cell's first boxes before it halves any. If a cell is then surely past the aim
+//! the round is over. Otherwise the cells are finished from the largest rank down (the first
+//! in order where two tie), and the round is over at the first that ends past the aim. The
+//! cells left open have their ranks already, so the next knots are the same as if every cell
+//! had been finished. Near the rounding, where a finished cell's bound may stop the search,
+//! every cell is finished ([`NEAR_FLOOR`]; 88 "PF719 as built").
+//!
 //! The halving also stops once the cell is surely past the aim: the lower end of `|g|` at one
 //! of its points is above both the aim and [`FLOOR_UNITS`] widths of its point enclosures, so
 //! no certificate can bring it within the aim and its bound is not at the rounding. Its bound
 //! is then its boxes' so far, and its rank is unchanged, so the knots are too. Where the search
-//! stops past the aim, those cells are measured again to the end, so every bound it reports is
-//! the full branch and bound's. Most of FT7's work had been that halving in cells whose fit
+//! stops past the aim, every cell left open is taken up where it stood and finished, so every
+//! bound it reports is the full branch and bound's. Most of FT7's work had been that halving in cells whose fit
 //! was still far from the aim, in rounds the aim never accepts (77 "`FT7c` as built").
 //!
 //! A cell past the aim whose bound is within [`FLOOR_UNITS`] widths of its point enclosures
@@ -533,17 +541,21 @@ impl Limits {
     };
 }
 
-/// A cell measured: its bound, its rank (aim-independent, at least the bound) and the two
-/// directions' terms the rank is split by, and the widest point enclosure taken in it.
-#[derive(Debug, Clone, Copy)]
+/// A cell measured: its bound so far, its rank (aim-independent, at least the bound) and the
+/// two directions' terms the rank is split by, and the widest point enclosure taken in it.
+/// The rank and its split are the first boxes' and [`Measure::tighten`] leaves them.
+#[derive(Debug)]
 struct Measured {
     bound: Bound,
     rank: f64,
     eu: f64,
     ev: f64,
     width: f64,
-    /// The branch and bound stopped once the cell was surely past the aim ([`Effort::Decide`]).
-    early: bool,
+    /// `|g|` at a point of the cell is surely past the aim and past the rounding: a proof from
+    /// below, never an upper bound that more boxes might bring within the aim.
+    past: bool,
+    /// The branch and bound still to finish; none once the bound is final.
+    open: Option<Box<Open>>,
 }
 
 /// How far a cell's branch and bound goes.
@@ -580,16 +592,70 @@ trait Measure<const D: usize> {
     /// The aim no fit can come under, if known.
     fn floor(&self, domain: &Extent2d) -> Option<f64>;
 
+    /// The cell's first boxes: its rank, and a bound that may still be open.
     fn cell(
         &mut self,
         fit: &NurbsSurface<D>,
         cell: Cell,
         within: f64,
-        effort: Effort,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Measured, ApproximateError>;
+
+    /// The cell's branch and bound, from where it stands.
+    #[allow(clippy::too_many_arguments)]
+    fn tighten(
+        &mut self,
+        _fit: &NurbsSurface<D>,
+        _cell: Cell,
+        _measured: &mut Measured,
+        _within: f64,
+        _effort: Effort,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<(), ApproximateError> {
+        Ok(())
+    }
 }
+
+/// Measures the cells of one fit as far as the search needs (module docs): until every one is
+/// within the aim, or one is not.
+fn decide<const D: usize>(
+    source: &mut impl Measure<D>,
+    fit: &NurbsSurface<D>,
+    measured: &mut [(Cell, Measured)],
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), ApproximateError> {
+    let width = measured.iter().fold(0.0_f64, |w, (_, m)| w.max(m.width));
+    // Near the rounding a cell's final bound may stop the search, so every cell is measured.
+    let all = NEAR_FLOOR * FLOOR_UNITS * width > within;
+    if !all && measured.iter().any(|(_, m)| m.past) {
+        return Ok(());
+    }
+    let mut order: Vec<usize> = (0..measured.len()).collect();
+    if !all {
+        let rank = |k: usize| measured.get(k).map_or(0.0, |(_, m)| m.rank);
+        order.sort_by(|&a, &b| rank(b).total_cmp(&rank(a)).then(a.cmp(&b)));
+    }
+    for k in order {
+        let Some((cell, m)) = measured.get_mut(k) else {
+            continue;
+        };
+        source.tighten(fit, *cell, m, within, Effort::Decide, budget, stop)?;
+        // Surely past the aim, or its boxes used up: no more of them would accept this fit.
+        if !all && m.bound.value() > within {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// A round whose widest point enclosure, times this and [`FLOOR_UNITS`], is past the aim
+/// measures every cell to the end: the room for points inside a cell with wider enclosures
+/// than its first boxes' corners.
+const NEAR_FLOOR: f64 = 16.0;
 
 /// The search of the module docs.
 fn search<const D: usize>(
@@ -670,22 +736,18 @@ fn search<const D: usize>(
                     v: (c, d),
                     spans: [i, j],
                 };
-                measured.push((
-                    cell,
-                    source.cell(&fit, cell, within, Effort::Decide, budget, stop)?,
-                ));
+                measured.push((cell, source.cell(&fit, cell, within, budget, stop)?));
             }
         }
-        // A cell stopped early is measured again to the end, so the bounds a search reports
-        // past the aim are those of the full branch and bound.
+        decide(source, &fit, &mut measured, within, budget, stop)?;
+        // The cells left open are measured to the end, so the bounds a search reports past the
+        // aim are those of the full branch and bound.
         let mut done = |ended,
                         measured: &mut Vec<(Cell, Measured)>,
                         budget: &mut Budget|
          -> Result<Approximation<D>, ApproximateError> {
             for (c, m) in measured.iter_mut() {
-                if m.early {
-                    *m = source.cell(&fit, *c, within, Effort::Tighten, budget, stop)?;
-                }
+                source.tighten(&fit, *c, m, within, Effort::Tighten, budget, stop)?;
             }
             let mut cells = Vec::with_capacity(measured.len());
             let mut largest: Option<Bound> = None;
@@ -1200,6 +1262,17 @@ struct Piece {
     tight: Tight,
 }
 
+/// A cell's branch and bound between two steps: its boxes, and what its points so far gave.
+#[derive(Debug)]
+struct Open {
+    heap: BinaryHeap<Piece>,
+    pieces: usize,
+    /// The largest upper end of `|g|` at a point.
+    largest: f64,
+    /// The largest lower end: `sup |g|` is at least it.
+    least: f64,
+}
+
 /// What the source's tighter enclosures did for a box, which its halves inherit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tight {
@@ -1276,9 +1349,8 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         fit: &NurbsSurface<D>,
         cell: Cell,
         within: f64,
-        effort: Effort,
         budget: &mut Budget,
-        stop: &Stop,
+        _stop: &Stop,
     ) -> Result<Measured, ApproximateError> {
         let [cu, cv] = &self.cuts;
         let line = |(lo, hi): (f64, f64), cuts: &[f64]| {
@@ -1296,12 +1368,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             }
         }
         let node = |k: usize, l: usize| nodes.get(k * vs.len() + l).copied();
-        let mut largest = nodes.iter().fold(0.0_f64, |m, g| m.max(g.mag()));
-        let mut width = nodes.iter().fold(0.0_f64, |m, g| m.max(g.hi - g.lo));
-        // The largest lower end: `sup |g|` is at least it.
-        let mut least = nodes.iter().fold(0.0_f64, |m, g| m.max(g.lo));
-        let mut early = false;
-        let mut heap = BinaryHeap::with_capacity(2 * MAX_PIECES);
+        let largest = nodes.iter().fold(0.0_f64, |m, g| m.max(g.mag()));
+        let width = nodes.iter().fold(0.0_f64, |m, g| m.max(g.hi - g.lo));
+        let least = nodes.iter().fold(0.0_f64, |m, g| m.max(g.lo));
+        let mut heap = BinaryHeap::with_capacity((us.len() - 1) * (vs.len() - 1));
         for (k, wu) in us.windows(2).enumerate() {
             let &[a, b] = wu else { continue };
             for (l, wv) in vs.windows(2).enumerate() {
@@ -1331,15 +1401,54 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                 why: "a cell has at least one box",
             });
         };
-        let (rank, eu, ev) = (first.upper, first.eu, first.ev);
-        let mut pieces = heap.len();
+        let Piece { upper, eu, ev, .. } = first;
+        Ok(Measured {
+            bound: certified(upper),
+            rank: upper,
+            eu,
+            ev,
+            width,
+            past: surely_past(least, within, width),
+            // Within the aim already: nothing to finish.
+            open: (upper > within || upper.is_nan()).then(|| {
+                Box::new(Open {
+                    pieces: heap.len(),
+                    heap,
+                    largest,
+                    least,
+                })
+            }),
+        })
+    }
+
+    fn tighten(
+        &mut self,
+        fit: &NurbsSurface<D>,
+        cell: Cell,
+        measured: &mut Measured,
+        within: f64,
+        effort: Effort,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), ApproximateError> {
+        let Some(open) = measured.open.as_deref_mut() else {
+            return Ok(());
+        };
+        let Open {
+            heap,
+            pieces,
+            largest,
+            least,
+        } = open;
+        let width = &mut measured.width;
+        let mut finished = true;
         while let Some(&top) = heap.peek() {
-            let close = (1.0 + CLOSE) * largest;
-            if top.upper <= within || top.upper <= close || pieces >= MAX_PIECES {
+            let close = (1.0 + CLOSE) * *largest;
+            if top.upper <= within || top.upper <= close || *pieces >= MAX_PIECES {
                 break;
             }
-            if effort == Effort::Decide && least > within && least > FLOOR_UNITS * width {
-                early = true;
+            if effort == Effort::Decide && surely_past(*least, within, *width) {
+                finished = false;
                 break;
             }
             stop.check()?;
@@ -1376,9 +1485,9 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     top.tight,
                     budget,
                 )?;
-                largest = largest.max(lo.mag()).max(hi.mag());
-                least = least.max(lo.lo).max(hi.lo);
-                width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
+                *largest = largest.max(lo.mag()).max(hi.mag());
+                *least = least.max(lo.lo).max(hi.lo);
+                *width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
                 (x, y)
             } else {
                 let lo = self.at_point(fit, cell.spans, (a, m), budget)?;
@@ -1401,29 +1510,36 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     top.tight,
                     budget,
                 )?;
-                largest = largest.max(lo.mag()).max(hi.mag());
-                least = least.max(lo.lo).max(hi.lo);
-                width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
+                *largest = largest.max(lo.mag()).max(hi.mag());
+                *least = least.max(lo.lo).max(hi.lo);
+                *width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
                 (x, y)
             };
             for mut child in [x, y] {
                 child.upper = child.upper.min(top.upper);
                 heap.push(child);
             }
-            pieces += 1;
+            *pieces += 1;
         }
-        let bound = heap.peek().map_or(f64::INFINITY, |p| p.upper);
-        Ok(Measured {
-            bound: Bound::Certified {
-                bound,
-                method: Method::Interval,
-            },
-            rank: rank.max(bound),
-            eu,
-            ev,
-            width,
-            early,
-        })
+        measured.bound = certified(heap.peek().map_or(f64::INFINITY, |p| p.upper));
+        measured.past = surely_past(*least, within, *width);
+        if finished {
+            measured.open = None;
+        }
+        Ok(())
+    }
+}
+
+/// Whether a cell whose `|g|` is at least `least` at a point is past the aim, and past the
+/// rounding of its point enclosures (the widest `width`), whatever its boxes give.
+fn surely_past(least: f64, within: f64, width: f64) -> bool {
+    least > within && least > FLOOR_UNITS * width
+}
+
+fn certified(bound: f64) -> Bound {
+    Bound::Certified {
+        bound,
+        method: Method::Interval,
     }
 }
 
@@ -1457,7 +1573,6 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
         fit: &NurbsSurface<D>,
         cell: Cell,
         _within: f64,
-        _effort: Effort,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Measured, ApproximateError> {
@@ -1517,7 +1632,8 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
             eu,
             ev,
             width: 0.0,
-            early: false,
+            past: false,
+            open: None,
         })
     }
 }

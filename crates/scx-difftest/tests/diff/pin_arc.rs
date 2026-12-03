@@ -12,16 +12,11 @@
 //! square roots to `2^-120` relative): the same answer within `Tol::DEFAULT` (or, where scx
 //! certifies a wider rounding, within that), or a refusal exactly where no answer exists.
 //!
-//! Of the inputs each defect covers, the ones labelled better (an exact decision settles a
-//! case the pin's floor or tolerance got wrong; every one is listed in
-//! `docs/research/79-data/sk2-better.tsv`): `unit_2d` 16, `unit_between_2d` 103,
-//! `left_normal_between_2d` 78 (a length up to `1e-9`); `tangent_arc_centre_2d` 33 (`|w|` up
-//! to `1e-9`) and 82 (`|k|` up to `1e-9 |w|`); `bisector_centre_2d` 71 (the chord floor);
-//! `is_square_to_radius_2d` 5 (the radius floor); `circumcentre_2d` 113 (the area floor);
-//! `arc_third_point_2d` 754 (a sweep up to `1e-9`), 21 (the chord floor) and 16 (the cursor's
-//! side). The rest are not labelled better: a step of the pin's overflowing (range), its
-//! plain-`f64` value off past the tolerance (conditioning, where scx is within its certified
-//! bound), and the two contract changes (an input not finite, a zero `dir`).
+//! `bug:small-arcs-lose-accuracy` has the counts and the write-up; the inputs an exact
+//! decision settles and the pin got wrong are listed in
+//! `docs/research/79-data/sk2-better.tsv`. The rest are a step of the pin's overflowing, its
+//! plain-`f64` value off past the tolerance, and the two contract changes (an input not
+//! finite, a zero `dir`).
 
 use crate::harness::{Applies, PinDefect, Tol};
 use scx_testkit::Rat;

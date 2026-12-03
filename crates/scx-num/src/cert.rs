@@ -25,6 +25,11 @@ pub enum Claim {
     /// An edge's curve, against the intersection of its two faces' surfaces: the curve
     /// lies within the bound of `S1 ∩ S2`.
     CurveToIntersection,
+    /// An edge's curve, against each of its faces' surfaces on its own: the curve lies within
+    /// the bound of every one of them. It says nothing of `S1 ∩ S2`, which may be far away
+    /// along surfaces that touch: a tangency's two real crossings lie `sqrt(bound R)` off
+    /// (row `PF816`). [`Self::CurveToIntersection`] implies it.
+    CurveOnSurfaces,
     /// A procedural surface's net (its stored approximant), against its definition, over
     /// one span.
     NetToDefinition,
@@ -376,9 +381,10 @@ pub enum Owed {
     /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
     /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
     /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
-    /// through the ball's chords at sampled stations and its distance from the chords is
-    /// measured at the middles between them. Owed: a certified bound of the sheet from the
-    /// exact sections between stations, span by span.
+    /// through the ball's chords at sampled stations, read against nine more chords between
+    /// each two, and again about the largest of those readings. The accuracy recorded is the
+    /// largest of the readings, not a bound. Owed: a certified bound of the sheet from the
+    /// exact sections between stations, span by span (row `PF829`).
     CreaseTrim,
     /// A traced intersection branch taken by the pin's sampled span test where the two
     /// surfaces touch on it (row `PT13f`): a tangent node, where two branches cross at a

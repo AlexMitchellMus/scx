@@ -371,7 +371,7 @@ voxel; its `pin_defect` now covers both the f64-range box and this one (`Applies
 check held to its truth: finite numbers, and index 0 on every axis where the point is negative);
 the kind-4 record gained the point as its first three numbers, on both sides.
 
-**Divergence noted, not tested as a bug.** Row 173: the pin (#396) types a sphere-sphere meeting as
+**Divergence noted, not tested as a bug** (`bug:touch-measured-by-gap-or-radius`)**.** Row 173: the pin (#396) types a sphere-sphere meeting as
 a touch only when the circle's radius is within the tolerance (a circle of radius 1e-3 to 1e-5 stays
 a circle, `sphere_plane_loop_above_tolerance_is_a_circle`); scx's `depth_rule` (63 SS4) types it by
 the gap `r^2 / 2` against the tolerance, so a circle of radius 1e-3 at a tolerance of 1e-6 has a gap of

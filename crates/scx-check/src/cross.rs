@@ -128,7 +128,7 @@ use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Branch, OnSurface, Traced};
+use scx_ssi::general::{self, Branch, CurveBound, OnSurface, Traced};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
@@ -413,14 +413,18 @@ fn pair(
         .iter()
         .filter(|x| shared.contains(&x.edge))
         .collect();
-    // A traced branch's 3D curve, as the curve kind the scores read.
-    let fitted: Vec<(Curve, &Branch)> = traced.as_ref().map_or_else(Vec::new, |t: &Traced| {
-        t.branches
-            .iter()
-            .filter(|b| b.contact == Contact::Transversal)
-            .map(|b| (Curve::Nurbs(b.curve.clone()), b))
-            .collect()
-    });
+    // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
+    // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
+    let fitted: Vec<(Curve, &Branch, Length)> =
+        traced.as_ref().map_or_else(Vec::new, |t: &Traced| {
+            t.branches
+                .iter()
+                .filter_map(|b| match b.certificate.curve {
+                    CurveBound::ToIntersection(d) => Some((Curve::Nurbs(b.curve.clone()), b, d)),
+                    CurveBound::ToSurfaces(_) => None,
+                })
+                .collect()
+        });
     let mut items: Vec<Item<'_>> = Vec::new();
     let mut coincident = false;
     match &closed {
@@ -446,10 +450,9 @@ fn pair(
         Some(Intersection::Coincident(_)) => coincident = true,
         _ => {}
     }
-    for (curve, br) in &fitted {
-        let c = br.certificate.to_intersection.mm();
+    for (curve, br, c) in &fitted {
         // Three times the certificate (module doc), rounded up.
-        let claim = 3.0 * c * (1.0 + 4.0 * f64::EPSILON);
+        let claim = 3.0 * c.mm() * (1.0 + 4.0 * f64::EPSILON);
         let tol = 2.0 * allowed + claim;
         let spans = unshared(
             curve,

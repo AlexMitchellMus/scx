@@ -627,10 +627,10 @@ fn the_header_and_the_frame() {
     }
     assert_eq!(refuses("").cause, ReadCause::Truncated);
     assert_eq!(refuses("SCXB").cause, ReadCause::Truncated);
-    // Versions: 0 is no writer's; 3 and above are a newer writer's.
+    // Versions: 0 is no writer's; 4 and above are a newer writer's.
     for (v, kind) in [
         (0u16, ErrorKind::Refused),
-        (3, ErrorKind::Unsupported),
+        (4, ErrorKind::Unsupported),
         (255, ErrorKind::Unsupported),
         (256, ErrorKind::Unsupported),
         (u16::MAX, ErrorKind::Unsupported),
@@ -642,7 +642,7 @@ fn the_header_and_the_frame() {
             (e.at, &e.cause, e.kind()),
             (4, &ReadCause::BadVersion { found: v }, kind)
         );
-        let e = refuses(&text.replacen("SCXB 2", &format!("SCXB {v}"), 1));
+        let e = refuses(&text.replacen("SCXB 3", &format!("SCXB {v}"), 1));
         assert_eq!(
             (e.at, &e.cause, e.kind()),
             (5, &ReadCause::BadVersion { found: v }, kind)
@@ -842,6 +842,7 @@ fn accuracies_and_certificates() {
         [
             "pcurve_on_surface",
             "curve_to_intersection",
+            "curve_on_surfaces",
             "outward",
             "ends_at_start",
             "ends_at_end",

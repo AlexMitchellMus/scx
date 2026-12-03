@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Distance-and-angle chamfers whose other face is curved end on that face (row `BL30`).
+//! Distance-and-angle chamfers whose other face is curved end on that face (row `BL30`; the
+//! pin's do not: `bug:distance-angle-chamfer-foot-on-tangent-plane`).
 //!
 //! Each rim below is a circle on an axis, between a face whose meridian is a line (a plane
 //! square to the axis, or a cone on it: the face the distance and angle are measured on)

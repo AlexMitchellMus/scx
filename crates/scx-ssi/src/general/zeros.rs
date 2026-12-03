@@ -41,6 +41,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError};
 use scx_surface::Surface;
 
+use super::flat::FlatEdges;
 use super::net::up;
 use crate::analytic::Overlap;
 
@@ -144,11 +145,13 @@ pub fn trace_zeros(
         why: s.why,
         at: s.uv,
     };
-    for (id, (uv, g)) in cells.into_iter().enumerate() {
+    let (uvs, fields): (Vec<Extent2d>, Vec<Bounded>) = cells.into_iter().unzip();
+    let mut flat = FlatEdges::new(&uvs, |k| fields.get(k).cloned());
+    for (id, (&uv, g)) in uvs.iter().zip(&fields).enumerate() {
         // A strictly signed cell has no zero, and its first square would be dropped
         // unseen by anything else: charge that square and skip the partials' bounds and
         // the cell (research 74 §53d).
-        if strict_sign(&g).is_some() {
+        if strict_sign(g).is_some() {
             budget.charge(1).map_err(Interrupted::Exhausted)?;
             stop.check().map_err(|_| Interrupted::Stopped)?;
             continue;
@@ -164,7 +167,7 @@ pub fn trace_zeros(
             uv,
             tol,
             bar: tol,
-            g,
+            g: flat.settle(id, g.clone()),
             j,
             d2,
             net,
@@ -2249,7 +2252,12 @@ pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
 pub(super) const RIM_ULPS: f64 = 64.0;
 
 /// Links the arcs of every piece into chains through their ports: exactly within a piece,
-/// by place (within both ports' slack, uniquely) across pieces.
+/// by place (within the larger of both ports' slack) across pieces. Where that reaches one
+/// port, it is the match. Where it reaches several (knots closer together than the slack
+/// leave a piece's far edge within it too), the match is the one across the same edge, on
+/// the neighbour's side of it: a curve leaves a piece only through the edge it shares with
+/// the next. No port is taken for being the nearest: where none, or more than one, is across
+/// the edge, or the one that is has been matched already, the crossing is refused.
 /// A refusal of `link` is [`StallWhy::Unresolved`] at a port (in uv) with a size.
 pub(super) fn link(
     ne: &Extent2d,
@@ -2327,6 +2335,21 @@ pub(super) fn link(
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
             if d <= si.max(sj) {
                 found.push(j);
+            }
+        }
+        if found.len() > 1 {
+            found.retain(|&j| {
+                info(j).is_some_and(|(kj, (pj, _))| {
+                    let (x, y) = if ki.horizontal {
+                        (pi.y, pj.y)
+                    } else {
+                        (pi.x, pj.x)
+                    };
+                    kj.horizontal == ki.horizontal && kj.line != ki.line && at(x, y)
+                })
+            });
+            if found.is_empty() {
+                return Err(unresolved_at(pi, si));
             }
         }
         match found.as_slice() {

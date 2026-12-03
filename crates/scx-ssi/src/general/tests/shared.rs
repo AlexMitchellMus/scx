@@ -63,7 +63,7 @@ fn patches_sharing_their_rims_meet_along_the_rims() {
                     end: End::Rim(Rim::Both)
                 }
             );
-            assert!(b.certificate.to_intersection.mm() <= tol());
+            assert!(b.certificate.curve.to_surfaces().mm() <= tol());
             let (lo, hi) = (b.curve.knots()[0], *b.curve.knots().last().unwrap());
             let at = |t: f64| b.curve.point(t, Approach::Above).unwrap();
             for k in 0..=16 {

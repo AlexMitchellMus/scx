@@ -16,21 +16,29 @@
 
 use std::sync::Arc;
 
+use scx_brep::{Brep, Document};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::hash::Rng;
+use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_record::{ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
-use scx_surface::blend::{
-    Blend, Fullness, Law, LawRound, Measure, Rho, Section, Side, Size, SmoothOrder, StationCache,
-    Support,
+use scx_record::{
+    Limits, ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer,
 };
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::blend::{
+    Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
+    Section, Side, Size, SmoothOrder, SpanClaim, StationCache, Support, Undecided,
+};
+use scx_surface::{
+    BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, Surface,
+    SurfaceError, Torus,
+};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -511,16 +519,10 @@ fn the_rims_record_is_its_size() {
     assert_eq!(txt(&rim).len(), 179);
 }
 
-/// A blend's face (row BL3) is written as its definition and read back by building and
-/// certifying its net again: the same surface to the bit in both encodings, placed and
-/// flipped as written.
+/// A blend's face (rows BL3 and PF729) is written as its definition and its net: the same
+/// surface to the bit in both encodings, placed and flipped as written.
 #[test]
-fn a_blend_face_round_trips_as_its_definition() {
-    use scx_num::budget::{Budget, Stop};
-    use scx_num::extent1d::Extent1d;
-    use scx_num::math::Affine;
-    use scx_surface::{BlendSurface, Procedural};
-
+fn a_blend_face_round_trips_as_its_net() {
     let rim = bore_rim();
     // the same round with its size a law (BL17b), so a face records a law and a fit together
     let law = Blend::new(
@@ -540,7 +542,6 @@ fn a_blend_face_round_trips_as_its_definition() {
     )
     .unwrap();
     let along = Extent1d::new(0.0, 1.2).unwrap();
-    use scx_surface::blend::NetFit;
     // the fit travels with the face (row BL26): a reopened face is the net it was saved as
     let nets: Vec<_> = [&rim, &law]
         .into_iter()
@@ -580,4 +581,258 @@ fn a_blend_face_round_trips_as_its_definition() {
             assert_eq!(txt(&back), t);
         }
     }
+}
+
+/// `s` through both encodings: the face read is the face written to the bit, and writes the
+/// same record again.
+fn face_round_trips(s: &Surface) {
+    let b = bin(s);
+    let back: Surface = from_bin(&b).unwrap();
+    assert!(*s == back && format!("{s:?}") == format!("{back:?}"));
+    assert_eq!(bin(&back), b);
+    let t = txt(s);
+    let back: Surface = from_txt(&t).unwrap();
+    assert!(*s == back && format!("{s:?}") == format!("{back:?}"));
+    assert_eq!(txt(&back), t);
+}
+
+fn face_of(net: BlendNet, place: &Affine) -> Surface {
+    let face = BlendSurface::placed(net, place, [false, true]).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
+}
+
+/// The rim's net over its first turn and a bit, with what a record stores of it.
+fn rim_parts() -> NetParts {
+    let net = bore_rim()
+        .to_nurbs(
+            Extent1d::new(0.0, 1.2).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(net.spans().len() >= 3, "{}", net.spans().len());
+    NetParts {
+        blend: net.blend().clone(),
+        tolerance: net.tolerance(),
+        fit: net.fit(),
+        joints: Vec::new(),
+        claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+        net: net.net().clone(),
+    }
+}
+
+/// The nets no second build gives back (row PF729): sampled, widened, closed at a
+/// tangent end, and with spans no certificate or distance was found for,
+/// each as built and then moved twice.
+#[test]
+fn a_net_no_rebuild_gives_back_round_trips() {
+    let rim = bore_rim();
+    let (along, stop) = (Extent1d::new(0.0, 1.2).unwrap(), Stop::new());
+    let sampled = rim
+        .to_nurbs_sampled(
+            along,
+            &[],
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+    let wide = Extent1d::new(-0.1, 1.3).unwrap();
+    let parts = rim_parts();
+    let widened = BlendNet::from_parts(parts.clone())
+        .unwrap()
+        .edited(wide, &mut Budget::unlimited(), &stop)
+        .unwrap();
+    let with = |change: &dyn Fn(&mut NetParts)| {
+        let mut p = parts.clone();
+        change(&mut p);
+        BlendNet::from_parts(p).unwrap()
+    };
+    let last = parts.claims.len() - 1;
+    let closed = with(&|p| {
+        p.claims[last] = SpanClaim::Closing {
+            gap: 1e-9,
+            sampled: 2e-9,
+        };
+        p.claims[0] = SpanClaim::Closing {
+            gap: 0.0,
+            sampled: f64::INFINITY,
+        };
+    });
+    let mut nets = vec![sampled, widened, closed];
+    for why in [
+        Undecided::NoSeries,
+        Undecided::Break,
+        Undecided::Floor,
+        Undecided::Budget,
+    ] {
+        for sampled in [1e-5, f64::INFINITY] {
+            nets.push(with(&|p| {
+                p.claims[1] = SpanClaim::Unproven { sampled, why }
+            }));
+        }
+    }
+    let (s, c) = scx_num::fmath::sin_cos(0.3);
+    let turn = Affine::from_axes(
+        Vec3::new(c, s, 0.0),
+        Vec3::new(-s, c, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(1.0, 2.0, 3.0),
+    );
+    for net in nets {
+        let face = face_of(net, &Affine::IDENTITY);
+        face_round_trips(&face);
+        let (once, _) = face.transformed(&turn).unwrap();
+        face_round_trips(&once.transformed(&turn).unwrap().0);
+    }
+}
+
+/// A blend face as versions 1 and 2 wrote it, its definition without the net, reads back as
+/// the net its definition builds, and is written with it from then on.
+#[test]
+fn a_blend_face_without_its_net_is_rebuilt() {
+    let face = face_of(
+        BlendNet::from_parts(rim_parts()).unwrap(),
+        &Affine::IDENTITY,
+    );
+    // the definition, then the run, the tolerance, the fit and its bound
+    let blend = txt(&bore_rim());
+    let text = format!(
+        "blend\n{}\n0 1.2 0.000001 0 0\n1 0 0 0 1 0 0 0 1 0 0 0 false true\n",
+        blend.trim_end()
+    );
+    let back: Surface = from_txt(text.trim_end())
+        .or_else(|_| from_txt(&text))
+        .unwrap();
+    assert!(back == face);
+    assert!(txt(&back).starts_with("blend_net"));
+    // a fit no version wrote
+    let bad = text.replacen("0.000001 0 0", "0.000001 3 0", 1);
+    let e = from_txt::<Surface>(&bad).unwrap_err();
+    assert!(
+        matches!(e.cause, ReadCause::BadTag { found: 3, .. }),
+        "{e:?}"
+    );
+}
+
+/// A stored net that is not the blend's form, or whose certificates do not fit it, is refused
+/// with the net's own cause; corrupt bytes never panic, and what is read writes itself back.
+#[test]
+fn a_corrupt_net_is_refused_by_name() {
+    let good = txt(&face_of(
+        BlendNet::from_parts(rim_parts()).unwrap(),
+        &Affine::IDENTITY,
+    ));
+    let cause = |t: &str| from_txt::<Surface>(t).unwrap_err().cause;
+    let parts = |c: &ReadCause| match c {
+        ReadCause::Surface(e) => match &**e {
+            SurfaceError::Procedural(ProceduralError::BlendNet(NetError::Parts(p))) => *p,
+            e => panic!("{e:?}"),
+        },
+        c => panic!("{c:?}"),
+    };
+    // certified among sampled, then one certificate short
+    let one = good.replacen("certified", "sampled true 0.125", 1);
+    assert_eq!(parts(&cause(&one)), PartsCause::Proof);
+    let n = rim_parts().claims.len();
+    let i = good.find("certified").unwrap();
+    let j = i + good[i + 1..].find("certified").unwrap() + 1;
+    let head = good[..i].trim_end();
+    let head = head.strip_suffix(&n.to_string()).unwrap();
+    let short = format!("{head}{} {}", n - 1, &good[j..]);
+    assert_eq!(parts(&cause(&short)), PartsCause::ProofCount);
+
+    let bytes = bin(&face_of(
+        BlendNet::from_parts(rim_parts()).unwrap(),
+        &Affine::IDENTITY,
+    ));
+    let mut rng = Rng::new(0x729);
+    let mut read = 0;
+    // each read proves the whole net again
+    for _ in 0..250 {
+        let mut x = bytes.clone();
+        let at = (rng.next_u64() % x.len() as u64) as usize;
+        x[at] ^= 1 << (rng.next_u64() % 8);
+        // a flip to the old kind's tag is read by that kind's layout, so not itself again
+        if at == 0 {
+            continue;
+        }
+        if let Ok(s) = from_bin::<Surface>(&x) {
+            assert_eq!(bin(&s), x, "byte {at}");
+            read += 1;
+        }
+    }
+    assert!(read > 0);
+    for n in (0..bytes.len()).step_by(97) {
+        assert!(from_bin::<Surface>(&bytes[..n]).is_err());
+    }
+}
+
+/// The same body with a rolled round's net, as versions 1 and 2 wrote it: the definition, the
+/// run and the tolerance, and no net.
+const OLD: [&str; 2] = [
+    include_str!("data/blend_body_1.txt"),
+    include_str!("data/blend_body_2.txt"),
+];
+
+fn blend_body(text: &str) -> Brep {
+    scx_record::read_text(text, &Document::default(), Limits::default()).unwrap()
+}
+
+fn blend_faces(b: &Brep) -> Vec<Surface> {
+    let mut s: Vec<Surface> = b.faces().map(|f| f.surface().clone()).collect();
+    s.retain(
+        |s| matches!(s, Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_))),
+    );
+    s
+}
+
+/// A body of version 1 or 2 reads with its net built again, and is written with the net in it.
+#[test]
+fn a_body_of_an_older_version_reads_with_its_net_rebuilt() {
+    let [one, two] = OLD.map(blend_body);
+    assert!(OLD[0].starts_with("SCXB 1 ") && OLD[1].starts_with("SCXB 2 "));
+    let now = scx_record::write_text(&two).unwrap();
+    assert_eq!(scx_record::write_text(&one).unwrap(), now);
+    assert!(now.starts_with("SCXB 3 "));
+    let again = blend_body(&now);
+    assert_eq!(scx_record::write_text(&again).unwrap(), now);
+    let faces = blend_faces(&two);
+    assert!(!faces.is_empty());
+    assert_eq!(blend_faces(&again), faces);
+}
+
+/// A body whose net was changed after it was certified is refused by its face, in place and
+/// moved; the control point is moved by 1e-4 in its record.
+#[test]
+fn a_body_with_a_net_not_its_blends_is_refused_by_its_face() {
+    let body = blend_body(OLD[1]);
+    let text = scx_record::write_text(&body).unwrap();
+    let (id, net) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => Some((f.id(), b.base().net().clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    // the net's own text in the body's, the number in the middle of it changed
+    let spelled = txt(&net);
+    let spelled = spelled.trim_end();
+    let start = text.find(spelled).unwrap();
+    let middle = start + spelled.len() / 2;
+    let at = middle + text[middle..].find(char::is_whitespace).unwrap() + 1;
+    let end = at + text[at..].find(char::is_whitespace).unwrap();
+    let moved = text[at..end].parse::<f64>().unwrap() + 1e-4;
+    let bad = format!("{}{moved}{}", &text[..at], &text[end..]);
+    let e = scx_record::read_text(&bad, &Document::default(), Limits::default()).unwrap_err();
+    assert!(
+        matches!(&e.cause, ReadCause::NotCertified { face, .. } if *face == id),
+        "{e:?}"
+    );
 }
