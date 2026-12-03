@@ -11426,6 +11426,38 @@ Test binaries of scx-boolean, scx-make, scx-ssi and scx-surface, the new tests s
 
 **Checks.** On the branch with main 6ca4524a0 merged: fmt; workspace clippy `--all-targets`; xtask lint; nextest scx-surface, scx-boolean, scx-make and scx-ssi (2049 passed, 27 skipped); all difftest groups (578 passed, 1 ignored); pin-ledger. No error type, setter or out-param added; no new Owed tag.
 
+## PF687 as built (12-03)
+
+Branch `pf687`, on main 25a7127b. A Boolean left the edge between a plane and a coplanar flat NURBS face of the other operand, because `build::merge` skipped two faces of different surface kinds.
+
+**The pin.** `boolean_post_process_with_notifications` tests each edge that has a mate in the other operand. `is_topological_with` lets two faces on different surfaces go on to the cover where each is analytic or planar within the tolerance, so a plane beside a planar B-spline does. The surface that covers the other face is kept.
+
+**Built** (`scx-boolean` `build::merge`, `scx-surface` `Plane::holds`). A plane and a NURBS face that meet at an edge only they bound are one face when all of these hold:
+
+- They are of different operands. Without this, `4431-tapered-text-cut-over-block-edge` lost 34 edges of its tool that the pin keeps (425 faces; 459 on main and in the pin).
+- The whole patch is proved within the zone of the plane: its weights are positive and every control point is that near (intervals). Nothing is sampled, and no recorded accuracy widens the zone.
+- Their material is on one side, by the test two planes already have.
+- The exact writer can write the NURBS face's loops on the plane. An edge may stand off the patch by its own reach, so past the plane's. Joining such a face would turn a union that builds into a defect, so it stays apart.
+
+The plane is the survivor, whichever operand it is of. A collapsed edge at a tip of the net goes, a plane having no pole.
+
+**Stays apart, where the pin may merge.** Two flat NURBS faces, and a flat NURBS face with a seam (an edge used both ways).
+
+**Moved.** 1391 has 10 faces, 24 edges and 16 vertices, as the pin, in both operand orders, with the pin's volume and area. No other row of the 393 in the booleans table changed, its work included; `booleans_count.txt` is as it was.
+
+**Tests.**
+
+- `scx-make/tests/flat_nurbs_beside_plane.rs`, against closed-form volumes and in both operand orders (the cut with the patch on either operand): a patch beside a plane; the pin's `near_coplanar_fronts_*` with one front a patch, merged within the zone as two planes are (72: the pin's cover is narrower) and apart past it; a turned wall beside a step; a patch closed to a tip. Apart: a patch bent by 2e-5, 1e-4 and 1e-3 (the pin's `may_cover` row for a curved spline), one tilted by 1e-4 and 1e-3, material on opposite sides, and an operand's own edge.
+- `Plane::holds`: rational nets in two frames, offset, tilted, and with one inner control point off.
+- Difftest `a_flange_flush_on_a_loft_end_is_one_face_with_its_walls`: 1391, both orders.
+
+Two faces with material on opposite sides meet at an edge of four fins, which `merge` never reads, so that test holds the outcome and not the normals' test.
+
+**Found, not changed.** A patch bowed off the plane of the face beside it, or tangent to it, is refused by the intersector (`ssi_pair`, `Unresolved`) before the merge, at every size tried from 2e-5 to 0.1. A cut whose turned wall continues a step leaves two vertices between collinear edges, with planes alone too.
+
+**Cost.** User instructions, one run of each of the 353 booleans cases on each side: 8833.67G and 8832.95G, -0.008%. 1391 rose by 0.56%, its two merges. No other case rose by more than 0.11%; the three of the largest rises that were run four times each gave the same range on both sides.
+
+**Checks.** fmt; workspace clippy `--all-targets`; xtask lint; pin-ledger; nextest over the workspace (8713 passed, 108 skipped).
 ### PF678 as built (2026-12-03)
 
 **Was.** A notch parts an edge in two, and the pieces carry rounds of different sizes between the same two faces. Moving the top was refused (`NoEdge`), since one blend was asked for both pieces.
