@@ -81,6 +81,14 @@ pub enum NurbsSurfaceError {
         /// The parameters `[u, v]`.
         uv: [f64; 2],
     },
+    /// The surface is not proved closed across the ends of `axis`
+    /// ([`NurbsSurface::with_period`](crate::NurbsSurface::with_period)): the knots are not
+    /// clamped there, the domain's length is not exact, the end rows' weights differ, or a
+    /// pair of their points lies farther apart than the rounding scale.
+    NotClosed {
+        /// The direction.
+        axis: ParamAxis,
+    },
     /// The transform's matrix has a coefficient that is infinite or NaN.
     AffineNotFinite,
     /// A transformed control point, or its homogeneous point, overflowed to infinity.
@@ -552,6 +560,7 @@ impl NurbsSurfaceError {
             Self::BadNet(_)
             | Self::BadWeights(_)
             | Self::Degenerate { .. }
+            | Self::NotClosed { .. }
             | Self::NoSurfaces
             | Self::AffineNotFinite => ErrorKind::Refused,
             Self::Restrict(c) => c.kind(),
@@ -571,6 +580,7 @@ impl NurbsSurfaceError {
             Self::BadWeights(c) => c.name(),
             Self::Basis { .. } => "basis_unevaluable",
             Self::Degenerate { .. } => "evaluation_not_finite",
+            Self::NotClosed { .. } => "not_closed",
             Self::Edit { .. } => "line_edit_failed",
             Self::AffineNotFinite => "affine_not_finite",
             Self::Overflow(_) => "transform_overflow",
@@ -618,6 +628,9 @@ impl fmt::Display for NurbsSurfaceError {
                 write!(f, "the surface is not finite at ({u}, {v})")
             }
             Self::Edit { axis, .. } => write!(f, "the edit along {axis} failed"),
+            Self::NotClosed { axis } => {
+                write!(f, "the surface is not proved closed across its {axis} ends")
+            }
             Self::AffineNotFinite => f.write_str("the transform is not finite"),
             Self::Overflow(c) => write!(f, "the transform overflows: {c}"),
             Self::Enclosure(c) => c.fmt(f),
@@ -693,7 +706,8 @@ impl std::error::Error for NurbsSurfaceError {
             | Self::Restrict(_)
             | Self::Collapse(_)
             | Self::NoSurfaces
-            | Self::Defect { .. } => None,
+            | Self::Defect { .. }
+            | Self::NotClosed { .. } => None,
         }
     }
 }
@@ -832,6 +846,7 @@ mod tests {
             }),
             NurbsSurfaceError::NoSurfaces,
             NurbsSurfaceError::Defect { why: "a test" },
+            NurbsSurfaceError::NotClosed { axis: ParamAxis::U },
         ]
     }
 

@@ -6528,7 +6528,7 @@ Task: the PT700 row, bodies from spline surfaces and spline edges. Branch `pt700
 
 **Built: `scx_make::spline_body`.** A constructor that takes the topology the caller states: points, edges on any curve kind over a given interval, and faces on any surface kind with loops of (edge, sense) uses, made as a solid (one region per connected piece) or a sheet. Nothing is inferred or healed. Pcurves come from `Draft::fitted_loops`: the closed form where there is one, otherwise the certified step-5 fit, with the gap recorded on the use where it is past the zone. No pcurve is sampled, so no Owed tag is taken. `Draft::finish` checks the result, including the certified orientation of each closed shell. Refusals are typed: `MakeError::SplineBody(SplineBodyFault)` names a bad index, an empty loop, no faces, a face with no uv loop (the writer's cause), or a body `finish` refuses (its cause). The one shared-file change is that variant in `scx-make/src/error.rs`.
 
-**Seams on a B-spline surface.** A closed B-spline surface has no period in scx, so the pcurve writer cannot move a seam's second use across, and the fitter caches one pcurve per edge. Both uses would get the same pcurve, and the loop would come out open by the domain width. `spline_body` fits the seam once (as a two-use loop of its own) and passes both uses as `Given`s. Each use goes on the side of the domain its direction of travel picks, by the counter-clockwise rule: up the `u` end and down the `u` start, or along the `v` start and back along the `v` end. The second use is moved by a whole domain width, an exact move of its control points. This works for straight and curved seams. Other surface kinds are unchanged.
+**Seams on a B-spline surface.** A closed B-spline surface has no period in scx, so the pcurve writer cannot move a seam's second use across, and the fitter caches one pcurve per edge. Both uses would get the same pcurve, and the loop would come out open by the domain width. `spline_body` fits the seam once (as a two-use loop of its own) and passes both uses as `Given`s. Each use goes on the side of the domain its direction of travel picks, by the counter-clockwise rule: up the `u` end and down the `u` start, or along the `v` start and back along the `v` end. The second use is moved by a whole domain width, an exact move of its control points. This works for straight and curved seams. Other surface kinds are unchanged. *Superseded by PT700c (below): the surface now carries a proved period, and `seam_givens` is removed.*
 
 **Tests (truth, `scx-make/tests/spline_body.rs`).**
 - A box of bilinear spline patches bounded by spline lines (volume 200, area 220).
@@ -6850,6 +6850,47 @@ Every case of every corpus, as its own process with mass properties on (case-cos
 
 Open: 17167's remaining curve work is `hull::piece` blossoms and was not re-profiled. Why `Net::transposed` is called so often in the crease fillet (about 13% of that case) was not looked at.
 
+## PT700c as built (12-02)
+
+Task: the PT700c sub-row, a closed B-spline wall whose seam or rims cross the parameter cut. Pin: PR #19561. Branch `pt700c`.
+
+**A proved period on `NurbsSurface`.** A B-spline surface now carries an opt-in period per axis, `period: [Option<f64>; 2]`. `with_period(axis)` sets one or refuses with the typed `NotClosed { axis }`. `with_periods()` sets each axis that proves closed. The proof is the pin's `is_closed` with no tolerance: the knots are clamped, the knot span b − a is an exact `two_sum`, and the two end rows of the net agree within `1000·EFF_ZERO·(1 + |p|max)`. No tolerance is raised. Evaluation homes a parameter by whole periods: scalar evaluation in the basis lookups, interval evaluation by splitting at the cut (`ParamDomain::wrapped` in scx-num). `param_domain(axis)` reports Periodic or Bounded, and `Surface::domain()` returns it, so every caller that already handles analytic periodic surfaces (enclosure, gap bounds, the fitter, STEP `uv_line`) handles a closed B-spline surface the same way. Surfaces without a proved period behave exactly as before.
+
+**Fitting across the cut.** This ports the pin's `unwrap` in `brute_force` (`topology::edgeuse::p3`), which lifts projected samples onto one copy before the kernel interpolates them. In scx, `fit_pcurve`'s inverse source homes its warm start into the domain and takes the seam-nearest copy (`nearest`) of each foot when the surface has a period. The certified gap bound (`gap/nurbs.rs`) splits a parameter box that crosses the cut into homed parts, each shifted back by its whole-period offset, and does not claim C1 across the cut. The enclosure helpers do the same through one `over_periods` helper, which replaces the old procedural-only `wrap`/`shift`.
+
+**Callers.** `spline_body` wraps each B-spline face surface in `with_periods()`. The PT700 `seam_givens` path, which fitted the seam once and moved the second use by a domain width, is removed: the writer now places both seam uses itself, as on any periodic surface (one implementation per behaviour). The STEP reader gives B-spline surfaces `with_periods()` as well, and `uv_line` takes a period's sides at its base copy's ends.
+
+**Not ported: the pin's loop placement** (`eval::pcurve`, `boundary_of`), which centres a loop wider than the range at its hull midpoint. scx already places later loops nearest the first loop's centre (`placed` / `nearest_first`), and both replay cases match truth without it.
+
+**No Owed tag.** Nothing is sampled: the period is proved exactly and the fit stays certified.
+
+**Tests.**
+- `scx-make/tests/spline_body.rs`, `a_closed_spline_wall_with_a_curved_seam_is_its_volume_and_area` (truth): a rational quadratic spline cylinder, r = 5 and h = 4, with a bowed seam (bend 0.02) and the ring started at 0 and at 0.3. Each case is a solid with 3 faces, volume 100π and area 90π.
+- `scx-nurbs-surface/tests/closure.rs`:
+  - the cylinder takes a period round its axis only;
+  - past an end, evaluation is the other copy;
+  - an interval enclosure across the cut holds both sides.
+- `scx-num` domain: `wrapped` takes a range into the period.
+
+**step_replay (155 lines; the curved-seam case is now two lines, start 0 and start 0.3).** Main: match-truth 68, match-pin 1, unsupported 85, on 154 lines. Branch: match-truth 70, match-pin 1, unsupported 84. Both `a_closed_spline_wall_with_a_curved_seam_keeps_all_faces#start0` and `#start0_3` go from unsupported (`Jumps`) to match-truth (3 faces, 1 shell). No other line moved.
+
+**Costs** (instructions:u, one pinned core, best of 3).
+- step_replay: 575.0G to 582.6G at the first hand-back (local, merge base against branch). The added cost is the two curved-seam lines, which main skips by name before any geometry and the branch now builds.
+- **The straight seam.** The first hand-back took the PT700 rational spline cylinder from 508M to 783M (+54%). Its seam pcurve lies on the cut, and rounding widened its boxes a few ulps past it, so the gap bound split each box at the cut and lost its C1 claim (1143 to 1899 bound calls). The side is now decided once per pcurve from exact data (`kept_in`, `gap/nurbs.rs`): along a direction the surface repeats in, a NURBS pcurve with positive weights whose control points all lie in the domain stays in it (convex hull). Its boxes are cut back to the domain, so they cover one side and keep the C1 claim. A fitted seam's control points sit on the cut only to rounding (for example -6e-33 at u = 0), and a point past an end by no more than `EDGE_SLACK` of the end (the rounding a net box's edge already reads as on the edge) counts as on it. A box is never used to decide. Local, main c92ecba84 against the branch: the straight-seam truth test is 507.63M to 507.42M, and the curved-seam truth test is 7.80G (7.85G before). The curved seam crosses the cut by about 0.004 in u, so it still splits there, as it must.
+- **Surfaces without a period.** The first hand-back homed the parameter inside every basis lookup, which cost patch_tangent +0.78% at a fixed rate per lookup. Now the lookup checks only whether that axis has a period, and the homing runs out of line (`home_by`). Against main c92ecba84 on a P-core: patch_tangent +0.05%, loft_ends +0.08%, patch +0.24%, src_b_truth +0.03%, any_curve +0.05%.
+- **Against the pin, op only.** The pin's side is a probe outside the repo, built with the pinned tree as a path dependency. It runs the pin test's own `spline_band_step_with_seam` and `step_import`. Op-only cost on each side is the run without the checks less the run that also skips the op. For the pin, the checks are the test's `measure` and SMLib check; for scx, the replay's findings, counts and volume. The op is the read of the file: `step_import` on the pin, `scx_p21::parse` plus `import` in scx. scx's make and write stand in for the pin test's text and are listed apart. scx's straight seam is a probe line (`spline_band_with_seam(0, 0)`, a straight cubic seam); the pin's file writes it as a LINE. All on one build host and one core; the scx side uses the release difftest.
+
+| Case | Main, op | Pin, op | Branch, op | Branch / pin | Branch make + write | Branch whole line |
+|---|---|---|---|---|---|---|
+| curved seam, start 0 | skipped by name (no geometry) | 590.1M | 1128.1M | 1.91× | 123.1M | 1.276G |
+| curved seam, start 0.3 | skipped by name (no geometry) | 802.4M | 1129.8M | 1.41× | 3842.0M | 4.997G |
+| straight seam, start 0 | 1127.3M | 544.9M | 1127.2M | 2.07× | 84.6M (main 83.7M) | 1.2366G (main 1.2357G) |
+
+  - The pin's whole test run, its checks included, is 736.8M, 949.7M and 692.9M.
+  - The branch does not move the straight seam's read: 1127.3M to 1127.2M. Its whole line rises 0.08% (make + write +0.95M).
+  - The read is 1.4 to 2.1 times the pin's, and it is the same on main for the straight seam. The extra cost is in the reader, not in this row. *Open:* the reader's cost against the pin's `step_import`.
+  - *Open:* the start 0.3 make is 3.84G, where the rims cross the cut. The pin test has no counterpart, because its file is written by hand.
+
 ## PF32 as built (12-02)
 
 Builder PF32, branch `pf32`. Task: the rim-round cost that PF21 measured for #23496 (e2) grows about n^2.3 over a rim's edges. At 1704 edges, `leave::candidates` was 34% and the general intersector's implicit forms were 21%. The pin's fix for #23496 is a box prune of the pairs it tests; this is the same shape for scx's closed-form runs.
@@ -6970,6 +7011,55 @@ Builder PF65, branch `pf65` (on main 75977547d, pin 5e7018e9bd). Scope: the pin'
 - The two refusing 21936 cases now stop in planning, before any trace; per-case counts were not taken, but the group total did not rise.
 
 **Checks**: fmt; `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`; nextest `scx-blend` (381 passed); `t_fillets` (blessed; only the two 21936 lines moved) and `t_blend_replay` pass. `xtask lint` passes all but `layers`. That check fails on main too: `scx-pin-record` and `scx-bench` depend on `cad-values`, which is missing from `layers.txt`.
+## BB2 as built (12-02)
+
+Builder BB2, branch `bb2` (on main c92ecba84). Scope: the nine brep-bench `sweep_solid` turn cases refused with "Turn, a face neither parallel nor normal to the axis".
+
+**The pin has no route.** solidcore has no sweep of a solid: its bench cases record no op to port. This is new scx design: no pin function was ported, no Sampled code and no Owed. The ledger is unchanged.
+
+**The meeting route** (`sweep_revolved::meeting`). A body `T` of revolution about an axis `B` that meets the turn axis `A` at a point `O` at a slant. Every circle about `A` lies on a sphere about `O`, and so does every circle about `B`. On each sphere, a circle about `A` meets `T` in arcs, and the swept body is what those arcs carry through the turn angle `Θ`. Fill `T` to the pole of `B` on each sphere (`T'+` on the `+b` side toward the `+b` pole, `T'-` toward the `-b` pole). Each cap then meets a circle about `A` in one arc, about `φ = 0` for `T'+` and `φ = π` for `T'-`. The cap swept is three sheets stitched: the back half (revolved about `B` over `[-π, 0]`), the band (the cap's section in the axis plane, clipped to `x_a ≥ 0`, revolved about `A` over `[0, Θ]`), and the front half (the back half's mirror rotated by `Θ`). When both signs are present, the two solids are united by `boolean_all`. Every face is analytic: planes, spheres, cones, cylinders and tori about `A` or `B`.
+
+The section is `T`'s section in the axis plane, clipped to the quarter, turned by `π/2` (`sweep_turn::turned`, now `pub(crate)`) and clipped again. Filling to the pole adds only volume the sweep covers, provided:
+- **Gap.** The fill `F = Q - part` lies within `δ` of the pole, `δ < acos|k·b|`, and `2 asin(sin δ / sin γ) ≤ Θ`. Otherwise the route refuses with `Gap`.
+- **Wrap.** If a cap reaches past `acos|k·b|`, or `Θ + 2 asin(sin cap / sin γ)` reaches `2π`, the circles close into whole circles. That needs a Boolean, and the route refuses with `Wrap`.
+- **Pre-check.** At a slant, a body with vertices on both sides of `O` along `B` refuses with `Wrap` before the section is taken.
+
+A body whose axis does not meet `A` returns `None`, and `turn` keeps its `Turned` refusal.
+
+**Cases.**
+
+| Case | Main | Branch |
+|---|---|---|
+| rod-spun-about-a-line-through-it | Turned | builds, 6 pieces |
+| pin-swung-through-ring-sector | Turned | the swept pin builds; the bench then cuts the ring sector with it |
+| cone-spun-about-a-line-through-it, and its x10 | Turned | Wrap |
+| coin-turned-about-a-line-through-its-rim | Turned | Turned (the axes do not meet) |
+| bar-end-turned-into-a-floor, bar-turned-facing-the-axis, creased-bar-turned-through-ring-sector, cube-spun-on-its-diagonal-inside-a-block | Turned | Turned (not bodies of revolution) |
+
+**Tests** (`crates/scx-make/tests/sweep_meeting.rs`, new):
+- `a_rod_turned_about_a_line_through_it_fills_what_its_circles_carry`: an independent integration of the arcs each circle carries (Gauss-Legendre, split at the kinks), to 1e-7. It also checks the corpus value 41.68570617465; scx gives 41.6857062926.
+- `a_pin_swung_about_a_line_through_its_axis_fills_its_capped_body_and_a_band`: the closed form `π·0.25·5 + cap + Θ·(42.5 + (2/3)·0.25^1.5)` (Pappus for the band), at ±280°, to 1e-9.
+- `a_ring_turned_about_a_line_through_its_axis_fills_its_capped_body_and_a_band`: a torus about `x` at `x = 8`, turned about `z`. The truth integrates the capped body (`2π ∫ ρ² (1 - cos β_max)`) and Pappus's band (`Θ · 2 ∫ ρ² sin β_max`), to 1e-7.
+- `what_the_meeting_route_does_not_build_is_refused_by_name`: cone → Wrap, coin → Turned, pin at 359° → Wrap.
+
+**Changed test.** `tests/sweep_revolved.rs` `what_the_revolved_route_does_not_build_is_refused_by_name` listed `ring_at(8.0, Vec3::X)` as refused `Turned`. That ring's axis meets `z` at the origin, so the meeting route now builds it. It was removed from the refusal list on purpose, and the ring test above covers it as built. The tilted block stays refused.
+
+**Cost.** `instructions:u`, op only, one pinned core, main c92ecba84 vs branch. The pin has no op.
+
+| Case | Main | Branch |
+|---|---|---|
+| rod | 1,028 (refused) | 501,463,909 (built) |
+| pin | 1,013 (refused) | 130,197,087 (built) |
+| cone | 926 | 1,141 (Wrap) |
+| cone x10 | 926 | 1,158 (Wrap) |
+| coin | 1,003 | 1,104 |
+
+The refusals rise by 100 to 215 instructions: the closest point between the axes and one pass over the vertices. That is more than 0.5% of the op alone, but it is negligible against the whole case. Most of a build's cost is `scx_surface` gap and interval certification inside revolve and stitch.
+
+**Open** (follow-up row BB2b):
+1. Cone: its circles wrap into whole circles, and its band's cone has its apex on `A`. The union fails on an unresolved Cone/Cone SSI at the apex.
+2. Coin: the axes are skew. The swept rim is a hyperboloid.
+3. Bar-end, bar facing, creased bar and cube: plane faces with edges skew to `A` sweep hyperboloids. Neither Procedural surfaces nor the Boolean take these yet.
 
 ## PF104 as built (12-03)
 

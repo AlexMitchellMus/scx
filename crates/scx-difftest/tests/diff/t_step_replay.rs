@@ -1625,14 +1625,96 @@ fn spline_body_cases(cs: &mut Vec<Case>) {
         cylinder_with_spline_rims,
     );
     // The wall is a closed B-spline whose cut the seam (start 0) or the rims (start 0.3)
-    // cross. A B-spline surface has no period in scx, so no pcurve may cross its cut and the
-    // face has no uv loop (the fitter's `Jumps`): 88 `PT700c`.
-    skips(
-        cs,
-        S,
-        &["a_closed_spline_wall_with_a_curved_seam_keeps_all_faces"],
-        "closed_bspline_surface_has_no_period_face_crosses_its_cut",
+    // cross: its period carries the pcurves across (88 `PT700c`).
+    let t = "a_closed_spline_wall_with_a_curved_seam_keeps_all_faces";
+    for (label, start) in [("start0", 0.0), ("start0_3", 0.3)] {
+        one(cs, id(S, t, label), vol(100.0 * PI).faces(3), move || {
+            spline_band_with_seam(start, 0.02)
+        });
+    }
+}
+
+/// `spline_band_step_with_seam`: a tube of radius 5 and height 4 whose wall is one rational
+/// quadratic spline closed round it (four quarter arcs from angle `start`, double knots), its
+/// rims the same circle from angle 0 as closed edges, and its seam a cubic from `(5, 0, 0)` to
+/// `(5, 0, 4)` bowed `bend` either way across angle 0 (so across the wall's cut at start 0).
+fn spline_band_with_seam(start: f64, bend: f64) -> R<Brep> {
+    use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, SQRT_2, TAU};
+    let (r, h) = (5.0, 4.0);
+    let quarters = |a0: f64, z: f64| -> Vec<([f64; 3], f64)> {
+        (0..9)
+            .map(|k| {
+                let a = a0 + f64::from(k) * FRAC_PI_4;
+                let (d, w) = if k % 2 == 0 {
+                    (r, 1.0)
+                } else {
+                    (r * SQRT_2, FRAC_1_SQRT_2)
+                };
+                ([d * a.cos(), d * a.sin(), z], w)
+            })
+            .collect()
+    };
+    let k = expand(
+        &[0.0, FRAC_PI_2, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2, TAU],
+        &[3, 2, 2, 2, 3],
     );
+    let rim = |z: f64| {
+        let (p, w): (Vec<_>, Vec<_>) = quarters(0.0, z).into_iter().unzip();
+        nurbs_curve(2, &k, p, Some(w))
+    };
+    let seam = nurbs_curve(
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![
+            [r, 0.0, 0.0],
+            [r, bend, h / 3.0],
+            [r, -bend, 2.0 * h / 3.0],
+            [r, 0.0, h],
+        ],
+        None,
+    )?;
+    let (lo, hi) = (quarters(start, 0.0), quarters(start, h));
+    let pts: Vec<[f64; 3]> = lo.iter().zip(&hi).flat_map(|(a, b)| [a.0, b.0]).collect();
+    let ws: Vec<f64> = lo.iter().flat_map(|a| [a.1, a.1]).collect();
+    let pts = scx_nurbs_surface::Net::new(9, 2, pts).map_err(|e| unsup("nurbs_surface", e))?;
+    let ws = scx_nurbs_surface::Net::new(9, 2, ws).map_err(|e| unsup("nurbs_surface", e))?;
+    let wall = scx_nurbs_surface::NurbsSurface::new(
+        knots(2, &k)?,
+        knots(1, &[0.0, 0.0, h, h])?,
+        pts,
+        Some(ws),
+    )
+    .map_err(|e| unsup("nurbs_surface", e))?;
+    let whole_turn = whole(0.0, TAU)?;
+    let body = SplineBody {
+        points: vec![sp([r, 0.0, 0.0]), sp([r, 0.0, h])],
+        edges: vec![
+            edge(rim(0.0)?, whole_turn, [0, 0]),
+            edge(rim(h)?, whole_turn, [1, 1]),
+            edge(seam, whole(0.0, 1.0)?, [0, 1]),
+        ],
+        faces: vec![
+            // Round the bottom counter-clockwise about +z, up the seam, back round the top and
+            // down the seam: the wall's natural normal points out.
+            face(
+                Surface::Nurbs(Arc::new(wall)),
+                FW,
+                vec![vec![(0, FW), (2, FW), (1, RV), (2, RV)]],
+            ),
+            face(
+                plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                RV,
+                vec![vec![(0, FW)]],
+            ),
+            face(
+                plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                FW,
+                vec![vec![(1, FW)]],
+            ),
+        ],
+        kind: BodyKind::Solid,
+    };
+    spline(&body)
 }
 
 fn step_in_cases(cs: &mut Vec<Case>) {
