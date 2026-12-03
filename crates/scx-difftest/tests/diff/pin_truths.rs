@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Pin defects judged by an oracle ([`TruthDefect`]), one per test: results whose true value
-//! is a short formula over the inputs, recomputed here without scx.
+//! is a short formula over the inputs, recomputed here without scx. The catalogue
+//! (`docs/12-solidcore-bugs.md`) describes them: `bug:nan-depends-on-argument-order`,
+//! `bug:box-sentinels-lose-far-coordinates` and `bug:crossing-of-a-large-box-lost`.
 //!
 //! Nearly all are NaN operands. scx takes extremes with `f64::max` and `f64::min`, which
 //! skip a NaN operand; the pin's `a > b ? a : b` answers NaN or not by the operands' order.

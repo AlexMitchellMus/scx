@@ -9,6 +9,7 @@
 //! | [`Curve::proved_together`] | both ways |
 //! | [`Curve::proved_overlap`] | where two curves run together, and whether the run is proved both ways |
 //! | [`Curve::proved_disjoint`] | the two curves share no point (their boxes separate) |
+//! | [`Curve::proved_apart`] | the two curves are at least a gap apart (their boxes are) |
 //! | [`Curve::tangent_cone`] | a cone that holds every tangent over a piece |
 //! | [`Curve::crossing_reach`], [`Curve::stray_from_line`] | how far a crossing can move, and how far an edge strays from its tangent there |
 //!
@@ -67,8 +68,9 @@ use scx_num::certified::{above, gamma};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::interval::{Ivl, round_up};
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::trig::Trig;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
@@ -293,6 +295,37 @@ pub(crate) fn hull_points(curve: &Curve, a: f64, b: f64) -> Option<(Vec<Point3>,
         rounding = rounding.max(e);
     }
     Some((points, rounding))
+}
+
+/// How often [`Curve::stays_within`] halves a piece. A piece's hull overshoots its curve by
+/// a quarter at each halving, so this resolves a millionth of the piece's own size.
+const BALL_HALVINGS: u32 = 10;
+
+/// [`Curve::stays_within`] over `[a, b]`, whose ends are `near`.
+fn stays(
+    curve: &Curve,
+    (a, b): (f64, f64),
+    p: Point3,
+    reach: f64,
+    halvings: u32,
+    near: &impl Fn(f64) -> bool,
+) -> bool {
+    let mid = 0.5 * (a + b);
+    // The middle first: it decides most curves that leave without reading their hull.
+    if !near(mid) {
+        return false;
+    }
+    let Some((points, _)) = hull_points(curve, a, b) else {
+        return false;
+    };
+    if points.iter().all(|q| q.distance(p) <= reach) {
+        return true;
+    }
+    halvings > 0
+        && a < mid
+        && mid < b
+        && stays(curve, (a, mid), p, reach, halvings - 1, near)
+        && stays(curve, (mid, b), p, reach, halvings - 1, near)
 }
 
 /// The tube of `curve`'s piece over `[a, b]`.
@@ -624,6 +657,27 @@ impl Curve {
         other_interval: Extent1d,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        self.proved_apart(interval, other, other_interval, Length::ZERO, stop)
+    }
+
+    /// Whether the two curves are proved to share no point and to be at least `gap` apart
+    /// everywhere: as [`Curve::proved_disjoint`], a pair of ranges set aside only when its
+    /// boxes are `gap` apart along a coordinate axis. `false` proves nothing, a NaN `gap`
+    /// included.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Stopped`] when `stop` is set.
+    pub fn proved_apart(
+        &self,
+        interval: Extent1d,
+        other: &Self,
+        other_interval: Extent1d,
+        gap: Length,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let gap = gap.mm();
+        let clear = |p: &Ivl, q: &Ivl| p.hi < q.lo && round_down(q.lo - p.hi) >= gap;
         for (curve, d) in [(self, interval), (other, other_interval)] {
             let (lo, hi) = natural(curve);
             if !(d.min().is_finite() && d.max().is_finite())
@@ -648,7 +702,7 @@ impl Curve {
             if axes.iter().any(|(p, q)| !p.is_finite() || !q.is_finite()) {
                 return Ok(false);
             }
-            if axes.iter().any(|(p, q)| p.hi < q.lo || q.hi < p.lo) {
+            if axes.iter().any(|(p, q)| clear(p, q) || clear(q, p)) {
                 continue;
             }
             // twice the one-parameter depth allows alternating splits of both curves
@@ -750,6 +804,24 @@ impl Curve {
         let size = t.a.to_vec().length() + t.b.to_vec().length();
         let radius = (half + t.rho + gamma(4) * size) * (1.0 + gamma(4));
         radius.is_finite().then_some((centre, radius))
+    }
+
+    /// Whether the whole piece between `a` and `b` (either order) is proved within `reach` of
+    /// `p`: it lies in the hull of its control points, and the distance from `p` is convex,
+    /// so its largest over those points is its largest over the piece. A piece whose hull
+    /// passes `reach` is halved, up to [`BALL_HALVINGS`] deep; one with a point past `reach`,
+    /// with no hull or not decided by then is not proved. The comparison is on the computed
+    /// distance, as a vertex captures an end. The pin's `speck_on_vertex`, which does not
+    /// halve and has no hull for a conic.
+    #[must_use]
+    pub fn stays_within(&self, a: f64, b: f64, p: Point3, reach: f64) -> bool {
+        // A NaN distance is past it.
+        let near = |t: f64| self.point(t).distance(p) <= reach;
+        if !(near(a) && near(b)) {
+            return false;
+        }
+        let over = (a.min(b), a.max(b));
+        a == b || stays(self, over, p, reach, BALL_HALVINGS, &near)
     }
 
     /// How far along `edge` the crossing of this curve with it is known, enclosed. This

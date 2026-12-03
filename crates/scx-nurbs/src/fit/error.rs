@@ -8,7 +8,7 @@
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `InvalidInput` for no or one point, a degree too high for the points | [`FitError::TooFewPoints`], [`FitError::TooFewControlPoints`] |
-//! | interior parameters left `0.0` when the chord total is at most `PTOL` | [`FitError::ZeroLength`] |
+//! | interior parameters left `0.0` when the chord total is at most `PTOL` (`bug:spline-fit-short-chord`) | [`FitError::ZeroLength`] |
 //! | a decomposition failing on a pivot below `LU_TOL` | [`FitError::Singular`] |
 //! | parameters or knots out of order, caught (or not) by the decomposition | [`FitError::ParametersNotIncreasing`], [`FitError::EndsNotOnDomain`] |
 //! | `fill_end_derivs` estimating a missing end derivative from the data | none: every end condition is stated by the caller |

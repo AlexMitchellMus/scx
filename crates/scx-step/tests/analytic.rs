@@ -24,6 +24,7 @@ use scx_check::Class;
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Claim};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1023,6 +1024,55 @@ fn a_spline_edge_is_built_as_its_spline() {
         other => panic!("{other:?}"),
     }
     assert!(b.raised.is_empty(), "{:?}", b.raised);
+}
+
+/// The same square with a 1e-3 mm peak in its spline edge, off the plane over 0.26 to 0.34
+/// of its length: between two of `pcurve_of`'s samples (every eighth), so the edge still has
+/// its exact pcurve and the body is built. What the import proves of the edge is its gap to
+/// the faces that use it, which says nothing of where their surfaces cross (row PF816).
+#[test]
+fn an_edge_off_its_face_claims_the_surfaces_not_their_intersection() {
+    let off = 1e-3;
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let vs: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
+    let net: Vec<u64> = [(0.0, 0.0), (0.26, 0.0), (0.3, off), (0.34, 0.0), (1.0, 0.0)]
+        .iter()
+        .map(|&(y, z)| w.pt([1.0, y, z]))
+        .collect();
+    let spline = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,(2,1,1,1,2),(0.,0.26,0.3,0.34,1.),.UNSPECIFIED.)",
+        list(&net)
+    ));
+    let (v1, v2) = (vs[1].0, vs[2].0);
+    let edges = [
+        w.line_edge(vs[0], vs[1], true),
+        w.add(format!("EDGE_CURVE('',#{v1},#{v2},#{spline},.T.)")),
+        w.line_edge(vs[2], vs[3], true),
+        w.line_edge(vs[3], vs[0], true),
+    ];
+    let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let s = try_built(&w.file(&[model])).unwrap();
+    let peaked = s.edges.iter().find(|&&(e, _)| e == edges[1]).unwrap().1;
+    let recorded: Vec<_> = s.body.edges().filter(|e| e.accuracy().is_some()).collect();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].id(), peaked);
+    let Basis::Certified(cert) = &recorded[0].accuracy().unwrap().basis else {
+        panic!("{:?}", recorded[0].accuracy())
+    };
+    assert_eq!(cert.claim, Claim::CurveOnSurfaces);
+    let bound = cert.bound.mm();
+    assert!(bound >= off && bound <= off + 1e-5, "{bound}");
 }
 
 /// `import` builds each body once and leaves the placing to the product tree; a body that

@@ -1237,7 +1237,7 @@ fn band_centres(
 /// then each row's band meets the next one's and the walk's ends are in it. (The pin centres a
 /// moved band on the middle of each row's run of the walk, which puts the last row's centre
 /// short of the end when the walk runs along that row for more than the band's width, so the
-/// end falls outside the band and no walk is found.)
+/// end falls outside the band and no walk is found: `bug:loft-pairing-band-misses-walk-end`.)
 fn settle(centre: &mut [usize], s: usize, end: usize) {
     let mut floor = s;
     for c in centre.iter_mut() {

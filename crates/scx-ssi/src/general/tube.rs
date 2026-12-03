@@ -52,9 +52,10 @@ use scx_surface::{Cylinder, Surface, Torus};
 
 use super::Traced;
 use super::net::up;
-use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
+use super::traced::{
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch,
+};
 use super::zeros::derivative_bounds;
-use crate::analytic::Contact;
 
 use core::f64::consts::{PI, TAU};
 
@@ -1018,10 +1019,9 @@ fn branch(
     Ok(Some(Branch {
         curve: Arc::new(curve),
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
-        contact: Contact::Transversal,
         ends,
         certificate: Certificate {
-            to_intersection: Length::from_mm(to),
+            curve: CurveBound::ToIntersection(Length::from_mm(to)),
             on_surface: [
                 OnSurface::Within(Length::from_mm(oa)),
                 OnSurface::Within(Length::from_mm(ob)),

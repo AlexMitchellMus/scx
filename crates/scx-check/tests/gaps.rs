@@ -208,7 +208,8 @@ fn off_face_recorded(
 /// Under `Import` and `Stitched` a gap recorded with a certificate of its question's claim,
 /// within the question's allowance, is taken as decided (04 SP2): the check does not prove
 /// it again, so a certificate that lies (here one that says an edge `10 acc` off its face is
-/// within `acc`) is believed, and `Full` still finds the edge. A certificate of another
+/// within `acc`) is believed, and `Full` still finds the edge. A contact's certificate, of the
+/// surfaces alone, answers the same question (row PF816). A certificate of another
 /// claim, past the allowance, or a record that is not certified is proved as before.
 #[test]
 fn a_recorded_certificate_decides_its_question_outside_full_only() {
@@ -220,6 +221,7 @@ fn a_recorded_certificate_decides_its_question_outside_full_only() {
     // Believed: the edge's own certificate, or its uses' within re.
     for (edge, uses) in [
         (cert(ACC, Claim::CurveToIntersection, ACC), None),
+        (cert(ACC, Claim::CurveOnSurfaces, ACC), None),
         (None, cert(slack, Claim::PcurveOnSurface, ACC)),
     ] {
         let (b, ..) = off_face_recorded(edge, uses);
@@ -243,9 +245,11 @@ fn a_recorded_certificate_decides_its_question_outside_full_only() {
         (cert(ACC, Claim::EndsAtVertex(EdgeEnd::Start), ACC), None),
         (cert(ACC, Claim::PcurveOnSurface, ACC), None),
         (cert(ACC, Claim::CurveToIntersection, 2.0 * ACC), None),
+        (cert(ACC, Claim::CurveOnSurfaces, 2.0 * ACC), None),
         (unproven, None),
         (recorded(ACC), None),
         (None, cert(slack, Claim::CurveToIntersection, ACC)),
+        (None, cert(slack, Claim::CurveOnSurfaces, ACC)),
         (None, cert(slack, Claim::PcurveOnSurface, 2.0 * slack)),
     ] {
         let (b, ..) = off_face_recorded(edge.clone(), uses.clone());

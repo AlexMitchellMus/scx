@@ -676,7 +676,8 @@ tolerance sweep repeats.
 | `poly_roots_type` | `Roots::new()`'s fingerprint against the pin's | empty, length 0, equal to `Roots::default()` |
 | `poly_from_roots_0..7` | the pin; the pin defect where they disagreed | each solver's law above, on every structured polynomial |
 
-The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots`, and `poly_check`'s
+The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots`
+(`bug:polynomial-roots-miscounted`), and `poly_check`'s
 call to the pin's quadratic, were removed. This was on purpose: the laws now cover every
 input those defects excused. The truth helpers (`exact_real_roots`, `poly_meets_contract`
 and the rest) moved from `pin_defects.rs` to `t_algo.rs` unchanged.

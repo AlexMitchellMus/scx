@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Boundaries whose samples make a bad mesh out of sound faces: a sample on its own edge's end
-//! vertex, a corner both its faces cut off, and two edges that touch with no vertex for both.
+//! vertex, a corner both its faces cut off, two edges that touch with no vertex for both, and faces far
+//! thinner than their bend between two samples.
 //! Each body is a blend's result (`tests/data`), meshed at a chord of 0.5% of its size.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -12,7 +13,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_record::{Limits, read_text};
 use scx_surface::Surface;
-use scx_tess::{Mesh, TessDefect, TessError, TessSpec, tessellate, tessellate_faces};
+use scx_tess::{Mesh, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces};
 use scx_testkit::mesh as oracle;
 
 fn body(text: &str) -> Brep {
@@ -125,4 +126,78 @@ fn edges_touching_with_no_vertex_for_both_are_refused() {
     // Shaped, the plane goes another way to the same refusal.
     let shaped = spec(&b).with_min_angle(0.2).unwrap();
     touched(&mesh(&b, &shaped).unwrap_err());
+}
+
+/// A round's closed rail touches a straight edge with no vertex there. Shaped, the samples close
+/// in on the touch from both and leave a triangle with three corners on the edge: refused where
+/// the last round of cuts still has it, and only there.
+#[test]
+fn a_triangle_flat_on_an_edge_another_touches_is_refused() {
+    let b = body(include_str!("data/rail_touches_a_straight_edge.txt"));
+    let shaped = spec(&b).with_min_angle(0.1).unwrap();
+    let at = match mesh(&b, &shaped).unwrap_err() {
+        TessError::Defect(TessDefect::Duplicate { face }) => face,
+        e => panic!("{e}"),
+    };
+    assert!(matches!(b.face(at).unwrap().surface(), Surface::Plane(_)));
+    // A plan is every other face, each as meshed for the body.
+    let (m, stats) = plan(&b, &shaped, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let left: Vec<_> = stats.unmeshed.iter().map(|r| r.face).collect();
+    assert_eq!(left, [at]);
+    let others: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| *f != at)
+        .collect();
+    assert_eq!(stats.planar + stats.curved + stats.grid, others.len());
+    let mut meshed = m.face_of.clone();
+    meshed.dedup();
+    assert_eq!(meshed, others);
+    let bounds: Vec<FaceId> = m.chord_bound.iter().map(|c| c.0).collect();
+    assert_eq!(bounds, others);
+    assert!(
+        m.triangles
+            .iter()
+            .flatten()
+            .all(|&i| (i as usize) < m.positions.len())
+    );
+
+    // Coarser, a round has such a triangle and the next is rid of it.
+    let chord = Length::from_mm(4.0 * spec(&b).chord().mm());
+    let coarse = TessSpec::new(chord, b.resolution()).unwrap();
+    let m = mesh(&b, &coarse.with_min_angle(0.2).unwrap()).unwrap();
+    assert_eq!(violations(&m), vec![]);
+}
+
+/// Meshes `b` with no fold and every triangle within the chord.
+fn unfolded(b: &Brep, spec: &TessSpec) {
+    let m = mesh(b, spec).unwrap();
+    assert_eq!(violations(&m), vec![]);
+    for (face, bound) in &m.chord_bound {
+        assert!(bound.mm() <= spec.chord().mm() * 1.01, "{face}: {bound:?}");
+    }
+}
+
+#[test]
+fn an_inner_point_out_of_step_with_a_strips_sides_is_left_out() {
+    let b = body(include_str!("data/strip_at_a_near_straight_corner.txt"));
+    unfolded(&b, &spec(&b));
+}
+
+#[test]
+fn a_strip_whose_two_sides_samples_do_not_match_gets_points_between() {
+    let b = body(include_str!("data/strips_rounds_leave_between.txt"));
+    unfolded(&b, &spec(&b));
+    unfolded(&b, &spec(&b).with_min_angle(0.2).unwrap());
+}
+
+/// At 2% of its size the body's rounds fold back on the next faces' triangles in four places,
+/// each mended by meshing the round's face once more with the normal it folds back on.
+#[test]
+fn a_round_that_folds_back_across_its_edges_is_meshed_again() {
+    let b = body(include_str!("data/round_folds_across_its_edge.txt"));
+    let chord = Length::from_mm(4.0 * spec(&b).chord().mm());
+    let coarse = TessSpec::new(chord, b.resolution()).unwrap();
+    let m = mesh(&b, &coarse).unwrap();
+    assert_eq!(violations(&m), vec![]);
 }

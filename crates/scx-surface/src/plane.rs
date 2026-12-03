@@ -11,7 +11,9 @@ use crate::to_nurbs::{Dir, Reach, build};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -91,6 +93,25 @@ impl Plane {
         self.frame.z()
     }
 
+    /// Whether the whole patch `net` is proved to lie within `zone` of the plane: its weights
+    /// are positive, so it lies in the hull of its control points, and each of those is that
+    /// near (intervals). Ends at the first point that is not.
+    #[must_use]
+    pub fn holds(&self, net: &NurbsSurface<3>, zone: Length) -> bool {
+        // Room for the rounding of the normal's length.
+        const SLACK: f64 = 1.0 + 8.0 * f64::EPSILON;
+        let (o, z) = (self.frame.origin(), *self.frame.z());
+        let along = |p: f64, o: f64, n: f64| (Ivl::from(p) - Ivl::from(o)) * Ivl::from(n);
+        let near = |p: &[f64; 3]| {
+            let height = along(p[0], o.x, z.x) + along(p[1], o.y, z.y) + along(p[2], o.z, z.z);
+            height.mag() * SLACK <= zone.mm()
+        };
+        net.points().points().iter().all(near)
+            && net
+                .weights()
+                .is_none_or(|w| w.points().iter().all(|&w| w > 0.0))
+    }
+
     /// The domain: no end in either direction.
     #[must_use]
     pub const fn domain(&self) -> UvDomain {
@@ -139,5 +160,60 @@ impl Plane {
         invert::invert(self.closest(p), Periods::NONE, domain, |uv| {
             invert::foot(p, uv, self.point(uv))
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    /// A biquadratic patch over 10 by 10 in `plane`, the middle control point of weight `w`
+    /// and its height above the plane at column `i`, row `j` (0 to 2) `height(i, j)`.
+    fn patch(plane: &Plane, w: f64, height: impl Fn(f64, f64) -> f64) -> NurbsSurface<3> {
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let at = |i: f64, j: f64| {
+            let q = plane.point(Point2::new(5.0 * i, 5.0 * j)) + *plane.frame().z() * height(i, j);
+            [q.x, q.y, q.z]
+        };
+        let k = [0.0, 1.0, 2.0];
+        let points = k.iter().flat_map(|&i| k.map(|j| at(i, j))).collect();
+        let mut weights = vec![1.0; 9];
+        weights[4] = w;
+        NurbsSurface::new(
+            knots(),
+            knots(),
+            Net::new(3, 3, points).unwrap(),
+            Some(Net::new(3, 3, weights).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// A patch is held when its whole net is within the zone, rational or not, and not when it
+    /// is tilted, bowed, or off by a little more: an inner control point alone is enough.
+    #[test]
+    fn a_plane_holds_the_patches_whose_whole_net_is_in_its_zone() {
+        let zone = Length::from_mm(1e-5);
+        let oblique = Frame::new(
+            Point3::new(30.0, -20.0, 7.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(3.0, 0.0, -1.0),
+        )
+        .unwrap();
+        for frame in [Frame::WORLD, oblique] {
+            let plane = Plane::new(frame);
+            let held = |w, h: &dyn Fn(f64, f64) -> f64| plane.holds(&patch(&plane, w, h), zone);
+            for w in [1.0, 0.25, 3.0] {
+                assert!(held(w, &|_, _| 0.0));
+                assert!(held(w, &|_, _| 0.9e-5));
+                assert!(!held(w, &|_, _| -1.1e-5));
+                assert!(!held(w, &|i, _| 1e-5 * i), "tilted about its near side");
+                let inner = |i: f64, j: f64| if i == 1.0 && j == 1.0 { 1.1e-5 } else { 0.0 };
+                assert!(!held(w, &inner), "bowed, its whole rim in the plane");
+            }
+        }
     }
 }

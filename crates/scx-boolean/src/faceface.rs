@@ -36,7 +36,7 @@
 //! point is a defect: a face's region reaches its uv box only along its boundary, and every
 //! place the boundary crosses the other face is a stage-2 contact.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -62,15 +62,17 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
-use scx_ssi::general::{self, Certificate, End, Ends, NodeKind, OnSurface, Taken, Traced, refit};
+use scx_ssi::general::{
+    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, Taken, Traced, refit,
+};
 use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
 use crate::boolean::Interference;
-use crate::build::circle_gap;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
 use crate::points::Point;
+use crate::split_faces::distance_range;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
@@ -124,15 +126,14 @@ fn sampled_record(t: Taken) -> Arc<Recorded> {
 }
 
 /// What a traced branch's certificate (73 §4.8) states, in mm, carried from the
-/// intersector to the edge and its uses (`QK3c`): the curve is within `to_intersection` of
-/// the true intersection, and each side's traced pcurve within `on_surface` of the curve
+/// intersector to the edge and its uses (`QK3c`): what holds of the 3D curve, and each side's traced pcurve within `on_surface` of the curve
 /// on its surface (0 for the surface's chart inverse, whose gap the chart's own rule
-/// bounds from `to_intersection`, [`scx_brep::chart_gap`]). Joined arcs state the larger
-/// of each.
+/// bounds from the curve's distance from it, [`scx_brep::chart_gap`]). Joined arcs state the larger
+/// of each ([`CurveBound::join`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Stated {
-    /// The 3D curve's distance from the true intersection, at most.
-    pub(crate) to_intersection: f64,
+    /// The 3D curve's bound: of the intersection, or of each surface along a contact.
+    pub(crate) curve: CurveBound,
     /// Each traced pcurve's residual on its surface, at most: the first surface's, then
     /// the second's.
     pub(crate) on_surface: [f64; 2],
@@ -142,7 +143,7 @@ impl Stated {
     /// The certificate's bounds.
     fn of(c: &Certificate) -> Self {
         Self {
-            to_intersection: c.to_intersection.mm(),
+            curve: c.curve,
             on_surface: c.on_surface.map(|o| match o {
                 OnSurface::Within(w) => w.mm(),
                 OnSurface::Exact => 0.0,
@@ -155,7 +156,7 @@ impl Stated {
         let [a0, a1] = self.on_surface;
         let [b0, b1] = o.on_surface;
         Self {
-            to_intersection: self.to_intersection.max(o.to_intersection),
+            curve: self.curve.join(o.curve),
             on_surface: [a0.max(b0), a1.max(b1)],
         }
     }
@@ -1517,8 +1518,9 @@ impl Found {
         let tol = res.approx();
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
         for mut b in t.branches {
+            let contact = b.contact();
             let c = &b.certificate;
-            let loose = c.to_intersection > tol
+            let loose = c.curve.to_surfaces() > tol
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
@@ -1571,11 +1573,11 @@ impl Found {
                 stated: sampled.map_or_else(
                     || Stated::of(&b.certificate),
                     |Taken { dev, .. }| Stated {
-                        to_intersection: dev,
+                        curve: CurveBound::ToSurfaces(Length::from_mm(dev)),
                         on_surface: [dev, dev],
                     },
                 ),
-                contact: b.contact,
+                contact,
                 ends,
                 rims,
                 closed,
@@ -2730,9 +2732,8 @@ fn along_ends(
 /// Whether the piece of `curve` over `t`, judged along the boundary edge `e` of `of`, lies
 /// within `reach` of that edge over its whole length (a touch the edge stands for). A circle
 /// along a circular edge is decided by a certificate (`MR1e`: the coaxial sweeps' rims lying on
-/// a prism's coplanar cap): [`circle_gap`]'s bound on the two circles, and the piece's
-/// angles on the edge's circle inside the edge's interval, by `reach` over its radius. Any
-/// other pair by its two ends ([`along_ends`]).
+/// a prism's coplanar cap): [`circle_on_arc`], a bound over the whole piece. Any other pair by
+/// its two ends ([`along_ends`]).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn on_edge(
     ops: Operands<'_>,
@@ -2758,9 +2759,43 @@ fn on_edge(
     along_ends(ops, ix, of, curve, t, acc, budget, stop)
 }
 
-/// Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the two
-/// circles within `reach` everywhere by [`circle_gap`] (either sense), and `a`'s piece, read
-/// as angles on `b`, inside `interval` widened by the angle `reach` spans on `b`.
+/// A bound on how far any point of `a` over `t` is from the circle `b`: exact but for rounding
+/// where the planes agree. With `D` the centres' vector, a point of `a` stands `h` off `b`'s
+/// plane and, in it, `rho` from `b`'s centre: `h` and `h^2 + rho^2 - |D|^2 - ra^2 = 2 D . (a - ca)`
+/// are sinusoids of `a`'s angle, whose ranges over `t` are closed forms ([`distance_range`]).
+/// Infinite where the bound lets the piece reach `b`'s axis.
+fn arc_gap(a: &scx_curve::Circle, t: Extent1d, b: &scx_curve::Circle) -> f64 {
+    let (ca, cb) = (a.frame().origin(), b.frame().origin());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let d = ca - cb;
+    let piece = Curve::Circle(*a);
+    let (Some((h0, h1)), Some((w0, w1))) = (
+        distance_range(&piece, t, cb, b.frame().z().as_vec()),
+        distance_range(&piece, t, ca, d),
+    ) else {
+        return f64::INFINITY;
+    };
+    let far = h0.abs().max(h1.abs());
+    // `rho^2 - rb^2`, then `rho - rb` from it without the cancellation of the two roots.
+    let base = d.dot(d) + (ra - rb) * (ra + rb);
+    let off = |e: f64| {
+        let rho2 = rb * rb + e;
+        if rho2 > 0.0 {
+            e.abs() / (rho2.sqrt() + rb)
+        } else {
+            f64::INFINITY
+        }
+    };
+    let off = off(base + 2.0 * w0 - far * far).max(off(base + 2.0 * w1));
+    let o = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
+    let size = ra + rb + d.length();
+    fmath::hypot(far, off) + 16.0 * f64::EPSILON * (o(ca) + o(cb) + ra + rb) * (size / rb)
+}
+
+/// Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the piece
+/// within `reach` of the circle `b` by [`arc_gap`], and its angles on `b` inside `interval`,
+/// widened by what is left of `reach` at that gap. Only the piece counts: the two circles may
+/// part beyond it (two pins overlapping by the resolution, `PF740`).
 pub(crate) fn circle_on_arc(
     a: &scx_curve::Circle,
     t: Extent1d,
@@ -2768,31 +2803,63 @@ pub(crate) fn circle_on_arc(
     interval: Extent1d,
     reach: f64,
 ) -> bool {
-    let (za, zb) = (
-        a.frame().z().as_vec() * a.sense().sign(),
-        b.frame().z().as_vec() * b.sense().sign(),
-    );
-    // `a` runs the way `b` does when their normals by sense agree.
-    let flip = if za.dot(zb) >= 0.0 { 1.0 } else { -1.0 };
-    let rb = b.radius().mm();
-    if circle_gap(b, a, flip) > reach || rb <= reach {
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    if rb <= reach {
         return false;
     }
-    let len = t.max() - t.min();
+    let gap = arc_gap(a, t, b);
+    if gap > reach {
+        return false;
+    }
     if interval.max() - interval.min() >= TAU {
         return true;
     }
-    // `a`'s start as an angle on `b` (its x axis in `b`'s (x, sense y)).
     let fb = b.frame();
-    let d = a.point(if flip > 0.0 { t.min() } else { t.max() }) - fb.origin();
-    let at = fmath::atan2(
-        d.dot(fb.y().as_vec()) * b.sense().sign(),
-        d.dot(fb.x().as_vec()),
-    );
-    let slack = reach / rb;
+    let angle = |s: f64| {
+        let d = a.point(s) - fb.origin();
+        fmath::atan2(
+            d.dot(fb.y().as_vec()) * b.sense().sign(),
+            d.dot(fb.x().as_vec()),
+        )
+    };
+    // The angle turns one way, so the piece's angles are those between its ends', and at most
+    // `ra / (rb - reach)` times as fast as `a`'s own: over steps of less than a quarter turn
+    // each turn is the short way between the step's ends.
+    let len = t.max() - t.min();
+    let most = len * ra / (rb - reach);
+    if most > 2.0 * TAU || !turns_one_way(a, t, b) {
+        return false;
+    }
+    let steps = (most / 1.5).ceil().max(1.0);
+    let start = angle(t.min());
+    let (mut at, mut turned) = (start, 0.0);
+    let mut k = 1.0;
+    while k <= steps {
+        let next = angle(if k < steps {
+            t.min() + len * (k / steps)
+        } else {
+            t.max()
+        });
+        turned += (next - at + PI).rem_euclid(TAU) - PI;
+        at = next;
+        k += 1.0;
+    }
+    let slack = (reach * reach - gap * gap).max(0.0).sqrt() / rb;
     let lo = interval.min() - slack;
-    let start = lo + (at - lo).rem_euclid(TAU);
-    start + len <= interval.max() + slack
+    let first = start + turned.min(0.0);
+    lo + (first - lo).rem_euclid(TAU) + turned.abs() <= interval.max() + slack
+}
+
+/// Whether the angle of `a`'s point about `b`'s axis never turns back over `t`: its rate's
+/// sign is that of `((a - cb) x a') . zb = ra^2 (za . zb) + (a - ca) . ((zb x D) x za)`, a
+/// sinusoid of `a`'s angle.
+fn turns_one_way(a: &scx_curve::Circle, t: Extent1d, b: &scx_curve::Circle) -> bool {
+    let (za, zb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let (ca, ra) = (a.frame().origin(), a.radius().mm());
+    let m = zb.cross(ca - b.frame().origin()).cross(za);
+    let rate = ra * ra * za.dot(zb);
+    distance_range(&Curve::Circle(*a), t, ca, m)
+        .is_some_and(|(lo, hi)| rate + lo > 0.0 || rate + hi < 0.0)
 }
 
 /// The piece of `curve` over `t` with its one open end carried to the nearest
@@ -2894,7 +2961,7 @@ fn bridged(
             Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
             _ => return Ok(None),
         };
-        if sweep > core::f64::consts::PI {
+        if sweep > PI {
             return Ok(None);
         }
         let sagitta = scale * (1.0 - fmath::cos(sweep / 2.0));
@@ -2975,31 +3042,21 @@ fn lying(
     }
     let slack = |t: f64| curve.point(t);
     // A cut past an end of the span is that end only if the curve stays within reach of it
-    // between them (eight samples): a closed curve's point a period away is at the same
+    // between them, proved on its hull: a closed curve's point a period away is at the same
     // place but not the same end, and its copy inside the span stands for it.
     let tips = [lo, hi].map(|t| (t, slack(t)));
     let at_end = |t: f64| {
         let p = slack(t);
-        tips.iter().any(|&(end, q)| {
-            p.distance(q) <= reach
-                && (1..8).all(|k| {
-                    let s = t + (end - t) * f64::from(k) / 8.0;
-                    slack(s).distance(q) <= reach
-                })
-        })
+        tips.iter()
+            .any(|&(end, q)| p.distance(q) <= reach && curve.stays_within(t, end, q, reach))
     };
     cuts.retain(|&(t, _)| (lo..=hi).contains(&t) || at_end(t));
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // One point named twice (inside the edge and at its end) is one cut; the two ends of a
     // closed edge at one vertex are two, a curve's length apart. Same point only if the
-    // curve stays within reach of it from one cut to the other (eight samples).
-    cuts.dedup_by(|q, p| {
-        q.1 == p.1
-            && (1..8).all(|k| {
-                let t = p.0 + (q.0 - p.0) * f64::from(k) / 8.0;
-                slack(t).distance(slack(p.0)) <= reach
-            })
-    });
+    // curve is proved within reach of it from one cut to the other (`PF854`, the pin's
+    // `speck_on_vertex`): eight samples would lose a small loop of the edge between them.
+    cuts.dedup_by(|q, p| q.1 == p.1 && curve.stays_within(p.0, q.0, slack(p.0), reach));
     let of = [Of { side: fside, face }];
     let worst = if acc >= parts.accuracy {
         acc

@@ -140,13 +140,15 @@ fn sheet(open: Option<([f64; 2], f64)>) -> Brep {
         s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
             .unwrap();
     }
-    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0)
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, |_| true)
 }
 
-/// `body` with every face rewritten as the NURBS image of its surface over its uv box.
-fn twin(body: &Brep) -> Brep {
+/// `body` with every face whose surface `pick` takes rewritten as the NURBS image of its
+/// surface over its uv box.
+fn twin(body: &Brep, pick: impl Fn(&Surface) -> bool) -> Brep {
     let images: Vec<(FaceId, Surface)> = body
         .faces()
+        .filter(|f| pick(f.surface()))
         .map(|f| {
             let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
             (f.id(), Surface::Nurbs(Arc::new(image)))
@@ -204,10 +206,10 @@ fn crosses(open: [f64; 2], out: f64) {
         panic!("{open:?}: {:?} {:?}", f.list, f.undecided);
     };
     let truth = 2.0 * fmath::sin((open[1] - open[0]) / 2.0);
-    // The lower bound is not held to the truth: a sheet's free edges are left out of the
-    // distance to a face's boundary (row PF807), which overstates it.
     assert!(
-        depth.lower() > allowed.mm() && depth.upper() >= truth * (1.0 - 1e-6),
+        depth.lower() > allowed.mm()
+            && depth.lower() <= truth * (1.0 + 1e-6)
+            && depth.upper() >= truth * (1.0 - 1e-6),
         "{open:?}: {depth:?} for {truth}"
     );
     let theta = fmath::atan2(witness.x, witness.z);
@@ -238,4 +240,113 @@ fn a_shared_edge_tangent_to_a_boxs_side_is_not_searched() {
     sound(&b);
     let f = found(&b);
     assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+}
+
+/// Two faces that touch along a line in the middle of both, the plane dipping `dip` into the
+/// cylinder's top: `y` from -1 to 1 on the plane and to 1.5 on the cylinder.
+fn touching(dip: f64) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let z = R - dip;
+    let corners = [(-0.7, -1.0), (0.8, -1.0), (0.8, 1.0), (-0.7, 1.0)];
+    let vs = corners.map(|(x, y)| s.v(Point3::new(x, y, z)));
+    let flat = (0..4).map(|i| s.line(vs[i], vs[(i + 1) % 4])).collect();
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let (t0, t1) = (-0.5, 0.6);
+    let corners = [(t0, -1.5), (t1, -1.5), (t1, 1.5), (t0, 1.5)];
+    let vs = corners.map(|(t, y)| s.v(at(R, t, y)));
+    let wall = vec![
+        s.arc(-1.5, t0, t1, vs[0], vs[1]),
+        s.line(vs[1], vs[2]),
+        s.arc(1.5, t1, t0, vs[2], vs[3]),
+        s.line(vs[3], vs[0]),
+    ];
+    let cylinder =
+        Surface::Cylinder(Cylinder::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap());
+    for (surface, uses) in [(plane, flat), (cylinder, wall)] {
+        let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let uses: Vec<(EdgeId, Sense)> = uses;
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    let flat = |s: &Surface| matches!(s, Surface::Plane(_));
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, flat)
+}
+
+/// Faces that touch along a line are no crossing, though the line runs through the middle of
+/// both (row PF816): its bound is of the two surfaces and says nothing of where they cross.
+/// Dipped a hundred tolerances they cross, as deep as the plane's face reaches.
+#[test]
+fn faces_that_touch_within_the_tolerance_do_not_cross() {
+    for dip in [0.0, 0.9e-6] {
+        let f = found(&touching(dip));
+        assert!(f.is_clean(), "{dip}: {:?} {:?}", f.list, f.undecided);
+    }
+    let f = found(&touching(1e-4));
+    assert!(
+        matches!(f.list[..], [Finding::FacesCross { .. }]),
+        "{:?} {:?}",
+        f.list,
+        f.undecided
+    );
+}
+
+/// Flat sheets that share nothing, each its four corners in order about its normal.
+fn flats(sheets: &[[Point3; 4]]) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    for &[a, b, c, e] in sheets {
+        let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let v = [a, b, c, e].map(|p| s.v(p));
+        let uses = (0..4).map(|i| s.line(v[i], v[(i + 1) % 4])).collect();
+        let plane = Frame::new(a, (b - a).cross(e - a), b - a).unwrap();
+        let plane = Surface::Plane(Plane::new(plane));
+        let loops = s.d.exact_loops(&plane, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+            .unwrap();
+    }
+    s.d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The rectangle `x` by `y` at `z = 0`.
+fn flat(x: [f64; 2], y: [f64; 2]) -> [Point3; 4] {
+    [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(i, j)| Point3::new(x[i], y[j], 0.0))
+}
+
+/// An upright sheet over the middle of a flat one, its lower free edge `below` it; and two flat
+/// sheets in one plane, the second's free edge `below` inside the first.
+fn poked(below: f64) -> [Brep; 2] {
+    let wall = [(-2.0, -below), (2.0, -below), (2.0, 3.0), (-2.0, 3.0)];
+    [
+        flats(&[
+            flat([-5.0, 5.0], [-5.0, 5.0]),
+            wall.map(|(y, z)| Point3::new(0.0, y, z)),
+        ]),
+        flats(&[
+            flat([-5.0, 0.0], [-5.0, 5.0]),
+            flat([-below, 5.0], [-2.0, 2.0]),
+        ]),
+    ]
+}
+
+/// Neither sheet reaches further than `below` into the other past its free edge.
+#[test]
+fn sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross() {
+    for b in poked(5e-6) {
+        let f = found(&b);
+        assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    }
+    for b in poked(1e-3) {
+        let f = found(&b);
+        let [Finding::FacesCross { depth, .. }] = &f.list[..] else {
+            panic!("{f:?}");
+        };
+        assert!(
+            depth.lower() > 0.5e-3 && depth.lower() <= 1e-3 * (1.0 + 1e-6),
+            "{depth:?}"
+        );
+    }
 }

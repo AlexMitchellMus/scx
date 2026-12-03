@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The inputs on which the pinned solidcore is known to be wrong, one [`PinDefect`] per test.
 //! On those inputs the pin is not compared; scx's result must pass the entry's check against
-//! the true value instead. Each entry gives its evidence: the true value, scx's error and the
-//! pin's.
+//! the true value instead. Each entry gives what its check needs: the inputs, why the pin
+//! differs there, and the truth. What a user sees, the figures and the history are in the
+//! catalogue, `docs/12-solidcore-bugs.md`, under the entry's `bug:` slug.
 
 use crate::harness::{Applies, PinDefect};
 use scx_num::certified::Verdict;
@@ -29,6 +30,7 @@ type M = [[f64; 4]; 4];
 /// `Undecided` is the honest answer there, not a miss: the check accepts it only there, and
 /// `Yes` nowhere. The pin's `Undecided` is the same answer below 1e-160, so no defect shows
 /// there; the check still holds scx to it.
+/// `bug:non-finite-input-answered`.
 pub fn tr_is_regular() -> PinDefect<(M, f64), Verdict> {
     PinDefect {
         reason: "the pin's scale powi(2, -1024) is 0",
@@ -65,6 +67,7 @@ pub fn tr_is_regular() -> PinDefect<(M, f64), Verdict> {
 /// sums only those three products. The true value is that product: the check computes each
 /// entry from the inputs, in the pin's order without the fourth term, and the translation with
 /// it, and asks for scx's entries to be those bits (NaN where the product itself is NaN).
+/// `bug:non-finite-input-answered`.
 pub fn tr_concat() -> PinDefect<(M, M), scx_num::math::Affine> {
     PinDefect {
         reason: "the pin's linear part takes 0 * a translation not finite",
@@ -109,10 +112,6 @@ type Circle = Option<([f64; 2], f64, f64)>;
 /// floors (scx refuses only points on one line or coincident, decided by `orient2d`, so a
 /// triple a hair off a line has its huge, valid circle).
 ///
-/// Labelled better (listed in `docs/research/79-data/sk2-better.tsv`): 105 inputs the area
-/// floor refused, 27 the chord floor refused, and 49 where the pin's rounded sides of the
-/// chord took the wrong one of the long and short arcs.
-///
 /// The pin computes `t - s` and `e - s` (exact to a rounding each), then the centre
 /// `s + (perp numerators) / d` in `f64`: the numerators and `d` cancel when the points are
 /// nearly on one line or of very different sizes (`1e20` beside unit or subnormal points),
@@ -130,10 +129,7 @@ type Circle = Option<([f64; 2], f64, f64)>;
 /// from scx's (the inscribed angle at `t`, in expansions with unbounded exponents). scx must
 /// match it within `Tol::DEFAULT`, on every input.
 ///
-/// The worst input before scx was exact: `(1, 0)`, `(1e-13, 1)`, `(1e-6, 1e-6)`: true sweep
-/// `3.1415886535859934`, the pin's off by `1.7e-10` relative and the old scx's (the pin's
-/// method with a correctly rounded `hypot`) by `1.5e-11`; on the pool's ill-conditioned
-/// inputs both were off by up to O(1), and agreed only where they ran the same steps.
+/// `bug:small-arcs-lose-accuracy`.
 pub fn three_point_circle_2d() -> PinDefect<(P, P, P), Circle> {
     PinDefect {
         reason: "the pin's f64 circumcentre and asin sweep are ill-conditioned here",
@@ -414,6 +410,7 @@ fn along<const N: usize>(u: [f64; N], a: [f64; N]) -> Result<(), String> {
 /// `None` for a component not finite (no direction), and scales an overflowing vector by its
 /// largest component first, so a finite vector has its direction. The check: `None` exactly
 /// for the vectors with a component not finite, otherwise the true direction.
+/// `bug:unit-of-extreme-vector`.
 pub fn v3_normalized() -> PinDefect<(V,), Option<scx_num::vector3d::UnitVec3>> {
     PinDefect {
         reason: "the pin's unit of an overflowing or non-finite vector is not a unit vector",
@@ -428,6 +425,7 @@ pub fn v3_normalized() -> PinDefect<(V,), Option<scx_num::vector3d::UnitVec3>> {
 }
 
 /// `Vec2::normalized` (the pin's `unitize`): as [`v3_normalized`], in the plane.
+/// `bug:unit-of-extreme-vector`.
 pub fn v2_normalized() -> PinDefect<([f64; 2],), Option<scx_num::vector2d::UnitVec2>> {
     PinDefect {
         reason: "the pin's unit of an overflowing or non-finite vector is not a unit vector",
@@ -450,6 +448,7 @@ pub fn v2_normalized() -> PinDefect<([f64; 2],), Option<scx_num::vector2d::UnitV
 /// error exactly when `a` has no direction; otherwise `x` the direction of `a`, `y` in the
 /// plane of `a` and `y_ref` on its side when `y_ref` has a direction off `a`'s line, unit
 /// and square axes and `z = x × y`.
+/// `bug:unit-of-extreme-vector`.
 pub fn v3_make_unit_ortho_vectors()
 -> PinDefect<(V, Option<V>), scx_num::Result<[scx_num::vector3d::UnitVec3; 3]>> {
     PinDefect {
@@ -476,6 +475,7 @@ fn ulp_close(v: f64, w: f64) -> bool {
 /// The pin forms `(min + max) / 2` with a divide that returns the plain sum when it would
 /// overflow, so the mid of `[1e20, 1e20]` is `2e20`, outside the box. scx takes the midpoint
 /// of each interval. The check: each coordinate is `min/2 + max/2` to an ulp.
+/// `bug:box-sentinels-lose-far-coordinates`.
 pub fn e2_mid() -> PinDefect<([f64; 4],), Option<scx_num::vector2d::Point2>> {
     PinDefect {
         reason: "the pin's guarded divide answers the corner sum, not the mid, for large boxes",
@@ -593,6 +593,7 @@ fn map_is(t: &Map, lin: impl Fn(V) -> V, lin_tol: f64, shift: V, tol: f64) -> Re
 }
 
 /// `Affine::reflection(origin, normal)`: `p' = p - 2 ((p - origin)·n) n`.
+/// `bug:unit-of-extreme-vector`.
 pub fn tr_reflection() -> PinDefect<(V, V), scx_num::Result<Map>> {
     PinDefect {
         reason: "the pin's unit of an overflowing normal is zero, so its mirror is the identity",
@@ -623,6 +624,7 @@ pub fn tr_reflection() -> PinDefect<(V, V), scx_num::Result<Map>> {
 
 /// `Affine::rotation(point, axis, angle)`: Rodrigues' formula in vector form,
 /// `R v = c v + s (k × v) + (1 - c)(k·v) k`, with `std`'s sine and cosine, about `point`.
+/// `bug:unit-of-extreme-vector`.
 pub fn tr_rotation() -> PinDefect<(V, V, f64), scx_num::Result<Map>> {
     PinDefect {
         reason: "the pin's unit of an overflowing axis is zero, so its turn is a scaling",
@@ -659,6 +661,7 @@ pub fn tr_rotation() -> PinDefect<(V, V, f64), scx_num::Result<Map>> {
 
 /// `Affine::into_plane_frame(origin, x, y)`: the unit axes `x̂`, `n = unit(x̂ × ŷ)` and
 /// `n × x̂` go to X, Z and Y, and `origin` to the origin.
+/// `bug:unit-of-extreme-vector`.
 pub fn tr_into_plane_frame() -> PinDefect<(V, V, V), scx_num::Result<Map>> {
     PinDefect {
         reason: "the pin's unit of an overflowing axis is zero, so it finds no plane",
@@ -722,6 +725,7 @@ fn frame_is(a: V, b: Option<V>, x: V, y: V) -> Result<(), String> {
 }
 
 /// `math::orthonormal_frame(x, y)`, `make_unit_ortho_vectors`'s first two axes.
+/// `bug:unit-of-extreme-vector`.
 pub fn tr_orthonormal_frame() -> PinDefect<(V, V), scx_num::Result<[scx_num::vector3d::Vec3; 2]>> {
     PinDefect {
         reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular",
@@ -739,6 +743,7 @@ pub fn tr_orthonormal_frame() -> PinDefect<(V, V), scx_num::Result<[scx_num::vec
 /// `math::axis_squared_frame(x, y, noise)`: each axis with its coordinates below `noise`
 /// dropped, made unit; none when an axis has no direction once cleaned or the two are along
 /// one line.
+/// `bug:unit-of-extreme-vector`.
 pub fn tr_axis_squared_frame() -> PinDefect<(V, V, f64), Option<[scx_num::vector3d::Vec3; 2]>> {
     PinDefect {
         reason: "the pin's unit of an overflowing axis is zero, so it finds no frame",
@@ -790,6 +795,7 @@ fn own_axis(t: &M, axis: V) -> Result<Option<V>, scx_num::math::AxisRefusal> {
 }
 
 /// `axis_along_own_axes(t, axis)`: the own axis has a component of size `1 - 1e-9` or more.
+/// `bug:unit-of-extreme-vector`.
 pub fn axis_along_own_axes() -> PinDefect<(M, V), Result<bool, scx_num::math::AxisRefusal>> {
     PinDefect {
         reason: "the pin's unit of an overflowing axis is zero, so it is along no own axis",
@@ -811,6 +817,7 @@ pub fn axis_along_own_axes() -> PinDefect<(M, V), Result<bool, scx_num::math::Ax
 }
 
 /// `box_extent_along(min, max, t, axis)`: `Σ |dᵢ| |maxᵢ - minᵢ|` for the own axis `d`.
+/// `bug:unit-of-extreme-vector`.
 pub fn box_extent_along() -> PinDefect<(V, V, M, V), Result<f64, scx_num::math::AxisRefusal>> {
     PinDefect {
         reason: "the pin's unit of an overflowing axis is zero, and its box ends overflow",
@@ -842,6 +849,7 @@ type AxisAnswer = Result<Option<f64>, scx_num::math::AxisRefusal>;
 
 /// `plane_offset_square_to(t, origin, normal, axis)`: the placed unit normal against the
 /// unit axis, and the placed origin's offset along it.
+/// `bug:unit-of-extreme-vector`.
 pub fn plane_offset_square_to() -> PinDefect<(M, V, V, V), AxisAnswer> {
     PinDefect {
         reason: "the pin's unit of an overflowing normal is zero, so it is square to any axis",
@@ -897,6 +905,7 @@ type Quad = (
 
 /// `offset_quad(corners, lift)`: the unit normal of the edges' units, the corners moved
 /// `lift` along and against it.
+/// `bug:unit-of-extreme-vector`.
 pub fn offset_quad() -> PinDefect<(V, V, V, V, f64), Option<Quad>> {
     PinDefect {
         reason: "the pin's unit of an overflowing cross product is NaN, so its normal is too",
@@ -955,10 +964,11 @@ type Eigen = (
 ///
 /// The eigenvalues of such a matrix are not defined: `inf - inf` and `0 * inf` enter every
 /// characteristic polynomial's coefficients. The pin sweeps it and answers, with NaN or
-/// infinite values (`[[inf, 1], [1, inf]]` gives two NaN eigenvalues). scx refuses it before
+/// infinite values. scx refuses it before
 /// the sweeps (research 62 M3: a solve that runs out of sweeps on finite input is then the
 /// method's fault). The check: both calls are refused as invalid input, and leave the matrix
 /// as it was, bit for bit.
+/// `bug:non-finite-input-answered`.
 pub fn mx_eigen() -> PinDefect<(crate::harness::MatR,), Eigen> {
     PinDefect {
         reason: "the pin answers eigenvalues of a matrix with an entry not finite",
@@ -993,6 +1003,7 @@ pub fn mx_eigen() -> PinDefect<(crate::harness::MatR,), Eigen> {
 /// `transform::Transform::mirror_simple(point, normal)`: the transform followed by the
 /// mirror in the plane (`x - 2 ((x - point)·n) n`), refused (unchanged) when the plane has
 /// no normal or the mirrored transform is too large to represent.
+/// `bug:unit-of-extreme-vector`.
 pub fn tf_mirror_simple()
 -> PinDefect<(crate::facade::TfR, V, V), (scx_num::Result<()>, scx_num::transform::Transform)> {
     PinDefect {
@@ -1060,6 +1071,7 @@ type Periodic = Option<scx_num::Result<Vec<scx_num::extent1d::Extent1d>>>;
 /// A period that is not finite (NaN, ±inf) is no period, so no periodic intersection is
 /// defined: scx refuses it (`InvalidInput`). The pin answers on: an empty list for NaN, and
 /// for ±inf the first interval whole, even when the two are apart.
+/// `bug:non-finite-input-answered`.
 pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Periodic> {
     PinDefect {
         reason: "the pin names its inner intersect as the failing routine, and intersects \
@@ -1104,6 +1116,7 @@ fn refused_line<T: std::fmt::Debug>(r: &Option<scx_num::Result<T>>) -> Result<()
         _ => Err(format!("an undefined box or line is refused, not {r:?}")),
     }
 }
+/// `bug:non-finite-input-answered`.
 pub fn e3_intersect_line()
 -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<scx_num::extent3d::LineHit>>> {
     PinDefect {
@@ -1112,6 +1125,7 @@ pub fn e3_intersect_line()
         check: |_, r| refused_line(r),
     }
 }
+/// `bug:non-finite-input-answered`.
 pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<u32>>> {
     PinDefect {
         reason: "the pin clips an undefined line or box",
@@ -1137,6 +1151,7 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 /// puts the point in the last voxel of that axis; the true voxel is the first. The box runs
 /// between the origin and `scale` on each axis, and a kind-4 record starts its numbers with the point, so the check
 /// holds scx to index 0 on every axis where the point is below the box.
+/// `bug:point-before-voxel-grid-goes-to-last-cell`.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
         reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
@@ -1239,6 +1254,7 @@ fn typed_arities(body: &str) -> Vec<usize> {
 /// §5.5 `SUBSUPER_RECORD = "(" SIMPLE_RECORD_LIST ")"`, `SIMPLE_RECORD_LIST = SIMPLE_RECORD
 /// { SIMPLE_RECORD }`: at least one record. The true reading is a refusal; scx refuses with
 /// `Syntax::ExpectedKeyword` at the `)`. The pin accepts an instance with no records.
+/// `bug:part21-grammar-accepted-or-garbled`.
 pub fn p21_empty_complex() -> PinDefect<(Text<EMPTY_COMPLEX>,), XRead> {
     PinDefect {
         reason: "the pin reads an empty complex instance",
@@ -1255,6 +1271,7 @@ pub fn p21_empty_complex() -> PinDefect<(Text<EMPTY_COMPLEX>,), XRead> {
 /// §5.5 `TYPED_PARAMETER = KEYWORD "(" PARAMETER ")"`: exactly one parameter (a list is one).
 /// The true reading is a refusal; scx refuses with `Syntax::TypedArity`. The pin accepts
 /// and keeps every value.
+/// `bug:part21-grammar-accepted-or-garbled`.
 pub fn p21_typed_many() -> PinDefect<(Text<TYPED_MANY>,), XRead> {
     PinDefect {
         reason: "the pin reads a typed parameter of several values",
@@ -1270,6 +1287,7 @@ pub fn p21_typed_many() -> PinDefect<(Text<TYPED_MANY>,), XRead> {
 ///
 /// The same clause as [`p21_typed_many`]: one parameter, so none is a syntax error. scx
 /// refuses with `Syntax::TypedArity`; the pin accepts a typed value with no values.
+/// `bug:part21-grammar-accepted-or-garbled`.
 pub fn p21_typed_none() -> PinDefect<(Text<TYPED_NONE>,), XRead> {
     PinDefect {
         reason: "the pin reads a typed parameter of no value",
@@ -1286,6 +1304,7 @@ pub fn p21_typed_none() -> PinDefect<(Text<TYPED_NONE>,), XRead> {
 /// §5.4 `ENUMERATION = "." UPPER { UPPER | DIGIT } "."` (with `_` among the upper-case
 /// characters, §5.3), and §6.4.5: no `-`. The true reading is a refusal; scx refuses with
 /// `Syntax::BadEnumeration`. The pin reads `A-B`.
+/// `bug:part21-grammar-accepted-or-garbled`.
 pub fn p21_enum_dash() -> PinDefect<(Text<ENUM_DASH>,), XRead> {
     PinDefect {
         reason: "the pin reads an enumeration with a dash",
@@ -1312,6 +1331,7 @@ pub fn p21_enum_dash() -> PinDefect<(Text<ENUM_DASH>,), XRead> {
 /// keeps the string's text raw (`\PA\\S\a`, and `\PA\abc` for `abc`); scx reads `á` and
 /// `abc`. The check decodes the string independently: Latin-1 is
 /// the first 256 code points, so the character is `char::from(c + 0x80)`.
+/// `bug:part21-grammar-accepted-or-garbled`.
 pub fn p21_page_latin() -> PinDefect<(Text<PAGE_LATIN>,), XRead> {
     PinDefect {
         reason: "the pin keeps a \\PA\\ string raw",
@@ -1348,6 +1368,7 @@ pub fn p21_page_latin() -> PinDefect<(Text<PAGE_LATIN>,), XRead> {
 /// (leniency kept for real files); scx normalises the digits to upper case, so the value
 /// it holds (and writes back) is valid, while the pin keeps `0f`. The check: scx holds the
 /// input's digits upper-cased.
+/// `bug:part21-hex-case`.
 pub fn p21_lower_hex() -> PinDefect<(Text<LOWER_HEX>,), XRead> {
     PinDefect {
         reason: "the pin keeps lower-case hex in a binary",
@@ -1476,6 +1497,7 @@ fn break_refused(a: &At, scx_answered: bool) -> Option<Result<(), String>> {
 
 /// `NurbsCurve::insert_knot` where scx and the pin disagree: curves with a break, which scx
 /// does not build ([`break_refused`]).
+/// `bug:spline-split-across-a-break`.
 pub fn nurbs_insert_knot() -> PinDefect<(At, usize), Option<Hom>> {
     PinDefect {
         reason: "the pin builds a curve across a knot of multiplicity p + 1",
@@ -1488,6 +1510,7 @@ pub fn nurbs_insert_knot() -> PinDefect<(At, usize), Option<Hom>> {
 
 /// `NurbsCurve::split` where scx and the pin disagree: curves with a break, as
 /// [`nurbs_insert_knot`].
+/// `bug:spline-split-across-a-break`.
 pub fn nurbs_split() -> PinDefect<(At,), Option<[Hom; 2]>> {
     PinDefect {
         reason: "the pin builds a curve across a knot of multiplicity p + 1",
@@ -1506,6 +1529,7 @@ pub fn nurbs_split() -> PinDefect<(At,), Option<[Hom; 2]>> {
 /// exact point (`scx_testkit::nurbs::Curve`, rationals). (Its "no further than the pin's"
 /// went with the live pin, 80 QK12b: the truth's bound is the test.) Also curves with a
 /// break, which scx does not build ([`break_refused`]).
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin's crv_eval refuses the ends of the domain",
@@ -1532,6 +1556,7 @@ pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
 /// component apart (2 inputs). The check: each order of scx's is within `1e-12 * 10^k`
 /// of the largest component of the exact derivatives (the pin clause went with the live pin,
 /// 80 QK12b). Also curves with a break, which scx does not build ([`break_refused`]).
+/// `bug:rounding-of-spline-derivatives`.
 pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
     PinDefect {
         reason: "the pin and scx round a cancelling high derivative differently",
@@ -1570,6 +1595,7 @@ pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
 /// points within `1e-12` of the hull's scale); it does not refuse (the pin's answer, which
 /// once excused a refusal, is no longer called, 80 QK12b). Also curves with a break, which
 /// scx does not build ([`break_refused`]).
+/// `bug:spline-degree-raise-unstable`.
 pub fn nurbs_elevate_exact() -> crate::harness::Law<(At, usize), Option<Hom>> {
     crate::harness::Law {
         reason: "the exact elevation (rational arithmetic), to rounding",
@@ -1637,6 +1663,7 @@ fn binomial_exact(n: usize, k: usize) -> u128 {
 /// elevation to degree 17; scx computes the coefficient exactly in integers (`None` only
 /// above `2^53`, past every degree it supports). `C(n, k)` is `0` for `k > n`. The check:
 /// scx's value is the exact integer.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_binomial() -> PinDefect<(usize, usize), Option<f64>> {
     PinDefect {
         reason: "the pin's 18-row Pascal table",
@@ -1664,6 +1691,7 @@ fn rat(x: f64) -> Result<Rat, String> {
 /// non-finite `u` with `ParameterNotFinite`, as it does for infinities, where the pin refuses
 /// too. The check: for a non-finite `u`, that scx refused; otherwise scx's value against the exact rational
 /// value, to `4 n eps (|u| + |1 - u|)^n`, the forward error bound of A1.2's recursion.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_bernstein() -> PinDefect<(usize, usize, f64), Option<f64>> {
     PinDefect {
         reason: "the pin refuses i > n and u outside [0, 1], and returns NaN for a NaN u",
@@ -1713,6 +1741,7 @@ pub fn nurbs_bernstein() -> PinDefect<(usize, usize, f64), Option<f64>> {
 /// subdivision of the polynomial at `u` (the left piece runs from `0` to `u`). The check: the
 /// pieces against an exact de Casteljau in rationals, to `4 n eps (|u| + |1 - u|)^n` of the
 /// points' scale.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_bezier_split() -> PinDefect<(At,), Pieces> {
     PinDefect {
         reason: "the pin's Bezier split refuses u outside [0, 1]",
@@ -1763,6 +1792,7 @@ pub fn nurbs_bezier_split() -> PinDefect<(At,), Pieces> {
 /// solution is "far from the best" and the pin returns none. The true answer is the largest
 /// projected distance over the leaf pairs (brute force over every pair); scx starts the
 /// maximising operations at 0 and returns it first, with its square as the best.
+/// `bug:global-solver-reads-wrong-objects`.
 pub fn gsolve_projected_maximize() -> PinDefect<(u64, u64), crate::t_gsolve::Res> {
     use crate::t_gsolve::{Case, holds_the_best, scenario};
     PinDefect {
@@ -1781,6 +1811,7 @@ pub fn gsolve_projected_maximize() -> PinDefect<(u64, u64), crate::t_gsolve::Res
 /// the ray's start, so the true answer is the smallest ray parameter of the pieces the ray
 /// passes within the radius of (brute force over every pair), or no solution when it
 /// passes none.
+/// `bug:global-solver-reads-wrong-objects`.
 pub fn gsolve_rayfire() -> PinDefect<(u64, u64), crate::t_gsolve::Res> {
     use crate::t_gsolve::{Case, holds_the_best, scenario};
     PinDefect {
@@ -1808,6 +1839,7 @@ type ExpandR = Option<Option<(Option<BoxParts>, BoxParts)>>;
 /// direction once unitised (`inf / inf`). The pin's `SetBasis` compares the determinant
 /// with `<`, which NaN passes, and its `InvertAbsolute` divides on, so it keeps a basis of
 /// NaN vectors. scx refuses the basis (`None`). The check: `None` for every such input.
+/// `bug:non-finite-input-answered`.
 pub fn pb_basis() -> PinDefect<(V, V, V), BasisR> {
     PinDefect {
         reason: "the pin keeps a basis of vectors that are not finite",
@@ -1823,6 +1855,7 @@ pub fn pb_basis() -> PinDefect<(V, V, V), BasisR> {
 /// finite: no line, so no clip is defined. scx refuses it (`InvalidInput`); the pin clips
 /// its NaN parameters on and answers a miss or a hit (as [`e3_intersect_line`] for boxes
 /// on the axes). The check: refused, or no box at all.
+/// `bug:non-finite-input-answered`.
 pub fn pb_intersect_line() -> PinDefect<(BoxR, V, V), LineR> {
     PinDefect {
         reason: "the pin clips an undefined line",
@@ -1887,6 +1920,7 @@ fn pb_perspective_undefined(r: &BoxR, p: &ProjR) -> bool {
 /// answers a bounded box, though the image of the corners behind the eye folds through
 /// infinity and no bounded box holds it. scx refuses. The check: scx refused (`Some(None)`),
 /// and the projection is perspective and undefined for this box.
+/// `bug:perspective-box-called-disjoint`.
 pub fn pb_project() -> PinDefect<(BoxR, ProjR), Option<Option<BoxParts>>> {
     PinDefect {
         reason: "the pin answers a box for an unbounded perspective image",
@@ -1907,6 +1941,7 @@ pub fn pb_project() -> PinDefect<(BoxR, ProjR), Option<Option<BoxParts>>> {
 /// ([`pb_perspective_undefined`]): nothing shows the images apart, so scx answers `false`
 /// (not proven disjoint); the pin compares its boxes of NaN or of a folded image
 /// ([`pb_project`]) and finds them apart. The check: `false`, and an undefined image.
+/// `bug:perspective-box-called-disjoint`.
 pub fn pb_project_disjoint() -> PinDefect<(BoxR, BoxR, ProjR), Option<bool>> {
     PinDefect {
         reason: "the pin separates unbounded perspective images",
@@ -1948,6 +1983,7 @@ fn pb_true_coords(u: [V; 3], q: V) -> ([f64; 3], f64) {
 /// coordinates (the pin's and scx's are what `inf · 0` and `inf - inf` round to): with one
 /// in the list, the intervals need only hold the finite points' hull, and no box (scx's hull
 /// refuses an end that is not finite) is right too.
+/// `bug:box-sentinels-lose-far-coordinates`.
 pub fn pb_bounding() -> PinDefect<(BoxR, List<V>), HullR> {
     PinDefect {
         reason: "the pin's hull starts at 1e20 and loses coordinates past it",
@@ -2011,6 +2047,7 @@ type FrameOut = Option<([V; 3], V)>;
 /// end past the marker `±1234567` swaps with it) or its window end overflows (`a + 2h` past
 /// `f64::MAX` is infinite), the check computes the window from the rule: `[a, a + 2h]` from
 /// `a > -h`, `[b - 2h, b]` up to `b < h`, `[-h, h]` otherwise, ends saturated at `±f64::MAX`.
+/// `bug:box-sentinels-lose-far-coordinates`.
 pub fn domain_working() -> PinDefect<DomainIn, Option<(f64, f64)>> {
     PinDefect {
         reason: "the pin's marked extent swaps an end past its marker and overflows a window",
@@ -2038,6 +2075,7 @@ pub fn domain_working() -> PinDefect<DomainIn, Option<(f64, f64)>> {
 /// moves every bound by NaN and its union of the NaN corners is NaN; scx leaves the box as
 /// it was. The check: the expanded box is the box, and the union is the box's own hull in
 /// the second basis.
+/// `bug:non-finite-input-answered`.
 pub fn pb_expand_union() -> PinDefect<(BoxR, BoxR, f64), ExpandR> {
     PinDefect {
         reason: "the pin moves a box by NaN",
@@ -2166,9 +2204,10 @@ fn gu_line_may_refuse(p: V, v: V, q: V) -> bool {
 ///
 /// For `|v|² < SM_EFF_ZERO_SQ` the pin answers 0 (upstream's "line beginning"), and NaN
 /// for input not finite; for `|v|²` past `f64`'s range it divides by infinity and answers
-/// 0 or NaN where the true parameter is a small number (`[2, 1e300, 0]` gives `-1.9e-300`).
+/// 0 or NaN where the true parameter is a small number.
 /// scx refuses the first and measures the second scaled. The check: the truth
 /// `2 ((q - p)/2 · v̂) / |v|`, or a refusal where [`gu_line_may_refuse`].
+/// `bug:utilities-overflow-silently`.
 pub fn gu_line_closest_point() -> PinDefect<(V, V, V), Option<f64>> {
     PinDefect {
         reason: "the pin answers 0 or NaN for a direction with no length or an overflowing one",
@@ -2188,6 +2227,7 @@ pub fn gu_line_closest_point() -> PinDefect<(V, V, V), Option<f64>> {
 /// squares overflow (the pin answers infinity for points `1e300` apart). The check: the
 /// truth parameter and the distance `2 |(q - p)/2 - ((q - p)/2 · v̂) v̂|`, the distance to
 /// the rounding of the points' coordinates.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_line_point_distance() -> PinDefect<(V, V, V), Option<(f64, f64)>> {
     PinDefect {
         reason: "the pin answers 0, NaN or infinity for a direction with no length or an \
@@ -2219,10 +2259,10 @@ pub fn gu_line_point_distance() -> PinDefect<(V, V, V), Option<(f64, f64)>> {
 /// past `f64`'s range.
 ///
 /// The pin divides by `|n|²`: NaN or the point unmoved for a normal of no length, the
-/// point unmoved or NaN for one whose square overflows (`[2e-308, 1e300, 0]`, along `y`,
-/// leaves `y` at `1e-5` where the plane is at `y = 1`). The check: the truth
+/// point unmoved or NaN for one whose square overflows. The check: the truth
 /// `q - 2 ((q - p)/2 · n̂) n̂`, or a refusal where the normal has no direction, an input
 /// is not finite, the products overflow, or the truth is not finite.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_point_project_to_plane() -> PinDefect<(V, V, V), Option<XP3>> {
     PinDefect {
         reason: "the pin moves a point by NaN or 0 along a normal with no length or an \
@@ -2279,6 +2319,7 @@ fn gu_line_line_truth(p: V, v: V, q: V, w: V) -> Option<(f64, f64, f64, f64)> {
 /// answers NaN or infinity. The check: the truth by Cramer's rule on unit directions, or a
 /// refusal where a direction has none, the lines are parallel (in the band of scx's
 /// `|v × w|² < SM_EFF_ZERO_SQ`), the products overflow, or the truth is not finite.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_line_line_closest_point() -> PinDefect<V4, Two> {
     PinDefect {
         reason: "the pin fails on overflowing directions and answers NaN or infinity past range",
@@ -2305,6 +2346,7 @@ pub fn gu_line_line_closest_point() -> PinDefect<V4, Two> {
 /// refusal where a direction has none, the line is parallel (in the band of scx's
 /// `|v · n| < SM_EFF_ZERO max |v_i| + SM_EFF_ZERO_SQ`), the products overflow, or the
 /// truth is not finite.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_line_plane_intersect() -> PinDefect<(V, V, V, V), Option<f64>> {
     PinDefect {
         reason: "the pin answers NaN or infinity for input not finite or past range",
@@ -2343,6 +2385,7 @@ pub fn gu_line_plane_intersect() -> PinDefect<(V, V, V, V), Option<f64>> {
 /// truth by Cramer's rule on unit vectors, `t = -(n̂·(p - q)) / (|v| v̂·n̂)`,
 /// `u = ((p - q) × ŝv)·v̂ / (|su| v̂·n̂)`, `v = (ŝu × (p - q))·v̂ / (|sv| v̂·n̂)` with
 /// `n̂ = ŝu × ŝv`, or a refusal as there (and for tangents with a parallel cross product).
+/// `bug:utilities-overflow-silently`.
 pub fn gu_line_plane_intersect_uv() -> PinDefect<V5, Three> {
     PinDefect {
         reason: "the pin answers NaN or infinity for input not finite or past range",
@@ -2431,6 +2474,7 @@ fn gu_on_planes(x: V, planes: &[(V, V)], det: f64) -> Result<(), String> {
 /// determinant near `1e-5`). The check: scx's point lies on all three planes to the
 /// rounding of the input, magnified by `1 / |det|`; a refusal only for input not finite,
 /// a point past range, or a determinant in the band of `SM_EFF_ZERO`.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_intersect_three_planes() -> PinDefect<V6, Option<Option<XP3>>> {
     PinDefect {
         reason: "the pin answers points not finite, and rounds ill-conditioned ones apart",
@@ -2467,6 +2511,7 @@ type TwoPlanes = Option<Option<(&'static str, Vec<f64>)>>;
 /// `SM_EFF_ZERO (1 + max |coordinate|)` (with a band), else "Parallel"; a line's point lies
 /// on both planes and the plane through their midpoint normal to both, and its direction
 /// is `n̂1 × n̂2` normalised; a refusal only as [`gu_intersect_three_planes`].
+/// `bug:antiparallel-planes-called-coincident`.
 pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
     PinDefect {
         reason: "the pin calls antiparallel planes on opposite sides coincident",
@@ -2530,6 +2575,7 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
 /// exactly, before converting. The check: the true parameter (clamped), the distance to
 /// the true foot, and the angle `asin(|ĝ · v̂|)` of the gap `g` from the nearest end, each
 /// to the rounding of its inputs; NaN parameters only where there is no answer.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_segment_point() -> PinDefect<(V, V, V), SegR> {
     PinDefect {
         reason: "the pin answers NaN, infinity or 0 past range, and rounds near-square angles",
@@ -2604,6 +2650,7 @@ pub fn gu_segment_point() -> PinDefect<(V, V, V), SegR> {
 
 /// `polygon_area` of no points. Upstream reads `sPoints[-1]` and the pin fails; no points
 /// enclose no area. The check: 0 (when the normal has a direction).
+/// `bug:empty-polygon-area`.
 pub fn gu_polygon_area() -> PinDefect<(List<V>, V), Option<f64>> {
     PinDefect {
         reason: "the pin fails on a polygon of no points",
@@ -2625,6 +2672,7 @@ pub fn gu_polygon_area() -> PinDefect<(List<V>, V), Option<f64>> {
 /// `h = √(r² - q²)`, each to the rounding of the squares (`s² / b` and `s² / h` for the
 /// longest side `s`); a refusal only for sides not finite, or in the band of the
 /// triangle's own tests.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_triangle_decomposition() -> PinDefect<(f64, f64, f64), Option<(f64, f64)>> {
     PinDefect {
         reason: "the pin answers NaN for sides whose squares overflow",
@@ -2666,6 +2714,7 @@ pub fn gu_triangle_decomposition() -> PinDefect<(f64, f64, f64), Option<(f64, f6
 /// diagonals `â (2h / s) + b̂ (h / s)` and `b̂ (h / s) - â (2h / s)` with `s = |â × b̂|`, to
 /// the rounding of the sine (relative `ε / s`); a refusal only for sides of no direction,
 /// sides parallel to rounding (`s` below `1e-15`), or diagonals past range.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_parallelogram_cross_vectors() -> PinDefect<(V, V, f64), Option<(XV3, XV3)>> {
     PinDefect {
         reason: "the pin fails on overflowing sides and divides by a zero sine",
@@ -2702,6 +2751,7 @@ pub fn gu_parallelogram_cross_vectors() -> PinDefect<(V, V, f64), Option<(XV3, X
 /// points for scx's own point and normal, the set is "Planar" exactly when that gap is
 /// within the tolerance, and everything else (point, normal, centroid gap) is the pin's
 /// to the bit, since the defect is in the gap alone.
+/// `bug:best-fit-plane-ignores-points-below`.
 pub fn gu_best_fit_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
     PinDefect {
         reason: "the pin's plane gap is the largest signed distance, not the largest distance",
@@ -2750,6 +2800,7 @@ fn signed_gap(pts: &Pts, c: [f64; 3], n: [f64; 3]) -> f64 {
 /// (`[2, 1.1e-11, NaN]` stays put; `[-1e-12, 5e-6, NaN, 1.2e6, …]` keeps `7.3e-12` after
 /// `NaN`). scx sorts by `f64::total_cmp`, NaNs at the ends by sign. The check: the output
 /// is the input reordered (as bits) and runs in the total order.
+/// `bug:non-finite-input-answered`.
 pub fn gu_sort() -> PinDefect<(List<f64>,), Vec<f64>> {
     PinDefect {
         reason: "the pin's shell sort leaves a NaN anywhere and the run around it unsorted",
@@ -2818,6 +2869,7 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
     Ok(out.0)
 }
 
+/// `bug:best-fit-plane-ignores-points-below`.
 pub fn ps_set() -> PinDefect<(Pts, f64), Option<SetOut>> {
     PinDefect {
         reason: "the pin's set takes its type from the signed-gap plane fit; and its tight box (five rotations and a hull-edge turn) is not the least-area box scx's rotating calipers find",
@@ -2833,6 +2885,7 @@ pub fn ps_set() -> PinDefect<(Pts, f64), Option<SetOut>> {
     }
 }
 
+/// `bug:best-fit-plane-ignores-points-below`.
 pub fn ps_tight_about() -> PinDefect<(Pts, f64, V), Option<Option<XBox>>> {
     PinDefect {
         reason: "the pin's set takes its type, which picks the alignment, from the signed-gap plane fit; its tight box is not the least-area box scx's rotating calipers find; and its unitize_or_z loses a z whose squared length is past f64::MAX or under SM_EFF_ZERO_SQ",
@@ -2860,6 +2913,7 @@ fn ps_box_along(b: &Option<XBox>, z: V) -> Result<(), String> {
     along(v[2].to_array(), z)
 }
 
+/// `bug:best-fit-plane-ignores-points-below`.
 pub fn ps_with_normal() -> PinDefect<(Pts, f64, V), Option<SetOut>> {
     PinDefect {
         reason: "the pin's unitize_or_z loses a normal whose squared length is past f64::MAX or under SM_EFF_ZERO_SQ, and fits the points instead; and its tight box is not the least-area box scx's rotating calipers find",
@@ -2897,6 +2951,7 @@ pub fn ps_with_normal() -> PinDefect<(Pts, f64, V), Option<SetOut>> {
 /// overflows, and keeps NaN axes for one that is not finite. The check: no frame where the origin is not finite, z or the hint has no
 /// direction, or the hint lies along z; otherwise unit square axes with x the hint's part
 /// square to z, `y = z × x`, and the point mapped by those axes.
+/// `bug:unit-of-extreme-vector`.
 pub fn frame_new() -> PinDefect<(V, V, V, V), FrameOut> {
     PinDefect {
         reason: "the pin frames no direction, overflows on long axes and keeps a non-finite origin",
@@ -3056,6 +3111,7 @@ fn surface_answer(r: &Raw, built: &Option<Read>) -> Result<(), String> {
 /// `w > 100` are both false), NaN interior knots (`validate` compares with `<`), infinite or
 /// NaN control points, and `w P` that overflows (nothing checks a coordinate). Truth: the
 /// definition ([`not_a_surface`]); scx must answer by it, exactly ([`surface_answer`]).
+/// `bug:spline-surface-accepts-nonsense`, `bug:spline-limits-narrower`.
 pub fn nurbs_surface_new() -> PinDefect<(Raw,), Option<Read>> {
     PinDefect {
         reason: "the pin's is_valid refuses unclamped, high-degree and wide-weight surfaces, \
@@ -3067,6 +3123,7 @@ pub fn nurbs_surface_new() -> PinDefect<(Raw,), Option<Read>> {
 
 /// `NurbsSurface::from_homogeneous`, as [`nurbs_surface_new`]: the same inputs, given as
 /// `(w P, w)`.
+/// `bug:spline-surface-accepts-nonsense`, `bug:spline-limits-narrower`.
 pub fn nurbs_surface_from_homogeneous() -> PinDefect<(Homog,), Option<Read>> {
     PinDefect {
         reason: "as nurbs_surface_new",
@@ -3229,6 +3286,7 @@ fn iges_answer(e: &Ent, built: &Option<Read>) -> Result<(), String> {
 /// definition ([`not_an_entity`]): scx refuses the break and drops the surplus end knot with its
 /// row or column, exactly; a surface it builds is clamped to the bounds and is the entity's
 /// surface on them ([`iges_answer`]).
+/// `bug:iges-surface-altered-on-read`.
 pub fn iges_128_surface() -> PinDefect<(Ent,), Option<Read>> {
     PinDefect {
         reason: "the pin refuses degrees above 17 and weights outside [1e-3, 100], reads a \
@@ -3293,6 +3351,7 @@ pub fn surface_off(got: &Read, want: &tk::Surface<3>) -> f64 {
 /// exact elevation (`1e-11` from degree 9, kept from when the curve elevation was A5.9's);
 /// it does not refuse (the pin's answer, which once excused a refusal, is no longer called,
 /// 80 QK12b).
+/// `bug:spline-degree-raise-unstable`.
 pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
     PinDefect {
         reason: "the pin's A5.9 loses the surface across near-coincident knots, as for curves",
@@ -3330,6 +3389,7 @@ pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
 /// so they disagree wherever the knots are not symmetric about zero. The check: scx's knots
 /// are exactly the given ones negated in reverse order, its net is the given net flipped
 /// exactly, and (degrees up to 3) it is the original surface at `-t` from the other side.
+/// `bug:reversed-surface-domain`.
 pub fn nurbs_surface_reversed() -> PinDefect<(Along,), Option<Read>> {
     PinDefect {
         reason: "the pin reflects the knots about U[0] + U[m]; scx negates the parameter",
@@ -3413,6 +3473,7 @@ fn line_answer(o: &[f64], d: &[f64], got: &Option<Vec<f64>>) -> Result<(), Strin
 
 /// `Line::new` where the pin builds what is no line: `Line::infinite` divides by the length,
 /// so a zero direction gives NaN data and a non-finite one is kept. Truth: [`line_answer`].
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_line_new() -> PinDefect<(LineIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "the pin builds lines from zero and non-finite directions",
@@ -3424,6 +3485,7 @@ pub fn curve_line_new() -> PinDefect<(LineIn,), Option<Vec<f64>>> {
 /// `Line::through` where the pin builds what is no line: `from_points` turns a segment
 /// shorter than `EFF_ZERO` into the X axis over `[0, 0]` and keeps non-finite points.
 /// Truth: [`line_answer`] on `(start, end - start)`.
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_line_through() -> PinDefect<(LineIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "the pin turns a degenerate segment into the X axis over [0, 0]",
@@ -3436,6 +3498,7 @@ pub fn curve_line_through() -> PinDefect<(LineIn,), Option<Vec<f64>>> {
 }
 
 /// `Line2::new`, as [`curve_line_new`] on the x and y coordinates.
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_line2_new() -> PinDefect<(LineIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "as curve_line_new",
@@ -3468,6 +3531,7 @@ fn conic_answer(
 /// `Circle::new` where the pin builds what is no circle: `create_canonical_circle` refuses
 /// a NaN radius or one not above `EFF_ZERO`, but builds an infinite one. Truth:
 /// [`conic_answer`].
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_circle_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "the pin builds a circle of infinite radius",
@@ -3478,6 +3542,7 @@ pub fn curve_circle_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
 
 /// `Ellipse::new` where the pin builds what is no ellipse: `Ellipse::new` checks no radius,
 /// so zero, negative, infinite and NaN radii build. Truth: [`conic_answer`].
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_ellipse_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "the pin's Ellipse::new builds any radii",
@@ -3487,6 +3552,7 @@ pub fn curve_ellipse_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
 }
 
 /// `Circle2::new`, as [`curve_circle_new`].
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_circle2_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "as curve_circle_new",
@@ -3496,6 +3562,7 @@ pub fn curve_circle2_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
 }
 
 /// `Ellipse2::new`, as [`curve_ellipse_new`].
+/// `bug:curve-built-from-no-direction`.
 pub fn curve_ellipse2_new() -> PinDefect<(ConicIn,), Option<Vec<f64>>> {
     PinDefect {
         reason: "as curve_ellipse_new",
@@ -3552,10 +3619,10 @@ fn conic_jet_answer<const N: usize>(
 
 /// A conic's point or jet where the pin is off the truth: the pin evaluates at the angle in
 /// degrees, `t 180 / pi` rounded and folded into `[0, 360]`, then `* pi / 180` again, two
-/// roundings of the angle that grow with `|t|` (at `t = 1e5` about `1e-11` of the radius),
-/// and its derivatives carry `(pi / 180)^k` rounded per factor. A coordinate that cancels
+/// roundings of the angle that grow with `|t|` and its derivatives carry `(pi / 180)^k` rounded per factor. A coordinate that cancels
 /// near zero differs past the relative tolerance too. scx takes `sin_cos` of the radian
 /// angle itself. Truth: [`conic_jet_answer`].
+/// `bug:conic-evaluation-through-degrees`.
 const CONIC_STEP: &str = "the pin's degree round trip of the angle";
 
 macro_rules! conic_defects {
@@ -3646,6 +3713,7 @@ fn tangent_answer(a: &NurbsAt, from_left: bool, got: &Option<[f64; 3]>) -> Resul
 /// scx sums them about a local control point (the basis derivatives sum to zero, so the value
 /// is the same), and a coordinate the local points share comes out exactly zero. Truth: every
 /// order within a few rounding units of the exact derivative.
+/// `bug:rounding-of-spline-derivatives`.
 pub fn curve_nurbs_jet() -> PinDefect<(NurbsAt, bool), Vec<[f64; 3]>> {
     PinDefect {
         reason: "the pin sums a point's derivatives about the origin, carrying its rounding",
@@ -3688,6 +3756,7 @@ fn jet_answer(a: &NurbsAt, from_left: bool, got: &[[f64; 3]]) -> Result<(), Stri
 /// above; where the second vanishes too (a tripled control point) the pin keeps the zero
 /// first derivative. scx reads the side and goes on to the first derivative that does not
 /// vanish. Truth: [`tangent_answer`].
+/// `bug:spline-tangent-backwards-at-cusp`.
 pub fn curve_nurbs_tangent() -> PinDefect<(NurbsAt, bool), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin's zero-tangent fallback signs by the domain's middle, not the side",
@@ -3699,6 +3768,7 @@ pub fn curve_nurbs_tangent() -> PinDefect<(NurbsAt, bool), Option<[f64; 3]>> {
 /// An ellipse's foot of a point on it where the pin's angle differs: the two angles name the
 /// same point a turn apart at the seam, or differ by `atan2`'s rounding on a thin ellipse.
 /// Truth: the point at scx's angle is the query, within 64 roundings of the ellipse's size.
+/// `bug:ellipse-parameter-at-seam`.
 pub fn curve_ellipse_invert_on() -> PinDefect<(GoodConic, OnConic), f64> {
     PinDefect {
         reason: "the seam's turn, and atan2's rounding",
@@ -3936,13 +4006,11 @@ pub(crate) fn roots_no_worse(
 /// an isolated root from the whole piece for at most 64 halvings, which stop short of
 /// rounding for a root within about `5e-4` of the piece's start (the bracket is then still
 /// `2^-64` of the piece wide). scx refines it by Newton's method, certifies the sign change
-/// four doubles either side and bisects that to rounding. Example (`bern_roots_shapes`): the
-/// line with coefficients `[1e-12, -0.2545316193327256]` has its root at
-/// `1e-12 / 0.2545316193337256 = 3.92878496831807...e-12`; scx answers
-/// `3.928784968318077e-12`, the pin `3.9287849503636535e-12`, `1.4e-8` relatively off. The
+/// four doubles either side and bisects that to rounding. The
 /// check: the same places but for those, the same `isolated`, and every place that moved
 /// at least as near (in doubles) an exact sign change of the input polynomial as the pin's,
 /// or inside the f64 evaluator's error band around it ([`roots_no_worse`]).
+/// `bug:bernstein-roots-inexact-and-repeated`.
 pub fn bern_roots() -> PinDefect<(List<f64>, f64, f64), FourRoots> {
     PinDefect {
         reason: "the pin's 64 halvings stop short of rounding near a piece's start",
@@ -3960,13 +4028,12 @@ pub fn bern_roots() -> PinDefect<(List<f64>, f64, f64), FourRoots> {
 
 /// `bernstein_roots` over the known products of `(s - r)` (`t_bern::bern_roots_known`): a
 /// root that lies on a split point, which the pin reports once for each halving level that
-/// ends there and ahead of the roots of the piece it ends (research: `bernstein_roots`
-/// reports the zero ends of every piece, so the halves of a piece whose end is zero report it
-/// again). Example (`bern_roots_known` case 5): the double root at 1/2 comes back from the pin
-/// as `[0.5, 0.5, 1.0]` with the root at 1, scx `[0.5, 1.0]`. scx reports a split point once,
+/// ends there and ahead of the roots of the piece it ends. scx
+/// reports a split point once,
 /// between its halves' places, and the ends of the whole interval once. The check: scx's
 /// places are strictly increasing, and equal the pin's once each ([`once_each`]) but for places
 /// no further from an exact sign change than the pin's ([`roots_no_worse`]).
+/// `bug:bernstein-roots-inexact-and-repeated`.
 pub fn bern_roots_known() -> PinDefect<(usize,), (RootsOut, RootsOut, RootsOut)> {
     PinDefect {
         reason: "the pin reports a root on a split point once per halving level, out of order",
@@ -3990,6 +4057,7 @@ pub fn bern_roots_known() -> PinDefect<(usize,), (RootsOut, RootsOut, RootsOut)>
 
 /// `bernstein_roots` over the recipes' coefficients (`t_bern::bern_roots_shapes`): the same
 /// defect as [`bern_roots`], and the same check.
+/// `bug:bernstein-roots-inexact-and-repeated`.
 pub fn bern_roots_shapes() -> PinDefect<(BernR, usize), (RootsOut, RootsOut, RootsOut)> {
     PinDefect {
         reason: "the pin's 64 halvings stop short of rounding near a piece's start",
@@ -4154,6 +4222,7 @@ fn surface_point_check(
 /// refuses from the side past the end. The check: refused exactly when the data is not a
 /// surface or a parameter is not finite, else within [`point_tol`] of the exact point and no
 /// further than the pin's.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_surface_point() -> PinDefect<(SurfaceAt,), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin refuses high-degree and wide-weight surfaces and the domain's ends",
@@ -4291,6 +4360,7 @@ fn surface_jet_check<const N: usize>(a: &SurfaceAt, got: &Option<Tri>) -> Result
 /// derivatives: the two round a cancelling partial differently. The check: each partial
 /// within the quotient rule's error bound of the exact one (`surface_jet_check`), and each
 /// order no further than the pin's.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_surface_jet() -> PinDefect<(JetAt<7>,), Option<Tri>> {
     PinDefect {
         reason: "the pin's refusals as nurbs_surface_point; rational partials rounded differently",
@@ -4300,6 +4370,7 @@ pub fn nurbs_surface_jet() -> PinDefect<(JetAt<7>,), Option<Tri>> {
 }
 
 /// [`nurbs_surface_jet`] for `jet::<4>`.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_surface_jet4() -> PinDefect<(JetAt<4>,), Option<Tri>> {
     PinDefect {
         reason: "as nurbs_surface_jet",
@@ -4314,6 +4385,7 @@ pub fn nurbs_surface_jet4() -> PinDefect<(JetAt<4>,), Option<Tri>> {
 /// a surface or a parameter is not finite. The points themselves are judged against the truth by
 /// [`nurbs_surface_point`] (the batch's first is the pool's parameter); judging every one again
 /// here would triple the test's time.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_surface_eval_many() -> PinDefect<(SurfaceAt,), Option<Vec<[f64; 3]>>> {
     PinDefect {
         reason: "as nurbs_surface_point",
@@ -4324,6 +4396,7 @@ pub fn nurbs_surface_eval_many() -> PinDefect<(SurfaceAt,), Option<Vec<[f64; 3]>
 
 /// `NurbsSurface::eval_grid` where scx and the pin disagree, checked as
 /// [`nurbs_surface_eval_many`] over the grid's points row by row.
+/// `bug:spline-limits-narrower`.
 pub fn nurbs_surface_eval_grid() -> PinDefect<(SurfaceAt,), Option<Vec<[f64; 3]>>> {
     PinDefect {
         reason: "as nurbs_surface_point",
@@ -4502,6 +4575,7 @@ type EncDefect = PinDefect<
 >;
 
 /// [`enclose_inside`] for `partials_over::<2>`.
+/// `bug:rounding-of-spline-derivatives`.
 pub fn nurbs_surface_enclose_over() -> EncDefect {
     PinDefect {
         reason: "separable sums (and no quotient on a polynomial surface): the truth held, inside the pin's up to rounding",
@@ -4511,6 +4585,7 @@ pub fn nurbs_surface_enclose_over() -> EncDefect {
 }
 
 /// [`enclose_inside`] for `partials_over::<4>`.
+/// `bug:rounding-of-spline-derivatives`.
 pub fn nurbs_surface_enclose_over4() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
@@ -4520,6 +4595,7 @@ pub fn nurbs_surface_enclose_over4() -> EncDefect {
 }
 
 /// [`enclose_inside`] for `partials_over::<0>`.
+/// `bug:rounding-of-spline-derivatives`.
 pub fn nurbs_surface_enclose_point() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
@@ -4529,6 +4605,7 @@ pub fn nurbs_surface_enclose_point() -> EncDefect {
 }
 
 /// [`enclose_inside`] for `partials_over_piece::<1>`.
+/// `bug:rounding-of-spline-derivatives`.
 pub fn nurbs_surface_enclose_piece() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
@@ -4541,28 +4618,30 @@ pub fn nurbs_surface_enclose_piece() -> EncDefect {
 
 /// `section_by_plane` against `Surface::intersect_with_plane` (`t_ssi`): the inputs where
 /// the two answers differ past the tolerance, each judged against the exact section (testkit
-/// T5) by `t_ssi::truth::check`. They fall in these classes (the counts are of the pool):
+/// T5) by `t_ssi::truth::check`. They fall in these classes:
 ///
-/// - Two planes over the same place (23): the pin answers general; scx answers coincident,
+/// - Two planes over the same place: the pin answers general; scx answers coincident,
 ///   with every corner of each square within the snap of the other plane.
-/// - Plane and cone through the apex, steeper than the generators (11): the pin answers
+/// - Plane and cone through the apex, steeper than the generators: the pin answers
 ///   general; scx answers the two generator lines, which lie on both surfaces.
-/// - Plane and cone touching only at an apex outside the extent (15): the pin answers a
+/// - Plane and cone touching only at an apex outside the extent: the pin answers a
 ///   tangent point that is off the cone's extent; scx answers empty.
-/// - Plane and cylinder or cone cutting an arc that crosses the turn's start (9 and 10):
+/// - Plane and cylinder or cone cutting an arc that crosses the turn's start:
 ///   the pin cuts the arc in two at the seam; scx answers it as one piece. The truth sees
 ///   one connected curve, and the pieces may not meet end to end.
-/// - Plane missing a bounded cylinder or cone (8) or a torus (15): the pin answers general;
+/// - Plane missing a bounded cylinder or cone or a torus: the pin answers general;
 ///   scx answers empty from the rims' hull or the torus's support, and every point of the
 ///   surface's grid is off the plane by more than the snap.
-/// - Plane and cone cutting a hyperbola whose branch on the nappe misses the extent (2):
+/// - Plane and cone cutting a hyperbola whose branch on the nappe misses the extent:
 ///   the pin answers general; scx clips the branch to nothing and answers empty.
-/// - Plane and cone cutting a hyperbola (19 in one piece, 12 in two): the pin answers
+/// - Plane and cone cutting a hyperbola: the pin answers
 ///   general; scx answers the branch on the nappe, clipped to the extent.
-/// - Plane and cone parallel to a generator, a parabola (13 in one piece, 5 in two): the
+/// - Plane and cone parallel to a generator, a parabola: the
 ///   pin answers general; scx answers the parabola, clipped.
-/// - Plane aimed along a generator but off the apex (4): the pin answers general; scx
+/// - Plane aimed along a generator but off the apex: the pin answers general; scx
 ///   answers empty, the parabola on the other nappe or outside the extent.
+///
+/// `bug:plane-cone-touch-off-the-cone`, `bug:section-answered-in-another-form`.
 pub fn ssi_section_by_plane() -> PinDefect<(crate::t_ssi::Case,), crate::t_ssi::Print> {
     PinDefect {
         reason: "the pin leaves closed forms (parabolas and hyperbolas among them) to the general intersector, splits pieces at a seam, or answers outside the extent",
@@ -4574,17 +4653,18 @@ pub fn ssi_section_by_plane() -> PinDefect<(crate::t_ssi::Case,), crate::t_ssi::
 /// The sphere and coaxial pairs of `analytic::intersect` against the pin's
 /// `intersect_with_sphere` and `intersect_with_cone` (`t_ssi_coaxial`): the inputs where the
 /// two answers differ past the tolerance, each judged against the exact section (testkit
-/// T5) by `t_ssi_coaxial::truth::check`. They fall in these classes (the counts are of the
-/// pool):
+/// T5) by `t_ssi_coaxial::truth::check`. They fall in these classes:
 ///
 /// - Two cones on one axis, or a cylinder and a cone: the pin answers general; scx answers
-///   the circle where the meridians cross (41 and 64), empty where they do not meet within
-///   both heights (58 and 28), or coincident (6, two cones of one apex and angle).
-/// - Two cylinders of one radius over shared heights (46): the pin answers coincident or
+///   the circle where the meridians cross, empty where they do not meet within
+///   both heights, or coincident (two cones of one apex and angle).
+/// - Two cylinders of one radius over shared heights: the pin answers coincident or
 ///   tangent arcs and lines along the overlap; scx answers coincident.
-/// - A sphere and a cylinder of its radius (27): the pin answers the equator as a crossing
+/// - A sphere and a cylinder of its radius: the pin answers the equator as a crossing
 ///   circle; scx answers it tangent, as the truth does (the surfaces share their normal
 ///   there).
+///
+/// `bug:coaxial-surfaces-misclassified`, `bug:section-answered-in-another-form`.
 pub fn ssi_coaxial() -> PinDefect<(crate::t_ssi_coaxial::Case,), crate::t_ssi::Print> {
     PinDefect {
         reason: "the pin leaves coaxial and coincident pairs to the general intersector",
@@ -4610,6 +4690,10 @@ pub fn ssi_coaxial() -> PinDefect<(crate::t_ssi_coaxial::Case,), crate::t_ssi::P
 ///   of them within `1.5 sqrt(3) c` of the boundary (in T10's band at 1.5 times the
 ///   width): points `2c` off a face, which the resolution leaves outside, the pin answers
 ///   inside (and a few the reverse).
+///
+/// `bug:point-in-solid-wrong-near-boundary`,
+/// `bug:resolution-sized-features`,
+/// `bug:body-minus-itself-is-invalid-empty`.
 pub fn slice() -> Vec<crate::t_slice::SliceDefect> {
     use crate::t_slice::{Check, PinOutcome, RES, SliceDefect, misplaced, near_coplanar};
     use scx_testkit::recipe::{Op, Outcome, Shape};
@@ -4739,6 +4823,7 @@ pub fn slice7_by_design() -> Vec<ByDesign7> {
 /// passes where it must not. scx gives that end `f64::MAX` (`f64::MIN` for the upper end),
 /// which the true value lies past, and widens a finite end as the pin does (research 79
 /// TE0).
+/// `bug:interval-overflow-passes-exclusion`.
 pub fn r_wide() -> PinDefect<(f64, f64), scx_num::interval::Ivl> {
     PinDefect {
         reason: "the pin's widened end of an overflowed value is inf - inf, a NaN",
@@ -4794,6 +4879,7 @@ type E1Ops = Option<(
 /// `|numer| * SM_EFF_ZERO` underflows to 0, which it lets through as ±inf. scx answers no
 /// parameter (TV3b). The check: no parameter, its own point contained, and the rest of the
 /// answer the point's.
+/// `bug:non-finite-input-answered`.
 pub fn e1_point_inversion() -> PinDefect<([f64; 2], f64), E1Ops> {
     PinDefect {
         reason: "the pin's inversion of a point interval divides by its zero length: NaN at its point, ±inf off it below SM_EFF_ZERO",
@@ -4849,6 +4935,7 @@ type E2Tol = Option<(
     (u32, scx_num::Result<scx_num::vector2d::Point2>),
 )>;
 
+/// `bug:point-outside-box-called-inside`.
 pub fn e2_point_tol() -> PinDefect<([f64; 4], [f64; 2], f64), E2Tol> {
     PinDefect {
         reason: "the pin's inversion clamps a point outside on one axis onto the box when it is on a boundary of the other",
@@ -4866,6 +4953,7 @@ pub fn e2_point_tol() -> PinDefect<([f64; 4], [f64; 2], f64), E2Tol> {
 type E2Map = Option<scx_num::Result<scx_num::vector2d::Point2>>;
 type E2MapIn = ([f64; 4], [f64; 2], [f64; 4], bool);
 
+/// `bug:point-outside-box-called-inside`.
 pub fn e2_point_map_to_domain() -> PinDefect<E2MapIn, E2Map> {
     PinDefect {
         reason: "the pin's inversion clamps a point outside on one axis onto the box when it is on a boundary of the other",
@@ -4930,6 +5018,7 @@ fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
 /// distance. The check: containment and classification agree with the pin, and scx's
 /// distance lies between the face-plane lower bound and the descent's upper bound, and
 /// agrees with the descent.
+/// `bug:distance-to-skew-box-assumes-square`.
 pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
     crate::harness::RecBetter {
         reason: "the pin's distance to a skew box intersects face planes as if square",
@@ -5098,6 +5187,7 @@ pub type E3Pair = Option<((f64, f64), Option<([f64; 3], f64)>)>;
 /// under `1e-6 sqrt(scale)` reads as none and the axis is `+z`. The check: the distances
 /// agree with the pin; both half angles are `PI`; the pin's axis is `+z`; scx's is the unit
 /// vector from `a`'s centre to `b`'s.
+/// `bug:axis-of-two-close-boxes-lost`.
 pub fn e3_pair() -> crate::harness::RecBetter<([f64; 6], [f64; 6]), E3Pair> {
     crate::harness::RecBetter {
         reason: "the pin reads a small centre offset of overlapping boxes as none",
