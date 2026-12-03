@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_brep::op::PlainCx;
-use scx_brep::seam::{Region, SeamError, SeamRoom, seam_frame, seam_room, turn_seam};
+use scx_brep::seam::{Region, SeamError, SeamRoom, seam_frame, seam_room, turn_back, turn_seam};
 use scx_brep::{Brep, Document};
 use scx_num::vector3d::Point3;
 use scx_testkit::bodies::{Kind, generate};
@@ -171,4 +171,122 @@ fn a_split_seam_is_carried_whole_and_the_hole_joined() {
             .count();
         assert_eq!(seams, 2, "{what}");
     }
+}
+
+/// The r 10 x 50 cylinder about +Z, its seam at +X, less a notch r 1.2 x 10 in its top rim
+/// at each of `at` degrees; the cylinder face's id.
+fn notched(at: &[f64]) -> (Brep, scx_brep::FaceId) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let mm = Length::from_mm;
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut b = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(50.0), &mut cx)
+        .unwrap()
+        .body;
+    for a in at {
+        let (s, c) = scx_num::fmath::sin_cos(a.to_radians());
+        let frame = Frame::new(
+            Point3::new(10.0 * c, 10.0 * s, 40.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let notch = scx_make::cylinder(&frame, mm(1.2), mm(10.0), &mut cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &notch, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+    }
+    let face = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), scx_surface::Surface::Cylinder(c)
+                if (c.radius().mm() - 10.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    (b, face)
+}
+
+/// PF610: a seam that ends between two arcs of a notched rim slides along them, either way
+/// round. Every id stays, the body stays valid with the same measures, and the turn back
+/// leaves no change. [`Region::Loops`] still refuses such a face.
+#[test]
+fn a_seam_on_a_notched_rim_slides_clear_of_the_notch_and_back() {
+    for at in [
+        vec![10.0],
+        vec![-10.0],
+        vec![10.0, -25.0],
+        vec![10.0, 180.0],
+    ] {
+        let what = format!("notches at {at:?}");
+        let (b, face) = notched(&at);
+        assert!(
+            matches!(
+                seam_room(&b, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}"
+        );
+        let room = seam_room(&b, face, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(t.slid() && !t.carried_whole(), "{what}");
+        let (turned, changes) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&measure(&b).unwrap(), &measure(&turned).unwrap(), 0.0, true)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let ids = |b: &Brep| {
+            let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+            let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+            (edges, vertices)
+        };
+        assert_eq!(ids(&b), ids(&turned), "{what}");
+        // The seam, its two ends' arcs and the closed bottom circle.
+        assert_eq!(t.edges().len(), 4, "{what}");
+        for (id, ..) in t.edges() {
+            assert!(changes.edges.touch(*id).is_some(), "{what}: {id:?}");
+        }
+        assert!(
+            matches!(
+                seam_room(&turned, face, &Region::Features),
+                Ok(SeamRoom::Clear { .. })
+            ),
+            "{what}"
+        );
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap();
+        assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap(), vec![face]);
+        let (_, changes) = d.finish_checking_all(&doc()).unwrap();
+        assert!(changes.is_empty(), "{what}: {changes:?}");
+    }
+}
+
+/// PF610: a turn that would carry the seam's end past its two arcs is refused, and the
+/// draft is left as it was. The arcs run from the notch at 10 to the one at -25 degrees;
+/// the room, read from a footprint round that stretch, lies on the far side, where the rim's
+/// other arc is.
+#[test]
+fn a_seam_is_not_slid_past_the_arcs_it_ends_between() {
+    let (b, face) = notched(&[10.0, -25.0]);
+    let near = vec![
+        Point3::new(12.0, -8.0, 0.0),
+        Point3::new(12.0, 8.0, 0.0),
+        Point3::new(5.0, -8.0, 0.0),
+        Point3::new(5.0, 8.0, 0.0),
+    ];
+    let room = seam_room(&b, face, &Region::Footprint(near)).unwrap();
+    assert!(matches!(room, SeamRoom::Turn { .. }), "{room:?}");
+    let mut d = b.edit();
+    let refused = turn_seam(&mut d, face, &room, &doc()).unwrap_err();
+    assert!(matches!(refused, SeamError::Crossing { .. }), "{refused}");
+    assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
 }
