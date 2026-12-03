@@ -15,6 +15,8 @@ use scx_num::predicates::orient2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::mesh::sorted_by_vertex;
+
 /// The cosine of the largest dihedral turn across an edge that is not a crease: 30°.
 pub(super) const CREASE_COS: f64 = 0.866_025_403_784_438_6;
 
@@ -24,6 +26,9 @@ const CROSS_ROUNDING: f64 = 48.0 * f64::EPSILON;
 
 /// A bound on the rounding of a normalisation and of a dot product of two unit vectors.
 const UNIT_ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// The least certain distance of a point from a plane that [`FaceNormal::side`] answers for.
+const SIDE_FLOOR: f64 = 1.0e-250;
 
 /// A face's unit normal and a bound on its distance from the true unit normal.
 ///
@@ -40,8 +45,10 @@ pub(super) struct FaceNormal {
 }
 
 impl FaceNormal {
-    /// The normal of the triangle `t`, counter-clockwise; `None` when its corners are on
-    /// one line or its edges overflow.
+    /// The normal of the triangle `t`, counter-clockwise; `None` when the arithmetic cannot
+    /// tell its corners from three on one line, or its edges overflow. So a normal proves
+    /// its triangle has an area: its error is below one, and the true cross product is not
+    /// zero.
     pub(super) fn of(t: [Point3; 3]) -> Option<Self> {
         let u = t[1] - t[0];
         let v = t[2] - t[0];
@@ -56,10 +63,32 @@ impl FaceNormal {
         if !(length > 0.0 && length.is_finite()) {
             return None;
         }
-        Some(Self {
+        let error = CROSS_ROUNDING / length + UNIT_ROUNDING;
+        (error < 1.0).then(|| Self {
             unit: n.map(|x| x / length),
-            error: CROSS_ROUNDING / length + UNIT_ROUNDING,
+            error,
         })
+    }
+
+    /// Which side of the plane through `on` (a point of the triangle) the point `p` is on,
+    /// `1` the normal's; `0` when the arithmetic does not prove either.
+    ///
+    /// With `N` the true unit normal and `D = p - on` the true difference, the computed
+    /// `unit · d` differs from `N · D` by at most `error · |d|` (the normal), `ε|d|` (the
+    /// rounded difference) and `2ε|d|` (the dot product's three products and two sums), and
+    /// `|d|` is at most the sum of its components' sizes. The floor is far above anything an
+    /// underflow loses.
+    pub(super) fn side(self, on: Point3, p: Point3) -> i8 {
+        let d = p - on;
+        let s = self.unit.dot(d);
+        let bound = (d.x.abs() + d.y.abs() + d.z.abs()) * (self.error + UNIT_ROUNDING) + SIDE_FLOOR;
+        i8::from(s > bound) - i8::from(s < -bound)
+    }
+
+    /// A direction square to `edge` in the triangle's plane, up to rounding: the interior
+    /// side of an edge run counter-clockwise.
+    pub(super) fn across(self, edge: Vec3) -> Vec3 {
+        self.unit.cross(edge)
     }
 
     /// Whether the angle between the two normals is certainly below the angle whose cosine
@@ -92,16 +121,14 @@ pub(super) fn same_direction(a: Vec3, b: Vec3) -> bool {
 /// uses (a boundary), whose two faces' normals turn by [`CREASE_COS`] or more or cannot be
 /// told apart from that (a crease, including at a degenerate face), or whose two faces'
 /// corner normals differ in direction at either endpoint (a seam).
+///
+/// `face_normals` holds each face's [`FaceNormal::of`].
 pub(super) fn protected(
-    positions: &[Point3],
+    vertices: usize,
     faces: &[[u32; 3]],
+    face_normals: &[Option<FaceNormal>],
     normals: Option<&[[Vec3; 3]]>,
 ) -> Vec<bool> {
-    let at = |v: u32| positions.get(v as usize).copied();
-    let face_normals: Vec<Option<FaceNormal>> = faces
-        .iter()
-        .map(|f| FaceNormal::of([at(f[0])?, at(f[1])?, at(f[2])?]))
-        .collect();
     // Each edge as (low vertex, high vertex, face, corner where the face runs it from).
     let mut edges: Vec<(u32, u32, usize, usize)> = Vec::with_capacity(faces.len() * 3);
     for (face, f) in faces.iter().enumerate() {
@@ -112,13 +139,13 @@ pub(super) fn protected(
             edges.push((a.min(b), a.max(b), face, corner));
         }
     }
-    edges.sort_unstable();
+    let edges = sorted_by_vertex(edges, vertices, |e| e.0);
     let corner_normal = |face: usize, vertex: u32| -> Option<Vec3> {
         let f = faces.get(face)?;
         let corner = f.iter().position(|&v| v == vertex)?;
         normals?.get(face)?.get(corner).copied()
     };
-    let mut keep = vec![false; positions.len()];
+    let mut keep = vec![false; vertices];
     for group in edges.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
         let sharp = match *group {
             [(lo, hi, f, _), (_, _, g, _)] => {
@@ -151,6 +178,18 @@ pub(super) fn protected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn protected(
+        positions: &[Point3],
+        faces: &[[u32; 3]],
+        normals: Option<&[[Vec3; 3]]>,
+    ) -> Vec<bool> {
+        let of: Vec<_> = faces
+            .iter()
+            .map(|f| FaceNormal::of(f.map(|v| positions[v as usize])))
+            .collect();
+        super::protected(positions.len(), faces, &of, normals)
+    }
 
     fn grid3() -> (Vec<Point3>, Vec<[u32; 3]>) {
         let faces = vec![
@@ -234,6 +273,52 @@ mod tests {
     }
 
     #[test]
+    fn a_proven_side_is_the_exact_one() {
+        use scx_num::hash::Rng;
+        use scx_num::predicates::orient3d;
+
+        let mut rng = Rng::new(Rng::DEFAULT_SEED);
+        let (mut proven, mut open) = (0, 0);
+        for k in 0..20_000 {
+            // Triangles from fat to needle, near and far from the origin, at many scales.
+            let scale = [1.0, 1.0e-6, 1.0e7, 1.0e-60][k % 4];
+            let offset = [0.0, 1.0, 1.0e5][k % 3] * scale;
+            let thin = [1.0, 1.0e-4, 1.0e-9, 1.0e-14][k / 4 % 4];
+            let mut v = || {
+                Vec3::new(
+                    rng.next_signed_unit(),
+                    rng.next_signed_unit(),
+                    rng.next_signed_unit(),
+                )
+            };
+            let a = Point3::new(offset, -offset, offset) + v() * scale;
+            let u = v() * scale;
+            let t = [a, a + u, a + u * 0.5 + v() * (scale * thin)];
+            let Some(n) = FaceNormal::of(t) else { continue };
+            // Points on the plane up to rounding, then off it by ever more.
+            let (w, off) = (v(), v() * scale);
+            let on = a + (t[1] - a) * (3.0 * w.x) + (t[2] - a) * (3.0 * w.y);
+            for lift in [0.0, 1.0e-16, 1.0e-15, 1.0e-13, 1.0e-9, 1.0] {
+                let p = on + off * lift;
+                let side = n.side(t[k % 3], p);
+                if side == 0 {
+                    open += 1;
+                    continue;
+                }
+                proven += 1;
+                // `orient3d` is positive below the plane of a counter-clockwise triangle.
+                let exact = match orient3d(t[0], t[1], t[2], p) {
+                    Ordering::Less => 1,
+                    Ordering::Equal => 0,
+                    Ordering::Greater => -1,
+                };
+                assert_eq!(side, exact, "{t:?} {p:?}");
+            }
+        }
+        assert!(proven > 20_000 && open > 20_000, "{proven} {open}");
+    }
+
+    #[test]
     fn face_normal_angles_count_their_rounding() {
         let p = Point3::new;
         let flat = FaceNormal::of([p(0., 0., 0.), p(1., 0., 0.), p(0., 1., 0.)]).unwrap();
@@ -242,8 +327,7 @@ mod tests {
         // 45° is a crease.
         assert!(!flat.within(tilted, CREASE_COS));
         assert!(FaceNormal::of([p(0., 0., 0.), p(1., 1., 1.), p(2., 2., 2.)]).is_none());
-        // A sliver whose normal is all rounding agrees with nothing.
-        let sliver = FaceNormal::of([p(0., 0., 0.), p(1., 0., 0.), p(0.5, 1.0e-17, 0.)]).unwrap();
-        assert!(!sliver.within(sliver, 0.0));
+        // A sliver whose normal would be all rounding has none.
+        assert!(FaceNormal::of([p(0., 0., 0.), p(1., 0., 0.), p(0.5, 1.0e-17, 0.)]).is_none());
     }
 }
