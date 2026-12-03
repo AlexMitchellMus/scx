@@ -16,15 +16,18 @@ pub(crate) type Set<K> = std::collections::HashSet<K, scx_num::hash::FixedState>
 
 pub mod boundary;
 pub mod decode;
+pub mod difference;
 pub mod error;
 pub mod extrusion;
 pub mod faces;
+pub mod facets;
 pub mod geometry;
+pub mod mend;
 pub mod mesh;
 pub mod sweep;
 pub mod triangulate;
 
-pub use error::{DecodeRefusal, FaceRefusal, SweepRefusal};
+pub use error::{DecodeRefusal, FaceRefusal, MeshRefusal, SweepRefusal};
 pub use extrusion::ProfileExtrusion;
 pub use geometry::Placement;
 pub use mesh::Mesh;

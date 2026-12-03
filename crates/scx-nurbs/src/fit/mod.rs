@@ -43,7 +43,7 @@ pub use lsq::{least_squares, weighted_least_squares};
 pub use param::{Param, parameters};
 pub use within::{
     CLOSE, Certified, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, MAX_CONTROL_POINTS,
-    MAX_PIECES, SpanBound, SpanCertificate, fit_within, fit_within_by,
+    MAX_PIECES, SpanBound, SpanCertificate, fit_within, fit_within_by, fit_within_most_by,
 };
 
 #[cfg(test)]

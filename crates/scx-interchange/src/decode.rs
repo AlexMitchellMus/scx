@@ -242,7 +242,12 @@ const RESEED: u16 = 16;
 /// is reseeded from [`fmath::sin_cos`] of its offset turning the start's, so
 /// the rounding stays within a few ulps of the exact angle's. Deterministic, at about one
 /// exact evaluation per sixteen samples.
-fn even_turns(from: f64, span: f64, steps: u16, closed: bool) -> impl Iterator<Item = (f64, f64)> {
+pub(crate) fn even_turns(
+    from: f64,
+    span: f64,
+    steps: u16,
+    closed: bool,
+) -> impl Iterator<Item = (f64, f64)> {
     // The start, turned by the exact offset `span k / steps`: no rounding of a large `from`
     // plus a small offset into one angle.
     let (sin_f, cos_f) = fmath::sin_cos(from);

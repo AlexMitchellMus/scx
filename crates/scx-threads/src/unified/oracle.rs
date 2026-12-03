@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The unified family's rows of the database's file `all/limits-unified.csv`, for the oracle
-//! tests. (The unified rows of `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! tests.
 //!
 //! Compiled for the tests only: what is here exists only because of how the database wrote its
 //! files (the spelling of a row, the database's ids, its order). A program that uses the
@@ -8,8 +8,10 @@
 
 use super::{Class, ClassLimits, Engagement, Series, Spelling, Thread, Tpi, s16};
 use crate::error::{Quantity, ThreadError};
+use crate::metric::{K_MINOR_EXTERNAL, K_MINOR_INTERNAL, K_PITCH};
 use crate::num::format_g;
-use crate::oracle::{Cell, Row};
+use crate::num::py_round;
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
 use crate::types::{Inches, Limits, Provenance};
 
 /// The database's series id (column `series`): `coarse`, `fine`, `extra_fine`, `un_4` to
@@ -199,6 +201,148 @@ pub fn limits_file_rows() -> Result<Vec<Row>, ThreadError> {
                 "note",
                 Cell::Present(!l.kept_as_printed.is_empty() || l.misprint_not_followed.is_some()),
             );
+            rows.push(r);
+        }
+    }
+    Ok(rows)
+}
+
+/// The nominal size as the catalogue's column `nominal` writes it: with a space for the collected UNC, UNF, UNEF
+/// and special rows, with a hyphen for the constant-pitch rows and the added threads.
+pub fn nominal(t: Thread) -> String {
+    let spelling = match t.series {
+        Series::Un4
+        | Series::Un6
+        | Series::Un8
+        | Series::Un12
+        | Series::Un16
+        | Series::Un20
+        | Series::Un28
+        | Series::Un32 => Spelling::Hyphenated,
+        _ if added_to_a_spaced_series(t) => Spelling::Hyphenated,
+        _ => Spelling::Spaced,
+    };
+    t.size.label(spelling)
+}
+
+/// The dimensions the catalogue (`catalogue/threads.csv`) gives a unified thread, in millimetres, exactly as it
+/// writes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogueDimensions {
+    /// `major_diameter_mm`: `round(D * 25.4, 4)`.
+    pub major_diameter_mm: f64,
+    /// `pitch_mm`: 25.4 / n to four or five places, as the collection stored it (see
+    /// [`catalogue_pitch_places`]).
+    pub pitch_mm: f64,
+    /// `tpi`.
+    pub tpi: f64,
+    /// `pitch_diameter_mm`: `round(D_mm - 0.649519 p_mm, 4)`.
+    pub pitch_diameter_mm: f64,
+    /// `minor_diameter_internal_mm`: `round(D_mm - 1.082532 p_mm, 4)`.
+    pub minor_diameter_internal_mm: f64,
+    /// `root_diameter_external_mm`: `round(D_mm - 1.226869 p_mm, 4)`.
+    pub root_diameter_external_mm: f64,
+}
+
+/// The number of decimals the collection stored the pitch in millimetres with. The catalogue's diameters are
+/// computed from that stored pitch, so they follow it. As collected: four places for the collected UNC, UNF and
+/// UNEF rows, for 28UN and 32UN, and for 6UN and 12UN up to 2 in; five places (`round(25.4 / tpi, 5)`) for the
+/// threads added from the handbook and every other row.
+pub fn catalogue_pitch_places(t: Thread) -> u32 {
+    let four = match t.series {
+        Series::Unc | Series::Unf | Series::Unef => !added_to_a_spaced_series(t),
+        Series::Un28 | Series::Un32 => true,
+        Series::Un6 | Series::Un12 => t.size.ten_thousandths <= s16(32),
+        _ => false,
+    };
+    if four { 4 } else { 5 }
+}
+
+/// The catalogue's dimensions, in millimetres, exactly as `catalogue/threads.csv` writes them: `D_mm` =
+/// `round(D * 25.4, 4)`, `p_mm` = `round(25.4 / n, places)` with the places the collection stored, and the three
+/// diameters `round(D_mm - k p_mm, 4)`.
+pub fn catalogue_dimensions(t: Thread) -> crate::Result<CatalogueDimensions> {
+    let fail = || ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    };
+    let tpi = t.tpi();
+    let d = py_round(t.diameter().inches() * 25.4, 4).ok_or_else(fail)?;
+    let p = py_round(25.4 / tpi, catalogue_pitch_places(t)).ok_or_else(fail)?;
+    Ok(CatalogueDimensions {
+        major_diameter_mm: d,
+        pitch_mm: py_round(p, 5).ok_or_else(fail)?,
+        tpi,
+        pitch_diameter_mm: py_round(d - K_PITCH * p, 4).ok_or_else(fail)?,
+        minor_diameter_internal_mm: py_round(d - K_MINOR_INTERNAL * p, 4).ok_or_else(fail)?,
+        root_diameter_external_mm: py_round(d - K_MINOR_EXTERNAL * p, 4).ok_or_else(fail)?,
+    })
+}
+
+/// The catalogue's group for the unified threads.
+pub const CATALOGUE_GROUP: &str = "1. Metric and unified fastener threads";
+
+/// The catalogue's items for the unified threads and the series each holds.
+pub const CATALOGUE_ITEMS: [(&str, &[Series]); 5] = [
+    ("UNC", &[Series::Unc]),
+    ("UNF", &[Series::Unf]),
+    ("UNEF", &[Series::Unef]),
+    (
+        "UN constant pitch",
+        &[
+            Series::Un4,
+            Series::Un6,
+            Series::Un8,
+            Series::Un12,
+            Series::Un16,
+            Series::Un20,
+            Series::Un28,
+            Series::Un32,
+        ],
+    ),
+    ("UNS special sizes", &[Series::Uns]),
+];
+
+/// The unified rows of `catalogue/threads.csv`, in its order (item by item, each by major diameter and then by
+/// pitch from the coarsest). Key: `item|designation`. Only the columns the rules give are filled; the evidence
+/// columns are the collection's.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (item, series) in CATALOGUE_ITEMS {
+        let mut threads: Vec<(Thread, CatalogueDimensions)> = Vec::new();
+        for s in series {
+            for t in s.threads() {
+                threads.push((t, catalogue_dimensions(t)?));
+            }
+        }
+        threads.sort_by(|a, b| {
+            a.1.major_diameter_mm
+                .total_cmp(&b.1.major_diameter_mm)
+                .then(b.1.pitch_mm.total_cmp(&a.1.pitch_mm))
+        });
+        for (t, c) in threads {
+            let designation = designation(t);
+            let mut r = Row::new(format!("{item}|{designation}"));
+            r.push("group", Cell::text(CATALOGUE_GROUP));
+            r.push("item", Cell::text(item));
+            r.push("designation", Cell::text(designation));
+            r.push("nominal", Cell::text(nominal(t)));
+            r.push("major_diameter_mm", Cell::Number(c.major_diameter_mm));
+            r.push("pitch_mm", Cell::Number(c.pitch_mm));
+            r.push("tpi", Cell::Number(c.tpi));
+            r.push("pitch_diameter_mm", Cell::Number(c.pitch_diameter_mm));
+            r.push(
+                "minor_diameter_internal_mm",
+                Cell::Number(c.minor_diameter_internal_mm),
+            );
+            r.push(
+                "root_diameter_external_mm",
+                Cell::Number(c.root_diameter_external_mm),
+            );
+            r.push("dimensions_from", Cell::text("formula"));
+            r.push("class_limits_in", Cell::text("limits-unified.csv"));
+            r.push("source_family", Cell::text(family_id(t.series)));
+            r.push("series", Cell::text(series_id(t.series)));
+            fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
             rows.push(r);
         }
     }

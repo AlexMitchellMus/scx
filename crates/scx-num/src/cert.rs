@@ -412,11 +412,18 @@ pub enum Owed {
     /// (`prove_feet`), its certified chord and arc nets, and the sagitta's bound enclosed
     /// between the stations.
     FootNet,
+    /// How far a face rises along an axis inside a cylinder about it, or where material
+    /// comes back above a point along a direction (row `LP3-B`, the pin's `face_rise`,
+    /// `scx_bodyq::rise`): read at rays fired along the axis, at polar Newton feet, on a uv
+    /// grid and refined locally; on a NURBS or procedural face the Bézier hulls cap the
+    /// search, but the height kept is the best sampled point. Owed: a certified bound on the
+    /// face's height over the disc and on the material's gaps over the column.
+    ColumnRise,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -451,6 +458,7 @@ impl Owed {
         Self::CoincidentRange,
         Self::MorphFit,
         Self::FootNet,
+        Self::ColumnRise,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -491,6 +499,7 @@ impl Owed {
             Self::CoincidentRange => "CoincidentRange",
             Self::MorphFit => "MorphFit",
             Self::FootNet => "FootNet",
+            Self::ColumnRise => "ColumnRise",
         }
     }
 
@@ -541,6 +550,7 @@ impl Owed {
             Self::CoincidentRange => "surface::surface::coincident_drop",
             Self::MorphFit => "deform::brep::deform_brep",
             Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
+            Self::ColumnRise => "query::face_rise",
         }
     }
 }
@@ -639,6 +649,7 @@ mod tests {
                     "network::",
                     "sketch::",
                     "deform::",
+                    "query::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

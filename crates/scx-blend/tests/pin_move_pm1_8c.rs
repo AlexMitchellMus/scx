@@ -1,0 +1,754 @@
+// Written for solidcorex. Apache-2.0.
+//! The fillet scenarios of the pin move's table PM1-8c-b (research 80 `PM1-8c as built`,
+//! row `PF117`): each pin fix's truth case, graded by closed form where there is one.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint, split_faces};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::{Span, extrude};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment, Sense};
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn surface_area(b: &Brep) -> f64 {
+    area(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
+}
+
+fn sound(case: &str, b: &Brep) {
+    assert_eq!(class(b), Class::Solid, "{case}");
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs()
+}
+
+fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+/// The box from `o` of size `s`.
+fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
+    scx_make::block(
+        &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        s.map(mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The upright cylinder of radius `r` and height `h` on `o`, its seam toward `seam` degrees
+/// about z from x.
+fn cylinder(o: [f64; 3], r: f64, h: f64, seam: f64) -> Brep {
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    scx_make::cylinder(
+        &frame(o, [0.0, 0.0, 1.0], [c, s, 0.0]),
+        mm(r),
+        mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
+}
+
+fn ask(edges: Vec<EdgeId>, r: f64, section: Section) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section,
+    }
+}
+
+fn run(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    with_cx(|cx| blend(b, asks, cx)).map(|d| d.done.body)
+}
+
+fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, InsertError> {
+    run(b, &[ask(edges, r, Section::Circle)])
+}
+
+/// The edge of `b` through `p`: a sample of its curve within half a step of `p`, `p` not at
+/// either end.
+fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let p = Point3::new(p[0], p[1], p[2]);
+    let n = 4000;
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at = |i: u32| {
+                    curve.point(interval.min() + interval.length() * f64::from(i) / f64::from(n))
+                };
+                let step = (1..=n)
+                    .map(|i| (at(i) - at(i - 1)).length())
+                    .fold(0.0, f64::max);
+                (2..n - 1).any(|i| (at(i) - p).length() <= 0.51 * step + 1e-9)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap_or_else(|| panic!("no edge at {p:?}"))
+        .id()
+}
+
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let mut sum = f(a) + f(b);
+    for i in 1..n {
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(a + f64::from(i) * h);
+    }
+    sum * h / 3.0
+}
+
+// ------------------------------------------------------------------- #25646
+
+/// A slot of width 9, its arc centres 20 apart along y, in the plane z = `z` with its centre
+/// line at x = `x`.
+fn slot_section(x: f64, z: f64) -> LoftSection {
+    let p = Point2::new;
+    let arc = |cy: f64, from: f64| Segment::Arc {
+        centre: p(0.0, cy),
+        start: p(4.5 * from, cy),
+        end: p(-4.5 * from, cy),
+        sense: Sense::Forward,
+    };
+    LoftSection::new(
+        frame([x, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        vec![
+            arc(10.0, 1.0),
+            Segment::line(p(-4.5, 10.0), p(-4.5, -10.0)),
+            arc(-10.0, -1.0),
+            Segment::line(p(4.5, -10.0), p(4.5, 10.0)),
+        ],
+    )
+}
+
+/// #25646 (#12030): a round on the end arc of a leaning slot. The loft runs from a slot of
+/// width 9 at z = 0 to the same slot 98.67 along x at z = 40, so each end wall is an oblique
+/// cylinder whose rulings rise atan(40 / 98.67) from the top. Square to its rulings the wall
+/// is a half ellipse whose tip radius is 4.5 sin^2 of that slope, 4.5 * 1600 / (1600 +
+/// 98.67^2) = 0.635158: no ball wider than it fits along the top arc. Asked above it, the
+/// refusal names a size at most that radius and within the fit margin of it, and that size
+/// builds.
+///
+/// Open: scx does not round a lofted slot's top edges at any size or lean (an end arc alone
+/// stops at its tangent ends undecided; the whole top loop fails its rail series near the
+/// arc's end, `Rail NoSeries`), so the size that names the tip cannot be graded yet.
+#[test]
+#[ignore = "Open: a lofted slot's top edges do not round at any size (Trace Undecided / Rail NoSeries), research 88 PF117"]
+fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
+    let lean = 98.67;
+    let tip = 4.5 * 1600.0 / (1600.0 + lean * lean);
+    let b = loft(
+        &[slot_section(0.0, 0.0), slot_section(lean, 40.0)],
+        &Loft::new(),
+        &Document::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .body;
+    let before = vol(&b);
+    let arc = edge_at(&b, [lean, 14.5, 40.0]);
+    let mut least = f64::INFINITY;
+    for r in [2.0, 1.5, 1.2, 0.8, 0.7] {
+        let err = round(&b, vec![arc], r).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = err else {
+            panic!("r {r}: {err:?}");
+        };
+        assert!(
+            fits <= tip && fits > tip - 0.02,
+            "r {r}: named {fits}, tip {tip}"
+        );
+        least = least.min(fits);
+    }
+    let made = round(&b, vec![arc], least).unwrap();
+    sound("the named size", &made);
+    assert!(vol(&made) < before);
+}
+
+// ------------------------------------------------------------------- #25477
+
+/// The twelve edges of the box from the origin to `size`, by their midpoints.
+fn box_edges(b: &Brep, size: [f64; 3]) -> Vec<EdgeId> {
+    let [x, y, z] = size;
+    let mut points = Vec::new();
+    for (v, w) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        points.push([x / 2.0, v * y, w * z]);
+        points.push([v * x, y / 2.0, w * z]);
+        points.push([v * x, w * y, z / 2.0]);
+    }
+    points.into_iter().map(|p| edge_at(b, p)).collect()
+}
+
+/// #25477 (#23551): a plate, all twelve edges rounded at half its thickness, is the rectangle
+/// at its mid-plane (less the radius all round) swelled by the radius. By Steiner's formula
+/// for a rectangle of area A and perimeter P swelled by r the volume is 2 r A + P pi r^2 / 2 +
+/// 4 pi r^3 / 3 and the area 2 A + P pi r + 4 pi r^2. It holds with the thickness along each
+/// axis and in either order of the edges; just under the full round, r 2.99 builds.
+#[test]
+fn a_plate_s_twelve_edges_at_half_its_thickness_are_a_full_round() {
+    let plates: [([f64; 3], f64, usize); 4] = [
+        ([40.0, 30.0, 6.0], 3.0, 2),
+        ([50.0, 20.0, 4.0], 2.0, 2),
+        ([6.0, 40.0, 30.0], 3.0, 0),
+        ([40.0, 6.0, 30.0], 3.0, 1),
+    ];
+    for (size, r, thin) in plates {
+        for reversed in [false, true] {
+            let case = format!("{size:?} r {r}, reversed {reversed}");
+            let b = block([0.0; 3], size);
+            let mut edges = box_edges(&b, size);
+            if reversed {
+                edges.reverse();
+            }
+            let made = round(&b, edges, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert_eq!(made.faces().len(), 18, "{case}");
+            let [a, c] = match thin {
+                0 => [size[1], size[2]],
+                1 => [size[0], size[2]],
+                _ => [size[0], size[1]],
+            };
+            let (inner, perimeter) = ((a - 2.0 * r) * (c - 2.0 * r), 2.0 * (a + c - 4.0 * r));
+            let want = 2.0 * r * inner + perimeter * PI * r * r / 2.0 + 4.0 * PI * r * r * r / 3.0;
+            assert!(
+                rel(vol(&made), want) < 1e-9,
+                "{case}: volume {} vs {want}",
+                vol(&made)
+            );
+            let want = 2.0 * inner + perimeter * PI * r + 4.0 * PI * r * r;
+            let got = surface_area(&made);
+            assert!(rel(got, want) < 1e-9, "{case}: area {got} vs {want}");
+        }
+    }
+    let size = [40.0, 30.0, 6.0];
+    let b = block([0.0; 3], size);
+    sound("r 2.99", &round(&b, box_edges(&b, size), 2.99).unwrap());
+}
+
+/// The two turns are for a plate's full round only: past it, on a cube or bar whose faces
+/// would become a point or a line (a corner of two short edges), as a chamfer, with the
+/// uprights at another radius, and on an L plate (a concave corner), the request stays refused.
+#[test]
+fn what_is_not_a_plate_s_full_round_stays_refused() {
+    let plate = [40.0, 30.0, 6.0];
+    for (case, size, r) in [
+        ("plate r 3.01", plate, 3.01),
+        ("cube 6 r 3", [6.0, 6.0, 6.0], 3.0),
+        ("bar 6 x 6 x 40 r 3", [6.0, 6.0, 40.0], 3.0),
+    ] {
+        let b = block([0.0; 3], size);
+        assert!(round(&b, box_edges(&b, size), r).is_err(), "{case}");
+    }
+    let b = block([0.0; 3], plate);
+    let edges = box_edges(&b, plate);
+    let chamfer = BlendAsk {
+        edges: edges.clone(),
+        size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        section: Section::Chord,
+    };
+    assert!(run(&b, &[chamfer]).is_err(), "plate chamfer 3");
+    // box_edges lists the uprights third in each group of three
+    let (uprights, rest): (Vec<_>, Vec<_>) =
+        edges.iter().enumerate().partition(|(i, _)| i % 3 == 2);
+    let only = |v: Vec<(usize, &EdgeId)>| v.into_iter().map(|(_, e)| *e).collect::<Vec<_>>();
+    let asks = [
+        ask(only(rest), 3.0, Section::Circle),
+        ask(only(uprights), 2.0, Section::Circle),
+    ];
+    assert!(run(&b, &asks).is_err(), "plate uprights r 2");
+    let l = op(
+        &b,
+        &block([20.0, 15.0, -1.0], [21.0, 16.0, 8.0]),
+        BooleanOp::Subtract,
+    );
+    let all: Vec<EdgeId> = l.edges().map(scx_brep::Edge::id).collect();
+    assert!(round(&l, all, 3.0).is_err(), "L plate r 3");
+}
+
+// ------------------------------------------------------------------- #23930
+
+/// #23833's plate: an 80 x 50 x 8 plate with a 30 x 8 pocket 5 deep along x, and a round
+/// boss of radius 6 on the pocket's end wall at x = `wall` (+-15), from z = 2 to 8, its seam
+/// at `seam` degrees about its axis. Returns the plate and the edges of the pocket's floor
+/// loop at z = 3.
+fn pocket_with_boss(wall: f64, seam: f64) -> (Brep, Vec<EdgeId>) {
+    let plate = block([-40.0, -25.0, 0.0], [80.0, 50.0, 8.0]);
+    let pocket = block([-15.0, -4.0, 3.0], [30.0, 8.0, 8.0]);
+    let b = op(&plate, &pocket, BooleanOp::Subtract);
+    let b = op(
+        &b,
+        &cylinder([wall, 0.0, 2.0], 6.0, 6.0, seam),
+        BooleanOp::Union,
+    );
+    let mut picks = vec![
+        edge_at(&b, [-wall, 0.0, 3.0]),
+        edge_at(&b, [0.0, 4.0, 3.0]),
+        edge_at(&b, [0.0, -4.0, 3.0]),
+    ];
+    let corner = fmath::asin(4.0 / 6.0).to_degrees();
+    let toward = -wall.signum();
+    let mut a = -corner + 0.5;
+    while a < corner {
+        let (s, c) = fmath::sin_cos(a.to_radians());
+        let e = edge_at(&b, [wall + toward * 6.0 * c, 6.0 * s, 3.0]);
+        if !picks.contains(&e) {
+            picks.push(e);
+        }
+        a += 1.0;
+    }
+    (b, picks)
+}
+
+/// #23930 (#23833): the floor of a pocket with a round boss on its end wall, rounded r 1.5.
+/// With the boss's seam inside the pocket at 35.13 degrees, 6.68 degrees short of the
+/// pocket's corner on the boss, the seam splits the boss's floor edge and the piece between
+/// the seam and the corner is 0.70 mm long, shorter than the round. The seam is only the
+/// cylinder's parametrisation: the round builds as with the seam in the wall, and every case
+/// (seam inside, at 0, in the wall, and the mirror image) adds the same volume. In scx an
+/// edge runs across its face's seam with no vertex there, so the floor loop is four edges in
+/// every case (the pin's five, with the seam's split, are its parametrisation).
+#[test]
+fn a_pocket_floor_round_past_a_boss_s_seam_builds_like_its_mirror_image() {
+    let r = 1.5;
+    let mut added = Vec::new();
+    for (wall, seam) in [
+        (-15.0, 35.13),
+        (-15.0, 0.0),
+        (-15.0, 180.0),
+        (15.0, 180.0 - 35.13),
+    ] {
+        let case = format!("the boss on x = {wall}, its seam at {seam} degrees");
+        let (b, picks) = pocket_with_boss(wall, seam);
+        assert_eq!(picks.len(), 4, "{case}: the floor loop's edges");
+        let before = vol(&b);
+        let made = round(&b, picks, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        sound(&case, &made);
+        added.push((case, vol(&made) - before));
+    }
+    let (_, first) = &added[0];
+    for (case, v) in &added {
+        assert!(
+            (v - first).abs() <= 1e-7,
+            "{case}: adds {v}, the first {first}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------- #25373
+
+/// The order-2 section of radius `r` between two square planes at thumbweight `w`, at `t`:
+/// its distances from the two planes.
+fn gn_section(r: f64, w: f64, t: f64) -> (f64, f64) {
+    let f = fmath::powi(1.0 - t, 3) / (fmath::powi(1.0 - t, 3) + fmath::powi(t, 3));
+    let p1 = t / (1.0 - w + w * t);
+    let p2 = t * (1.0 - w) / (1.0 - w * t);
+    (f * r * (1.0 - p1), (1.0 - f) * r * p2)
+}
+
+/// The integral of `weight(x)` over the area between that section and the planes.
+fn under_gn_section(r: f64, w: f64, n: u32, weight: impl Fn(f64) -> f64) -> f64 {
+    const D: f64 = 1e-5;
+    let h = 1.0 / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let t = f64::from(i) * h;
+        let (a, b) = ((t - D).max(0.0), (t + D).min(1.0));
+        let dx = (gn_section(r, w, b).0 - gn_section(r, w, a).0) / (b - a);
+        let (x, z) = gn_section(r, w, t);
+        let c = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        sum -= c * z * weight(x) * dx;
+    }
+    sum * h / 3.0
+}
+
+/// The thumbweight at which the section leaves the circle's area, `1 - PI / 4` at r 1.
+fn equal_area_thumbweight() -> f64 {
+    let (mut lo, mut hi) = (-5.0, 0.9);
+    for _ in 0..60 {
+        let w = 0.5 * (lo + hi);
+        if under_gn_section(1.0, w, 2000, |_| 1.0) > 1.0 - PI / 4.0 {
+            lo = w;
+        } else {
+            hi = w;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The cylinder of radius `rc` and height `h` less the box `corner` + `size`, the notch's
+/// inside edge (at `edge`) rounded with the G2 section of radius `r`: valid, and its volume.
+fn notch_round(
+    case: &str,
+    rc: f64,
+    h: f64,
+    corner: [f64; 3],
+    size: [f64; 3],
+    edge: [f64; 3],
+    r: f64,
+) -> f64 {
+    let b = op(
+        &cylinder([0.0; 3], rc, h, 0.0),
+        &block(corner, size),
+        BooleanOp::Subtract,
+    );
+    let e = edge_at(&b, edge);
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let made = run(&b, &[ask(vec![e], r, g2)]).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    sound(case, &made);
+    vol(&made)
+}
+
+/// #25373 (#21178): a G2 round of a notch's inside edge in a cylinder R 9.5 x 30, notched 4
+/// deep at its head or its foot by a box from x = 5, at r 0.9, 1, 1.5 and 2.5. The volume is
+/// the cylinder's less the circular segment the notch takes over its height, plus the
+/// integral of the section times the cylinder's chord at each distance from the notch's
+/// wall; head and foot are mirror images. The bound is relative 1e-8: a circle-section round
+/// of the same edge misses its closed form by up to 7e-5 mm^3 (the end trim on the cylinder),
+/// so the G2 section is held to that, not to the section's own exactness.
+#[test]
+fn a_curvature_round_of_a_notch_s_edge_ends_on_the_cylinder() {
+    const R: f64 = 9.5;
+    let w = equal_area_thumbweight();
+    let segment = R * R * fmath::acos(5.0 / R) - 5.0 * (R * R - 25.0).sqrt();
+    for r in [0.9, 1.0, 1.5, 2.5] {
+        let want = PI * R * R * 30.0 - 4.0 * segment
+            + under_gn_section(r, w, 20_000, |x| {
+                2.0 * (R * R - (5.0 + x) * (5.0 + x)).sqrt()
+            });
+        let mut got = [0.0; 2];
+        for (i, foot) in [false, true].into_iter().enumerate() {
+            let case = format!("notch at foot {foot}, r {r}");
+            let z = if foot { -2.0 } else { 26.0 };
+            let edge = [5.0, 0.0, if foot { 4.0 } else { 26.0 }];
+            got[i] = notch_round(&case, R, 30.0, [5.0, -10.0, z], [8.0, 20.0, 6.0], edge, r);
+            assert!(
+                (got[i] - want).abs() <= 1e-8 * want,
+                "{case}: {} vs {want}",
+                got[i]
+            );
+        }
+        assert!((got[0] - got[1]).abs() <= 1e-8 * want, "r {r}: {got:?}");
+    }
+}
+
+/// The same on a cylinder R 20 x 40 with a 10 x 10 notch at its head, at r 1, 1.5 and 2.5.
+#[test]
+fn a_curvature_round_of_a_wider_cylinder_s_notch_closes() {
+    const R: f64 = 20.0;
+    let w = equal_area_thumbweight();
+    let segment = R * R * fmath::acos(10.0 / R) - 10.0 * (R * R - 100.0).sqrt();
+    for r in [1.0, 1.5, 2.5] {
+        let case = format!("R 20 notch, r {r}");
+        let want = PI * R * R * 40.0 - 10.0 * segment
+            + under_gn_section(r, w, 20_000, |x| {
+                2.0 * (R * R - (10.0 + x) * (10.0 + x)).sqrt()
+            });
+        let got = notch_round(
+            &case,
+            R,
+            40.0,
+            [10.0, -25.0, 30.0],
+            [15.0, 50.0, 20.0],
+            [10.0, 0.0, 30.0],
+            r,
+        );
+        assert!((got - want).abs() <= 1e-8 * want, "{case}: {got} vs {want}");
+    }
+}
+
+// ------------------------------------------------------------------- #25498
+
+/// A web [0, 20] x [0, 60] x [-100, 0] with a cheek 16 thick on its face y = 0, from the
+/// web's side x = 0 (or x = 20, `mirror_x`): the profile (y, z) = (0, 0), (-80, -60),
+/// (-80, -100), (0, -100), so the cheek's sloped face meets the web's top at the web's front
+/// edge, for 16 of its 20.
+fn sloped_step_part(mirror_x: bool) -> Brep {
+    let web = block([0.0, 0.0, -100.0], [20.0, 60.0, 100.0]);
+    let doc = Document::default();
+    // the frame's x is y and its y is z (z along +x), or -z (z along -x)
+    let (x0, z, flip) = if mirror_x {
+        (20.0, [-1.0, 0.0, 0.0], -1.0)
+    } else {
+        (0.0, [1.0, 0.0, 0.0], 1.0)
+    };
+    let pts = [[0.0, 0.0], [-80.0, -60.0], [-80.0, -100.0], [0.0, -100.0]]
+        .map(|[y, zz]| Point2::new(y, flip * zz));
+    let segs: Vec<Segment> = (0..4)
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let cheek = extrude(
+        &region,
+        &frame([x0, 0.0, 0.0], z, [0.0, 1.0, 0.0]),
+        Span::new(mm(0.0), mm(16.0)),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    op(&web, &cheek, BooleanOp::Union)
+}
+
+/// #25498 (#25410): the web's top edge over the cheek's slope, rounded alone, ends smoothly
+/// across the step where the cheek's slope gives way to the web's front: it builds valid,
+/// with less volume, either way round.
+#[test]
+fn a_smooth_end_across_a_sloped_step_builds() {
+    for mirror_x in [false, true] {
+        let part = sloped_step_part(mirror_x);
+        let before = vol(&part);
+        let x_mid = if mirror_x { 12.0 } else { 8.0 };
+        let e1 = edge_at(&part, [x_mid, 0.0, 0.0]);
+        for r in [5.0, 15.0] {
+            let case = format!("mirror_x {mirror_x} r {r}");
+            let made = round(&part, vec![e1], r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert_eq!(made.faces().len(), 11, "{case}");
+            assert!(vol(&made) < before, "{case}");
+        }
+    }
+}
+
+/// Two adjacent rounds on either side of the step corner (16, 0, 0), where four edges meet,
+/// are refused by name at that corner, not built open.
+#[test]
+fn adjacent_rounds_at_a_four_edge_step_corner_are_refused_at_it() {
+    let part = sloped_step_part(false);
+    let e1 = edge_at(&part, [8.0, 0.0, 0.0]);
+    let e2 = edge_at(&part, [18.0, 0.0, 0.0]);
+    for r in [3.0, 5.0, 15.0] {
+        let got = round(&part, vec![e1, e2], r);
+        let err = got.expect_err(&format!("r {r}: built"));
+        let vertex = match &err {
+            InsertError::Corner { vertex, .. }
+            | InsertError::Crowded { vertex }
+            | InsertError::ViaSetback { vertex, .. }
+            | InsertError::SplitApex { vertex } => *vertex,
+            other => panic!("r {r}: {other:?}"),
+        };
+        let at = part.vertex(vertex).unwrap().point();
+        assert!(
+            (at - Point3::new(16.0, 0.0, 0.0)).length() < 1e-6,
+            "r {r}: at {at:?}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------- #25385
+
+/// The stair twin: the slab [0, 10] x [-10, 10] x [-10, 0] with the riser [0, 10]^3 on its
+/// back half, the riser's side x = 0 imprinted with the box [-5, 0] x [0, 10] x [0, 10] so
+/// that the two share one wall x = 0 split along the seam from V = 0 to (0, 10, 0).
+fn stair_twin_of_four_edges() -> Brep {
+    let twin = op(
+        &block([0.0, -10.0, -10.0], [10.0, 20.0, 10.0]),
+        &block([0.0; 3], [10.0, 10.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let tool = block([-5.0, 0.0, 0.0], [5.0, 10.0, 10.0]);
+    with_cx(|cx| imprint(&twin, &tool, Imprint::EdgesAndFaces, cx))
+        .unwrap()
+        .body
+}
+
+/// The roll-over's material: `int_0^(pi/2) rho r2^2 (1 - sin phi) sin phi asin(r1 / rho)`
+/// with `rho = r1 + r2 - r2 cos phi` (the pin's `roll_over_material`).
+fn roll_over_material(r1: f64, r2: f64) -> f64 {
+    let f = |phi: f64| {
+        let rho = r1 + r2 - r2 * fmath::cos(phi);
+        rho * r2 * r2 * (1.0 - fmath::sin(phi)) * fmath::sin(phi) * fmath::asin((r1 / rho).min(1.0))
+    };
+    simpson(f, 0.0, PI / 2.0, 20_000)
+}
+
+/// The twin rounded r1 on E1 and r2 on E2 as the Roll-over.
+fn rolled_volume(r1: f64, r2: f64) -> f64 {
+    let strip = 1.0 - PI / 4.0;
+    3000.0 - 10.0 * strip * r1 * r1 + (10.0 - r1) * strip * r2 * r2 + roll_over_material(r1, r2)
+}
+
+/// The twin's E1 at 1 and E2 at 0.4 in one call roll over (the pin's
+/// `a_ledge_twin_of_four_edges_rolls_over_in_one_call`, the base of #25385's case).
+#[test]
+#[ignore = "Open: the ledge twin's roll-over is not ported (ViaSetback Ball Crowded at V; research 81 inventory class N), research 88 PF117"]
+fn a_ledge_twin_of_four_edges_rolls_over_in_one_call() {
+    let (r1, r2) = (1.0, 0.4);
+    let b = stair_twin_of_four_edges();
+    let e1 = edge_at(&b, [0.0, -5.0, 0.0]);
+    let e2 = edge_at(&b, [5.0, 0.0, 0.0]);
+    let made = run(
+        &b,
+        &[
+            ask(vec![e1], r1, Section::Circle),
+            ask(vec![e2], r2, Section::Circle),
+        ],
+    )
+    .unwrap();
+    sound("rolled", &made);
+    let want = rolled_volume(r1, r2);
+    assert!(rel(vol(&made), want) < 1e-11, "{} {want}", vol(&made));
+}
+
+/// #25385: the twin with its slab's bottom z = -10 split on its own plane along the diagonal
+/// from (10, -10, -10) to (0, 10, -10), and in the same call the three edges at the far bottom
+/// corner C = (10, -10, -10) rounded 1/2, where only that split meets them. C's rounds are
+/// clear of V's: the volume is the rolled closed form less C's corner, three edge strips
+/// (1 - pi/4) rho^2 over their lengths past the corner's cube (20, 10 and 10, less rho each)
+/// and that cube less the ball's eighth, rho^3 (1 - pi/6).
+#[test]
+#[ignore = "Open: needs the ledge twin's roll-over (ViaSetback Ball Crowded at V), research 88 PF117"]
+fn a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split() {
+    let (r1, r2, rho) = (1.0, 0.4, 0.5);
+    let twin = stair_twin_of_four_edges();
+    let bottom = twin
+        .faces()
+        .find(|f| match f.surface() {
+            scx_surface::Surface::Plane(pl) => {
+                let z = pl.frame().z().as_vec();
+                z.z.abs() > 1.0 - 1e-12 && (pl.frame().origin().z + 10.0).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let n = 5f64.sqrt();
+    let diagonal = scx_surface::Surface::Plane(scx_surface::Plane::new(frame(
+        [10.0, -10.0, -10.0],
+        [2.0 / n, 1.0 / n, 0.0],
+        [0.0, 0.0, 1.0],
+    )));
+    let b = with_cx(|cx| {
+        split_faces(
+            &twin,
+            &[bottom],
+            &[scx_boolean::Tool::Surface(&diagonal)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    assert_eq!(b.faces().len(), twin.faces().len() + 1);
+    let asks = [
+        ask(vec![edge_at(&b, [0.0, -5.0, 0.0])], r1, Section::Circle),
+        ask(vec![edge_at(&b, [5.0, 0.0, 0.0])], r2, Section::Circle),
+        ask(
+            vec![
+                edge_at(&b, [10.0, 0.0, -10.0]),
+                edge_at(&b, [5.0, -10.0, -10.0]),
+                edge_at(&b, [10.0, -10.0, -5.0]),
+            ],
+            rho,
+            Section::Circle,
+        ),
+    ];
+    let made = run(&b, &asks).unwrap();
+    sound("rolled and C", &made);
+    let corner =
+        rho * rho * rho * (1.0 - PI / 6.0) + (1.0 - PI / 4.0) * rho * rho * (40.0 - 3.0 * rho);
+    let want = rolled_volume(r1, r2) - corner;
+    assert!(rel(vol(&made), want) < 1e-11, "{} {want}", vol(&made));
+}
+
+// ------------------------------------------------------------------- #25520
+
+/// A stair of a top z = 10 for x in [0, 10], a riser x = 10 down to z = 5 and a tread z = 5
+/// to x = 20, 10 deep along y, shifted by `d` along each axis.
+fn stair(d: f64) -> Brep {
+    let lo = block([d, d, d], [20.0, 10.0, 5.0]);
+    op(
+        &lo,
+        &block([d, d, d + 5.0], [10.0, 10.0, 5.0]),
+        BooleanOp::Union,
+    )
+}
+
+/// #25520: the convex round on the stair's top edge and the concave one at its foot, both r,
+/// leave rails on the riser 5 - 2 r apart, 1.5 r at r = 10/7: each band lies beside the other's
+/// rail and is proved clear, so both build, with the closed-form volume (the convex strip
+/// takes (1 - pi/4) r^2, the concave adds it, over 10 each). The same a million away builds
+/// the same.
+#[test]
+fn a_band_beside_another_rail_at_one_and_a_half_widths_is_clear() {
+    let r = 10.0 / 7.0;
+    let mut got = Vec::new();
+    for d in [0.0, 1e6] {
+        let b = stair(d);
+        let top = edge_at(&b, [d + 10.0, d + 5.0, d + 10.0]);
+        let foot = edge_at(&b, [d + 10.0, d + 5.0, d + 5.0]);
+        let made = round(&b, vec![top, foot], r).unwrap_or_else(|e| panic!("shift {d}: {e:?}"));
+        sound(&format!("shift {d}"), &made);
+        got.push(vol(&made));
+    }
+    let want = 1500.0;
+    assert!(rel(got[0], want) < 1e-12, "{} {want}", got[0]);
+    assert!(rel(got[1], want) < 1e-9, "{} {want}", got[1]);
+}

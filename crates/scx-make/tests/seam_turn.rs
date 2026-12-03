@@ -65,3 +65,105 @@ fn a_turned_body_is_valid_and_measures_the_same() {
     }
     assert!(judged >= 8, "{judged}");
 }
+
+/// The plate 40 x 40 x 10 joined to a pin r 3 along -Y from (20, 0, 5), its seam at
+/// `seam` degrees from +X toward +Z, with a vertical hole r 1 at (20.5, -10) cut through
+/// both; the pin face's id.
+fn cross_hole(seam: f64) -> (Brep, scx_brep::FaceId) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let mm = Length::from_mm;
+    let d = doc();
+    let plate = scx_make::block(&Frame::WORLD, [mm(40.0), mm(40.0), mm(10.0)], &d)
+        .unwrap()
+        .body;
+    let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
+    let pin_frame = Frame::new(
+        Point3::new(20.0, 0.0, 5.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(c, 0.0, s),
+    )
+    .unwrap();
+    let pin = scx_make::cylinder(&pin_frame, mm(3.0), mm(20.0), &d)
+        .unwrap()
+        .body;
+    let hole_frame = Frame::new(
+        Point3::new(20.5, -10.0, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = scx_make::cylinder(&hole_frame, mm(1.0), mm(20.0), &d)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let joined = boolean(&plate, &pin, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let b = boolean(&joined, &hole, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let face = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), scx_surface::Surface::Cylinder(c)
+                if (c.radius().mm() - 3.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    (b, face)
+}
+
+use scx_num::budget::Stop;
+
+/// #24554 (the pin's `seam_pieces`): a hole that crosses the pin's seam splits it into
+/// pieces of one line, the hole's edges between them. The turn carries the seam whole
+/// past the hole, the hole's edges become a loop of their own, and they are joined where
+/// the seam split them: at 60.001 degrees the seam's vertices cut the hole's top edge
+/// into three, joined into one closed edge; at 60.0001 the hole's top is already one
+/// closed edge at the seam's vertex, and nothing joins. The body stays valid with the
+/// same measures, one seam edge fewer.
+#[test]
+fn a_split_seam_is_carried_whole_and_the_hole_joined() {
+    for (seam, joins) in [(60.001, 2), (60.0001, 0), (99.5938, 2)] {
+        let what = format!("seam {seam}");
+        let (b, face) = cross_hole(seam);
+        let before = measure(&b).unwrap();
+        // The face's seam meets edges no rotation carries, but the split seam is carried.
+        let room = seam_room(&b, face, &Region::Loops).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(matches!(room, SeamRoom::Turn { .. }), "{what}");
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(t.carried_whole(), "{what}");
+        assert_eq!(t.joins().len(), joins, "{what}: {:?}", t.joins());
+        let turned = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause))
+            .0;
+        valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let after = measure(&turned).unwrap();
+        agree(&before, &after, 0.0, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(turned.faces().len(), b.faces().len(), "{what}");
+        assert_eq!(turned.edges().len(), b.edges().len() - 1 - joins, "{what}");
+        // The pin face: one seam edge, used twice.
+        let rec = turned.face(face).unwrap().record();
+        let seams = rec
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter(|u| {
+                rec.loops
+                    .iter()
+                    .flat_map(|l| &l.uses)
+                    .filter(|w| w.edge == u.edge)
+                    .count()
+                    == 2
+            })
+            .count();
+        assert_eq!(seams, 2, "{what}");
+    }
+}

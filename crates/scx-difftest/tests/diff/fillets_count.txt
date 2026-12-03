@@ -180,7 +180,7 @@
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 unsupported - pin=built BL9: blend_corner Turn
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 unsupported - pin=built BL9: blend_corner Turn
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 built - pin=built -
-7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 failed - pin=built blend_crease
+7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built - pin=built -
 814-chamfer-hex-hole-corners#3 built truth pin=built -
 851-chamfer-arc-and-top-front-2#3 unsupported - pin=built BL9: blend_corner Turn
 851-chamfer-arc-top-edge-9-5#3 built truth pin=built -

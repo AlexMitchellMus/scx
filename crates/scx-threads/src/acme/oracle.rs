@@ -1,13 +1,14 @@
 // Written for solidcorex. Apache-2.0.
-//! The Acme family's rows of the database's file `all/limits-acme.csv`, for the oracle tests. (The Acme and Stub Acme
-//! rows of `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! The Acme family's rows of the database's file `all/limits-acme.csv`, for the oracle tests. (Its rows of `catalogue/threads.csv` are here too.)
 //!
 //! Built for the tests only: what is here exists only because of how the database wrote its files (its ids, the
 //! words of its notes, the precision the collection stored a pitch with). A program that uses the library has no
 //! need of it.
 
-use super::{Class, ClassLimits, Series, Thread};
-use crate::oracle::{Cell, Row};
+use super::{ACME_HEIGHT, Class, ClassLimits, STUB_HEIGHT, Series, Thread};
+use crate::error::{Quantity, ThreadError};
+use crate::num::py_round;
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
 use crate::types::{Inches, Limits, Side};
 
 /// The database's family id.
@@ -199,4 +200,91 @@ fn mm_columns(l: &Limits) -> [(&'static str, Option<f64>); 6] {
         ("minor_max_mm", e),
         ("minor_min_mm", f),
     ]
+}
+
+/// The number of decimals the collection stored the pitch in millimetres with (`raw/acme.json`, the general
+/// purpose and Stub Acme rows: `25.4 / n` to six places). The catalogue's diameters are computed from that stored
+/// pitch, and its column `pitch_mm` rounds it to five places.
+pub const CATALOGUE_PITCH_PLACES: u32 = 6;
+
+/// The dimensions the catalogue gives an Acme or Stub Acme thread, in millimetres, exactly as it writes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogueDimensions {
+    /// `major_diameter_mm`: `round(D * 25.4, 4)`.
+    pub major_diameter_mm: f64,
+    /// `pitch_mm`: the stored pitch to five places.
+    pub pitch_mm: f64,
+    /// `tpi`.
+    pub tpi: f64,
+    /// `pitch_diameter_mm`: `round(D_mm - h p_mm, 4)`.
+    pub pitch_diameter_mm: f64,
+    /// `minor_diameter_mm`: `round(D_mm - 2h p_mm, 4)` (the formulas write `d - p` and `d - 0.6 * p`).
+    pub minor_diameter_mm: f64,
+}
+
+/// The catalogue's dimensions of a general purpose or Stub Acme thread.
+pub fn catalogue_dimensions(t: Thread) -> crate::Result<CatalogueDimensions> {
+    let fail = || ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    };
+    let tpi = f64::from(t.tpi());
+    let d = py_round(t.diameter().inches() * 25.4, 4).ok_or_else(fail)?;
+    let p = py_round(25.4 / tpi, CATALOGUE_PITCH_PLACES).ok_or_else(fail)?;
+    let (pitch, minor) = match t.series() {
+        Series::Stub => (d - STUB_HEIGHT * p, d - 0.6 * p),
+        _ => (d - ACME_HEIGHT * p, d - p),
+    };
+    Ok(CatalogueDimensions {
+        major_diameter_mm: d,
+        pitch_mm: py_round(p, 5).ok_or_else(fail)?,
+        tpi,
+        pitch_diameter_mm: py_round(pitch, 4).ok_or_else(fail)?,
+        minor_diameter_mm: py_round(minor, 4).ok_or_else(fail)?,
+    })
+}
+
+/// The catalogue's group for the Acme threads.
+pub const CATALOGUE_GROUP: &str = "3. Power transmission and motion threads";
+
+/// The catalogue's items and the series each holds (the sanitary fitting threads are in no item).
+pub const CATALOGUE_ITEMS: [(&str, Series); 2] = [
+    ("Acme", Series::GeneralPurpose),
+    ("Stub Acme", Series::Stub),
+];
+
+/// The Acme and Stub Acme rows of `catalogue/threads.csv`, in its order (by item, each by major diameter and then
+/// by pitch from the coarsest). Key: `item|designation`.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (item, series) in CATALOGUE_ITEMS {
+        let mut threads: Vec<(Thread, CatalogueDimensions)> = Vec::new();
+        for t in series.threads() {
+            threads.push((t, catalogue_dimensions(t)?));
+        }
+        threads.sort_by(|a, b| {
+            a.1.major_diameter_mm
+                .total_cmp(&b.1.major_diameter_mm)
+                .then(b.1.pitch_mm.total_cmp(&a.1.pitch_mm))
+        });
+        for (t, c) in threads {
+            let designation = t.designation();
+            let mut r = Row::new(format!("{item}|{designation}"));
+            r.push("group", Cell::text(CATALOGUE_GROUP));
+            r.push("item", Cell::text(item));
+            r.push("designation", Cell::text(designation));
+            r.push("nominal", Cell::text(t.nominal()));
+            r.push("major_diameter_mm", Cell::Number(c.major_diameter_mm));
+            r.push("pitch_mm", Cell::Number(c.pitch_mm));
+            r.push("tpi", Cell::Number(c.tpi));
+            r.push("pitch_diameter_mm", Cell::Number(c.pitch_diameter_mm));
+            r.push("minor_diameter_mm", Cell::Number(c.minor_diameter_mm));
+            r.push("dimensions_from", Cell::text("formula"));
+            r.push("class_limits_in", Cell::text("limits-acme.csv"));
+            r.push("source_family", Cell::text(FAMILY_ID));
+            r.push("series", Cell::text(series_id(series)));
+            fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
+            rows.push(r);
+        }
+    }
+    Ok(rows)
 }

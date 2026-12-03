@@ -60,6 +60,40 @@ pub enum Quantity {
     R40Number,
     /// A fundamental deviation.
     Deviation,
+    /// A dimension of a BA thread.
+    BaDimension,
+    /// A dimension of a pipe thread.
+    PipeDimension,
+    /// A nominal pipe size.
+    PipeSize,
+    /// The outside diameter of a pipe.
+    OutsideDiameter,
+    /// The hand-tight engagement of a taper pipe thread.
+    HandTightEngagement,
+    /// A nominal size of hose.
+    HoseSize,
+    /// The largest major diameter of a hose coupling nipple.
+    NippleMajorDiameter,
+    /// A dimension of a hose coupling thread.
+    HoseDimension,
+    /// Catalogue dimension.
+    CatalogueDimension,
+    /// A dimension of a Pg thread.
+    PgDimension,
+    /// The depth or radius of a Pg thread.
+    PgDepth,
+    /// An included angle.
+    IncludedAngle,
+    /// A crest clearance.
+    CrestClearance,
+    /// A drill's diameter.
+    Drill,
+    /// The diameter of a drilled hole.
+    Hole,
+    /// A figure of a tap drill table: a percentage of thread or a diameter in millimetres.
+    TapDrillFigure,
+    /// A pitch or a number of threads per inch, as the tap drill tables take either.
+    PitchOrThreadsPerInch,
 }
 
 impl Quantity {
@@ -68,6 +102,10 @@ impl Quantity {
     pub const fn words(self) -> &'static str {
         match self {
             Self::Diameter => "diameter",
+            Self::PgDimension => "a Pg thread dimension",
+            Self::PgDepth => "a Pg thread depth or radius",
+            Self::IncludedAngle => "included angle",
+            Self::CrestClearance => "crest clearance",
             Self::Pitch => "pitch",
             Self::LimitOfSize => "a limit of size",
             Self::LimitInMillimetres => "a limit in millimetres",
@@ -89,6 +127,19 @@ impl Quantity {
             Self::TableConstant => "constant of the standard's table",
             Self::R40Number => "R40 number",
             Self::Deviation => "deviation",
+            Self::BaDimension => "a BA thread dimension",
+            Self::PipeDimension => "a pipe thread dimension",
+            Self::PipeSize => "nominal pipe size",
+            Self::OutsideDiameter => "pipe outside diameter",
+            Self::HandTightEngagement => "hand-tight engagement",
+            Self::HoseSize => "hose size",
+            Self::NippleMajorDiameter => "nipple major diameter",
+            Self::HoseDimension => "a hose coupling thread dimension",
+            Self::CatalogueDimension => "a catalogue dimension",
+            Self::Drill => "drill diameter",
+            Self::Hole => "hole diameter",
+            Self::TapDrillFigure => "a figure of a tap drill table",
+            Self::PitchOrThreadsPerInch => "pitch or threads per inch",
         }
     }
 }
@@ -165,6 +216,108 @@ pub enum Sought {
     MinorToleranceInPositionH,
     /// The minor diameter tolerance of a bolt that a free page gives for a range and position.
     MinorToleranceOnAFreePage,
+    /// A Whitworth or BA thread of a designation.
+    WhitworthDesignation,
+    /// The limits the handbook's tables print for a Whitworth size (they print none for this one).
+    WhitworthTableLimits,
+    /// The tolerance class of a BA thread (no free source gives them).
+    BaTolerances,
+    /// The truncated form of a BA thread.
+    BaTruncatedForm,
+    /// A BSW or BSF thread with that diameter and threads per inch.
+    WhitworthThread,
+    /// A BA thread with that diameter and pitch.
+    BaThread,
+    /// A BA number (0 to 25).
+    BaNumber,
+    /// A pipe thread of a designation.
+    PipeDesignation,
+    /// A class of a pipe thread.
+    PipeClass,
+    /// A pipe thread of a series with that size and threads per inch.
+    PipeThreadBySizeAndTpi,
+    /// A size of G and of the ISO pipe threads.
+    IsoPipeSize,
+    /// A size of ISO 7-1.
+    Iso7Size,
+    /// A taper ISO pipe thread (R or Rc).
+    TaperIsoPipeThread,
+    /// A class of G (internal, A or B).
+    GClass,
+    /// An NPT size.
+    NptSize,
+    /// A size of an American pipe thread series.
+    AmericanPipeSize,
+    /// A number of threads per inch of the taper pipe threads.
+    TaperPipeThreadsPerInch,
+    /// An NPT or NPTF thread.
+    NptOrNptfThread,
+    /// The NPSC, NPSF or NPSI rule for an NPT size and class.
+    StraightPipeRule,
+    /// A straight pipe thread and class.
+    StraightPipeThreadAndClass,
+    /// An NPSM size.
+    NpsmSize,
+    /// A straight pipe thread.
+    StraightPipeThread,
+    /// A hose coupling thread of a designation.
+    HoseDesignation,
+    /// A hose coupling thread of that hose size and threads per inch.
+    HoseThreadBySizeAndTpi,
+    /// A hose coupling thread with that number of threads per inch (a whole or half number).
+    HoseThreadsPerInch,
+    /// The limits of a hose coupling thread beyond the handbook's tables (NPSH over 2 in).
+    HoseLimits,
+    /// The tolerances of a hose coupling thread beyond the handbook's tables (NPSH over 2 in).
+    HoseTolerances,
+    /// A pitch diameter tolerance of table X.6 for a number of threads per inch.
+    HoseTolerancePitch,
+    /// Catalogue thread by numbers.
+    CatalogueThreadByNumbers,
+    /// Class of catalogue thread.
+    ClassOfCatalogueThread,
+    /// Thread in catalogue.
+    ThreadInCatalogue,
+    /// Thread of that family.
+    ThreadOfThatFamily,
+    /// Size by those numbers.
+    SizeByThoseNumbers,
+    /// Size to six decimals.
+    SizeToSixDecimals,
+    /// Inch size and tpi.
+    InchSizeAndTpi,
+    /// Catalogue designation.
+    CatalogueDesignation,
+    /// Metric coarse pitch.
+    MetricCoarsePitch,
+    /// Standard pitch of diameter.
+    StandardPitchOfDiameter,
+    /// Iso 2 9 0 2 trapezoidal pitch.
+    Iso2902TrapezoidalPitch,
+    /// Millimetre threads per inch.
+    MillimetreThreadsPerInch,
+    /// Rule for off list size.
+    RuleForOffListSize,
+    /// A Pg thread.
+    PgThread,
+    /// A Pg thread of a designation.
+    PgDesignation,
+    /// A square thread of the table.
+    SquareThread,
+    /// A square thread of a designation.
+    SquareDesignation,
+    /// A custom thread of a designation.
+    CustomDesignation,
+    /// A custom thread profile by its symbol.
+    CustomProfile,
+    /// The thread a designation names in a tap drill table.
+    TapDrillDesignation,
+    /// The thread of a tap drill table at given numbers.
+    TapDrillThread,
+    /// The tap drills of a thread in a class.
+    TapDrillsInClass,
+    /// The ISO 2306 drill of a thread.
+    Iso2306Drill,
 }
 
 impl Sought {
@@ -173,6 +326,16 @@ impl Sought {
     pub const fn words(self) -> &'static str {
         match self {
             Self::MetricThread => "metric thread",
+            Self::PgThread => "Pg thread",
+            Self::PgDesignation => "Pg thread of that designation",
+            Self::SquareThread => "square thread of the table",
+            Self::SquareDesignation => "square thread of that designation",
+            Self::CustomDesignation => {
+                "custom thread of that designation (Custom <d>x<P>x<angle> or Custom <symbol><d>x<P>)"
+            }
+            Self::CustomProfile => {
+                "custom thread profile symbol (Tr, Acme, S, Butt or Square; a V is written by its angle)"
+            }
             Self::MetricDesignation => "metric thread of that designation",
             Self::ThreadInSeries => "thread in this series",
             Self::Iso965Grade => "grade of that tolerance in ISO 965-1",
@@ -214,6 +377,67 @@ impl Sought {
             Self::MinorToleranceOnAFreePage => {
                 "minor diameter tolerance of the bolt on any free page for this range and position"
             }
+            Self::WhitworthDesignation => "Whitworth or BA thread of that designation",
+            Self::WhitworthTableLimits => {
+                "limits in the handbook's tables for this size (limits_by_rule computes them beyond the tables)"
+            }
+            Self::BaTolerances => {
+                "tolerance class of a BA thread (no free source gives BA tolerances)"
+            }
+            Self::BaTruncatedForm => "truncated form of a BA thread",
+            Self::WhitworthThread => "BSW or BSF thread",
+            Self::BaThread => "BA thread",
+            Self::BaNumber => "BA number (0 to 25)",
+            Self::PipeDesignation => "pipe thread designation",
+            Self::PipeClass => "class of this pipe thread",
+            Self::PipeThreadBySizeAndTpi => "pipe thread of that size and threads per inch",
+            Self::IsoPipeSize => "ISO pipe thread size",
+            Self::Iso7Size => "ISO 7-1 pipe thread size",
+            Self::TaperIsoPipeThread => "taper ISO pipe thread (R or Rc)",
+            Self::GClass => "class of G (internal, A or B)",
+            Self::NptSize => "NPT size",
+            Self::AmericanPipeSize => "size of this American pipe thread series",
+            Self::TaperPipeThreadsPerInch => "taper pipe threads per inch",
+            Self::NptOrNptfThread => "NPT or NPTF thread",
+            Self::StraightPipeRule => "NPSC, NPSF or NPSI rule for an NPT size and class",
+            Self::StraightPipeThreadAndClass => "straight pipe thread and class",
+            Self::NpsmSize => "NPSM size",
+            Self::StraightPipeThread => "straight pipe thread",
+            Self::HoseDesignation => "hose coupling thread of that designation",
+            Self::HoseThreadBySizeAndTpi => {
+                "hose coupling thread of that hose size and threads per inch"
+            }
+            Self::HoseThreadsPerInch => "hose coupling thread with that number of threads per inch",
+            Self::HoseLimits => {
+                "limits for this hose thread (tables X.2 and X.3 stop at 2 in for NPSH)"
+            }
+            Self::HoseTolerances => "tolerances for this hose thread",
+            Self::TapDrillDesignation => "thread of a tap drill table with that designation",
+            Self::TapDrillThread => "thread in this tap drill table",
+            Self::TapDrillsInClass => "tap drills of this thread in this class",
+            Self::Iso2306Drill => "ISO 2306 drill of this thread",
+            Self::HoseTolerancePitch => {
+                "pitch diameter tolerance for this number of threads per inch (table X.6 has 4, 6, 7 1/2, 8, 9, 11 1/2 and 14)"
+            }
+            Self::CatalogueThreadByNumbers => {
+                "catalogue thread of that item, major diameter and pitch"
+            }
+            Self::ClassOfCatalogueThread => "class of this catalogue thread",
+            Self::ThreadInCatalogue => "thread in the catalogue",
+            Self::ThreadOfThatFamily => "thread of that family",
+            Self::SizeByThoseNumbers => {
+                "size of that item by those numbers (it has its listed sizes alone)"
+            }
+            Self::SizeToSixDecimals => {
+                "millimetre size of those numbers to six decimals (whole nanometres)"
+            }
+            Self::InchSizeAndTpi => "inch size and threads per inch of those numbers",
+            Self::CatalogueDesignation => "catalogue thread of that designation",
+            Self::MetricCoarsePitch => "coarse pitch of that metric diameter (give the pitch)",
+            Self::StandardPitchOfDiameter => "standard pitch of that diameter (give the pitch)",
+            Self::Iso2902TrapezoidalPitch => "pitch of ISO 2902's list for a trapezoidal size",
+            Self::MillimetreThreadsPerInch => "threads per inch of a millimetre thread",
+            Self::RuleForOffListSize => "rule for a size off this item's series",
         }
     }
 }
@@ -269,6 +493,58 @@ pub enum Broken {
     DiameterNotWholeMicrometres,
     /// The diameter is outside the range the standard gives the class for.
     DiameterOutsideClassRange,
+    /// The threads per inch are not a multiple of 1/8.
+    TpiNotAMultipleOfEighth,
+    /// The truncated screw's smallest major diameter would not be above zero.
+    ScrewMajorNotPositive,
+    /// A taper pipe thread has no limits of size: it is toleranced by gauging.
+    TaperHasNoLimits,
+    /// A parallel pipe thread has limits of size, not a taper tolerance.
+    ParallelHasNoTaper,
+    /// The pitch diameter at the small end of a taper pipe thread would not be above zero.
+    E0NotPositive,
+    /// The allowance is negative.
+    AllowanceNegative,
+    /// The tolerance on the nipple's major and the coupling's minor diameter would not be above zero.
+    MajorMinorToleranceNotPositive,
+    /// The deviation in lead would not be above zero.
+    LeadDeviationNotPositive,
+    /// Not a taper thread.
+    NotATaperThread,
+    /// Round form not a polygon.
+    RoundFormNotAPolygon,
+    /// Groove not a groove.
+    GrooveNotAGroove,
+    /// Modelled groove not a groove.
+    ModelledGrooveNotAGroove,
+    /// Class on the other side.
+    ClassOnTheOtherSide,
+    /// Taper takes no class.
+    TaperTakesNoClass,
+    /// Tapped hole class not internal.
+    TappedHoleClassNotInternal,
+    /// Tap drill not positive.
+    TapDrillNotPositive,
+    /// Lead not one to eight pitches.
+    LeadNotOneToEightPitches,
+    /// A custom V's included angle outside 20 to 90 degrees.
+    VAngleOutOfRange,
+    /// A custom V's angle that is no number.
+    AngleNotANumber,
+    /// A custom number with more than six decimals.
+    TooManyDecimals,
+    /// A custom designation of neither form.
+    CustomForm,
+    /// A custom diameter that is no decimal number.
+    DiameterNotDecimal,
+    /// A custom pitch that is no decimal number.
+    PitchNotDecimal,
+    /// A metric diameter or pitch is not a whole number of hundredths of a millimetre.
+    NotWholeHundredths,
+    /// A hole is not smaller than the major diameter.
+    HoleNotBelowMajor,
+    /// A hole is below the root of the basic thread: more than full thread.
+    HoleBelowRoot,
 }
 
 impl Broken {
@@ -277,6 +553,16 @@ impl Broken {
     pub const fn words(self) -> &'static str {
         match self {
             Self::NoLimit => "no limit of size is given",
+            Self::VAngleOutOfRange => "a custom V thread's included angle is from 20 to 90 degrees",
+            Self::AngleNotANumber => {
+                "a custom V thread's included angle, the number after its pitch, is not a number of degrees"
+            }
+            Self::TooManyDecimals => "a custom thread's numbers have at most six decimals",
+            Self::CustomForm => {
+                "a custom thread is written Custom <d>x<P>x<angle> for a V (Custom 10x1.5x60) or Custom <symbol><d>x<P> for another profile, its symbol Tr, Acme, S, Butt or Square (Custom Tr20x2.5)"
+            }
+            Self::DiameterNotDecimal => "the diameter of a custom thread is not a decimal number",
+            Self::PitchNotDecimal => "the pitch of a custom thread is not a decimal number",
             Self::LimitNotPositive => "a limit would not be a finite number above zero",
             Self::ZoneReversed => "the largest limit of a diameter would be below its smallest",
             Self::LimitsOutOfOrder => {
@@ -323,6 +609,44 @@ impl Broken {
             }
             Self::DiameterOutsideClassRange => {
                 "the diameter is outside the range the standard gives the class for"
+            }
+            Self::TpiNotAMultipleOfEighth => "the threads per inch are not a multiple of 1/8",
+            Self::ScrewMajorNotPositive => {
+                "the screw's smallest major diameter of the truncated form would not be positive"
+            }
+            Self::TaperHasNoLimits => {
+                "a taper pipe thread has no limits of size; it is toleranced by gauging (Thread::taper)"
+            }
+            Self::ParallelHasNoTaper => {
+                "a parallel pipe thread has limits of size, not a taper tolerance (Thread::limits)"
+            }
+            Self::E0NotPositive => "the pitch diameter at the small end is not positive",
+            Self::AllowanceNegative => "the allowance is negative",
+            Self::MajorMinorToleranceNotPositive => {
+                "the major and minor diameter tolerance would not be above zero"
+            }
+            Self::LeadDeviationNotPositive => "the lead deviation would not be above zero",
+            Self::NotATaperThread => "only a taper pipe thread is toleranced by gauging",
+            Self::RoundFormNotAPolygon => "a knuckle thread's round form is not a polygon",
+            Self::GrooveNotAGroove => {
+                "the thread's basic groove would not be a groove: the pitch is too fine for its clearances"
+            }
+            Self::ModelledGrooveNotAGroove => "the middle of the class would make no groove",
+            Self::ClassOnTheOtherSide => "the class is for the other side of the thread",
+            Self::TaperTakesNoClass => {
+                "a taper thread is toleranced by gauging: a modelled one takes no class"
+            }
+            Self::TappedHoleClassNotInternal => {
+                "a tapped hole's class is one of the internal thread"
+            }
+            Self::TapDrillNotPositive => "the tap drill would not be a diameter above zero",
+            Self::LeadNotOneToEightPitches => "the lead is not 1 to 8 times the pitch",
+            Self::NotWholeHundredths => {
+                "a metric diameter and pitch are whole hundredths of a millimetre"
+            }
+            Self::HoleNotBelowMajor => "the hole is not smaller than the major diameter",
+            Self::HoleBelowRoot => {
+                "the hole is below the root of the basic thread: more than full thread"
             }
         }
     }

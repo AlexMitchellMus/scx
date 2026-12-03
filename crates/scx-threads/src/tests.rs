@@ -13,12 +13,24 @@
 
 mod acme;
 mod buttress;
+mod catalogue;
+mod catalogue_groove;
+mod catalogue_read;
+mod catalogue_rows;
+mod catalogue_rows2;
 mod common;
+mod custom;
 mod harness;
+mod hose;
 mod knuckle;
 mod metric;
+mod pg;
+mod pipe;
 mod properties;
+mod square;
 mod sti;
+mod tap_drills;
 mod trapezoidal;
 mod unified;
 mod unj;
+mod whitworth;

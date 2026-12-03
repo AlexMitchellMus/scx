@@ -567,7 +567,7 @@ fn section_point(
 }
 
 /// The cubic through `data` at the parameters `t`.
-fn cubic<const N: usize>(data: &[[f64; N]], t: &[f64]) -> Option<NurbsCurve<N>> {
+pub(crate) fn cubic<const N: usize>(data: &[[f64; N]], t: &[f64]) -> Option<NurbsCurve<N>> {
     let end = scx_nurbs::fit::End::Point;
     scx_nurbs::fit::interpolate(data, t, 3, &end, &end)
         .ok()?

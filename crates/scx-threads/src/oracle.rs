@@ -5,8 +5,7 @@
 //! Compiled for the tests only. Each family keeps what exists only to reproduce the
 //! database's files (its rows, the database's spellings and ids) in its own test-only
 //! submodule `<family>::oracle`, never in its public API. This module holds only what those
-//! share: the row and cell types. (The catalogue's columns come with the catalogue, row
-//! `LP2-A6`.)
+//! share: the row and cell types. (Its rows of `catalogue/threads.csv` are here too.)
 
 use crate::types::Provenance;
 
@@ -68,5 +67,69 @@ impl Row {
             .iter()
             .find(|(c, _)| *c == column)
             .map(|(_, v)| v)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The catalogue's columns
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Every column of `catalogue/threads.csv` but the three evidence columns (`grade`, `evidence`, `publishers`).
+pub(crate) const CATALOGUE_COLUMNS: [&str; 26] = [
+    "group",
+    "item",
+    "designation",
+    "nominal",
+    "major_diameter_mm",
+    "pitch_mm",
+    "tpi",
+    "pitch_diameter_mm",
+    "minor_diameter_internal_mm",
+    "root_diameter_external_mm",
+    "minor_diameter_mm",
+    "major_diameter_internal_mm",
+    "thread_depth_mm",
+    "crest_clearance_mm",
+    "root_radius_external_min_mm",
+    "root_radius_external_max_mm",
+    "pitch_diameter_at_small_end_E0_mm",
+    "effective_thread_length_L2_mm",
+    "thread_height_mm",
+    "tap_drill_mm",
+    "tap_drill_from",
+    "tap_drills_in",
+    "dimensions_from",
+    "class_limits_in",
+    "source_family",
+    "series",
+];
+
+/// A catalogue row with the given cells, every other column of [`CATALOGUE_COLUMNS`] empty, in that order (a
+/// column given twice takes its first cell).
+pub(crate) fn catalogue_row(key: String, cells: Vec<(&'static str, Cell)>) -> Row {
+    let given = Row {
+        key: String::new(),
+        cells,
+    };
+    let mut r = Row::new(key);
+    for column in CATALOGUE_COLUMNS {
+        r.push(column, given.get(column).cloned().unwrap_or(Cell::Empty));
+    }
+    r
+}
+
+/// The catalogue's three tap drill columns. The tap drill family generates them for every row of the catalogue
+/// (`tap_drills::oracle::catalogue_rows`), so most families leave them out of their own rows.
+pub(crate) const CATALOGUE_TAP_DRILL_COLUMNS: [&str; 3] =
+    ["tap_drill_mm", "tap_drill_from", "tap_drills_in"];
+
+/// Gives a catalogue row an empty cell for every column of [`CATALOGUE_COLUMNS`] it has no cell for, except the
+/// columns of `left_out`, which the family does not generate (most leave out [`CATALOGUE_TAP_DRILL_COLUMNS`]).
+/// The row's own cells stay as they are.
+pub(crate) fn fill_catalogue_row(row: &mut Row, left_out: &[&str]) {
+    for column in CATALOGUE_COLUMNS {
+        if row.get(column).is_none() && !left_out.contains(&column) {
+            row.push(column, Cell::Empty);
+        }
     }
 }
