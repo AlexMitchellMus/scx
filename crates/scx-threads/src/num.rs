@@ -353,7 +353,7 @@ fn pow2(n: i32) -> Option<f64> {
 /// near, Python's `repr` (David Gay's `dtoa`) takes the one whose last digit is even and `Display` the one farther
 /// from zero: the float 101065508335255.125 is `101065508335255.12` in Python and `101065508335255.13` in
 /// `Display`. Such a tie is turned to the even text (`even_neighbour`); every other text is `Display`'s.
-fn repr_text(x: f64) -> Option<String> {
+pub(crate) fn repr_text(x: f64) -> Option<String> {
     if !x.is_finite() {
         return None;
     }

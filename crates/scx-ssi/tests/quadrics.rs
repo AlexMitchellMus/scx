@@ -1260,3 +1260,91 @@ fn parallel_walls_touching_at_both_ends_touch_along_the_generator() {
         }
     }
 }
+
+// ------------------------------------------------- parallel walls sloping alike (PF37)
+
+/// The curves of every order and sense of `a` and `b`: each on both walls (`(axis, r, k)`
+/// about the vertical axis through `axis`), their ends at the heights `ends`.
+fn on_both_walls(
+    name: &str,
+    a: &dyn Fn(Sense) -> Side,
+    b: &dyn Fn(Sense) -> Side,
+    walls: [([f64; 3], f64, f64); 2],
+    ends: [f64; 2],
+) {
+    let tol = 1e-6;
+    for got in each_order(a, b, tol) {
+        let (curves, points) = pieces(name, got);
+        assert!(points.is_empty(), "{name}: {points:?}");
+        assert!(!curves.is_empty(), "{name}: no curve");
+        let mut zs = Vec::new();
+        for c in &curves {
+            assert_eq!(c.contact, Contact::Transversal, "{name}");
+            for q in samples(c, 32) {
+                for (axis, r, k) in walls {
+                    let off = off_wall(q, axis, r, k);
+                    assert!(off <= 1e-9, "{name}: {q:?} off {off}");
+                }
+                zs.push(q.z);
+            }
+        }
+        let lo = zs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (lo - ends[0]).abs() <= 1e-6 && (hi - ends[1]).abs() <= 1e-6,
+            "{name}: heights {lo} to {hi}"
+        );
+    }
+}
+
+/// The pin's #24197 (case `7770`, the disc-rim chamfer across a hole-rim chamfer): the hole's
+/// chamfer cone `r 1 + z` about `(35, 0)` and the rim's `r 54 - z` about the z axis, both
+/// over `z` 4 to 10, axes parallel and walls at 45 degrees either way. They meet in one
+/// conic, `a`'s section by the plane their equations differ by: its foot at `(45, 0, 9)`,
+/// where `35 + (z + 1) = 54 - z`, and its ends on the rim at `z = 10`. The closed form had
+/// answered `General` and the general method found no crossing.
+#[test]
+fn cones_with_parallel_axes_sloping_alike_meet_in_a_conic() {
+    let q = FRAC_PI_4;
+    let hole = |s: Sense| cone(up(p(35.0, 0.0, 0.0), s), 1.0, q, s, TURN, [4.0, 10.0]);
+    let rim = |s: Sense| cone(up(p(0.0, 0.0, 0.0), s), 54.0, -q, s, TURN, [4.0, 10.0]);
+    on_both_walls(
+        "crossed chamfers",
+        &hole,
+        &rim,
+        [([35.0, 0.0, 0.0], 1.0, 1.0), ([0.0, 0.0, 0.0], 54.0, -1.0)],
+        [9.0, 10.0],
+    );
+    // Sloping the same way: a cone `r 1 + z` about the z axis and one `r 1.5 + z` a unit
+    // off it, over `z` 0 to 5; they meet where `2 x - 1 = (1 + z)^2 - (1.5 + z)^2`, the
+    // plane `x = -(0.25 + z) / 2`, which cuts both walls at every height from 0 to 5.
+    let a = |s: Sense| cone(up(p(0.0, 0.0, 0.0), s), 1.0, q, s, TURN, [0.0, 5.0]);
+    let b = |s: Sense| cone(up(p(1.0, 0.0, 0.0), s), 1.5, q, s, TURN, [0.0, 5.0]);
+    on_both_walls(
+        "nested cones",
+        &a,
+        &b,
+        [([0.0, 0.0, 0.0], 1.0, 1.0), ([1.0, 0.0, 0.0], 1.5, 1.0)],
+        [0.0, 5.0],
+    );
+}
+
+/// Tilted or resloped past the tolerance, the pair is no longer one conic: `General`.
+#[test]
+fn cones_sloping_alike_past_the_tolerance_are_general() {
+    let q = FRAC_PI_4;
+    let hole = |s: Sense| cone(up(p(35.0, 0.0, 0.0), s), 1.0, q, s, TURN, [4.0, 10.0]);
+    let steeper = |s: Sense| {
+        cone(
+            up(p(0.0, 0.0, 0.0), s),
+            54.0,
+            -q - 1e-4,
+            s,
+            TURN,
+            [4.0, 10.0],
+        )
+    };
+    for got in each_order(&hole, &steeper, 1e-6) {
+        assert!(got.as_solved().is_none(), "{got:?}");
+    }
+}
