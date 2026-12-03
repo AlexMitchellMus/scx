@@ -59,7 +59,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{
     CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, SpanBound,
-    SpanCertificate, fit_within_by,
+    SpanCertificate, fit_within_by, fit_within_most_by,
 };
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -418,16 +418,18 @@ pub fn spline_pcurve(
     let fitted = match (surface, surface.chart()) {
         (_, Some(chart)) => {
             let source = UvSource::new(curve, surface, chart, over, tol)?;
-            fit_by_pieces(&source, kinks, &fit_aim, &mut gap, budget, stop)?
+            let may = !kinks.is_empty();
+            fit_by_pieces(&source, may, || Ok(kinks), &fit_aim, &mut gap, budget, stop)?
         }
         (Surface::Nurbs(n), None) => {
             let source = InverseSource::new(curve, surface, n.domain(), over, tol, budget, stop)?;
-            let fitted = source
-                .kinks(n, aim.degree)
-                .and_then(|on_face| {
-                    let kinks = kinks.into_iter().chain(on_face).collect();
-                    fit_by_pieces(&source, kinks, &fit_aim, &mut gap, budget, stop)
-                });
+            let lines = InverseSource::lines(n, &source.period, aim.degree);
+            let may = !kinks.is_empty() || lines.iter().any(|l| !l.is_empty());
+            let all = || {
+                let on_face = source.kinks(n, &lines)?;
+                Ok(kinks.into_iter().chain(on_face).collect())
+            };
+            let fitted = fit_by_pieces(&source, may, all, &fit_aim, &mut gap, budget, stop);
             // The inversions' work, charged once the fit is made (its samples cannot
             // charge the caller's budget as they go).
             let (fault, used) = source.finish();
@@ -471,8 +473,7 @@ fn curve_kinks(curve: &Curve, over: Extent1d, p: usize) -> Vec<f64> {
     let kv = n.knot_vector();
     let mut out: Vec<f64> = Vec::new();
     for &k in n.knots() {
-        if lo < k && k < hi && out.last() != Some(&k) && n.degree() + 1 < kv.multiplicity(k) + p
-        {
+        if lo < k && k < hi && out.last() != Some(&k) && n.degree() + 1 < kv.multiplicity(k) + p {
             out.push(k);
         }
     }
@@ -500,8 +501,10 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
     }
 }
 
-/// [`fit_within_by`] of `source`, cut first at `kinks`: each piece between two is fitted on
-/// its own and the fits joined end to end, C0 at each kink (a knot of multiplicity `p`). A
+/// [`fit_within_by`] of `source`, cut first at its kinks where it `may` have any. The whole
+/// interval is fitted with one span first, and returned where that is within the aim (the
+/// search's own first round). Otherwise the `kinks` are found, and each piece between two is
+/// fitted on its own and the fits joined end to end, C0 at each kink (a knot of multiplicity `p`). A
 /// fit `C^(p-1)` across a point where the uv is less smooth needs ever shorter spans about
 /// it, each halving one more round of the whole search; between kinks the uv is smooth and
 /// takes few. Both pieces at a kink hold the source's one point there, so the joined curve
@@ -513,12 +516,23 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 /// whole interval is fitted at once instead.
 fn fit_by_pieces<S: CurveFn<2>>(
     source: &S,
-    mut kinks: Vec<f64>,
+    may: bool,
+    kinks: impl FnOnce() -> Result<Vec<f64>, PcurveFitError>,
     aim: &FitAim<2>,
     gap: &mut EdgeGap<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<2>, PcurveFitError> {
+    if !may {
+        return fit_within_by(source, aim, gap, budget, stop);
+    }
+    // The whole interval's first round, one span: where it is within the aim the search
+    // would end there too, so no kink is looked for.
+    let one = fit_within_most_by(source, aim, aim.degree + 1, gap, budget, stop)?;
+    if one.ended == Ended::Within {
+        return Ok(one);
+    }
+    let mut kinks = kinks()?;
     let over = source.domain();
     let (lo, hi) = (over.min(), over.max());
     let room = KINK_ROOM * (hi - lo);
@@ -535,7 +549,10 @@ fn fit_by_pieces<S: CurveFn<2>>(
     }
     let mut whole: Option<Fitted<2>> = None;
     for w in ends.windows(2) {
-        let (&[a, b], Some(piece_over)) = (w, Extent1d::new(w[0], w[1])) else {
+        let &[a, b] = w else {
+            continue;
+        };
+        let Some(piece_over) = Extent1d::new(a, b) else {
             return Err(PcurveFitError::Defect {
                 reason: "the kinks kept increase strictly",
             });
@@ -1066,16 +1083,11 @@ impl<'a> InverseSource<'a> {
         Ok(())
     }
 
-    /// The parameters at which the walk crosses a line of the face less smooth than a fit of
-    /// degree `p` (`C^(p-1)`): an interior knot of multiplicity `m` on degree `q` with
-    /// `q - m < p - 1`, and in a direction with a period, the seam (taken as not smooth). A
-    /// lifted coordinate meets the line's copies a period apart. Each crossing is found by
-    /// halving between the walk's last samples off every line on either side, to the
-    /// parameter's rounding: a crossing is where the fit is cut, never what it is certified
-    /// by, so one missed (a line touched or crossed twice between samples) costs only spans.
-    fn kinks(&self, n: &NurbsSurface<3>, p: usize) -> Result<Vec<f64>, PcurveFitError> {
-        let mut out = Vec::new();
-        for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+    /// The lines of the face, in `u` and in `v`, less smooth than a fit of degree `p`
+    /// (`C^(p-1)`): an interior knot of multiplicity `m` on degree `q` with `q - m < p - 1`,
+    /// and in a direction with a period, the seam (taken as not smooth).
+    fn lines(n: &NurbsSurface<3>, period: &[Option<f64>; 2], p: usize) -> [Vec<f64>; 2] {
+        [ParamAxis::U, ParamAxis::V].map(|axis| {
             let kv = n.knot_vector(axis);
             let d = kv.domain();
             let mut lines: Vec<f64> = Vec::new();
@@ -1088,13 +1100,35 @@ impl<'a> InverseSource<'a> {
                     lines.push(x);
                 }
             }
-            let period = self.period.get(k).copied().flatten();
-            if period.is_some() {
+            let k = usize::from(axis == ParamAxis::V);
+            if period.get(k).copied().flatten().is_some() {
                 lines.push(d.min());
             }
+            lines
+        })
+    }
+
+    /// The parameters at which the walk crosses one of the face's `lines` ([`Self::lines`]).
+    /// A lifted coordinate meets the line's copies a period apart. Each crossing is found by
+    /// halving between the walk's last samples off every line on either side, to the
+    /// parameter's rounding: a crossing is where the fit is cut, never what it is certified
+    /// by, so one missed (a line touched or crossed twice between samples) costs only spans.
+    fn kinks(
+        &self,
+        n: &NurbsSurface<3>,
+        lines: &[Vec<f64>; 2],
+    ) -> Result<Vec<f64>, PcurveFitError> {
+        let mut out = Vec::new();
+        for (k, (axis, lines)) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .zip(lines)
+            .enumerate()
+        {
             if lines.is_empty() {
                 continue;
             }
+            let d = n.knot_vector(axis).domain();
+            let period = self.period.get(k).copied().flatten();
             let of = |uv: Point2| if k == 0 { uv.x } else { uv.y };
             // The copy of a line nearest `x`.
             let copy = |line: f64, x: f64| period.map_or(line, |per| nearest(line, x, per));
@@ -1110,7 +1144,7 @@ impl<'a> InverseSource<'a> {
                 }
                 if let Some((t0, x0)) = last {
                     let (a, b) = (x0.min(x), x0.max(x));
-                    for &line in &lines {
+                    for &line in lines {
                         let mut v = copy(line, a);
                         if v < a {
                             v += period.unwrap_or(f64::INFINITY);
