@@ -602,6 +602,10 @@ impl Points {
 
     /// Takes out the points marked in `gone`, none of them a segment's end.
     fn drop(&mut self, gone: &[bool]) -> Option<()> {
+        fn keep<T>(v: &mut Vec<T>, gone: &[bool]) {
+            let mut g = gone.iter();
+            v.retain(|_| !g.next().copied().unwrap_or(false));
+        }
         let mut at = Vec::with_capacity(gone.len());
         let mut kept = 0u32;
         for &g in gone {
@@ -610,10 +614,6 @@ impl Points {
         }
         for i in self.segments.iter_mut().flatten() {
             *i = *at.get(*i as usize)?;
-        }
-        fn keep<T>(v: &mut Vec<T>, gone: &[bool]) {
-            let mut g = gone.iter();
-            v.retain(|_| !g.next().copied().unwrap_or(false));
         }
         keep(&mut self.uv, gone);
         keep(&mut self.at, gone);
