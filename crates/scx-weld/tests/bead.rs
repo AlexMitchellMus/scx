@@ -12,8 +12,14 @@
 //! - the sagitta bounds: [`sagitta_past_its_bound_names_the_fit`];
 //! - the leg past the face: [`leg_past_the_face_names_its_room`] (exact room 40, where the
 //!   pin's halving gave about 40 less its tolerance);
-//! - outside and tangent edges, the curved joint, the obtuse toe, a leg below the
+//! - outside and tangent edges, an outside curved joint, the obtuse toe, a leg below the
 //!   resolution, unequal legs along the picked face: one test each below.
+//!
+//! The pin's foot blend (#15129) along a curved joint, row `LP1a`: a rod standing in a plate,
+//! the bead round its foot, against Pappus's volume of the section turned about the rod's
+//! axis ([`rod_bead_is_the_section_turned_about_the_axis`]), its sagitta bound
+//! ([`rod_bead_sagitta_past_its_bound_names_the_fit`]) and the legs it takes
+//! ([`rod_bead_takes_two_distances`]).
 //! - "the body is left unchanged": the signature takes `&Brep`; no test is needed.
 
 #![allow(
@@ -32,6 +38,7 @@ use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -203,16 +210,24 @@ fn square_flat_bead_is_the_right_triangle() {
     let c = corner(FRAC_PI_2);
     let b = built(&c, legs(5.0, 5.0), Crown::Flat);
     close(volume(&b.done.body), 12.5 * LENGTH, 1e-9);
-    close(b.section.area(), 12.5, 1e-14);
-    close(b.section.chord(), f64::sqrt(50.0), 1e-14);
+    close(b.section.unwrap().area(), 12.5, 1e-14);
+    close(b.section.unwrap().chord(), f64::sqrt(50.0), 1e-14);
     for z in [0.0, LENGTH] {
-        on_plane(&b.done.body, b.faces.crown, Point3::new(5.0, 0.0, z));
-        on_plane(&b.done.body, b.faces.crown, Point3::new(0.0, 5.0, z));
-        on_plane(&b.done.body, b.faces.sides[0], Point3::new(5.0, 0.0, z));
-        on_plane(&b.done.body, b.faces.sides[1], Point3::new(0.0, 5.0, z));
+        on_plane(&b.done.body, b.faces.crowns[0], Point3::new(5.0, 0.0, z));
+        on_plane(&b.done.body, b.faces.crowns[0], Point3::new(0.0, 5.0, z));
+        on_plane(&b.done.body, b.faces.sides[0][0], Point3::new(5.0, 0.0, z));
+        on_plane(&b.done.body, b.faces.sides[1][0], Point3::new(0.0, 5.0, z));
     }
-    on_plane(&b.done.body, b.faces.ends[0], Point3::new(1.0, 1.0, 0.0));
-    on_plane(&b.done.body, b.faces.ends[1], Point3::new(1.0, 1.0, LENGTH));
+    on_plane(
+        &b.done.body,
+        b.faces.ends.unwrap()[0],
+        Point3::new(1.0, 1.0, 0.0),
+    );
+    on_plane(
+        &b.done.body,
+        b.faces.ends.unwrap()[1],
+        Point3::new(1.0, 1.0, LENGTH),
+    );
     assert!(b.done.report.work > 0);
 }
 
@@ -220,7 +235,7 @@ fn square_flat_bead_is_the_right_triangle() {
 fn sixty_degree_chord_bead_is_equilateral() {
     let c = corner(FRAC_PI_3);
     let b = built(&c, Legs::Chord(mm(6.0)), Crown::Flat);
-    for leg in b.section.legs() {
+    for leg in b.section.unwrap().legs() {
         close(leg.mm(), 6.0, 1e-14);
     }
     let area = f64::sqrt(3.0) / 4.0 * 36.0;
@@ -237,7 +252,7 @@ fn convex_crown_is_the_cylinder_through_both_toes() {
     // back from it.
     let k = (1.0 - r) / f64::sqrt(2.0);
     let centre = Point3::new(2.5 + k, 2.5 + k, 0.0);
-    let Surface::Cylinder(cyl) = b.done.body.face(b.faces.crown).unwrap().surface() else {
+    let Surface::Cylinder(cyl) = b.done.body.face(b.faces.crowns[0]).unwrap().surface() else {
         panic!("the crown is a cylinder")
     };
     close(cyl.radius().mm(), r, 1e-12);
@@ -250,7 +265,7 @@ fn convex_crown_is_the_cylinder_through_both_toes() {
         close(fmath::hypot(d.x, d.y), r, 1e-12);
     }
     let area = 12.5 + 0.5 * r * r * (turn - fmath::sin(turn));
-    close(b.section.area(), area, 1e-13);
+    close(b.section.unwrap().area(), area, 1e-13);
     close(volume(&b.done.body), area * LENGTH, 1e-9);
 }
 
@@ -262,7 +277,7 @@ fn concave_crown_takes_the_segment_away() {
     let area = 12.5 - 0.5 * r * r * (turn - fmath::sin(turn));
     close(volume(&b.done.body), area * LENGTH, 1e-9);
     assert!(matches!(
-        b.done.body.face(b.faces.crown).unwrap().surface(),
+        b.done.body.face(b.faces.crowns[0]).unwrap().surface(),
         Surface::Cylinder(_)
     ));
 }
@@ -280,7 +295,7 @@ fn distance_angle_legs_follow_the_law_of_sines() {
     );
     // The toe angle 30° on the floor's leg 6 in a right corner: the wall's leg 6 tan 30°.
     let d2 = 6.0 * fmath::tan(FRAC_PI_6);
-    close(b.section.legs()[1].mm(), d2, 1e-14);
+    close(b.section.unwrap().legs()[1].mm(), d2, 1e-14);
     close(volume(&b.done.body), 0.5 * 6.0 * d2 * LENGTH, 1e-9);
 }
 
@@ -292,8 +307,8 @@ fn unequal_legs_run_along_the_picked_face() {
         ..joint(&c, legs(8.0, 3.0))
     };
     let b = run(&c.body, j, Crown::Flat).unwrap();
-    on_plane(&b.done.body, b.faces.crown, Point3::new(0.0, 8.0, 1.0));
-    on_plane(&b.done.body, b.faces.crown, Point3::new(3.0, 0.0, 1.0));
+    on_plane(&b.done.body, b.faces.crowns[0], Point3::new(0.0, 8.0, 1.0));
+    on_plane(&b.done.body, b.faces.crowns[0], Point3::new(3.0, 0.0, 1.0));
     close(volume(&b.done.body), 12.0 * LENGTH, 1e-9);
 }
 
@@ -357,8 +372,8 @@ fn outside_and_tangent_edges_are_refused() {
 }
 
 #[test]
-fn curved_joint_is_unsupported() {
-    // A half disc extruded: its rim edges are circles.
+fn outside_curved_joint_is_refused() {
+    // A half disc extruded: its rim edges are circles, outside corners.
     let doc = Document::default();
     let outer = vec![
         line(p(-5.0, 0.0), p(5.0, 0.0)),
@@ -398,19 +413,30 @@ fn curved_joint_is_unsupported() {
     };
     assert!(matches!(
         run(&made.body, j, Crown::Flat),
-        Err(BeadError::Unsupported(BeadUnsupported::CurvedJoint { .. }))
+        Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
     ));
 }
 
 #[test]
-fn obtuse_toe_is_unsupported() {
-    // 60°, legs 8 and 3: 3 < 8 cos 60°, so the toe on the wall is obtuse.
+fn obtuse_toe_is_built_by_the_foot() {
+    // 60°, legs 8 and 3: 3 < 8 cos 60°, so the planar crown's toe on the wall is obtuse and
+    // the foot blend lays the bead (the pin's `planar_and_foot`): its flat section is still
+    // the triangle of the two legs, and its edges owe the foot's proofs.
     let c = corner(FRAC_PI_3);
-    let err = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap_err();
-    let BeadError::Unsupported(BeadUnsupported::ObtuseToe { toe_angles }) = err else {
-        panic!("{err:?}")
-    };
-    assert!(toe_angles[1] > FRAC_PI_2);
+    let b = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap();
+    assert!(b.section.is_none());
+    assert_solid(&b.done.body);
+    let area = 0.5 * 8.0 * 3.0 * fmath::sin(FRAC_PI_3);
+    close(volume(&b.done.body), area * LENGTH, 1e-6);
+    assert!(
+        b.done
+            .body
+            .edges()
+            .any(|e| e.accuracy().is_some_and(|r| r.basis
+                == Basis::Sampled {
+                    owed: Owed::FootNet
+                }))
+    );
 }
 
 #[test]
@@ -457,4 +483,191 @@ fn along_off_the_edge_is_refused() {
         run(&c.body, j, Crown::Flat),
         Err(BeadError::Refused(BeadRefusal::AlongNotOnEdge { .. }))
     ));
+}
+
+/// The rod's radius, and the legs along the plate (outward) and up the rod.
+const ROD: f64 = 10.0;
+const ON_PLATE: f64 = 3.0;
+const UP_ROD: f64 = 4.0;
+
+/// A rod of radius [`ROD`] about the z axis standing in a 60 square plate whose top is
+/// z = 0, and the joint between them, the circle of radius [`ROD`] at z = 0.
+fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let plate = {
+        let r = [
+            p(-30.0, -30.0),
+            p(30.0, -30.0),
+            p(30.0, 30.0),
+            p(-30.0, 30.0),
+        ];
+        let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(-10.0), Length::ZERO),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let rod = {
+        let arc = |a: Point2, b: Point2| Segment::Arc {
+            centre: p(0.0, 0.0),
+            start: a,
+            end: b,
+            sense: Sense::Forward,
+        };
+        let outer = vec![
+            arc(p(ROD, 0.0), p(-ROD, 0.0)),
+            arc(p(-ROD, 0.0), p(ROD, 0.0)),
+        ];
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(&region, &Frame::WORLD, Span::new(mm(-5.0), mm(20.0)), &doc)
+            .unwrap()
+            .body
+    };
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&plate, &rod, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let joint = body
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && [e.start().point(), e.end().point()]
+                .iter()
+                .all(|q| q.z.abs() < 1e-9 && (fmath::hypot(q.x, q.y) - ROD).abs() < 1e-9)
+        })
+        .unwrap();
+    let plate_top = joint
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let joint = joint.id();
+    (body, joint, plate_top)
+}
+
+fn rod_joint(edge: EdgeId, plate: FaceId, legs: Legs) -> Joint {
+    Joint {
+        edge,
+        legs,
+        along: Some(plate),
+    }
+}
+
+/// The section in the (r, z) half plane: the triangle on the plate's toe `(R + z1, 0)`, the
+/// rod's toe `(R, z2)` and the joint `(R, 0)`, with the crown's circular segment over the
+/// chord added (convex) or taken away (concave). Pappus: the volume is the area times the
+/// turn of its centroid, `2π r̄ A`.
+fn turned_volume(sagitta: f64) -> f64 {
+    let (z1, z2) = (ON_PLATE, UP_ROD);
+    let triangle = 0.5 * z1 * z2;
+    let mut moment = triangle * (ROD + z1 / 3.0);
+    if sagitta != 0.0 {
+        let h = sagitta.abs();
+        let chord = fmath::hypot(z1, z2);
+        let (r, turn) = arc(chord, h);
+        let segment = 0.5 * r * r * (turn - fmath::sin(turn));
+        // the segment's centroid lies from the chord's middle along the chord's normal
+        // away from the joint, at `d - (r - h)`, `d` its distance from the arc's centre
+        let d =
+            4.0 * r * fmath::powi(fmath::sin(0.5 * turn), 3) / (3.0 * (turn - fmath::sin(turn)));
+        let off = d - (r - h);
+        // the unit normal away from the joint in (r, z): along (z2, z1) / chord
+        let mid_r = ROD + 0.5 * z1;
+        let sign = sagitta.signum();
+        moment += sign * segment * (mid_r + sign * off * z2 / chord);
+    }
+    2.0 * PI * moment
+}
+
+#[test]
+fn rod_bead_is_the_section_turned_about_the_axis() {
+    let (body, edge, plate) = rod_on_plate();
+    for crown in [Crown::Flat, Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
+        let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let b = run(&body, j, crown).unwrap();
+        assert_solid(&b.done.body);
+        let sagitta = match crown {
+            Crown::Flat => 0.0,
+            Crown::Convex(h) => h.mm(),
+            Crown::Concave(h) => -h.mm(),
+        };
+        // the net holds to 0.01 mm at samples; its volume is within 2e-4 here
+        close(volume(&b.done.body), turned_volume(sagitta), 5e-4);
+        assert_eq!(b.faces.crowns.len(), 4, "a ring in four segments");
+        assert_eq!(b.faces.sides[0].len(), 4);
+        assert!(b.faces.ends.is_none());
+        assert!(b.section.is_none());
+        for &f in &b.faces.sides[0] {
+            assert!(matches!(
+                b.done.body.face(f).unwrap().surface(),
+                Surface::Plane(_)
+            ));
+        }
+        for &f in &b.faces.sides[1] {
+            assert!(matches!(
+                b.done.body.face(f).unwrap().surface(),
+                Surface::Cylinder(_)
+            ));
+        }
+        assert!(b.done.report.work > 0);
+    }
+}
+
+#[test]
+fn rod_bead_sagitta_past_its_bound_names_the_fit() {
+    let (body, edge, plate) = rod_on_plate();
+    // the chord (-3, 4) in (r, z): the toe angles atan(4/3) on the plate and atan(3/4) on
+    // the rod, both bounds (c / 2) tan(atan(3/4) / 2) = 2.5 / 3
+    let bound = 2.5 / 3.0;
+    for crown in [Crown::Convex as fn(Length) -> Crown, Crown::Concave] {
+        let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let err = run(&body, j, crown(mm(bound + 0.01))).unwrap_err();
+        let BeadError::Refused(BeadRefusal::BeadCutsFace { asked, fit }) = err else {
+            panic!("{err:?}")
+        };
+        close(asked.mm(), bound + 0.01, 1e-15);
+        assert!(fit.mm() < bound + 1e-12);
+        close(fit.mm(), bound, 1e-9);
+    }
+}
+
+#[test]
+fn rod_bead_takes_two_distances() {
+    let (body, edge, plate) = rod_on_plate();
+    let j = rod_joint(
+        edge,
+        plate,
+        Legs::DistanceAngle {
+            distance: mm(ON_PLATE),
+            angle: FRAC_PI_6,
+        },
+    );
+    assert!(matches!(
+        run(&body, j, Crown::Flat),
+        Err(BeadError::Unsupported(BeadUnsupported::CurvedJoint { .. }))
+    ));
+    // a leg past the rod's top: no toe there
+    let j = rod_joint(edge, plate, legs(ON_PLATE, 25.0));
+    let err = run(&body, j, Crown::Flat).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BeadError::Refused(BeadRefusal::NoToe { .. } | BeadRefusal::ToeOffFace { .. })
+        ),
+        "{err:?}"
+    );
 }

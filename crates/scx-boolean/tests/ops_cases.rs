@@ -18,7 +18,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean, boolean_all};
 use scx_brep::Brep;
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -429,6 +429,55 @@ fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
 // Every union was `NonManifold` before BO31b: each wall is slit along the line.
 const TWO_REFUSED: [&str; 0] = [];
 
+/// Two equal cylinders of radius 5 along z from -30 to 30, at x = 26 and x = 36 - eps, so that
+/// they overlap by eps, united (the pin's #23685). Up to the contact tolerance (1e-5) the walls
+/// touch along one line and the coplanar caps' rims at one point: the union is the two solids
+/// touching along the line, of the two volumes 2 pi 5^2 60 (the lens they share is under
+/// 6e-6 mm^3). Each pair is run with both seams on the touching line (frame x along +x and -x),
+/// one on it (both along +x, the pin's frames) and both off it (along +y), in both orders.
+#[test]
+fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
+    let want = 2.0 * PI * 25.0 * 60.0;
+    let mut log = Log::default();
+    for eps in [1e-7, 5e-6, 1e-5] {
+        for (seam, (xa, xb)) in [
+            ("on", ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0])),
+            ("one", ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
+            ("off", ([0.0, 1.0, 0.0], [0.0, 1.0, 0.0])),
+        ] {
+            let a = cyl_on(&frame([26.0, 0.0, -30.0], [0.0, 0.0, 1.0], xa), 5.0, 60.0);
+            let b = cyl_on(
+                &frame([36.0 - eps, 0.0, -30.0], [0.0, 0.0, 1.0], xb),
+                5.0,
+                60.0,
+            );
+            for (order, (p, q)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let label = format!("eps {eps} seam {seam} order {order}");
+                if let Some(u) = log.ans(&label, p, q, BooleanOp::Union) {
+                    proved(&u, &label);
+                    assert_eq!(solids(&u), 2, "{label}");
+                    let v = volume(&u);
+                    assert!(near(v, want), "{label}: {v}, closed form {want}");
+                }
+            }
+        }
+    }
+    log.expect_known(&[], &OVERLAP_OPEN);
+}
+
+/// At the tolerance itself the pin reads a point on a loop's edge within the tolerance plus a
+/// rounding of the copies (`zone_reach_3d`); scx's contact reads stop at the tolerance, so the
+/// rims' meeting is read as two crossings there and the span is loose (PF46, open: a rounding
+/// read at one site alone parts it from the others at exactly the tolerance).
+const OVERLAP_OPEN: [(&str, &str); 6] = [
+    ("eps 0.00001 seam on order 0 Union", "LooseSpan"),
+    ("eps 0.00001 seam on order 1 Union", "LooseSpan"),
+    ("eps 0.00001 seam one order 0 Union", "LooseSpan"),
+    ("eps 0.00001 seam one order 1 Union", "LooseSpan"),
+    ("eps 0.00001 seam off order 0 Union", "LooseSpan"),
+    ("eps 0.00001 seam off order 1 Union", "LooseSpan"),
+];
+
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
 /// Up to the contact tolerance (1e-5) the two solids touch along the line; past it (2e-5) they
 /// are one solid less a sliver of (4/3) sqrt(2 r) d^1.5 per unit length, which the volume check
@@ -531,8 +580,10 @@ fn lens_area(r: f64, d: f64) -> f64 {
 /// cut is one valid solid of the plate less the holes' union, whose volume is the holes' areas
 /// less the lens they share (nothing shared up to eps = 0), in either order, up to the contact
 /// tolerance (1e-5) and past the walls' crossing (2e-5). Between the two (1.5e-5) the cut may be
-/// refused but is never a valid solid of another volume. The two cylinders unite to two solids
-/// touching along the line.
+/// refused but is never a valid solid of another volume. At eps = -1e-9 the holes stand a wall
+/// of 1e-9 apart, thinner than the resolution: the second cut is refused as
+/// `ThinnerThanResolution` (PF506), never pinched to an edge of four fins. The two cylinders
+/// unite to two solids touching along the line.
 fn parallel_holes_a_hair_less_than_tangent_cut_as_touching_cases(strict: bool) {
     let plate = || blk([0.0; 3], [20.0, 20.0, 10.0]);
     let hole = |y: f64| cyl([10.0, y, -1.0], 2.5, 12.0);
@@ -553,6 +604,16 @@ fn parallel_holes_a_hair_less_than_tangent_cut_as_touching_cases(strict: bool) {
         let want = 4000.0 - (2.0 * PI * r * r - lens(eps)) * 10.0;
         for (y1, y2) in [(10.0, 5.0 + eps), (5.0 + eps, 10.0)] {
             let label = format!("eps {eps}, holes {y1} {y2}");
+            if eps < 0.0 {
+                let first = go(&plate(), &hole(y1), BooleanOp::Subtract);
+                match run(&first, &hole(y2), BooleanOp::Subtract) {
+                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                        ..
+                    })) => {}
+                    other => panic!("{label}: {other:?}"),
+                }
+                continue;
+            }
             if let Some(c) = cut_twice(&label, &hole(y1), &hole(y2)) {
                 one_solid_of(&c, want, &label);
             }
@@ -1665,7 +1726,6 @@ fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
     // no longer snaps and the general path does not yet resolve (1e-5 to 2e-5).
     log.expect(
         &[
-            "d 0.000005, seam [0.0, 0.0, 1.0] Subtract: no_exact_pcurve",
             "d 0.00001, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
             "d 0.000015, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
             "d 0.00002, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
@@ -1675,7 +1735,7 @@ fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
     );
 }
 
-/// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: under
+/// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: up to
 /// the tolerance they touch (two solids, the closed form within the tolerance band), beyond
 /// it one solid less their lens.
 #[test]
@@ -1695,7 +1755,7 @@ fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refu
         if let Some(u) = log.ans(&label, &a, &b, BooleanOp::Union) {
             proved(&u, &label);
             let v = volume(&u);
-            if ov < REACH {
+            if ov <= REACH {
                 assert_eq!(solids(&u), 2, "{label}: a touch");
                 let band = REACH * area(&u);
                 assert!(
@@ -1708,8 +1768,9 @@ fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refu
             }
         }
     }
-    // At the tolerance itself the two walls' sections are fitted past the edges' reach.
-    log.expect(&["ov 0.00001 Union: no_exact_pcurve"], true);
+    // At the tolerance itself the walls touch too: the line, the tolerance off one wall, is
+    // written on it by its projection's exact form (PF46, the pin's #23685).
+    log.expect(&[], true);
 }
 
 /// Two 4 mm blocks stacked or side by side, overlapping by `ov` around the tolerance, united:

@@ -404,11 +404,33 @@ pub enum Owed {
     /// unique, where a fit is not proved within the pin's cell and span caps, and where an
     /// interval gap neither clears nor misses its allowance.
     MorphFit,
+    /// A weld bead along a curved joint (row `LP1a`, the pin's foot blend #15129,
+    /// `scx_weld::bead`): each foot is Newton's at its station, the section net is
+    /// interpolated through the stations' rows and checked at the midpoints between them,
+    /// each rung against its support at samples, and the arc's bound on the sagitta read at
+    /// the check stations. Owed: the pin's proof of the feet over each piece of the joint
+    /// (`prove_feet`), its certified chord and arc nets, and the sagitta's bound enclosed
+    /// between the stations.
+    FootNet,
+    /// How far a face rises along an axis inside a cylinder about it, or where material
+    /// comes back above a point along a direction (row `LP3-B`, the pin's `face_rise`,
+    /// `scx_bodyq::rise`): read at rays fired along the axis, at polar Newton feet, on a uv
+    /// grid and refined locally; on a NURBS or procedural face the Bézier hulls cap the
+    /// search, but the height kept is the best sampled point. Owed: a certified bound on the
+    /// face's height over the disc and on the material's gaps over the column.
+    ColumnRise,
+    /// A weld bead between two faces, of one part or two, along a curve where they meet
+    /// (row `LP3-A`, the pin's `FootBlend::of_faces`, `scx_weld::beads`): the joint is read on
+    /// both faces, each face's side of it and the inside corner at 11 stations, then built as
+    /// [`Owed::FootNet`]'s net. Owed: what `FootNet` owes, and the pin's proof that each toe's
+    /// strip lies on its face between the stations (`toes_on_bodies`) and that the rise keeps
+    /// its sign between them (`prove_rise`).
+    FacesJoint,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 36] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -442,6 +464,9 @@ impl Owed {
         Self::ChordTouch,
         Self::CoincidentRange,
         Self::MorphFit,
+        Self::FootNet,
+        Self::ColumnRise,
+        Self::FacesJoint,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -481,6 +506,9 @@ impl Owed {
             Self::ChordTouch => "ChordTouch",
             Self::CoincidentRange => "CoincidentRange",
             Self::MorphFit => "MorphFit",
+            Self::FootNet => "FootNet",
+            Self::ColumnRise => "ColumnRise",
+            Self::FacesJoint => "FacesJoint",
         }
     }
 
@@ -530,6 +558,9 @@ impl Owed {
             Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
             Self::CoincidentRange => "surface::surface::coincident_drop",
             Self::MorphFit => "deform::brep::deform_brep",
+            Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
+            Self::ColumnRise => "query::face_rise",
+            Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
         }
     }
 }
@@ -628,6 +659,7 @@ mod tests {
                     "network::",
                     "sketch::",
                     "deform::",
+                    "query::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

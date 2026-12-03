@@ -8,6 +8,7 @@ use scx_make::MakeError;
 use scx_num::budget::Exhausted;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 use scx_planar::PlanarError;
 
 /// Why no bead was made.
@@ -84,25 +85,81 @@ pub enum BeadRefusal {
         room: Length,
     },
     /// The crown's sagitta reaches past a face: `fit` is the largest that does not, the
-    /// float below the open bound.
+    /// float below the open bound (along a curved joint, the least bound read at its check
+    /// stations).
     BeadCutsFace {
         /// The sagitta asked.
         asked: Length,
         /// The largest sagitta below the bound.
         fit: Length,
     },
+    /// Along a curved joint, `face`'s surface has no point at the leg `leg` from the joint in
+    /// the plane square to it, on the face's side: the surface ends or turns back within the
+    /// leg there.
+    NoToe {
+        /// The face.
+        face: FaceId,
+        /// The leg asked on it.
+        leg: Length,
+        /// The joint's point where the toe is missing.
+        at: Point3,
+    },
+    /// Along a curved joint, the toe on `face` lies past the face's trim at `at`.
+    ToeOffFace {
+        /// The face.
+        face: FaceId,
+        /// The leg asked on it.
+        leg: Length,
+        /// The toe off the face.
+        at: Point3,
+    },
+    /// A joint between faces names a face that is not in its part.
+    NoFace {
+        /// The face asked.
+        face: FaceId,
+    },
+    /// A joint between faces names the same face of the same part twice.
+    SameFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// A joint's face has material on both sides or on neither: it has no outer side for a
+    /// bead to lie on.
+    NoOuterSide {
+        /// The face.
+        face: FaceId,
+    },
+    /// A joint between faces does not lie on `face` (off its surface, or past its trim on
+    /// both sides), or the face does not leave it on one side all along.
+    JointOffFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// The two faces of a joint between faces meet in an outside or a tangent stretch: a
+    /// bead fills an inside corner only.
+    FacesNotInsideCorner {
+        /// The faces, the first leg's first.
+        faces: [FaceId; 2],
+    },
+    /// A joint between faces has an interval that is not finite and inside its curve's
+    /// domain, or its curve has no tangent along it.
+    JointCurve,
 }
 
 /// What this build does not make.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum BeadUnsupported {
-    /// The edge is not a line, or one of its faces is not a plane: the bead along a curved
-    /// joint waits on a swept section.
+    /// Legs given by an angle or a chord along a curved joint: they name a leg only where
+    /// the wedge is one all along the joint, so a curved joint takes
+    /// [`crate::Legs::Distances`].
     CurvedJoint {
         /// The edge.
         edge: EdgeId,
     },
+    /// Legs given by an angle or a chord along a joint between faces: a joint between faces
+    /// takes [`crate::Legs::Distances`], as a curved joint does.
+    FacesLegs,
     /// The legs leave a toe angle at or past a right angle (the section's offsets are not
     /// both positive), kept from the pin's refusal (see the crate docs).
     ObtuseToe {
@@ -117,6 +174,36 @@ pub enum BeadUnsupported {
         /// The trim edge.
         edge: EdgeId,
     },
+    /// Along a curved joint, an arc crown on `face`, whose surface's section is not proved to
+    /// stay clear of the arc by the bound at its toe: a surface other than a plane, or the
+    /// outside of a cylinder, a cone or a sphere, or a plane the other toe does not rise off.
+    ArcOnSupport {
+        /// The face.
+        face: FaceId,
+    },
+    /// Along a curved joint, the toe on `face` was not found: Newton on its two equations
+    /// ended at `residual` (mm) after a last step of `step`, above `tolerance`.
+    FootNotConverged {
+        /// The face.
+        face: FaceId,
+        /// The last residual, mm.
+        residual: f64,
+        /// The last step in the surface's parameters.
+        step: f64,
+        /// The tolerance asked, mm.
+        tolerance: f64,
+    },
+    /// Along a curved joint, the section net (or a rung, its toes along a curved face) still
+    /// misses its stations' sections (or the surface) by `reached` (mm, above `asked`) after
+    /// its last doubling of the stations.
+    NetPastCap {
+        /// The fit asked, mm.
+        asked: f64,
+        /// The worst miss sampled at the last round, mm.
+        reached: f64,
+        /// The stations (or the rung's toes) of the last round.
+        stations: usize,
+    },
 }
 
 /// The constructor's own fault.
@@ -129,13 +216,19 @@ pub enum BeadDefect {
     Build(MakeError),
     /// No frame along the checked edge.
     Frame,
+    /// Along a curved joint, a station's root did not place on a support, or a support's
+    /// normal is not defined there.
+    Station,
+    /// Along a curved joint, the interpolation of the section net, a side or a rung refused
+    /// its checked stations.
+    Net,
 }
 
 /// A joint of a [`crate::beads`] call that has no bead, and why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JointFailure {
-    /// The joint's edge.
-    pub edge: EdgeId,
+    /// The joint's index in the call.
+    pub joint: usize,
     /// Why [`crate::bead`] made none.
     pub error: BeadError,
 }
@@ -196,11 +289,23 @@ impl BeadError {
                 BeadRefusal::Crown { .. } => "crown",
                 BeadRefusal::LegPastFace { .. } => "leg_past_face",
                 BeadRefusal::BeadCutsFace { .. } => "bead_cuts_face",
+                BeadRefusal::NoToe { .. } => "no_toe",
+                BeadRefusal::ToeOffFace { .. } => "toe_off_face",
+                BeadRefusal::NoFace { .. } => "no_face",
+                BeadRefusal::SameFace { .. } => "same_face",
+                BeadRefusal::NoOuterSide { .. } => "no_outer_side",
+                BeadRefusal::JointOffFace { .. } => "joint_off_face",
+                BeadRefusal::FacesNotInsideCorner { .. } => "faces_not_inside_corner",
+                BeadRefusal::JointCurve => "joint_curve",
             },
             Self::Unsupported(u) => match u {
                 BeadUnsupported::CurvedJoint { .. } => "curved_joint",
+                BeadUnsupported::FacesLegs => "faces_legs",
                 BeadUnsupported::ObtuseToe { .. } => "obtuse_toe",
                 BeadUnsupported::TrimKind { .. } => "trim_kind",
+                BeadUnsupported::ArcOnSupport { .. } => "arc_on_support",
+                BeadUnsupported::FootNotConverged { .. } => "foot_not_converged",
+                BeadUnsupported::NetPastCap { .. } => "net_past_cap",
             },
             Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
@@ -208,6 +313,8 @@ impl BeadError {
                 BeadDefect::Section(_) => "section",
                 BeadDefect::Build(_) => "build",
                 BeadDefect::Frame => "frame",
+                BeadDefect::Station => "station",
+                BeadDefect::Net => "net",
             },
         }
     }
@@ -257,19 +364,82 @@ impl fmt::Display for BeadError {
                     asked.mm(),
                     fit.mm()
                 ),
+                BeadRefusal::NoToe { face, leg, at } => write!(
+                    f,
+                    "{face:?} has no toe at the leg {} mm from the joint at ({}, {}, {})",
+                    leg.mm(),
+                    at.x,
+                    at.y,
+                    at.z
+                ),
+                BeadRefusal::ToeOffFace { face, leg, at } => write!(
+                    f,
+                    "the toe at the leg {} mm lies past the trim of {face:?} at ({}, {}, {})",
+                    leg.mm(),
+                    at.x,
+                    at.y,
+                    at.z
+                ),
+                BeadRefusal::NoFace { face } => write!(f, "{face:?} is not in its part"),
+                BeadRefusal::SameFace { face } => {
+                    write!(f, "{face:?} is named twice; a joint lies between two faces")
+                }
+                BeadRefusal::NoOuterSide { face } => {
+                    write!(
+                        f,
+                        "{face:?} has no outer side (material on both or neither)"
+                    )
+                }
+                BeadRefusal::JointOffFace { face } => {
+                    write!(f, "the joint does not run along {face:?} on one side of it")
+                }
+                BeadRefusal::FacesNotInsideCorner { faces } => write!(
+                    f,
+                    "{:?} and {:?} meet in an outside or a tangent stretch; a bead fills an inside corner",
+                    faces[0], faces[1]
+                ),
+                BeadRefusal::JointCurve => write!(
+                    f,
+                    "the joint's interval is not inside its curve, or the curve has no tangent"
+                ),
             },
             Self::Unsupported(u) => match *u {
-                BeadUnsupported::CurvedJoint { edge } => {
-                    write!(f, "{edge:?} is not a line between two planes")
-                }
+                BeadUnsupported::CurvedJoint { edge } => write!(
+                    f,
+                    "{edge:?} is curved or between curved faces; its legs are taken as distances only"
+                ),
                 BeadUnsupported::ObtuseToe { toe_angles } => write!(
                     f,
                     "a toe angle ({} or {} rad) is not acute",
                     toe_angles[0], toe_angles[1]
                 ),
+                BeadUnsupported::FacesLegs => {
+                    write!(f, "a joint between faces takes its legs as distances only")
+                }
                 BeadUnsupported::TrimKind { face, edge } => {
                     write!(f, "the trim {edge:?} of {face:?} is of a kind not read yet")
                 }
+                BeadUnsupported::ArcOnSupport { face } => write!(
+                    f,
+                    "an arc crown on {face:?} is not proved clear of its surface"
+                ),
+                BeadUnsupported::FootNotConverged {
+                    face,
+                    residual,
+                    step,
+                    tolerance,
+                } => write!(
+                    f,
+                    "the toe on {face:?} did not converge: residual {residual} mm, step {step}, tolerance {tolerance} mm"
+                ),
+                BeadUnsupported::NetPastCap {
+                    asked,
+                    reached,
+                    stations,
+                } => write!(
+                    f,
+                    "the section net misses by {reached} mm (asked {asked} mm) at {stations} stations"
+                ),
             },
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
@@ -277,6 +447,8 @@ impl fmt::Display for BeadError {
                 BeadDefect::Section(e) => write!(f, "the section: {e}"),
                 BeadDefect::Build(e) => write!(f, "the extrusion: {e}"),
                 BeadDefect::Frame => write!(f, "no frame along the edge"),
+                BeadDefect::Station => write!(f, "a station's root has no place on a support"),
+                BeadDefect::Net => write!(f, "the section net's interpolation refused"),
             },
         }
     }

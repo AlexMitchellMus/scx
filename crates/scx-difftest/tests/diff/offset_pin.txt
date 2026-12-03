@@ -1,4 +1,4 @@
-# pin 5ef0aba802002972bf4d690a70a82b026808406c driver 1db2bb8a965097ec
+# pin 08ddd4cd091612068ad3f0e72725bd553c849054 driver 1db2bb8a965097ec
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
 block-shell-in-15-open-top-no-room bceeec908548fff8 refused NoRoom
@@ -46,6 +46,8 @@ issue1502-equator-cap-shell--1-open-flat d12906ea5815027e truth 1
 issue1502-equator-cap-shell-1-open-flat eb8383a87f2f8433 truth 1
 issue1502-poles-cap-shell--1-open-flat df85942afb957842 truth 1
 issue1502-poles-cap-shell-1-open-flat 7f7b7210220b5117 truth 1
+issue25614-round-ended-plate-shell-in-0.375-open-side 8ecfb17a25f9c5aa truth 1
+issue25614-round-ended-plate-shell-in-1.5-open-side 70e7e8c41b4ebdbb truth 1
 issue460-rounded-box-r3-shell-in-2-closed f5189f57d78aedbb truth 1
 issue865-holed-plate-whole-offset-in-1.5 732c363ceb32fd1e truth 1
 issue865-two-holed-plate-whole-offset-in-1.5 36b35ae58f3a595e truth 1

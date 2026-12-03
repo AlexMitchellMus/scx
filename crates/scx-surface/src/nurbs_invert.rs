@@ -284,7 +284,7 @@ fn nearest(
 
 /// One Bezier patch: its uv rectangle, its homogeneous points with their error bounds
 /// (`(p + 1) x (q + 1)`, row `i` along `u`).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Patch {
     pub(crate) lo: Point2,
     pub(crate) hi: Point2,
@@ -359,6 +359,17 @@ fn mid(a: &Hb, b: &Hb) -> Hb {
 
 /// The control points of a Bezier curve's two halves, by de Casteljau at 1/2.
 fn halves(c: &[Hb]) -> (Vec<Hb>, Vec<Hb>) {
+    parts(c, mid)
+}
+
+/// The control points of a Bezier curve's two parts either side of the parameter `s` in
+/// `(0, 1)`, by de Casteljau at `s`.
+fn parts_at(c: &[Hb], s: f64) -> (Vec<Hb>, Vec<Hb>) {
+    parts(c, |a, b| lerp(a, b, s, 0.0, 1.0))
+}
+
+/// De Casteljau's two parts of a Bezier curve, each level's points made by `step`.
+fn parts(c: &[Hb], step: impl Fn(&Hb, &Hb) -> Hb) -> (Vec<Hb>, Vec<Hb>) {
     let mut level = c.to_vec();
     let (mut lower, mut upper) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
     while let (Some(&first), Some(&last)) = (level.first(), level.last()) {
@@ -367,7 +378,7 @@ fn halves(c: &[Hb]) -> (Vec<Hb>, Vec<Hb>) {
         level = level
             .windows(2)
             .filter_map(|w| match w {
-                [a, b] => Some(mid(a, b)),
+                [a, b] => Some(step(a, b)),
                 _ => None,
             })
             .collect();
@@ -829,7 +840,28 @@ impl Piece {
 }
 
 /// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
-pub(crate) fn halved(net: &[Hb], (du, dv): (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+    split_net(net, degrees, along_u, halves)
+}
+
+/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v` at the fraction `s` in
+/// `(0, 1)` of its rectangle.
+pub(crate) fn split_at(
+    net: &[Hb],
+    degrees: (usize, usize),
+    along_u: bool,
+    s: f64,
+) -> (Vec<Hb>, Vec<Hb>) {
+    split_net(net, degrees, along_u, |c| parts_at(c, s))
+}
+
+/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by `cut`.
+fn split_net(
+    net: &[Hb],
+    (du, dv): (usize, usize),
+    along_u: bool,
+    cut: impl Fn(&[Hb]) -> (Vec<Hb>, Vec<Hb>),
+) -> (Vec<Hb>, Vec<Hb>) {
     let (mut lower, mut upper) = (net.to_vec(), net.to_vec());
     let (lines, len) = if along_u {
         (dv + 1, du + 1)
@@ -845,7 +877,7 @@ pub(crate) fn halved(net: &[Hb], (du, dv): (usize, usize), along_u: bool) -> (Ve
             }
         };
         let c: Vec<Hb> = (0..len).filter_map(|t| net.get(idx(t)).copied()).collect();
-        let (a, b) = halves(&c);
+        let (a, b) = cut(&c);
         for (t, (x, y)) in a.into_iter().zip(b).enumerate() {
             if let (Some(l), Some(u)) = (lower.get_mut(idx(t)), upper.get_mut(idx(t))) {
                 *l = x;

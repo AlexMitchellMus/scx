@@ -66,7 +66,7 @@ use scx_num::frame::{Frame2, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::chart_check::{Verdict, certify};
@@ -380,6 +380,19 @@ pub fn pcurve_of(
         }
         return Ok(pc);
     }
+    // A circle that is a NURBS face's iso curve, a single rational quadratic arc of the
+    // face's own (the sweep of a conic): the exact angle line through that arc's map, in
+    // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
+    // before.
+    if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
+        && let Some(pc) = conic_iso(c, s, over, tol)
+        && ts.iter().zip(&points).all(|(&t, &p)| {
+            let miss = (surface.point(pc.point(t)) - p).length();
+            miss <= tol
+        })
+    {
+        return Ok(pc);
+    }
     // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
     // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
     // curve through the definition; otherwise no closed form, as before.
@@ -628,10 +641,12 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
 /// curve that is the surface's iso curve at a side of the domain drops to the exact line on
 /// that side. The iso curve keeps the surface's parameter along it, so its point at `t` is
 /// the surface point at `(f, t)`. The pin takes the curve for the iso curve when they are
-/// equal knot for knot; here, when the certified bound of their distance at every common
-/// parameter ([`scx_nurbs::deviation::distance`], which reads curves of other knots or
+/// equal knot for knot; here, when the certified bound of their distance at every parameter
+/// of `over` ([`scx_nurbs::deviation::distance_within`], which reads curves of other knots or
 /// degrees exactly) is within `tol`, on the same domain: so a side row of other knots (a
-/// straight row of a linear neighbour) is the line too. A side is tried first; then the
+/// straight row of a linear neighbour) is the line too. Only `over` is read, the part the
+/// pcurve serves (PF34: an edge on a piece of a long curve read the whole curve, each of a
+/// thread's edges the whole helix). A side is tried first; then the
 /// `f` of the surface point nearest the curve's start (an iso inside the domain, a
 /// trimmed sheet's edge), where the pin's drop takes the start's point inversion too. The
 /// inversion is on `surface` itself: for a procedural surface's net ([`procedural_iso`]) that
@@ -662,7 +677,8 @@ fn nurbs_iso(
         .collect();
     let on = |axis: ParamAxis, f: f64| {
         let iso = surface.iso(axis, f).ok()?;
-        let d = scx_nurbs::deviation::distance(&iso, curve).ok()?;
+        let d =
+            scx_nurbs::deviation::distance_within(&iso, curve, [over.min(), over.max()]).ok()?;
         (d <= tol).then(|| line(axis, f)).flatten()
     };
     for &axis in &axes {
@@ -695,6 +711,168 @@ fn nurbs_iso(
         };
         on(axis, f)
     })
+}
+
+/// A circle on a NURBS surface's iso curve that is one standard-form rational quadratic arc
+/// (weights `(1, cos(E/2), 1)` in a clamped single span, the conic a sweep gives): the exact
+/// pcurve in the circle's own angle `t`, an [`AngleLine2`] on [`Arcs::mobius`] (row `PF500`),
+/// else `None`.
+///
+/// The arc's parameter is not affine in the angle: with `psi` the angle from its middle,
+/// `tan(psi / 2) = (2 u - 1) tan(E / 4)` at `u = (s - s0) / (s1 - s0)`, so
+/// `s = centre + scale tan(psi / 2)` with `centre = (s0 + s1) / 2` and `scale = (s1 - s0) /
+/// (2 tan(E / 4))` (held as [`Arcs::mobius`]'s `span`). That is the line's map, and the other coordinate is the iso's fixed
+/// parameter.
+///
+/// The certificate is by construction and checked: the form is the standard-form arc of
+/// the circle itself over the angles of the iso's ends (so its map is exact), and the iso
+/// stands within `tol` of that arc at every common parameter, certified by
+/// [`scx_nurbs::deviation::distance`] (as [`nurbs_iso`]'s test is); the iso is then the
+/// circle with the surface's own parameter, within `tol`, and the line is its pcurve
+/// there. The interval has to lie on the arc.
+fn conic_iso(
+    circle: &Circle,
+    surface: &NurbsSurface<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    // The directions the iso runs along (the other's parameter is fixed): one rational
+    // quadratic span, three control points.
+    let runs = |axis: ParamAxis| {
+        let kv = surface.knot_vector(other(axis));
+        kv.degree() == 2 && kv.point_count() == 3
+    };
+    let axes: Vec<ParamAxis> = [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .filter(|&a| runs(a))
+        .collect();
+    if axes.is_empty() {
+        return None;
+    }
+    // The row of the net at a side of the domain (the iso curve there, a clamped end), its
+    // three points and weights.
+    let row = |axis: ParamAxis, hi: bool| -> Option<([[f64; 3]; 3], [f64; 3])> {
+        let kv = surface.knot_vector(axis);
+        if !kv.is_clamped() {
+            return None;
+        }
+        let i = if hi { kv.point_count() - 1 } else { 0 };
+        let (net, w) = (surface.points(), surface.weights()?);
+        let at = |k: usize| match axis {
+            ParamAxis::U => net.get(i, k).copied().zip(w.get(i, k).copied()),
+            ParamAxis::V => net.get(k, i).copied().zip(w.get(k, i).copied()),
+        };
+        let [(p0, w0), (p1, w1), (p2, w2)] = [at(0)?, at(1)?, at(2)?];
+        Some(([p0, p1, p2], [w0, w1, w2]))
+    };
+    let on = |axis: ParamAxis, hi: bool| {
+        let (pts, w) = row(axis, hi)?;
+        let kv = surface.knot_vector(other(axis));
+        let sides = surface.knot_vector(axis).domain();
+        let f = if hi { sides.max() } else { sides.min() };
+        arc_pcurve(circle, (&pts, &w), kv, (axis, f), over, tol)
+    };
+    for &axis in &axes {
+        match (on(axis, false), on(axis, true)) {
+            // A seam: the use's side decides, not the curve (as `nurbs_iso`).
+            (Some(_), Some(_)) => return None,
+            (Some(pc), None) | (None, Some(pc)) => return Some(pc),
+            (None, None) => {}
+        }
+    }
+    // Only a side of the domain, where the iso is a row of the net: an inner iso would
+    // need the inversion of a point, which every circle on every other quadratic net would
+    // pay to be refused.
+    None
+}
+
+/// [`conic_iso`] for the side iso curve of the control row `(points, weights)` on the knots
+/// `kv`, at `f` along `axis`.
+fn arc_pcurve(
+    circle: &Circle,
+    (pts, w): (&[[f64; 3]; 3], &[f64; 3]),
+    kv: &KnotVector,
+    (axis, f): (ParamAxis, f64),
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let [p0, _, p2] = *pts;
+    let [w0, _, w2] = *w;
+    let (s0, s1) = (kv.knots().first().copied()?, kv.knots().last().copied()?);
+    if s0 >= s1 || kv.knots().len() != 6 || kv.degree() != 2 || (w2 / w0 - 1.0).abs() > 1e-9 {
+        return None;
+    }
+    let (o, fx, sy) = (
+        circle.frame().origin(),
+        *circle.frame().x(),
+        *circle.frame().y() * circle.sense().sign(),
+    );
+    // The arc's ends stand on the circle: the cheap refusal for the rest.
+    let radius = circle.radius().mm();
+    let off = |p: [f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - o;
+        ((d.length() - radius).abs()).max(d.dot(*circle.frame().z()).abs())
+    };
+    if !(off(p0) <= tol && off(p2) <= tol) {
+        return None;
+    }
+    let at = |p: [f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - o;
+        fmath::atan2(d.dot(sy), d.dot(fx))
+    };
+    let (t0, t2) = (at(p0), at(p2));
+    // The signed angle swept from the first end to the last, `(-pi, pi]`.
+    let sweep = fmath::atan2(fmath::sin(t2 - t0), fmath::cos(t2 - t0));
+    let extent = sweep.abs();
+    if !(1e-6..PI - 1e-3).contains(&extent) {
+        return None;
+    }
+    let mid = t0 + 0.5 * sweep;
+    let half = fmath::cos(0.5 * extent);
+    let r = circle.radius().mm();
+    let on_circle = |t: f64, k: f64| -> [f64; 3] {
+        let p = o + (fx * fmath::cos(t) + sy * fmath::sin(t)) * (r * k);
+        [p.x, p.y, p.z]
+    };
+    // The circle's own standard-form arc over the iso's parameters, at the iso's weights.
+    let iso = NurbsCurve::new(kv.clone(), pts.to_vec(), Some(w.to_vec())).ok()?;
+    let reference = NurbsCurve::new(
+        kv.clone(),
+        vec![
+            on_circle(t0, 1.0),
+            on_circle(mid, 1.0 / half),
+            on_circle(t2, 1.0),
+        ],
+        Some(vec![w0, w0 * half, w0]),
+    )
+    .ok()?;
+    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
+        return None;
+    }
+    // The angle's start: whole turns so the interval's middle is nearest the arc's.
+    let at_mid = 0.5 * (over.min() + over.max());
+    let mid = mid + TAU * ((at_mid - mid) / TAU).round();
+    let slack = 1e-9;
+    let half_extent = 0.5 * extent + slack;
+    if (over.min() - mid).abs() > half_extent || (over.max() - mid).abs() > half_extent {
+        return None;
+    }
+    // The quarter arc's span the same rate would give ([`Arcs::mobius`]).
+    let span = (s1 - s0) * fmath::tan(0.125 * PI) / fmath::tan(0.25 * extent);
+    let arcs = Arcs::mobius(span).ok()?;
+    // `psi = t - mid` running along the iso, or `mid - t` against it.
+    let (start, sense) = if sweep > 0.0 {
+        (-mid, Sense::Forward)
+    } else {
+        (mid, Sense::Reversed)
+    };
+    let along = match axis {
+        ParamAxis::U => AngleAxis::V,
+        ParamAxis::V => AngleAxis::U,
+    };
+    AngleLine2::on_arc(arcs, 0.5 * (s0 + s1), along, start, sense, f)
+        .ok()
+        .map(Curve2::AngleLine)
 }
 
 /// The other parameter direction.
@@ -1448,6 +1626,70 @@ mod tests {
             .unwrap_or_else(|e| panic!("{curve:?} on {surface:?}: {e}"));
         lifts(curve, surface, &pc, over, size);
         pc
+    }
+
+    /// A circle on the iso curve of a NURBS patch that is one conic arc of a non-quarter
+    /// extent gets the exact angle line (`PF500`), whichever way the arc and the circle run
+    /// and wherever the parameter starts, and it lifts onto the circle to rounding.
+    #[test]
+    fn a_circle_on_a_conic_iso_is_an_exact_angle_line() {
+        use scx_nurbs_surface::Net;
+        let (r, z) = (10.0, 5.0);
+        for (t0, extent, rev_arc) in [
+            (0.4_f64, 1.9_f64, false),
+            (0.4, 1.9, true),
+            (-1.0, 0.7, false),
+        ] {
+            for rev_circle in [false, true] {
+                let half = fmath::cos(0.5 * extent);
+                let tm = t0 + 0.5 * extent;
+                let arc = |k: f64, h: f64| {
+                    let at = |t: f64, m: f64| [k * m * fmath::cos(t), k * m * fmath::sin(t), h];
+                    let mut row = [at(t0, 1.0), at(tm, 1.0 / half), at(t0 + extent, 1.0)];
+                    if rev_arc {
+                        row.reverse();
+                    }
+                    row
+                };
+                let (a, b) = (arc(r, 0.0), arc(0.7 * r, z));
+                let pts: Vec<[f64; 3]> = a.into_iter().chain(b).collect();
+                let w = vec![1.0, half, 1.0, 1.0, half, 1.0];
+                let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let kv = KnotVector::new(2, vec![3.0, 3.0, 3.0, 5.0, 5.0, 5.0]).unwrap();
+                let net = Net::new(2, 3, pts).unwrap();
+                let wn = Net::new(2, 3, w).unwrap();
+                let surface =
+                    Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, Some(wn)).unwrap()));
+                let mut circle = Circle::new(Frame::WORLD, mm(r), Sense::Forward).unwrap();
+                // The circle's angle `t` is the arc's own, or its negation reversed.
+                let (lo, hi) = (t0 + 0.05, t0 + extent - 0.1);
+                let over = if rev_circle {
+                    circle = circle.reversed();
+                    span(-hi, -lo)
+                } else {
+                    span(lo, hi)
+                };
+                let curve = Curve::Circle(circle);
+                let pc = exact(&curve, &surface, over, r);
+                assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+                // The whole arc, to its ends.
+                let whole = if rev_circle {
+                    span(-(t0 + extent), -t0)
+                } else {
+                    span(t0, t0 + extent)
+                };
+                let pc = exact(&curve, &surface, whole, r);
+                assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+                // Past the arc's ends there is no form here: the interval is refused or fitted.
+                let past = if rev_circle {
+                    span(-(t0 + extent) - 0.3, -t0)
+                } else {
+                    span(t0, t0 + extent + 0.3)
+                };
+                let e = pcurve_of(&curve, &surface, past, res(TOL * r));
+                assert!(!matches!(e, Ok(Curve2::AngleLine(_))), "{e:?}");
+            }
+        }
     }
 
     /// A curve off the surface is reported at its farthest sample, not its first one past

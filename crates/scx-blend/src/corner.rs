@@ -39,7 +39,9 @@
 //! distance along `i` at which `i`'s section clears `j`'s rail is
 //! `(rail_j + rail_i cos θ) / sin θ`; the default is `max(1.5 r, least + r/4)`, the
 //! distances measured on the app's three-edge corners (research 80, `BL21`). An asked
-//! [`SetBack`] overrides the default and is refused below the least.
+//! [`SetBack`] overrides the default and is refused below the least, and past the edge's
+//! room: its length less the far end's claim (the setback asked there, else the far corner's
+//! own least, where its rails cut the round) and a margin of a thousand edge tolerances.
 //!
 //! Any size the trace takes has rails at the wedge (`BL17c`): a ball's `r cot(φ/2)` (any
 //! section of radius `r`), a chord width's `w / 2 sin(φ/2)`, a chamfer's own setbacks per
@@ -102,16 +104,24 @@ pub enum TurnKind {
 }
 
 /// How a turn of two rounds is asked to be built (the pin's `TurnChoice`, row `PT8b`).
+///
+/// The default is [`TurnChoice::Auto`] (row `PF505`), the rolling ball's corner: where the
+/// side edge and the rounds differ in convexity (a convex top's rounds across an L prism's
+/// concave upright edge, a boss base's concave rounds about its convex upright edge) the ball
+/// swings round the edge and the corner is the swept turn's horn torus, which the mitre on
+/// the bisector plane misses (gouging past the ball, or filling short of it). Where they
+/// agree no ball passes the edge and the mitre is the corner. The pin's default is the
+/// mitre everywhere.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TurnChoice {
     /// The mitre, or whatever closed form or fill the turn routes to without the choice.
-    #[default]
     Mitre,
     /// The swept turn ([`TurnKind::Swept`]); a turn it does not build is refused by why
     /// ([`SweptRefusal`]).
     Swept,
-    /// The swept turn where it is built, else as [`TurnChoice::Mitre`].
+    /// The swept turn where it is built, else as [`TurnChoice::Mitre`] (the default).
+    #[default]
     Auto,
 }
 
@@ -157,6 +167,10 @@ pub enum CornerEvent {
     Apex,
     /// Rounds meet where no closed form takes them: the vertex blend's.
     Setback,
+    /// A chain's round runs into a corner cylinder tighter than its ball: the flanks end on
+    /// planes through the arc's ends and one patch bridges the arc (row `PF102`, the `tight`
+    /// module docs).
+    Bridge,
 }
 
 /// Why a corner goes to the vertex blend.
@@ -464,6 +478,8 @@ pub fn classify(
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
+        // the plan bridges an arc only where every check of the closed form holds
+        CornerKind::Bridge => CornerRoute::Built(CornerEvent::Bridge),
         CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
         CornerKind::Join(JoinKind::Unequal) => via(
             CornerEvent::Join(JoinKind::Unequal),
@@ -2190,6 +2206,15 @@ pub enum SetbackError {
         /// The least.
         least: Length,
     },
+    /// The asked setback reaches past the edge's room: its length less the far end's claim
+    /// (the setback asked there, or where the far corner's rails cut the round) and the fit
+    /// margin (the pin's `SetbackTooLong`, #13649).
+    TooLong {
+        /// The edge.
+        edge: EdgeId,
+        /// The largest setback that fits.
+        largest: Length,
+    },
     /// The round's size gives no rail at the corner's wedge.
     Size {
         /// The edge.
@@ -2218,7 +2243,9 @@ impl SetbackError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::TooShort { .. } | Self::NeverClears { .. } => ErrorKind::Refused,
+            Self::TooShort { .. } | Self::TooLong { .. } | Self::NeverClears { .. } => {
+                ErrorKind::Refused
+            }
             Self::Size { cause, .. } => cause.kind(),
             _ => ErrorKind::Unsupported,
         }
@@ -2239,6 +2266,11 @@ impl fmt::Display for SetbackError {
                 f,
                 "the setback asked along edge {edge:?} is under the least, {} mm",
                 least.mm()
+            ),
+            Self::TooLong { edge, largest } => write!(
+                f,
+                "the setback asked along edge {edge:?} reaches past its room: at most {} mm fits",
+                largest.mm()
             ),
             Self::Size { edge, cause } => {
                 write!(f, "the size along edge {edge:?} gives no rail: {cause}")
@@ -2313,7 +2345,8 @@ fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, S
 ///
 /// [`SetbackError::NotLine`], [`SetbackError::NotPlanar`] and [`SetbackError::FaceCorner`]
 /// where the closed form does not hold; [`SetbackError::NoSize`] for a round the plan does
-/// not hold; [`SetbackError::TooShort`] for an asked setback under the least.
+/// not hold; [`SetbackError::TooShort`] for an asked setback under the least, and
+/// [`SetbackError::TooLong`] for one past the edge's room ([`room`]).
 pub fn setbacks(
     body: &Brep,
     plan: &Plan,
@@ -2327,45 +2360,15 @@ pub fn setbacks(
         .vertex(v)
         .map(scx_brep::Vertex::point)
         .ok_or(SetbackError::NoVertex { vertex: v })?;
-    // each edge's rails at `v`: per face (fin order), the rail's distance from the edge
-    // `x` along it as `alpha + beta x`, and the round's radius at `v`; zero for a sharp edge
-    let rails = |e: EdgeId| rails_at(body, plan, asks, blended, e, v);
     let mut out = Vec::with_capacity(blended.len());
     for &e in blended {
-        let (a, faces) = away(body, e, v)?;
-        let mine = rails(e)?;
-        let mut least = 0.0_f64;
-        let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
-        for ((slot, face), [ai, bi]) in into.iter_mut().zip(faces).zip(mine.line) {
-            if !body
-                .face(face)
-                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
-            {
-                return Err(SetbackError::NotPlanar { face });
-            }
-            let j = beside(body, face, e, v)?;
-            let (b, _) = away(body, j, v)?;
-            let cos = a.dot(b);
-            let sin = a.cross(b).length();
-            if !(sin > 1e-9) {
-                return Err(SetbackError::FaceCorner { face });
-            }
-            // the rail of `e` meets the rail of `j` on this face where
-            // `x sin - rho_e(x) cos = rho_j(y)`, `y = x cos + rho_e(x) sin` along `j`:
-            // linear in `x`, the constant rails' `(rho_j + rho_e cos) / sin`
-            let theirs = rails(j)?;
-            let [aj, bj] = theirs.on(face).ok_or(SetbackError::FaceCorner { face })?;
-            let slope = sin - bi * cos - bj * cos - bj * bi * sin;
-            let reach = aj + ai * cos + bj * ai * sin;
-            if !(slope > 1e-12) {
-                return Err(SetbackError::NeverClears { edge: e, beside: j });
-            }
-            least = least.max(reach / slope);
-            *slot = (b - a * cos)
-                .normalized()
-                .ok_or(SetbackError::FaceCorner { face })?
-                .as_vec();
-        }
+        let Clearing {
+            along: a,
+            faces,
+            rails: mine,
+            least,
+            into,
+        } = clearing(body, plan, asks, blended, e, v)?;
         let r = mine.radius;
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
@@ -2375,7 +2378,16 @@ pub fn setbacks(
                     least: Length::from_mm(least),
                 });
             }
-            Some(d) => d.mm(),
+            Some(d) => {
+                let largest = room(body, plan, asks, opts, e, v)?;
+                if !(d.mm() <= largest) {
+                    return Err(SetbackError::TooLong {
+                        edge: e,
+                        largest: Length::from_mm(largest),
+                    });
+                }
+                d.mm()
+            }
             None => default,
         };
         let foot = at + a * chosen;
@@ -2393,6 +2405,123 @@ pub fn setbacks(
         });
     }
     Ok(out)
+}
+
+/// Round `e` at its end `v`, cleared of the edges beside it ([`clearing`]).
+struct Clearing {
+    /// The unit direction of `e` away from `v`.
+    along: Vec3,
+    /// Its faces, in fin order.
+    faces: [FaceId; 2],
+    /// Its rails at `v`.
+    rails: Rails,
+    /// The least setback along `e` at which its section clears the rails of the edges
+    /// beside it on its faces.
+    least: f64,
+    /// On each face, the unit direction into it square to `e`.
+    into: [Vec3; 2],
+}
+
+/// The least setback of round `e` at its end `v`, where `blended` are the rounds there
+/// (module doc): on each face, where `e`'s rail meets the rail of the edge beside it, zero
+/// for a sharp edge.
+fn clearing(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    blended: &[EdgeId],
+    e: EdgeId,
+    v: VertexId,
+) -> Result<Clearing, SetbackError> {
+    // each edge's rails at `v`: per face (fin order), the rail's distance from the edge
+    // `x` along it as `alpha + beta x`, and the round's radius at `v`; zero for a sharp edge
+    let rails = |e: EdgeId| rails_at(body, plan, asks, blended, e, v);
+    let (a, faces) = away(body, e, v)?;
+    let mine = rails(e)?;
+    let mut least = 0.0_f64;
+    let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
+    for ((slot, face), [ai, bi]) in into.iter_mut().zip(faces).zip(mine.line) {
+        if !body
+            .face(face)
+            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+        {
+            return Err(SetbackError::NotPlanar { face });
+        }
+        let j = beside(body, face, e, v)?;
+        let (b, _) = away(body, j, v)?;
+        let cos = a.dot(b);
+        let sin = a.cross(b).length();
+        if !(sin > 1e-9) {
+            return Err(SetbackError::FaceCorner { face });
+        }
+        // the rail of `e` meets the rail of `j` on this face where
+        // `x sin - rho_e(x) cos = rho_j(y)`, `y = x cos + rho_e(x) sin` along `j`:
+        // linear in `x`, the constant rails' `(rho_j + rho_e cos) / sin`
+        let theirs = rails(j)?;
+        let [aj, bj] = theirs.on(face).ok_or(SetbackError::FaceCorner { face })?;
+        let slope = sin - bi * cos - bj * cos - bj * bi * sin;
+        let reach = aj + ai * cos + bj * ai * sin;
+        if !(slope > 1e-12) {
+            return Err(SetbackError::NeverClears { edge: e, beside: j });
+        }
+        least = least.max(reach / slope);
+        *slot = (b - a * cos)
+            .normalized()
+            .ok_or(SetbackError::FaceCorner { face })?
+            .as_vec();
+    }
+    Ok(Clearing {
+        along: a,
+        faces,
+        rails: mine,
+        least,
+        into,
+    })
+}
+
+/// How many of an edge's tolerances a setback keeps short of its room ([`room`]): the
+/// bound is open, as a refusal's fit size is (the pin's fit margin).
+const ROOM_MARGIN: f64 = 1000.0;
+
+/// The largest setback that may be asked along line round `e` at its end `v` (the pin's
+/// `overlap_largest` and its far cut, #13649): the edge's length less the far end's claim
+/// on it and [`ROOM_MARGIN`] of the edge's tolerances. The far end claims the setback asked
+/// there; else where the far corner's rails cut `e`'s round, the least setback there
+/// ([`clearing`] at the far vertex, zero where its faces open past square or it has no
+/// closed form). A closed edge has no far end.
+fn room(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<f64, SetbackError> {
+    let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
+    let [a, b] = edge.ends();
+    let far = if a == v { b } else { a };
+    let point = |x: VertexId| {
+        body.vertex(x)
+            .map(scx_brep::Vertex::point)
+            .ok_or(SetbackError::NoVertex { vertex: x })
+    };
+    let length = (point(far)? - point(v)?).length();
+    let claim = if far == v {
+        0.0
+    } else if let Some(d) = opts.asked(e, far) {
+        d.mm()
+    } else {
+        plan.corners()
+            .iter()
+            .find(|c| c.vertex() == far)
+            .and_then(|c| clearing(body, plan, asks, c.blended(), e, far).ok())
+            .map_or(0.0, |c| c.least)
+    };
+    let zone = body.resolution().zone().mm();
+    let tol = edge
+        .accuracy()
+        .map_or(zone, |r| r.acc.length().mm().max(zone));
+    Ok(length - claim - ROOM_MARGIN * tol)
 }
 
 /// An edge's rails at a corner: on each face (fin order) the rail's distance from the edge
@@ -2801,7 +2930,7 @@ fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<M
 
 /// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
 /// plane through `q` normal to `n`, and rebuilds its pcurves there.
-fn trim_rail(
+pub(crate) fn trim_rail(
     body: &Brep,
     surface: &Surface,
     rail: &mut FaceRail,

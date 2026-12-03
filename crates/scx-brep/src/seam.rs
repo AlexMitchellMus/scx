@@ -54,10 +54,12 @@ use scx_surface::{Cone, Cylinder, Definition, Sphere, Surface, SurfaceError, Tor
 
 use crate::brep::Brep;
 use crate::document::Document;
-use crate::draft::Draft;
+use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::pcurve::PcurveWriteError;
 use crate::record::{EdgeShape, FaceRecord};
+
+mod chain;
 
 /// How many times a piece of a curve is halved before its hull is taken as the whole turn.
 pub const SPLIT_DEPTH: u32 = 12;
@@ -807,6 +809,7 @@ struct FaceEdge {
 }
 
 /// A face read from a body or a draft: its surface and its edges, once each.
+#[derive(Clone)]
 struct FaceRead {
     surface: Surface,
     edges: Vec<FaceEdge>,
@@ -1096,16 +1099,18 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
     let zone = body.resolution().zone().mm();
     let hull = match region {
         Region::Loops => {
-            let lay = layout(&read, &frame);
-            // A face the turn cannot carry is refused before its hull is built.
-            carried(
-                &read,
-                &frame,
-                &lay,
-                face,
+            let mut lay = layout(&read, &frame);
+            let edges = || {
                 body.edges()
-                    .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face))),
-            )?;
+                    .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)))
+            };
+            // A face the turn cannot carry is refused before its hull is built; a seam
+            // its loops split is carried whole.
+            if let Err(e) = carried(&read, &frame, &lay, face, edges()) {
+                lay = chain::split_seam(&read, &frame, &lay, edges())
+                    .ok_or(e)?
+                    .lay;
+            }
             let hull = hull_of(&read, &frame, &lay.rest, 0.0);
             let room = place(&hull, face)?;
             let at = match room {
@@ -1195,6 +1200,8 @@ pub struct Turned {
     edges: Vec<(EdgeId, EdgeShape, EdgeShape)>,
     vertices: Vec<(VertexId, Point3, Point3)>,
     neighbours: Vec<FaceId>,
+    joins: Vec<EdgeJoin>,
+    carried_whole: bool,
 }
 
 impl Turned {
@@ -1227,6 +1234,21 @@ impl Turned {
     #[must_use]
     pub fn neighbours(&self) -> &[FaceId] {
         &self.neighbours
+    }
+
+    /// The edges joined where the face's loops split its seam: once the seam is carried
+    /// whole past them, the edges at each inner vertex of the split seam that run on are
+    /// joined there (`Draft::join_edges_at`).
+    #[must_use]
+    pub fn joins(&self) -> &[EdgeJoin] {
+        &self.joins
+    }
+
+    /// Whether the face's split seam was carried as one edge: its loops were rebuilt, so
+    /// [`turn_back`] keeps the turned seam (the pin leaves such a seam where it put it).
+    #[must_use]
+    pub const fn carried_whole(&self) -> bool {
+        self.carried_whole
     }
 }
 
@@ -1332,6 +1354,8 @@ pub fn turn_seam(
             edges: Vec::new(),
             vertices: Vec::new(),
             neighbours: Vec::new(),
+            joins: Vec::new(),
+            carried_whole: false,
         });
     };
     let now = turned_surface(&read.surface, &frame, by, face)?;
@@ -1340,7 +1364,18 @@ pub fn turn_seam(
     let (edges, vertices, neighbours) = if lay.seams.is_empty() {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
-        wrapping_moves(draft, &read, &frame, &lay, &rot, by, face)?
+        match wrapping_moves(draft, &read, &frame, &lay, &rot, by, face) {
+            Err(e @ SeamError::SeamShape { .. }) => {
+                let edges = draft
+                    .edges()
+                    .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)));
+                let Some(chain) = chain::split_seam(&read, &frame, &lay, edges) else {
+                    return Err(e);
+                };
+                return turn_split(draft, face, &chain, (read.surface, now), &rot, by, *doc, e);
+            }
+            moves => moves?,
+        }
     };
     write_all(
         draft,
@@ -1364,6 +1399,84 @@ pub fn turn_seam(
         edges,
         vertices,
         neighbours,
+        joins: Vec::new(),
+        carried_whole: false,
+    })
+}
+
+/// [`turn_seam`] for a seam the face's loops split ([`chain`]): the seam carried whole as
+/// its first piece, the loops rebuilt, the records written as for a seam that is whole,
+/// and the edges joined at the split seam's inner vertices. All or nothing: on a refusal
+/// the draft is put back as it was.
+#[allow(clippy::too_many_arguments)]
+fn turn_split(
+    draft: &mut Draft,
+    face: FaceId,
+    chain: &chain::Chain,
+    (was, now): (Surface, Surface),
+    rot: &Rotation,
+    by: f64,
+    doc: Document,
+    refusal: SeamError,
+) -> Result<Turned, SeamError> {
+    let frame = seam_frame(&chain.read.surface, face)?;
+    let (edges, vertices, neighbours) =
+        moves(draft, &chain.read, &frame, &chain.lay, rot, by, face)?;
+    let rims: Vec<EdgeId> = chain
+        .lay
+        .rims
+        .iter()
+        .filter_map(|&i| chain.read.edges.get(i).map(|e| e.id))
+        .collect();
+    let rec = draft
+        .face(face)
+        .ok_or_else(|| SeamError::Absent {
+            entity: face.into(),
+        })?
+        .record()
+        .clone();
+    let loops = chain::rebuilt_loops(
+        &rec,
+        chain,
+        |id| draft.edge(id).map(super::view::Edge::ends),
+        |id| {
+            rims.contains(&id)
+                || draft
+                    .edge(id)
+                    .is_some_and(|e| matches!(e.shape(), Some(EdgeShape::Collapsed)))
+        },
+    )
+    .ok_or(refusal)?;
+    let backup = draft.clone();
+    chain::carry(draft, face, chain, loops);
+    if let Err(e) = write_all(
+        draft,
+        doc,
+        (face, now.clone()),
+        &neighbours,
+        &edges
+            .iter()
+            .map(|(id, _, after)| (*id, after.clone()))
+            .collect::<Vec<_>>(),
+        &vertices
+            .iter()
+            .map(|&(id, _, after)| (id, after))
+            .collect::<Vec<_>>(),
+    ) {
+        *draft = backup;
+        return Err(e);
+    }
+    let joins = chain::join_inner(draft, chain, doc);
+    Ok(Turned {
+        face,
+        by,
+        was,
+        now,
+        edges,
+        vertices,
+        neighbours,
+        joins,
+        carried_whole: true,
     })
 }
 
@@ -1393,6 +1506,19 @@ fn wrapping_moves(
             .edges()
             .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face))),
     )?;
+    moves(draft, read, frame, lay, rot, by, face)
+}
+
+/// The records of [`wrapping_moves`], for a layout already checked.
+fn moves(
+    draft: &Draft,
+    read: &FaceRead,
+    frame: &Frame,
+    lay: &Layout,
+    rot: &Rotation,
+    by: f64,
+    face: FaceId,
+) -> Result<Moves, SeamError> {
     // The new seam must cross none of the face's other edges.
     for &i in &lay.rest {
         if let Some(e) = read.edges.get(i)
@@ -1477,7 +1603,8 @@ fn wrapping_moves(
 /// now. A face that does not wrap has no seam edge in scx, so nothing blocks its turn back.
 /// Returns the faces turned back, in `turned`'s order; the others keep the turned seam.
 /// On an untouched face the turn back restores every record bit for bit (the exact writer
-/// writes the same pcurves again), so a turn and its turn back leave no change.
+/// writes the same pcurves again), so a turn and its turn back leave no change. A face
+/// whose split seam was carried whole ([`Turned::carried_whole`]) keeps the turned seam.
 ///
 /// # Errors
 ///
@@ -1492,7 +1619,7 @@ pub fn turn_back(
     let zone = doc.resolution().zone().mm();
     let mut back = Vec::new();
     for t in turned {
-        if t.by == 0.0 {
+        if t.by == 0.0 || t.carried_whole {
             continue;
         }
         let Some(f) = draft.face(t.face) else {

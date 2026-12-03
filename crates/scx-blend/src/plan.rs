@@ -135,6 +135,9 @@ pub enum CornerKind {
         /// Their convexity, where they share one.
         bend: Option<Bend>,
     },
+    /// A chain's round runs into a corner cylinder tighter than its ball, bridged by one
+    /// patch to the arc's other end (row `PF102`; the `tight` module docs).
+    Bridge,
 }
 
 /// The event at one vertex.
@@ -422,6 +425,8 @@ pub struct Plan {
     /// Row `BL16u`: whether a run lies off its edge's own faces (on a smooth neighbour) or a
     /// roll-on rolls on again, which the insert does not take yet.
     neighbours: bool,
+    /// Row `PF102`: the arcs bridged, each out of the chains.
+    bridges: Vec<crate::tight::Bridge>,
 }
 
 impl Plan {
@@ -430,6 +435,11 @@ impl Plan {
     #[must_use]
     pub fn on_neighbours(&self) -> bool {
         self.neighbours
+    }
+
+    /// Row `PF102`: the arcs bridged.
+    pub(crate) fn bridges(&self) -> &[crate::tight::Bridge] {
+        &self.bridges
     }
 
     /// The chains, in the order of their first asked edge.
@@ -696,6 +706,15 @@ fn plan_body(
             links.insert(v, [a, b]);
         }
     }
+    // Row PF102: an asked arc of a corner cylinder tighter than its round, linked to both
+    // its flanks, is bridged: the ball's march along it would refuse (`TooTight`), so the
+    // arc leaves the chains and each flank ends there (the `tight` module docs).
+    let bridges = bridges_in(body, &order, &ask_of, asks, &links, tolerance);
+    for b in &bridges {
+        for v in b.vertices {
+            links.remove(&v);
+        }
+    }
     let partner = |v: VertexId, e: EdgeId| -> Option<EdgeId> {
         let [a, b] = *links.get(&v)?;
         if a == e {
@@ -708,7 +727,7 @@ fn plan_body(
     };
 
     // The chains, walked back from the first asked edge not yet in one, then on.
-    let mut placed = BTreeSet::new();
+    let mut placed: BTreeSet<EdgeId> = bridges.iter().map(|b| b.edge).collect();
     let mut chains = Vec::new();
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
@@ -803,22 +822,25 @@ fn plan_body(
                 let mut rolls = Vec::new();
                 let mut ran_out = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
-                    let mut ls = match crate::leave::leaves_in(body, run, neighbours, budget, stop)
-                    {
-                        Ok(ls) => ls,
-                        Err(
-                            cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. }),
-                        ) => {
-                            overflows.push(Overflow::Unsettled {
-                                chain: index,
-                                run: k,
-                                cause,
-                            });
-                            Vec::new()
-                        }
-                        Err(cause) => return Err(PlanError::trace(ask, cause)),
-                    };
                     let ev = ends(body, run.edge())?;
+                    let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)));
+                    let mut ls =
+                        match crate::leave::leaves_in(body, run, neighbours, bridged, budget, stop)
+                        {
+                            Ok(ls) => ls,
+                            Err(
+                                cause
+                                @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. }),
+                            ) => {
+                                overflows.push(Overflow::Unsettled {
+                                    chain: index,
+                                    run: k,
+                                    cause,
+                                });
+                                Vec::new()
+                            }
+                            Err(cause) => return Err(PlanError::trace(ask, cause)),
+                        };
                     // row BL23: a rail that leaves only past its end face's plane, the end
                     // face cutting it first, runs out there (row BL35's end) on the retry
                     ls.retain(|l| {
@@ -922,6 +944,21 @@ fn plan_body(
                 }
                 stop.check()?;
                 let blended = at.get(&v).cloned().unwrap_or_default();
+                if bridges.iter().any(|b| b.vertices.contains(&v)) {
+                    let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
+                    let others = vertex
+                        .edges()
+                        .map(scx_brep::Edge::id)
+                        .filter(|e| !blended.contains(e))
+                        .collect();
+                    corners.push(Corner {
+                        vertex: v,
+                        kind: CornerKind::Bridge,
+                        blended,
+                        others,
+                    });
+                    continue;
+                }
                 let corner = corner_at(
                     body,
                     v,
@@ -947,7 +984,49 @@ fn plan_body(
         overflows,
         beyond,
         neighbours: *tried,
+        bridges,
     })
+}
+
+/// Row `PF102`: the asked arcs [`crate::tight::bridge_at`] bridges, each linked at both ends
+/// to its flank, asked with it as a ball's circular round.
+fn bridges_in(
+    body: &Brep,
+    order: &[EdgeId],
+    ask_of: &BTreeMap<EdgeId, usize>,
+    asks: &[BlendAsk],
+    links: &BTreeMap<VertexId, [EdgeId; 2]>,
+    tolerance: Length,
+) -> Vec<crate::tight::Bridge> {
+    let mut out = Vec::new();
+    for &e in order {
+        let Some(ask) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
+            continue;
+        };
+        let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
+            continue;
+        };
+        let big = big.mm();
+        // the cheap test first: an arc tighter than the ball
+        let tight = body.edge(e).is_some_and(|x| {
+            matches!(x.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. } if c.radius().mm() < big)
+        });
+        if !tight {
+            continue;
+        }
+        let Some(b) = crate::tight::bridge_at(body, e, big, tolerance.mm()) else {
+            continue;
+        };
+        let linked = b.vertices.iter().zip(b.flanks).all(|(v, f)| {
+            links
+                .get(v)
+                .is_some_and(|l| l.contains(&e) && l.contains(&f))
+        });
+        if linked {
+            out.push(b);
+        }
+    }
+    out
 }
 
 /// What a corner reads from the plan so far.
