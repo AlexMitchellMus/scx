@@ -8525,3 +8525,60 @@ The count files are unchanged.
 **Built cases against the pin** (`pin-cost.sh`, op only). The corpus's one built setback call, `cov-fillet-g2-oblique-three-edge-corner#3`, costs 63.49G in the pin's op and 109.10G in scx's (1.72x). This branch adds 0.0003G to it, so the gap is main's: the call is owed `RibTrace` for its G2 corner, and the setback room is not the cause. The ported tests' built cases are not corpus calls. On them the branch is within 0.06% of main.
 
 **Checks.** fmt, `clippy -p scx-blend --all-targets -D warnings`, `nextest -p scx-blend` (418 passed), difftest `fillets_corpus_progress` and `blend_replay_progress` (count files unchanged), `cargo xtask lint`, `cargo xtask pin-ledger --check`.
+## LP3-A as built (2026-12-03)
+
+Ports the beads entry point of the pin's `blend/weld_bead.rs` (10 not-ported ledger rows, plus `FootBlend::of_faces`). Built on the foot blend of LP1a.
+
+**What scx does.** `scx_weld::beads(parts: &[&Brep], joints: &[BeadJoint], crown, cx)` takes the parts and one typed joint per bead:
+- `BeadJoint::Edge { part, joint }` is a part's edge, built by `bead` as before;
+- `BeadJoint::Faces { parts, faces, legs, curve, interval }` is a joint between a face of each of two parts along a given curve, built by `foot::bead_between` (the pin's `FootBlend::of_faces` and `BeadJoint::blend`). It is Sampled pin math, owed as `Owed::FacesJoint` (record tag 54).
+
+Joint ends that lie within `MEET` form a corner. A corner where the joints run on (they leave it along one line in opposite directions) is built: each bead keeps its square end there. Any other corner is refused as `BeadsError::Corner { at, joints }`, before any bead is built. A part index past the parts is `BeadsError::NoPart`. Failures name the joint by its index in the call.
+
+An obtuse planar joint with `Legs::Distances` now goes to the foot blend (`foot::bead_along`), as the pin's `planar_and_foot` does.
+
+**Deferred: PF530.** The pin's `corner_beads` cuts the inside of a corner where beads meet, wraps the outside around it, and unions the result. That needs booleans on bead bodies. Until it is ported, scx refuses those corners as typed errors (`CornerEnd::faces` is not-ported, pointing at PF530).
+
+**Where scx differs from the pin (truth over pin).**
+- The planar-or-foot choice is made for each joint. The pin moves the whole planar group to the foot when one of its joints is obtuse.
+- Planar joints whose legs are not two distances (angle or chord) stay on the exact sweep. With those legs an obtuse toe stays `Unsupported::ObtuseToe`.
+- Beads come back as separate bodies. The pin unions them into one body.
+- A single joint skips the corner search: its two ends can only meet each other.
+
+**Ledger.** 11 rows ruled LP3-A:
+- ported: `FootBlend::of_faces`, `BeadJoint::bodies`, `::blend`, `::curve`, `beads_among`, `planar_and_foot`;
+- replaced: `BeadJoint::resolution`, `part`, `not_built_at`;
+- not-needed: `part_mut`;
+- not-ported: `CornerEnd::faces`, pointing at PF530.
+
+**Tests.**
+- `tests/beads.rs`, new:
+  - `a_bead_between_two_parts_is_its_triangle_as_on_their_union`
+  - `faces_joints_that_run_on_both_build`
+  - `faces_joints_meeting_at_a_corner_are_refused`
+  - `faces_joints_refuse_typed`
+- Existing tests moved to the new API. The vertex-meeting test now expects `Corner`.
+- `tests/bead.rs`: `obtuse_toe_is_unsupported` is now `obtuse_toe_is_built_by_the_foot`. The obtuse joint is built (volume 6√3·100, as the pin's). No test was removed.
+
+**Cost.** Measured as `instructions:u` on one pinned core, best of 3, with op minus an empty run.
+
+| case | before | after | result |
+|---|---|---|---|
+| faces joint, block on plate, legs 6 (pin `beads_among`) | pin 466.1M | 137.3M | built, both |
+| obtuse 60° corner, legs 8 and 3 (pin `bead_body`) | pin 4655.6M | 138.9M | built, both (main refused it in 7k) |
+| faces joints meeting at a corner | pin 1671.7M (builds) | 8.9k | scx refuses, PF530 |
+| edge joints meeting at a corner | main 615.7k | 8.6k | refused, both |
+| not an inside corner (tee top edge) | main 5.6k | 5.4k | refused, both (spread ±0.5k) |
+
+Test binaries, main → branch, `--test-threads=1`:
+- `bead`: 7135M → 7360M. The obtuse test now builds.
+- `beads`: 189M → 1664M. The four new Faces tests build their beads.
+- `body`: 5305M → 5246M.
+- `symbol`, `scx_weld`, `scx_record`, `scx_num`: equal within 1%.
+- scx-weld has no difftest group.
+
+**Checks.**
+- `fmt` and `clippy -D warnings` pass (scx-weld, scx-num, scx-record, scx-difftest).
+- nextest on those crates: 556 passed.
+- `pin-ledger --check` and `sampled-ledger --check` pass.
+- `xtask lint` passes.
