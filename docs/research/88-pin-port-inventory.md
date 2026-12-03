@@ -12599,3 +12599,56 @@ The op of each of the 109 replay cases, main against now: at most +0.29% where i
 **Open.**
 - A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
 - PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
+
+## PF819 as built (12-03)
+
+Builder PF819, branch `pf819`, on main 20330d005. `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` was built wrong: the chamfer's line on the ledge (z = 30) runs from (0,47) to (3,50), across the lip's inner corner (1,49). Trimming the ledge on that line left its outer loop crossing its inner loop.
+
+**Cause.** An end face was trimmed on the blend's end section without asking whether the section lies on the face. The pin asks (`end_sections_fit_their_faces`, WR-631) and hands the end to its cliff overflow.
+
+**Built.** `scx-blend` `end_fits.rs`. The rib a blend ends on is the end face's crossing with the blend's surface, so an edge of the end face meets the rib only where it meets that surface. `intersect_curve` answers that, certified: no sampling and no tolerance raised.
+
+- **Contact.** An edge that crosses the rib, touches it, has a vertex on it or runs along it. Contacts within the rib's reach of its ends are the end's own. A support's edge is not asked: a rail that leaves its support is found already.
+- **No contact, but cut off.** A loop that lies whole in the corner the rib cuts off (planar end face, convex chain). Nothing met the rib, so the trim kept the loop outside its face.
+- **Then.** The end is an `Overflow::End` and the crease trim (`crease.rs`) takes the blend's region from the body. The lip stays whole and overhangs the cut, as on the pin.
+- **Hollow.** Where the edge met is convex, the blend would open what lies behind it. The plain trim's room check is asked first, so today's `blend_breaks_through` and the size that fits are kept.
+- **Pieces.** The crease trim refuses a result with more separate solids than the body had: `RollWhy::Loose { edge }`. This holds for every crease trim.
+- **Opened.** For `Overflow::End`, a made face that shares an edge with a face not its own or at its ends is refused, `RollWhy::Blocked`.
+
+**The corpus case.** V = 22473, the hand-worked solid and the pin's. It has 18 faces where the pin has 22 (edges 51, vertices 32). The input's inner walls are parted at the ledge into coplanar pairs; the crease trim is a boolean, which joins the four pairs, and the pin leaves them parted. The solid is the same. `end_section.rs` builds the same solid with its walls already joined and asserts 18 faces, 43 edges and 28 vertices; the corpus result's own edges and vertices were not counted. The loose triangle (2,49) (1,48) (1,49) is the lip's foot over the cut, a face of its own. The loop probe of PF776 finds no crossing.
+
+**Tests.** `tests/end_section.rs`, nine tests. Each built body is checked Solid, its volume is a closed form and no plane face's edges cross. The lip is run in the world's frame and a turned one, on all four corners.
+
+| Body | chamfer | Branch |
+|---|---|---|
+| the lip | below 2, short of the lip's corner | +1 face, +3 edges, +2 vertices, as on main |
+| | 2, the line touches the corner | +1, +4, +2 |
+| | above 2 | +2, +7, +4 |
+| | 4.5, through the wall | `BreaksThrough`, as on main |
+| | a round under the lip | built |
+| a box boss on the line, or touching it from outside | 5 | built, the boss whole |
+| a boss that stands only on the corner | 5 | `Loose`; main left it loose without a word |
+| a boss left on one vertex or one edge | 5 | `Loose` |
+| a pocket on the line, a side along it, a step down | 5 | `BreaksThrough`, as on main |
+| a pocket whose corner touches the line | 5 | `Blocked` |
+| a pocket wholly in the corner | 5 | built, the pocket gone |
+| an arch with one foot on the corner | 5 | built |
+| a concave edge over a pocket | | `Concave` |
+
+The pin's `wr631_a307480_end_section_off_its_end_face` is ported as the lip and boss tests.
+
+**Not the pin's bodies.** Two of the pin's own answers were not copied: `bug:boss-on-chamfered-corner-dropped` and `bug:pocket-corner-on-chamfer-line-non-manifold`. Both are typed refusals here.
+
+**Cost** (instructions, one core, main 20330d005 against the branch, 980 cases, no status changed).
+
+| Corpus | Main | Branch | Ratio |
+|---|---|---|---|
+| fillets | 2053.20G | 2053.24G | 1.00002 |
+| blend_replay | 933.28G | 933.43G | 1.00016 |
+| booleans | 6769.32G | 6769.36G | 1.00001 |
+
+The lip case: 0.0862G to 0.0982G (1.14 times), and 1.00 times the pin (0.092G each, the operation alone). Cases that do not trip the test and still read above 1.005: the refused `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits` 1.02 (0.0336G to 0.0343G) and `a_round_too_small...#1e-4` 1.014, and the built `blend_hollow` `#r25` 1.008. Small cases the change cannot reach, booleans among them, move by up to 2.5% both ways, so these may be noise; the two were not separated.
+
+**Open.** PF822: the end section of a blend whose surface is a net (a law, a curvature section) is not judged, nor is a crossing not settled in 2048 units. Those ends are trimmed as before.
+
+**Checks.** fmt; scx-blend clippy `--all-targets`; xtask lint; nextest scx-blend (467 passed, 13 skipped); difftest groups fillets, blend_replay and booleans (4 passed, 2 ignored), no count row moved. Main was not merged in after 20330d005. No new Owed tag.

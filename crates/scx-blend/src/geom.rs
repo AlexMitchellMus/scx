@@ -3633,7 +3633,7 @@ fn bounds(points: &[Point2]) -> Option<Extent2d> {
 }
 
 /// `b` widened by [`PAD`] of each side (and a little where a side has no width).
-fn padded(b: &Extent2d) -> Option<Extent2d> {
+pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
     let px = PAD * x.length() + 1e-6;
     let py = PAD * y.length() + 1e-6;

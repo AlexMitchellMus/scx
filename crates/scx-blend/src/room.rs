@@ -22,7 +22,8 @@
 //! rules this out before the room check: a round's end is the traced intersection of the
 //! round with its end face (rows `BL14h`, `BL7p`), certified on both surfaces, and an end
 //! face the trace cannot follow as one graph over the rib is refused
-//! ([`crate::GeomError::RibNeedsGeneral`]). No case
+//! ([`crate::GeomError::RibNeedsGeneral`]). That rib may still cross the end face's other
+//! edges: those blends are cut at the creases instead ([`crate::end_fits`], row `PF819`). No case
 //! reached such a cut (80 `BL28` as built: slots, holes, steps and corners made by one pass
 //! or two each built or were refused earlier by name). So it is an invariant, not a
 //! refusal: debug builds ask each neighbour pair the certified crossing test (at most

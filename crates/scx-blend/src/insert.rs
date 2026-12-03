@@ -2401,25 +2401,131 @@ fn once(
             && crate::turn::plane_turn(body, plan, c))
         .then_some(*v)
     });
-    let made =
-        once_mixed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
-            match (two, plane) {
-                (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
-                    vertex,
-                    cause: Box::new(e),
-                },
-                (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => {
-                    InsertError::ViaSetback {
-                        vertex,
-                        event: CornerEvent::Turn(TurnKind::Mitre),
-                        why: SetbackWhy::NotPlanar,
-                    }
-                }
-                _ => e,
+    let made = once_mixed(
+        body,
+        plan,
+        asks,
+        routes,
+        rolled,
+        Ends::Judged,
+        opts,
+        budget,
+        cx,
+    )
+    .and_then(|pass| match pass {
+        Pass::Made(made) => Ok(*made),
+        // a section off its end face (row PF819): cut at the creases too
+        Pass::Overflows(o) => {
+            let hollow = meets_hollow(body, plan, asks, &o, budget, cx)?;
+            if hollow && let Some(e) = no_room(body, plan, asks, routes, opts, budget, cx)? {
+                return Err(e);
             }
-        })?;
+            match crate::crease::crease(body, plan, asks, o, budget, cx) {
+                Err(e @ (InsertError::Unrolled { .. } | InsertError::Crease { .. })) if !hollow => {
+                    Err(no_room(body, plan, asks, routes, opts, budget, cx)?.unwrap_or(e))
+                }
+                made => made,
+            }
+        }
+    })
+    .map_err(|e| match (two, plane) {
+        (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
+            vertex,
+            cause: Box::new(e),
+        },
+        (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::Turn(TurnKind::Mitre),
+            why: SetbackWhy::NotPlanar,
+        },
+        _ => e,
+    })?;
     crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
+}
+
+/// Whether the end section of `overflow` meets a convex edge of its end face: a hollow lies
+/// behind it, which the blend would open.
+fn meets_hollow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: &Overflow,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Overflow::End {
+        chain,
+        met: Some(edge),
+        ..
+    } = *overflow
+    else {
+        return Ok(false);
+    };
+    let Some(ask) = plan.chains().get(chain).and_then(|c| asks.get(c.ask())) else {
+        return Ok(false);
+    };
+    match crate::plan::convex(body, edge, ask.size.scale().mm(), budget, cx.stop) {
+        Ok(convex) => Ok(convex),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The room check's refusal ([`crate::room`]) of the blend trimmed on its end faces whether
+/// or not its sections lie on them, where it has one: a size that opens a pocket is refused
+/// as such, with the size that fits, and not for what the crease trim does not take.
+fn no_room(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let made = match once_routed(
+        body,
+        plan,
+        asks,
+        routes,
+        None,
+        Ends::AsTrimmed,
+        opts,
+        budget,
+        cx,
+    ) {
+        Ok(Pass::Made(made)) => made,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Ok(Pass::Overflows(_)) | Err(_) => return Ok(None),
+    };
+    match crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop) {
+        Ok(()) => Ok(None),
+        Err(e @ InsertError::BreaksThrough(_)) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a routed pass asks that its end sections lie on their end faces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Asked ([`crate::end_fits`]).
+    Judged,
+    /// Not asked: each end face is trimmed on its section.
+    AsTrimmed,
+}
+
+/// What a pass made.
+type Made = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
+
+/// How a routed pass ends.
+enum Pass {
+    /// Every face inserted.
+    Made(Box<Made>),
+    /// Nothing written: the section of this end does not lie on its end face
+    /// ([`crate::end_fits`]).
+    Overflows(Overflow),
 }
 
 /// [`once_routed`], where a Mixed corner (row `BL65`) that cannot finish answers the
@@ -2431,15 +2537,17 @@ fn once_mixed(
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     rolled: Option<OverflowPlan>,
+    ends: Ends,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+) -> Result<Pass, InsertError> {
     let crossed = routes.iter().find_map(|(v, r)| match r {
         CornerRoute::RailsCross { edges } => Some((*v, *edges)),
         _ => None,
     });
-    once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match crossed {
+    once_routed(body, plan, asks, routes, rolled, ends, opts, budget, cx).map_err(|e| match crossed
+    {
         Some((vertex, edges)) if e.kind() == ErrorKind::Unsupported => {
             InsertError::RailsCross { vertex, edges }
         }
@@ -2484,10 +2592,11 @@ fn once_routed(
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     rolled: Option<OverflowPlan>,
+    ends: Ends,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+) -> Result<Pass, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     // each setback corner's fill (row BL14d), or its refusal, before any face is read
     let mut fills = Vec::new();
@@ -2702,6 +2811,11 @@ fn once_routed(
             _ => {}
         }
     }
+    if ends == Ends::Judged
+        && let Some(o) = crate::end_fits::overflow(body, plan, &all, reach, res, budget, cx.stop)?
+    {
+        return Ok(Pass::Overflows(o));
+    }
     let crowded = crowded_ends(body, plan, routes);
     let mut draft = body.edit();
     let mut made = Vec::new();
@@ -2745,7 +2859,7 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
-    Ok((out, changes, made, filled))
+    Ok(Pass::Made(Box::new((out, changes, made, filled))))
 }
 
 /// A setback corner's fill and the face ends the corner solve put on its sections, in the
