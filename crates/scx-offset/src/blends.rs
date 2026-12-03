@@ -383,10 +383,10 @@ fn follow<K>(
             // The round collapses: the edge stays sharp.
             Route::Exact(None) => continue,
         };
-        let edge =
+        let edges =
             between(&moved, c.supports).ok_or_else(|| unsupported(c.face, BlendWhy::NoEdge))?;
         blend_asks.push(BlendAsk {
-            edges: vec![edge],
+            edges,
             size,
             section: c.section,
         });
@@ -403,18 +403,17 @@ fn follow<K>(
     Ok(Done::new(done.body, changes, Report::empty(work)))
 }
 
-/// The one edge between the two faces, where they now meet.
-fn between(body: &Brep, [a, b]: [FaceId; 2]) -> Option<EdgeId> {
+/// The edges between the two faces, where they now meet: every one of them, as a cut or a
+/// carried seam leaves the meeting in pieces (#23106 marks each sharp). `None` where they do
+/// not meet.
+fn between(body: &Brep, [a, b]: [FaceId; 2]) -> Option<Vec<EdgeId>> {
     let face = body.face(a)?;
-    let mut found = None;
+    let mut found = Vec::new();
     for u in face.uses() {
         let e = u.edge();
-        if e.fins().any(|n| n.face == b) {
-            if found.is_some_and(|x| x != e.id()) {
-                return None;
-            }
-            found = Some(e.id());
+        if e.fins().any(|n| n.face == b) && !found.contains(&e.id()) {
+            found.push(e.id());
         }
     }
-    found
+    (!found.is_empty()).then_some(found)
 }

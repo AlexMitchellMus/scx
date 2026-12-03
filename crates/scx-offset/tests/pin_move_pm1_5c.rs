@@ -281,7 +281,6 @@ fn top_moved(body: &Brep, z: f64, d: f64, case: &str) -> Brep {
 /// The result is the part modelled 2 taller: the rounded cylinder 62 high less the notch,
 /// 12 deep inside the round's contact circle (rho 18) and down to the round outside it.
 #[test]
-#[ignore = "Open: PF645, the round's closure stops at the cylinder's seam vertex on its rail"]
 fn a_rim_round_a_notch_cuts_follows_the_top() {
     let part = rim_rounded(20.0, 60.0, 2.0);
     let notch = block([-2.0, 16.0, 50.0], [4.0, 6.0, 11.0]);
@@ -298,7 +297,6 @@ fn a_rim_round_a_notch_cuts_follows_the_top() {
 /// the round (rho 15 to 19 across the contact circle at 18), the top moved up 2: the rounded
 /// cylinder 62 high less the hole, 12 deep but where the round dips under the top.
 #[test]
-#[ignore = "Open: PF646, a ring whose one rail runs over the top and a hole's wall"]
 fn a_rim_round_a_hole_cuts_follows_the_top() {
     let part = rim_rounded(20.0, 60.0, 2.0);
     let body = op(
@@ -319,7 +317,6 @@ fn a_rim_round_a_hole_cuts_follows_the_top() {
 /// at x 0.85 down to z 2 reaching into the round (rho 0.73 to 0.97, the contact circle at
 /// 0.9), the top moved up 0.8.
 #[test]
-#[ignore = "Open: PF646, a ring whose one rail runs over the top and a hole's wall"]
 fn a_small_hole_into_the_rim_round_follows_the_top_up() {
     let part = rim_rounded(1.0, 3.0, 0.1);
     let (c, h) = (0.85, 0.12);
