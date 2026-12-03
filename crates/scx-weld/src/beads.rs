@@ -29,6 +29,7 @@ use scx_nurbs::Approach;
 
 use crate::bead::{Bead, Joint, bead};
 use crate::error::{BeadError, JointFailure};
+use crate::run::BeadRun;
 use crate::section::{Crown, Legs};
 
 /// Where one bead of [`beads`] lies.
@@ -99,7 +100,7 @@ impl BeadJoint {
     fn bead(&self, parts: &[&Brep], crown: Crown, cx: &mut Cx<'_>) -> Result<Bead, BeadError> {
         match self {
             Self::Edge { part, joint } => match parts.get(*part) {
-                Some(body) => bead(body, *joint, crown, cx),
+                Some(body) => bead(body, *joint, crown, &BeadRun::whole(), cx),
                 None => Err(BeadError::Defect(crate::error::BeadDefect::Frame)),
             },
             Self::Faces {
