@@ -86,8 +86,10 @@ pub use interference::{
 pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
 pub use nary::boolean_all;
-pub use planar::planar;
-pub use section::{SectionRefusal, SectionUnsupported, face_section, section};
+pub use planar::{PlanarFaceOn, planar, planar_faces_on};
+pub use section::{
+    SectionRefusal, SectionUnsupported, face_section, plane_section_regions, section,
+};
 pub use split::{Sides, SplitRefusal, SplitUnsupported, Tool, split};
 pub use split_faces::split_faces;
 pub use trim::{TrimRefusal, trim};

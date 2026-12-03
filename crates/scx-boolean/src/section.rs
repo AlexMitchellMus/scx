@@ -18,6 +18,9 @@
 //! - **A sheet's section** is the wire stages 1 to 4 find ([`intersect`](crate::intersect)'s
 //!   body): every curve where the plane crosses a face, every edge lying in the plane, every
 //!   point where it touches.
+//! - **[`plane_section_regions`]** is a solid's section read as regions of the plane's frame:
+//!   each face of the sheet one region, its outer loop and holes as the face's loops are
+//!   (the pin's `plane_section_regions`, LP3-C).
 //! - **[`face_section`]** is the second scoped to one face of either: its pairs only, so the
 //!   other faces are read only where they share an edge or a vertex with it.
 //!
@@ -33,6 +36,7 @@ use scx_curve::{Curve, Inversion, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Region;
 use scx_ssi::analytic::Contact;
 use scx_surface::{Plane, Surface, SurfaceKind};
 
@@ -43,6 +47,7 @@ use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::Incidences;
 use crate::intersect::wire;
+use crate::planar::{Reads, face_region_reading};
 
 /// Why a section is not answered yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +67,9 @@ pub enum SectionUnsupported {
     /// point) apart from the section's sheet: the sheet with wires and points beside it is
     /// not built yet.
     TouchBesideSheet,
+    /// A sheet's section is a wire: it bounds no material, so it has no regions
+    /// ([`plane_section_regions`]).
+    SheetRegions,
 }
 
 /// Why a section is refused.
@@ -109,6 +117,40 @@ pub fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItem
         Kind::Solid => solid(body, &tool, cx),
         Kind::Sheet => sheet(body, &tool, None, cx),
     }
+}
+
+/// The section of the solid `body` by `plane` as regions of the plane's frame: [`section`]'s
+/// sheet, each face read as one [`Region`] (its outer loop and its holes) in the frame's `x, y`
+/// coordinates at the body's resolution, in the sheet's face order. A plane that misses the
+/// body or only touches it (along an edge, a line of a curved face, at a point) bounds no
+/// area: no regions.
+///
+/// The pin's `plane_section_regions` (LP3-C) joined the section curves end to end within a
+/// tolerance and placed holes by counting the loops round each; here the loops and holes are
+/// the section sheet's own faces, which the cell rule already decided, so no tolerance is
+/// asked for and no loop is placed by a count.
+///
+/// # Errors
+///
+/// - [`SectionUnsupported::SheetRegions`] for a sheet (its section is a wire), and
+///   [`section`]'s causes.
+/// - [`BooleanUnsupported::PlanarEdge`] for a section edge that is not a line, a circle or
+///   an ellipse (a cone's parabola or hyperbola), and [`BooleanRefusal::BadProfile`] for a
+///   face whose loops are no region at the resolution.
+pub fn plane_section_regions(
+    body: &Brep,
+    plane: &Plane,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Region>, BooleanError> {
+    if kind(body)? == Kind::Sheet {
+        return Err(unsupported(SectionUnsupported::SheetRegions));
+    }
+    let done = section(body, &Surface::Plane(*plane), cx)?;
+    let res = cx.doc.resolution();
+    done.body
+        .faces()
+        .map(|f| face_region_reading(f, Side::A, plane.frame(), res, Reads::WithEllipses))
+        .collect()
 }
 
 /// The section of `face` of `body` by the surface `by`: the wire where the plane crosses
