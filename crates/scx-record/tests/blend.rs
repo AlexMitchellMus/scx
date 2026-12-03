@@ -255,16 +255,14 @@ fn a_law_that_does_not_build_is_refused_with_its_cause() {
     let b = bin(&good);
     // the last value is the 8 bytes before the section tag (one byte)
     let at = b.len() - 1 - 8;
-    for bad in [0.0f64, -1.0] {
-        let mut m = b.clone();
-        m[at..at + 8].copy_from_slice(&bad.to_le_bytes());
-        let e = from_bin::<Blend>(&m).unwrap_err();
-        let ReadCause::Law(c) = &e.cause else {
-            panic!("{e:?}")
-        };
-        assert_eq!(c.name(), "law_not_positive");
-        assert_eq!(e.name(), "bad_law");
-    }
+    let mut m = b.clone();
+    m[at..at + 8].copy_from_slice(&(-1.0f64).to_le_bytes());
+    let e = from_bin::<Blend>(&m).unwrap_err();
+    let ReadCause::Law(c) = &e.cause else {
+        panic!("{e:?}")
+    };
+    assert_eq!(c.name(), "law_value");
+    assert_eq!(e.name(), "bad_law");
 }
 
 #[test]
