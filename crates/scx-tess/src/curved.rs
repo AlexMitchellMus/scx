@@ -50,7 +50,10 @@ use scx_surface::Surface;
 use crate::cdt::{CdtError, triangulate};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::mesh::Mesh;
-use crate::spec::TessSpec;
+use crate::spec::{Ask, TessSpec};
+
+/// How many points of a lattice row the size field is read at ([`Rules::narrowed`]).
+const FIELD_SAMPLES: u32 = 8;
 
 /// How many times a face is triangulated again with the centroids of its failing triangles
 /// before the failure is a defect.
@@ -97,7 +100,7 @@ enum Kind {
 }
 
 /// One curved face's rules: its kind, `u`'s arcs, and the spec's bounds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Rules {
     kind: Kind,
     u: Arcs,
@@ -108,6 +111,8 @@ pub(crate) struct Rules {
     /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
     floor: f64,
     edge: Option<f64>,
+    /// The spec's size field ([`TessSpec::size_field`]).
+    ask: Ask,
 }
 
 impl Rules {
@@ -176,7 +181,33 @@ impl Rules {
             angle: spec.angle(),
             floor: spec.angle_floor().map_or(0.0, Length::mm),
             edge: spec.edge_length().map(Length::mm),
+            ask: spec.ask(),
         })
+    }
+
+    /// The angle step `dphi` of the row at `y` over `phi0..phi1` (called with a size field
+    /// set), cut to where the field asks for less: the row's points, spaced `dphi` apart,
+    /// are [`SIDE`] of the side asked at its sampled points. The row's spatial speed per
+    /// radian is read from those samples (a row is a circle).
+    fn narrowed(&self, surface: &Surface, y: f64, phi0: f64, phi1: f64, dphi: f64) -> f64 {
+        let step = (phi1 - phi0) / f64::from(FIELD_SAMPLES);
+        let at =
+            |k: u32| surface.point(Point2::new(self.u.parameter(phi0 + f64::from(k) * step), y));
+        let mut out = dphi;
+        let mut prev = at(0);
+        for k in 1..=FIELD_SAMPLES {
+            let next = at(k);
+            let speed = (next - prev).length() / step.abs();
+            let mid = prev + (next - prev) * 0.5;
+            if let Some(a) = self.ask.at(mid).or_else(|| self.ask.at(prev))
+                && speed > 0.0
+                && speed.is_finite()
+            {
+                out = out.min(SIDE * a / speed);
+            }
+            prev = next;
+        }
+        out
     }
 
     /// The largest angle step a ruled surface's sag allows at radius `rho`: a quarter turn
@@ -574,17 +605,17 @@ pub(crate) fn curved_face(
         Kind::Ruled { slope, .. } if slope == 0.0 && rules.edge.is_none() => Some(&rows),
         _ => None,
     };
+    let plain = |c: &Corners| rules.bound(surface, c);
+    let sized = |c: &Corners| {
+        if rules.ask.long_corners(c.at, SLACK) {
+            None
+        } else {
+            rules.bound(surface, c)
+        }
+    };
+    let bound: &dyn Fn(&Corners) -> Option<f64> = if rules.ask.is_set() { &sized } else { &plain };
     refine(
-        mesh,
-        face,
-        s,
-        scale,
-        chord,
-        &|c| rules.bound(surface, c),
-        rules.zone,
-        fallback,
-        budget,
-        stop,
+        mesh, face, s, scale, chord, bound, rules.zone, fallback, budget, stop,
     )
 }
 
@@ -1159,6 +1190,11 @@ fn place(
 ) {
     let span_u = phi1 - phi0;
     for (r, &(y, dy, dphi)) in rows.iter().enumerate() {
+        let dphi = if rules.ask.is_set() {
+            rules.narrowed(surface, y, phi0, phi1, dphi)
+        } else {
+            dphi
+        };
         let n = (span_u / dphi).ceil();
         if !n.is_finite() || n < 1.0 {
             continue;

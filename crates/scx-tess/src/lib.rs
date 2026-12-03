@@ -36,7 +36,7 @@ pub use error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 pub use face::{plan, tessellate, tessellate_faces};
 pub use mesh::{EdgePolyline, Mesh};
 pub use preview::PreviewBudget;
-pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, TessSpec};
+pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, SizeField, TessSpec};
 pub use stats::{PlanStats, RefusedEdge, RefusedFace, Unshaped};
 pub use tolerance::{DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MIN_DISPLAY_ANGLE, MeshTolerance, extent};
 pub use wire::wireframe;

@@ -62,7 +62,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::curved::{CLEAR, Corners, Points, ROW, SIDE, SLACK, enclosing_squared, inside, middle};
-use crate::spec::TessSpec;
+use crate::spec::{Ask, TessSpec};
 use scx_nurbs::Approach;
 
 /// How many times a span's box is quartered to prove its weights positive.
@@ -95,6 +95,8 @@ pub(crate) struct Grid {
     /// The resolution's zone.
     pub(crate) zone: f64,
     edge: Option<f64>,
+    /// The spec's size field ([`TessSpec::size_field`]).
+    ask: Ask,
     /// The turning bound, radians.
     angle: Option<f64>,
     /// The face's poles, read under an angle bound on a NURBS face only.
@@ -503,6 +505,7 @@ impl Grid {
             chord,
             zone: spec.resolution().zone().mm(),
             edge: spec.edge_length().map(scx_num::units::Length::mm),
+            ask: spec.ask(),
             angle: spec.angle(),
             poles: match (spec.angle(), surface) {
                 (Some(_), Surface::Nurbs(n)) => poles_of(n, lo, hi),
@@ -539,7 +542,14 @@ impl Grid {
                     &grid.poles,
                     DEPTH,
                 )?;
-                let side = grid.side(m);
+                let mut side = grid.side(m);
+                // The size field at the cell's middle: a cell it asks less of is cut finer.
+                if grid.ask.is_set() {
+                    let mid = Point2::new(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                    if let Some(a) = grid.ask.at(surface.point(mid)) {
+                        side = side.min(SIDE * a);
+                    }
+                }
                 let parts = |w: f64| {
                     let n = (w / (CELL * side)).ceil();
                     if n.is_finite() && n >= 1.0 {
@@ -665,6 +675,11 @@ impl Grid {
         let lo = Point2::new(a.x.min(b.x), a.y.min(b.y));
         let hi = Point2::new(a.x.max(b.x), a.y.max(b.y));
         (d / self.side_or_span(self.bend_at(lo, hi, 1))).max(2.0)
+    }
+
+    /// The spec's size field.
+    pub(crate) const fn ask(&self) -> &Ask {
+        &self.ask
     }
 
     /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
