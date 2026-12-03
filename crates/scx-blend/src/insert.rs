@@ -2056,6 +2056,13 @@ fn once_routed(
                 budget.charge(1)?;
                 corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
             }
+            // row PF102: each bridge once, at its first vertex
+            CornerRoute::Built(CornerEvent::Bridge) => {
+                for b in plan.bridges().iter().filter(|b| b.vertices[0] == *v) {
+                    budget.charge(1)?;
+                    extra.push(crate::tight::solve(body, &mut all, b, reach, res).map_err(solve)?);
+                }
+            }
             // a chamfered Mixed corner (row BL65), past refuse_corners
             CornerRoute::RailsCross { .. } => {
                 budget.charge(1)?;
@@ -2391,6 +2398,7 @@ fn refuse_ends(
                                 | CornerEvent::Ball
                                 | CornerEvent::Facet
                                 | CornerEvent::Apex
+                                | CornerEvent::Bridge
                                 // a vanishing end has no rib to set back (research 80 `BL52d`)
                                 | CornerEvent::End(EndKind::Vanishes),
                             ),
@@ -2948,6 +2956,19 @@ impl Insert<'_> {
         // each support's gap at a corner takes every contact on it at once: a Mixed corner's
         // faces meet one support on a chain of contacts (row BL65); a support may have a gap
         // at each of several corners (a swept turn's, row PT8b)
+        // a bridged arc leaves its faces' loops (row PF102): the base closes at the pole
+        // between its flanks' rails, the corner cylinder takes the contact in its gap
+        for b in self.plan.bridges() {
+            for face in [b.base, b.cylinder] {
+                self.draft
+                    .edit_face(face, |rec| {
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| u.edge != b.edge);
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face })?;
+            }
+        }
         let mut made_contacts = Vec::with_capacity(extra.len());
         let mut gaps: Vec<((FaceId, VertexId), Vec<OnFace>)> = Vec::new();
         for cf in extra {
@@ -3005,6 +3026,9 @@ impl Insert<'_> {
         }
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
+        }
+        for b in self.plan.bridges() {
+            self.draft.remove_edge(b.edge);
         }
         for v in corners {
             // a continued side edge keeps its corner, between it and its continuation
@@ -4033,10 +4057,21 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
     ) -> Result<VertexId, InsertError> {
+        // a bridge's two vertices share its pole and its arc's ends (row PF102)
+        let across = self
+            .plan
+            .bridges()
+            .iter()
+            .find_map(|b| match b.vertices {
+                [x, y] if x == at => Some(y),
+                [x, y] if y == at => Some(x),
+                _ => None,
+            })
+            .unwrap_or(at);
         let near = self
             .verts
             .iter_mut()
-            .filter(|n| n.at == at)
+            .filter(|n| n.at == at || n.at == across)
             .map(|n| ((n.point - p).length(), n))
             .filter(|(d, _)| *d <= self.reach)
             .min_by(|a, b| a.0.total_cmp(&b.0));

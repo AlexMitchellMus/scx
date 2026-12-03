@@ -79,11 +79,12 @@ pub enum BooleanRefusal {
         face: FaceId,
     },
     /// The operands' faces `faces` (`a`'s, then `b`'s) meet tangentially within coincidence,
-    /// yet their exact surfaces cross there, and the operation makes the sliver
+    /// yet their exact surfaces cross or stand apart there, and the operation makes the sliver
     /// between them solid with void on both sides: the result holds a solid thinner than the
     /// document's resolution, which no body of that resolution represents (two balls
-    /// overlapping by 1e-6 under a 1e-5 resolution, intersected). A finer document's
-    /// resolution builds it (CO8, 74 §77).
+    /// overlapping by 1e-6 under a 1e-5 resolution, intersected; or, along a tangent line, a
+    /// tube bored 1e-6 from its wall, whose wall would close into an edge of four fins,
+    /// `PF506`). A finer document's resolution builds it (CO8, 74 §77).
     ThinnerThanResolution {
         /// `a`'s face, then `b`'s.
         faces: [FaceId; 2],
@@ -634,7 +635,7 @@ impl fmt::Display for BooleanError {
             }
             Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
                 f,
-                "{fa} and {fb} cross by less than the resolution and the result is the solid between them"
+                "{fa} and {fb} meet within the resolution and the result is the solid between them, thinner than it"
             ),
             Self::Refused(BooleanRefusal::ThinWall {
                 operand,
