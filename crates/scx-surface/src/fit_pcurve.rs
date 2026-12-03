@@ -50,6 +50,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use scx_curve::{Chart, Curve, Curve2, OnChart};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Method;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -445,12 +446,18 @@ pub fn spline_pcurve(
     })
 }
 
-/// The curve's corners inside `over`: the interior knots of a NURBS curve where it is only
-/// C0 by its knots ([`NurbsCurve::c0_knots`]). Every other kind is smooth.
+/// The curve's corners inside `over`: the C0 knots of a NURBS curve where its direction
+/// turns by more than the parallel angle ([`NurbsCurve::corner_knots`],
+/// [`PARALLEL_ANGLE_RAD`]). Every other kind is smooth. A knot that turns less is no
+/// corner: one fit smooths it within its aim as it would any bend, so a curve of many
+/// such knots (a faceted section) is fitted whole. A curve whose derivatives at a knot
+/// cannot be had is taken as having no corners, one fit across it, which loses nothing
+/// but time.
 fn corners_of(curve: &Curve, over: Extent1d) -> Vec<f64> {
     match curve {
         Curve::Nurbs(c) => c
-            .c0_knots()
+            .corner_knots(PARALLEL_ANGLE_RAD)
+            .unwrap_or_default()
             .into_iter()
             .filter(|&k| over.min() < k && k < over.max())
             .collect(),

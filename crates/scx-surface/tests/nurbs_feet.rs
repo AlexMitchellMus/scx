@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Length, Resolution};
@@ -378,4 +379,32 @@ fn a_curve_with_corners_fits_one_piece_between_each_two() {
         let d = (fit.curve().point(i as f64) - *c).length();
         assert!(d <= 1e-6, "corner {i}: {d}");
     }
+}
+
+#[test]
+fn a_knot_that_turns_less_than_the_parallel_angle_is_fitted_across() {
+    let n = bent_sheet();
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    // Two pieces along one line of the chart: their knot is C0 by its multiplicity, but
+    // the curve's direction barely turns there.
+    let along = [(0.2, 0.2), (0.5, 0.5), (0.8, 0.8)].map(|(u, v)| Point2::new(u, v));
+    let edge = made_on_through(&n, &along);
+    let Curve::Nurbs(c) = &edge else {
+        panic!("a NURBS curve")
+    };
+    assert_eq!(c.c0_knots(), vec![1.0]);
+    assert!(c.corner_knots(PARALLEL_ANGLE_RAD).unwrap().is_empty());
+    let fit = spline_pcurve(
+        &edge,
+        &s,
+        Extent1d::new(0.0, 2.0).unwrap(),
+        PcurveAim::within(AIM),
+        resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(fit.bound <= AIM, "{}", fit.bound);
+    // One fit of the whole curve: no corner of multiplicity the degree is kept at the knot.
+    assert!(fit.pcurve.knot_vector().multiplicity(1.0) < 3);
 }
