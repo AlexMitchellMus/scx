@@ -109,8 +109,7 @@ impl core::fmt::Display for ThinError {
         match self {
             Self::Short(c) => write!(
                 f,
-                "thin place search ended at faces {:?}, [{}, {}] mm: {:?}",
-                c.faces,
+                "thin place search ended at [{}, {}] mm: {}",
                 c.reached.gap.lower(),
                 c.reached.gap.upper(),
                 c.why
