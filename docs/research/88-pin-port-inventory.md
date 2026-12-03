@@ -10851,12 +10851,12 @@ Booleans on NURBS: two corpus calls that stopped in the imprint (`Trace`, `Loops
 
 | Case | Pin | Branch | Branch / pin | Main, refused (whole case) |
 |---|---|---|---|---|
-| 4726 | 294.20 | 405.47 | 1.38 | 15.02 |
-| 968, 90 degrees | 1.969 | 23.475 | **11.9** | 13.82 |
+| 4726 | 294.20 | 405.48 | 1.38 | 15.03 |
+| 968, 90 degrees | 1.970 | 23.474 | **11.9** | 13.81 |
 
 **Bar missed:** 968 at 90 degrees is over 1.5x the pin. Main already spent 7x the pin's operation to refuse it, and its sibling `968-loft-hollow-elbow-60deg-5sections#6`, built on main, costs 24.45 against 1.621 (15.1x). By inclusive share of the whole case, about 47% is the certificate of fitted pcurves (`gap::edge_gap`, PF524), 22% the surface intersection's loop survey, and 12% mass, part of which is the test's own volume. The fix adds none of these; it lets the call reach them.
 
-Corpus (`case-cost.sh`, 969 cases, one run a side): only these two change status. Group totals, main to branch: booleans 6480.7 to 6881.2 (the two cases), fillets 2804.3 to 2804.2, blend_replay 555.2 to 555.2. Of the cases refused on both sides, the largest rise is `1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg`, +0.46% (0.2M of 43M). It was not flagged in the run before the last merge.
+Corpus (`case-cost.sh`, 980 cases, one run a side): only these two change status, and no case refused on both sides rises by 0.5%. Group totals, main to branch: booleans 6475.6 to 6876.1 (the two cases), fillets 2051.36 to 2051.37, blend_replay 933.15 to 933.16.
 
 Test binaries of scx-surface and scx-boolean, new tests skipped, best of 3, measured before the merges with main: 26099.09G on both sides (+0.00002%). The largest rise is `pcurve_tp`, +0.09% (0.5M); scx-surface's unit tests rise 0.08%.
 
@@ -10864,4 +10864,4 @@ Test binaries of scx-surface and scx-boolean, new tests skipped, best of 3, meas
 
 **Open.** PF700: the cost of 968 at 60 and 90 degrees, after PF524.
 
-**Checks.** fmt; clippy on the workspace, all targets; nextest on scx-surface and scx-boolean (1314 passed); the whole difftest (579 passed); xtask lint; pin-ledger.
+**Checks.** fmt; clippy on the workspace, all targets; nextest on scx-surface and scx-boolean (1321 passed); the whole difftest (579 passed); xtask lint; pin-ledger.
