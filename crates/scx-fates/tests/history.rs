@@ -15,6 +15,7 @@
     clippy::needless_range_loop // bodies and steps are numbered alike
 )]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
@@ -35,9 +36,13 @@ fn blk(o: [f64; 3], s: [f64; 3]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::block(&f, s.map(Length::from_mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &f,
+        s.map(Length::from_mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> (Brep, Changes) {

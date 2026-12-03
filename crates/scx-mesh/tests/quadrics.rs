@@ -22,6 +22,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -189,7 +190,13 @@ fn count(r: &Reconstructed, kind: &str) -> usize {
 fn a_frustum_is_a_revolution_with_a_cone() {
     for frame in frames() {
         let (r0, r1, h) = (6.0, 3.0, 8.0);
-        let made = cone(&frame, [mm(r0), mm(r1)], mm(h), &doc()).unwrap();
+        let made = cone(
+            &frame,
+            [mm(r0), mm(r1)],
+            mm(h),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         let truth = PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
         let r = assert_round_trip(&made.body, truth, 3);
         assert_eq!(count(&r, "cone"), 1);
@@ -201,7 +208,13 @@ fn a_frustum_is_a_revolution_with_a_cone() {
 fn a_cone_to_its_apex_is_a_revolution() {
     for frame in frames() {
         let (r0, h) = (5.0, 9.0);
-        let made = cone(&frame, [mm(r0), mm(0.0)], mm(h), &doc()).unwrap();
+        let made = cone(
+            &frame,
+            [mm(r0), mm(0.0)],
+            mm(h),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         let r = assert_round_trip(&made.body, PI * r0 * r0 * h / 3.0, 2);
         assert_eq!(count(&r, "cone"), 1);
     }
@@ -211,7 +224,7 @@ fn a_cone_to_its_apex_is_a_revolution() {
 fn a_sphere_is_a_revolution() {
     for frame in frames() {
         let radius = 7.0;
-        let made = sphere(&frame, mm(radius), &doc()).unwrap();
+        let made = sphere(&frame, mm(radius), &mut PlainCx::new().cx(&doc())).unwrap();
         let r = assert_round_trip(&made.body, 4.0 / 3.0 * PI * (radius * radius * radius), 1);
         assert_eq!(count(&r, "sphere"), 1);
     }
@@ -221,7 +234,7 @@ fn a_sphere_is_a_revolution() {
 fn a_ring_torus_is_a_revolution() {
     for frame in frames() {
         let (big, small) = (8.0, 2.0);
-        let made = torus(&frame, mm(big), mm(small), &doc()).unwrap();
+        let made = torus(&frame, mm(big), mm(small), &mut PlainCx::new().cx(&doc())).unwrap();
         let r = assert_round_trip(&made.body, 2.0 * PI * PI * big * small * small, 1);
         assert_eq!(count(&r, "torus"), 1);
     }
@@ -255,7 +268,13 @@ fn turned_volume() -> f64 {
 #[test]
 fn a_turned_part_of_every_kind_is_a_revolution() {
     for frame in frames() {
-        let made = revolve(&turned(), &frame, Turn::Full, &doc()).unwrap();
+        let made = revolve(
+            &turned(),
+            &frame,
+            Turn::Full,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         // The made body itself is the closed form's, to the volume's own accuracy.
         assert!((volume_of(&made.body) - turned_volume()).abs() <= 1e-9 * turned_volume());
         let r = assert_round_trip(&made.body, turned_volume(), 6);
@@ -285,12 +304,28 @@ fn proof_of(mesh: &TriMesh, body: &Brep) -> Proof {
 fn the_made_bodies_vertices_are_on_them() {
     let frame = frames()[1];
     let bodies = [
-        sphere(&frame, mm(7.0), &doc()).unwrap().body,
-        torus(&frame, mm(8.0), mm(2.0), &doc()).unwrap().body,
-        cone(&frame, [mm(6.0), mm(3.0)], mm(8.0), &doc())
+        sphere(&frame, mm(7.0), &mut PlainCx::new().cx(&doc()))
             .unwrap()
             .body,
-        revolve(&turned(), &frame, Turn::Full, &doc()).unwrap().body,
+        torus(&frame, mm(8.0), mm(2.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body,
+        cone(
+            &frame,
+            [mm(6.0), mm(3.0)],
+            mm(8.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body,
+        revolve(
+            &turned(),
+            &frame,
+            Turn::Full,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body,
     ];
     for (k, body) in bodies.iter().enumerate() {
         let (mesh, _) = tessellated(body);
@@ -320,20 +355,43 @@ fn a_body_off_the_mesh_exceeds_with_a_lower_bound_of_the_offset() {
     let off = 0.2;
     let cases: [(Brep, Brep); 3] = [
         (
-            sphere(&frame, mm(7.0), &doc()).unwrap().body,
-            sphere(&frame, mm(7.0 + off), &doc()).unwrap().body,
-        ),
-        (
-            torus(&frame, mm(8.0), mm(2.0), &doc()).unwrap().body,
-            torus(&frame, mm(8.0), mm(2.0 + off), &doc()).unwrap().body,
-        ),
-        (
-            cone(&frame, [mm(6.0), mm(3.0)], mm(8.0), &doc())
+            sphere(&frame, mm(7.0), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
-            cone(&frame, [mm(6.0 + off), mm(3.0 + off)], mm(8.0), &doc())
+            sphere(&frame, mm(7.0 + off), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
+        ),
+        (
+            torus(&frame, mm(8.0), mm(2.0), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
+            torus(
+                &frame,
+                mm(8.0),
+                mm(2.0 + off),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
+        ),
+        (
+            cone(
+                &frame,
+                [mm(6.0), mm(3.0)],
+                mm(8.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
+            cone(
+                &frame,
+                [mm(6.0 + off), mm(3.0 + off)],
+                mm(8.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
         ),
     ];
     for (mesh_of, body) in &cases {
@@ -364,7 +422,7 @@ fn a_body_off_the_mesh_exceeds_with_a_lower_bound_of_the_offset() {
 #[test]
 fn a_torus_pushed_past_the_fit_is_not_a_revolution() {
     let frame = frames()[0];
-    let made = torus(&frame, mm(8.0), mm(2.0), &doc()).unwrap();
+    let made = torus(&frame, mm(8.0), mm(2.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let (mesh, _) = tessellated(&made.body);
     // One vertex moved 0.4 outward: every triangle at it moves.
     let mut positions = mesh.positions().to_vec();
@@ -405,7 +463,12 @@ fn a_torus_pushed_past_the_fit_is_not_a_revolution() {
 #[test]
 fn a_box_is_not_a_revolution() {
     // Four-fold, not turned: the moments are isotropic about every axis tried.
-    let made = scx_make::block(&frames()[0], [mm(10.0), mm(10.0), mm(10.0)], &doc()).unwrap();
+    let made = scx_make::block(
+        &frames()[0],
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let (mesh, _) = tessellated(&made.body);
     let doc = doc();
     let settings = Settings::new();
@@ -425,20 +488,43 @@ fn a_body_off_the_mesh_is_that_far_from_it_face_by_face() {
     let off = 0.2;
     let cases: [(Brep, Brep); 3] = [
         (
-            sphere(&frame, mm(7.0), &doc()).unwrap().body,
-            sphere(&frame, mm(7.0 + off), &doc()).unwrap().body,
-        ),
-        (
-            torus(&frame, mm(8.0), mm(2.0), &doc()).unwrap().body,
-            torus(&frame, mm(8.0), mm(2.0 + off), &doc()).unwrap().body,
-        ),
-        (
-            cone(&frame, [mm(6.0), mm(3.0)], mm(8.0), &doc())
+            sphere(&frame, mm(7.0), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
-            cone(&frame, [mm(6.0 + off), mm(3.0 + off)], mm(8.0), &doc())
+            sphere(&frame, mm(7.0 + off), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
+        ),
+        (
+            torus(&frame, mm(8.0), mm(2.0), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
+            torus(
+                &frame,
+                mm(8.0),
+                mm(2.0 + off),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
+        ),
+        (
+            cone(
+                &frame,
+                [mm(6.0), mm(3.0)],
+                mm(8.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
+            cone(
+                &frame,
+                [mm(6.0 + off), mm(3.0 + off)],
+                mm(8.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
         ),
     ];
     for (k, (mesh_of, body)) in cases.iter().enumerate() {
@@ -464,11 +550,20 @@ fn a_body_off_the_mesh_is_that_far_from_it_face_by_face() {
 fn the_mesh_is_within_its_chord_of_the_made_body_to_a_tenth_of_a_micron() {
     let frame = frames()[1];
     let cases = [
-        sphere(&frame, mm(7.0), &doc()).unwrap().body,
-        torus(&frame, mm(8.0), mm(2.0), &doc()).unwrap().body,
-        cone(&frame, [mm(6.0), mm(3.0)], mm(8.0), &doc())
+        sphere(&frame, mm(7.0), &mut PlainCx::new().cx(&doc()))
             .unwrap()
             .body,
+        torus(&frame, mm(8.0), mm(2.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body,
+        cone(
+            &frame,
+            [mm(6.0), mm(3.0)],
+            mm(8.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body,
     ];
     for (k, body) in cases.iter().enumerate() {
         let (mesh, _) = tessellated(body);

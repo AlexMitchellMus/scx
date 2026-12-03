@@ -15,9 +15,10 @@
 //! as [`NurbsSolidFault::Inward`]; it does not test that the surface meets itself.
 
 use core::fmt;
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeUse, FaceId, LoopRecord, UseGeom};
+use scx_brep::{EdgeUse, FaceId, LoopRecord, UseGeom};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -181,8 +182,10 @@ fn enclosed(surface: &NurbsSurface<3>, centre: Point3, ends: [(f64, f64); 2]) ->
 /// refused by `finish`; [`MakeError::Full`] if a table runs out of ids.
 pub fn nurbs_solid(
     surface: NurbsSurface<3>,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<NurbsSolidFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let zone = doc.resolution().zone().mm();
     let d = surface.domain();
     let (ui, vi) = (d.x_interval(), d.y_interval());

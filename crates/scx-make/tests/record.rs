@@ -11,6 +11,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_make::{Span, block, extrude};
@@ -38,7 +39,9 @@ fn frame(o: [f64; 3], x: [f64; 3], y: [f64; 3]) -> Frame {
 }
 
 fn made(f: &Frame, s: [f64; 3]) -> Brep {
-    block(f, s.map(Length::from_mm), &doc()).unwrap().body
+    block(f, s.map(Length::from_mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 /// Both encodings keep the body: the same points, the same counts, each record its own
@@ -137,7 +140,9 @@ fn an_extruded_rectangle_on_a_tilted_plane_round_trips() {
     )
     .unwrap();
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(12.0));
-    let b = extrude(&r, &f, span, &doc()).unwrap().body;
+    let b = extrude(&r, &f, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     assert_eq!(
         (b.faces().len(), b.edges().len(), b.vertices().len()),
         (6, 12, 8)
@@ -194,7 +199,7 @@ fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
             &region,
             &Frame::WORLD,
             Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap_or_else(|e| panic!("{what}: {e:?}"))
         .body;

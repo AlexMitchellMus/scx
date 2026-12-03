@@ -3,7 +3,8 @@
 //! one face whose loop runs round the seam ruling at the frame's x axis; the frustum of a
 //! cone (both radii above zero) is written the same way.
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
+use scx_brep::op::Cx;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_surface::{Cylinder, Plane, Surface};
@@ -38,8 +39,10 @@ pub fn cylinder(
     frame: &Frame,
     radius: Length,
     height: Length,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<CylinderFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let floor = doc.resolution().zone();
     let r = error::size(Dimension::Radius, radius, floor)?;
     let h = error::size(Dimension::Height, height, floor)?;

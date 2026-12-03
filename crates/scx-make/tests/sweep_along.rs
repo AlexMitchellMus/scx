@@ -15,6 +15,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceSide};
@@ -137,7 +138,14 @@ fn procedural_faces(b: &Brep) -> usize {
 #[test]
 fn a_square_tube_scaled_round_a_bend_has_its_closed_form_volume() {
     let r = region(square(9.0), vec![square(7.0)]);
-    let made = sweep(&r, &bend_start(), &bend(), &shaped(0.0, 6.0 / 9.0), &doc()).unwrap();
+    let made = sweep(
+        &r,
+        &bend_start(),
+        &bend(),
+        &shaped(0.0, 6.0 / 9.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let b = &made.body;
     assert_closed(b);
     assert_eq!(b.faces().len(), 10);
@@ -157,7 +165,14 @@ fn a_scaled_circle_along_a_line_is_the_frustum() {
         vec![Segment::circle(Point2::new(0.0, 0.0), 3.0, Sense::Forward)],
         Vec::new(),
     );
-    let made = sweep(&r, &base(), &up(20.0), &shaped(0.0, 0.5), &doc()).unwrap();
+    let made = sweep(
+        &r,
+        &base(),
+        &up(20.0),
+        &shaped(0.0, 0.5),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let b = &made.body;
     assert_closed(b);
     assert_eq!(b.faces().len(), 3);
@@ -181,7 +196,14 @@ fn a_scaled_circle_along_a_line_is_the_frustum() {
 #[test]
 fn a_twisted_square_has_the_prism_volume() {
     let r = region(square(5.0), Vec::new());
-    let made = sweep(&r, &base(), &up(40.0), &shaped(FRAC_PI_2, 1.0), &doc()).unwrap();
+    let made = sweep(
+        &r,
+        &base(),
+        &up(40.0),
+        &shaped(FRAC_PI_2, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_closed(&made.body);
     assert_eq!(procedural_faces(&made.body), 4);
     assert_near(measure(&made.body).volume, 4000.0, "volume");
@@ -203,14 +225,28 @@ fn a_helix_with_laws_and_a_profile_reaching_the_axis_are_refused_by_name() {
         vec![Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward)],
         Vec::new(),
     );
-    let e = sweep(&disk, &plane, &helix, &shaped(0.0, 0.5), &doc()).unwrap_err();
+    let e = sweep(
+        &disk,
+        &plane,
+        &helix,
+        &shaped(0.0, 0.5),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
     assert_eq!(
         e,
         MakeError::Unsupported(Unsupported::HelixPiece { piece: 0 })
     );
     // a square of half-width 9 grown to 4 times reaches past the bend's axis
     let r = region(square(9.0), Vec::new());
-    let e = sweep(&r, &bend_start(), &bend(), &shaped(0.0, 4.0), &doc()).unwrap_err();
+    let e = sweep(
+        &r,
+        &bend_start(),
+        &bend(),
+        &shaped(0.0, 4.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
     assert!(
         matches!(e, MakeError::Refused(Refusal::TightArc { piece: 0, .. })),
         "{e:?}"

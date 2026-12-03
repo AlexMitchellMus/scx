@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -89,7 +90,7 @@ fn world() -> Frame {
 
 fn on_box(s: &Surface, u0: f64, v0: f64, u1: f64, v1: f64) -> Brep {
     let b = Bound::Box(Extent2d::from_bounds(u0, v0, u1, v1).unwrap());
-    face(s, &b, &doc()).unwrap().body
+    face(s, &b, &mut PlainCx::new().cx(&doc())).unwrap().body
 }
 
 /// The rectangle `w x h` in the plane of frame `f`, from its origin along x and y.
@@ -102,7 +103,9 @@ fn rect(f: Frame, w: f64, h: f64) -> Brep {
         })
         .collect();
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
-    scx_make::sheet(&[region], &f, &doc()).unwrap().body
+    scx_make::sheet(&[region], &f, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn joined(parts: &[Brep]) -> Brep {

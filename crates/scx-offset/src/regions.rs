@@ -278,10 +278,10 @@ pub(crate) fn by_regions(
                     to: half,
                 }
             });
-            revolve(piece, &fr, turn, cx.doc).map(|m| m.body)
+            revolve(piece, &fr, turn, cx).map(|m| m.body)
         } else {
             let span = Span::new(Length::from_mm(lo), Length::from_mm(hi));
-            extrude(piece, &fr, span, cx.doc).map(|m| m.body)
+            extrude(piece, &fr, span, cx).map(|m| m.body)
         };
         let Ok(solid) = solid else {
             return Ok(None);
@@ -430,7 +430,7 @@ pub(crate) fn by_section(
     let [piece] = pieces.as_slice() else {
         return Ok(None);
     };
-    let Ok(turned) = revolve(piece, &fr, Turn::Full, cx.doc) else {
+    let Ok(turned) = revolve(piece, &fr, Turn::Full, cx) else {
         return Ok(None);
     };
     // Each wall's lineage, by the segment it turns.
@@ -508,7 +508,7 @@ fn by_prism_section(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(lo2), Length::from_mm(hi2));
-    let Ok(prism_made) = extrude(piece, &fr, span, cx.doc) else {
+    let Ok(prism_made) = extrude(piece, &fr, span, cx) else {
         return Ok(None);
     };
     // Each wall's lineage by the side it lies on; the caps by height.

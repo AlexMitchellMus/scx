@@ -161,7 +161,7 @@ pub(crate) fn sweep_turn(
                 r,
                 &frame,
                 Span::new(Length::from_mm(lo), Length::from_mm(hi)),
-                &doc,
+                cx,
             )?;
             slabs.push(made.body);
         }

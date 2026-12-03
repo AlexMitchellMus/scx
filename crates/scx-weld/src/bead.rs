@@ -120,7 +120,7 @@ pub fn bead(
     joint: Joint,
     crown: Crown,
     run: &BeadRun,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
     let refused = |r| BeadError::Refused(r);
     let res = cx.doc.resolution();
@@ -265,7 +265,7 @@ fn build(
     along: Vec3,
     [first, second]: [&Side; 2],
     len: f64,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Bead, BeadError> {
     let defect = BeadError::Defect;
@@ -317,7 +317,7 @@ fn build(
         &region,
         &frame,
         Span::new(Length::ZERO, Length::from_mm(len)),
-        cx.doc,
+        cx,
     )
     .map_err(|e| defect(BeadDefect::Build(e)))?;
     let walls = made.faces.walls.first();

@@ -25,6 +25,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -215,21 +216,34 @@ fn made<X>(r: Result<scx_make::Made<X>, scx_make::MakeError>, what: &str) -> Rs<
 
 fn bx(lo: [f64; 3], d: [f64; 3]) -> Rs<Brep> {
     made(
-        scx_make::block(&world(lo), d.map(mm), &Document::default()),
+        scx_make::block(
+            &world(lo),
+            d.map(mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "block",
     )
 }
 
 fn cyl(r: f64, h: f64) -> Rs<Brep> {
     made(
-        scx_make::cylinder(&world([0.0; 3]), mm(r), mm(h), &Document::default()),
+        scx_make::cylinder(
+            &world([0.0; 3]),
+            mm(r),
+            mm(h),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "cylinder",
     )
 }
 
 fn ball(c: [f64; 3], r: f64) -> Rs<Brep> {
     made(
-        scx_make::sphere(&world(c), mm(r), &Document::default()),
+        scx_make::sphere(
+            &world(c),
+            mm(r),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "sphere",
     )
 }
@@ -240,7 +254,7 @@ fn cone(r0: f64, r1: f64, h: f64) -> Rs<Brep> {
             &world([0.0; 3]),
             [mm(r0), mm(r1)],
             mm(h),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         ),
         "cone",
     )
@@ -248,7 +262,12 @@ fn cone(r0: f64, r1: f64, h: f64) -> Rs<Brep> {
 
 fn torus(major: f64, minor: f64) -> Rs<Brep> {
     made(
-        scx_make::torus(&world([0.0; 3]), mm(major), mm(minor), &Document::default()),
+        scx_make::torus(
+            &world([0.0; 3]),
+            mm(major),
+            mm(minor),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "torus",
     )
 }
@@ -279,7 +298,7 @@ fn extruded(segs: Vec<Segment>, h: f64) -> Rs<Brep> {
             &region,
             &world([0.0; 3]),
             scx_make::Span::new(mm(0.0), mm(h)),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         ),
         "extrude",
     )

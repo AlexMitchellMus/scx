@@ -14,6 +14,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
 use scx_make::{CurvatureJump, G1_ANGLE, Tangency};
@@ -72,7 +73,7 @@ fn block() -> Brep {
     scx_make::block(
         &Frame::WORLD,
         [10.0, 20.0, 30.0].map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -122,7 +123,7 @@ fn ball_less() -> (Brep, Vec<Point3>, f64) {
     let b = scx_make::block(
         &Frame::WORLD,
         [30.0, 20.0, 10.0].map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;

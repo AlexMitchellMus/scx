@@ -15,6 +15,7 @@
 
 use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, Turn, extrude, revolve};
@@ -54,7 +55,9 @@ fn vane_on_crown() -> Brep {
         Segment::line(pt(0.0, zc + 800.0), pt(0.0, 0.0)),
     ]);
     let xz = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
-    let disc = revolve(&section, &xz, Turn::Full, &doc).unwrap().body;
+    let disc = revolve(&section, &xz, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let fwd = Sense::Forward;
     let obround = region(vec![
         Segment::line(pt(22.0, -2.0), pt(88.0, -2.0)),
@@ -62,9 +65,14 @@ fn vane_on_crown() -> Brep {
         Segment::line(pt(88.0, 2.0), pt(22.0, 2.0)),
         Segment::arc(pt(22.0, 0.0), pt(22.0, 2.0), pt(22.0, -2.0), fwd),
     ]);
-    let vane = extrude(&obround, &Frame::WORLD, Span::new(mm(1.0), mm(31.0)), &doc)
-        .unwrap()
-        .body;
+    let vane = extrude(
+        &obround,
+        &Frame::WORLD,
+        Span::new(mm(1.0), mm(31.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(&disc, &vane, BooleanOp::Union, &mut cx)

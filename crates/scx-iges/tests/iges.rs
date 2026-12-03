@@ -14,6 +14,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -106,9 +107,13 @@ fn count(text: &str, typ: i64) -> usize {
 
 #[test]
 fn a_box_is_written_as_one_brep_solid_on_eighty_column_lines() {
-    let body = scx_make::block(&at([1.0, 2.0, 3.0]), [mm(10.0), mm(20.0), mm(30.0)], &doc())
-        .unwrap()
-        .body;
+    let body = scx_make::block(
+        &at([1.0, 2.0, 3.0]),
+        [mm(10.0), mm(20.0), mm(30.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let text = write(&body, "Box");
     for (i, line) in text.lines().enumerate() {
         assert_eq!(line.chars().count(), 80, "line {}: {line:?}", i + 1);
@@ -137,40 +142,56 @@ fn analytic_solids_round_trip_to_their_closed_form_volumes() {
     let cases: Vec<(&str, Brep, f64)> = vec![
         (
             "Block",
-            scx_make::block(&frame, [mm(3.0), mm(4.0), mm(5.0)], &doc())
-                .unwrap()
-                .body,
+            scx_make::block(
+                &frame,
+                [mm(3.0), mm(4.0), mm(5.0)],
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             60.0,
         ),
         (
             "Cylinder",
-            scx_make::cylinder(&frame, mm(2.0), mm(5.0), &doc())
+            scx_make::cylinder(&frame, mm(2.0), mm(5.0), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
             PI * 4.0 * 5.0,
         ),
         (
             "Frustum",
-            scx_make::cone(&frame, [mm(3.0), mm(1.0)], mm(4.0), &doc())
-                .unwrap()
-                .body,
+            scx_make::cone(
+                &frame,
+                [mm(3.0), mm(1.0)],
+                mm(4.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             PI * 4.0 / 3.0 * (9.0 + 3.0 + 1.0),
         ),
         (
             "Cone",
-            scx_make::cone(&frame, [mm(3.0), mm(0.0)], mm(4.0), &doc())
-                .unwrap()
-                .body,
+            scx_make::cone(
+                &frame,
+                [mm(3.0), mm(0.0)],
+                mm(4.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             PI * 9.0 * 4.0 / 3.0,
         ),
         (
             "Ball",
-            scx_make::sphere(&frame, mm(2.5), &doc()).unwrap().body,
+            scx_make::sphere(&frame, mm(2.5), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
             4.0 / 3.0 * PI * (2.5 * 2.5 * 2.5),
         ),
         (
             "Torus",
-            scx_make::torus(&frame, mm(5.0), mm(1.5), &doc())
+            scx_make::torus(&frame, mm(5.0), mm(1.5), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
             2.0 * PI * PI * 5.0 * 1.5 * 1.5,
@@ -476,9 +497,14 @@ fn broken_files_are_refused_by_name() {
 
 #[test]
 fn damaged_files_never_panic() {
-    let body = scx_make::cylinder(&at([0.0; 3]), mm(2.0), mm(5.0), &doc())
-        .unwrap()
-        .body;
+    let body = scx_make::cylinder(
+        &at([0.0; 3]),
+        mm(2.0),
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let text = write(&body, "Cylinder");
     let bytes = text.as_bytes();
     // Cut short anywhere, or with one character changed: read and translate refuse or read,

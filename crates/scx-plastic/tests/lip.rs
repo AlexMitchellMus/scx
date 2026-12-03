@@ -11,6 +11,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -78,7 +79,7 @@ fn rim(outer: Vec<Segment>, hole: Vec<Segment>, h: f64) -> Brep {
         &region,
         &base(),
         Span::new(Length::from_mm(0.0), Length::from_mm(h)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body

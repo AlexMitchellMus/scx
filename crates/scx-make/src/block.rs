@@ -2,6 +2,7 @@
 //! The block: a box with its corner on the frame's origin and its extents along the
 //! frame's axes.
 
+use scx_brep::op::Cx;
 use std::collections::BTreeMap;
 
 use scx_brep::{Document, FaceId, VertexId};
@@ -84,8 +85,10 @@ const ROLES: [Role; 6] = [
 pub fn block(
     frame: &Frame,
     size: [Length; 3],
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<BlockFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let mut asm = Assembly::new(doc)?;
     let faces = block_into(&mut asm, frame, size, *doc)?;
     Ok(Made {

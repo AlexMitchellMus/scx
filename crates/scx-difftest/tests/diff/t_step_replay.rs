@@ -27,6 +27,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -281,21 +282,34 @@ fn made<X>(r: Result<scx_make::Made<X>, scx_make::MakeError>, what: &str) -> R<B
 
 fn bx(lo: [f64; 3], d: [f64; 3]) -> R<Brep> {
     made(
-        scx_make::block(&world(lo), d.map(mm), &Document::default()),
+        scx_make::block(
+            &world(lo),
+            d.map(mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "block",
     )
 }
 
 fn cyl(fr: &Frame, r: f64, h: f64) -> R<Brep> {
     made(
-        scx_make::cylinder(fr, mm(r), mm(h), &Document::default()),
+        scx_make::cylinder(
+            fr,
+            mm(r),
+            mm(h),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "cylinder",
     )
 }
 
 fn ball(c: [f64; 3], r: f64) -> R<Brep> {
     made(
-        scx_make::sphere(&world(c), mm(r), &Document::default()),
+        scx_make::sphere(
+            &world(c),
+            mm(r),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "sphere",
     )
 }
@@ -306,7 +320,7 @@ fn cone(r0: f64, r1: f64, h: f64) -> R<Brep> {
             &world([0.0; 3]),
             [mm(r0), mm(r1)],
             mm(h),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         ),
         "cone",
     )
@@ -314,7 +328,12 @@ fn cone(r0: f64, r1: f64, h: f64) -> R<Brep> {
 
 fn torus(major: f64, minor: f64) -> R<Brep> {
     made(
-        scx_make::torus(&world([0.0; 3]), mm(major), mm(minor), &Document::default()),
+        scx_make::torus(
+            &world([0.0; 3]),
+            mm(major),
+            mm(minor),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "torus",
     )
 }
@@ -362,9 +381,7 @@ fn lofted_squares() -> R<Brep> {
     scx_make::loft::loft(
         &sections,
         &scx_make::loft::Loft::new(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .map(|m| m.body)
     .map_err(|e| unsup("loft", e))
@@ -594,7 +611,7 @@ fn extruded(segs: Vec<Segment>, h: f64) -> R<Brep> {
             &region(segs)?,
             &world([0.0; 3]),
             scx_make::Span::new(mm(0.0), mm(h)),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         ),
         "extrude",
     )
@@ -604,7 +621,12 @@ fn extruded(segs: Vec<Segment>, h: f64) -> R<Brep> {
 fn turned(segs: Vec<Segment>, turn: Turn) -> R<Brep> {
     let up = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
     made(
-        scx_make::revolve(&region(segs)?, &up, turn, &Document::default()),
+        scx_make::revolve(
+            &region(segs)?,
+            &up,
+            turn,
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "revolve",
     )
 }
@@ -1258,7 +1280,7 @@ fn topology_cases(cs: &mut Vec<Case>) {
             .map(|p| Point3::new(p[0], p[1], p[2]));
             let rings: [&[usize]; 4] = [&[0, 2, 1], &[0, 1, 3], &[0, 3, 2], &[1, 2, 3]];
             made(
-                scx_make::polyhedron(&c, &rings, &Document::default()),
+                scx_make::polyhedron(&c, &rings, &mut PlainCx::new().cx(&Document::default())),
                 "polyhedron",
             )
         },

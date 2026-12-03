@@ -30,6 +30,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -116,7 +117,7 @@ fn corner(alpha: f64) -> Corner {
         &region,
         &Frame::WORLD,
         Span::new(Length::ZERO, mm(LENGTH)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
     let walls = &made.faces.walls[0];
@@ -142,8 +143,8 @@ fn run_along(body: &Brep, joint: Joint, crown: Crown, along: &BeadRun) -> Result
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    bead(body, joint, crown, along, &cx)
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    bead(body, joint, crown, along, &mut cx)
 }
 
 fn joint(c: &Corner, legs: Legs) -> Joint {
@@ -387,7 +388,7 @@ fn outside_curved_joint_is_refused() {
         &region,
         &Frame::WORLD,
         Span::new(Length::ZERO, mm(10.0)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
     let rim = made
@@ -505,7 +506,7 @@ fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
             &region,
             &Frame::WORLD,
             Span::new(mm(-10.0), Length::ZERO),
-            &doc,
+            &mut PlainCx::new().cx(&doc),
         )
         .unwrap()
         .body
@@ -522,9 +523,14 @@ fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
             arc(p(-ROD, 0.0), p(ROD, 0.0)),
         ];
         let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
-        extrude(&region, &Frame::WORLD, Span::new(mm(-5.0), mm(20.0)), &doc)
-            .unwrap()
-            .body
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(-5.0), mm(20.0)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
     };
     let settings = Settings::new();
     let mut scratch = Scratch::new();
@@ -849,9 +855,14 @@ fn a_tapered_end_s_toes_are_checked_under_its_leg_law() {
     let r = [p(8.0, -12.0), p(45.0, -12.0), p(45.0, 1.0), p(8.0, 1.0)];
     let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
     let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
-    let cut = extrude(&region, &Frame::WORLD, Span::new(mm(25.0), mm(31.0)), &doc)
-        .unwrap()
-        .body;
+    let cut = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(25.0), mm(31.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();

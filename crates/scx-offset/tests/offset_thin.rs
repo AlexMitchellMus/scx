@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -54,20 +55,24 @@ fn at(o: [f64; 3]) -> Frame {
     .unwrap()
 }
 fn cyl(o: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&at(o), mm(r), mm(h), &doc())
+    scx_make::cylinder(&at(o), mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
 fn bx(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&at(o), s.map(mm), &doc()).unwrap().body
+    scx_make::block(&at(o), s.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 fn cone(o: [f64; 3], radii: [f64; 2], h: f64) -> Brep {
-    scx_make::cone(&at(o), radii.map(mm), mm(h), &doc())
+    scx_make::cone(&at(o), radii.map(mm), mm(h), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
 fn ball(r: f64) -> Brep {
-    scx_make::sphere(&at([0.0; 3]), mm(r), &doc()).unwrap().body
+    scx_make::sphere(&at([0.0; 3]), mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     with_cx(|cx| scx_boolean::boolean(a, b, o, cx))
@@ -273,7 +278,9 @@ fn an_l_shaped_boss_stays_solid() {
         let j = (i + 1) % 6;
         rings.push(vec![i, j, j + 6, i + 6]);
     }
-    let f = scx_make::polyhedron(&corners, &rings, &doc()).unwrap().body;
+    let f = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     feature_held(&f, 5.0 * 2.0, 1.6);
 }
 
@@ -286,7 +293,7 @@ fn a_tilted_pin_stays_solid() {
     let axis = Vec3::new(s, 0.0, c);
     let foot = Point3::new(10.0 - s * 2.0 / c, 10.0, 8.0);
     let frame = Frame::new(foot, axis, Vec3::new(c, 0.0, -s)).unwrap();
-    let pin = scx_make::cylinder(&frame, mm(1.0), mm(6.0), &doc())
+    let pin = scx_make::cylinder(&frame, mm(1.0), mm(6.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
     feature_held(&pin, PI * (6.0 - 2.0 / c), 1.1);

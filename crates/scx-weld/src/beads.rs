@@ -97,7 +97,7 @@ impl BeadJoint {
     }
 
     /// Its bead.
-    fn bead(&self, parts: &[&Brep], crown: Crown, cx: &Cx<'_>) -> Result<Bead, BeadError> {
+    fn bead(&self, parts: &[&Brep], crown: Crown, cx: &mut Cx<'_>) -> Result<Bead, BeadError> {
         match self {
             Self::Edge { part, joint } => match parts.get(*part) {
                 Some(body) => bead(body, *joint, crown, &BeadRun::whole(), cx),
@@ -246,7 +246,7 @@ pub fn beads(
     parts: &[&Brep],
     joints: &[BeadJoint],
     crown: Crown,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<Bead>, BeadsError> {
     if joints.is_empty() {
         return Err(BeadsError::NoJoints);

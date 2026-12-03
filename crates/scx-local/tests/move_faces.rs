@@ -9,6 +9,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
 use scx_brep::op::Done;
@@ -79,11 +80,11 @@ fn t(x: f64, y: f64, z: f64) -> Motion {
 }
 
 fn cube() -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&plain(), [mm(10.0); 3], &doc()).unwrap()
+    scx_make::block(&plain(), [mm(10.0); 3], &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 fn cylinder() -> scx_make::Made<scx_make::CylinderFaces> {
-    scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap()
+    scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 /// The cube's x = 10 side, at index 1 of its sides.
@@ -199,7 +200,13 @@ fn a_cylinder_wall_turned_is_a_slanted_cylinder() {
 #[test]
 fn a_frustum_wall_offset_is_a_radial_shift_of_d_over_cosine() {
     // radius 5 at z = 0 to 3 at z = 10: half angle atan(-0.2), 1 / cos = sqrt(1.04).
-    let m = scx_make::cone(&plain(), [mm(5.0), mm(3.0)], mm(10.0), &doc()).unwrap();
+    let m = scx_make::cone(
+        &plain(),
+        [mm(5.0), mm(3.0)],
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let k = 1.04_f64.sqrt();
     for d in [1.0, -0.5] {
         let (r0, r1) = (5.0 + d * k, 3.0 + d * k);
@@ -226,7 +233,13 @@ fn rounded() -> scx_make::Made<scx_make::ExtrudeFaces> {
         Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
     ];
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(20.0)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(20.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 fn replace(b: &Brep, with: &[(FaceId, Surface)]) -> Done<scx_local::Replaced> {
@@ -512,7 +525,13 @@ fn half_cylinder() -> scx_make::Made<scx_make::ExtrudeFaces> {
         Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(-1.0, 0.0), Sense::Forward),
     ];
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(2.0)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(2.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -601,7 +620,13 @@ fn two_holes() -> scx_make::Made<scx_make::ExtrudeFaces> {
         vec![Segment::circle(p(25.0, 15.0), 3.0, Sense::Reversed)],
     ];
     let region = Region::new(outer, holes, doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(8.0)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(8.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -642,7 +667,13 @@ fn slotted() -> scx_make::Made<scx_make::ExtrudeFaces> {
         .map(|i| Segment::line(corners[i], corners[(i + 1) % corners.len()]))
         .collect();
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(8.0)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(8.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -671,12 +702,17 @@ fn drum_two_pockets(top: f64) -> (Brep, FaceId) {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::frame::Frame;
     let d = doc();
-    let mut body = scx_make::cylinder(&plain(), mm(50.0), mm(120.0), &d)
+    let mut body = scx_make::cylinder(&plain(), mm(50.0), mm(120.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     for (z, h) in [(50.0, top - 50.0), (62.0, 8.0)] {
         let frame = Frame::new(Point3::new(-60.0, -5.0, z), Vec3::Z, Vec3::X).unwrap();
-        let cut = scx_make::block(&frame, [mm(20.0), mm(10.0), mm(h)], &d).unwrap();
+        let cut = scx_make::block(
+            &frame,
+            [mm(20.0), mm(10.0), mm(h)],
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap();
         body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
             .unwrap()
             .body;
@@ -719,12 +755,12 @@ fn drum_two_holes(r: f64) -> (Brep, Vec<FaceId>) {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::frame::Frame;
     let d = doc();
-    let mut body = scx_make::cylinder(&plain(), mm(50.0), mm(120.0), &d)
+    let mut body = scx_make::cylinder(&plain(), mm(50.0), mm(120.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     for z in [55.0, 65.0] {
         let frame = Frame::new(Point3::new(-60.0, 0.0, z), Vec3::X, Vec3::Y).unwrap();
-        let cut = scx_make::cylinder(&frame, mm(r), mm(20.0), &d).unwrap();
+        let cut = scx_make::cylinder(&frame, mm(r), mm(20.0), &mut PlainCx::new().cx(&d)).unwrap();
         body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
             .unwrap()
             .body;
@@ -770,12 +806,12 @@ fn torus_holes(r: f64, ys: &[f64]) -> (Brep, Vec<FaceId>) {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::frame::Frame;
     let d = doc();
-    let mut body = scx_make::torus(&plain(), mm(60.0), mm(25.0), &d)
+    let mut body = scx_make::torus(&plain(), mm(60.0), mm(25.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     for &y in ys {
         let frame = Frame::new(Point3::new(100.0, y, 8.0), -Vec3::X, Vec3::Y).unwrap();
-        let cut = scx_make::cylinder(&frame, mm(r), mm(25.0), &d).unwrap();
+        let cut = scx_make::cylinder(&frame, mm(r), mm(25.0), &mut PlainCx::new().cx(&d)).unwrap();
         body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
             .unwrap()
             .body;
@@ -825,12 +861,17 @@ fn cone_holes(r: f64, ys: &[f64]) -> (Brep, Vec<FaceId>) {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::frame::Frame;
     let d = doc();
-    let mut body = scx_make::cone(&plain(), [mm(50.0), mm(40.0)], mm(120.0), &d)
-        .unwrap()
-        .body;
+    let mut body = scx_make::cone(
+        &plain(),
+        [mm(50.0), mm(40.0)],
+        mm(120.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     for &y in ys {
         let frame = Frame::new(Point3::new(60.0, y, 60.0), -Vec3::X, Vec3::Y).unwrap();
-        let cut = scx_make::cylinder(&frame, mm(r), mm(25.0), &d).unwrap();
+        let cut = scx_make::cylinder(&frame, mm(r), mm(25.0), &mut PlainCx::new().cx(&d)).unwrap();
         body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
             .unwrap()
             .body;
