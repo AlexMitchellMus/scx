@@ -266,7 +266,12 @@ fn producing_nothing_fails() {
 /// database (locked). A change to a copy fails here; a new copy of the database's files after its owner changes them
 /// updates this list in the same change. Only the files a test reads are copied; a family that reads another
 /// file adds its copy and its line here.
-const DATA_FILES: [(&str, usize, u64); 11] = [
+const DATA_FILES: [(&str, usize, u64); 16] = [
+    ("all/limits-pipe-g.csv", 10789, 0x6ced4264e258cd34),
+    ("all/limits-pipe-npt.csv", 39906, 0xc3700fe63451180a),
+    ("all/limits-pipe-r.csv", 13528, 0xce2f03c44677cad1),
+    ("all/limits-pipe-straight.csv", 9285, 0x57f1248f6b69df72),
+    ("all/limits-whitworth.csv", 121852, 0x73b41d2382451005),
     ("all/limits-acme.csv", 73727, 0x7a27a66b8becb2e4),
     ("all/limits-buttress.csv", 243595, 0xe4b897ba0a8aa3a7),
     ("all/limits-metric.csv", 1129091, 0xc80db91fbc6d3adb),

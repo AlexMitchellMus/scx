@@ -10,6 +10,8 @@
 //!   constant-pitch series and the special threads (the federal handbook H28), the UNJ threads
 //!   with a controlled root radius (MIL-S-8879C), and the tapped holes for helical coil inserts
 //!   (MS33537E).
+//! - [`whitworth`]: British Standard Whitworth (BSW), Fine (BSF) and British Association (BA).
+//! - [`pipe`]: the ISO pipe threads G, R, Rc and Rp and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI.
 //! - [`types`]: what every family shares: [`Limits`], [`Side`], where a value comes from
 //!   ([`Provenance`]), the typed units [`Inches`] and [`Microns`].
 //! - [`ThreadError`]: every refusal as data, never text.
@@ -25,11 +27,14 @@ mod error;
 pub mod knuckle;
 pub mod metric;
 pub(crate) mod num;
+pub mod pipe;
+pub(crate) mod ratio;
 pub mod sti;
 pub mod trapezoidal;
 pub mod types;
 pub mod unified;
 pub mod unj;
+pub mod whitworth;
 
 #[cfg(test)]
 mod oracle;
