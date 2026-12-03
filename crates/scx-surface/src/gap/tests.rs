@@ -1547,7 +1547,7 @@ fn a_curve_made_on_a_nurbs_sheet_is_bounded_in_closed_form_at_once() {
     let p = cubic2([[0.0, 0.2], [1.0, 0.7]], 0.0);
     let c = made_on(&s, &p);
     let mut budget = Budget::new(1_000_000);
-    let b = pcurve_edge_gap(
+    let b = fitted_pcurve_gap(
         &s,
         &p,
         &c,
@@ -1578,7 +1578,7 @@ fn the_closed_form_gap_holds_the_sampled_gap_on_rational_pieces() {
         let p = cubic2([[0.05, 0.1], [0.95, 0.8]], bend);
         let truth = sampled_gap(&s, &p, &c);
         let mut budget = Budget::new(10_000_000);
-        let b = pcurve_edge_gap(
+        let b = fitted_pcurve_gap(
             &s,
             &p,
             &c,
