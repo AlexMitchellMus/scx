@@ -3401,7 +3401,9 @@ struct BandPlan {
 ///   loop becomes those edges.
 /// - **Open.** One cycle of runs `[cap, end, side_1 .. side_k, end]`, `k >= 2`: as closed,
 ///   and at each end the end's two junctions merge where the spoke on the cap's side meets
-///   the end side's surface (on the other spoke too), as a three-run collapse.
+///   the end side's surface (on the other spoke too), as a three-run collapse. `side_k` may be
+///   `side_1` again, a plane a notch cuts (PF735), where the two new edges keep apart on their
+///   line ([`follows`]).
 ///
 /// `None` when the gap is not such a band or a meet is missing; every rotation of an open
 /// cycle is tried and exactly one must close ([`DeleteUnsupported::Ambiguous`] otherwise).
@@ -3542,11 +3544,20 @@ fn band_try(
         let r0 = nth(runs, 0)?;
         (r0.face, r0.bounds.clone(), (2..n - 1).collect())
     };
-    // The cap and the sides: surfaces the sections and hits take; sides distinct.
+    // The cap and the sides: surfaces the sections and hits take; sides distinct, but an open
+    // chain may come back to the plane it left (a notch in one of the sides it goes round).
     let mut seen = BTreeSet::from([cap_face]);
+    let mut back = false;
     for &i in &sides {
-        if !seen.insert(nth(runs, i)?.face) {
-            return Ok(None);
+        let f = nth(runs, i)?.face;
+        if !seen.insert(f) {
+            back = cap.is_none()
+                && i == n - 2
+                && f == nth(runs, 2)?.face
+                && matches!(work.surface_of(f)?, Surface::Plane(_));
+            if !back {
+                return Ok(None);
+            }
         }
     }
     if cap.is_none() {
@@ -3716,6 +3727,12 @@ fn band_try(
         };
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
     }
+    if back
+        && let [(_, first, i, _), .., (_, last, j, _)] = &made[..]
+        && !follows(first, *i, last, *j, tol)?
+    {
+        return Ok(None);
+    }
     let out = runs
         .iter()
         .enumerate()
@@ -3730,6 +3747,24 @@ fn band_try(
         places,
         spokes: extended,
     }))
+}
+
+/// Whether two edges on one line run one way along it, `last` ending more than `tol` before
+/// `first` starts: the ends of a chain that comes back to the plane it left.
+fn follows(
+    first: &Curve,
+    i: Extent1d,
+    last: &Curve,
+    j: Extent1d,
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let at = |p: Point3| -> Result<f64, LocalError> { Ok(first.invert(p, None)?.foot().at) };
+    let (from, to) = (last.point(j.min()), last.point(j.max()));
+    let (s0, s1) = (at(from)?, at(to)?);
+    Ok(matches!(first, Curve::Line(_))
+        && s0 < s1
+        && s1 < i.min()
+        && to.distance(first.point(i.min())) > tol)
 }
 
 /// The middle of a run's middle gap edge.
