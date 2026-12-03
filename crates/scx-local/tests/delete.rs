@@ -824,3 +824,150 @@ fn a_boss_touching_the_rim_deleted_gives_the_block_back() {
         healed(&body, &gone, 1000.0);
     }
 }
+
+/// The solid of revolution of `segs` (x the radius, y the height) about the z direction
+/// through `(at, 0)`.
+fn turned(segs: Vec<Segment>, at: f64) -> Brep {
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(
+        Point3::new(at, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// A cylinder of radius 20 and height 60, its top rim rounded by `r` (#23106).
+fn rim_rounded(r: f64) -> Brep {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    turned(
+        vec![
+            Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+            Segment::line(p(20.0, 0.0), p(20.0, 60.0 - r)),
+            Segment::arc(
+                p(20.0 - r, 60.0 - r),
+                p(20.0, 60.0 - r),
+                p(20.0 - r, 60.0),
+                Sense::Forward,
+            ),
+            Segment::line(p(20.0 - r, 60.0), p(0.0, 60.0)),
+            Segment::line(p(0.0, 60.0), p(0.0, 0.0)),
+        ],
+        0.0,
+    )
+}
+
+/// The body's torus faces.
+fn tori(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+const SHARP: f64 = std::f64::consts::PI * 400.0 * 60.0;
+
+#[test]
+fn a_rim_round_bitten_by_a_hole_deleted_gives_the_sharp_rim_and_the_whole_mouth() {
+    // #23106: the hole's own seam (its x direction) falls on the bite, beside it, or on the
+    // top: carried up to the plane, or left where it is.
+    let part = rim_rounded(2.0);
+    for (k, (hx, hy)) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.6, -0.8), (0.8, 0.6)]
+        .into_iter()
+        .enumerate()
+    {
+        // The hole about the part, then the seam about the hole.
+        for (cx, cy) in [(17.0, 0.0), (0.0, 17.0), (-10.2, 13.6)] {
+            let f = Frame::new(
+                Point3::new(cx, cy, 50.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(hx, hy, 0.0),
+            )
+            .unwrap();
+            let hole = scx_make::cylinder(&f, mm(2.0), mm(11.0), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body;
+            let body = combine(&part, &hole, BooleanOp::Subtract);
+            let round = tori(&body);
+            assert_eq!(round.len(), 1, "{k} at {cx}, {cy}");
+            let done = healed(&body, &round, SHARP - std::f64::consts::PI * 40.0);
+            // Bottom, side, top, the hole's wall and floor; a circle at each end of the two
+            // walls and a seam on each.
+            assert_eq!(counts(&done.body), [5, 6, 4], "{k} at {cx}, {cy}");
+        }
+    }
+}
+
+#[test]
+fn a_rim_round_bitten_by_a_notch_deleted_gives_the_sharp_notched_rim() {
+    // #23106: the back wall of the notch lies in the round's box (the whole rim's) and meets
+    // the top in an edge of its own, off the gap.
+    let part = rim_rounded(2.0);
+    for (at, size) in [
+        ([-2.0, 16.0, 50.0], [4.0, 6.0, 11.0]),
+        ([16.0, -2.0, 50.0], [6.0, 4.0, 11.0]),
+        ([-22.0, -2.0, 50.0], [6.0, 4.0, 11.0]),
+    ] {
+        let body = combine(&part, &block_at(at, size), BooleanOp::Subtract);
+        let footprint = 2.0 * 396f64.sqrt() + 400.0 * scx_num::fmath::asin(0.1) - 64.0;
+        let done = healed(&body, &tori(&body), SHARP - 10.0 * footprint);
+        assert!(tori(&done.body).is_empty());
+    }
+}
+
+#[test]
+fn a_block_in_a_rim_rounds_missing_corner_is_never_healed_over() {
+    // A block of its own in the corner the heal fills (its hull's far side is far off):
+    // inside it, through the top plane, hung under that plane, stood on it, and through the
+    // side.
+    let part = rim_rounded(6.0);
+    for (at, size) in [
+        ([18.6, -0.2, 59.0], [0.6, 0.4, 0.5]),
+        ([18.6, -0.2, 59.0], [0.6, 0.4, 2.0]),
+        ([18.6, -0.2, 59.0], [0.6, 0.4, 1.0]),
+        ([18.6, -0.2, 60.0], [0.6, 0.4, 2.0]),
+        ([18.6, -0.2, 59.0], [3.0, 0.4, 0.5]),
+    ] {
+        let body = combine(&part, &block_at(at, size), BooleanOp::Union);
+        let got = delete(&body, &tori(&body));
+        assert!(got.is_err(), "{at:?} {size:?}");
+    }
+}
+
+#[test]
+fn a_countersink_wider_than_the_sharp_rim_is_refused() {
+    // The hole widens upwards: where it cuts the round it stays inside radius 20, but on the
+    // top plane its mouth (radius 3.5 about x = 17) would cross the sharp rim.
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let sink = |top: f64| {
+        turned(
+            vec![
+                Segment::line(p(0.0, 55.0), p(0.5, 55.0)),
+                Segment::line(p(0.5, 55.0), p(top, 60.0)),
+                Segment::line(p(top, 60.0), p(top, 61.0)),
+                Segment::line(p(top, 61.0), p(0.0, 61.0)),
+                Segment::line(p(0.0, 61.0), p(0.0, 55.0)),
+            ],
+            17.0,
+        )
+    };
+    let part = rim_rounded(2.0);
+    let body = combine(&part, &sink(3.5), BooleanOp::Subtract);
+    let round = tori(&body);
+    assert!(matches!(
+        delete(&body, &round),
+        Err(LocalError::Unsupported(_))
+    ));
+    // The same with a mouth of radius 2 closes.
+    let body = combine(&part, &sink(2.0), BooleanOp::Subtract);
+    let cone = std::f64::consts::PI * 5.0 * (4.0 + 1.0 + 0.25) / 3.0;
+    healed(&body, &tori(&body), SHARP - cone);
+}

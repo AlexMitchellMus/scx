@@ -12,8 +12,10 @@
 //! not below zero over `s ∈ [0, 1]` by the convex hull of the Bernstein basis, at most the
 //! largest value there, and above zero strictly inside `(0, 1)`: it can be zero only at an
 //! end (the pin's allowed zero end radius; a law all of whose values are zero pinches the
-//! whole piece, [`LawError::Pinched`]). A reader that divides by the law, or needs it above
-//! zero over a run, reads [`Law::range`] and refuses a run that reaches a zero end. Past `[0, 1]`
+//! whole piece, [`LawError::Pinched`]). A net's section at a
+//! zero end is one point, read by the supports' normals, so nothing divides by the law
+//! there ([`Law::zero_at`], row `PF535`); a reader that needs it above zero over a run reads
+//! [`Law::range`]. Past `[0, 1]`
 //! the polynomial runs on (a trace reaches past an open end, WR-609); [`Law::range`] gives a
 //! certified enclosure of the law over any run of `t`, which the trace reads to march past
 //! an open end only as far as the law stays above zero.
@@ -78,6 +80,10 @@ pub struct Law {
     origin: f64,
     scale: f64,
 }
+
+/// How far off a piece's end `s = 0` or `s = 1` a parameter still reads as that end
+/// ([`Law::zero_at`]): the rounding of a law placed on an edge's parameters.
+const END_SLACK: f64 = 1e-9;
 
 /// The pieces [`Law::range`] splits a run into: each piece is enclosed by the centred form,
 /// whose excess falls with the square of the piece's width.
@@ -170,6 +176,23 @@ impl Law {
     #[must_use]
     pub fn largest(&self) -> f64 {
         self.values().iter().copied().fold(0.0, f64::max)
+    }
+
+    /// Whether the law is zero at one of its ends: the first value or the last is zero. It
+    /// is above zero strictly between them, as no value is below and not all are zero.
+    #[must_use]
+    pub fn zero_end(&self) -> bool {
+        let v = self.values();
+        v.first() == Some(&0.0) || v.last() == Some(&0.0)
+    }
+
+    /// Whether the law's zero end is at `t`, to a rounding of the piece's own ends.
+    #[must_use]
+    pub fn zero_at(&self, t: f64) -> bool {
+        let s = (t - self.origin) * self.scale;
+        let v = self.values();
+        (v.first() == Some(&0.0) && s.abs() <= END_SLACK)
+            || (v.last() == Some(&0.0) && (s - 1.0).abs() <= END_SLACK)
     }
 
     /// The law at `t`, in any ring: a point (`f64`), an enclosure over an interval of `t`,
@@ -360,8 +383,8 @@ mod tests {
     }
 
     /// The pin's `law_pinches`: a zero end radius is a law (zero only at the end), a piece of
-    /// all zeros is not; and a zero end is a zero lower bound, so a reader needing the law
-    /// above zero sees it.
+    /// all zeros is not; and a zero end is a zero lower bound, named by `zero_end`
+    /// and found by `zero_at`.
     #[test]
     fn a_zero_end_is_a_law_and_a_zero_piece_is_not() {
         let l = Law::new(
@@ -376,6 +399,22 @@ mod tests {
         assert!(l.at(0.25) > 0.0);
         assert!(l.range(0.0, 1.0).unwrap().lo <= 0.0);
         assert!(l.range(0.25, 1.0).unwrap().lo > 0.0);
+        assert!(l.zero_end() && l.zero_at(0.0));
+        assert!(!l.zero_at(1.0) && !l.zero_at(1e-6));
+        // the same law placed on an edge's parameters, run the other way: zero at 12
+        let back = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[0.0, 2.0],
+            12.0,
+            -0.1,
+        )
+        .unwrap();
+        assert!(back.zero_at(12.0) && !back.zero_at(2.0));
+        // zeros among the middle values alone are no zero of the law
+        let mid = [1.0, 0.0, 0.0, 1.0];
+        let mid = Law::new(Measure::Radius, LawRound::CrossSection, &mid, 0.0, 1.0).unwrap();
+        assert!(!mid.zero_end() && !mid.zero_at(0.0) && !mid.zero_at(0.5));
         assert!(
             Law::new(
                 Measure::Radius,

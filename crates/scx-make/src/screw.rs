@@ -35,6 +35,12 @@
 //!   axis, which is cut into one run of edges at every height a path or a cap's edge ends
 //!   there. The profile touches the axis in one run of vertices joined by lines on it; a
 //!   second run, or an arc or circle reaching the axis inside it, is [`ScrewFault::Axis`].
+//! - **Turns that meet** (research 88 `PF656`; the pin's #24205). Where a profile with no law
+//!   is as tall along the axis as the pitch, its copies a pitch apart in a half-plane may
+//!   touch or overlap. The coil is then the union of its turns: the walls are the stretches
+//!   of the profile no other turn covers, broken at the coil's two ends' half-planes (and half
+//!   way round where there is a cylinder) for either [`Walls`], and the caps are the ends less
+//!   the turns beside them. Turns that only touch are refused ([`MeetingFault::Touch`]).
 //!
 //! **Any axis** ([`ScrewAxis`], research 88 `PT41b`; the pin's `helix::sweep_helix`, whose
 //! screw sweep takes a profile in any plane). An axis in the region's plane is the case
@@ -64,7 +70,7 @@ use scx_brep::op::Cx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
@@ -82,6 +88,11 @@ use scx_surface::{
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
+
+mod meeting;
+
+use meeting::Meeting;
+pub use meeting::MeetingFault;
 
 /// How a screw's walls are cut into faces along the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,13 +159,17 @@ pub enum ScrewFault {
         at: SegmentRef,
     },
     /// The turn is a whole turn or more, and the profile is no less tall along the axis
-    /// than the pitch by more than the resolution, so its coils would meet.
+    /// than the pitch by more than the resolution, so its coils may meet. Only a motion with
+    /// a radial law, or an axis out of the region's plane, is refused so; any other's turns
+    /// are built as their union (module docs).
     Coils {
         /// The profile's extent along the axis (mm).
         height: f64,
         /// The pitch (mm).
         pitch: f64,
     },
+    /// The turns meet, and their union is not built.
+    Meeting(MeetingFault),
     /// Holding the walls within the resolution needs more spans of the turn than are built.
     TooFine {
         /// The spans the turn needed when it stopped.
@@ -187,6 +202,7 @@ impl ScrewFault {
             Self::Law { .. } => "law",
             Self::Axis { .. } => "axis",
             Self::Coils { .. } => "coils",
+            Self::Meeting(e) => e.name(),
             Self::TooFine { .. } => "too_fine",
             Self::AxisLine => "axis_line",
             Self::Along => "along",
@@ -219,6 +235,7 @@ impl fmt::Display for ScrewFault {
                 f,
                 "the profile is {height} mm tall along the axis, not less than the pitch {pitch} mm: the coils would meet"
             ),
+            Self::Meeting(e) => write!(f, "the turns meet: {e}"),
             Self::TooFine { spans } => write!(
                 f,
                 "the turn needs more than {spans} spans to hold the walls within the resolution"
@@ -241,14 +258,17 @@ impl fmt::Display for ScrewFault {
 /// The faces of a [`screw`], by role.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScrewFaces {
-    /// The cap at the turn's start, its front facing back along the turn.
-    pub start: FaceId,
-    /// The cap at the turn's end.
-    pub end: FaceId,
+    /// The cap at the turn's start, its front facing back along the turn: one face, or where
+    /// the turns meet (module docs) one for each piece of the region no other turn covers.
+    pub start: Vec<FaceId>,
+    /// The cap at the turn's end, as the start's.
+    pub end: Vec<FaceId>,
     /// The faces of each segment's wall along the turn, `[loop][segment][piece]`. Loop 0 is
     /// the outer loop and loop `1 + k` is hole `k`. Each segment is at its index as given
     /// to [`Region::new`], whichever way the region turned the loop, and its pieces run in
-    /// the order of the turn. A line on the axis has no faces.
+    /// the order of the turn. A line on the axis has no faces. Where the turns meet, a
+    /// segment's faces are the pieces of its sweep no turn covers, and a piece that two turns
+    /// share is the earlier one's.
     pub walls: Vec<Vec<Vec<FaceId>>>,
     /// `Some(Basis::Sampled { owed: Owed::HelixTilt })` for an axis out of the region's
     /// plane, whose checks are read at sample points (the module docs); `None` otherwise.
@@ -309,7 +329,7 @@ pub fn screw(
         .as_vec();
     let n = *plane.z();
     if axis.origin == plane.origin() && axis.direction == *plane.y() {
-        return build(region, plane, None, motion, *doc);
+        return build(region, plane, None, motion, cx);
     }
     if k.dot(n).abs() <= 1e-9 && (axis.origin - plane.origin()).dot(n).abs() <= zone {
         // In the plane: the region moved into the meridian frame, its walls given back in the
@@ -318,7 +338,7 @@ pub fn screw(
             Frame::new(axis.origin, n, k.cross(n)).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         let moved = moved_region(region, plane, &frame)?;
         let mut made =
-            build(&moved, &frame, None, motion, *doc).map_err(|e| given_error(e, region))?;
+            build(&moved, &frame, None, motion, cx).map_err(|e| given_error(e, region))?;
         given_walls(&mut made.faces.walls, region);
         return Ok(made);
     }
@@ -330,7 +350,7 @@ pub fn screw(
             axis: k,
         }),
         motion,
-        *doc,
+        cx,
     )
 }
 
@@ -445,17 +465,20 @@ fn build(
     frame: &Frame,
     tilt: Option<Tilted>,
     motion: &Screw,
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
-    let plan = Plan::new(region, frame, tilt, motion, doc)?;
+    let doc = cx.doc;
+    let plan = match Plan::decide(region, frame, tilt, motion, cx)? {
+        Planned::Apart(plan) => plan,
+        Planned::Meeting(turns) => return turns.build(*doc),
+    };
     let mut build = Build {
         plan: &plan,
-        asm: Assembly::new(&doc)?,
+        asm: Assembly::new(doc)?,
         vertices: BTreeMap::new(),
         profiles: BTreeMap::new(),
         paths: BTreeMap::new(),
-        axis: Vec::new(),
-        axis_edges: BTreeMap::new(),
+        axis: AxisRun::default(),
     };
     build.axis_points()?;
     let walls = build.walls()?;
@@ -467,8 +490,8 @@ fn build(
     Ok(Made {
         body: build.asm.finish()?,
         faces: ScrewFaces {
-            start,
-            end,
+            start: vec![start],
+            end: vec![end],
             walls,
             basis,
         },
@@ -515,8 +538,8 @@ struct WallPlan {
     on_axis: bool,
 }
 
-/// The screw decided before anything is built.
-struct Plan {
+/// Where a screw takes points and directions, exactly.
+struct Carry {
     origin: Point3,
     axis: Vec3,
     /// The radial direction at angle zero: the frame's x times the side.
@@ -524,6 +547,18 @@ struct Plan {
     /// The rise per radian.
     lambda: f64,
     law: Option<RadialLaw>,
+}
+
+/// A screw decided before anything is built: its turns apart, or meeting.
+#[allow(clippy::large_enum_variant)]
+enum Planned {
+    Apart(Plan),
+    Meeting(Meeting),
+}
+
+/// The screw of a profile whose turns are apart.
+struct Plan {
+    carry: Carry,
     motion: scx_surface::Screw,
     /// Each loop's walls, in the order the generators run.
     loops: Vec<Vec<WallPlan>>,
@@ -841,15 +876,128 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     off > 0.0 && off < sweep
 }
 
+/// `p`, or where it is within `zone` of the axis the point of it at its height.
+fn on_axis(p: Point2, zone: f64) -> Point2 {
+    if p.x.abs() <= zone {
+        Point2::new(0.0, p.y)
+    } else {
+        p
+    }
+}
+
+const fn rising(up: bool) -> Sense {
+    if up { Sense::Forward } else { Sense::Reversed }
+}
+
+/// The radius and sense of the cylinder the line from `p` to `q` sweeps in a meridian plane,
+/// where its ends are at one radius within `zone`.
+fn axial_line(p: Point2, q: Point2, side: f64, zone: f64) -> Option<(f64, Sense)> {
+    let (rp, rq) = (side * p.x, side * q.x);
+    ((rp - rq).abs() <= zone).then(|| (0.5 * (rp + rq), rising(q.y > p.y)))
+}
+
+impl Carry {
+    /// Where the motion takes `p` (at angle zero) at the angle `t`.
+    fn place(&self, p: Point3, t: f64) -> Point3 {
+        let k = self.axis;
+        let w = p - self.origin;
+        let z = w.dot(k);
+        let r = w - k * z;
+        let (s, c) = fmath::sin_cos(t);
+        let mut turned = r * c + k.cross(r) * s;
+        if let Some(l) = &self.law {
+            let e = self.radial;
+            turned += (e * c + k.cross(e) * s) * l.offset(t);
+        }
+        self.origin + k * (z + self.lambda * t) + turned
+    }
+
+    /// `v` turned by the angle `t` about the axis.
+    fn turn(&self, v: Vec3, t: f64) -> Vec3 {
+        let k = self.axis;
+        let (s, c) = fmath::sin_cos(t);
+        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
+    }
+
+    /// The radial direction at the angle `t`.
+    fn radial_at(&self, t: f64) -> Vec3 {
+        let (s, c) = fmath::sin_cos(t);
+        self.radial * c + self.axis.cross(self.radial) * s
+    }
+
+    /// The frame of a meridian plane's cap at the angle `t`: its front facing back along the
+    /// turn at the start, on along it at the `end`.
+    fn cap_frame(&self, t: f64, end: bool) -> Option<Frame> {
+        let radial = self.radial_at(t);
+        let normal = if end {
+            self.axis.cross(radial)
+        } else {
+            radial.cross(self.axis)
+        };
+        Frame::new(self.origin, normal, radial)
+    }
+
+    /// The cylinder of wall `wall` between stations `a` and `b`: a line along the axis
+    /// where the law's offset is the same at both (the piece is within one stretch of it).
+    fn cylinder(&self, wall: &WallPlan, a: f64, b: f64) -> Result<Option<Surface>, MakeError> {
+        let Some((r, sense)) = wall.axial else {
+            return Ok(None);
+        };
+        let d = match &self.law {
+            None => 0.0,
+            Some(l) => {
+                let (d0, d1) = (l.offset(a), l.offset(b));
+                if d0 != d1 {
+                    return Ok(None);
+                }
+                d0
+            }
+        };
+        let frame = Frame::new(self.origin, self.axis, self.radial)
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        Ok(Some(Surface::Cylinder(Cylinder::new(
+            frame,
+            Length::from_mm(r + d),
+            sense,
+        )?)))
+    }
+
+    /// A wall's profile at the angle `t`, over `[0, 1]`.
+    fn profile(&self, form: &Form, t: f64) -> Result<Curve, MakeError> {
+        Ok(match form {
+            Form::Line { a, b } => {
+                let (a, b) = (self.place(*a, t), self.place(*b, t));
+                Curve::Line(Line::new(a, b - a)?)
+            }
+            Form::Nurbs(n) => {
+                let pts = n
+                    .points()
+                    .iter()
+                    .map(|&p| self.place(Point3::from_array(p), t).to_array())
+                    .collect();
+                let c = NurbsCurve::new(
+                    n.knot_vector().clone(),
+                    pts,
+                    n.weights().map(<[f64]>::to_vec),
+                )
+                .map_err(CurveError::Nurbs)?;
+                Curve::Nurbs(Arc::new(c))
+            }
+        })
+    }
+}
+
 impl Plan {
+    /// The screw's checks and its layout, or the layout of turns that meet.
     #[allow(clippy::too_many_lines)]
-    fn new(
+    fn decide(
         region: &Region,
         frame: &Frame,
         tilt: Option<Tilted>,
         motion: &Screw,
-        doc: Document,
-    ) -> Result<Self, MakeError> {
+        cx: &mut Cx<'_>,
+    ) -> Result<Planned, MakeError> {
+        let doc = cx.doc;
         if region.resolution() != doc.resolution() {
             return Err(MakeError::Refused(Refusal::Resolution {
                 region: region.resolution(),
@@ -965,7 +1113,19 @@ impl Plan {
             }
             let height = h_hi - h_lo;
             if total >= TAU && height >= pitch.abs() - zone {
-                return Err(refused(ScrewFault::Coils { height, pitch }));
+                if !law.is_empty() {
+                    return Err(refused(ScrewFault::Coils { height, pitch }));
+                }
+                let carry = Carry {
+                    origin: frame.origin(),
+                    axis: *frame.y(),
+                    radial: *frame.x() * side,
+                    lambda: pitch / TAU,
+                    law: None,
+                };
+                if let Some(m) = Meeting::new(region, frame, carry, side, (turns, rho_max), cx)? {
+                    return Ok(Planned::Meeting(m));
+                }
             }
             (
                 frame.origin(),
@@ -981,19 +1141,11 @@ impl Plan {
         // With no law offset the profile may touch the axis (module docs): an end within the
         // resolution of it is placed on it.
         let still = tilt.is_none() && law.iter().all(|p| p.offset == 0.0);
-        let snap = |p: Point2| {
-            if still && p.x.abs() <= zone {
-                Point2::new(0.0, p.y)
-            } else {
-                p
-            }
-        };
+        let snap = |p: Point2| if still { on_axis(p, zone) } else { p };
         let on = |p: Point2| still && p.x == 0.0;
         let axial = |p: Point2, q: Point2| -> Option<(f64, Sense)> {
-            let sense = |up: bool| if up { Sense::Forward } else { Sense::Reversed };
             if tilt.is_none() {
-                let (rp, rq) = (side * p.x, side * q.x);
-                return ((rp - rq).abs() <= zone).then(|| (0.5 * (rp + rq), sense(q.y > p.y)));
+                return axial_line(p, q, side, zone);
             }
             let (a, b) = (lift(p), lift(q));
             let d = b - a;
@@ -1002,7 +1154,7 @@ impl Plan {
                 let w = x - origin;
                 (w - axis * w.dot(axis)).length()
             };
-            ((d - axis * dk).length() <= zone).then(|| (0.5 * (rho(a) + rho(b)), sense(dk > 0.0)))
+            ((d - axis * dk).length() <= zone).then(|| (0.5 * (rho(a) + rho(b)), rising(dk > 0.0)))
         };
         let law = if law.is_empty() {
             None
@@ -1085,12 +1237,14 @@ impl Plan {
                 k += 1.0;
             }
         }
-        Ok(Self {
-            origin,
-            axis,
-            radial,
-            lambda: pitch / TAU,
-            law,
+        Ok(Planned::Apart(Self {
+            carry: Carry {
+                origin,
+                axis,
+                radial,
+                lambda: pitch / TAU,
+                law,
+            },
             motion: screw,
             loops: plans,
             given,
@@ -1099,7 +1253,7 @@ impl Plan {
             all_breaks: all_set.into_iter().collect(),
             cap,
             zone,
-        })
+        }))
     }
 
     /// The station `i`'s angle.
@@ -1109,34 +1263,6 @@ impl Plan {
             .get(i)
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))
-    }
-
-    /// Where the motion takes `p` (at angle zero) at the angle `t`.
-    fn place(&self, p: Point3, t: f64) -> Point3 {
-        let k = self.axis;
-        let w = p - self.origin;
-        let z = w.dot(k);
-        let r = w - k * z;
-        let (s, c) = fmath::sin_cos(t);
-        let mut turned = r * c + k.cross(r) * s;
-        if let Some(l) = &self.law {
-            let e = self.radial;
-            turned += (e * c + k.cross(e) * s) * l.offset(t);
-        }
-        self.origin + k * (z + self.lambda * t) + turned
-    }
-
-    /// `v` turned by the angle `t` about the axis.
-    fn turn(&self, v: Vec3, t: f64) -> Vec3 {
-        let k = self.axis;
-        let (s, c) = fmath::sin_cos(t);
-        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
-    }
-
-    /// The radial direction at the angle `t`.
-    fn radial_at(&self, t: f64) -> Vec3 {
-        let (s, c) = fmath::sin_cos(t);
-        self.radial * c + self.axis.cross(self.radial) * s
     }
 
     fn wall(&self, l: usize, w: usize) -> Result<&WallPlan, MakeError> {
@@ -1168,31 +1294,6 @@ impl Plan {
         let mut set: BTreeSet<usize> = self.breaks(l, w)?.iter().copied().collect();
         set.extend(self.breaks(l, before)?.iter().copied());
         Ok(set.into_iter().collect())
-    }
-
-    /// The cylinder of wall `wall` between stations `a` and `b`: a line along the axis
-    /// where the law's offset is the same at both (the piece is within one stretch of it).
-    fn cylinder(&self, wall: &WallPlan, a: f64, b: f64) -> Result<Option<Surface>, MakeError> {
-        let Some((r, sense)) = wall.axial else {
-            return Ok(None);
-        };
-        let d = match &self.law {
-            None => 0.0,
-            Some(l) => {
-                let (d0, d1) = (l.offset(a), l.offset(b));
-                if d0 != d1 {
-                    return Ok(None);
-                }
-                d0
-            }
-        };
-        let frame = Frame::new(self.origin, self.axis, self.radial)
-            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-        Ok(Some(Surface::Cylinder(Cylinder::new(
-            frame,
-            Length::from_mm(r + d),
-            sense,
-        )?)))
     }
 }
 
@@ -1295,6 +1396,8 @@ pub(crate) fn arc_nurbs(
     let ccw = ccw_sweep(p - c, q - c);
     let sweep = match sense {
         Sense::Forward => ccw,
+        // A whole circle (`p` is `q`) turns clockwise as far.
+        Sense::Reversed if ccw == TAU => -TAU,
         Sense::Reversed => ccw - TAU,
     };
     let n = ((sweep.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize;
@@ -1360,11 +1463,125 @@ struct Build<'p, 'd> {
     /// By `(loop, wall)`: the path of the wall's first vertex, its edges by the station
     /// each starts at, with the station it ends at.
     paths: BTreeMap<(usize, usize), BTreeMap<usize, (EdgeId, usize)>>,
-    /// The vertices on the axis by height, rising: wherever a path along it or a cap's edge
-    /// on it ends.
-    axis: Vec<(f64, VertexId)>,
-    /// By the index of its lower end in `axis`: the edge on the axis up to the next.
-    axis_edges: BTreeMap<usize, EdgeId>,
+    axis: AxisRun,
+}
+
+/// The stretch of the axis on a body's boundary.
+#[derive(Default)]
+struct AxisRun {
+    /// Its vertices by height, rising: wherever a path along it or a cap's edge on it ends.
+    points: Vec<(f64, VertexId)>,
+    /// By the index of its lower end in `points`: the edge up to the next.
+    edges: BTreeMap<usize, EdgeId>,
+}
+
+impl AxisRun {
+    /// The run of `carry`'s axis cut at `heights`, those within `zone` of one another made
+    /// one.
+    fn new(
+        mut heights: Vec<f64>,
+        carry: &Carry,
+        zone: f64,
+        asm: &mut Assembly<'_>,
+    ) -> Result<Self, MakeError> {
+        heights.sort_by(f64::total_cmp);
+        let mut points = Vec::new();
+        let mut last = f64::NEG_INFINITY;
+        for h in heights {
+            if h - last > zone {
+                points.push((h, asm.vertex(carry.origin + carry.axis * h)?));
+                last = h;
+            }
+        }
+        Ok(Self {
+            points,
+            edges: BTreeMap::new(),
+        })
+    }
+
+    /// The index in `points` of the height `h`.
+    fn index(&self, h: f64, zone: f64) -> Result<usize, MakeError> {
+        let i = self.points.partition_point(|&(a, _)| a < h);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|j| self.points.get(j).map(|&(a, _)| (j, (a - h).abs())))
+            .filter(|&(_, d)| d <= zone)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(j, _)| j)
+            .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    /// The vertex at the height `h`.
+    fn vertex(&self, h: f64, zone: f64) -> Result<VertexId, MakeError> {
+        self.points
+            .get(self.index(h, zone)?)
+            .map(|&(_, v)| v)
+            .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    /// The edges from height `from` to height `to`, in order, each with its sense that way
+    /// and its interval.
+    fn run(
+        &mut self,
+        from: f64,
+        to: f64,
+        carry: &Carry,
+        zone: f64,
+        asm: &mut Assembly<'_>,
+    ) -> Result<Vec<(EdgeId, Sense, Extent1d)>, MakeError> {
+        let (a, b) = (self.index(from, zone)?, self.index(to, zone)?);
+        let sense = rising(a < b);
+        let mut out = Vec::with_capacity(a.abs_diff(b));
+        for j in a.min(b)..a.max(b) {
+            let (&(h0, v0), &(h1, v1)) = self
+                .points
+                .get(j)
+                .zip(self.points.get(j + 1))
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let interval = Extent1d::new(h0, h1).ok_or(MakeError::Defect(Defect::Interval))?;
+            let e = if let Some(&e) = self.edges.get(&j) {
+                e
+            } else {
+                let line = Line::new(carry.origin, carry.axis)?;
+                let e = asm.edge(Curve::Line(line), interval, [v0, v1])?;
+                self.edges.insert(j, e);
+                e
+            };
+            out.push((e, sense, interval));
+        }
+        if a > b {
+            out.reverse();
+        }
+        Ok(out)
+    }
+
+    /// The path of the point at height `z` of the axis (at angle zero) from height `from` to
+    /// height `to` of it: `u = (h - z) / lambda`, as on the axis the motion has no law and
+    /// rises.
+    #[allow(clippy::too_many_arguments)]
+    fn path(
+        &mut self,
+        z: f64,
+        from: f64,
+        to: f64,
+        carry: &Carry,
+        zone: f64,
+        asm: &mut Assembly<'_>,
+    ) -> Result<Vec<PathUse>, MakeError> {
+        let du = 1.0 / carry.lambda;
+        Ok(self
+            .run(from, to, carry, zone, asm)?
+            .into_iter()
+            .map(|(edge, sense, interval)| PathUse {
+                edge,
+                sense,
+                interval,
+                u0: -z * du,
+                du,
+            })
+            .collect())
+    }
 }
 
 /// One edge of a vertex's path, used as the turn runs: its sense that way, its interval,
@@ -1399,6 +1616,64 @@ impl PathUse {
     }
 }
 
+/// The procedural sweep of `wall`'s generator by `motion`.
+fn swept(wall: &WallPlan, motion: &scx_surface::Screw) -> Result<Surface, MakeError> {
+    let s = Sweep::new(&wall.generator, wall.range, motion.clone())
+        .and_then(Procedural::new)
+        .map_err(procedural)?;
+    Ok(Surface::Procedural(Arc::new(s)))
+}
+
+/// The edges round a wall's face over the turn `[ta, tb]`: its uv rectangle's sides.
+struct WallSides {
+    turn: [f64; 2],
+    /// The paths of the generator's first and last ends, as the turn runs.
+    bottom: Vec<PathUse>,
+    top: Vec<PathUse>,
+    /// The profiles at `ta` and `tb`, over `[0, 1]`, with their senses along the generator.
+    left: (EdgeId, Sense),
+    right: (EdgeId, Sense),
+}
+
+impl WallSides {
+    fn on_cylinder(&self, cyl: Surface, asm: &mut Assembly<'_>) -> Result<FaceId, MakeError> {
+        let mut uses: Vec<(EdgeId, Sense)> =
+            self.bottom.iter().map(|p| (p.edge, p.sense)).collect();
+        uses.push(self.right);
+        uses.extend(self.top.iter().rev().map(|p| (p.edge, p.sense.reversed())));
+        uses.push((self.left.0, self.left.1.reversed()));
+        asm.face(cyl, &[uses])
+    }
+
+    /// The rectangle `[ta, tb] x [0, 1]` counter-clockwise in the sweep's uv.
+    fn on_sweep(&self, surface: Surface, asm: &mut Assembly<'_>) -> Result<FaceId, MakeError> {
+        let [ta, tb] = self.turn;
+        let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
+        let profile = |u: f64, (edge, sense): (EdgeId, Sense), with: bool| {
+            let line = match sense {
+                Sense::Forward => Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0))?,
+                Sense::Reversed => Line2::new(Point2::new(u, 1.0), Vec2::new(0.0, -1.0))?,
+            };
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: unit,
+            };
+            let sense = if with { sense } else { sense.reversed() };
+            Ok::<_, MakeError>(EdgeUse::new(edge, sense, geom))
+        };
+        let mut uses = Vec::with_capacity(self.bottom.len() + self.top.len() + 2);
+        for p in &self.bottom {
+            uses.push(p.on_wall(0.0, true)?);
+        }
+        uses.push(profile(tb, self.right, true)?);
+        for p in self.top.iter().rev() {
+            uses.push(p.on_wall(1.0, false)?);
+        }
+        uses.push(profile(ta, self.left, false)?);
+        asm.face_records(surface, vec![LoopRecord::new(uses)])
+    }
+}
+
 impl Build<'_, '_> {
     /// The height along the axis that the start of wall `w` reaches at station `i`, when it
     /// is on the axis.
@@ -1408,8 +1683,8 @@ impl Build<'_, '_> {
         if !wall.start_on_axis {
             return Ok(None);
         }
-        let z = (wall.start - plan.origin).dot(plan.axis);
-        Ok(Some(z + plan.lambda * plan.station(i)?))
+        let z = (wall.start - plan.carry.origin).dot(plan.carry.axis);
+        Ok(Some(z + plan.carry.lambda * plan.station(i)?))
     }
 
     /// The vertices on the axis: every height a path along it breaks at, those within the
@@ -1429,66 +1704,8 @@ impl Build<'_, '_> {
                 }
             }
         }
-        heights.sort_by(f64::total_cmp);
-        let mut last = f64::NEG_INFINITY;
-        for h in heights {
-            if h - last > plan.zone {
-                let v = self.asm.vertex(plan.origin + plan.axis * h)?;
-                self.axis.push((h, v));
-                last = h;
-            }
-        }
+        self.axis = AxisRun::new(heights, &plan.carry, plan.zone, &mut self.asm)?;
         Ok(())
-    }
-
-    /// The index in `axis` of the height `h`.
-    fn axis_index(&self, h: f64) -> Result<usize, MakeError> {
-        let i = self.axis.partition_point(|&(a, _)| a < h);
-        [i.checked_sub(1), Some(i)]
-            .into_iter()
-            .flatten()
-            .filter_map(|j| self.axis.get(j).map(|&(a, _)| (j, (a - h).abs())))
-            .filter(|&(_, d)| d <= self.plan.zone)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(j, _)| j)
-            .ok_or(MakeError::Defect(Defect::Interval))
-    }
-
-    /// The edges on the axis from height `from` to height `to`, in order, each with its
-    /// sense that way and its interval.
-    fn axis_run(
-        &mut self,
-        from: f64,
-        to: f64,
-    ) -> Result<Vec<(EdgeId, Sense, Extent1d)>, MakeError> {
-        let (a, b) = (self.axis_index(from)?, self.axis_index(to)?);
-        let sense = if a < b {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        let mut out = Vec::with_capacity(a.abs_diff(b));
-        for j in a.min(b)..a.max(b) {
-            let (&(h0, v0), &(h1, v1)) = self
-                .axis
-                .get(j)
-                .zip(self.axis.get(j + 1))
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            let interval = Extent1d::new(h0, h1).ok_or(MakeError::Defect(Defect::Interval))?;
-            let e = if let Some(&e) = self.axis_edges.get(&j) {
-                e
-            } else {
-                let line = Line::new(self.plan.origin, self.plan.axis)?;
-                let e = self.asm.edge(Curve::Line(line), interval, [v0, v1])?;
-                self.axis_edges.insert(j, e);
-                e
-            };
-            out.push((e, sense, interval));
-        }
-        if a > b {
-            out.reverse();
-        }
-        Ok(out)
     }
 
     fn vertex(&mut self, l: usize, w: usize, i: usize) -> Result<VertexId, MakeError> {
@@ -1497,16 +1714,12 @@ impl Build<'_, '_> {
             return Ok(v);
         }
         if let Some(h) = self.axis_height(l, w, i)? {
-            let j = self.axis_index(h)?;
-            let &(_, v) = self
-                .axis
-                .get(j)
-                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let v = self.axis.vertex(h, self.plan.zone)?;
             self.vertices.insert((l, w, i), v);
             return Ok(v);
         }
         let t = self.plan.station(i)?;
-        let p = self.plan.place(self.plan.wall(l, w)?.start, t);
+        let p = self.plan.carry.place(self.plan.wall(l, w)?.start, t);
         let v = self.asm.vertex(p)?;
         self.vertices.insert((l, w, i), v);
         Ok(v)
@@ -1519,27 +1732,7 @@ impl Build<'_, '_> {
         }
         let t = self.plan.station(i)?;
         let ends = [self.vertex(l, w, i)?, self.vertex(l, w + 1, i)?];
-        let plan = self.plan;
-        let curve = match &plan.wall(l, w)?.form {
-            Form::Line { a, b } => {
-                let (a, b) = (plan.place(*a, t), plan.place(*b, t));
-                Curve::Line(Line::new(a, b - a)?)
-            }
-            Form::Nurbs(n) => {
-                let pts = n
-                    .points()
-                    .iter()
-                    .map(|&p| plan.place(Point3::from_array(p), t).to_array())
-                    .collect();
-                let c = NurbsCurve::new(
-                    n.knot_vector().clone(),
-                    pts,
-                    n.weights().map(<[f64]>::to_vec),
-                )
-                .map_err(CurveError::Nurbs)?;
-                Curve::Nurbs(Arc::new(c))
-            }
-        };
+        let curve = self.plan.carry.profile(&self.plan.wall(l, w)?.form, t)?;
         let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
         let e = self.asm.edge(curve, unit, ends)?;
         self.profiles.insert((l, w, i), e);
@@ -1551,21 +1744,10 @@ impl Build<'_, '_> {
     fn path(&mut self, l: usize, w: usize, a: usize, b: usize) -> Result<Vec<PathUse>, MakeError> {
         let w = w % self.plan.count(l).max(1);
         if let (Some(ha), Some(hb)) = (self.axis_height(l, w, a)?, self.axis_height(l, w, b)?) {
-            // `u = (h - z) / lambda`; on the axis the motion has no law and rises.
             let plan = self.plan;
-            let z = (plan.wall(l, w)?.start - plan.origin).dot(plan.axis);
-            let du = 1.0 / plan.lambda;
-            return Ok(self
-                .axis_run(ha, hb)?
-                .into_iter()
-                .map(|(edge, sense, interval)| PathUse {
-                    edge,
-                    sense,
-                    interval,
-                    u0: -z * du,
-                    du,
-                })
-                .collect());
+            let z = (plan.wall(l, w)?.start - plan.carry.origin).dot(plan.carry.axis);
+            let (carry, zone) = (&plan.carry, plan.zone);
+            return self.axis.path(z, ha, hb, carry, zone, &mut self.asm);
         }
         if !self.paths.contains_key(&(l, w)) {
             let plan = self.plan;
@@ -1649,45 +1831,25 @@ impl Build<'_, '_> {
             let top = self.path(l, w + 1, a, b)?;
             let right = self.profile(l, w, b)?;
             let left = self.profile(l, w, a)?;
-            if let Some(cyl) = plan.cylinder(wall, ta, tb)? {
-                let mut uses: Vec<(EdgeId, Sense)> =
-                    bottom.iter().map(|p| (p.edge, p.sense)).collect();
-                uses.push((right, Sense::Forward));
-                uses.extend(top.iter().rev().map(|p| (p.edge, p.sense.reversed())));
-                uses.push((left, Sense::Reversed));
-                out.push(self.asm.face(cyl, &[uses])?);
+            let sides = WallSides {
+                turn: [ta, tb],
+                bottom,
+                top,
+                left: (left, Sense::Forward),
+                right: (right, Sense::Forward),
+            };
+            if let Some(cyl) = plan.carry.cylinder(wall, ta, tb)? {
+                out.push(sides.on_cylinder(cyl, &mut self.asm)?);
                 continue;
             }
             let surface = if let Some(s) = &sweep {
                 s.clone()
             } else {
-                let s = Sweep::new(&wall.generator, wall.range, plan.motion.clone())
-                    .and_then(Procedural::new)
-                    .map_err(procedural)?;
-                let s = Surface::Procedural(Arc::new(s));
+                let s = swept(wall, &plan.motion)?;
                 sweep = Some(s.clone());
                 s
             };
-            // The rectangle `[ta, tb] x [0, 1]` counter-clockwise in uv.
-            let along_v = |u: f64| Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0));
-            let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
-            let pc = |curve: Line2, interval: Extent1d| UseGeom::Pcurve {
-                curve: Curve2::Line(curve),
-                interval,
-            };
-            let mut uses = Vec::with_capacity(bottom.len() + top.len() + 2);
-            for p in &bottom {
-                uses.push(p.on_wall(0.0, true)?);
-            }
-            uses.push(EdgeUse::new(right, Sense::Forward, pc(along_v(tb)?, unit)));
-            for p in top.iter().rev() {
-                uses.push(p.on_wall(1.0, false)?);
-            }
-            uses.push(EdgeUse::new(left, Sense::Reversed, pc(along_v(ta)?, unit)));
-            out.push(
-                self.asm
-                    .face_records(surface, vec![LoopRecord::new(uses)])?,
-            );
+            out.push(sides.on_sweep(surface, &mut self.asm)?);
         }
         Ok(out)
     }
@@ -1706,16 +1868,14 @@ impl Build<'_, '_> {
         let frame = if let Some(cap) = plan.cap {
             // Across the helix: the region's plane carried by the motion (the law moves it
             // without turning it).
-            let normal = plan.turn(cap.normal, t) * if end { -1.0 } else { 1.0 };
-            Frame::new(plan.place(cap.origin, t), normal, plan.turn(cap.x, t))
+            let normal = plan.carry.turn(cap.normal, t) * if end { -1.0 } else { 1.0 };
+            Frame::new(
+                plan.carry.place(cap.origin, t),
+                normal,
+                plan.carry.turn(cap.x, t),
+            )
         } else {
-            let radial = plan.radial_at(t);
-            let normal = if end {
-                plan.axis.cross(radial)
-            } else {
-                radial.cross(plan.axis)
-            };
-            Frame::new(plan.origin, normal, radial)
+            plan.carry.cap_frame(t, end)
         }
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         // Seen from the start cap's front the half-plane's `(rho, h)` turn
@@ -1731,7 +1891,10 @@ impl Build<'_, '_> {
                     else {
                         return Err(MakeError::Defect(Defect::Interval));
                     };
-                    uses.extend(self.axis_run(from, to)?.into_iter().map(|(e, s, _)| (e, s)));
+                    let run = self
+                        .axis
+                        .run(from, to, &plan.carry, plan.zone, &mut self.asm)?;
+                    uses.extend(run.into_iter().map(|(e, s, _)| (e, s)));
                     continue;
                 }
                 uses.push((self.profile(l, w, i)?, Sense::Forward));

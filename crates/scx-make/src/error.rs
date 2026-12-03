@@ -319,10 +319,13 @@ pub enum MakeError {
 impl MakeError {
     /// The kind: [`ErrorKind::Refused`] for a refusal, [`ErrorKind::Unsupported`] for an
     /// unsupported input, [`ErrorKind::Defect`] for a defect, [`ErrorKind::Exhausted`] for a
-    /// full table.
+    /// full table. A coil whose turns meet has its own ([`MeetingFault::kind`]).
+    ///
+    /// [`MeetingFault::kind`]: crate::MeetingFault::kind
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
+            Self::Refused(Refusal::Screw(ScrewFault::Meeting(e))) => e.kind(),
             Self::Refused(_) | Self::SplineBody(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,

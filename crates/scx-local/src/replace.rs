@@ -68,7 +68,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, FinishCause, GeometryCause,
+    PcurveWriteError, VertexId,
+};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -155,6 +158,15 @@ pub enum ReplaceRefusal {
     LoopsUnchecked {
         /// The face.
         face: FaceId,
+    },
+    /// The end of a seam on a rim of several arcs was passed by the rim's next vertex: a
+    /// notch beside the seam grew over it. The rim itself still stands (the two arcs that
+    /// meet at the seam's end are together longer than what it lost), so the same
+    /// replacement may close with the seam elsewhere on the rim
+    /// ([`Region::Features`](scx_brep::seam::Region::Features)).
+    SeamPassed {
+        /// The seam's end.
+        vertex: VertexId,
     },
 }
 
@@ -447,13 +459,13 @@ fn replace_core(
                 .write_pcurves_fitting(*f, cx.doc, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
-                    Ok(()) => LocalDefect::Pcurves(e).into(),
+                    Ok(()) => unwritten(body, &plan.edges, res, e),
                 })?;
             raised.extend(fitted.into_iter().filter_map(|u| u.raise));
         } else {
             draft
                 .write_pcurves(*f, cx.doc)
-                .map_err(LocalDefect::Pcurves)?;
+                .map_err(|e| unwritten(body, &plan.edges, res, e))?;
         }
     }
     for &f in &capping {
@@ -486,9 +498,14 @@ fn replace_core(
     draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
-    let (made, changes) = draft
-        .finish(cx.doc)
-        .map_err(|u| LocalDefect::Finish(u.cause))?;
+    let (made, changes) = draft.finish(cx.doc).map_err(|u| match u.cause {
+        // Both ends of a seam passed: the loop closes a period on, and the face wraps.
+        cause @ FinishCause::Geometry(GeometryCause::FaceWraps { .. }) => {
+            passed_seam(body, &plan.edges, res)
+                .map_or_else(|| LocalDefect::Finish(cause).into(), LocalError::from)
+        }
+        cause => LocalDefect::Finish(cause).into(),
+    })?;
     Ok((
         Done::new(
             made,
@@ -497,6 +514,78 @@ fn replace_core(
         ),
         faces,
     ))
+}
+
+/// The refusal of a face whose pcurves were not written for `e`: the passed seam's where its
+/// loop winds because of one ([`passed_seam`]).
+fn unwritten(
+    body: &Brep,
+    edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    res: Resolution,
+    e: PcurveWriteError,
+) -> LocalError {
+    match e {
+        PcurveWriteError::Winds { .. } => passed_seam(body, edges, res),
+        _ => None,
+    }
+    .map_or_else(|| LocalDefect::Pcurves(e).into(), LocalError::from)
+}
+
+/// [`ReplaceRefusal::SeamPassed`], where every arc whose ends passed each other in the new
+/// `edges` ends at a seam's end and is outweighed by the arc beyond it. An arc whose ends
+/// passed elsewhere, or a rim's whole stretch lost with the seam on it, has no place in the
+/// result wherever the seam is: `None`.
+fn passed_seam(
+    body: &Brep,
+    edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    res: Resolution,
+) -> Option<ReplaceRefusal> {
+    // An arc's new length, signed: an arc whose ends passed was given the rest of the turn.
+    let signed = |e: EdgeId| {
+        let (Curve::Circle(c), now) = edges.get(&e)? else {
+            return None;
+        };
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve {
+            curve: Curve::Circle(_),
+            interval: was,
+        } = &edge.geometry().shape
+        else {
+            return None;
+        };
+        let [a, b] = edge.ends();
+        let (was, now) = (was.max() - was.min(), now.max() - now.min());
+        let turned = now - was > core::f64::consts::PI;
+        let length = if turned {
+            now - core::f64::consts::TAU
+        } else {
+            now
+        };
+        (a != b).then(|| (length * c.radius().mm(), c))
+    };
+    let is_seam = |e: scx_brep::Edge<'_>| {
+        let mut on = e.fins().map(|f| f.face);
+        matches!((on.next(), on.next(), on.next()), (Some(f), Some(g), None) if f == g)
+    };
+    let mut passed = None;
+    for &e in edges.keys() {
+        let Some((lost, c)) = signed(e).filter(|(length, _)| *length < 0.0) else {
+            continue;
+        };
+        let vertex = body.edge(e)?.ends().into_iter().find(|&v| {
+            let round = || body.edges().filter(move |x| x.ends().contains(&v));
+            round().any(is_seam)
+                && round().any(|x| {
+                    x.id() != e
+                        && signed(x.id()).is_some_and(|(length, d)| {
+                            (c.frame().origin() - d.frame().origin()).length() <= res.xsect().mm()
+                                && length + lost > res.xsect().mm()
+                        })
+                })
+        })?;
+        passed = passed.or(Some(ReplaceRefusal::SeamPassed { vertex }));
+    }
+    passed
 }
 
 /// The resolutions by which [`loops_hold`] grows loop boxes before it lets them clear a face.
@@ -815,9 +904,9 @@ impl Work<'_, '_> {
     /// The edge's two faces, the same face twice for a seam.
     pub(crate) fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        match fins[..] {
-            [a, b] => Ok([a, b]),
+        let mut fins = edge.fins().map(|f| f.face);
+        match (fins.next(), fins.next(), fins.next()) {
+            (Some(a), Some(b), None) => Ok([a, b]),
             _ => Err(ReplaceUnsupported::NonManifold { edge: e }.into()),
         }
     }
