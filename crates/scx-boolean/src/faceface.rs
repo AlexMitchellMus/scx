@@ -534,7 +534,8 @@ fn fractions() -> impl Iterator<Item = f64> {
     })
 }
 
-/// The verdict on the piece of `curve` over `t` against `faces`.
+/// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
+/// its two ends, `None` at an open one.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -542,6 +543,7 @@ fn judge(
     faces: &[Of<'_>],
     curve: &Curve,
     t: Extent1d,
+    ends: [Option<&Point>; 2],
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -613,8 +615,12 @@ fn judge(
             // The samples stop short of the piece's ends: a piece from a point beyond
             // coincidence of the edge to one on it (a stub the merge kept apart from the
             // edge) has every sample within it. Such a piece does not run along the edge;
-            // its far end, placed against the faces, decides it (no cut lies inside it).
-            for end in [t.min(), t.max()] {
+            // its far end, placed against the faces, decides it (no cut lies inside it). An
+            // end at a point the merge holds on the edge is on it, with no foot to take.
+            for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
+                if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
+                    continue;
+                }
                 let p = curve.point(end);
                 if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)?
                     && let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)?
@@ -629,6 +635,23 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
+fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
+    let [a, b] = &q.on;
+    let on = match side {
+        Side::A => a,
+        Side::B => b,
+    };
+    on.iter().any(|o| match *o {
+        On::Edge { edge, .. } => edge == e,
+        On::Vertex(v) => ops
+            .of(side)
+            .edge(e)
+            .is_some_and(|ed| ed.ends().into_iter().any(|w| w == v)),
+        On::Face { .. } => false,
+    })
 }
 
 /// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
@@ -2382,7 +2405,8 @@ fn sections(
         Some(Curve2::Nurbs(Arc::new(p)))
     });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
-        match judge(ops, ix, of, &curve, t, acc, budget, stop)? {
+        let at = ends.map(|i| i.and_then(|i| merged(points, i)));
+        match judge(ops, ix, of, &curve, t, at, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {
                 if let [Some(i), Some(j)] = ends {
@@ -2936,7 +2960,8 @@ fn lying(
     };
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, reach) {
         let t = home(t);
-        let along = match judge(ops, ix, &of, curve, t, worst, budget, stop)? {
+        let at = ends.map(|i| i.and_then(|i| points.get(i)));
+        let along = match judge(ops, ix, &of, curve, t, at, worst, budget, stop)? {
             Verdict::Drop => continue,
             Verdict::Keep => None,
             Verdict::Along(_, e) => Some(e),

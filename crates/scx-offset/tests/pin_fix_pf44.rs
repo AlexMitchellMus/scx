@@ -362,12 +362,89 @@ fn a_cylinder_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis() {
 }
 
 /// #23976 (#18285), the pin's first class: the outer seam 6.9 to 11.9 degrees from the
-/// notch's middle, so its end moves off the rim onto the notch's offset floor.
+/// notch's middle, so its end would move off the rim onto the notch's offset floor. The
+/// shell is tried again with the seam turned clear of the notch (PF610).
 #[test]
-#[ignore = "Open (PF610): the pin turns the seam clear of the notch; scx-brep's turn_seam \
-            refuses a rim of several edges (SeamShape, research 80 SE1a)"]
 fn a_cylinder_notched_beside_its_seam_shells_as_at_every_other_angle() {
     notched_shells(&[(SEAM, 25.0), (SEAM, 45.0), (0.0, 10.0), (0.0, 350.0)]);
+}
+
+/// PF610: every whole degree of the first class, and one past it, both sides of the seam.
+#[test]
+fn a_notch_at_each_degree_beside_the_seam_shells_alike() {
+    let cases: Vec<(f64, f64)> = (6..=12)
+        .flat_map(|d| [(0.0, f64::from(d)), (0.0, f64::from(-d))])
+        .collect();
+    notched_shells(&cases);
+}
+
+/// PF610: notches on both sides of the seam (it keeps the arc between them), and one notch
+/// above another, where both the seam's ends leave their rims. The body less its cavity;
+/// the bottom notch's cavity is 10 high, from z = 1 to 11.
+#[test]
+fn notches_round_the_seam_and_at_both_its_ends_shell_to_their_closed_forms() {
+    let (small, grown) = (
+        discs_overlap(10.0, 1.2, 10.0),
+        discs_overlap(9.0, 2.2, 10.0),
+    );
+    let plain = PI * 100.0 * 50.0 - PI * 81.0 * 49.0;
+    for (notches, cavity) in [
+        (vec![(11.0, 40.0), (-16.0, 40.0)], 22.0),
+        (vec![(9.0, 40.0), (180.0, 40.0)], 22.0),
+        (vec![(9.0, 40.0), (9.0, 0.0)], 21.0),
+    ] {
+        let mut body = cylinder([0.0; 3], 10.0, 50.0, 0.0);
+        for &(at, z) in &notches {
+            let a = f64::to_radians(at);
+            let notch = cylinder([10.0 * cos(a), 10.0 * sin(a), z], 1.2, 10.0, 0.0);
+            body = op(&body, &notch, BooleanOp::Subtract).unwrap();
+        }
+        let want = plain - 20.0 * small + cavity * grown;
+        let got = shelled(&body, &[top(&body, 50.0)], -1.0);
+        assert!(
+            got.as_ref().is_ok_and(|&g| rel(g, want) < 1e-9),
+            "{notches:?}: {got:?} vs {want}"
+        );
+    }
+}
+
+/// Two notches whose offsets grow into each other (each takes 12.3 degrees of the r 9 rim
+/// either way, and they stand less than 24.6 apart) consume the rim between them: no seam
+/// helps, so the first refusal stands wherever the seam is, and none is a passed seam's.
+#[test]
+fn notches_grown_into_each_other_are_refused_wherever_the_seam_is() {
+    for at in [[8.0, -8.0], [8.0, -15.0], [5.0, 20.0], [100.0, 115.0]] {
+        let body = at
+            .iter()
+            .fold(cylinder([0.0; 3], 10.0, 50.0, 0.0), |b, d: &f64| {
+                let a = d.to_radians();
+                let notch = cylinder([10.0 * cos(a), 10.0 * sin(a), 40.0], 1.2, 10.0, 0.0);
+                op(&b, &notch, BooleanOp::Subtract).unwrap()
+            });
+        let got = shelled(&body, &[top(&body, 50.0)], -1.0).unwrap_err();
+        assert!(!got.contains("SeamPassed"), "notches at {at:?}: {got}");
+    }
+}
+
+/// PF610: the seam turned for the shell is turned back after it: the outer wall keeps its
+/// id, its surface and its seam.
+#[test]
+fn a_shell_that_turned_its_seam_keeps_the_input_seam() {
+    let body = notched_cylinder(10.0, 0.0).unwrap();
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Cylinder(c)
+                    if (c.radius().mm() - 10.0).abs() < 1e-9)
+            })
+            .map(|f| (f.id(), f.surface().clone()))
+            .unwrap()
+    };
+    let open = [top(&body, 50.0)];
+    let made = with_cx(|cx| shell(&body, &open, mm(-1.0), Join::Extend, cx))
+        .unwrap()
+        .body;
+    assert_eq!(wall(&made), wall(&body));
 }
 
 // ------------------------------------------------------------------- #23690

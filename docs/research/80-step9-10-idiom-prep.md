@@ -9134,6 +9134,8 @@ It was conservative (every conic piece halved to the whole turn) and is fixed. N
 - A torus's v seam (the tube start) is not turned. SE1a turns about the main axis only.
 - The design's split fates for a wrapping face whose new seam must split a rim of several edges (refused today as
   `SeamShape`), and the matching turn back with `Made` seam edges.
+  (PF610, 12-03: where the seam ends between two arcs of one rim, its end slides along them under
+  `Region::Features`; nothing is split and the ids stay. Other broken rims are still refused.)
 - The axis bound in decision 5: whether to refuse when `2 reach / sin delta` exceeds the pole's or apex's vertex
   tolerance, in place of recording it.
 - Moving the hull onto `PeriodicExtent1d` (decision 3).
