@@ -151,6 +151,12 @@ pub enum FitError {
     /// The two reaches of the end directions have no unique least-squares value (the fit's two
     /// end legs are not independent of the other control points).
     Reaches,
+    /// A degree other than 2 or 3 for an interpolation with a first derivative at every point
+    /// ([`interpolate_tangents`](super::interpolate_tangents)).
+    HermiteDegree {
+        /// The degree asked for.
+        degree: usize,
+    },
     /// The certificate of a fit to a B-spline source failed.
     Deviation(DeviationError),
     /// The budget ran out.
@@ -197,7 +203,8 @@ impl FitError {
             | Self::EndAgainst
             | Self::Domain { .. }
             | Self::SourceNotFinite { .. }
-            | Self::Reaches => ErrorKind::Refused,
+            | Self::Reaches
+            | Self::HermiteDegree { .. } => ErrorKind::Refused,
         }
     }
 
@@ -229,6 +236,7 @@ impl FitError {
             Self::Domain { .. } => "domain",
             Self::SourceNotFinite { .. } => "source_not_finite",
             Self::Reaches => "reaches",
+            Self::HermiteDegree { .. } => "hermite_degree",
             Self::Deviation(_) => "deviation",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
@@ -331,6 +339,12 @@ impl fmt::Display for FitError {
             }
             Self::SourceNotFinite { t } => write!(f, "the source is not finite at {t}"),
             Self::Reaches => f.write_str("the end directions' reaches have no unique fit"),
+            Self::HermiteDegree { degree } => {
+                write!(
+                    f,
+                    "degree {degree}: a derivative at every point takes 2 or 3"
+                )
+            }
             Self::Deviation(e) => write!(f, "{e}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped(e) => write!(f, "{e}"),

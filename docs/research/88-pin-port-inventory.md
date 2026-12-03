@@ -9308,6 +9308,93 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
 
+## R10K5/R10K6 as built (12-03)
+
+Ports the NURBS surface constructions from curves (R10K5) and the sweep frames along a NURBS trajectory (R10K6). Neither had an scx counterpart.
+
+**What scx does.**
+- `NurbsSurface::swung(profile, trajectory, scale)`, `NurbsSurface::translational(section, trajectory)` and `NurbsSurface::derivative_strip(curve, field, boundary)` (`scx-nurbs-surface/src/sweeps.rs`): exact net arithmetic, typed `SweepError`. The swung surface takes the profile in `[x, z]` and the trajectory in `[x, y]` as plane curves, so no coordinate is read and ignored.
+- `scx_nurbs::fit::{hermite_knots, interpolate_tangents}`: interpolation with a derivative at every point (the pin's `knots_derivs`, `interp_first_derivs_and_knots`); `FitError::HermiteDegree` for degrees other than 2 and 3.
+- `scx_nurbs_surface::{interpolate_rows_tangents, skin_tangents}`: the same across a surface's rows, homogeneous when rational.
+- `scx_surface::frames::curve_frames(trajectory, normal, at, res)`: the carried normal along a NURBS trajectory by double reflection, closed per #18117 (the closing angle spread in proportion to the parameter). `frame_rate(trajectory, u, NormalSource)` is the frame's derivative for `Curve`, `Samples`, `Up` and `RotationMinimising` normals. `SweepMotion::cross_tangent_at` and `cross_tangent(section, motion)` give the cross-tangent row and curve. `reflect` and `frame_rotation` moved here from scx-paths, which now imports them.
+- `scx_surface::spine_skin::skin_along_spine(profiles, spine, at, how, res)`: the skin along a spine with `SpineDerivs::{None, Ends, All}` and optional `Align` placement. A placed skin is Sampled, owed `Owed::SpineFrame` (record tag 60).
+
+**Where scx differs from the pin (truth over pin).**
+- Frames are carried by double reflection (exact on circles and lines), not by the pin's projection normal. `projection_b_vectors` is replaced.
+- A trajectory closes only when the stations cover its domain, its ends meet within the zone, and its end tangents agree within `G1_TANGENTS`. The pin closes on coincident ends alone.
+- The cross-tangent curve is the section's exact affine image (weights kept), not a sampled refit, so no degree-sized sampling exists to overflow.
+- Subdivisions are capped at `MAX_SUBDIVISIONS` (2^12), refused as `SpineSkinError::Subdivisions`. Zero spine distance between profiles is `SpineSkinError::Spacing`, not a division by zero.
+- The pin's `Direction` and `make_compatible` flags are gone: the profiles are the `u` rows of a borrowed `CompatibleCurves`.
+
+**Ledger.** 14 rows ruled R10K5/6:
+- ported: `create_swung_srf`, `create_trans_sweep_srf`, `create_skin_spine`, `cross_boundary_derivs_vector_field`, `create_b_vectors`, `create_b_vectors_closing`, `closing_gap`, `rotation_rate_of_change`, `sweep_cross_tangent_crv`, `cross_tangent_row`, `interp_first_derivs_and_knots`, `knots_derivs`;
+- replaced: `projection_b_vectors`;
+- partial: `crv_fit::p3::interp_first_derivs` (the interpolation is ported, the pin's tangent rescaling is not).
+
+**Pin tests.**
+- Ported:
+  - `p3::sweeps` → `the_translational_sweep_is_the_sum_of_its_curves`
+  - `p1::vector_field_strip_left_and_top`, `vector_field_knot_mismatch` → `the_derivative_strip_is_the_curve_and_the_field`
+  - `p1::skin_spine_ends_straight` → `straight_profiles_up_a_straight_spine_skin_a_plane`
+  - `p1::absurd_subdivision_is_an_error` → `spine_skin::tests::refusals`
+  - `p4::rotation_rate_requires_neighbours` → `frames::curve::tests::refusals`
+  - `p4::the_upright_rate_is_the_frames_derivative` → the same name in `frames/curve/tests.rs`, on a closed cubic loop
+  - `crv_fit::p2::knot_vectors`, `absurd_degree_is_an_error` → `hermite_knots_are_the_pins`
+- Already covered:
+  - `p4::b_vectors_on_a_line_stay_constant` → `normals_on_a_line_stay_constant`
+  - `crv_fit::p1::first_derivs_cubic` → `a_derivative_at_every_point_is_met_on_any_data`
+- Not portable:
+  - `p4::absurd_cross_section_degree_is_an_error`: `KnotVector` refuses degrees past `MAX_DEGREE`, and `cross_tangent` does no degree-sized work.
+  - `crv_fit::p3::first_derivs_interpolates_points_and_rescales`: its rescaling half is not ported (row partial). The interpolation half is covered by `polynomials_with_a_derivative_at_every_point_come_back`.
+  - The goldens units `nlib_srf_adv_p1/p3/p4` and `nlib_crv_fit_p1/p2/p3` compare the pin to the C++ library.
+- Five gaps are logged in coord/test-gaps.md:
+  - no closed-trajectory pin test (#18117);
+  - cross tangent;
+  - `Curve` and RMF rates;
+  - skin modes beyond `Ends`;
+  - swung evaluation.
+
+**New tests.**
+- `sweeps_tests.rs`: cylinder, cone, plane and derivative strip against closed forms.
+- `frames/curve/tests.rs` (9):
+  - screw frames on a circle;
+  - a whole circle closes;
+  - an out-of-plane loop spreads its angle;
+  - normals on a line stay constant;
+  - refusals;
+  - up, curve and RMF rates against central differences;
+  - the cross tangent as an affine image.
+- `spine_skin/tests.rs` (4): a plane in every mode, a cylinder from rational rings, placed profiles on a circle spine, and refusals.
+- `fit/tests.rs`: Hermite interpolation reproduces polynomials and meets arbitrary data.
+
+**Fix found by the ported pin test.** `hermite_knots` sized its knot vector by `degree` before checking it, so an absurd degree aborted on allocation. It now refuses any degree but 2 or 3 with `HermiteDegree` first, as the pin's `absurd_degree_is_an_error` expects.
+
+**Cost** (instructions:u, best of 3, empty run subtracted; the pin's release test binary against an scx mirror of each ported test):
+
+| case | pin | scx | |
+|---|---:|---:|---|
+| `sweeps` | 35103 | 36792 | 1.05x |
+| `vector_field_strip` | 34956 | 30041 | 0.86x |
+| `knot_mismatch` (refused) | 26843 | 25755 | 0.96x |
+| `skin_spine_ends_straight` | 69735 | 89946 | 1.29x |
+| `absurd_subdivision` (refused) | 29726 | 29192 | 0.98x |
+| `rotation_rate_requires_neighbours` | 27067 | 26831 | 0.99x |
+| `b_vectors_on_a_line` | 28468 | 28761 | 1.01x |
+| `upright_rate` | 137971 | 94312 | 0.68x |
+
+Test binaries, main beside the branch (release, instructions:u, best of 3; the branch's lib tests include the new ones):
+
+| crate | binaries | main | branch | |
+|---|---:|---:|---:|---|
+| `scx-num`, `scx-nurbs` | 29 | 186977518823 | 186952033489 | 0.9999x |
+| `scx-nurbs-surface` | 7 | 343833032671 | 343833733537 | 1.0000x |
+| `scx-paths` | 5 | 330192869697 | 330189052834 | 1.0000x |
+| `scx-surface` | 46 | 1150087519097 | 1150055231826 | 1.0000x |
+
+The first row was counted before the branch was rebased, the others on the rebased tree against fc0691ab2. Four `scx-surface` binaries moved more than 0.2%: `blend_tp` +0.53%, `extend` +0.42%, `plane_patch_tp` +0.28%, `geodesic_offset` -1.06%. The first and last repeat over five runs. In `blend_tp` the samples moved among interval and series arithmetic the branch does not change, which looks like inlining shifting with the crate's new modules; that cause was not proven.
+
+**Checks.** on the tree merged with main: nextest on the six touched crates (all passed), the difftest groups `t_surface`, `t_nurbs_surface*`, `t_nurbs` and `sampled` (55 passed), clippy over the workspace with all targets, fmt, xtask lint, `pin-ledger --check` and the regenerated sampled ledger.
+
 ## PF48/PF49 as built (12-03)
 
 Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #23829, #24065, #24077 and #22459. PF49 is its intersect tolerance fixes #22458 and #24029.
@@ -9567,6 +9654,97 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 **Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
+
+## N1d as built (12-03)
+
+Builder N1d, branch `n1d`. NodeCraft N1, the straight edge on a curved NURBS patch. The row read corpus case `booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16` as an edge grazing the patch. **It does not graze: the edge is the patch's own straight end.** The flank of a helical channel is rational quadratic along the helix and straight across it, and the edge is its end `u = 0`, held as a NURBS curve of degree 1 with two points.
+
+**Moved.** `scx_surface::nurbs_hits::along_linear_boundary` answered a `Curve::Line` on a straight boundary span as an overlap with no search; the same segment held as a NURBS curve went to the box search, which cannot separate it from the patch and ended undecided. It now takes both (`is_segment`: degree 1, two points, no weights, the range inside its domain). Same certificate: both ends enclosed within the tolerance of the span's segment, so the whole piece is. Nothing is sampled, so there is no Sampled answer and no new `Owed`.
+
+**Grazing.** A segment or a line tangent to a curved patch, just missing it and just crossing it was already answered by main's search; the new truth tests hold it there.
+
+**The case still refuses** (`unsupported nurbs`). On main it stops before this edge, at the NURBS edge foot (N1a+b). With that foot lifted for the experiment only, it passes this edge and stops at the coincidence exit of `intersect_core`, on a NURBS arc across the channel's end at `z = 94`. With N1c's branch merged as well, the one exit left in `nurbs_hits` is a whole helix edge (rational quadratic, 15 spans, `[0, 2 pi]`) that the coincidence check reads as lying on a patch over `[0, 2 pi] x [0, 1]` and N1c's exact iso and own-edge answers do not take. Why they do not was not looked into. No corpus case changes outcome by this row alone.
+
+**Tests** (`crates/scx-surface/tests/nurbs_curve_hits.rs`):
+- `a_nurbs_segment_on_a_patchs_straight_end_overlaps_it_with_no_search`: either way round, over a part, budget 0; lifted off, no overlap. Fails without the change.
+- `a_segment_grazing_a_curved_patch_touches_misses_or_crosses_it`: the rational unit cylinder at gaps 0, half a tolerance either way, +2 and -20 tolerances and -1e-3, against the closed form. The tangent and near-miss part of the pin's `a_cylinder_is_touched_by_a_tangent_and_a_near_miss`. Passes without the change.
+- `a_segment_touches_the_crown_of_a_dome_and_overlaps_its_straight_side`: the pin's `the_foot_rule_types_b_spline_tangencies` dome; its side of degree 2, which the pin's pass leaves undecided, is one overlap here. Not run without the change.
+- Not ported: the pin's line passing within a tolerance above a rim (in the test gaps list).
+
+**Ledger.** No rows change: the pin's line paths were already mapped to `nurbs_hits`.
+
+**Cost** (`instructions:u`, one pinned core, main `ea393dea8` vs the change `1d030c2d9`; `nurbs_hits.rs` is the same on the merged tip, so not run again after the merges):
+
+| what | main | branch |
+|---|---:|---:|
+| fillets, booleans and blend replay corpora, 969 cases, one run a side | 9852.2 G | 9852.2 G |
+| booleans corpus, one run a side | 6496.236 G | 6496.225 G |
+| worst refused case of 138 (`011-crossing-pleated-loft-skins-joined`), one run a side | 16.4781 G | 16.4954 G (+0.10%) |
+| 13462, both calls, one run a side | 0.7067 G | 0.7065 G |
+| scx-surface test binaries (46, new tests skipped), best of 3 | 1150.334 G | 1150.332 G |
+| overlap test, whole process, one run | fails | 954,072 |
+| built cases, pin op vs scx op | no case newly builds | not measured |
+
+**Checks** on the branch with main `19c80c9a9` merged: fmt, clippy over the workspace with all targets, nextest scx-surface (736), xtask lint, the booleans difftest group (393 calls, none worse than its record).
+## PF50 as built (12-03)
+
+Builder PF50/PF51, branch `pf5051`. The pin's #24064 (#24058): a screw seated flush on a plate interferes where its shank stands off its hole, and only touches where flush. Main answered the flush seat, refused the overlap at 3.92e-4 to 4e-3 as `Defect(Seeds)`, and built 6e-3 and 8.5e-3.
+
+**Cause.** The shank's wall and the hole's cross at a small angle and stay within coincidence (1e-5) of each other for a while beside the crossing. A seam in that while is a second merged point. Stage 4 dropped the section's piece between the two as running along the edge, for the edge's own lying span to stand for it; but stage 2 had read that edge as a crossing, with no span. The cut was left open.
+
+**Fix.** No tolerance raised, no Sampled code, no Owed tag.
+- `faceface.rs` `stretch`: the edge's piece between the same two neighbouring points becomes the lying piece, judged as stage 2's spans are. Each is judged once, whichever face pairs name it.
+- `classify.rs` `strips`, `strip_gap`: two pieces that share all their edges, every point of one within coincidence of the other's surface, are one place (`Class::On`). The gap is a closed-form bound, for a cylinder against a plane or a cylinder.
+- `faceface.rs` `lying`: a span's ends are evaluated once for all the cuts tested against them.
+
+The pin instead tests the midpoints of two edges against their end vertices' balls (`midpoint_drop_distance`, `midpoint_in_end_ball`).
+
+**Tests.**
+- `scx-boolean/tests/interference.rs` `a_screw_seated_flush_on_a_plate_interferes_where_it_overlaps`: flush touches; 3.92e-4, 1e-3, 4e-3, 5e-3, 6e-3 and 8.5e-3 overlap. The three operations, both orders, the contract proved, the closed-form volumes to 1e-7.
+- `classify/tests.rs` `a_strip_bounds_its_gap_from_a_crossing_wall_or_plane`.
+- `ops_cases` `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`: still refused at exactly 1e-5, now as `Loops` instead of `Seeds`.
+- Not portable: the pin's `two_curves_closer_than_the_end_vertex_balls_are_one_edge`, on its proto topology. Its two distances are in the test above.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; the Boolean alone, in millions, intersect / subtract / unite).
+
+| Off by | Pin | Main | Branch |
+|---|---|---|---|
+| 0 (touch) | 41.9 / 56.3 / 113.6 | 3.140 / 3.877 / 5.705 | 3.166 / 3.905 / 5.736 |
+| 1e-4 | 3178 / 3177 refused, 5779 built | refused 3.369 | refused 3.445 (**+2.3%**) |
+| 3.92e-4 | 521.9 / 444.7 / 714.0 | refused 3.279 | built 8.115 / 8.959 / 10.598 |
+| 1e-3 | 339.4 / 264.8 / 526.6 | refused 3.258 | built 8.055 / 8.890 / 10.529 |
+| 4e-3 | 726.3 / 721.4 / 748.3 | refused 3.387 | built 9.037 / 10.687 / 11.459 |
+| 6e-3 | 773.0 / 767.5 / 797.9 | 6.594 / 7.159 / 8.266 | 6.595 / 7.159 / 8.266 |
+| 8.5e-3 | 178.4 / 175.8 / 199.4 | 6.492 / 7.045 / 8.155 | 6.492 / 7.045 / 8.155 |
+
+Every built case is at most 0.08x the pin. **Bar missed:** the refused 1e-4 case costs 2.3% more than main (0.076M), over the 0.5% bar. It now finds and judges the stretches before it stops at the same `Trace`. It was 3.3% before each stretch was judged once; judging them at all is most of what is left.
+
+Corpus (`case-cost.sh 19c80c9a 91fbd924`, 969 cases of three groups): no status change. Group totals (G): booleans 6496.158 → 6496.312, fillets 2804.680 → 2804.660, blend_replay 555.052 → 555.049. One case is over 0.5%, and over the bar for a refused one: `21687-insert-intersect-chamfered-block-corner`, 43.3M → 44.3M (**+2.4%**). It is refused as `no_exact_pcurve` on both; the pin builds it. The rise is probably the extra cut traced in the imprint; main's side was not profiled.
+
+Test binaries of scx-boolean and scx-make: 25315.62G → 25322.62G. 6.88G of the rise is the new test in `interference` (1.93G → 8.82G). The largest other change is `tp_kernel_untouched`, 0.2035G → 0.2042G (+0.3%).
+
+**Ledger.** `midpoint_drop_distance` and `midpoint_in_end_ball` go from unmapped to replaced.
+
+**Open.**
+- PF670: a screw 1e-5 to 2e-4 off its hole is refused, as on main. At 1e-4 the pin refuses the common part and the cut too; its union comes back as the plate alone (volume 1178.79, not 1221.2), which is wrong.
+- At 4e-3 the stretch stands for the crossing within coincidence, so the common volume is 1.6e-8 off the closed form (0.0359999893), which the pin's matches. At 1e-3 both are off by the same 2.5e-10.
+- `strips` on a plane against a cylinder is only unit-tested (`strip_gap`).
+
+## PF51 as built (12-03)
+
+Same branch. The pin's #23768: a cut it cannot close (#23570) is refused by name (`LoopLeftOpenAcrossCut`, `EdgeMergeOverreaches`), where it used to return the operand unchanged.
+
+**No source change.** scx has no such path: it classifies every piece from every cut beside it, never grows an edge to close a loop, and stops an open one at `BooleanDefect::Seeds` or `Loops`. Main already refused the groove cuts with a typed cause, `Unsupported(Nurbs)` on the sweep, and the four `23570` corpus cases stop the same way.
+
+**Tests.** `scx-make/tests/screw_boolean.rs` `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`: both groove cuts are refused as `Unsupported(Nurbs)`, or built at the exact volume, 479π/24. Not portable: the pin's re-worded assert in `issue_1036_coincident_skin_sides.rs`, a C++ status on a record.
+
+**Cost.** The refused groove cuts, the whole test with its sweeps: main 293.41M, branch 293.41M. The pin refuses them too.
+
+**Ledger.** Twelve rows go from unmapped to replaced.
+
+**Open.** The groove cut stops at the sweep's NURBS, so it does not reach an open loop; no test of this cut reaches `Seeds` or `Loops`.
+
+**Checks (both).** fmt; clippy on the workspace, all targets; nextest on scx-boolean and scx-make (1096 passed); xtask lint; the corpus run above.
 
 ## FIX-500 as built (12-03)
 
