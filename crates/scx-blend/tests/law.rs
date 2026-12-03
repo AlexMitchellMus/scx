@@ -61,12 +61,14 @@ use scx_mass::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
 use scx_surface::{NetProof, Surface};
+use scx_tess::{TessSpec, tessellate};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+use scx_testkit::mesh as oracle;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -651,9 +653,9 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
         )
         .unwrap(),
     );
-    for (size, each) in [
-        (&cross, CIRCLE * 10.0 * 4.0 / 3.0),
-        (&ball, envelope_area(0.2) * 8.0 / 0.6),
+    for (size, each, cone) in [
+        (&cross, CIRCLE * 10.0 * 4.0 / 3.0, false),
+        (&ball, envelope_area(0.2) * 8.0 / 0.6, true),
     ] {
         for n in [2, 3] {
             let asks: Vec<BlendAsk> = edges[..n]
@@ -662,6 +664,9 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
                 .collect();
             let out = solid(run(&body, &asks).unwrap().done.body);
             removes(&body, &out, n as f64 * each);
+            if !cone {
+                meshes(&out, &[0.002]);
+            }
         }
     }
     // laws steep enough at the vertex for the rails to cross on the shared top there: 1.2 and
@@ -781,6 +786,7 @@ fn a_taper_closing_to_a_point_rounds_the_wedge() {
         }
     }
     removes(&body, &out, removed);
+    meshes(&out, &[0.002, 0.001, 0.0005, 0.0002]);
     // a law that meets the tip as steeply as the top face closes keeps its rail on it; one
     // steeper has its rail off the face near the tip (by 0.9 um here, and by 1 mm), which is
     // a corner it does not build
@@ -853,6 +859,34 @@ fn solid(body: Brep) -> Brep {
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
     body
+}
+
+/// The pin's `collapsed_taper_mesh_stays_accurate_as_tolerance_decreases`: a body with a
+/// round that closes to a point meshes closed and manifold, its volume within the chord
+/// times its area of the body's own, at each chord. Not asked of a rolling ball's cone: the
+/// mesher refuses some chords on a cone face that ends in an ellipse, whether or not the law
+/// is zero at its end (row `PF713`).
+fn meshes(body: &Brep, chords: &[f64]) {
+    let exact = volume(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    for &chord in chords {
+        let spec = TessSpec::new(mm(chord), Resolution::DEFAULT).unwrap();
+        let m = tessellate(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let m = oracle::Mesh {
+            vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+            triangles: m.triangles.clone(),
+        };
+        let bad = oracle::violations(&m, oracle::Limits::default());
+        assert!(bad.is_empty(), "chord {chord}: {:?}", bad.first());
+        let gap = oracle::volume_gap(&m, exact.value, oracle::chord_bound(chord, m.area()));
+        assert!(gap.holds(), "chord {chord}: {gap:?}");
+    }
 }
 
 /// `after` is `before` less `removed`, within the volumes' stated errors.
