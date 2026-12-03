@@ -24,6 +24,9 @@ blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r3 built truth -
 blend.rs::a_round_larger_than_its_faces_is_refused_with_the_size_that_fits refused blend_too_large
 blend.rs::a_round_too_small_to_change_the_part_is_refused#0.5 built truth -
 blend.rs::a_round_too_small_to_change_the_part_is_refused#1e-4 refused blend_too_small
+blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge47 differs volume 4.4e-11
+blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge49 differs volume 1.7e-10
+blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge50_smooth unsupported geom_run_out
 blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.02 unsupported plan_trace_trace_undecided
 blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_chamfer built truth -
 blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept built truth -
@@ -140,6 +143,15 @@ blend.rs::rounds_and_chamfers_take_their_closed_forms#curvature built truth -
 blend.rs::rounds_and_chamfers_take_their_closed_forms#round built truth -
 blend.rs::rounds_turn_round_a_boss_edge_mitred_or_swept#boss_mitre built truth -
 blend.rs::rounds_turn_round_a_boss_edge_mitred_or_swept#pocket_mitre built truth -
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48 differs volume 1.9e-10
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.05 differs volume 9.3e-10
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1 refused blend_too_large
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11 refused blend_too_large
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.13 refused geom_grazes
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.2 differs volume 2.7e-11
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.3 differs volume 2.4e-11
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.5 differs volume 1.9e-11
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge49.5 differs volume 1.3e-10
 blend.rs::three_rounds_meet_at_a_corner_filled_set_back_or_open#filled built truth -
 blend.rs::three_rounds_meet_at_a_corner_filled_set_back_or_open#set_back built truth -
 blend_bead_section.rs::the_chord_in_a_sixty_degree_inside_corner_adds_its_triangle built truth -
