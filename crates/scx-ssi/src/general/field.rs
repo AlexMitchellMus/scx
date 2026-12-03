@@ -394,7 +394,11 @@ enum PieceOut {
 
 /// Traces `cell`, or finds its floors where it is a tangency (research 73 §38): tried when
 /// the trace has taken [`SHARE`] squares and the piece looks like one
-/// ([`valley::likely`]), else when the trace refuses.
+/// ([`valley::likely`]), else when the trace refuses. The floors are proved by themselves
+/// (`valley`'s docs), so they answer the piece whatever the trace would have come to: two
+/// crossings it might have followed to their ends are then one contact, the surfaces being
+/// within the tolerance between them. Where they are not proved, the trace goes on from
+/// where it paused.
 fn trace_or_floors<'a>(
     cell: &Cell<'_, FieldRules<'_>>,
     wk: Bounded,

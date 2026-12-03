@@ -1,7 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Tangent curves on the field path (research 73 row `SM6b`, §38): a net piece whose trace
-//! refuses, where the surfaces run tangent (a contact of order 2 along a curve), is cut
-//! into valley squares and squares with no exact zero.
+//! refuses or runs long, where the surfaces run tangent (a contact of order 2 along a curve),
+//! is cut into valley squares and squares with no exact zero.
+//!
+//! The proof does not lean on the trace: it holds whether the trace was refused, or only
+//! paused (row `PF692`). Along the floor `|g| < coincident W^k`, so the floor is within the
+//! tolerance of the field side; the columns' least value is above `-coincident W^k`, so in a
+//! valley square the net side passes the field side by no more than the tolerance; and no
+//! exact zero lies outside the band about the floor given below. Two crossings may lie inside
+//! that band: they are a contact here, the surfaces between them being within the tolerance.
 //!
 //! In a *valley square* one second partial of `sigma g` (say `g_dd`, `d` the square's
 //! second parameter after orienting it) is proved at least `lambda > 0`, and
@@ -246,9 +253,7 @@ pub(super) fn piece(
             }
         }
     }
-    // The piece's trace refused it, so something in it is within the coincidence: a piece
-    // with no floor of its own and none beside it (a near miss, the surfaces within the
-    // coincidence but apart) stays refused.
+    // A piece with no floor of its own and none beside it is left to its trace.
     Ok((!floors.is_empty() || shoulders).then_some(floors))
 }
 
