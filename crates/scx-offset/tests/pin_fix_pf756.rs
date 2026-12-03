@@ -203,3 +203,14 @@ fn a_frustum_notched_far_from_its_seam_shells() {
     shells_to_its_closed_forms(0.6131, &[180.0], 1e-10);
     shells_to_its_closed_forms(0.6131, &[135.0, 270.0, 290.0], COARSE);
 }
+
+/// Every angle of the pin's test to the pin's bar, 1e-9.
+#[test]
+#[ignore = "about 3 min in release: the volume and area of each angle to 1e-10"]
+fn a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis() {
+    shells_to_its_closed_forms(0.0, &[10.0, 30.0, 110.0, 250.0, 335.0], 1e-10);
+    let seam = [
+        2.0, 5.0, 10.0, 20.0, 30.0, 35.0, 45.0, 60.0, 80.0, 90.0, 135.0, 180.0, 270.0, 290.0, 355.0,
+    ];
+    shells_to_its_closed_forms(0.6131, &seam, 1e-10);
+}
