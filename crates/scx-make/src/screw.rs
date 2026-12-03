@@ -735,6 +735,48 @@ fn reach(s: &Segment, dir: usize) -> Option<(f64, f64)> {
     }
 }
 
+/// Refuses a profile touching the axis in more than one run of vertices joined by lines on
+/// it ([`ScrewFault::Axis`] at the segment starting the second): a second run would sweep a
+/// stretch of the axis that four faces meet along. An end within `zone` of the axis is on it.
+fn axis_runs(
+    loops: &[&scx_planar::Loop],
+    refs: &impl Fn(usize, usize) -> SegmentRef,
+    zone: f64,
+) -> Result<(), MakeError> {
+    let on = |p: Point2| p.x.abs() <= zone;
+    let start = |s: &Segment| match *s {
+        Segment::Line { start, .. } | Segment::Arc { start, .. } => on(start),
+        _ => false,
+    };
+    let along = |s: &Segment| matches!(*s, Segment::Line { start, end } if on(start) && on(end));
+    let mut runs = 0;
+    for (l, lp) in loops.iter().enumerate() {
+        let segs = lp.segments();
+        let before = segs.iter().cycle().skip(segs.len().saturating_sub(1));
+        for (i, (s, prev)) in segs.iter().zip(before).enumerate() {
+            if start(s) && !along(prev) {
+                runs += 1;
+                if runs > 1 {
+                    return Err(refused(ScrewFault::Axis { at: refs(l, i) }));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether segment `s`, on the side `side` of the axis and reaching it, touches it only at an
+/// end (within `zone`): a line always, an arc only from an end and not reaching it inside.
+fn touches_at_an_end(s: &Segment, side: f64, zone: f64) -> bool {
+    match *s {
+        Segment::Line { .. } => true,
+        Segment::Arc { start, end, .. } => {
+            (start.x.abs() <= zone || end.x.abs() <= zone) && inner_clearance(s, side) > zone
+        }
+        _ => false,
+    }
+}
+
 /// The least distance from the axis (`x = 0`) that segment `s`, on the side `side` of it,
 /// reaches strictly inside it, where that is nearer than both its ends: an arc's or circle's
 /// nearest point. Infinite for a line, whose nearest point is an end.
@@ -867,9 +909,6 @@ impl Plan {
         };
         let total = TAU * turns;
         let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
-        // With no law offset the profile may touch the axis (module docs): an end within the
-        // resolution of it is placed on it.
-        let still = tilt.is_none() && law.iter().all(|p| p.offset == 0.0);
         let (origin, axis, radial, along, cap) = if let Some(t) = tilt {
             if !law.is_empty() {
                 return Err(refused(ScrewFault::LawAcross));
@@ -879,32 +918,44 @@ impl Plan {
         } else {
             // Which side of the axis the region is on, how near and far it reaches, and its
             // height along the axis.
-            let mut reaches = Vec::new();
+            let mut reaches = Vec::with_capacity(loops.iter().map(|lp| lp.segments().len()).sum());
             let (mut h_lo, mut h_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut far = f64::MIN;
             for (l, lp) in loops.iter().enumerate() {
                 for (i, s) in lp.segments().iter().enumerate() {
                     let at = refs(l, i);
-                    let unsupported = MakeError::Unsupported(Unsupported::Segment(at));
-                    let x = reach(s, 0).ok_or_else(|| unsupported.clone())?;
-                    let y = reach(s, 1).ok_or(unsupported)?;
+                    let (Some(x), Some(y)) = (reach(s, 0), reach(s, 1)) else {
+                        return Err(MakeError::Unsupported(Unsupported::Segment(at)));
+                    };
                     h_lo = h_lo.min(y.0);
                     h_hi = h_hi.max(y.1);
+                    far = far.max(x.1);
                     reaches.push((at, x, s));
                 }
             }
-            let far = reaches
-                .iter()
-                .fold(f64::MIN, |m, (_, (_, hi), _)| m.max(*hi));
             let side = if far > zone { 1.0 } else { -1.0 };
             let mut rho_max = 0.0_f64;
+            let mut touched = false;
             for &(at, (lo, hi), s) in &reaches {
                 let (near, out) = if side > 0.0 { (lo, hi) } else { (-hi, -lo) };
-                // Touching the axis at an end, never inside an arc or circle nor across it.
-                let touches = still && near >= -zone && inner_clearance(s, side) > zone;
-                if near + least <= zone && !touches {
-                    return Err(refused(ScrewFault::Axis { at }));
+                if near + least <= zone {
+                    // Touching the axis with no law: at an end, never inside an arc or circle
+                    // nor across it.
+                    if matches!(s, Segment::Circle { .. })
+                        || !(near >= -zone
+                            && least == 0.0
+                            && most == 0.0
+                            && law.iter().all(|p| p.offset == 0.0)
+                            && touches_at_an_end(s, side, zone))
+                    {
+                        return Err(refused(ScrewFault::Axis { at }));
+                    }
+                    touched = true;
                 }
                 rho_max = rho_max.max(out);
+            }
+            if touched {
+                axis_runs(&loops, &refs, zone)?;
             }
             if total * (rho_max + most) <= zone {
                 return Err(refused(ScrewFault::Turns { turns }));
@@ -924,6 +975,9 @@ impl Plan {
         // A line's wall is a cylinder where the line runs along the axis: in a meridian plane,
         // its ends at one radius; across the helix, its direction along the axis.
         let side = if along { 1.0 } else { -1.0 };
+        // With no law offset the profile may touch the axis (module docs): an end within the
+        // resolution of it is placed on it.
+        let still = tilt.is_none() && law.iter().all(|p| p.offset == 0.0);
         let snap = |p: Point2| {
             if still && p.x.abs() <= zone {
                 Point2::new(0.0, p.y)
@@ -994,26 +1048,6 @@ impl Plan {
             plans.push(out);
             given.push(idx);
         }
-        // One run of vertices on the axis, joined by lines on it: a second would sweep a
-        // stretch of the axis that four faces meet along.
-        let mut runs = 0;
-        for (l, lp) in plans.iter().enumerate() {
-            let before = lp.iter().cycle().skip(lp.len().saturating_sub(1));
-            for (w, (wall, prev)) in lp.iter().zip(before).enumerate() {
-                if wall.start_on_axis && !prev.on_axis {
-                    runs += 1;
-                    if runs > 1 {
-                        let i = given.get(l).and_then(|g| g.get(w)).copied().unwrap_or(0);
-                        let at = SegmentRef {
-                            in_loop: ids.get(l).copied().unwrap_or(LoopId::Outer),
-                            segment: i,
-                        };
-                        return Err(refused(ScrewFault::Axis { at }));
-                    }
-                }
-            }
-        }
-
         // The breaks: the turn's ends and the law's angles inside it, which are stations;
         // with a cylinder, also the station nearest each half turn, unless it is within an
         // eighth of a turn of a law break.
