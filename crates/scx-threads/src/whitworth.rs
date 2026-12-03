@@ -1449,13 +1449,9 @@ fn size_label(thirty_seconds: u16) -> String {
     if rem == 0 {
         return whole.to_string();
     }
-    // g is at least 1, so neither division fails.
+    // g is at least 1 (it divides 32).
     let g = gcd(rem, 32).max(1);
-    let frac = format!(
-        "{}/{}",
-        rem.checked_div(g).unwrap_or(rem),
-        32u16.checked_div(g).unwrap_or(32)
-    );
+    let frac = format!("{}/{}", rem / g, 32 / g);
     if whole == 0 {
         frac
     } else {

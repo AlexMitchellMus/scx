@@ -41,9 +41,10 @@ fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
-fn gcd(a: i128, b: i128) -> i128 {
-    // Every caller passes a denominator, above zero, so the divisor is no larger than it and fits.
-    i128::try_from(gcd_u128(a.unsigned_abs(), b.unsigned_abs())).unwrap_or(1)
+/// The greatest common divisor, `None` where it does not fit (it always does for a denominator, above zero, as
+/// every caller passes one: the divisor is no larger than it).
+fn gcd(a: i128, b: i128) -> Option<i128> {
+    i128::try_from(gcd_u128(a.unsigned_abs(), b.unsigned_abs())).ok()
 }
 
 impl Ratio {
@@ -148,7 +149,7 @@ impl Ratio {
 
     /// The sum, `None` on overflow.
     pub fn checked_add(self, o: Ratio) -> Option<Ratio> {
-        let g = gcd(self.den, o.den);
+        let g = gcd(self.den, o.den)?;
         let a = self.num.checked_mul(o.den.checked_div(g)?)?;
         let b = o.num.checked_mul(self.den.checked_div(g)?)?;
         Ratio::new(
@@ -167,8 +168,8 @@ impl Ratio {
 
     /// The product, `None` on overflow.
     pub fn checked_mul(self, o: Ratio) -> Option<Ratio> {
-        let g1 = gcd(self.num, o.den).max(1);
-        let g2 = gcd(o.num, self.den).max(1);
+        let g1 = gcd(self.num, o.den)?.max(1);
+        let g2 = gcd(o.num, self.den)?.max(1);
         let n = self
             .num
             .checked_div(g1)?
