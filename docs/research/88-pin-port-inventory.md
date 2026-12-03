@@ -7355,3 +7355,38 @@ The pin builds every case here. The concave-arc refusals cost less than the pin'
 
 **Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
 
+
+## PF46 as built (12-03)
+
+Builder PF46, branch `pf46`. The pin's #23685 (two cylinders overlapping by the tolerance unite as touching), ported in scx's design. Main refused it as `Unsupported(Pcurve)` at 5e-6.
+
+**Cause.** The rims meet along a line that stands off each cylinder by up to the tolerance. D10's fitter aims at half the zone plus the edge's recorded accuracy, so a spline cannot come within that aim for such a line (`Missed`), and the pcurve is refused. The pin instead reads a point on a loop's edge within the tolerance plus a rounding of the copies (`zone_reach_3d` in `contains_uv_point_with_topology`).
+
+**Fix.**
+- `scx-brep` `pcurve.rs`: `Fitter::projected`. For a curve `NotOnSurface`, the writer first tries the exact form of the curve's nearest-point projection (`pcurve_of_projection`; a cylinder's ruling for a line along its axis). Its gap is certified by `certified_gap` at zone/64. It is taken only when the gap is within D10's sum (the edge's reach plus the zone), so no tolerance or accuracy is raised. A bound past the zone is recorded as Certified `PcurveOnSurface`. The fit runs as before where there is no such form or the gap is not certified within the sum.
+- The projection is tried only for a line or conic on an analytic surface. For a spline rail it is a chart projection that costs a fit's work before the fit: fillets 851 rose by 73M instructions until it was gated.
+- `scx-boolean` `build.rs` (`spliced`): pieces of one operand face joined across its seam keep the pcurves imprint wrote and certified, as given, moved by whole periods. This holds only on an analytic surface. Pieces of a spline or procedural face stay refused as before; the coil's common part in `scx-make` `screw_boolean` still refuses as `Pcurve`.
+- `contact.rs`: a tangent edge hit near a vertex is a vertex contact (`Near::Vertex` carries the point and reach).
+- No Sampled code, no Owed tag, no tolerance raised.
+
+**Tests.**
+- `ops_cases`: `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching` checks each case against truth: proved, 2 solids, and volume 2·π·25·60. The cases are eps 1e-7, 5e-6 and 1e-5; three seam placements, including the pin's own frames; both orders.
+- `cylinders_overlapping_by_about_the_tolerance...` now expects no refusal up to the tolerance (`ov <= REACH`).
+- `a_bore_crossed...` drops its `d 0.000005 ... no_exact_pcurve` refusal.
+- `api_cases`: `WALL_REFUSED` is empty; all ten unions build.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3).
+
+| Case | Main | Pin op | Branch op |
+|---|---|---|---|
+| 5e-6 | refused, 463.8M | 74.00M | built, 8.26M (0.11x pin) |
+| 1e-7 | built, 7.80M | 70.08M | built, 7.80M (0.11x pin) |
+| 1e-5 | refused (`LooseSpan`), 7.00M | 76.62M | refused, 7.00M (main's cost) |
+
+- The scx op is the probe's union run less its build-only run. The pin's op is make_cylinder pair union less make_cylinder pair, at the pin before its move to 5ef0aba802.
+- `case-cost.sh 09ba07a0 ab08887c`: no case over 0.5%, and no status change.
+- Group totals (G): booleans 6687.594 → 6686.595, fillets 3173.045 → 3173.048, blend_replay 191.486 → 191.501.
+
+**Ledger.** No row changes. The pin's `contains_uv_point_with_topology` stays `replaced` by `scx_brep::boundary::classify`. The fix is carried by the exact projection, not by a rounding read.
+
+**Open.** At eps 1e-5, exactly the tolerance, the radius-5 pair still fails as `LooseSpan`, the same as on main; the test lists it in `OVERLAP_OPEN`. scx's contact reads stop at the tolerance, while the pin adds the rounding. A rounding read was tried at single sites (Event near, `boundary_near`, `Rim::near`, the quadric parallel, imprint's `loops_error`, the pcurve refusal). Each one made scx's reads disagree at exactly the tolerance: `blocks_overlapping` 1e-5 gave `Piece`, and `a_bore_starting` -1e-5 gave `LooseSpan`. All the sites have to move together.
