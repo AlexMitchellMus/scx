@@ -3,6 +3,10 @@
 //! pin's `cell_grid::plan` on the same fields and lattices, compared by cell counts (whole,
 //! partial, fallback) and open area.
 //!
+//! **Retired pin.** The restructure (#25327) moved the planner into the app, so the pin's
+//! counts are the ones last recorded at [`pin_cache::RETIRED_AT`] (`cell_grid_pin.txt`, read
+//! with [`Pins::retired`]); a case's inputs must stay as they were.
+//!
 //! **Truth decides.** The two sides may differ only where the pin is known wrong: a polygon
 //! cell with an odd number of sides sits on the pin's pitch `width + web`, wider than the
 //! exact one-web gap here (`scx_planar`'s tests prove the nearest neighbour is exactly one web
@@ -156,7 +160,6 @@ fn cases() -> Vec<(usize, Shape, usize, f64)> {
 }
 
 const PIN_RECORD: &str = "cell_grid_pin.txt";
-const PIN_DRIVERS: [&str; 1] = ["t_cell_grid.rs"];
 
 /// A case's row and what the pin is given (the field's and the spec's data).
 fn row(fs: &[Field], (f, s, clip, angle): (usize, Shape, usize, f64)) -> (String, u64) {
@@ -173,115 +176,10 @@ fn dec_counts(d: &mut Dec<'_>) -> Result<Counts, String> {
     Ok((n(d)?, n(d)?, n(d)?, d.f()?))
 }
 
-// pin driver: begin
-/// The pin's side (the recorder's only): its planner on the same field and lattice.
-#[cfg(scx_pin_recorder)]
-mod pin_side {
-    use super::{Counts, Field, S, Shape, W};
-    use core::f64::consts::PI;
-    use scx_planar::cell_grid::DotGrid;
-    use solidcore::cell_grid as pin;
-    use solidcore::math::Vec2;
-    use solidcore::prism::profile::{Loop2, Seg2};
-
-    pub const CLIPS: [pin::Clip; 3] = [pin::Clip::Whole, pin::Clip::Free, pin::Clip::Snap];
-
-    pub fn pin_field(f: &Field) -> Vec<Loop2> {
-        let poly = |pts: &[(f64, f64)]| {
-            let n = pts.len();
-            Loop2 {
-                segs: (0..n)
-                    .map(|k| Seg2::Line {
-                        a: Vec2::new(pts[k].0, pts[k].1),
-                        b: Vec2::new(pts[(k + 1) % n].0, pts[(k + 1) % n].1),
-                    })
-                    .collect(),
-            }
-        };
-        let mut out = vec![poly(&f.outer)];
-        out.extend(f.holes.iter().map(|h| poly(h)));
-        out.extend(f.circles.iter().map(|&(x, y, r)| Loop2 {
-            segs: vec![
-                Seg2::Arc {
-                    center: Vec2::new(x, y),
-                    radius: r,
-                    start: 0.0,
-                    sweep: -PI,
-                },
-                Seg2::Arc {
-                    center: Vec2::new(x, y),
-                    radius: r,
-                    start: -PI,
-                    sweep: -PI,
-                },
-            ],
-        }));
-        out
-    }
-
-    fn pin_grid(g: DotGrid) -> pin::DotGrid {
-        match g {
-            DotGrid::Hexagonal => pin::DotGrid::Hexagonal,
-            DotGrid::Square => pin::DotGrid::Square,
-        }
-    }
-
-    fn pin_spec(s: Shape, clip: pin::Clip, angle: f64) -> pin::CellGridSpec {
-        let (shape, sides, dot_grid) = match s {
-            Shape::Hexagon => (pin::CellShape::Hexagon, 8, pin::DotGrid::Hexagonal),
-            Shape::Square => (pin::CellShape::Square, 8, pin::DotGrid::Hexagonal),
-            Shape::Triangle => (pin::CellShape::Triangle, 8, pin::DotGrid::Hexagonal),
-            Shape::Circle(g) => (pin::CellShape::Circle, 8, pin_grid(g)),
-            Shape::Polygon(n, g) => (pin::CellShape::Polygon, n, pin_grid(g)),
-        };
-        pin::CellGridSpec {
-            shape,
-            sides,
-            dot_grid,
-            size: S,
-            web: W,
-            angle,
-            clip,
-            ..pin::CellGridSpec::default()
-        }
-    }
-
-    pub fn counts(f: &Field, s: Shape, clip: usize, angle: f64) -> Counts {
-        let p = pin::plan(&pin_field(f), &pin_spec(s, CLIPS[clip], angle)).expect("pin plan");
-        (p.whole, p.partial, p.fallback, p.open_area)
-    }
-}
-
-/// Records the pin's counts on every case (the recorder's `cell_grid`).
-#[cfg(scx_pin_recorder)]
-pub fn record() {
-    let pins = Pins::open("cell_grid", PIN_RECORD, &PIN_DRIVERS);
-    let fs = fields();
-    for c in cases() {
-        let (name, inputs) = row(&fs, c);
-        let (f, s, clip, angle) = c;
-        pins.record(
-            &name,
-            inputs,
-            || pin_side::counts(&fs[f], s, clip, angle),
-            |&(w, p, fb, a)| {
-                let mut e = pin_cache::Enc::default();
-                e.u(w as u64);
-                e.u(p as u64);
-                e.u(fb as u64);
-                e.f(a);
-                e.0
-            },
-        );
-    }
-    pins.finish();
-}
-// pin driver: end
-
 #[test]
 fn t_cell_grid() {
     let res = Resolution::new(Length::from_mm(1e-7)).expect("resolution");
-    let pins = Pins::open("cell_grid", PIN_RECORD, &PIN_DRIVERS);
+    let pins = Pins::retired("cell_grid", PIN_RECORD);
     let fs = fields();
     let (mut n, mut exact, mut known, mut bad) = (0, 0, 0, Vec::new());
     for c in cases() {

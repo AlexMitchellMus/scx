@@ -1266,7 +1266,7 @@ fn scx_blend_ask(body: &Brep, a: &Ask) -> Result<BlendAsk, String> {
                 vertex,
             )
             .map_err(|e| format!("law:{}", dbg_name(&e)))?;
-            (Size::Law(law), Section::Circle)
+            (Size::Law(std::sync::Arc::new(law)), Section::Circle)
         }
         Meas::Conic { rho, feet } => (
             Size::ChordWidth(mm(feet * 2.0_f64.sqrt())),

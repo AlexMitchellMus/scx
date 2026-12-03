@@ -17796,3 +17796,44 @@ PM1-8a-e (features and speed, listed with their place):
 - #25289 (7a15ce7514): (speed) exact bounding boxes reuse unchanged curves and faces across repeated holes: `scx-bodyq`.
 
 **Open.** PF110-PF112 (the deferred fixes), PF113 (speed, measure first), PF114 (features). PM1-8b, the restructure through 7257d7e62d: the ledger keys move by facade path (`solidcore_kernel::X` keyed as `solidcore::X`).
+
+## PM1-8b as built (12-02)
+
+**What.** The second step of PM1-8: the comparison pin moves through the restructure, from solidcore ca720fa791 to 5ef0aba802 (#25505). Seven first-parent commits touch solidcore: the three restructure merges and four fixes. PM1-8c takes 5ef0aba802 to solidcore's current main.
+- #25327 (38bdf5287c): the kernel's code moves from `solidcore` into `solidcore-kernel`, and the feature maths (sheet metal, teeth, plastic parts, mesh reconstruction, `nurbs-grid-mesh`, the conversions built on them) leaves the tree for SolidCraft's feature crates. `solidcore` stays as a facade over the kernel.
+- #25442 (3039b7f0cb): offset, shell and thicken become `solidcore-offset`.
+- #25505 (5ef0aba802): blend and sweep become `solidcore-blend` and `solidcore-sweep`; crate names follow one rule (`ssi` is now `solidcore-ssi-core`, `step-export` is now `solidcore-step-export`).
+
+**What moved in scx.** The pin edits are PM1-7's (the recorder's and bench's `PIN`/`PIN_TREE`, the difftest's `PIN`, the CI pin script and mirror, `NOTICE`), plus the paths the restructure moved: the recorder's and bench's copied kernel sources (`krawczyk.rs`, `tangent_edge.rs`, `spatial.rs`) are read from `solidcore-kernel/src`, and `tetra_disk.stp` from `solidcore-step-export/src` (`sync-pin-cases`, `heal_count`). Case paths are unchanged (`kernel_cases` is still under `crates/solidcore/tests`); `sync-pin-cases --pin` copied nothing new. The recorder and bench link the facade crates; both lock files take the kernel's new crates.
+
+**Code that left the pin.** #25327 moved three things the comparison drove into the app, where a pin side cannot reach them (the app's crates pull in its whole kernel layer):
+- the cell-grid planner (`t_cell_grid`) and sheet-metal development (`t_sheet`): their last answers, recorded at ca720fa791, are kept as retired records. `pin_cache::Pins::retired` reads a record whose header names `RETIRED_AT` (ca720fa791) and never re-records it, since the driver went with the code; a case whose inputs change fails with that reason. The recorder drops `cell_grid` and `sheet`. scx's sides and their truths are unchanged.
+- `dome` (`t_local`'s `dome-box-top`): the case has no pin side, as `delete_face` already had; scx's dome is still judged against `(2/3) A h`.
+- the bench's pin polyhedron base was the pin's mesh reconstruction; it is now the pin's planar faces sewn into a solid (`ops::sweep::planar_faces`, `ops::stitch::sew`). The pin's time on polyhedron rows changes with it; scx's does not.
+- The bench also builds again where it had fallen behind `scx_blend::Size` (its law now in an `Arc`, no longer `Copy`): two asks clone it.
+
+**Ledger.** `pin-ledger` keys a function by the facade path a caller names it by: `PIN_CRATES` pairs each crate directory with its key name, so `solidcore-kernel`, `-blend`, `-offset`, `-sweep` and the facade all key as `solidcore::...`, and the `#n` suffixes of repeated keys are numbered across those crates. `pin_fn_ledger.tsv` moves from ca720fa791 to 5ef0aba802:
+- 31,674 keys are unchanged; 612 are carried to a new key: 454 by the crate renames (`ssi::` to `solidcore_ssi_core::`, `step_export::` to `solidcore_step_export::`), 156 by the same body hash and name (in-crate module moves, e.g. `fillet_executive::p1::FilletLaw::*` to `blend::fillet_law::FilletLaw::*`), 2 by a unique two-segment tail. `pin:` targets are carried the same way, and every listed row's crate, file, line and loc are refreshed.
+- 47 rows are added `unmapped` (rule `PI-ledger`, note "new at pin 5ef0aba802 (PM1-8b)").
+- 1,868 rows are stale and kept: the feature maths #25327 moved to SolidCraft (`solidcore` 1,369, `solidcore-ops` 313, `solidcore-convert` 117, `nurbs-grid-mesh` 42, `solidcore-record` 16, `solidcore-tess` 9, `solidcore-step` 2). scx keeps its ports of them; the pin no longer answers for them.
+- Four `duplicate` rows named a twin that left the pin; the first live row of each group takes over the twin's state and target (rule `PM1-8b`), and the rest of the group point to it.
+- `--check` no longer checks the targets of stale rows (it counts them), since what they name may have left with them.
+- `cargo xtask pin-ledger --check` at 5ef0aba802: 32,333 pin functions, 34,201 rows, all present, 1,868 stale.
+
+**What the pin's answers did.** Every recorder was re-recorded at the new pin. Of the 42 answer files it writes, 40 change only their header. `fillets_pin.txt`: three volumes move in the last bits (`15858-chamfer-spline-loft-larger-end-rim#4` and the two `15858-round-loft-circle-to-ellipse-rim-normal-jump` rows); the fillets driver hash is unchanged. `local_pin.txt` loses `dome-box-top`. `cell_grid_pin.txt` and `sheet_pin.txt` are retired as they were.
+
+**Gate.** `cargo xtask diff`: 579 passed; nothing to bless (the fillets count is unchanged).
+
+**Upstream fixes in this range and what scx does.** 4 fixes: 2 needing no port, 2 deferred (PF115, PF116).
+- No port:
+  - #25473 (efdc109149, kernel interface: where a point lies against a planar region): scx has it, `scx_planar::Region::classify` (inside, outside, boundary within the resolution).
+  - #25480 (8a5092197c, kernel interface: a curve's certified distance and its rebuild within a tolerance): scx has it, `scx_nurbs::deviation::distance` (FT1).
+
+PM1-8b-b (deferred):
+
+| fix | pin commit | what | pin files | scx place | truth case |
+|---|---|---|---|---|---|
+| #25322 | 611617131d | Fillet: a round on the top rim of a drafted ellipse builds (#21547) | `solidcore-kernel/src/blend/fillet_section/definition.rs`, `.../section.rs`, `.../station.rs`, `solidcore-kernel/src/surface/procedural_blend.rs` | `scx-blend` sections; `scx-surface` blend | a round on the top rim of a drafted elliptic boss builds, valid |
+| #25360 | 36b0b7e3de | Draft: sides under a rounded top edge draft when leaning in brings the round under a boss on the top (#25310) | `solidcore-kernel/src/offset/offset_faces.rs`, `solidcore-ops/src/offset.rs` | `scx-taper` | sides under a rounded top edge draft when the lean brings the round under a boss, valid |
+
+**Open.** PF115, PF116. PM1-8c: 5ef0aba802 to solidcore's current main.
