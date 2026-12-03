@@ -2754,12 +2754,11 @@ impl Tracer<'_> {
                 return tried;
             }
             if part * h <= least {
-                t1 = cur.t() + dir * least;
                 break;
             }
             t1 = cur.t() + dir * part * h;
         }
-        self.knot_at_once(cur, t1, budget)
+        self.knot_at_once(cur, cur.t() + dir * least, budget)
     }
 
     /// [`Tracer::knot_at`]'s one try at `t1`.
@@ -3097,6 +3096,103 @@ mod tests {
             face.loops()
                 .any(|lp| lp.uses().filter(|u| u.record().edge == seam).count() == 2)
         );
+    }
+
+    /// A ball of 0.1 rolling on a plane about a round wall. Inside a cylinder of 1 the rail
+    /// goes all the way round: a step of most of a turn is not certified as asked, and its
+    /// shorter one is. Outside a sphere of 1 whose centre is as high as the ball's, the
+    /// ball's centre runs on the circle of 1.1, and the planes `x = t` past it hold no
+    /// station: the steps shorten up to there and the last is refused.
+    #[test]
+    fn a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused() {
+        use scx_curve::{Circle, Line, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector2d::Vec2;
+        use scx_surface::{Cylinder, Plane, Sphere};
+        let mm = Length::from_mm;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let body = scx_testkit::bodies::made::cylinder(
+            &Frame::WORLD,
+            mm(1.0),
+            mm(1.0),
+            &scx_brep::Document::default(),
+        )
+        .unwrap()
+        .body;
+        let face = body.faces().next().unwrap().id();
+        let edge = body.edges().next().unwrap().id();
+        let tracer = |wall: Surface, side: Side, spine: Curve| {
+            let on = |s: Surface, side: Side| {
+                let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+                Support::new(Arc::new(s), side, Curve2::Line(rail))
+            };
+            let floor = Surface::Plane(Plane::new(Frame::WORLD));
+            let blend = Blend::new(
+                [on(floor, Side::Front), on(wall, side)],
+                spine,
+                DefSize::Constant(mm(0.1)),
+                Section::Circle,
+            )
+            .unwrap();
+            Tracer {
+                body: &body,
+                edge,
+                faces: [face; 2],
+                blend,
+                edge_t: [0.0, 6.0],
+                tol: 1e-5,
+                scale: 0.1,
+                entry: None,
+                vanish: [None; 2],
+                past: [false; 2],
+                unrolled: [None; 2],
+                sampled: None,
+                kept: None,
+            }
+        };
+        let knot = |t: &Tracer<'_>, at: f64, seed: [Point2; 2]| {
+            t.rail_knot(&t.blend.station_from(at, seed).unwrap())
+                .unwrap()
+        };
+        // within the tolerance, or no longer than the step the rows as they are allow
+        let kept = |t: &Tracer<'_>, cur: &RailKnot, (next, span): &(RailKnot, RailSpan)| {
+            let least = CONTRACTION / cur.row_rate();
+            worst(span) <= t.tol || next.t() - cur.t() <= least * (1.0 + 1e-12) + f64::EPSILON
+        };
+        let mut budget = Budget::unlimited();
+
+        let wall = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let round = Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let t = tracer(Surface::Cylinder(wall), Side::Back, Curve::Circle(round));
+        let (s, c) = fmath::sin_cos(1.0);
+        let start = knot(
+            &t,
+            1.0,
+            [Point2::new(0.9 * c, 0.9 * s), Point2::new(1.0, 0.1)],
+        );
+        assert!(t.knot_at_once(&start, 4.5, &mut budget).is_err());
+        let next = t.knot_at(&start, 4.5, &mut budget).unwrap();
+        assert!(next.0.t() > 1.0 && next.0.t() < 4.5, "{}", next.0.t());
+        assert!(kept(&t, &start, &next));
+
+        let up = Frame::new(Point3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let ball = Sphere::new(up, mm(1.0), Sense::Forward).unwrap();
+        let line = Line::new(Point3::ORIGIN, x).unwrap();
+        let t = tracer(Surface::Sphere(ball), Side::Front, Curve::Line(line));
+        let y = (1.21_f64 - 0.25).sqrt();
+        // a sphere's parameters run over [0, 1]: the turn, and half way between its poles
+        let turn = fmath::atan2(y, 0.5) / core::f64::consts::TAU;
+        let mut cur = knot(&t, 0.5, [Point2::new(0.5, y), Point2::new(turn, 0.5)]);
+        let mut steps = 0;
+        while let Ok(next) = t.knot_at(&cur, 1.5, &mut budget) {
+            let at = next.0.t();
+            assert!(at > cur.t() && at < 1.1, "{at}");
+            assert!(kept(&t, &cur, &next), "{at} from {}", cur.t());
+            cur = next.0;
+            steps += 1;
+            assert!(steps < 500, "no end by {}", cur.t());
+        }
+        assert!(cur.t() > 1.0, "{} after {steps}", cur.t());
     }
 
     /// Two section normals at the feet, the second turned by `turn` (an enclosure) about the
