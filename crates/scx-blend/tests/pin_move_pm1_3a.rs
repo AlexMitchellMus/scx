@@ -21,6 +21,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -75,7 +76,7 @@ fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
     scx_make::block(
         &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         s.map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -86,7 +87,7 @@ fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
         &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         mm(r),
         mm(h),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -138,9 +139,13 @@ fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
 fn turned_sphere_on_plate(r: f64, z: [f64; 3], x: [f64; 3], op_: BooleanOp) -> Brep {
     let w = 5.0 * r;
     let plate = block([-w / 2.0, 0.0, -w / 2.0], [w, r, w]);
-    let ball = scx_make::sphere(&frame([0.0; 3], z, x), mm(r), &Document::default())
-        .unwrap()
-        .body;
+    let ball = scx_make::sphere(
+        &frame([0.0; 3], z, x),
+        mm(r),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     op(&plate, &ball, op_)
 }
 

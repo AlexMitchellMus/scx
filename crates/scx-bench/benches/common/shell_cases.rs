@@ -17,6 +17,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use scx_brep::op::PlainCx;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::{Entity, EntityKind, FaceId};
@@ -652,7 +653,7 @@ pub fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
                 None => Turn::Full,
                 Some(a) => Turn::Partial { from: 0.0, to: *a },
             };
-            revolve(&region, &f, turn, &doc)
+            revolve(&region, &f, turn, &mut PlainCx::new().cx(&doc))
                 .map(|m| m.body)
                 .map_err(|e| format!("base:{}", e.name()))
         }
@@ -668,16 +669,24 @@ pub fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
             let region = scx_planar::Region::new(segs, Vec::new(), doc.resolution())
                 .map_err(|_| "base:region".to_string())?;
             let size = [mm(size[0]), mm(size[1]), mm(size[2])];
-            scx_make::block_with_cavity(&block, size, &region, &turned, &doc)
+            scx_make::block_with_cavity(
+                &block,
+                size,
+                &region,
+                &turned,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .map(|m| m.body)
+            .map_err(|e| format!("base:{}", e.name()))
+        }
+        Base::NurbsBall(r) => {
+            scx_make::nurbs_solid(nurbs_ball_scx(*r)?, &mut PlainCx::new().cx(&doc))
                 .map(|m| m.body)
                 .map_err(|e| format!("base:{}", e.name()))
         }
-        Base::NurbsBall(r) => scx_make::nurbs_solid(nurbs_ball_scx(*r)?, &doc)
-            .map(|m| m.body)
-            .map_err(|e| format!("base:{}", e.name())),
         Base::Poly { corners, rings } => {
             let corners: Vec<_> = corners.iter().map(|c| XP3::new(c[0], c[1], c[2])).collect();
-            scx_make::polyhedron(&corners, rings, &doc)
+            scx_make::polyhedron(&corners, rings, &mut PlainCx::new().cx(&doc))
                 .map(|m| m.body)
                 .map_err(|e| format!("base:{}", e.name()))
         }
@@ -1090,7 +1099,7 @@ fn plane_sheet(
         doc.resolution(),
     )
     .map_err(|_| "sheet:region".to_string())?;
-    sheet(&[region], &f, &doc)
+    sheet(&[region], &f, &mut PlainCx::new().cx(&doc))
         .map(|m| m.body)
         .map_err(|e| format!("sheet:{}", e.name()))
 }
@@ -1102,7 +1111,7 @@ fn bound(u0: f64, v0: f64, u1: f64, v1: f64) -> Result<Bound, String> {
 }
 
 fn on_face(doc: Document, s: Surface, b: Bound) -> Result<Brep, String> {
-    face(&s, &b, &doc)
+    face(&s, &b, &mut PlainCx::new().cx(&doc))
         .map(|m| m.body)
         .map_err(|e| format!("sheet:{}", e.name()))
 }
@@ -1327,7 +1336,7 @@ fn trough_scx(d: Document) -> Result<Brep, String> {
     let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).map_err(|e| sheet_err(&e))?;
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(|e| sheet_err(&e))?;
     let surface = NurbsSurface::new(ku, kv, net, None).map_err(|e| sheet_err(&e))?;
-    nurbs_sheet(surface, None, &d)
+    nurbs_sheet(surface, None, &mut PlainCx::new().cx(&d))
         .map(|m| m.body)
         .map_err(|e| format!("sheet:{}", e.name()))
 }

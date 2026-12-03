@@ -33,6 +33,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
@@ -173,13 +174,13 @@ fn extruded(loops: &[Vec<Seg>], frame: &Frame, span: [f64; 2]) -> Made<ExtrudeFa
         &region(loops),
         frame,
         Span::new(Length::from_mm(span[0]), Length::from_mm(span[1])),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
 }
 
 fn revolved(loops: &[Vec<Seg>], at: &Frame, turn: Turn) -> Made<RevolveFaces> {
-    revolve(&region(loops), at, turn, &doc()).unwrap()
+    revolve(&region(loops), at, turn, &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 /// The one place `sweep` is called (`MK7b` changes its signature).
@@ -190,7 +191,7 @@ fn sweep_along(loops: &[Vec<Seg>], at: &Frame, pieces: &[Piece]) -> Made<SweepFa
         at,
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
 }
@@ -593,7 +594,12 @@ fn the_ops_table_of_the_pin_against_closed_forms() {
     // two loops.
     let sq = rect(0.0, 0.0, 10.0, 10.0);
     let hole = vec![arc([5.0, 5.0], [7.0, 5.0], [7.0, 5.0], false)];
-    let m = sheet(&[region(&[sq, hole])], &plain(), &doc()).unwrap();
+    let m = sheet(
+        &[region(&[sq, hole])],
+        &plain(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let mass = measure(&m.body, Point3::ORIGIN);
     assert_eq!(m.body.faces().len(), 1);
     assert_eq!(m.body.faces().next().unwrap().loops().len(), 2);
@@ -1071,9 +1077,15 @@ fn a_circle_in_two_arcs_revolves_into_the_circles_one_wall() {
     let whole = revolved(&[vec![circle(c, r)]], &plain(), Turn::Full);
     let halves: Vec<Segment> = halves.iter().map(segment).collect();
     let region = Region::new(halves, vec![], doc().resolution()).unwrap();
-    let joined = revolve(&region, &plain(), Turn::Full, &doc()).unwrap();
+    let joined = revolve(
+        &region,
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let half = Turn::Partial { from: 0.0, to: PI };
-    let half = revolve(&region, &plain(), half, &doc()).unwrap();
+    let half = revolve(&region, &plain(), half, &mut PlainCx::new().cx(&doc())).unwrap();
     let (v, a) = (2.0 * PI * PI * big * r * r, 4.0 * PI * PI * big * r);
     let cap = PI * r * r;
     for (m, name, v, a) in [

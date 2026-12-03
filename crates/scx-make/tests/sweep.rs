@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceSide};
@@ -160,12 +161,26 @@ fn bent(l1: f64, rho: f64, l2: f64) -> Vec<Piece> {
 }
 
 fn make(loops: &[Vec<Seg>], pieces: &[Piece]) -> (Brep, SweepFaces) {
-    let m = sweep(&region(loops), &plain(), &path(pieces), &PLAIN, &doc()).unwrap();
+    let m = sweep(
+        &region(loops),
+        &plain(),
+        &path(pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     (m.body, m.faces)
 }
 
 fn refusal(loops: &[Vec<Seg>], frame: &Frame, pieces: &[Piece]) -> MakeError {
-    sweep(&region(loops), frame, &path(pieces), &PLAIN, &doc()).unwrap_err()
+    sweep(
+        &region(loops),
+        frame,
+        &path(pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err()
 }
 
 /// Two regions and `shells` shells, every edge with two fins of opposite senses, every
@@ -300,7 +315,7 @@ fn straight_matches_a_tilted_line() {
         &frame,
         &path(&[line(o, o + *d * 7.0)]),
         &PLAIN,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_closed(&m.body, 2, 2);
@@ -650,7 +665,7 @@ fn refuses_a_tight_arc() {
         &plain(),
         &path(&pieces[1..]),
         &PLAIN,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     );
     assert!(ok.is_ok(), "{ok:?}");
 }
@@ -867,7 +882,14 @@ fn a_mitred_elbow_builds_at_any_size() {
         .unwrap();
         let pieces = polyline(&[Point3::ORIGIN, p3(0.0, 0.0, s), p3(s, 0.0, s)]);
         let path = Path::new(&pieces, d.resolution()).unwrap();
-        let m = sweep(&profile, &plain(), &path, &PLAIN, &d).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let m = sweep(
+            &profile,
+            &plain(),
+            &path,
+            &PLAIN,
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap_or_else(|e| panic!("{s}: {e}"));
         assert_eq!(m.body.faces().len(), 4, "{s}");
         let bad = violations(&m.body.edit(), Tolerance::default());
         assert!(bad.is_empty(), "{s}: {bad:?}");
@@ -1108,7 +1130,7 @@ fn a_bar_within_tolerance_of_the_corner_centres_keeps_its_offset() {
             &plain(),
             &path(&pieces),
             &PLAIN,
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         ) {
             Ok(m) => {
                 let bad = violations(&m.body.edit(), Tolerance::default());
@@ -1140,7 +1162,7 @@ fn a_small_bar_near_its_corner_centres_is_built_true_or_refused_by_name() {
         &plain(),
         &path(&pieces),
         &PLAIN,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     ) {
         Ok(m) => {
             assert_closed(&m.body, 0, 2);
@@ -1166,7 +1188,7 @@ fn an_open_bar_near_its_corner_centre_keeps_its_offset() {
             &plain(),
             &path(&pieces),
             &PLAIN,
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap_or_else(|e| panic!("delta {delta}: {e}"));
         assert_closed(&m.body, 2, 2);
@@ -1192,7 +1214,7 @@ fn a_bar_near_its_corner_centres_measures_to_the_finest_accuracy() {
             &plain(),
             &path(&pieces),
             &PLAIN,
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap_or_else(|e| panic!("delta {delta}: {e}"));
         assert_closed(&m.body, 0, 2);

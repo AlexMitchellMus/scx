@@ -13,6 +13,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -104,13 +105,17 @@ fn filled_torus(big: f64, small: f64) -> (f64, f64) {
 
 fn ring_at(x: f64, axis: Vec3) -> Brep {
     let at = Frame::new(p(x, 0.0, 0.0), axis, Vec3::new(0.0, 1.0, 0.0)).unwrap();
-    torus(&at, mm(3.0), mm(1.0), &doc()).unwrap().body
+    torus(&at, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 #[test]
 fn a_ball_turned_about_an_axis_off_it_fills_a_ball_and_a_band() {
     let at = Frame::new(p(5.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
-    let ball = sphere(&at, mm(1.0), &doc()).unwrap().body;
+    let ball = sphere(&at, mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let s = turn_z(&ball, 1.0).unwrap();
     swept_to(&s, 4.0 / 3.0 * PI + 1.0 * 5.0 * PI, 3);
     // A negative turn is the positive one about the reversed axis.
@@ -125,7 +130,9 @@ fn a_ball_turned_about_an_axis_off_it_fills_a_ball_and_a_band() {
 fn a_frustum_turned_about_a_parallel_axis_fills_pappus_band() {
     let at = Frame::new(p(0.0, 6.0, -1.0), Vec3::Z, Vec3::X).unwrap();
     let (r1, r2, h) = (1.0, 0.5, 2.0);
-    let body = cone(&at, [mm(r1), mm(r2)], mm(h), &doc()).unwrap().body;
+    let body = cone(&at, [mm(r1), mm(r2)], mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let theta = 1.2;
     let s = turn_z(&body, theta).unwrap();
     let v = PI * h / 3.0 * (r1 * r1 + r1 * r2 + r2 * r2);
@@ -182,7 +189,9 @@ fn what_the_revolved_route_does_not_build_is_refused_by_name() {
         SweepSolidError::Unsupported(SweepSolidUnsupported::AcrossAxis)
     );
     assert_eq!(e.name(), "sweep_solid_across_axis");
-    let ball = sphere(&Frame::WORLD, mm(1.0), &doc()).unwrap().body;
+    let ball = sphere(&Frame::WORLD, mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     assert_eq!(
         turn_z(&ball, 1.0).unwrap_err().name(),
         "sweep_solid_across_axis"
@@ -193,7 +202,7 @@ fn what_the_revolved_route_does_not_build_is_refused_by_name() {
         let body = block(
             &Frame::new(p(3.0, 0.0, 0.0), Vec3::new(0.2, 0.0, 1.0), Vec3::X).unwrap(),
             [mm(1.0); 3],
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap()
         .body;

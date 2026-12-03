@@ -14,6 +14,7 @@ use scx_blend::{
     faces, plan_across_seams, trace_across_seams,
 };
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_make::{Span, extrude};
@@ -97,9 +98,14 @@ fn block(g: Groove, phi: f64) -> Brep {
         Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap();
-    let prism = extrude(&region, &frame, Span::new(mm(-5.0), mm(30.0)), &doc)
-        .unwrap()
-        .body;
+    let prism = extrude(
+        &region,
+        &frame,
+        Span::new(mm(-5.0), mm(30.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     // the half-space past the wall, as a prism in plan
     let (s, c) = fmath::sin_cos(phi);
     let d = Vec3::new(s, c, 0.0);
@@ -114,9 +120,14 @@ fn block(g: Groove, phi: f64) -> Brep {
         })
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let cut = extrude(&region, &Frame::WORLD, Span::new(mm(-10.0), mm(5.0)), &doc)
-        .unwrap()
-        .body;
+    let cut = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(-10.0), mm(5.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(&prism, &cut, BooleanOp::Subtract, &mut cx)

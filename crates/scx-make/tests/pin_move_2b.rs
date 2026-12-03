@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -77,7 +78,7 @@ fn rod(o: [f64; 3], r: f64, h: f64) -> Brep {
         &f,
         Length::from_mm(r),
         Length::from_mm(h),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -93,7 +94,7 @@ fn a_domed_cylinder_cut_by_two_rods_keeps_its_closed_form() {
     let ball = sphere(
         &frame([0.0, 0.0, 2400.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         Length::from_mm(120.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -164,7 +165,9 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         .map(|i| Segment::line(p(ROD[i]), p(ROD[(i + 1) % n])))
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let stock = revolve(&region, &f, Turn::Full, &doc).unwrap().body;
+    let stock = revolve(&region, &f, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let (a, b) = (
         [3.425, -1.336_602_540_378_443_4],
         [3.425, -1.163_397_459_621_557],
@@ -192,9 +195,15 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         law: vec![],
         walls: Walls::Joined,
     };
-    let coil = screw(&section, &f, ScrewAxis::of(&f), &motion, &doc)
-        .unwrap()
-        .body;
+    let coil = screw(
+        &section,
+        &f,
+        ScrewAxis::of(&f),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let r = run(&stock, &coil, BooleanOp::Subtract);
     valid(&format!("twin {twin}"), &r);
     assert_eq!(solids(&r), 1, "twin {twin}");

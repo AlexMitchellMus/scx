@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::seam::{Region, SeamError, SeamRoom, seam_frame, seam_room, turn_seam};
 use scx_brep::{Brep, Document};
 use scx_num::vector3d::Point3;
@@ -77,9 +78,13 @@ fn cross_hole(seam: f64) -> (Brep, scx_brep::FaceId) {
     use scx_num::vector3d::Vec3;
     let mm = Length::from_mm;
     let d = doc();
-    let plate = scx_make::block(&Frame::WORLD, [mm(40.0), mm(40.0), mm(10.0)], &d)
-        .unwrap()
-        .body;
+    let plate = scx_make::block(
+        &Frame::WORLD,
+        [mm(40.0), mm(40.0), mm(10.0)],
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
     let pin_frame = Frame::new(
         Point3::new(20.0, 0.0, 5.0),
@@ -87,7 +92,7 @@ fn cross_hole(seam: f64) -> (Brep, scx_brep::FaceId) {
         Vec3::new(c, 0.0, s),
     )
     .unwrap();
-    let pin = scx_make::cylinder(&pin_frame, mm(3.0), mm(20.0), &d)
+    let pin = scx_make::cylinder(&pin_frame, mm(3.0), mm(20.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     let hole_frame = Frame::new(
@@ -96,7 +101,7 @@ fn cross_hole(seam: f64) -> (Brep, scx_brep::FaceId) {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let hole = scx_make::cylinder(&hole_frame, mm(1.0), mm(20.0), &d)
+    let hole = scx_make::cylinder(&hole_frame, mm(1.0), mm(20.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());

@@ -30,6 +30,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
@@ -90,13 +91,18 @@ fn cut_frustum(r0: f64, k: f64, alpha: f64) -> Brep {
     )
     .unwrap();
     let body = if k == 0.0 {
-        scx_make::cylinder(&plain, mm(r0), mm(20.0), &d)
+        scx_make::cylinder(&plain, mm(r0), mm(20.0), &mut PlainCx::new().cx(&d))
             .unwrap()
             .body
     } else {
-        scx_make::cone(&plain, [mm(r0), mm(r0 - 20.0 * k)], mm(20.0), &d)
-            .unwrap()
-            .body
+        scx_make::cone(
+            &plain,
+            [mm(r0), mm(r0 - 20.0 * k)],
+            mm(20.0),
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap()
+        .body
     };
     let n = Vec3::new(0.0, -fmath::sin(alpha), fmath::cos(alpha));
     let x = Vec3::new(1.0, 0.0, 0.0);
@@ -105,7 +111,7 @@ fn cut_frustum(r0: f64, k: f64, alpha: f64) -> Brep {
     let block = scx_make::block(
         &Frame::new(o, n, x).unwrap(),
         [mm(40.0), mm(40.0), mm(40.0)],
-        &d,
+        &mut PlainCx::new().cx(&d),
     )
     .unwrap()
     .body;

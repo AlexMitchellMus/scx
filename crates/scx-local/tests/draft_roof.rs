@@ -10,6 +10,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, total_area, with_cx};
 use scx_brep::op::Done;
@@ -61,7 +62,13 @@ fn prism(pts: &[[f64; 2]], h: f64) -> (Brep, Vec<FaceId>) {
         })
         .collect();
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    let m = scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap();
+    let m = scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let sides = m.faces.walls[0].clone();
     (m.body, sides)
 }

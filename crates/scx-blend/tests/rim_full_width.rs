@@ -23,6 +23,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -50,9 +51,14 @@ fn cyl(r: f64, z0: f64, z1: f64) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    cylinder(&frame, mm(r), mm(z1 - z0), &Document::default())
-        .unwrap()
-        .body
+    cylinder(
+        &frame,
+        mm(r),
+        mm(z1 - z0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The tube of radii 9 and 10 from z = 0 to 20.

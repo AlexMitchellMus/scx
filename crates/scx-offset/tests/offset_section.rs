@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, FaceId, Origin};
@@ -85,7 +86,7 @@ fn revolved(profile: Vec<Segment>) -> Brep {
     )
     .unwrap();
     let region = Region::new(profile, vec![], doc().resolution()).unwrap();
-    scx_make::revolve(&region, &frame, Turn::Full, &doc())
+    scx_make::revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }

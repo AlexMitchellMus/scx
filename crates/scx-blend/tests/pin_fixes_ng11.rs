@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -64,9 +64,13 @@ fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::block(&frame, s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &frame,
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn blended(case: &str, b: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Brep {

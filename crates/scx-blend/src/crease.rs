@@ -1587,7 +1587,7 @@ fn region(
             vec![3, 0, 4, 7],
         ],
     );
-    let slab = polyhedron(&corners, &rings, doc)
+    let slab = polyhedron(&corners, &rings, cx)
         .map_err(CreaseError::Make)?
         .body;
     // the section in the frame at the edge's start, x along the first foot
@@ -1621,7 +1621,7 @@ fn region(
         });
     let pad = 1.0 + size;
     let span = Span::new(Length::from_mm(lo - pad), Length::from_mm(hi + pad));
-    let prism = extrude(&reg, &frame, span, doc)
+    let prism = extrude(&reg, &frame, span, cx)
         .map_err(CreaseError::Make)?
         .body;
     let w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
@@ -1685,7 +1685,7 @@ fn turned_region(
             to: t.sweep,
         }
     };
-    let mut w_body = revolve(&reg, &frame, turn, doc)
+    let mut w_body = revolve(&reg, &frame, turn, cx)
         .map_err(CreaseError::Make)?
         .body;
     // each cut along the axis: a box on its kept side, about the region
@@ -1722,7 +1722,7 @@ fn turned_region(
                 vec![3, 0, 4, 7],
             ],
         );
-        let half = polyhedron(&corners, &rings, doc)
+        let half = polyhedron(&corners, &rings, cx)
             .map_err(CreaseError::Make)?
             .body;
         w_body = boolean(&w_body, &half, BooleanOp::Intersect, cx)

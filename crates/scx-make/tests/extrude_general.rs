@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
@@ -71,7 +72,7 @@ fn make(r: &Region, frame: &Frame, span: [f64; 2]) -> Made<ExtrudeFaces> {
         r,
         frame,
         Span::new(Length::from_mm(span[0]), Length::from_mm(span[1])),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
 }
@@ -384,7 +385,12 @@ fn spur_gears_extrude() {
 fn a_sheet_takes_cubics_and_ellipses() {
     let r = region(d_shape(1.5), vec![]);
     let e = region(ellipse(p(10.0, 0.0), 2.0, 1.0, Sense::Forward), vec![]);
-    let m = sheet(&[r.clone(), e.clone()], &plain(), &doc()).unwrap();
+    let m = sheet(
+        &[r.clone(), e.clone()],
+        &plain(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(m.faces.faces.len(), 2);
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
     let area = mass(

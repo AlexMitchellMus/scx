@@ -14,6 +14,7 @@
 //! whole), so a cavity that only nearly touches a face is refused rather than built.
 
 use scx_brep::Document;
+use scx_brep::op::Cx;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
@@ -89,8 +90,10 @@ pub fn block_with_cavity(
     size: [Length; 3],
     region: &Region,
     cavity_frame: &Frame,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<CavityFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     if !region.holes().is_empty() {
         return Err(MakeError::Refused(Refusal::Cavity(CavityFault::Holes)));
     }

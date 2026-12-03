@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceSide, UseGeom};
@@ -276,7 +277,7 @@ fn a_face_on_a_box_has_the_closed_form_area() {
             for sense in [Sense::Forward, Sense::Reversed] {
                 let s = case.kind.surface(frame, sense);
                 let [u0, u1, v0, v1] = case.uv;
-                let m = face(&s, &bx(u0, u1, v0, v1), &doc()).unwrap();
+                let m = face(&s, &bx(u0, u1, v0, v1), &mut PlainCx::new().cx(&doc())).unwrap();
                 let what = format!("{:?} {:?} {sense:?}", case.kind, case.uv);
                 assert_eq!(counts(&m.body), case.counts, "{what}");
                 assert_exact_sheet(&m.body, Some((u1 - u0) * (v1 - v0)));
@@ -295,13 +296,13 @@ fn a_face_on_a_box_has_the_closed_form_area() {
 fn the_whole_faces_have_the_textbook_areas() {
     let d = doc();
     let s = Kind::Sphere(3.0).surface(tilted(), Sense::Forward);
-    let m = face(&s, &bx(0.0, 1.0, 0.0, 1.0), &d).unwrap();
+    let m = face(&s, &bx(0.0, 1.0, 0.0, 1.0), &mut PlainCx::new().cx(&d)).unwrap();
     assert!(rel(area_of(&m.body, Point3::ORIGIN), 4.0 * PI * 9.0) < 1e-10);
     let s = Kind::Torus(5.0, 1.5).surface(plain(), Sense::Forward);
-    let m = face(&s, &bx(0.0, 1.0, 0.0, 1.0), &d).unwrap();
+    let m = face(&s, &bx(0.0, 1.0, 0.0, 1.0), &mut PlainCx::new().cx(&d)).unwrap();
     assert!(rel(area_of(&m.body, Point3::ORIGIN), 4.0 * PI * PI * 5.0 * 1.5) < 1e-10);
     let s = Kind::Cylinder(2.0).surface(plain(), Sense::Forward);
-    let m = face(&s, &bx(0.0, 4.0 * PI, 0.0, 7.0), &d).unwrap();
+    let m = face(&s, &bx(0.0, 4.0 * PI, 0.0, 7.0), &mut PlainCx::new().cx(&d)).unwrap();
     assert!(rel(area_of(&m.body, Point3::ORIGIN), TAU * 2.0 * 7.0) < 1e-10);
 }
 
@@ -311,7 +312,7 @@ fn the_whole_faces_have_the_textbook_areas() {
 fn a_cylinder_patch_is_bounded_by_arcs_and_rulings() {
     let r = 2.0;
     let s = Kind::Cylinder(r).surface(tilted(), Sense::Forward);
-    let m = face(&s, &bx(0.5, 2.0, 1.0, 4.0), &doc()).unwrap();
+    let m = face(&s, &bx(0.5, 2.0, 1.0, 4.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let mut lines = 0;
     let mut circles = 0;
     for e in m.body.edges() {
@@ -341,8 +342,8 @@ fn making_a_face_twice_gives_one_body() {
     let s = Kind::Torus(7.0, 2.0).surface(tilted(), Sense::Reversed);
     let b = bx(0.1, 0.9, 0.2, 0.7);
     let (a, c) = (
-        face(&s, &b, &doc()).unwrap().body,
-        face(&s, &b, &doc()).unwrap().body,
+        face(&s, &b, &mut PlainCx::new().cx(&doc())).unwrap().body,
+        face(&s, &b, &mut PlainCx::new().cx(&doc())).unwrap().body,
     );
     assert_eq!(
         scx_record::encode(&a).unwrap(),
@@ -397,7 +398,7 @@ fn a_region_of_iso_lines_has_the_closed_form_area() {
                 rect([o[0], o[2]], [o[1], o[3]]),
                 vec![rect([h[0], h[2]], [h[1], h[3]])],
             );
-            let m = face(&s, &Bound::Region(r), &doc()).unwrap();
+            let m = face(&s, &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
             assert_eq!(counts(&m.body), (1, 8, 8), "{kind:?}");
             assert_exact_sheet(&m.body, None);
             let want = kind.area(o) - kind.area(h);
@@ -415,7 +416,12 @@ fn a_region_of_iso_lines_has_the_closed_form_area() {
                 line([um, o[3]], [o[0], o[3]]),
                 line([o[0], o[3]], [o[0], o[2]]),
             ];
-            let m = face(&s, &Bound::Region(region(l, vec![])), &doc()).unwrap();
+            let m = face(
+                &s,
+                &Bound::Region(region(l, vec![])),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
             assert_eq!(counts(&m.body), (1, 6, 6), "{kind:?}");
             let want = kind.area(o) - kind.area([um, o[1], vm, o[3]]);
             let got = area_of(&m.body, frame.origin());
@@ -434,7 +440,7 @@ fn a_region_on_a_plane_may_have_arcs() {
         vec![vec![c(1.5, 2.0, 1.0, Sense::Reversed)]],
     );
     let s = Kind::Plane.surface(tilted(), Sense::Forward);
-    let m = face(&s, &Bound::Region(r), &doc()).unwrap();
+    let m = face(&s, &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
     assert_eq!(counts(&m.body), (1, 2, 2));
     let want = PI * (9.0 - 1.0);
     assert!(rel(area_of(&m.body, Point3::ORIGIN), want) < 1e-10);
@@ -458,27 +464,59 @@ fn boxes_and_regions_off_the_surface_are_refused() {
     let torus = Kind::Torus(7.0, 2.0).surface(plain(), Sense::Forward);
     let uvbox = |e: MakeError| matches!(e, MakeError::Refused(Refusal::UvBox { .. }));
     // Past a pole, longer than a period, empty, not finite.
-    assert!(uvbox(refused(face(&sphere, &bx(0.0, 0.5, -0.1, 0.5), &d))));
-    assert!(uvbox(refused(face(&sphere, &bx(0.0, 0.5, 0.5, 1.2), &d))));
-    assert!(uvbox(refused(face(&sphere, &bx(0.0, 1.5, 0.2, 0.5), &d))));
-    assert!(uvbox(refused(face(&cyl, &bx(0.0, 14.0, 0.0, 1.0), &d))));
-    assert!(uvbox(refused(face(&torus, &bx(0.0, 0.5, 0.0, 1.2), &d))));
+    assert!(uvbox(refused(face(
+        &sphere,
+        &bx(0.0, 0.5, -0.1, 0.5),
+        &mut PlainCx::new().cx(&d)
+    ))));
+    assert!(uvbox(refused(face(
+        &sphere,
+        &bx(0.0, 0.5, 0.5, 1.2),
+        &mut PlainCx::new().cx(&d)
+    ))));
+    assert!(uvbox(refused(face(
+        &sphere,
+        &bx(0.0, 1.5, 0.2, 0.5),
+        &mut PlainCx::new().cx(&d)
+    ))));
+    assert!(uvbox(refused(face(
+        &cyl,
+        &bx(0.0, 14.0, 0.0, 1.0),
+        &mut PlainCx::new().cx(&d)
+    ))));
+    assert!(uvbox(refused(face(
+        &torus,
+        &bx(0.0, 0.5, 0.0, 1.2),
+        &mut PlainCx::new().cx(&d)
+    ))));
     assert!(uvbox(refused(face(
         &cone_s,
         &bx(0.0, 0.5, cone.apex() - 1.0, 1.0),
-        &d
+        &mut PlainCx::new().cx(&d)
     ))));
-    assert!(uvbox(refused(face(&cyl, &bx(1.0, 1.0, 0.0, 1.0), &d))));
+    assert!(uvbox(refused(face(
+        &cyl,
+        &bx(1.0, 1.0, 0.0, 1.0),
+        &mut PlainCx::new().cx(&d)
+    ))));
     // A region longer than a period.
     let wide = region(rect([0.0, 0.2], [1.5, 0.6]), vec![]);
-    assert!(uvbox(refused(face(&sphere, &Bound::Region(wide), &d))));
+    assert!(uvbox(refused(face(
+        &sphere,
+        &Bound::Region(wide),
+        &mut PlainCx::new().cx(&d)
+    ))));
     // A region's arc off a plane, a slanted line, and a line on a pole.
     let arc = region(
         vec![Segment::circle(Point2::new(0.5, 0.5), 0.1, Sense::Forward)],
         vec![],
     );
     let seg = |e: MakeError| matches!(e, MakeError::Unsupported(Unsupported::Segment(_)));
-    assert!(seg(refused(face(&sphere, &Bound::Region(arc), &d))));
+    assert!(seg(refused(face(
+        &sphere,
+        &Bound::Region(arc),
+        &mut PlainCx::new().cx(&d)
+    ))));
     let tri = region(
         vec![
             line([0.0, 0.0], [1.0, 0.0]),
@@ -487,9 +525,17 @@ fn boxes_and_regions_off_the_surface_are_refused() {
         ],
         vec![],
     );
-    assert!(seg(refused(face(&cyl, &Bound::Region(tri), &d))));
+    assert!(seg(refused(face(
+        &cyl,
+        &Bound::Region(tri),
+        &mut PlainCx::new().cx(&d)
+    ))));
     let at_pole = region(rect([0.1, 0.0], [0.4, 0.5]), vec![]);
-    assert!(seg(refused(face(&sphere, &Bound::Region(at_pole), &d))));
+    assert!(seg(refused(face(
+        &sphere,
+        &Bound::Region(at_pole),
+        &mut PlainCx::new().cx(&d)
+    ))));
     // A region at another resolution than the document's.
     let other = Region::new(
         rect([0.0, 0.0], [1.0, 1.0]),
@@ -498,7 +544,11 @@ fn boxes_and_regions_off_the_surface_are_refused() {
     )
     .unwrap();
     assert!(matches!(
-        refused(face(&cyl, &Bound::Region(other), &d)),
+        refused(face(
+            &cyl,
+            &Bound::Region(other),
+            &mut PlainCx::new().cx(&d)
+        )),
         MakeError::Refused(Refusal::Resolution { .. })
     ));
 }

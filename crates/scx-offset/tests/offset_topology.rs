@@ -5,6 +5,7 @@
 //! is offset past its last solid is `NoSolid`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
@@ -105,8 +106,13 @@ fn side_profile(pts: &[[f64; 2]]) -> (Brep, Vec<FaceId>, Vec<FaceId>) {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let made =
-        scx_make::extrude(&region(pts), &frame, Span::new(mm(0.0), mm(20.0)), &doc()).unwrap();
+    let made = scx_make::extrude(
+        &region(pts),
+        &frame,
+        Span::new(mm(0.0), mm(20.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let caps = vec![made.faces.start, made.faces.end];
     (made.body, caps, made.faces.walls[0].clone())
 }
@@ -181,7 +187,7 @@ fn an_l_offset_inward_past_its_short_arm_keeps_the_long_one() {
         ]),
         &plain(),
         Span::new(mm(0.0), mm(8.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let mut faces = vec![made.faces.start, made.faces.end];

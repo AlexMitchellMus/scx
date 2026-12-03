@@ -424,7 +424,7 @@ fn region_tools(
     p: &FingerJoint,
     clip: bool,
     zone: f64,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<(), FingerError> {
     let frame = frame(line, plate.normal, origin)?;
     let axes = [frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec()];
@@ -456,7 +456,7 @@ fn region_tools(
         let at = Frame::new(corner, axes[2], axes[0])
             .ok_or_else(|| fail(Stage::Make, FingerCause::Frame))?;
         let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm);
-        let tool = block(&at, size, cx.doc)
+        let tool = block(&at, size, cx)
             .map_err(|e| fail(Stage::Make, FingerCause::Make(e)))?
             .body;
         if clip {

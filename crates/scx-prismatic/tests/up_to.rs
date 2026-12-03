@@ -12,6 +12,7 @@
 )]
 
 use scx_boolean::{BooleanOp, NoItems, boolean_all};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{Span, extrude};
@@ -217,7 +218,7 @@ fn a_sloped_stop_gives_a_sloped_end() {
             &region,
             &f,
             Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap()
         .body
