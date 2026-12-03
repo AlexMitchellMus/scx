@@ -440,11 +440,19 @@ pub enum Owed {
     /// enclosed over the whole trim, and the zero-speed stretches at a tangent end certified
     /// (the pin's `stretch_clears_on_surface`).
     TrimShape,
+    /// A weld bead's shaped end (row `FB-c`, the pin's `FootRamp` and `LegLaw`,
+    /// `scx_weld::bead` with a tapered or rounded `BeadEnd`): over a taper's or a round's zone the
+    /// legs and the sagitta shrink with the end's share to the tip, each foot is searched by
+    /// Newton at its station and the zone's net interpolated through the scaled rows, checked
+    /// at the midpoints, and each scaled section's sagitta checked against its own station
+    /// bound there. Owed: the pin's proof of the feet under the leg law over the part of the
+    /// zone it reaches (`prove_law`, to a quarter of the legs), and the zone's net enclosed.
+    FootRamp,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -483,6 +491,7 @@ impl Owed {
         Self::CrestMarch,
         Self::FacesJoint,
         Self::TrimShape,
+        Self::FootRamp,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -527,6 +536,7 @@ impl Owed {
             Self::CrestMarch => "CrestMarch",
             Self::FacesJoint => "FacesJoint",
             Self::TrimShape => "TrimShape",
+            Self::FootRamp => "FootRamp",
         }
     }
 
@@ -581,6 +591,7 @@ impl Owed {
             Self::CrestMarch => "blend::blend_corner::end::cap_end_whose_rail_misses_side_edge",
             Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
             Self::TrimShape => "nurbs::b_spline_curve::p3 (assert_valid tests 11 and 13)",
+            Self::FootRamp => "blend::foot_blend::FootBlend::prove_law",
         }
     }
 }
