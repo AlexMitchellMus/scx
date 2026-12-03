@@ -19,6 +19,7 @@
 )]
 
 use core::f64::consts::{PI, SQRT_2};
+use scx_brep::op::PlainCx;
 
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
@@ -77,9 +78,13 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&up(o), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
@@ -152,7 +157,7 @@ fn a_boss_tangent_to_the_rim_stays_solid_when_shelled_closed() {
                 &up([30.0 - r - inside, 0.0, 25.0]),
                 mm(r),
                 mm(h),
-                &Document::default(),
+                &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap()
             .body;
@@ -258,7 +263,7 @@ fn a_shelled_spline_prisms_top_offset_moves_by_its_area() {
         &region(outline),
         &up([0.0; 3]),
         Span::new(mm(0.0), mm(10.0)),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -350,7 +355,7 @@ fn chamfered_rib() -> (Brep, Vec<FaceId>) {
         &region(outline),
         &f,
         Span::new(mm(0.0), mm(20.0)),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     (made.body, made.faces.walls[0].clone())

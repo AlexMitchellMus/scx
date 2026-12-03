@@ -23,6 +23,7 @@
     clippy::panic
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::Span;
@@ -55,19 +56,25 @@ fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
 }
 
 fn block() -> Brep {
-    scx_make::block(&plain(), [mm(30.0), mm(20.0), mm(10.0)], &doc())
-        .unwrap()
-        .body
+    scx_make::block(
+        &plain(),
+        [mm(30.0), mm(20.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 fn cylinder() -> Brep {
-    scx_make::cylinder(&plain(), mm(5.0), mm(8.0), &doc())
+    scx_make::cylinder(&plain(), mm(5.0), mm(8.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
 
 fn sphere() -> Brep {
-    scx_make::sphere(&plain(), mm(4.0), &doc()).unwrap().body
+    scx_make::sphere(&plain(), mm(4.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
@@ -81,9 +88,14 @@ fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
 
 fn prism(segs: Vec<Segment>, h: f64) -> Brep {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc())
-        .unwrap()
-        .body
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The L of 20 x 20 with a 10 x 10 notch, 10 high: one reflex edge.
@@ -122,7 +134,9 @@ fn plate() -> Brep {
         doc().resolution(),
     )
     .unwrap();
-    scx_make::sheet(&[region], &plain(), &doc()).unwrap().body
+    scx_make::sheet(&[region], &plain(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn faces(b: &Brep) -> Vec<FaceId> {

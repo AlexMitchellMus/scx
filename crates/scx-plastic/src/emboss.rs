@@ -487,7 +487,7 @@ pub fn emboss(
                 reg,
                 &local,
                 scx_make::Span::new(Length::from_mm(-pad), Length::from_mm(pad)),
-                cx.doc,
+                cx,
             )
             .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?;
             prisms.push(made.body);
@@ -521,7 +521,7 @@ pub fn emboss(
                 reg,
                 &e.plane,
                 scx_make::Span::new(Length::from_mm(start), Length::from_mm(end)),
-                cx.doc,
+                cx,
             )
             .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?;
             prisms.push(made.body);

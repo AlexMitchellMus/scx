@@ -17,7 +17,7 @@
 //! Any other loft (more sections, an arc, a square end, a wall off its plane, a wall with no
 //! area) is not taken here, before any work is done: the skin makes it.
 
-use scx_brep::Document;
+use scx_brep::op::Cx;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::build::{LoftCertificate, LoftEnd, LoftFaces, Plan};
@@ -32,7 +32,8 @@ use crate::{Made, polyhedron};
 ///
 /// The polyhedron's own refusals and defects, which the checks here leave none of but a
 /// table running out of ids.
-pub(super) fn flat(plan: &Plan, doc: Document) -> Result<Option<Made<LoftFaces>>, MakeError> {
+pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces>>, MakeError> {
+    let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
     let [first, last] = plan.placed.as_slice() else {
         return Ok(None);
@@ -93,7 +94,7 @@ pub(super) fn flat(plan: &Plan, doc: Document) -> Result<Option<Made<LoftFaces>>
             ring.reverse();
         }
     }
-    let made = polyhedron(&corners, &rings, &doc)?;
+    let made = polyhedron(&corners, &rings, cx)?;
     let faces = made.faces.faces;
     let (Some(&start), Some(&end)) = (faces.first(), faces.get(1)) else {
         return Ok(None);

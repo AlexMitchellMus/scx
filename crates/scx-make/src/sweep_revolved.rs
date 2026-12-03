@@ -41,7 +41,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, FaceId, FaceSide, PcurveWriteError};
+use scx_brep::{Brep, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -483,14 +483,9 @@ fn region_mapped(
 }
 
 /// The walls of the halves `H_back` and `H_front` of `T'` about `frame`'s y axis, as sheets.
-fn halves(hull: &Hull, frame: &Frame, doc: Document) -> Result<[Brep; 2], SweepSolidError> {
-    let back = revolve_sheet(
-        &hull.half,
-        frame,
-        Turn::Partial { from: -PI, to: 0.0 },
-        &doc,
-    )?;
-    let front = revolve_sheet(&hull.half, frame, Turn::Partial { from: 0.0, to: PI }, &doc)?;
+fn halves(hull: &Hull, frame: &Frame, cx: &mut Cx<'_>) -> Result<[Brep; 2], SweepSolidError> {
+    let back = revolve_sheet(&hull.half, frame, Turn::Partial { from: -PI, to: 0.0 }, cx)?;
+    let front = revolve_sheet(&hull.half, frame, Turn::Partial { from: 0.0, to: PI }, cx)?;
     Ok([back.body, front.body])
 }
 
@@ -571,7 +566,7 @@ pub(crate) fn turn(
     })?;
     let band_region = region_mapped(&hull.full, false, d, doc.resolution())?;
     if whole {
-        let band = revolve(&band_region, &frame_a, Turn::Full, &doc)?;
+        let band = revolve(&band_region, &frame_a, Turn::Full, cx)?;
         return Ok(Swept {
             body: band.body,
             route: Route::Revolved,
@@ -590,9 +585,9 @@ pub(crate) fn turn(
             from: 0.0,
             to: angle,
         },
-        &doc,
+        cx,
     )?;
-    let [back, front] = halves(&hull, &frame_b, doc)?;
+    let [back, front] = halves(&hull, &frame_b, cx)?;
     let end = Affine::rotation(origin, k, angle).map_err(|_| SweepSolidError::Defect {
         why: "the turn has no map",
     })?;
@@ -828,9 +823,9 @@ fn meeting(
             from: 0.0,
             to: angle,
         };
-        let back = revolve_sheet(q, &frame_b, back, &doc)?.body;
-        let front = moved(&revolve_sheet(q, &frame_b, front, &doc)?.body, &end, doc)?;
-        let band = revolve_sheet(band, &frame_a, along, &doc)?.body;
+        let back = revolve_sheet(q, &frame_b, back, cx)?.body;
+        let front = moved(&revolve_sheet(q, &frame_b, front, cx)?.body, &end, doc)?;
+        let band = revolve_sheet(band, &frame_a, along, cx)?.body;
         swept.push(stitched(&[back, band, front], cx)?.body);
     }
     let body = match swept.as_slice() {
@@ -885,7 +880,7 @@ pub(crate) fn slide(
     })?;
     let band_region = region_mapped(&hull.full, true, 0.0, doc.resolution())?;
     let band = extrude_walls(&band_region, &frame_s, [0.0, len], doc)?;
-    let [back, front] = halves(&hull, &frame_b, doc)?;
+    let [back, front] = halves(&hull, &frame_b, cx)?;
     let front = moved(&front, &Affine::translation(v), doc)?;
     stitched(&[back, band, front], cx)
 }
@@ -1016,7 +1011,7 @@ pub(crate) fn along(
     // A cone whose radii differ by a hair over the zone is one `revolve` cannot place a
     // circle's pcurve on (`pcurve_needs_fit`; radii 4 and 4 + 1e-5 in any frame): such a body
     // is left to the union, which builds it within the bound (74 "MR1y as built", Open).
-    let made = match revolve(&section, &frame, Turn::Full, &doc) {
+    let made = match revolve(&section, &frame, Turn::Full, cx) {
         Ok(made) => made,
         Err(MakeError::Defect(Defect::Pcurve(PcurveWriteError::NeedsFit { .. }))) => {
             return Ok(None);

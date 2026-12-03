@@ -6,6 +6,7 @@ use core::fmt;
 
 use scx_brep::{Absent, FinishCause, PcurveWriteError, TableFull};
 use scx_curve::CurveError;
+use scx_num::budget::Stopped;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_planar::{PlanarError, SegmentRef};
@@ -306,6 +307,8 @@ pub enum MakeError {
     Defect(Defect),
     /// A table ran out of ids.
     Full(TableFull),
+    /// The caller stopped the constructor.
+    Stopped(Stopped),
     /// A loft was not made ([`loft`](crate::loft::loft)), with its own cause.
     Loft(LoftError),
     /// The faces and edges of a [`spline_body`](crate::spline_body) make no body: the
@@ -324,6 +327,7 @@ impl MakeError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Full(_) => ErrorKind::Exhausted,
+            Self::Stopped(e) => e.kind(),
             Self::Loft(e) => e.kind(),
         }
     }
@@ -375,6 +379,7 @@ impl MakeError {
             Self::Defect(Defect::Finish(_)) => "finish",
             Self::Defect(Defect::NoSolid) => "no_solid",
             Self::Full(_) => "table_full",
+            Self::Stopped(e) => e.name(),
             Self::Loft(e) => e.name(),
             Self::SplineBody(_) => "spline_body",
         }
@@ -525,6 +530,7 @@ impl fmt::Display for MakeError {
             Self::Defect(Defect::Finish(c)) => write!(f, "the draft is not a body: {c}"),
             Self::Defect(Defect::NoSolid) => write!(f, "a solid face was written to a sheet"),
             Self::Full(e) => e.fmt(f),
+            Self::Stopped(_) => write!(f, "the construction was stopped"),
             Self::Loft(e) => e.fmt(f),
             Self::SplineBody(e) => write!(f, "the spline body: {e}"),
         }
@@ -544,12 +550,19 @@ impl core::error::Error for MakeError {
             }
             Self::Refused(Refusal::Path(e)) | Self::Defect(Defect::Station(e)) => Some(e),
             Self::Full(e) => Some(e),
+            Self::Stopped(e) => Some(e),
             Self::Loft(e) => Some(e),
             Self::SplineBody(e) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(Defect::PlaneFrame | Defect::Interval | Defect::NoSolid) => None,
         }
+    }
+}
+
+impl From<Stopped> for MakeError {
+    fn from(e: Stopped) -> Self {
+        Self::Stopped(e)
     }
 }
 

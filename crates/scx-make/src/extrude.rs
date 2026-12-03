@@ -21,6 +21,7 @@
 //! Its front, `S_u x S_v`, is right of the direction of travel, as every other wall's.
 
 use core::f64::consts::{FRAC_PI_2, TAU};
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
@@ -90,8 +91,10 @@ pub fn extrude(
     region: &Region,
     frame: &Frame,
     span: Span,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<ExtrudeFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     if region.resolution() != doc.resolution() {
         return Err(MakeError::Refused(Refusal::Resolution {
             region: region.resolution(),

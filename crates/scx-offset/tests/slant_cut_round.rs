@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -54,7 +55,7 @@ fn cut() -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let body = scx_make::cylinder(&up, mm(R), mm(2.0 * H), &d)
+    let body = scx_make::cylinder(&up, mm(R), mm(2.0 * H), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     let (s, c) = fmath::sin_cos(FRAC_PI_4);
@@ -62,9 +63,13 @@ fn cut() -> Brep {
     let x = Vec3::new(1.0, 0.0, 0.0);
     let y = Vec3::new(0.0, c, s);
     let o = Point3::new(0.0, 0.0, H) - x * 20.0 - y * 20.0;
-    let block = scx_make::block(&Frame::new(o, n, x).unwrap(), [mm(40.0); 3], &d)
-        .unwrap()
-        .body;
+    let block = scx_make::block(
+        &Frame::new(o, n, x).unwrap(),
+        [mm(40.0); 3],
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     with_cx(|cx| {
         boolean(&body, &block, BooleanOp::Subtract, cx)
             .unwrap()

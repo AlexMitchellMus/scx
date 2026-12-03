@@ -12,6 +12,7 @@
 use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint, split_faces};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -88,7 +89,7 @@ fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
     scx_make::block(
         &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         s.map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -102,7 +103,7 @@ fn cylinder(o: [f64; 3], r: f64, h: f64, seam: f64) -> Brep {
         &frame(o, [0.0, 0.0, 1.0], [c, s, 0.0]),
         mm(r),
         mm(h),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -201,9 +202,7 @@ fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
     let b = loft(
         &[slot_section(0.0, 0.0), slot_section(lean, 40.0)],
         &Loft::new(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -551,7 +550,7 @@ fn sloped_step_part(mirror_x: bool) -> Brep {
         &region,
         &frame([x0, 0.0, 0.0], z, [0.0, 1.0, 0.0]),
         Span::new(mm(0.0), mm(16.0)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;

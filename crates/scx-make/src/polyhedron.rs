@@ -17,9 +17,10 @@
 //!   faces).
 
 use core::fmt;
+use scx_brep::op::Cx;
 use std::collections::BTreeMap;
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
@@ -192,8 +193,10 @@ fn find(rep: &mut [usize], mut i: usize) -> usize {
 pub fn polyhedron<R: AsRef<[usize]>>(
     corners: &[Point3],
     rings: &[R],
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<PolyhedronFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let zone = doc.resolution().zone().mm();
     if corners.len() < 4 {
         return Err(refuse(PolyhedronFault::Corners {
@@ -218,6 +221,7 @@ pub fn polyhedron<R: AsRef<[usize]>>(
     let mut used = vec![false; corners.len()];
     let mut run: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (face, ring) in rings.iter().enumerate() {
+        cx.stop.check()?;
         let ring = ring.as_ref();
         if ring.len() < 3 {
             return Err(refuse(PolyhedronFault::Ring { face }));
