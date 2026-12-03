@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Why an interchange service refused its input: [`SweepRefusal`], [`FaceRefusal`] and
-//! [`DecodeRefusal`].
+//! Why an interchange service refused its input: [`SweepRefusal`], [`FaceRefusal`],
+//! [`DecodeRefusal`] and [`MeshRefusal`].
 
 use core::fmt;
 
@@ -103,3 +103,36 @@ impl fmt::Display for DecodeRefusal {
 }
 
 impl std::error::Error for DecodeRefusal {}
+
+/// Why source facets could not be welded, a tube meshed, or a mesh joined or cut (the pin's
+/// `faceted_exchange::mesh::Refusal`, with the tube's refusals added: the pin gives an empty
+/// mesh, or `None`, where these refuse).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeshRefusal {
+    /// A coordinate is not finite, an index names no corner, or a tolerance is not positive
+    /// and finite.
+    Invalid,
+    /// The caller's work limit or the result's index capacity was reached.
+    Limit,
+    /// A tube's path has fewer than two distinct points.
+    NoPath,
+    /// A tube's round has fewer than three sides.
+    TooFewSides,
+    /// A tube's radius is not positive and finite, or its bore not inside it.
+    Radius,
+}
+
+impl fmt::Display for MeshRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "invalid source facet or tolerance",
+            Self::Limit => "source facet work or vertex limit exceeded",
+            Self::NoPath => "the path has fewer than two distinct points",
+            Self::TooFewSides => "a round needs at least three sides",
+            Self::Radius => "the radius is not positive, or the bore is not inside it",
+        })
+    }
+}
+
+impl std::error::Error for MeshRefusal {}

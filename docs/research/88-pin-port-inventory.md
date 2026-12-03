@@ -7573,6 +7573,40 @@ The L prism's op is measured with `bbench` (pin `5ef0aba802`), side-channel only
 
 **Open.** (1) `every-pocket-rim-edges-r5-as-deep-as-pocket` keeps the mitre (V 20415.560239, cost unchanged): its rim rounds reach the pocket floor, so the turn does not take the torus; the torus would add about 4 · 125 · (1 − π/4)(5/3 − π/2) = 10.29. Not yet found why. (2) The fillets corpus's hand truths for the pocket r2 cases are the mitre's; they should be re-derived with the torus.
 
+## LP2-B2 as built (12-03)
+
+Builder LP2-B2, branch `lp2b2` (on main 75baf685). Ledger group LP2 "B", second half: the pin's `faceted_exchange` `mend`, the rest of `mesh` (weld, tubes, shells and measures) and `difference`, plus `solidcore_record::facets::components` and `solidcore_ops::faceted_exchange::component_shells` (both ledger-unmapped until now; mapped here).
+
+**Built** (`scx-interchange`): `mesh` completed, `difference` and `mend` new, `facets` new (the pin's record `facets::components` and ops `component_shells`, which only read facets and `faces`, so they sit with them rather than in a record or ops crate). `MeshRefusal {Invalid, Limit, NoPath, TooFewSides, Radius}` is the crate's mesh refusal. **Caller wired:** `scx_tess::mesh::Mesh::faceted` (the pin's `solidcore_tess::Mesh::faceted`), positions and triangles as an interchange `Mesh`; `scx-tess` now depends on `scx-interchange` (above it in layers.txt).
+
+**Deviations (truth over pin).** None raises a tolerance.
+- No out-params or setters: `weld`, `inside_out`, `mapped` give a new mesh; `orient` and `remove_slivers` give the triangles they keep; mend's working triangles and their parts are one private `Sheet` whose steps (`weld_open`, `split_at_corners`, `mend`) change it in place, while `flatten` and `turned_outward` give new triangles (the pin threads three `&mut Vec`s).
+- `Mesh::tube`/`hollow_tube` refuse a path, radius or side count they cannot mesh (`NoPath`, `Radius`, `TooFewSides`) where the pin gives an empty mesh or `None`; the round's corners are `decode::even_turns` (one `fmath::sin_cos`, rotation reseeded every 16), not a sine and cosine per corner.
+- `push_face`, `append` and `solids` refuse `Limit` past `u32` corners (the pin wraps the index).
+- Corners `Point3`, bounds `Extent3d`; mend's `sub`/`dot`/`cross` are scx's operators; `exactly_welded` is folded into `islands` (each piece welded as it is gathered); `winding_number` is a private copy in `mend` (`fmath::atan2`), the pin's `mesh_reduce` row left to its own group.
+- Every map is the crate's fixed-hasher `Map`/`Set`; the pin sorts wherever iteration order reaches the result, and those sorts are kept.
+No Owed tag: every fn is ported at logic level or replaced by an scx primitive.
+
+**Tests.** All 21 pin tests ported under the same names (13 mend, 3 mesh, 1 difference, and 2 record `facets` plus 2 ops `faceted_exchange` tests in `facets`), truths re-derived by hand: box volumes width x depth x height (1.5e6 for the 100 and 50 blocks face to face, 24 - 4 triangles once the shared face goes; 2e6 for two edge-touching boxes as 24 triangles over 16 corners; the L of `a_cavity_belongs_...` (100 x 40 + 40 x 60) x 100 less the cavity 1000 plus the turned box 1000), the flattened square 10,000 less the 40 x 50 hole, the tube's section area `n r^2 sin(2 pi / n) / 2`. Added: `a_solid_apart_leaves_the_boundary_unchanged_and_one_overlapping_cuts_it` (tetra shifted 0.5 leaves 7/48), `orient_turns_a_closed_sheet_outwards_and_slivers_go`, `the_middle_of_a_closed_tube_is_halfway_along_it`, weld and tube refusals in the pin tests' bodies, and `scx-tess` `the_faceted_mesh_is_the_positions_and_triangles_alone` (legs 2 and 3: area 3). No test removed.
+
+**Cost** (`instructions:u` on one pinned P-core, release, best of 3; side-channel bench crates outside the repo, each built against its own tree; 1000 calls less the same loop with the call skipped, per call):
+
+| Op | Pin | scx | |
+|---|---|---|---|
+| `weld` (a box as 12 loose triangles, 36 corners) | 41,849 | 27,022 | 0.65x |
+| `Mesh::tube` (3 legs, 2 bends, 16 sides) | 11,979 | 9,517 | 0.79x |
+| `join` (two boxes face to face) | 531,865 | 346,320 | 0.65x |
+| `join` (four boxes in a ring, four faces at one edge) | 1,006,026 | 668,680 | 0.66x |
+| `join` (one box inside out) | 162,522 | 107,970 | 0.66x |
+| `subtract` (box less an overlapping box) | 153,024 | 153,046 | 1.00x |
+| `outward` (box with a cavity) | 169,656 | 110,220 | 0.65x |
+
+The `join`/`weld` gain is the fixed hasher against the pin's SipHash `HashMap`. Pin tests (each less the empty-filter run of its own binary): mend tests 0.62x to 0.72x of the pin each (e.g. `a_solid_that_touches_itself_along_an_edge_is_closed` 2,059,911 to 1,363,736; `solids_that_touch_along_an_edge_...` 1,598,828 to 1,022,236), but `faces_that_lie_on_each_other_in_part_lose_what_they_share` 157,583 to 170,525 (1.08x; `flatten` now copies the corners it extends rather than pushing onto the caller's); `a_budget_refusal_is_not_an_empty_solid` 66,110 to 67,754 (1.02x); the mesh tests are extended here (refusals, a second bend), so not like for like. No case refuses where main built: the only new caller is `Mesh::faceted`, which cannot refuse.
+
+**Ledger.** 85 rows of `pin_fn_ledger.tsv` moved to `ported` (82) or `replaced` (mend's `sub`, `dot`, `cross`), target `scx_interchange::<module>::...` (`scx_tess::mesh::Mesh::faceted` for the tess row), basis JUDGED, rule LP2; `pin-ledger --check` passes.
+
+**Open.** (1) `mesh_reduce::volume::{winding_number, Volume}` stay unmapped (another group's). (2) The interchange reader that calls `join`, `outward`, `subtract` and `component_shells` is not in scx; those callers wait for it.
+
 ## LP2-B1 as built (12-03)
 
 Builder LP2-B1, branch `lp2b1`. Ledger group LP2 "B" (interchange (IFC) source-facet geometry), first half: the pin's `faceted_exchange` `decode_geometry`, `geometry`, `sweep`, `boundary`, `faces` and `triangulate`, plus the parts of `mesh::Mesh` the profile extrusion reads.
