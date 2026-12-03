@@ -32,6 +32,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::consts::EPS_REL;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
@@ -155,6 +156,38 @@ enum Asked {
     Lying(Vec3),
 }
 
+/// Whether two surfaces an edge lies on could be tangent along it by the test the feet
+/// would make, read exactly and before any foot (`PF506b`), so that flush and crossing
+/// pairs take none. One surface on both sides stands apart nowhere (a part less itself).
+/// A plane's normal is its frame's axis and turns by nothing; a cylinder's is square to its
+/// axis everywhere and turns by at most the zone over its radius: two planes whose normals
+/// disagree, or a plane whose normal leans off square to a cylinder's axis by more than
+/// that, cross at an angle wherever the feet would fall. `true` otherwise, for the feet to
+/// settle.
+fn may_be_tangent(a: &Surface, b: &Surface, zone: f64) -> bool {
+    if a == b {
+        return false;
+    }
+    let plane_cylinder = |p: &scx_surface::Plane, c: &scx_surface::Cylinder| {
+        p.frame().z().as_vec().dot(c.frame().z().as_vec()).abs()
+            <= zone / c.radius().mm() + NORMAL_ROUNDING
+    };
+    match (a, b) {
+        (Surface::Plane(pa), Surface::Plane(pb)) => {
+            pa.frame()
+                .z()
+                .as_vec()
+                .cross(pb.frame().z().as_vec())
+                .length()
+                <= NORMAL_ROUNDING
+        }
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            plane_cylinder(p, c)
+        }
+        _ => true,
+    }
+}
+
 /// Whether the selection would lose a solid sliver at `at` between `faces`. The cells
 /// are read first for each way the surfaces could lie (which crosses which, normals with or
 /// against each other): where none loses a solid (a union, or a subtraction that keeps the
@@ -206,6 +239,11 @@ fn lost_sliver(
     let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
         return Err(defect());
     };
+    let zone = ops.a.resolution().zone().mm();
+    if matches!(asked, Asked::Lying(_)) && !may_be_tangent(face_a.surface(), face_b.surface(), zone)
+    {
+        return Ok(false);
+    }
     // The surfaces' feet only: where they lie against their faces is not read.
     let (uv_a, at_a, _) = surface_foot(face_a, Side::A, at, budget, stop)?;
     let (uv_b, at_b, _) = surface_foot(face_b, Side::B, at, budget, stop)?;
@@ -223,7 +261,6 @@ fn lost_sliver(
         // along the line, at most the zone, turns them by (each surface's largest
         // curvature times the zone), plus rounding: else the faces cross at an angle there
         // and stand as no sliver.
-        let zone = ops.a.resolution().zone().mm();
         let bend = |face: scx_brep::Face<'_>, uv| {
             face.surface()
                 .normal_curvature(uv, [Approach::Above; 2], tangent)
