@@ -7355,3 +7355,55 @@ The pin builds every case here. The concave-arc refusals cost less than the pin'
 
 **Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
 
+
+## PF506 as built (12-02)
+
+Builder PF506, branch `pf506` (on main 09ba07a0). A wrong answer: brep-bench `tangent/bore-a-micron-from-the-wall`, the tube of radius 5 and height 10 less a bore of radius 4 on the axis `x = 1 - 1e-6`, came back Ok with a seam edge of four fins. Its wall is 1e-6 thick along `x = 5, y = 0`, under the 1e-5 resolution.
+
+**Cause.** The two cylinders' seams both lie on the touch line, so `faceface` records the contact as an edge lying on the other side's face (`ff.lying`), not as a tangent section. The sliver guard (`guard::thin_at_contacts`, CO8, MR1q) asked only touches, tangent sections and coincident pairs, so nothing asked the wall, and the build closed it into a four-fin edge (D5, BO31). The exact solid is a manifold tube. The pin builds it at its own finer tolerance; no body of a 1e-5 resolution holds it. scx-check's `check` already reported the edge as `Undecided::RadialOrder { why: Tangent }`, and `Contacts::Refused` rejected it, so the Boolean returned a body its own contract refuses.
+
+**Fix** (`scx-boolean` `guard.rs`). Each asked point now carries what it stands for (`Asked`: a point, a tangent section's middle, or a lying edge's middle with its tangent). A lying edge is asked at its middle, once for each distinct face beside it, against the face it lies on. It counts as a tangent contact only where the faces' normals at the feet agree within what the feet's distance along the line (at most the zone) turns them by: each surface's largest normal curvature along the edge times the zone, plus 1e-9 for rounding. Elsewhere the faces cross at an angle and stand as no sliver. At a tangent section or tangent lying edge, a wall between two voids is refused even where its kind of solid is kept elsewhere (`kept` answers only for points): the result would pinch it to an edge. The refusal is `BooleanRefusal::ThinnerThanResolution { faces }`, whose doc and message now say "meet within the resolution", covering faces that cross and faces that stand apart. The guard's feet are surface feet only (`geom::surface_foot`): the guard never read where they lie against their faces, and the face test built each face's boundary tree, which cost more than the new asks.
+
+**Truth.** At a 1e-7 resolution the same subtraction builds the manifold tube of volume `π(R² − r²)H` (BB1 wedge precedent: refuse what the document cannot hold, a finer document builds it). The bore exactly tangent (wall 0) is a solid touching itself along the line: still the D5 four-fin edge, with the exact volume. A wall of 1e-4 builds a manifold tube.
+
+**Other paths with more than two fins** (a probe over tube/bore, two cylinders apart, a cylinder on and under a box top; walls and gaps of 0 and ±1e-6; union, subtract, intersect, both orders). Changed, all now refused as `ThinnerThanResolution`:
+- the target, `int g=1e-6 Subtract` (four fins before);
+- a cylinder 1e-6 under a box top, Subtract (two four-fin edges before);
+- two cylinders overlapping by 1e-6, Intersect: built EMPTY before, which is wrong because a lens exists;
+- the bore less the tube across a 1e-6 overlap: built as two discs before, losing the lens that joins them (a gap CO8's doc already named).
+- `ops_cases` `parallel_holes_a_hair_less_than_tangent_cut_as_touching`: holes standing 1e-9 apart cut in turn from a plate now refuse the second cut, where they built a four-fin edge before (the test now expects the refusal, on purpose). The overlapping and 1e-8+ cases build as before.
+
+Unchanged, by the guard's policy: a union across a sub-resolution void gap or overlap neck still builds a four-fin edge (solid either side of a void, D5); exact tangency builds four fins in every op.
+
+**Tests.** `scx-boolean/tests/bore_wall.rs` rewritten: `a_bore_a_micron_from_the_wall_is_refused_as_thinner_than_the_resolution` (the micron wall at 1e-5 refused; at 1e-7 a manifold tube of the closed form; exactly tangent one four-fin edge of the closed form; 1e-4 manifold of the closed form). The old `bore_wall` test, which proved the micron wall built with a four-fin edge `manifold()` names, is replaced on purpose. `ops_cases` holes case as above. Difftests `t_booleans`, `t_line_touch`, `t_step_replay` pass unchanged (no re-bless).
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; main 09ba07a0 vs tip; per op from a 10-op loop less an empty run, operands built outside the loop):
+
+Cost guard, instructions:u, best of 3, single thread. Per-op cost is a 10-op loop less an empty run. Tip 236555399 vs main 09ba07a0.
+
+| Cell | Main | Branch | Note |
+|---|---|---|---|
+| refused: bore a micron from the wall | 2.787M | 2.114M | below main |
+| refused: cylinder 1e-6 under a box top | 3.967M | 1.257M | below main |
+| refused: intersection lens | 0.833M | 0.803M | below main |
+| refused: bore minus tube | 3.393M | 2.256M | below main |
+| refused: holes 1e-9 apart | 5.051M | 3.003M | below main |
+| built: exact tangent (4 fins by design) | 2.888M | 2.899M | +0.4% |
+| built: 1e-4 wall | 2.3218M | 2.3219M | flat |
+| built: pin op vs scx op | n/a | n/a | no new built cases |
+| binary scx_boolean | 28.778G | 28.778G | flat |
+| binary bore_wall | 50.85M | 78.77M | the test now covers more cases |
+| binary ops_cases | 623.98G | 623.82G | flat |
+| binary thin_lens | 1.9574G | 1.9555G | flat |
+| binary thin_wall | 1.3629G | 1.3633G | flat |
+| binary tangent_tee | 1.05332G | 1.05317G | flat |
+| binary tangent_under | 39.0194M | 39.0205M | flat |
+| difftest t_booleans (at 94b87a772) | 6626467396016 | 6628243462506 | +0.03% |
+| difftest t_line_touch (at 94b87a772) | 109444380487 | 109444702118 | flat |
+| difftest t_step_replay (at 94b87a772) | 562407419161 | 562416255777 | flat |
+
+The difftest totals are from 94b87a772. The last commit only makes the guard cheaper.
+
+**Ledger.** No pin function ported.
+
+**Open.** (1) Union across a sub-resolution void gap or overlap neck still gives four fins (policy, D5). (2) A touch point that pinches at a vertex is not asked as a section. (3) Wrappers (frames, sweeps, mesh unions) that pass through four-fin bodies are not checked here. (4) The bench case was not rerun through the bench runner (no cache on either host); the unit test is the same recipe.
