@@ -48,7 +48,8 @@
 //! edge `tol / (8 |S_d|)` wide in uv (`|S_d|` the piece's bound across the edge) its box is
 //! apart from every box of the field side's face the piece meets. Every exact common point
 //! of the faces in the square then lies within an eighth of the tolerance of the edge in
-//! space, and the edge, within the tolerance of the field side, is the square's floor.
+//! space, and the edge, within the tolerance of the field side, is the square's floor. It is
+//! tried only on a square at the depth floor, which would otherwise refuse the piece.
 //!
 //! The floors of neighbouring squares meet on their common edge, each end at its own root
 //! (two squares, or two pieces, see the edge in their own Bernstein forms, and a floor
@@ -213,13 +214,14 @@ pub(super) fn piece(
                 continue;
             }
         }
-        // A square on the rim whose exact common points all lie in a strip along it.
-        if let Some(f) = rim_strip(uv, &q, coincident, m) {
+        if q.depth >= MAX_DEPTH {
+            // A square on the rim whose exact common points all lie in a strip along it;
+            // tried only where the square would otherwise refuse, so other pieces pay nothing.
+            let Some(f) = rim_strip(uv, &q, coincident, m) else {
+                return Ok(None);
+            };
             floors.push(f);
             continue;
-        }
-        if q.depth >= MAX_DEPTH {
-            return Ok(None);
         }
         {
             let (sm, tm) = (0.5 * (q.s[0] + q.s[1]), 0.5 * (q.t[0] + q.t[1]));
