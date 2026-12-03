@@ -28,7 +28,7 @@ use crate::curved::{
     Corners, Held, Lines, Points, Rules, SLACK, curved_face, folds, gather, refine,
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
-use crate::grid::Grid;
+use crate::grid::{Grid, Grids};
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::{Ask, TessSpec};
 use crate::stats::{PlanStats, RefusedFace, Unshaped};
@@ -86,15 +86,16 @@ pub fn tessellate_faces(
     let mut ids = faces.to_vec();
     ids.sort_unstable();
     ids.dedup();
+    let grids = Grids::new(body);
     let mut jobs = Vec::with_capacity(ids.len());
     for &id in &ids {
         let face = body
             .face(id)
             .ok_or(TessError::Refused(TessRefusal::NoFace { face: id }))?;
-        let work = work_of(face, spec).ok_or_else(|| unsupported(face))?;
+        let work = work_of(face, spec, &grids).ok_or_else(|| unsupported(face))?;
         jobs.push((face, work));
     }
-    let mut on = wire(body, spec, budget, stop)?;
+    let mut on = wire(body, spec, &grids, budget, stop)?;
     let points = on.0.positions.len();
     let first = match mesh_all(body, spec, &ids, &jobs, &mut on, budget, stop) {
         Err(e) if mendable(body, &e) => e,
@@ -110,7 +111,7 @@ pub fn tessellate_faces(
         on
     } else {
         // Shaping cut it, or a whole mesh was refused and went with it.
-        wire(body, spec, budget, stop)?
+        wire(body, spec, &grids, budget, stop)?
     };
     match mend_edges(body, spec, &ids, faulty(&first), on, stop)? {
         Some(mut on) => mesh_all(body, spec, &ids, &jobs, &mut on, budget, stop),
@@ -196,9 +197,10 @@ pub fn plan(
 ) -> Result<(Mesh, PlanStats), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
+    let grids = Grids::new(body);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
-        match work_of(face, spec) {
+        match work_of(face, spec, &grids) {
             Some(work) => {
                 if let Some(k) = keep.get_mut(face.id().index()) {
                     *k = true;
@@ -216,6 +218,7 @@ pub fn plan(
         body,
         spec,
         |f| kept(&keep, f),
+        &grids,
         Some(&mut stats.unsampled_edges),
         budget,
         stop,
@@ -250,6 +253,7 @@ pub fn plan(
             body,
             spec,
             |f| ids.binary_search(&f).is_ok(),
+            &grids,
             Some(&mut Vec::new()),
             budget,
             stop,
@@ -358,14 +362,14 @@ fn plan_all(
 }
 
 /// How `face` is triangulated under `spec`, or `None` for a kind with no bound.
-fn work_of<'b>(face: Face<'b>, spec: &TessSpec) -> Option<Work<'b>> {
+fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work<'b>> {
     let surface = face.surface();
     if let Surface::Plane(plane) = surface {
         Some(Work::Plane(plane))
     } else if let Some(rules) = Rules::of(surface, spec) {
         Some(Work::Curved(rules))
     } else {
-        Grid::of(face, spec).map(Work::Grid)
+        grids.of(face, spec).map(Work::Grid)
     }
 }
 
@@ -1053,7 +1057,7 @@ fn off_edges(mesh: &Mesh, chords: &mut Vec<[u32; 2]>) {
 enum Work<'b> {
     Plane(&'b Plane),
     Curved(Rules),
-    Grid(Grid),
+    Grid(&'b Grid),
 }
 
 /// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.

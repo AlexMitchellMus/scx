@@ -762,7 +762,12 @@ fn check_range(axis: ParamAxis, t: Ivl) -> Result<()> {
 /// The parts of the range `t` of `axis` between the knots strictly inside it, each with the
 /// span whose closed interval holds it, after the checks [`NurbsSurface::partials_over`]
 /// names.
-fn cuts(axis: ParamAxis, knots: &KnotVector, t: Ivl, continuity: usize) -> Result<Cuts<'_>> {
+pub(crate) fn cuts(
+    axis: ParamAxis,
+    knots: &KnotVector,
+    t: Ivl,
+    continuity: usize,
+) -> Result<Cuts<'_>> {
     check_range(axis, t)?;
     let domain = knots.domain();
     let (low, high) = (domain.min(), domain.max());
@@ -818,7 +823,7 @@ fn span(knots: &KnotVector, t: f64, side: Approach) -> usize {
 
 /// The parts of a range, in order: `([a, b], span)`.
 #[derive(Clone)]
-struct Cuts<'a> {
+pub(crate) struct Cuts<'a> {
     /// The knot vector.
     knots: &'a KnotVector,
     /// The knots strictly inside the range not yet passed.

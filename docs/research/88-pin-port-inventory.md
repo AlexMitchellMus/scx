@@ -12170,6 +12170,99 @@ Builder PF821, branch `pf821`. A wrong solid: `851-fillet-arc-and-upright#3`, bu
 | fillets | 1840.50G | 1840.36G | |
 | blend_replay | 659.82G | 659.74G | |
 
+## PF728 as built, step B (12-03)
+
+Builder PF728, branch `pf728b`, on step A and PF725's second part. Of step A's four causes this is (2), a crease at every knot line of a spline face's net, and (3), loose second partials over long cells. (4), the isotropic lattice, is step C, on hold.
+
+**Merged spans** (scx-nurbs `coarse.rs`, scx-nurbs-surface `edit.rs` `coarsened`, scx-tess `grid.rs` `coarse`). A fitted or marched net has hundreds of short cubic spans joined at knots of multiplicity 3, smooth but for the fit's own small jumps. Before a face is meshed, its net is replaced by one with runs of those spans merged into single cubics, along `u` and then `v`.
+
+- The merged net is proved near the face's at the same parameters: the difference is written in Bezier form over each old span, and the hull of its control points bounds the gap and the gap's first partials. A quick check looks for runs worth proving and decides nothing.
+- The gap may be 1/128 of the chord along each parameter (`MERGE`). It goes into `delta`, the term that already held a procedural face's net, so it is charged twice per triangle out of the chord asked. No tolerance changed.
+- This is how the jumps agreed for this step are charged. The jumps of both first partials at every knot line a cell crosses, and at the crossings of a `u` and a `v` line, are part of the difference between the two nets, which is bounded at every parameter and not line by line.
+- The normal's turn is charged under an angle bound: the bound on the gap's first partials bounds how far the merged net's normal leans from the face's (`tilt`), and it is added at both ends of each side. A net that leans by over 0.05 rad (`MAX_TILT`) is not merged, and where the merged net has no proof of its turning rate (beside a pole) the face's own is read.
+- A knot line the surface really bends at cannot be merged within the gap. It stays a knot line, and a crease, as before.
+- An edge's own cubic is merged the same way before step A's `across` looks at its knots.
+- One grid per face is built and shared by the face and its edges (`Grids`). Each edge built its own before.
+
+**Second partials** (scx-nurbs-surface `seconds.rs` `second_partials_most`). `partials_over` sums intervals coordinate by coordinate, so over a long box of a rational piece its bound is many times the surface's own. The new bound restricts the piece to the box, takes off the affine function of the box's corners, and combines the quotient's terms as vectors with their slopes. What cancels then does, to second order in the box's size. `Grid::tight` halves the part of a span that sets its largest value until the lattice side is within 0.85 of what a value reached allows, with at most 48 cuts.
+
+**Meshes.** The 513 bodies of PF725's corpora (without `1213-round-end-*`, for its length), main 7456151aa against B. "Out of time" is 120 s. An ok mesh passes every check of the mesh oracle. No body is wrong on either side, and none goes from ok to refused, out of time or wrong.
+
+| Run | Main: ok / refused / out of time | B | Changed meshes | Triangles of those ok on both, main | B | Bodies with more |
+|---|---|---|---|---|---|---|
+| chord 0.005 of the diagonal | 499 / 9 / 0 | 499 / 9 / 0 | 90 | 1,408,218 | 143,760 | 0 |
+| chord 0.02 | 493 / 15 / 0 | 493 / 15 / 0 | 87 | 828,324 | 81,166 | 0 |
+| chord 0.002 | 501 / 7 / 0 | 501 / 7 / 0 | 92 | 1,847,726 | 260,928 | 0 |
+| 0.005, angle 0.35 | 472 / 33 / 3 | 485 / 23 / 0 | 91 | 31,204,808 | 6,608,112 | 3, by 1.2% at most |
+| 0.02, angle 0.2 | 468 / 38 / 2 | 484 / 24 / 0 | 76 | 37,757,410 | 13,126,536 | 4 |
+| 0.005, least angle 0.35 | 456 / 11 / 41 | 476 / 11 / 21 | 84 | 1,399,668 | 754,162 | 1, by 0.8% |
+| 0.02, least angle 0.2 | 468 / 16 / 24 | 485 / 16 / 7 | 87 | 988,642 | 412,272 | 1, by 0.8% |
+
+Five more bodies do not read, on both. In the fifth run, `18823-chamfer-slot-wall-edge-running-on-into-a-round#3` has 15% more triangles (320,852 to 368,320), because the tilt is charged against a small angle. The other three have at most 0.2% more. The last two runs count the changed bodies with those that come in from out of time.
+
+**True deviation**, over the 92 meshes that change at any of the three chords. The measure is step A's. The distance to the surface is searched from 24 starts where one start gives over 0.9 of the chord: a single start beside the seam of a closed face can stop on the wrong side of it, and read 2.3 for a triangle that is 0.9 off. That happened at chord 0.002 on 15 bodies, on main's meshes as on B's. With the 24 starts none of the 15 is over 0.999 on either.
+
+| Over the chord asked | 0.005 | 0.02 | 0.002 |
+|---|---|---|---|
+| edges, largest | 0.9967 | 0.9961 | 1.0000 |
+| triangles, largest | 0.9967 | 0.9961 | 1.0000 |
+| bodies over 1 | 0 | 0 | 0 |
+| folds and other violations | 0 | 0 | 0 |
+
+At 0.02 three of the 92 are refused as a crossing, on both. The largest at 0.002 is 0.9999966 (`cov-fillet-section-curvature-pipe-on-plate-r2#3`), the same on main.
+
+**The bodies that were over 1.5 times solidcore's mesh.** The first nine are PF728's, the last five PF725's second part's. Chord 0.005 of the diagonal; instructions in millions, best of 3, one thread, the mesh alone (a run that only reads the body is taken off). "Before A" is main before step A for the nine and before PF725's second part for the five. "A" is main 7456151aa, with both. The pin is 08ddd4cd09. The last column is the larger true deviation over the chord.
+
+| Body | Triangles before A | A | B | pin | Instr before A | A | B | pin | Before A over pin | A over pin | B over pin | Deviation, B |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-and-boss-arc-together#3` | 7,334 | 608 | 270 | 272 | 275.9 | 267.8 | 32.3 | 47.9 | 5.8 | 5.6 | 0.67 | 0.967 |
+| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12` | 7,322 | 1,082 | 642 | 446 | 266.5 | 247.7 | 40.1 | 30.5 | 8.7 | 8.1 | 1.31 | 0.989 |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` | 1,754 | 1,640 | 190 | 222 | 461.0 | 458.9 | 9.5 | 17.6 | 26.2 | 26.0 | 0.54 | 0.880 |
+| `324-fillet-over-hole-cut-by-overlong-cylinder#3` | 3,858 | 836 | 196 | 220 | 358.3 | 150.8 | 11.4 | 12.2 | 29.3 | 12.3 | 0.93 | 0.997 |
+| `3779-chamfer-all-spline-spans#3` | 10,804 | 10,868 | 876 | 240 | 1,021.9 | 1,001.2 | 58.5 | 31.1 | 32.8 | 32.2 | 1.88 | 0.482 |
+| `every-block-cylinder-crease-concave-arc-r2#3` | 7,118 | 1,074 | 358 | 226 | 516.3 | 285.0 | 15.7 | 13.4 | 38.7 | 21.3 | 1.17 | 0.973 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 13,044 | 10,734 | 3,194 | 370 | 3,120.9 | 3,042.3 | 255.2 | 62.5 | 50.0 | 48.7 | 4.09 | 0.281 |
+| `1207-fillet-concave-arc-at-boss#3` | 10,900 | 916 | 282 | 190 | 1,269.8 | 449.3 | 22.1 | 16.4 | 77.6 | 27.4 | 1.35 | 0.967 |
+| `3779-fillet-all-spline-spans#3` | 39,874 | 37,506 | 2,628 | 518 | 7,341.1 | 6,822.3 | 150.7 | 53.0 | 138.4 | 128.6 | 2.84 | 0.482 |
+| `14755-round-between-cone-and-plane-chamfers#0` | 6,974 | 6,182 | 326 | 162 | 6,337.5 | 14,743.2 | 41.5 | 12.9 | 490.7 | 1,141.6 | 3.21 | 0.946 |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 39,950 | 35,518 | 166 | 150 | 8,630.6 | 10,168.6 | 22.7 | 12.1 | 716.1 | 843.6 | 1.89 | 0.848 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 33,902 | 28,250 | 462 | 266 | 13,446.5 | 15,538.0 | 43.0 | 18.6 | 723.4 | 835.9 | 2.31 | 0.973 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 8,068 | 7,954 | 382 | 270 | 1,891.1 | 2,070.4 | 32.6 | 23.9 | 79.2 | 86.7 | 1.37 | 0.967 |
+| `report-drafted-peg-front-round-r2#3` | 3,422 | 3,452 | 572 | 210 | 384.7 | 635.1 | 25.4 | 13.6 | 28.2 | 46.5 | 1.86 | 0.906 |
+
+Seven of the fourteen are within 1.5 times the pin and seven are not. They have an entry in docs/13. What is left there:
+
+- `cov-fillet`, both `3779` and the peg: triangles. The lattice has one side length in both directions, set by the worse one, and these faces are long and thin. That is cause (4), step C.
+- `14755`, `every-fillet-after` and `crease-top-edge-after-arc-round`: the merge itself, 43%, 54% and 54% of the mesh in a profile of 110 to 210 samples each.
+
+**Cost of the rest** (same measure, main 7456151aa against B).
+
+| Bodies | Main | B | |
+|---|---|---|---|
+| 90 whose mesh changes | 475.86G | 7.03G | none dearer, the nearest 0.984 |
+| 409 whose mesh does not | 3.254G | 3.204G | median +0.05%, one over +0.5% |
+| 9 refused | 102.2M | 102.4M | median +0.16%, at most +0.25% |
+
+The one is `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.005_convex_round`, +0.8% (389,067 to 392,156).
+
+**Tests and groups** (instructions, best of 3, one pinned core, main 365ed9321 against the branch).
+
+| | Main | Branch | |
+|---|---|---|---|
+| scx-nurbs, the tests both have | 108,901,396,698 | 108,901,388,453 | 0.00% |
+| scx-nurbs-surface, the same | 533,967,076,864 | 533,965,977,487 | 0.00% |
+| scx-tess, the same | 194,900,615,707 | 137,465,714,209 | -29.5% |
+| t_mesh | 110,865,051,885 | 110,865,983,212 | 0.00% |
+| t_slice | 193,807,340,479 | 191,775,199,225 | -1.0% |
+| t_blend_replay | 893,962,584,403 | 893,998,129,938 | 0.00% |
+| t_fillets | 2,331,613,219,610 | 2,380,365,922,187 | +2.1%, the new test; 0.00% without its 48.71G |
+
+**Tests.** `t_fillets::deviation::fillets_mesh_within_their_chord_across_merged_knots` builds PF728's nine bodies and measures every edge and triangle against the body's own curves and surfaces, not the merged ones. It also runs the mesh oracle and caps each body's triangles. The largest deviation is 0.9966 of the chord. The five bodies of PF725's second part are not in it. New unit tests, with the bounds checked against dense samples: four in scx-nurbs `coarse.rs`, five in scx-nurbs-surface (two in `edit.rs`, three in `seconds.rs`).
+
+**Ledger.** The pin has no function that merges a net's spans before meshing, so no row changes.
+
+**Left.** Step C (a lattice with a side for each direction), and PF852 (meshing only the triangles round a fold again).
+
 ## PF560 as built (12-03)
 
 Builder PF560, branch `pf560`. PF725 part 1 left 8 bodies of the fillets and `blend_replay` corpora refused over their face boundaries. Four now mesh, right. Four stay refused, rightly: three were wrong bodies, and one has a fault in its blend.

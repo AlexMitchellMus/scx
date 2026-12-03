@@ -502,7 +502,8 @@ mod tests {
     }
 
     /// Chords that cross: of edges that cross, a common point is found, so no search for a
-    /// distance between them is made; of edges that do not, none is.
+    /// distance between them is made and the face has no mend; of edges that do not, none is.
+    /// Either way round.
     #[test]
     fn a_crossing_of_edges_is_told_from_one_of_chords() {
         for (text, cross) in [
@@ -528,13 +529,24 @@ mod tests {
                 let Some(plane) = plane_of(face) else {
                     continue;
                 };
-                let s = segments(&b, &on, &line_of, face, plane).unwrap();
+                let mut s = segments(&b, &on, &line_of, face, plane).unwrap();
+                let before = seen;
                 for [i, j] in close(&s, zone.mm()) {
-                    let (p, q) = (s.get(i).unwrap(), s.get(j).unwrap());
-                    let Some(at) = crossing(p, q) else { continue };
-                    seen += 1;
-                    assert_eq!(near(p, q, at, zone), cross);
-                    assert_eq!(apart(p, q, zone, &Stop::new()).unwrap(), !cross);
+                    for [i, j] in [[i, j], [j, i]] {
+                        let (p, q) = (s.get(i).unwrap(), s.get(j).unwrap());
+                        let Some(at) = crossing(p, q) else { continue };
+                        seen += 1;
+                        assert_eq!(near(p, q, at, zone), cross);
+                        assert_eq!(apart(p, q, zone, &Stop::new()).unwrap(), !cross);
+                    }
+                }
+                if seen > before {
+                    for _ in 0..2 {
+                        let n = b.vertices().len();
+                        let cuts = faults(&s, &on.0, n, zone, &Stop::new()).unwrap();
+                        assert_eq!(cuts.is_none(), cross);
+                        s.reverse();
+                    }
                 }
             }
             assert!(seen > 0);

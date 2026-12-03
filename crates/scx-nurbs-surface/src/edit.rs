@@ -26,7 +26,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
-use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsError};
+use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError};
 
 use crate::{Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -369,10 +369,36 @@ fn flip<P: Clone>(net: &Net<P>, axis: ParamAxis) -> Net<P> {
     }
 }
 
+impl NurbsSurface<3> {
+    /// This surface with runs of its cubic spans along `axis` merged, where the merged surface
+    /// stays within `tolerance` of this one at every parameter
+    /// ([`CompatibleCurves::coarsened`]): `None` where `axis` is not cubic or no two spans merge.
+    /// Over the same domain; no period is recorded.
+    #[must_use]
+    pub fn coarsened(&self, axis: ParamAxis, tolerance: f64) -> Option<Coarse<Self>> {
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        if self.degree(axis) != 3 || self.knot_vector(axis).span_count() < 2 {
+            return None;
+        }
+        let lines = self.lines(axis).ok()?;
+        let c = lines.coarsened(Some(self.knot_vector(other)), tolerance)?;
+        Some(Coarse {
+            shape: self.with_lines(axis, c.shape).ok()?,
+            gap: c.gap,
+            slope: c.slope,
+            across: c.across,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use scx_num::error::ErrorKind;
+    use scx_num::fmath;
     use scx_num::hash::Rng;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::KnotVector;
@@ -818,5 +844,163 @@ mod tests {
             })
         );
         assert!(s.elevate(ParamAxis::V, 1).is_ok());
+    }
+
+    /// A net of 40 uneven spans each way with triple knots: in `u` and then in `v` the Hermite
+    /// cubics of a smooth homogeneous surface, whose derivative along `u` jumps by `corner` at
+    /// the 13th break of `u`.
+    fn marched(rational: bool, corner: f64) -> NurbsSurface<3> {
+        // The surface's value, and its partials by `u`, `v` and both.
+        let at = |u: f64, v: f64, past: bool| -> [[f64; 4]; 4] {
+            let (cu, su) = (fmath::cos(u), fmath::sin(u));
+            let (cv, sv) = (fmath::cos(v), fmath::sin(v));
+            let tilt = if past { corner } else { 0.0 };
+            let bend = if rational { 0.2 } else { 0.0 };
+            let w = [
+                1.0 + bend * su * cv,
+                bend * cu * cv,
+                -bend * su * sv,
+                -bend * cu * sv,
+            ];
+            let p = [
+                [5.0 * cu, 5.0 * su, 3.0 * sv + u],
+                [-5.0 * su, 5.0 * cu, 1.0 + tilt],
+                [0.0, 0.0, 3.0 * cv],
+                [0.0; 3],
+            ];
+            let by = |k: usize| -> [f64; 4] {
+                [
+                    p[0][k] * w[0],
+                    p[1][k] * w[0] + p[0][k] * w[1],
+                    p[2][k] * w[0] + p[0][k] * w[2],
+                    p[3][k] * w[0] + p[1][k] * w[2] + p[2][k] * w[1] + p[0][k] * w[3],
+                ]
+            };
+            let xyz = [by(0), by(1), by(2)];
+            core::array::from_fn(|d| [xyz[0][d], xyz[1][d], xyz[2][d], w[d]])
+        };
+        let mut rng = Rng::new(3);
+        let mut breaks = || {
+            let mut out = vec![0.0];
+            for i in 0..40 {
+                let step = if i % 11 == 5 {
+                    1e-7
+                } else {
+                    0.3 + rng.next_f64()
+                };
+                out.push(out[i] + step);
+            }
+            let end = out[40];
+            out.iter().map(|t| 1.5 * t / end).collect::<Vec<f64>>()
+        };
+        let (us, vs) = (breaks(), breaks());
+        let knots = |b: &[f64]| {
+            let inner = b.iter().flat_map(|&t| [t; 3]);
+            let k: Vec<f64> = [b[0]].into_iter().chain(inner).chain([b[40]]).collect();
+            KnotVector::new(3, k).unwrap()
+        };
+        // Bezier point `i` of the line: its break, and a third of the step to the next or last.
+        let place = |b: &[f64], i: usize| -> (usize, f64) {
+            let k = (i + 1) / 3;
+            match i % 3 {
+                0 => (k, 0.0),
+                1 => (i / 3, (b[i / 3 + 1] - b[i / 3]) / 3.0),
+                _ => (k, (b[k - 1] - b[k]) / 3.0),
+            }
+        };
+        let mut points = Vec::new();
+        for i in 0..=120 {
+            let (a, h) = place(&us, i);
+            for j in 0..=120 {
+                let (b, k) = place(&vs, j);
+                let d = at(us[a], vs[b], a == 13 && i % 3 == 1);
+                points.push(core::array::from_fn::<f64, 4, _>(|c| {
+                    d[0][c] + h * d[1][c] + k * d[2][c] + h * k * d[3][c]
+                }));
+            }
+        }
+        let xyz = points
+            .iter()
+            .map(|p| [p[0] / p[3], p[1] / p[3], p[2] / p[3]]);
+        let net = Net::new(121, 121, xyz.collect()).unwrap();
+        let w =
+            rational.then(|| Net::new(121, 121, points.iter().map(|p| p[3]).collect()).unwrap());
+        NurbsSurface::new(knots(&us), knots(&vs), net, w).unwrap()
+    }
+
+    /// The largest distance between `a` and `b`, and between their first partials along each
+    /// axis, at the same parameters: at every pair of breaks of `a` and inside every piece, from
+    /// all four sides.
+    fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> [f64; 3] {
+        const SIDES: [Approach; 2] = [Approach::Above, Approach::Below];
+        let at = |axis| -> Vec<f64> {
+            let b: Vec<f64> = a.knot_vector(axis).breakpoints().map(|(k, _)| k).collect();
+            let mid = b
+                .windows(2)
+                .flat_map(|w| [0.21, 0.5].map(|s| w[0] + s * (w[1] - w[0])));
+            b.iter().copied().chain(mid).collect()
+        };
+        let (us, vs) = (at(ParamAxis::U), at(ParamAxis::V));
+        let mut most = [0.0_f64; 3];
+        for &u in &us {
+            for &v in &vs {
+                for side in [0, 1, 2, 3].map(|i| [SIDES[i % 2], SIDES[i / 2]]) {
+                    let (p, q) = (a.jet::<1>([u, v], side), b.jet::<1>([u, v], side));
+                    let (p, q) = (p.unwrap(), q.unwrap());
+                    for (m, (i, j)) in most.iter_mut().zip([(0, 0), (1, 0), (0, 1)]) {
+                        let (p, q) = (p.get(i, j).unwrap(), q.get(i, j).unwrap());
+                        let d: f64 = p.iter().zip(q).map(|(p, q)| (p - q) * (p - q)).sum();
+                        *m = m.max(d.sqrt());
+                    }
+                }
+            }
+        }
+        most
+    }
+
+    /// Merged along `u`, along `v` and along both, a surface is as near as the bounds say at
+    /// every parameter, on the knot lines of both and where they cross too.
+    #[test]
+    fn a_merged_surface_is_as_near_as_it_says() {
+        for rational in [false, true] {
+            let s = marched(rational, 0.0);
+            for tolerance in [1e-2, 1e-4] {
+                let by_u = s.coarsened(ParamAxis::U, tolerance).unwrap();
+                let by_v = s.coarsened(ParamAxis::V, tolerance).unwrap();
+                let both = by_u.shape.coarsened(ParamAxis::V, tolerance).unwrap();
+                let total = [
+                    by_u.gap + both.gap,
+                    by_u.slope + both.across,
+                    by_u.across + both.slope,
+                ];
+                for (m, bound) in [
+                    (&by_u.shape, [by_u.gap, by_u.slope, by_u.across]),
+                    (&by_v.shape, [by_v.gap, by_v.across, by_v.slope]),
+                    (&both.shape, total),
+                ] {
+                    let got = apart(&s, m);
+                    assert!(
+                        got.iter().zip(bound).all(|(g, b)| *g <= b),
+                        "{got:?} {bound:?}"
+                    );
+                    assert!(bound[0] <= 2.0 * tolerance);
+                }
+                for axis in AXES {
+                    let spans = both.shape.knot_vector(axis).span_count();
+                    assert!(spans <= 8, "{spans}");
+                }
+            }
+        }
+    }
+
+    /// A crease along a knot line of `u` stays while the lines beside it and across it go.
+    #[test]
+    fn a_crease_stays_a_knot_line() {
+        let s = marched(true, 0.5);
+        let crease = s.knot_vector(ParamAxis::U).breakpoints().nth(13).unwrap();
+        let m = s.coarsened(ParamAxis::U, 1e-4).unwrap().shape;
+        let knots = m.knot_vector(ParamAxis::U);
+        assert!(knots.breakpoints().any(|k| k == crease));
+        assert!(knots.span_count() <= 12);
     }
 }

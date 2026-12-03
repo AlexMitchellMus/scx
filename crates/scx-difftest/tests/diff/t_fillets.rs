@@ -28,6 +28,8 @@
 //! it ranks below a certified build, so a certified call turning Sampled fails too. `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
 //! goes to `fillets_outcomes.txt` in the test's temporary directory.
 //!
+//! **Meshes** ([`deviation`]): nine of the bodies it builds, each meshed within its chord.
+//!
 //! **Transformed variants** (research 74 MR1, ignored: the slow tier). Every call scx builds,
 //! again on its body moved, mirrored, scaled and taken far out, its lengths scaled with the
 //! map and its picks read on the untransformed body (a transform keeps every id): the result
@@ -68,6 +70,7 @@ use solidcore_ops as ops;
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
 
+mod deviation;
 mod forward;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
@@ -295,19 +298,22 @@ fn chosen(name: &str) -> bool {
 }
 
 fn calls() -> Vec<Call> {
+    calls_of(chosen)
+}
+
+/// The calls of the cases whose names (their files' too) `want` takes.
+fn calls_of(want: impl Fn(&str) -> bool) -> Vec<Call> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(corpus())
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter(|p| p.file_stem().is_some_and(|x| want(&x.to_string_lossy())))
         .collect();
     paths.sort();
     let mut out = Vec::new();
     for p in paths {
         let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let name = case["case"].as_str().unwrap().to_owned();
-        if !chosen(&name) {
-            continue;
-        }
         let recs = records(&case);
         let mut source: BTreeMap<String, String> =
             recs.keys().map(|k| (k.clone(), k.clone())).collect();
@@ -681,35 +687,37 @@ fn landed(e: &InsertError) -> Land {
 }
 
 fn scx_run(c: &Call) -> Land {
-    let o = match open(&c.record) {
-        Ok(o) => o,
-        Err(w) => return Land::Input(w),
-    };
-    let (asks, opts) = match asks(c, &o) {
-        Ok(x) => x,
-        Err(l) => return l,
-    };
+    let land = scx_built(c, |body, work, asks, cx| {
+        let contract = scx_check::contract(&body, cx, scx_check::Contacts::Refused)
+            .map(|_| ())
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|()| forward::check(&body, one_size(asks), ZONE_DEFAULT));
+        Land::Built {
+            volume: scx_volume(&body),
+            contract,
+            work,
+            owed: sampled::owed(&body),
+        }
+    });
+    land.unwrap_or_else(|l| l)
+}
+
+/// What `read` makes of the body scx builds of `c`, the work it took and the call's asks, or how
+/// the call lands without a body.
+fn scx_built<T>(
+    c: &Call,
+    read: impl FnOnce(Brep, u64, &[BlendAsk], &mut Cx) -> T,
+) -> Result<T, Land> {
+    let o = open(&c.record).map_err(Land::Input)?;
+    let (asks, opts) = asks(c, &o)?;
     let doc = Document::default();
     let settings = Settings::new().with_budget(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match scx_blend::blend_with(&o.body, &asks, &opts, &mut cx) {
-        Ok(b) => {
-            let work = b.done.report.work;
-            let body = b.done.body;
-            let contract = scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused)
-                .map(|_| ())
-                .map_err(|e| format!("{e:?}"))
-                .and_then(|()| forward::check(&body, one_size(&asks), ZONE_DEFAULT));
-            Land::Built {
-                volume: scx_volume(&body),
-                contract,
-                work,
-                owed: sampled::owed(&body),
-            }
-        }
-        Err(e) => landed(&e),
+        Ok(b) => Ok(read(b.done.body, b.done.report.work, &asks, &mut cx)),
+        Err(e) => Err(landed(&e)),
     }
 }
 
