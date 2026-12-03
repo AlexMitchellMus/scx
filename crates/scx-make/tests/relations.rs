@@ -17,6 +17,7 @@
     clippy::panic
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{Motion, Span, Turn, extrude, revolve, sweep_solid};
@@ -154,21 +155,31 @@ fn constructions(maps: &[Map], sweep: &mut Sweep) {
                 &region(s, 0.0),
                 &frame_under(m)?,
                 Span::new(mm(-s), mm(4.0 * s)),
-                &doc(),
+                &mut PlainCx::new().cx(&doc()),
             )
             .map(|x| x.body)
             .map_err(|e| format!("{e:?}"))
         }),
         ("revolve", |m| {
-            revolve(&region(m.scale, 3.0), &frame_under(m)?, Turn::Full, &doc())
-                .map(|x| x.body)
-                .map_err(|e| format!("{e:?}"))
+            revolve(
+                &region(m.scale, 3.0),
+                &frame_under(m)?,
+                Turn::Full,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .map(|x| x.body)
+            .map_err(|e| format!("{e:?}"))
         }),
         ("revolve part", |m| {
             let turn = Turn::Partial { from: 0.3, to: 2.5 };
-            revolve(&region(m.scale, 3.0), &frame_under(m)?, turn, &doc())
-                .map(|x| x.body)
-                .map_err(|e| format!("{e:?}"))
+            revolve(
+                &region(m.scale, 3.0),
+                &frame_under(m)?,
+                turn,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .map(|x| x.body)
+            .map_err(|e| format!("{e:?}"))
         }),
     ];
     for (name, build) in builds {

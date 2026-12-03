@@ -20,6 +20,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -79,13 +80,17 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&up(o), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn ball(o: [f64; 3], r: f64) -> Brep {
-    scx_make::sphere(&up(o), mm(r), &Document::default())
+    scx_make::sphere(&up(o), mm(r), &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body
 }
@@ -174,9 +179,14 @@ fn a_dome_on_a_flat_face_shelled_by_its_radius_stays_solid() {
 /// 2.5: the dome stays solid, the cavity is the cylinder's, radius 7.5 and height 15.
 #[test]
 fn a_small_dome_on_a_cylinder_stays_solid() {
-    let cyl = scx_make::cylinder(&up([0.0; 3]), mm(10.0), mm(20.0), &Document::default())
-        .unwrap()
-        .body;
+    let cyl = scx_make::cylinder(
+        &up([0.0; 3]),
+        mm(10.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     let body = op(&cyl, &ball([0.0, 0.0, 20.0], 2.0), BooleanOp::Union);
     let got = shelled("the cylinder", &body, &[], -2.5);
     assert_eq!(class(&got), Class::Solid);
@@ -269,7 +279,7 @@ fn thickened_closed_loft() -> Brep {
         None,
     )
     .unwrap();
-    let sheet = scx_make::nurbs_sheet(surface, None, &Document::default())
+    let sheet = scx_make::nurbs_sheet(surface, None, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body;
     // outside: a point above the loft's top, beyond its wall
@@ -356,9 +366,13 @@ fn a_drafted_box_with_rounded_edges_shells_open_at_its_bottom() {
         [2, 3, 7, 6],
         [3, 0, 4, 7],
     ];
-    let frustum = scx_make::polyhedron(&corners, &rings, &Document::default())
-        .unwrap()
-        .body;
+    let frustum = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     let slanted: Vec<EdgeId> = frustum
         .edges()
         .filter(|e| (e.start().point().z - e.end().point().z).abs() > 1.0)

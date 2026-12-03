@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -165,9 +166,15 @@ fn foot_tool(split: bool) -> Brep {
     )
     .unwrap();
     let region = Region::new(polygon(&foot(split)), vec![], doc().resolution()).unwrap();
-    sweep(&region, &frame, &rounded_square(), &PLAIN, &doc())
-        .unwrap()
-        .body
+    sweep(
+        &region,
+        &frame,
+        &rounded_square(),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// #22727: a profile with a run of collinear lines sweeps the same solid as the profile
@@ -183,7 +190,7 @@ fn a_run_of_collinear_profile_lines_sweeps_and_cuts_as_one_line() {
             Length::from_mm(41.5),
             Length::from_mm(35.0),
         ],
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
@@ -262,9 +269,15 @@ fn a_profile_with_holes_swept_round_a_closed_path_keeps_its_holes() {
     ];
     for (i, (outer, holes, area)) in profiles.into_iter().enumerate() {
         let region = Region::new(outer, holes, doc().resolution()).unwrap();
-        let body = sweep(&region, &frame, &rounded_rectangle(), &PLAIN, &doc())
-            .unwrap_or_else(|e| panic!("profile {i}: {e:?}"))
-            .body;
+        let body = sweep(
+            &region,
+            &frame,
+            &rounded_rectangle(),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("profile {i}: {e:?}"))
+        .body;
         assert_eq!(class(&body), Class::Solid, "profile {i}");
         close(&format!("profile {i}"), vol(&body), area * length);
     }

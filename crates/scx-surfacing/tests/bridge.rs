@@ -13,6 +13,7 @@
     clippy::disallowed_methods
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_make::{EndOrder, Made, SectionFrame};
@@ -130,7 +131,7 @@ fn a_g1_bridge_between_parallel_lines_is_their_plane() {
         ),
         order: EndOrder::G1,
     };
-    let out = boundary_patch(&[a, b], 0.0, 9, &doc()).unwrap();
+    let out = boundary_patch(&[a, b], 0.0, 9, &mut PlainCx::new().cx(&doc())).unwrap();
     for (u, w) in [(0.0, 0.0), (0.5, 0.25), (0.3, 0.9), (1.0, 1.0)] {
         let q = at(&out, u, w);
         near(q.z, 0.0, 1e-9);
@@ -175,7 +176,7 @@ fn a_g2_bridge_holds_the_tangent_and_curvature_of_a_circle_at_both_ends() {
         ],
         0.0,
         n,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     at_point(at(&out, 0.0, 0.5), 0.0, 4.0, 0.0, 1e-9);
@@ -217,21 +218,21 @@ fn a_patch_refuses_what_the_pin_refuses() {
     };
     let two = [line(0.0, EndOrder::G1), line(10.0, EndOrder::G1)];
     assert!(
-        boundary_patch(&two[..1], 0.0, 5, &doc())
+        boundary_patch(&two[..1], 0.0, 5, &mut PlainCx::new().cx(&doc()))
             .is_err_and(|e| e == BridgeError::BoundaryCount(1))
     );
     assert_eq!(
-        boundary_patch(&two, 0.0, 1, &doc()).unwrap_err(),
+        boundary_patch(&two, 0.0, 1, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::Samples(1)
     );
     for c in [4.0, -1.0, f64::NAN] {
         assert!(matches!(
-            boundary_patch(&two, c, 5, &doc()),
+            boundary_patch(&two, c, 5, &mut PlainCx::new().cx(&doc())),
             Err(BridgeError::Crown(_))
         ));
     }
     assert!(matches!(
-        boundary_patch(&two, 0.0, 6, &doc()),
+        boundary_patch(&two, 0.0, 6, &mut PlainCx::new().cx(&doc())),
         Err(BridgeError::StationCount {
             boundary: 0,
             count: 5,
@@ -241,13 +242,13 @@ fn a_patch_refuses_what_the_pin_refuses() {
     let mut nan = two.clone();
     nan[1].frames[2].p.x = f64::NAN;
     assert_eq!(
-        boundary_patch(&nan, 0.0, 5, &doc()).unwrap_err(),
+        boundary_patch(&nan, 0.0, 5, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::NotFinite { boundary: 1 }
     );
     let mut noleave = two.clone();
     noleave[0].frames[1].leave = v(0.0, 0.0, 0.0);
     assert_eq!(
-        boundary_patch(&noleave, 0.0, 5, &doc()).unwrap_err(),
+        boundary_patch(&noleave, 0.0, 5, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::NoLeave { boundary: 0 }
     );
     let point = Boundary {
@@ -261,7 +262,13 @@ fn a_patch_refuses_what_the_pin_refuses() {
         order: EndOrder::G0,
     };
     assert_eq!(
-        boundary_patch(&[two[0].clone(), point], 0.0, 5, &doc()).unwrap_err(),
+        boundary_patch(
+            &[two[0].clone(), point],
+            0.0,
+            5,
+            &mut PlainCx::new().cx(&doc())
+        )
+        .unwrap_err(),
         BridgeError::NoLength { boundary: 1 }
     );
     // three boundaries running on into one another: the pin's Gregory corner, refused by name
@@ -271,7 +278,13 @@ fn a_patch_refuses_what_the_pin_refuses() {
     };
     let (x, y, z) = (p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0), p(5.0, 8.0, 0.0));
     assert_eq!(
-        boundary_patch(&[tri(x, y), tri(y, z), tri(z, x)], 0.0, 5, &doc()).unwrap_err(),
+        boundary_patch(
+            &[tri(x, y), tri(y, z), tri(z, x)],
+            0.0,
+            5,
+            &mut PlainCx::new().cx(&doc())
+        )
+        .unwrap_err(),
         BridgeError::Unsupported(BridgeUnsupported::GregoryCorner { sides: 3 })
     );
     // and a loop that does not close
@@ -280,7 +293,7 @@ fn a_patch_refuses_what_the_pin_refuses() {
             &[tri(x, y), tri(y, z), tri(p(0.0, 5.0, 0.0), x)],
             0.0,
             5,
-            &doc()
+            &mut PlainCx::new().cx(&doc())
         ),
         Err(BridgeError::LoopGap { boundary: 1, .. })
     ));
@@ -301,7 +314,7 @@ fn a_loft_blend_passes_through_every_section() {
         &[sec(0.0), sec(3.0), sec(10.0)],
         [EndOrder::G0, EndOrder::G0],
         [0.0, 0.0],
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     for (u, y) in [(0.0, 0.0), (0.5, 3.0), (1.0, 10.0)] {
@@ -404,7 +417,7 @@ fn a_ruled_blend_between_two_edges_is_the_strip_between_them() {
         &side(&b, &eb, EndOrder::G0),
         [0.0, 0.0],
         9,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert!(!out.closed);
@@ -430,7 +443,7 @@ fn a_g1_blend_leaves_each_top_face_flat_and_meets_halfway() {
         &side(&b, &eb, EndOrder::G1),
         [0.0, 0.0],
         9,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     // symmetric in x and z about the middle (15, 7.5): every station is on the S-curve's centre
@@ -466,7 +479,7 @@ fn two_closed_rims_pair_corner_to_corner_whichever_way_they_run() {
             align: None,
             seam: None,
         };
-        let out = blend_between(&sa, &sb, [0.0, 0.0], 17, &doc()).unwrap();
+        let out = blend_between(&sa, &sb, [0.0, 0.0], 17, &mut PlainCx::new().cx(&doc())).unwrap();
         assert!(out.closed);
         // The tube has its sheet, one face with a seam: its area is the ruled strip between the
         // rims. Each side of the square moves by (20, 0, -5), so a side along x adds
@@ -497,13 +510,13 @@ fn a_blend_refuses_what_the_pin_refuses() {
     let sa = side(&a, &ea, EndOrder::G0);
     let sb = side(&b, &eb, EndOrder::G0);
     assert_eq!(
-        blend_between(&sa, &sb, [0.0, 0.0], 4, &doc()).unwrap_err(),
+        blend_between(&sa, &sb, [0.0, 0.0], 4, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::BetweenStations(4)
     );
     let mut bad = sb;
     bad.seam = Some(p(f64::NAN, 0.0, 0.0));
     assert_eq!(
-        blend_between(&sa, &bad, [0.0, 0.0], 9, &doc()).unwrap_err(),
+        blend_between(&sa, &bad, [0.0, 0.0], 9, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::AlignSeam
     );
     let closed = ChainSide {
@@ -514,7 +527,7 @@ fn a_blend_refuses_what_the_pin_refuses() {
         seam: None,
     };
     assert_eq!(
-        blend_between(&closed, &sb, [0.0, 0.0], 9, &doc()).unwrap_err(),
+        blend_between(&closed, &sb, [0.0, 0.0], 9, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::ClosedOpen
     );
 }
@@ -529,7 +542,7 @@ fn pts(points: &[(f64, f64, f64)]) -> BoundaryCurve {
 }
 
 fn surface(u: &[BoundaryCurve], w: &[BoundaryCurve]) -> Result<Made<FaceId>, BridgeError> {
-    let m = boundary_surface(u, w, &doc(), &mut Budget::unlimited(), &Stop::new())?;
+    let m = boundary_surface(u, w, &mut PlainCx::new().cx(&doc()))?;
     assert_eq!(m.faces.basis, None, "a G0 surface is proved");
     Ok(Made {
         body: m.body,
@@ -604,7 +617,13 @@ fn rectangle(x0: f64, x1: f64) -> Brep {
         Extent1d::new(0.0, x1 - x0).unwrap(),
         Extent1d::new(0.0, 6.0).unwrap(),
     ));
-    face(&Surface::Plane(plane), &bound, &doc()).unwrap().body
+    face(
+        &Surface::Plane(plane),
+        &bound,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 #[test]
@@ -654,7 +673,14 @@ fn a_blend_between_chains_along_several_faces_builds() {
         Box::leak(ca.into_boxed_slice()),
         Box::leak(cb.into_boxed_slice()),
     );
-    let out = blend_between(&side(&a, ca), &side(&b, cb), [0.0, 0.0], 25, &doc()).unwrap();
+    let out = blend_between(
+        &side(&a, ca),
+        &side(&b, cb),
+        [0.0, 0.0],
+        25,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert!(!out.closed);
     // The first boundary runs from the chain's start to its end, and meets its partner chain
     // station by station: the chains differ by (20, 16, 0).
@@ -804,7 +830,13 @@ fn flat(x0: f64, x1: f64, z: f64) -> Brep {
         Extent1d::new(0.0, x1 - x0).unwrap(),
         Extent1d::new(0.0, 6.0).unwrap(),
     ));
-    face(&Surface::Plane(plane), &bound, &doc()).unwrap().body
+    face(
+        &Surface::Plane(plane),
+        &bound,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// A quarter of a cylinder of radius `r` about the z axis, from `x` to `y` (angles 0 to
@@ -825,7 +857,13 @@ fn quarter(r: f64) -> Brep {
         Extent1d::new(0.0, core::f64::consts::FRAC_PI_2 * r).unwrap(),
         Extent1d::new(0.0, 6.0).unwrap(),
     ));
-    face(&Surface::Cylinder(cyl), &bound, &doc()).unwrap().body
+    face(
+        &Surface::Cylinder(cyl),
+        &bound,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 fn held(body: &Brep, at: Point3, order: EndOrder) -> BoundaryCurve {
@@ -843,7 +881,7 @@ fn held_surface(u: &[BoundaryCurve]) -> Made<FaceId> {
 }
 
 fn held_network(u: &[BoundaryCurve], w: &[BoundaryCurve]) -> Made<FaceId> {
-    let m = boundary_surface(u, w, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let m = boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap();
     assert_eq!(
         m.faces.basis.and_then(|b| b.owed()),
         Some(scx_num::cert::Owed::BoundaryContinuity)
@@ -939,27 +977,14 @@ fn a_held_loft_refuses_what_has_no_face_or_more_than_one() {
     let mut g1 = pts(&[(10.0, 0.0, 0.0), (10.0, 6.0, 0.0)]);
     g1.order = EndOrder::G1;
     assert_eq!(
-        boundary_surface(
-            &[g1, eb.clone()],
-            &[],
-            &doc(),
-            &mut Budget::unlimited(),
-            &Stop::new()
-        )
-        .unwrap_err(),
+        boundary_surface(&[g1, eb.clone()], &[], &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::NoFace { curve: 0 }
     );
     // An edge between two faces of a block.
     let blk = box_at(0.0, 0.0);
     let inner = held(&blk, p(10.0, 4.0, 6.0), EndOrder::G1);
     assert!(matches!(
-        boundary_surface(
-            &[inner, eb.clone()],
-            &[],
-            &doc(),
-            &mut Budget::unlimited(),
-            &Stop::new()
-        ),
+        boundary_surface(&[inner, eb.clone()], &[], &mut PlainCx::new().cx(&doc())),
         Err(BridgeError::Patch(scx_make::PatchError::Refused(
             scx_make::PatchRefusal::NotOpen { curve: 0 }
         )))
@@ -968,27 +993,14 @@ fn a_held_loft_refuses_what_has_no_face_or_more_than_one() {
     let mid = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
     let ends = || pts(&[(0.0, 20.0, 0.0), (6.0, 20.0, 0.0)]);
     assert_eq!(
-        boundary_surface(
-            &[ends(), mid, eb],
-            &[],
-            &doc(),
-            &mut Budget::unlimited(),
-            &Stop::new()
-        )
-        .unwrap_err(),
+        boundary_surface(&[ends(), mid, eb], &[], &mut PlainCx::new().cx(&doc())).unwrap_err(),
         BridgeError::InnerHeld { curve: 1 }
     );
     // G3 is not held.
     let g3 = held(&a, p(10.0, 3.0, 0.0), EndOrder::G3);
     let eb = held(&b, p(20.0, 3.0, 5.0), EndOrder::G0);
     assert!(matches!(
-        boundary_surface(
-            &[g3, eb],
-            &[],
-            &doc(),
-            &mut Budget::unlimited(),
-            &Stop::new()
-        ),
+        boundary_surface(&[g3, eb], &[], &mut PlainCx::new().cx(&doc())),
         Err(BridgeError::Patch(scx_make::PatchError::Unsupported(
             scx_make::PatchUnsupported::AcrossOrder
         )))
@@ -1104,7 +1116,7 @@ fn a_held_network_refuses_what_the_pin_refuses() {
     let ea = || held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
     let eb = || held(&b, p(20.0, 3.0, 5.0), EndOrder::G2);
     let run = |u: &[BoundaryCurve], w: &[BoundaryCurve]| {
-        boundary_surface(u, w, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap_err()
+        boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap_err()
     };
     let refused = |r| BridgeError::Patch(scx_make::PatchError::Refused(r));
     // A straight ramp across leaves the sheets at an angle.

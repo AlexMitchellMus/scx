@@ -22,7 +22,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -81,22 +81,35 @@ fn turned(o: [f64; 3], turn: f64) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&turned(o, 0.0), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &turned(o, 0.0),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The cylinder of radius `r` and height `h` on `o` about +Z, its seam at [`SEAM`] or `seam`.
 fn cylinder(o: [f64; 3], r: f64, h: f64, seam: f64) -> Brep {
-    scx_make::cylinder(&turned(o, seam), mm(r), mm(h), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &turned(o, seam),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn ball(r: f64) -> Brep {
-    scx_make::sphere(&turned([0.0; 3], 0.0), mm(r), &Document::default())
-        .unwrap()
-        .body
+    scx_make::sphere(
+        &turned([0.0; 3], 0.0),
+        mm(r),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Result<Brep, String> {
@@ -212,9 +225,7 @@ fn loft_through(at: Vec<(Vec<Segment>, f64)>) -> Brep {
     loft(
         &sections,
         &Loft::new(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body

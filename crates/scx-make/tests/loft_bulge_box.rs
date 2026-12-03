@@ -14,10 +14,11 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_bodyq::tight_box;
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Document, Entity};
 use scx_make::loft::{Loft, Section, loft};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -44,14 +45,7 @@ fn a_loft_wall_bulging_between_its_sections_is_boxed_to_the_bulge() {
             )
         })
         .collect();
-    let m = loft(
-        &sections,
-        &Loft::new(),
-        &doc,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    let m = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
     assert_eq!(m.faces.walls.len(), 1);
     let wall = m.body.face(m.faces.walls[0]).unwrap();
     // The face's points over its domain, densely.

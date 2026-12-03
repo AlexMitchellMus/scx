@@ -33,6 +33,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, CornerEvent, CornerRoute, InsertError, Size, blend_with,
@@ -54,7 +55,7 @@ fn p(x: f64, y: f64, z: f64) -> Point3 {
 }
 
 fn solid(corners: &[Point3], rings: &[&[usize]]) -> Brep {
-    scx_make::polyhedron(corners, rings, &Document::default())
+    scx_make::polyhedron(corners, rings, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body
 }

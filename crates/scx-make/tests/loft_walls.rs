@@ -22,6 +22,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceSide};
@@ -84,9 +85,7 @@ fn made(sections: &[Section]) -> Made<LoftFaces> {
     loft(
         sections,
         &Loft::new(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
 }
@@ -336,9 +335,7 @@ fn a_square_end_with_no_side_to_leave_to_is_refused() {
                 Section::new(level(dz), square(5.0, true)),
             ],
             &Loft::new().with_ends(LoftEnd::Square { weight: 1.0 }, LoftEnd::Free),
-            &Document::default(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
     };
     for dz in [0.5 * zone, -0.5 * zone, zone] {

@@ -22,6 +22,7 @@
     clippy::panic
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{block, cone, cylinder, sphere, torus};
@@ -192,9 +193,13 @@ fn assert_outcome(body: &Brep, truth: &Solid, what: &str) {
 #[test]
 fn a_block_survives_the_file() {
     for (k, f) in frames().iter().enumerate() {
-        let b = block(f, [mm(20.0), mm(10.0), mm(4.0)], &doc())
-            .unwrap()
-            .body;
+        let b = block(
+            f,
+            [mm(20.0), mm(10.0), mm(4.0)],
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
         let t = solid::block(20.0, 10.0, 4.0).unwrap();
         assert_outcome(&b, &t, &format!("block {k}"));
     }
@@ -203,7 +208,9 @@ fn a_block_survives_the_file() {
 #[test]
 fn a_cylinder_survives_the_file() {
     for (k, f) in frames().iter().enumerate() {
-        let b = cylinder(f, mm(6.0), mm(3.0), &doc()).unwrap().body;
+        let b = cylinder(f, mm(6.0), mm(3.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
         assert_outcome(
             &b,
             &solid::cylinder(6.0, 3.0).unwrap(),
@@ -215,7 +222,14 @@ fn a_cylinder_survives_the_file() {
 #[test]
 fn a_cone_survives_the_file() {
     for (k, f) in frames().iter().enumerate() {
-        let b = cone(f, [mm(7.0), mm(3.0)], mm(5.0), &doc()).unwrap().body;
+        let b = cone(
+            f,
+            [mm(7.0), mm(3.0)],
+            mm(5.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
         let t = solid::cone(7.0, 3.0, 5.0).unwrap();
         assert_outcome(&b, &t, &format!("cone {k}"));
     }
@@ -224,7 +238,9 @@ fn a_cone_survives_the_file() {
 #[test]
 fn a_sphere_survives_the_file() {
     for (k, f) in frames().iter().enumerate() {
-        let b = sphere(f, mm(5.0), &doc()).unwrap().body;
+        let b = sphere(f, mm(5.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
         assert_outcome(&b, &solid::sphere(5.0).unwrap(), &format!("sphere {k}"));
     }
 }
@@ -232,7 +248,9 @@ fn a_sphere_survives_the_file() {
 #[test]
 fn a_ring_torus_survives_the_file() {
     for (k, f) in frames().iter().enumerate() {
-        let b = torus(f, mm(8.0), mm(2.0), &doc()).unwrap().body;
+        let b = torus(f, mm(8.0), mm(2.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
         assert_outcome(&b, &solid::torus(8.0, 2.0).unwrap(), &format!("torus {k}"));
     }
 }

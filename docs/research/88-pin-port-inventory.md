@@ -9016,6 +9016,52 @@ Test binaries (106 of scx-blend and scx-offset, main vs branch): all within 0.5%
 
 **Checks.** fmt; clippy `-p scx-blend -p scx-offset --all-targets -D warnings`; nextest scx-blend and scx-offset 684 pass; the three difftest corpora through `case-cost.sh`; xtask lint; pin-ledger `--check`.
 
+## PF47 as built (12-03)
+
+Builder PF47/PF5, branch `pf4705`. The pin's #24205: a coil whose section has an edge on the axis (research 80 PM1-5-d). Main refused it as `ScrewFault::Axis`.
+
+**Built** (`scx-make` `screw.rs`). With no law offset, a profile in the axis's plane may touch the axis at a vertex or along a line. A vertex on the axis rises along it, and a line on it sweeps no face. The walls and caps beside it meet along one run of axis edges, cut at every height where a path or a cap's edge ends. The profile may touch in one run of vertices joined by lines on the axis. A second run, or an arc or circle that reaches the axis inside it, is still `ScrewFault::Axis`. `scx_paths::sweep_helix` gets the same through `screw`. No new error type and no Owed tag: nothing is Sampled.
+
+**Departures from the pin.** The pin's `on_axis` reads an end as on the axis within 16 eps; scx uses the resolution's zone, as the rest of the screw does. The pin also builds coils whose turns meet (the 4 x 2 rectangle at pitch 1.5), as a union. scx refuses every such coil (`ScrewFault::Coils`). Open, PF656.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op run less skip run, per op; main `94cb807f7`).
+
+| Built case (main refused each) | Pin op | Branch op | Ratio |
+|---|---|---|---|
+| rectangle, pitch 8, 3 turns | 2928.3M | 254.7M | 0.087 |
+| half (cut on the diagonal), 3 turns | 1303.9M | 26.9M | 0.021 |
+| triangle touching at a corner, 3 turns | 1277.1M | 254.2M | 0.199 |
+| rectangle, an eighth of a turn | 174.8M | 14.5M | 0.083 |
+| rectangle, 2.6 turns | 2258.8M | 224.6M | 0.099 |
+
+Both sides are dev builds at opt-level 2. The refused cases are release builds, 1000 ops:
+
+| Refused case | Main | Branch | Change |
+|---|---|---|---|
+| two runs on the axis | 2738 | 2585 | -5.6% |
+| circle touching the axis | 1554 | 1552 | -0.1% |
+| arc bulging to the axis | 2669 | 2623 | -1.7% |
+| rectangle on the axis with a law | 2144 | 2071 | -3.4% |
+| control: too few turns, clear of the axis | 2152 | 2057 | -4.4% |
+| control: pitch 0, refused before any changed code | 356 | 361 | +5 instructions (+1.4%) |
+
+The new check alone put the first four 0.7 to 19% over main. The reach loop paid for it: it made and dropped an error value for every segment and grew its list from empty, and now does neither. The pitch 0 control runs no changed line; the 5 instructions are presumably code generation.
+
+| Test binary (dev) | Main | Branch | Tests on both sides, main to branch |
+|---|---|---|---|
+| scx-make `screw` | 79.737G | 114.063G (2 new tests) | 79.737G to 79.744G, +0.008% |
+| scx-paths `helix` | 334.690G | 340.767G (1 new test) | 334.662G to 334.669G, +0.002% |
+
+Difftest corpora (release, `case-cost.sh`, 957 cases each side): booleans 6488.09G to 6488.07G, fillets 2805.59G to 2805.65G, blend_replay 195.78G both. No outcome changed, no refused case moved by 0.1%, and the largest rise of a built case is 0.2%.
+
+**Pin tests.** Ported: `a_section_with_an_edge_on_the_axis_builds_its_coil` (scx-make `screw`, same name) and the kernel's `a_coil_with_an_edge_on_the_axis_builds` (scx-paths `helix`, same name), each to its Pappus volume. Not portable: the first test's pitch 1.5 case (turns that meet, PF656; scx's refusal is tested) and the second's face names (`sweep_helix` names nothing). Added: `a_section_touching_the_axis_twice_or_inside_a_curve_is_refused`. The old refusal test's touching section now has a law, since without one it builds. Two gaps are in the coordinator's test-gaps list.
+
+**Checks.** fmt; clippy `-p scx-make -p scx-paths --all-targets -D warnings`; nextest scx-make and scx-paths 553 pass (9 skipped); xtask lint. The difftest `booleans_corpus_progress` fails on main and the branch alike (run before the last cost change, which moved no corpus outcome), on `sweeps/561-extrude-the-start-face-of-a-coil#6`: it builds Sampled (`NurbsEdgeFoot`) where the count file records truth+pin.
+
+**Ledger.** `sweep::screw::on_axis` ported.
+
+**PF5 (#23084, thicken on spline rims) not built.** Deferred as PF655. `sheets::certified_image` refuses a NURBS rim and a ruling line on a `Route::Defined` offset. Building it needs an edge on an iso line of a Defined offset imaged as that offset net's iso curve (the pin's `seams_onto_iso_curves`), and ruled walls on spline rims. No PF5 code or test moved.
+
 ## PF518 as built (12-03)
 
 NodeCraft N4b (research 90 §3). One trait, `scx_brep::op::Outcome`, beside `Done`: `body() -> &Brep`, `changes() -> Cow<'_, Changes>`, `into_body() -> Brep` (`where Self: Sized`, so `&dyn Outcome` and `Box<dyn Outcome>` work). Each family keeps its own type and typed records; the trait is one adapter over them.
@@ -9044,6 +9090,47 @@ No pin fix (a scx API row), so no pin tests to port. No behaviour change; no Owe
 | scx-frames lib | 476,270 | 476,021 | -0.05% |
 
 All within noise.
+## PF595 as built (12-03)
+
+NodeCraft N6 (research 90 §4): histories joined at a Boolean, so each change is tagged by the operand it came from. This adds two functions to scx-brep beside `Changes::then`, in `changes/join.rs`:
+- `Changes::of_operand(body, k)` makes a history's source. Every live entity is created, from itself in operand `k`. `Changes::made` would name each one `Free`.
+- `ha.join(&hb, boolean, &body, b)` reads `then(ha, boolean)` with B's `Operand(1, e)` origins and coincidences read through `hb`:
+  - `hb`'s operands keep their numbers.
+  - B's start-body entities become `Operand(b, ·)`.
+  - An offset is read as coming from its entity.
+  - A coincidence from B onto an entity new in the joined history joins that entity's origins (both tags). Onto an entity of A's start body, it stays a `Coincidence`.
+
+**Pin.** The pin's Boolean history is per call: `boolean_tagged` tags operands 0 and 1, and each face and edge reads back its set of (operand, index). scx's Boolean `Changes` already carry this. The pin's `issue_1462_boolean_attributes` is ported as lineage in `scx-boolean/src/tests/whole.rs`, so those tests are already covered. The pin composes nothing across calls, so `join` has no pin counterpart and no ledger row.
+
+**Design choices.**
+- *A plain operand number.* The function takes a plain operand number `b`, not a remap function. A graph numbers its leaves once with `of_operand`. A leaf starts from nothing, so `b` is read only when a history has a start body. (Coordinator 12-03.)
+- *What is new.* An entity is new when no origin names an entity of its own kind. An edge where the operands meet names the face of each operand that it lies on, so it is told apart from a carried edge, which names `Operand(k, Edge(·))`. A Boolean never makes a face from nothing.
+- *No `into_parts`.* `Done`'s fields are public.
+- *One join for two operands.* The n-ary join for `boolean_all`, `split_faces` and `imprint` tools is PF680.
+- `First`, `First::of`, `First::own` and `fate` in `changes/then.rs` become `pub(super)` so that `join` reuses `then`'s reading. `then` itself is unchanged.
+
+**Tests.** `scx-boolean/tests/join.rs`, 6 new; none removed. Each one traces every face to an operand face and checks that the two lie on the same plane:
+- a union (6 faces from A, 6 from B, 6 new edges each on both operands' faces);
+- a subtraction (6 from A, 3 from B);
+- an intersection (3 and 3);
+- coplanar union faces carrying both operands' tags (1 from A only, 1 from B only, 4 from both);
+- the chain `(A ∪ B) − C`, traced through both Booleans to leaves 0, 1 and 2 (6, 6 and 4 faces; 6 + 8 new edges; A's bored top still A's one face);
+- a join of two empty histories, which equals the Boolean's own `changes` for union, subtract and intersect.
+
+**Cost.** `join` is a function that only an app calls. No op path calls it, and the Boolean is unchanged.
+
+User instructions, one thread, on one core. The libs are the best of 3 runs; the difftest group is one run a side.
+
+| Run | main | PF595 | change |
+|---|---|---|---|
+| scx-brep lib, 105 tests | 9 106 414 593 | 9 106 357 322 | −0.001% |
+| scx-boolean lib, 174 tests | 32 909 846 310 | 32 909 383 318 | −0.001% |
+| difftest `t_booleans::`, 393 calls | 8 135 622 868 198 | 8 135 586 490 834 | −0.0004% |
+
+The cost of `join` itself was not measured.
+
+**Checks.** nextest of scx-brep and scx-boolean (758), clippy with `-D warnings` on both and on scx-difftest, and the lint pass. `booleans_corpus_progress` fails on both sides on one call, `sweeps/561-extrude-the-start-face-of-a-coil#6` (PF660, open on main). The outcome tables of the two sides are byte-identical over all 393 calls.
+
 ## LP3-CD as built (2026-12-03)
 
 Builder LP3-CD, branch `lp3cd`. It ports the pin's planar section entries (LP3-C) and the proved region bound (LP3-D). Each is composed from parts scx already has. No new tolerance is added.
@@ -9123,6 +9210,47 @@ Refusals: `SheetRegions` is new. The existing refusal paths are unchanged apart 
 - The difftest groups `t_slice` and `t_slice7` fail their work baselines on main and the branch alike (`s7-all-intersect-3-cubes` +16%, `s7-all-subtract-2-cubes` +11%). This is not from this branch.
 - `scx-boolean`'s `nurbs_faces_reach_their_stage` fails on main `ff91f4b3` as well as on this branch: the bicylinder and tpipe NURBS cases are refused `Unsupported(Nurbs)`. This is not from this branch.
 
+## LP1-NG4 as built (2026-12-03)
+
+**Scope.** The nine NG4 ledger rows: a round's end capped past the vertex where its rail runs out short of a side edge that dips away from it (#23675, the pin's `cap_end_whose_rail_misses_side_edge`).
+
+**Built.** `runout::crossing` reports a rail whose least distance to its support's edge `e_k` lies inside the edge, farther than the reach, as `Missed::Crest`. `geom::ready` keeps that end as `EndAt::Crest` where the round is exact, open, poleless and of fixed radius; a net, pole or varying-ball round refuses a cap, so there the rail runs out as on main, at main's cost. `geom::crest_at` measures the cap in `ready`, as soon as the rail crests and before the other rail is run on: the section at the rail's end `T` (in space only), its plane, `Q` (`e_k` ∩ plane) and `D` (section ∩ end face). It refuses `GeomError::Grazes` (`geom_grazes`, naming the radius below which the rail reaches the edge, the pin's `describe_end_edge_grazing_rail`) where `|Q−T|` or `|D−Q|` is within the rib reach. The width is tested before `D` is sought, and the section's stretch within the reach of `Q` is searched for `D` before the whole section, so a grazing cap is refused early. `Ctx::round_crest` builds the section from `D` to `T`, the end face's cut from the other rail's end to `D`, and the side rib (end face ∩ plane from `Q` to `D`). `Insert::add_crest` writes the `T→Q` line, the side edge and the cap face on the plane (`FaceEnd::Crest`).
+
+**Sampled.** The cut and the side rib are marched at a hundredth of the part's accuracy (`March`, `Ctx::crest_march`). They are tagged `Owed::CrestMarch` (record tag 52). The default march left 48.2 and 48.5 failing the cut, and the fit search then cost about 43G before refusing. PF526 owes a certified bound of the two ribs from their exact intersections.
+
+**Moved** (`t_blend_replay`, the pin's two `blend.rs` lobed-disc tests ported with their closed-form volume truth):
+
+| Case | Was | Now |
+|---|---|---|
+| bulge 47, 48, 48.05, 48.2, 48.3, 48.5, 49, 49.5 | unsupported `geom_run_out` | built, within 1e-11 to 1e-9 of the closed form |
+| 48.13 | unsupported `geom_run_out` | refused `geom_grazes`, as the pin |
+
+`cov-junction-boss-tilt-20-root-round#3` is unchanged: unsupported `geom_run_out`, at main's cost.
+
+**Open.**
+- 50 (smooth vertex): the pin builds the smooth end's cap; scx still runs out. `cap_end_whose_rail_misses_side_edge` stays partial.
+- 48.1 and 48.11: scx refuses `blend_too_large` after its fit search (about 43G). The pin builds them (about 4G).
+- 48.13 costs +0.26% over main (3.558G against 3.548G, op only): the exact first rail and the cap's measure, which main does not reach.
+- The pin's asserts on added-face counts and on 48.13's fit size are not ported (coord/test-gaps.md).
+
+**Cost** (instructions:u, release, one pinned core, best of 3, op only = op run minus disc-only run):
+
+| Case | Pin | Main | Branch | Branch/pin |
+|---|---|---|---|---|
+| 47 | 3.828G | 1.395G (unsupported) | 1.394G | 0.36x |
+| 49 | 2.117G | 2.196G (unsupported) | 2.770G | 1.31x |
+| 48.2 | 3.303G | 2.657G (unsupported) | 3.770G | 1.14x |
+| 48.3 | 2.978G | 2.385G (unsupported) | 3.634G | 1.22x |
+| 48.5 | 2.499G | 2.152G (unsupported) | 3.289G | 1.32x |
+| 49.5 | 2.332G | 1.404G (unsupported) | 1.882G | 0.81x |
+| 48.13 (refused) | 1.103G | 3.548G | 3.558G | +0.26% on main |
+| 48.1 / 48.11 (refused) | 4.04G / 4.10G built | 43.104G / 43.887G | 43.107G / 43.896G | equal (+0.01%, +0.02%) |
+| 50 (unsupported) | n/a | 0.636G | 0.636G | equal |
+
+Main to branch, measured before the cap's measure moved into `ready`: the `scx-blend` test binaries total 6616.70G both ways, none over 0.5%. `fillets_corpus_progress` is 3225.85G both ways. `blend_replay_progress` goes from 366.7G to 417.6G, because the crest cases now build and are checked.
+
+**Checks.** fmt; clippy (`scx-blend`, `scx-offset`, `scx-num`, `scx-record`, ± `scx-difftest`) `-D warnings`; nextest on the same crates (1206/1206 after merging main); the fillets and replay corpora blessed; `cargo xtask lint`; `pin-ledger --check` against 67f842e559.
+
 ## PF43/PF45 as built (12-03)
 
 Builder PF43/PF45, branch `pf4345`. Rows PF45 (#23956) and PF43 (#23920, #23106) from research 80 `PM1-5-c`. No kernel code changed: two fixes are already right in scx and their tests are moved; #23106 is deferred (PF645, PF646) with its tests ignored. New test file `scx-offset/tests/pin_move_pm1_5c.rs`.
@@ -9180,6 +9308,24 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
 
+## PF516 as built (12-03)
+
+Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx: &mut Cx<'_>` in place of `&Document`. No outcome changes. This is an idiom row, not a pin fix, so there is no pin PR and no pin test to port.
+
+**Moved.** One signature per op, no `&Document` pairs:
+- scx-make: `block`, `block_with_cavity`, `cone`, `cylinder`, `sphere`, `torus`, `extrude`, `revolve`, `revolve_sheet`, `prism`, `sheet`, `face`, `nurbs_sheet`, `nurbs_solid`, `polyhedron`, `radial`, `ruled`, `screw`, `sweep`, `loft_hull`, `loft_hull_to_point`, `Fillet::between`.
+- The same, with the budget and the stop folded into the context: `loft`, `loft_to_point`, `loft_guided`, `loft_rails`, `loft_rails_to_point`, `loft_rails_space`, `loft_spirals`, `sweep_two_rails`, `coons`, `coons_chamfer`, `gordon`, `gordon_across`, `loft_curves`, `loft_curves_across`, `n_sided`, `n_sided_tangent`, `n_sided_curvature`, `blend_edges`.
+- scx-taper `extrude`; scx-paths `sweep_helix`; scx-surfacing `boundary_patch`, `loft_blend`, `blend_between`, `boundary_surface`.
+- Not changed: `chain_side`, `fractions`, `placements`, `open_section_turns` (they make no body), the scx-testkit truth makers (a separate oracle, not scx-make), and the ops that already took `Cx`.
+
+**Stop.** Each maker polls `cx.stop` at its start, and the multi-region makers (`prism`, `sheet`, `polyhedron`) between regions. A stop is `MakeError::Stopped` (and `TaperError::Stopped`). Inner loops of the shared builders do not poll; the budgeted lofts and patches already did.
+
+**Budget.** A loft or patch charges a fresh `cx.budget()` per op, as the Boolean does. A maker that another maker calls (`loft_rails` from `loft_spirals`, `loft_curves` from `loft_curves_across`) shares the caller's budget through a private `_within` function, so the work counts are unchanged.
+
+**Callers.** Where the caller has a `Cx` it passes it. Callers that hold only a document, a budget and a stop (scx-blend `fill`/`mixed`, scx-repair `patch`) build one with `PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop)`; they read the work back through `PlainCx::metered` / `Cx::metered` (the loft and patch makers note it in the scratch), so work counts are unchanged. Giving those ops a `Cx` is the follow-up. `PlainCx` (scx-brep `op`) is the owned pieces for a caller with none, and `Cx::under` is a context under other settings. Tests and benches use `PlainCx::new().cx(&doc)`.
+
+**Cost.** Test binaries of the 21 touched crates (294 binaries), `instructions:u`, one P-core each, main vs branch: total 14965.43G vs 14965.53G (+0.001%); every crate within 0.01%, including scx-make 1254.27G vs 1254.24G and scx-taper `general` 1150.72G vs 1150.75G. Refused cases cost the same (a stop poll is one atomic load). No difftest group calls these makers differently. Checks: fmt; clippy --workspace and with scx-difftest, `-D warnings`, clean; nextest 2435 on the touched crates (one failure, the G2 work count, fixed by the metering above, then scx-blend/repair/paths/surfacing/make 1114 passed); `xtask lint` passes.
+
 ## PF543 as built (12-03)
 
 **Scope.** The gap LP1-NG5 left: the pin's window outline (#23151, two 9-point clamped cubic B-splines extruded along y, the front rim rounded r = 1 for `d` 0 to 0.2) stalled (`trace_stalled`, about 550 G instructions a case) or was undecided (`plan_trace_trace_undecided`) in scx's plan trace.
@@ -9196,4 +9342,19 @@ The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`)
 
 **Tests.** `extruded::tests`: `a_plane_across_the_sweep_cuts_the_generator_carried_along_it`, `the_plane_first_runs_the_cut_the_other_way`, `a_plane_past_the_sweep_meets_nothing_and_one_through_its_end_stays_general`, `a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion`. Pin tests: `nurb_of_an_extrusion_is_recognised` is covered by the ruled-net test; the pin has no unit test of the projection branch (goldens only, not portable: a recorded oracle harness), logged in test-gaps; the pin's parallel/coplanar tests cover branches not ported here (scx's `in_plane` and the general path).
 
-**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new.
+**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new. The cost of the built cases is open.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, the run with the op minus the run that skips it on each side, checks off; scx at the merge of main fc0691ab2, pin at 08ddd4cd09 through `solidcore-ops`). **Over the bar.** The pin's window is 4.4 to 4.9 times the pin turned and 21.9 times at `d = 0`; the bar is 1.5.
+
+| `d` | Pin op | scx, the pin's window | | scx, two cubics (scx's own form, no pin counterpart) |
+|---|---|---|---|---|
+| 0 | 14.37G | 314.52G | 21.9x | 131.74G |
+| 0.002 | 14.98G | 73.62G | 4.9x | 35.12G |
+| 0.02 | 14.99G | 73.62G | 4.9x | 35.11G |
+| 0.05 | 15.99G | 73.60G | 4.6x | 35.14G |
+| 0.1 | 15.65G | 73.65G | 4.7x | 35.13G |
+| 0.2 | 16.62G | 73.65G | 4.4x | 35.11G |
+
+At `d = 0` a sampled profile (taken before the merge of fc0691ab2) puts 43% in `geom::within` (the certified pcurve gap, `gap::pcurve_edge_gap`) and 41% under `blend::net::system_series` (power series of the NURBS wall). Turned, about 65% is `system_series`, called from the trace's march and knots and the net.
+
+Against main fc0691ab2, the fillets, blend_replay and booleans corpora (957 cases): no case that keeps its status costs more than 0.5% over main. `two_cubics#d0.02` goes from unsupported at 22.68G to built at 41.56G (1.83x). `010-part-bezier-window` falls from 0.306G to 0.073G, `1195-text-cut-into-plate` from 3.353G to 0.913G, `391-deboss-text-on-flange` from 0.507G to 0.280G.

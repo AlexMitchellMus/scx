@@ -39,6 +39,7 @@
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -396,21 +397,30 @@ fn build_scx(s: &Src) -> Result<Brep, String> {
     let e = |e: scx_make::MakeError| format!("{e:?}");
     Ok(match s {
         Src::Box { lo, size } => {
-            scx_make::block(&frame_at(*lo), size.map(mm), &d)
+            scx_make::block(&frame_at(*lo), size.map(mm), &mut PlainCx::new().cx(&d))
                 .map_err(e)?
                 .body
         }
         Src::Cyl { o, r, h } => {
-            scx_make::cylinder(&frame_at(*o), mm(*r), mm(*h), &d)
+            scx_make::cylinder(&frame_at(*o), mm(*r), mm(*h), &mut PlainCx::new().cx(&d))
                 .map_err(e)?
                 .body
         }
         Src::Cone { o, r0, r1, h } => {
-            scx_make::cone(&frame_at(*o), [mm(*r0), mm(*r1)], mm(*h), &d)
+            scx_make::cone(
+                &frame_at(*o),
+                [mm(*r0), mm(*r1)],
+                mm(*h),
+                &mut PlainCx::new().cx(&d),
+            )
+            .map_err(e)?
+            .body
+        }
+        Src::Sphere { c, r } => {
+            scx_make::sphere(&frame_at(*c), mm(*r), &mut PlainCx::new().cx(&d))
                 .map_err(e)?
                 .body
         }
-        Src::Sphere { c, r } => scx_make::sphere(&frame_at(*c), mm(*r), &d).map_err(e)?.body,
         Src::Op(a, op, b) => {
             let (a, b) = (build_scx(a)?, build_scx(b)?);
             with_cx(|cx| scx_boolean::boolean(&a, &b, *op, cx))
@@ -424,7 +434,7 @@ fn build_scx(s: &Src) -> Result<Brep, String> {
                 &region,
                 &frame_at([0.0; 3]),
                 scx_make::Span::new(mm(0.0), mm(*h)),
-                &d,
+                &mut PlainCx::new().cx(&d),
             )
             .map_err(e)?
             .body
@@ -473,7 +483,7 @@ fn build_scx(s: &Src) -> Result<Brep, String> {
         Src::Plate { l, h, r } => {
             let region = Region::new(plate_outline(*l, *h, *r), vec![], d.resolution())
                 .map_err(|e| format!("region {e:?}"))?;
-            scx_make::sheet(&[region], &frame_at([0.0; 3]), &d)
+            scx_make::sheet(&[region], &frame_at([0.0; 3]), &mut PlainCx::new().cx(&d))
                 .map_err(e)?
                 .body
         }

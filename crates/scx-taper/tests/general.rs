@@ -14,6 +14,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -73,7 +74,7 @@ fn taper(
         frame,
         Span::new(Length::from_mm(span[0]), Length::from_mm(span[1])),
         Taper::new(fmath::atan(t), Corner::Extend),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .map(|m| (m.body, m.faces))
 }

@@ -14,6 +14,7 @@
     clippy::needless_range_loop // bodies and steps are numbered alike
 )]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanOp, boolean};
@@ -48,9 +49,13 @@ fn blk(o: [f64; 3], s: [f64; 3]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::block(&f, s.map(Length::from_mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &f,
+        s.map(Length::from_mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> (Brep, Changes) {
@@ -217,7 +222,7 @@ fn a_step_with_roles_round_trips_every_kind_of_role() {
         &r,
         &frame(0.0),
         scx_make::Span::new(Length::from_mm(1.0), Length::from_mm(8.0)),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let f = &m.faces;

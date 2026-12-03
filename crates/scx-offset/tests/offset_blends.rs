@@ -27,6 +27,7 @@
 )]
 
 use core::f64::consts::FRAC_PI_4;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
@@ -65,9 +66,13 @@ fn g2() -> Section {
 
 /// The block with its top front edge blended at `R` with `section`.
 fn blended(section: Section) -> Brep {
-    let body = scx_make::block(&Frame::WORLD, [mm(10.0); 3], &Document::default())
-        .unwrap()
-        .body;
+    let body = scx_make::block(
+        &Frame::WORLD,
+        [mm(10.0); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     let q = Point3::new(5.0, 0.0, 10.0);
     let e = body
         .edges()

@@ -2,7 +2,8 @@
 //! The cone: a frustum on the frame's z axis from the base radius at `z = 0` to the top
 //! radius at its height, or a cone to an apex when one radius is zero.
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
+use scx_brep::op::Cx;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -45,8 +46,10 @@ pub fn cone(
     frame: &Frame,
     radii: [Length; 2],
     height: Length,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<ConeFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let floor = doc.resolution().zone();
     // A radius is zero exactly (an apex) or a size; zero is the exception the type allows.
     let radius = |dimension, r: Length| {
