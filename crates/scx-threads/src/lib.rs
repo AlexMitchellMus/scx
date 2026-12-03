@@ -18,6 +18,7 @@
 mod error;
 pub mod metric;
 pub(crate) mod num;
+pub mod trapezoidal;
 pub mod types;
 
 #[cfg(test)]

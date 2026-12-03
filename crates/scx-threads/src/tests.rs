@@ -14,3 +14,4 @@
 mod common;
 mod harness;
 mod metric;
+mod trapezoidal;

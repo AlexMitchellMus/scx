@@ -28,6 +28,12 @@ pub enum Quantity {
     CrestTolerance,
     /// A pitch diameter tolerance.
     PitchTolerance,
+    /// A number of the R40 series.
+    R40Number,
+    /// A fundamental deviation.
+    Deviation,
+    /// A minor diameter tolerance of a bolt.
+    MinorTolerance,
 }
 
 impl Quantity {
@@ -41,6 +47,9 @@ impl Quantity {
             Self::LimitInMillimetres => "a limit in millimetres",
             Self::CrestTolerance => "crest diameter tolerance",
             Self::PitchTolerance => "pitch diameter tolerance",
+            Self::R40Number => "R40 number",
+            Self::Deviation => "deviation",
+            Self::MinorTolerance => "minor diameter tolerance",
         }
     }
 }
@@ -65,6 +74,22 @@ pub enum Sought {
     ClassToleranceAtPitch,
     /// A diameter range of ISO 965-1's tables 4 and 5.
     Iso965DiameterRange,
+    /// A trapezoidal thread of a designation.
+    TrapezoidalDesignation,
+    /// A trapezoidal thread of ISO 2902's general plan with that diameter and pitch.
+    TrapezoidalPlanThread,
+    /// A pitch of ISO 2902's list.
+    Iso2902Pitch,
+    /// A tolerance grade of ISO 2903 (7, 8 or 9).
+    Iso2903Grade,
+    /// A diameter range of ISO 2903's tables.
+    Iso2903DiameterRange,
+    /// A pitch diameter tolerance that a free page gives for a range, pitch and grade.
+    PitchToleranceOnAFreePage,
+    /// The minor diameter tolerance of a bolt in position H (a bolt has none).
+    MinorToleranceInPositionH,
+    /// The minor diameter tolerance of a bolt that a free page gives for a range and position.
+    MinorToleranceOnAFreePage,
 }
 
 impl Sought {
@@ -82,6 +107,18 @@ impl Sought {
             }
             Self::ClassToleranceAtPitch => "ISO 965-1 tolerance of that class at this pitch",
             Self::Iso965DiameterRange => "diameter range of ISO 965-1",
+            Self::TrapezoidalDesignation => "trapezoidal thread of that designation",
+            Self::TrapezoidalPlanThread => "trapezoidal thread of ISO 2902's plan",
+            Self::Iso2902Pitch => "pitch of ISO 2902's list",
+            Self::Iso2903Grade => "tolerance grade of ISO 2903 (7, 8 or 9)",
+            Self::Iso2903DiameterRange => "diameter range of ISO 2903's tables",
+            Self::PitchToleranceOnAFreePage => {
+                "pitch diameter tolerance on any free page for this range, pitch and grade"
+            }
+            Self::MinorToleranceInPositionH => "minor diameter tolerance of the bolt in position H",
+            Self::MinorToleranceOnAFreePage => {
+                "minor diameter tolerance of the bolt on any free page for this range and position"
+            }
         }
     }
 }
@@ -108,6 +145,10 @@ pub enum Broken {
     DeviationFOffTable,
     /// The rule gives the deviation e only from pitch 1 mm.
     DeviationEBelow1,
+    /// The diameter is not a whole number of micrometres.
+    DiameterNotWholeMicrometres,
+    /// The diameter is outside the range the standard gives the class for.
+    DiameterOutsideClassRange,
 }
 
 impl Broken {
@@ -134,6 +175,12 @@ impl Broken {
                 "ISO 965-1 gives the deviation f only for the pitches of its table"
             }
             Self::DeviationEBelow1 => "the deviation e is not given by the rule below pitch 1 mm",
+            Self::DiameterNotWholeMicrometres => {
+                "the diameter is not a whole number of micrometres"
+            }
+            Self::DiameterOutsideClassRange => {
+                "the diameter is outside the range the standard gives the class for"
+            }
         }
     }
 }

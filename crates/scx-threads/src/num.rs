@@ -252,8 +252,7 @@ pub enum R40Tie {
     Larger,
     /// To the smaller number (`rule_iso2903.r40_index`: Python's `min` keeps the first of two equal distances). The
     /// value's square is compared with the product: x x > a b goes up. The trapezoidal family
-    /// (a later `LP2` row) takes it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// takes it.
     Smaller,
 }
 
