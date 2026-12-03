@@ -606,6 +606,23 @@ fn a_rolling_ball_law_zero_at_an_end_is_its_cone_to_the_corner() {
         vertex_at(&out, Point3::new(10.0, tip, 30.0));
         removes(&body, &out, removed);
     }
+    // the 10 mm block: the pin removes 2.82436 and 10.88665. The second law is the pin's
+    // cubic whose values lie on a line, so it is the cone of [0, 4]
+    let body = block();
+    let (e, from) = top_front(&body);
+    let cubic = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let greville = [0.0, 2.0 / 3.0, 2.0, 10.0 / 3.0, 4.0];
+    for (p, knots, values, end) in [
+        (1, &[0.0, 0.0, 1.0, 1.0][..], &[0.0, 2.0][..], 2.0_f64),
+        (3, &cubic[..], &greville[..], 4.0),
+    ] {
+        let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+        let law = EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, p, knots, &v, from);
+        let got = run(&body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
+        let k = end / 10.0;
+        let removed = envelope_area(k) * end * end * end / (3.0 * k);
+        removes(&body, &solid(got.done.body), removed);
+    }
 }
 
 /// A zero end on a curved edge: the top rim of a half disc, its supports a plane and a
@@ -734,7 +751,8 @@ fn a_law_zero_at_the_vertex_of_a_closed_rim_is_refused() {
 /// `(0, 0), (40, 0), (0, 20)`, 15 high, against a wall, its top front edge rounded by a
 /// cubic law of 8 spans from 13.5 at `x = 0` down to 0 at the wedge's tip, a corner of mixed
 /// convexity. The sections are circles between the perpendicular front and top, so the
-/// volume is the Gauss sum of `r^2 (1 - π/4)`.
+/// volume is the Gauss sum of `r^2 (1 - π/4)`, 776.925. The pin rolls a ball by the same
+/// law, which removes about 754.28: another surface, not built for a curved law.
 #[test]
 fn a_taper_closing_to_a_point_rounds_the_wedge() {
     let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);

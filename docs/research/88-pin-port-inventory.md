@@ -8918,7 +8918,7 @@ Two partial ledger rows finished: `isolated::core::blend::law_pinches` and `spli
 **law_pinches.** The pin refuses a blend law only when its radius is zero strictly inside (0, 1): a span all of whose control radii are zero, or a knot repeated so that the radius there is a zero control radius. A zero end radius is a law.
 - `scx_surface::blend::Law::new` takes values finite and not below zero, and refuses a piece of all zeros ([`LawError::Pinched`], `law_pinched`). The old `NotPositive` is `LawError::Value` (`law_value`: not finite, or below zero). A piece with a zero end only is zero only at that end (Bernstein convex hull, strictly positive inside).
 - `scx_blend::EdgeLaw::bspline` refuses a zero at an interior break (`SizeError::LawPinched`, `size_law_pinched`): the shared break value is zero exactly when the pin's controls there are all zero.
-- Every caller of a zero-end law: the trace reads `Law::range` over the edge and refuses a bottom not above zero (`SizeError::LawNotPositive`, `law_top`, `law_low`); `law_at_wedge` and the corner setback refuse a value not above zero; `exact::law_cone` needs `r > 0` at its seed; `station` reads a value only inside a traced run. So nothing builds on a zero. A zero-end law is therefore a typed trace refusal in scx where the pin builds the round; building it needs the trace to stop short of a zero end (open, PF535).
+- Every caller of a zero-end law: the trace reads `Law::range` over the edge and refuses a bottom not above zero (`SizeError::LawNotPositive`, `law_top`, `law_low`); `law_at_wedge` and the corner setback refuse a value not above zero; `exact::law_cone` needs `r > 0` at its seed; `station` reads a value only inside a traced run. So nothing built on a zero in LP3-E: a zero-end law was a typed trace refusal where the pin builds the round. PF535 has since built it (see "PF535 as built").
 - `blend_with` decides the zero end first (`EdgeLaw::zero_end`: the first value of the first piece or the last of the last), so the refusal costs what the refusal on main cost (the law's construction), not a trace.
 
 **solve_banded.** `scx_num::banded::solve_banded(size, band, rows, right, least_pivot)`: the pin's banded storage, a Doolittle LU over the band with no pivoting, every pivot checked at least `least_pivot` times the largest diagonal number and positive (the pin scales the system so that its `LU_TOL` test is this share; here the test is relative and nothing is scaled), typed `BandedError` (`banded_shape`, `banded_not_finite`, `banded_no_diagonal`, `banded_not_definite`). `size * band^2` work and `size * (2 band + 1)` storage.
@@ -8934,7 +8934,7 @@ Tests added: `scx_surface::blend::law` `a_zero_end_is_a_law_and_a_zero_piece_is_
 - Test binaries: scx-blend `law` as above; the other touched crates' tests ran green (scx-surface, scx-blend, scx-record, scx-num, and scx-num on wasm32-wasip1, exit 0).
 
 **Open.**
-- PF535: a zero-end law builds in the pin; scx refuses it by name. Needs the trace to march a run that ends short of the zero end (the way an open end is already marched to where the law stays above half its least value) and the station to take a zero offset at the vertex.
+- PF535, since built (see "PF535 as built"): a zero-end law builds in the pin; here it was refused by name.
 ## PF517 as built (12-03)
 
 NodeCraft N4a (research 90). `Featured<C>` was written four times (scx-prismatic, scx-gears,
@@ -9813,3 +9813,85 @@ Over the 969 cases of fillets, blend_replay and booleans (main to pf705, one run
 **Tests.** None added or removed: `SurfaceJets::jet` is already pinned to `Surface::jet` bit for bit (`scx-surface` `eval_tp`, `scx-nurbs-surface` `jets`). The Boolean count file does not change: all 393 rows land as recorded.
 
 **Checks.** On main 923875d47: `booleans_corpus_progress` unfiltered, nextest of scx-brep, scx-check and scx-make (842 passed), clippy on scx-brep, fmt, xtask lint.
+
+## PF535 as built (2026-12-03)
+
+Branch `pf535`. A variable round whose law is zero at an end of its chain builds; main refused every one as `SizeError::LawNotPositive`. The round closes to a point on the vertex.
+
+**What the pin does.** It refuses a law only where it is zero inside the edge (`law_pinches`). It builds a zero at the start, the end or both, and two or three rounds that all run to zero at one vertex.
+
+**Built.**
+- `trace.rs`: the march ends at the law's own zero end (`Law::zero_at`) with the existing `TraceEnd::Vanishes`. The other end is still held above half the law's least value. Near the zero end a rail's exit from its face is read by halves of what is left, until the foot is at the vertex to the tolerance.
+- `blend/net.rs` `apex_by_normals`: a section of a law with a zero end is read by the supports' unit normals, so the radius divides nothing. Other laws keep their old path.
+- `blend/exact.rs`: a linear rolling-ball law between planes is its exact cone, read from two stations inside the run. Its apex is the vertex.
+- `enclose.rs` `control_hull`: at a knot as often as the degree, the hull is that one row of control points. `gaps.rs` `image_over`: a line pcurve's constant coordinate is exact. With both, the check reads a collapsed side as its vertex.
+
+**Still refused, each by a typed cause.**
+- A zero inside a law (`LawPinched`), and a negative value, as before.
+- `LawNotPositive`: a zero end beside a round of some width (PF712; the pin builds it), under a `Section::Smooth` (PF710), and on a closed chain, whose ends are one vertex.
+- `ViaSetback` (`SizeNotRadius`): two rounds that run to zero at one vertex whose rails are not proved apart on a shared face. Their cones from the vertex must have no direction in common. The pin returns a body of no volume for [0,6,3] on two edges of a block.
+- `BlendError::RollingBallLaw`: a curved rolling-ball law, as for a positive one. The pin builds these.
+- `EndFaces`: a law steeper at the wedge's tip than its top face closes.
+
+**Two different rounds.** The pin always rolls a ball: its volumes are those of the envelope of the balls. scx names the round (`LawRound`). `RollingBall` is the pin's, and builds here for a linear law between planes, also one written as a B-spline whose values lie on a line. `CrossSection` puts a circle of the law's radius in each plane across the edge, and is a little larger. So the pin's curved laws (the wedge's taper and [0,1,0]) build here only as `CrossSection`; as `RollingBall` they stay refused, as a positive curved law is. The two columns below are not the same body, and neither is wrong.
+
+**Truth** (volume removed, mm³). scx is held to its own round's closed form or Gauss sum, to 1e-6 and the measured error:
+
+| Case | scx round | scx truth | Pin (rolling ball) |
+|---|---|---|---|
+| block 10 x 20 x 30, 4 to 0, and 0 to 4 | RollingBall | 22.594877 | 22.5948765 |
+| taper closing on a wedge's tip, cubic, 8 spans | CrossSection | 776.9252 | 754.2765 |
+| 10 mm block, [0,2] | RollingBall | 2.82436 | 2.82436 |
+| the same | CrossSection | 2.8613578 | 2.82436 |
+| [0,1,0], zero at both ends | CrossSection | 0.2861358 | 0.2855885 |
+| cubic B-spline of two spans, 0 to 4 on a line | RollingBall | 10.88665 | 10.88665 |
+| the same | CrossSection | 11.44543 | 10.88665 |
+| [0,0,0,2] | CrossSection | 1.2262963 | fails its own check |
+| two, three rounds of [0,2] at one vertex | CrossSection | 2 and 3 times 2.8613578 | 5.64872, 8.47308 |
+
+The rolling-ball rows are the exact cone's closed form. A direct union of balls gives 0.28550 for [0,1,0] (a coarse sum), which is the pin's. The pin's own test puts the wedge's union of balls at about 754.28. The half disc's rim, [0,2] and [2,0], is held to its Pappus integral.
+
+**Idiom.** No new error type, setter or out-param, and no tolerance raised. The nets are certified, so there is no Owed tag.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, the op alone). Main `633a421e5`, branch `862ec269c`; later commits are tests, docs and a merge of main. Only the first row is the pin's own surface; the other built rows set scx's cross-section round against the pin's rolling ball.
+
+| Case | Pin | Main | Branch | Ratio |
+|---|---|---|---|---|
+| block 4 to 0 (built) | 1434.0M | refused | 63.9M | 0.045 of pin |
+| wedge taper (built) | 5113.6M | refused | 2442.7M | 0.48 of pin |
+| B-spline (built) | 184.5M | refused | 68.0M | 0.37 of pin |
+| [0,2] (built) | 150.1M | refused | 67.5M | 0.45 of pin |
+| [0,1,0] (built) | 664.1M | refused | 69.1M | 0.10 of pin |
+| two rounds (built) | 303.8M | refused | 134.9M | 0.44 of pin |
+| three rounds (built) | 477.6M | refused | 203.0M | 0.43 of pin |
+| [1,2], positive | 471.7M | 257.07M | 257.18M | 1.0004 of main |
+| [1,0,1], positive | | 427.80M | 427.97M | 1.0004 of main |
+| [1,2] on two edges, refused | | 123.61M | 123.69M | 1.0006 of main |
+| [1,2,1] rolling ball, refused | | 138312 | 138495 | 1.0013 of main |
+| zero beside some width, refused | | 103 | 1248 | |
+| Smooth, refused | | 81 | 126 | |
+| curved rolling ball with a zero end, refused | | 42 | 249 | |
+| [0,6,3] on two edges, refused | | 95 | 6110 | |
+| [0,3.2,9,0.5] on two edges, refused | | 112 | **156.3M** | |
+| wedge [9,13,0], refused | | 91 | **99.6M** | |
+| wedge [9,10.1,0], refused | | 107 | **132.7M** | |
+
+**Bar missed.** Main refused every zero end in about 100 instructions, so any case that is still refused costs more here. Most are decided before a trace: `zero_ends` reads the asks, the vertices' edges and, for two rounds at one vertex, the directions their rails leave in (`cross_at`, line edges between planes). The three in bold are known only from the rails: they leave the vertex apart and cross later, or leave the end face near the tip. They cost about one round of their kind; the wedge's positive twin [9,13,1] is refused at 2271M on main and here.
+
+Corpus (`case-cost.sh c85ab9d12 e33b41614`, 969 cases): no status change, no case above 1.005. Group totals (G): booleans 6496.21 to 6496.32, fillets 2804.57 to 2804.69, blend_replay 555.049 to 555.113. Test binaries of scx-surface, scx-check and scx-blend, the new and changed tests left out: 7568.114G to 7568.933G (1.0001). The largest rise is `nurbs_invert`, +0.41% (+0.14% in an earlier run of the same comparison); the largest fall is `horn`, -12%.
+
+**Pin tests.**
+- Ported in shape, not in surface: the wedge's `the_wedge_round_keeps_its_volume` and `collapsed_taper_mesh_stays_accurate_as_tolerance_decreases` (at the pin's four chords, closed and manifold too), in `a_taper_closing_to_a_point_rounds_the_wedge`. The law is the pin's taper written out, as scx has no `taper`, on the cross-section round: it is held to that round's 776.925, not to the pin's ball volume of 754.28, which needs the curved rolling-ball envelope.
+- Already covered: the four `law_pinches` cases, in `a_zero_inside_a_law_is_refused_by_name` and the zero-end tests.
+- Changed: `a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law` is now `a_zero_inside_a_law_is_refused_by_name`. Its two zero-end refusals are gone on purpose: those laws build, and are held to their closed forms.
+
+**Checks.** fmt; clippy on scx-surface, scx-check, scx-blend, scx-record and scx-difftest, all targets; nextest on the first four, 1376 passed; difftest `t_fillets` and `t_blend_replay`; xtask lint; pin-ledger `--check`.
+
+**Ledger.** Both `law_pinches` rows are ported.
+
+**Open.**
+- BL56c step 2, already open: the rolling-ball envelope of a curved law, zero-ended or not (`blend_rolling_ball_law`): the pin's own taper and [0,1,0] rounds need it.
+- PF710: a zero end under a Smooth section.
+- PF711: on main too. Two separate rounds whose rails cross on a shared face away from a vertex are not detected.
+- PF712: a zero end beside a round of some width.
+- PF713: on main too. The mesher refuses some chords on a cone face that ends in an ellipse. This takes in the rolling-ball cone of a zero end (4 to 0 is refused at 0.002, 0.0005 and 0.0002) and that of a positive law ([4,0.5]). The net faces mesh.
