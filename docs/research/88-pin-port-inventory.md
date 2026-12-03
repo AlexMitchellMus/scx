@@ -8943,3 +8943,43 @@ Refusals: `SheetRegions` is new. The existing refusal paths are unchanged apart 
 - `scx-make`'s `sweep_solid.rs` keeps its own copy of the face-to-region reader, because `face_region_reading` is crate-private to `scx-boolean`. Making one public reader is a follow-up; it is not touched here.
 - The difftest groups `t_slice` and `t_slice7` fail their work baselines on main and the branch alike (`s7-all-intersect-3-cubes` +16%, `s7-all-subtract-2-cubes` +11%). This is not from this branch.
 - `scx-boolean`'s `nurbs_faces_reach_their_stage` fails on main `ff91f4b3` as well as on this branch: the bicylinder and tpipe NURBS cases are refused `Unsupported(Nurbs)`. This is not from this branch.
+
+## PF515 as built (12-03)
+
+Builder PF515, branch `pf515`. NodeCraft N2 (research 90): the three tessellator refusals left by PT-tess2. Beyond the pin: the pin samples these cases and relaxes its angle, so it has no proved equivalent; truth decides.
+
+**Built.**
+- *A NURBS edge whose speed vanishes at a clamped end* (`edge.rs`). Where the end's first two control points are equal, `C'(t0) = 0` exactly (rational too), so `C'(t) = (t - t0) m(t)`, `m` a mean of `C''` over `[t0, t]`, inside the `C''` box `jet_over` already encloses. Where that box clears the origin every tangent lies within `asin(ρ/|c|)` of its centre `c` (`ρ` its half-diagonal), so the turn is at most `2 asin(ρ/|c|)` (`fan`, outward rounded). `Bound` carries that `turn`; joined pieces add turns while one side has a speed bound, and two speedless pieces joined have no turn bound (they could meet at a cusp). No new enclosure. An interior cusp, or an end where `C''` vanishes too, is still refused `NoBound`.
+- *A C0 crease crossed between samples* (`grid.rs`). `crease_params` isolates each crossing of a C0 knot line by interval root isolation (`crossings`): a piece whose enclosure clears the line, or stays within `SNAP` of it, has none; a piece whose derivative across the line clears zero is monotone and is decided by its end enclosures and bisection; any other piece is halved, up to 20 times. A piece still undecided refuses the face (`FaceKind`) in `sample_edge_for`, before any of it is meshed. This replaces 64 even steps, which missed two crossings inside one step. A crease not kept as edges now refuses under the chord alone too (both bounds are unproved across C0); `Grid::angled` went.
+- *A pole whose turn was unproved* (`grid.rs`). Every corpus case was a clamped NURBS side that is a pole to rounding only (the fillets' collapsed ends, rows 3.5e-15 to 7e-15 across), so `poles_of`'s exact test missed it and `pole_turn` never ran. Under an angle bound, `snap_poles` takes a side that `NurbsSurface::boundary_collapsed` certifies within the zone (the pin's poles take a reach too, `mesher/poles.rs`), moves its control points onto its first, and adds the zone to `delta`: with positive weights each surface point is the same convex combination before and after, so the surface moves at most the zone. Every bound then reads that owned net (`Grid::snapped`, also in `Grid::bound`), so `pole_turn` proves the turn. The angle bound holds for the surface within the zone of the face's, as every bound here holds for the stored entity to its resolution; the chord bound keeps the move in `2 delta`.
+
+**Idiom.** No Owed; every decision certified. One pole test (`poles_of`), one side walk (`sides`), one collapse test (scx-nurbs-surface's).
+
+**Moved** (t_fillets corpus, display spec, per-face refusal counts on the same corpus): `face_kind` 29 to 17 (the 12 NURBS near-pole faces: 8 on every-block-cylinder-crease-cylinder-top-rim-r2, 4 on one 31-face case); speed and crease refusals 0 before and after (the corpus has none; the unit and truth tests below exercise them). Open: under the chord spec one face of cov-fillet-exact-cone-cylinder-sharing-a-ball-r1 meshed before and is now refused `duplicate` (chord `duplicate` 5 to 6) in the full-corpus run; run alone the case meshes, so the cause is not yet found.
+
+**Tests.** No pin PR (beyond the pin); truth tests added:
+- `edge.rs`: `a_stationary_nurbs_end_bounds_the_chord_and_a_turn` (replaces `..._but_not_a_turn`: a cubic still at its start, and mirrored at its end, meshes under angles 0.5, 0.2, 0.05, every segment's sampled tangent turn within the angle and the chord held); `a_nurbs_cusp_has_no_turning_bound` (an interior cusp, and `P0 = P1 = P2`, still refused).
+- `grid.rs`: `two_crossings_inside_one_even_step_are_both_found`, `a_line_crosses_once_and_one_along_the_crease_never`, `a_touch_within_the_snap_is_no_crossing`.
+- `tests/nurbs.rs`: `an_angle_bound_holds_at_the_poles_of_a_nurbs_sphere` now also runs the sphere with its pole rows spread 5e-15 (refused `FaceKind` without `snap_poles`): oracle-clean, chord held, every side's true normals within the angle, corner normals within 1e-9 of the sphere's.
+
+**Cost.** `instructions:u`, one pinned core, `RAYON_NUM_THREADS=1`; base `3e917f11a`.
+
+| Binary or group | Base | Branch | Change |
+|---|---|---|---|
+| difftest `t_mesh` | 110,399,946,811 | 110,401,129,979 | +0.001% |
+| difftest `t_slice::` | 202,992,424,417 | 203,003,833,850 | +0.006% |
+| `curved` | 44,896,769,912 | 44,896,992,350 | +0.000% |
+| `face` | 491,680,017 | 487,633,561 | -0.82% |
+| `nurbs`, the sphere test skipped | 36,857,759,690 | 36,857,789,450 | +0.000% |
+| `nurbs`, sphere test (exact; branch adds the spread sphere) | 36,115,762,868 | 72,246,534,592 | spread case 36.13G, 1.00x the exact pole's |
+| `plan` | 1,989,272,993 | 1,988,962,433 | -0.02% |
+| `shape` | 6,504,214,723 | 6,508,228,946 | +0.06% |
+| `size_field`, `tp_src_e`, `truth`, `wire` | | | within ±0.07% |
+| `scx_tess` (unit), old tests | 306,528,987 | 308,313,250 | +0.58% (edges now compute `Still` and the cone) |
+| `scx_tess` (unit), new tests | | 47.7M | stationary 34.9M, cusp 10.5M, crossings 2.3M |
+
+No refused case costs more: a speedless or uncrossable case is refused where it was, after the same enclosures; the crease isolation is cheaper than 64 steps on a piece that clears the line. Built cases have no pin equivalent (the pin samples and relaxes the angle); the near-pole sphere costs the same as the exact-pole sphere.
+
+**Deferred.** PF630: a procedural face's near-pole side (7 display `face_kind` in t_fillets: a degree (3,2) net, its `u` row 5.3e-15 across), the net's `delta` already nonzero there, so snapping needs the procedural net's own bound. PF631: the 10 procedural display faces refused at `MAX_CELLS` (`cells`).
+
+**Checks.** fmt; clippy `-p scx-tess --all-targets -D warnings`; nextest scx-tess 96 pass; difftest `t_mesh` 1 pass, `t_slice` 2 pass; xtask lint; pin-ledger `--check` (the 7 `mesher::poles` rows now also name `snap_poles`).

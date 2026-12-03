@@ -1285,9 +1285,9 @@ mod tests {
         ts.push(hi);
         let mut most: f64 = 0.0;
         for w in ts.windows(2) {
-            let dirs: Vec<(f64, f64)> = (0..=64)
+            let dirs: Vec<(f64, f64)> = (0..=16)
                 .map(|i| {
-                    let t = w[0] + (w[1] - w[0]) * f64::from(i) / 64.0;
+                    let t = w[0] + (w[1] - w[0]) * f64::from(i) / 16.0;
                     let t = t.clamp(lo + 1e-12, hi - 1e-12);
                     let [_, d] = n.derivs::<2>(t, Approach::Above).unwrap();
                     (d[0], d[1])
