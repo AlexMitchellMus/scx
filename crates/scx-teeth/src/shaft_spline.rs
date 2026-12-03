@@ -431,6 +431,47 @@ pub enum SplineQuantity {
     EntryChamferAngle,
 }
 
+impl SplineQuantity {
+    /// The quantity in words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Teeth => "the count of teeth",
+            Self::Length => "the splined length",
+            Self::Module => "the module",
+            Self::PressureAngle => "the pressure angle",
+            Self::Addendum => "the addendum",
+            Self::Dedendum => "the dedendum",
+            Self::ProfileShift => "the profile shift",
+            Self::RootFillet => "the root fillet radius",
+            Self::Thinning => "the thinning",
+            Self::SideClearance => "the side clearance",
+            Self::HubAddendum => "the hub's addendum",
+            Self::TipClearance => "the tip clearance",
+            Self::FormClearance => "the form clearance",
+            Self::HubRootRound => "the round at the roots of the hub's teeth",
+            Self::HubTipRound => "the round on the tips of the hub's teeth",
+            Self::MajorDiameter => "the major diameter",
+            Self::MinorDiameter => "the minor diameter",
+            Self::ToothWidth => "the tooth width",
+            Self::FlankAngle => "the flank angle",
+            Self::RootRound => "the root round",
+            Self::TipSize => "the tip corner size",
+            Self::MajorClearance => "the major clearance",
+            Self::MinorClearance => "the minor clearance",
+            Self::HubDiameter => "the hub diameter",
+            Self::MasterAngle => "the master angle",
+            Self::CutterDiameter => "the cutter diameter",
+            Self::EndChamfer => "the end chamfer",
+            Self::EndChamferDistance2 => "the end chamfer's second distance",
+            Self::EndChamferAngle => "the end chamfer angle",
+            Self::EntryChamfer => "the entry chamfer",
+            Self::EntryChamferDistance2 => "the entry chamfer's second distance",
+            Self::EntryChamferAngle => "the entry chamfer angle",
+        }
+    }
+}
+
 /// Why a spline's numbers make nothing, where the planner itself refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -522,10 +563,10 @@ impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(PlanRefusal::Required { quantity }) => {
-                write!(f, "{quantity:?} is required here")
+                write!(f, "{} is required here", quantity.name())
             }
             Self::Refused(PlanRefusal::Number { quantity, value }) => {
-                write!(f, "{quantity:?} {value} is not allowed")
+                write!(f, "{} {value} is not allowed", quantity.name())
             }
             Self::Refused(PlanRefusal::NoRim { above }) => {
                 write!(f, "the hub's diameter must exceed {above} to leave a rim")

@@ -273,10 +273,10 @@ fn top_and_vertical_chamfers_on_a_cube_build_in_either_order() {
     }
 }
 
-/// #19065 past the collapse: the top chamfers meet on the vertical ones. Open: scx's blend
-/// refuses the setback past the short edge (`TooLarge`, fits 1).
+/// #19065 past the collapse: the top chamfers meet on the vertical ones. Built in two turns,
+/// the meeting top chamfers apart (research 88 `PF7/PF9 as built`); at once, the setback past
+/// the short edge is too large (`TooLarge`, fits 1).
 #[test]
-#[ignore = "Open: top chamfers past the vertical chamfers' short edges (TooLarge), research 80 PM1-2c"]
 fn top_chamfers_past_the_vertical_chamfers_short_edges_build() {
     for s in [1.2, 1.5, 2.0] {
         holds_chamfered_cube("vertical", [(VERTICAL, 2.0), (TOP, s)], s);

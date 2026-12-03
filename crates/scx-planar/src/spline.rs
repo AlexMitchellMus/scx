@@ -396,7 +396,11 @@ fn cyclic_beziers(points: &[Point2]) -> Result<Vec<[Point2; 4]>, SplineError> {
 
 /// The degree a control spline of `n` points takes when `degree` is asked: lowered to
 /// `n - 1` where there are few points (the pin's `uniform_knots`).
-fn effective_degree(n: usize, degree: usize, closure: Closure) -> Result<usize, SplineError> {
+pub(crate) fn effective_degree(
+    n: usize,
+    degree: usize,
+    closure: Closure,
+) -> Result<usize, SplineError> {
     if !(1..=MAX_BEZIER_DEGREE).contains(&degree) {
         return Err(SplineError::Degree { degree });
     }
@@ -407,7 +411,7 @@ fn effective_degree(n: usize, degree: usize, closure: Closure) -> Result<usize, 
 }
 
 /// The clamped uniform knots of an open control spline of `n` points and degree `d`.
-fn clamped_knots(n: usize, d: usize) -> Vec<f64> {
+pub(crate) fn clamped_knots(n: usize, d: usize) -> Vec<f64> {
     let spans = n - d;
     let mut knots = vec![0.0; d + 1];
     knots.extend((1..spans).map(|i| i as f64 / spans as f64));

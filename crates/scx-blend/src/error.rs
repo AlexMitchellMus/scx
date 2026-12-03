@@ -346,113 +346,94 @@ impl fmt::Display for TraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyChain => write!(f, "the chain names no edge"),
-            Self::NoEdge { edge } => write!(f, "edge {edge:?} is not in the body"),
-            Self::Repeated { edge } => write!(f, "edge {edge:?} appears twice in the chain"),
-            Self::Gap { edge } => write!(f, "edge {edge:?} does not meet the edge before it"),
-            Self::NotSmooth { vertex } => write!(f, "the chain turns at vertex {vertex:?}"),
-            Self::Collapsed { edge } => write!(f, "edge {edge:?} has no curve"),
-            Self::NotTwoFaces { edge } => write!(f, "edge {edge:?} is not between two faces"),
-            Self::Smooth { edge } => write!(f, "the faces are smooth across edge {edge:?}"),
-            Self::Osculating { edge } => {
-                write!(f, "the faces osculate at the cusp of edge {edge:?}")
+            Self::NoEdge { .. } => write!(f, "the edge is not in the body"),
+            Self::Repeated { .. } => write!(f, "the edge appears twice in the chain"),
+            Self::Gap { .. } => write!(f, "the edge does not meet the edge before it"),
+            Self::NotSmooth { .. } => write!(f, "the chain turns at the vertex"),
+            Self::Collapsed { .. } => write!(f, "the edge has no curve"),
+            Self::NotTwoFaces { .. } => write!(f, "the edge is not between two faces"),
+            Self::Smooth { .. } => write!(f, "the faces are smooth across the edge"),
+            Self::Osculating { .. } => {
+                write!(f, "the faces osculate at the cusp of the edge")
             }
-            Self::KnifeEdge { edge } => {
+            Self::KnifeEdge { .. } => {
                 write!(
                     f,
-                    "edge {edge:?} is a knife edge: no first station can be seeded"
+                    "the edge is a knife edge: no first station can be seeded"
                 )
             }
-            Self::NoFoot { edge, face } => {
-                write!(f, "face {face:?} has no foot or normal at edge {edge:?}")
+            Self::NoFoot { .. } => {
+                write!(f, "the face has no foot or normal at the edge")
             }
-            Self::StartsOutside { edge, face } => {
-                write!(
-                    f,
-                    "the first foot on face {face:?} at edge {edge:?} is outside it"
-                )
+            Self::StartsOutside { .. } => {
+                write!(f, "the first foot on the face at the edge is outside it")
             }
-            Self::TooTight {
-                edge,
-                face,
-                offset,
-                fits,
-            } => write!(
+            Self::TooTight { offset, fits, .. } => write!(
                 f,
-                "face {face:?} curves tighter than the offset {offset} off it at edge {edge:?}: \
+                "the face curves tighter than the offset {offset} off it at the edge: \
                  an offset below {fits} fits"
             ),
-            Self::Stalled { edge, t, step } => write!(
+            Self::Stalled { t, step, .. } => write!(
                 f,
-                "along edge {edge:?} the march stalls at t = {t}: its step has shrunk to {step} \
+                "along the edge the march stalls at t = {t}: its step has shrunk to {step} \
                  and the leg takes too many spans"
             ),
-            Self::TangentEnd { edge, t } => write!(
+            Self::TangentEnd { t, .. } => write!(
                 f,
-                "edge {edge:?}'s faces meet tangentially at its end t = {t}: the march cannot \
+                "the edge's faces meet tangentially at its end t = {t}: the march cannot \
                  reach it"
             ),
-            Self::AtSeam { edge, face } => write!(
+            Self::AtSeam { .. } => write!(
                 f,
-                "closed edge {edge:?}'s rail must cross face {face:?}'s own seam, which a rail \
+                "the closed edge's rail must cross the face's own seam, which a rail \
                  on a NURBS support does not run across"
             ),
-            Self::Folds { edge, t } => write!(
+            Self::Folds { t, .. } => write!(
                 f,
-                "along edge {edge:?} the stations' planes fold at t = {t}: the ball's centre \
+                "along the edge the stations' planes fold at t = {t}: the ball's centre \
                  runs back along its path"
             ),
-            Self::LeavesWedge { edge, t } => write!(
+            Self::LeavesWedge { t, .. } => write!(
                 f,
-                "along edge {edge:?} the held setbacks cannot be proved to stay in the wedge \
+                "along the edge the held setbacks cannot be proved to stay in the wedge \
                  over t = {}..{}",
                 t[0], t[1]
             ),
-            Self::WedgeUnbounded { edge } => write!(
+            Self::WedgeUnbounded { .. } => write!(
                 f,
-                "the widest wedge along edge {edge:?} cannot be bounded, so unequal chamfer \
+                "the widest wedge along the edge cannot be bounded, so unequal chamfer \
                  sizes cannot be proved not to fold"
             ),
-            Self::RegionUnproved { face } => write!(f, "face {face:?}'s region is not proved"),
-            Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
-            Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
+            Self::RegionUnproved { .. } => write!(f, "the face's region is not proved"),
+            Self::Station { cause, .. } => write!(f, "along the edge: {cause}"),
+            Self::Rail { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
-            Self::Size { edge, cause } => write!(f, "at edge {edge:?}: {cause}"),
-            Self::Procedural { face } => write!(
+            Self::Size { cause, .. } => write!(f, "at the edge: {cause}"),
+            Self::Procedural { .. } => write!(
                 f,
-                "face {face:?} or its boundary is procedural: no enclosure certifies a \
+                "the face or its boundary is procedural: no enclosure certifies a \
                  crossing with it"
             ),
-            Self::NoCrossing { edge, face } => write!(
+            Self::NoCrossing { .. } => write!(
                 f,
-                "no boundary edge of face {face:?} is certified where the rail along edge \
-                 {edge:?} leaves it"
+                "no boundary edge of the face is certified where the rail along the edge \
+                 leaves it"
             ),
-            Self::Grazing { edge, boundary } => write!(
+            Self::Grazing { .. } => write!(f, "the rail along the edge grazes the boundary edge"),
+            Self::Undecided { .. } => write!(
                 f,
-                "the rail along edge {edge:?} grazes boundary edge {boundary:?}"
+                "the rail along the edge crosses the NURBS face across the boundary edge, \
+                 but the crossing is not certified"
             ),
-            Self::Undecided { edge, boundary } => write!(
+            Self::RollOn { .. } => write!(
                 f,
-                "the rail along edge {edge:?} crosses the NURBS face across boundary edge \
-                 {boundary:?}, but the crossing is not certified"
+                "the rail along the edge crosses the boundary edge and rolls on onto \
+                 the face: the roll-on piece is not built"
             ),
-            Self::RollOn {
-                edge,
-                boundary,
-                face,
-            } => write!(
+            Self::ContinuesTangentially { .. } => write!(
                 f,
-                "the rail along edge {edge:?} crosses smooth seam {boundary:?} and rolls on onto \
-                 face {face:?}: the roll-on piece is not built"
-            ),
-            Self::ContinuesTangentially {
-                edge,
-                boundary,
-                next,
-            } => write!(
-                f,
-                "the rail along edge {edge:?} rolls on across smooth seam {boundary:?} where \
-                 the edge continues tangentially into edge {next:?}, which is not asked"
+                "the rail along the edge rolls on across the boundary edge where \
+                 the edge continues tangentially into the next edge, which is not asked"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),
@@ -577,17 +558,17 @@ impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoEdges { ask } => write!(f, "ask {ask} names no edge"),
-            Self::Twice { edge } => write!(f, "edge {edge:?} is asked twice"),
-            Self::NoVertex { vertex } => write!(f, "vertex {vertex:?} is not in the body"),
-            Self::NoBend { edge } => write!(
+            Self::Twice { .. } => write!(f, "the edge is asked twice"),
+            Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
+            Self::NoBend { .. } => write!(
                 f,
-                "edge {edge:?} is neither convex nor concave: a face bounds no material"
+                "the edge is neither convex nor concave: a face bounds no material"
             ),
-            Self::IntoThePart { edge, vertex, fits } => write!(
+            Self::IntoThePart { fits, .. } => write!(
                 f,
-                "the blend of edge {edge:?} runs on into the part at vertex {vertex:?}; the largest size that fits is {fits}"
+                "the blend of the edge runs on into the part at the vertex; the largest size that fits is {fits}"
             ),
-            Self::Read { edge, cause } => write!(f, "reading edge {edge:?}: {cause}"),
+            Self::Read { cause, .. } => write!(f, "reading the edge: {cause}"),
             Self::Trace { ask, cause } => write!(f, "a chain of ask {ask}: {cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the plan was stopped"),

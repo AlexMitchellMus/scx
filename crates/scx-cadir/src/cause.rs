@@ -64,6 +64,17 @@ pub enum PlacementFault {
     Mirrored,
 }
 
+impl core::fmt::Display for PlacementFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotFinite => "a number of it is not finite",
+            Self::NotSimilar => "it shears",
+            Self::Scales => "it scales",
+            Self::Mirrored => "it mirrors",
+        })
+    }
+}
+
 /// Why a body, region or face is refused.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -196,34 +207,34 @@ impl Cause {
 impl core::fmt::Display for Cause {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Missing { kind, id } => write!(f, "no {kind} has the id {id:?}"),
-            Self::Ambiguous { kind, id } => write!(f, "more than one {kind} has the id {id:?}"),
+            Self::Missing { kind, id } => write!(f, "no {kind} has the id \"{id}\""),
+            Self::Ambiguous { kind, id } => write!(f, "more than one {kind} has the id \"{id}\""),
             Self::Owner { kind, id, owner } => {
                 write!(
                     f,
-                    "{kind} {id:?} belongs to {owner:?}, not the one listing it"
+                    "{kind} \"{id}\" belongs to \"{owner}\", not the one listing it"
                 )
             }
-            Self::Twice { kind, id } => write!(f, "{kind} {id:?} is listed twice"),
-            Self::NotFinite { kind, id } => write!(f, "{kind} {id:?} has a number not finite"),
+            Self::Twice { kind, id } => write!(f, "{kind} \"{id}\" is listed twice"),
+            Self::NotFinite { kind, id } => write!(f, "{kind} \"{id}\" has a number not finite"),
             Self::Unsupported { kind, id, name } => {
-                write!(f, "{kind} {id:?} is a {name}, which is not read")
+                write!(f, "{kind} \"{id}\" is a {name}, which is not read")
             }
             Self::Placement { kind, id, fault } => {
-                write!(f, "{kind} {id:?} has a placement not taken: {fault:?}")
+                write!(f, "{kind} \"{id}\" has a placement not taken: {fault}")
             }
-            Self::Cycle { kind, id } => write!(f, "{kind} {id:?} is placed from itself"),
-            Self::Point { kind, id } => write!(f, "{kind} {id:?} is a point"),
+            Self::Cycle { kind, id } => write!(f, "{kind} \"{id}\" is placed from itself"),
+            Self::Point { kind, id } => write!(f, "{kind} \"{id}\" is a point"),
             Self::Collapsed {
                 edge,
                 distance,
                 allowance,
             } => write!(
                 f,
-                "edge {edge:?} has no curve and its vertices are {distance} mm apart \
+                "edge \"{edge}\" has no curve and its vertices are {distance} mm apart \
                  (allowance {allowance} mm)"
             ),
-            Self::EmptyLoop { id } => write!(f, "loop {id:?} has no coedges"),
+            Self::EmptyLoop { id } => write!(f, "loop \"{id}\" has no coedges"),
             Self::NoFaces => f.write_str("the region has no face that is read"),
             Self::Wire => f.write_str("a wire body is not read"),
             Self::Build(e) => write!(f, "the finishing step refuses the region: {e}"),

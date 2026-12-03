@@ -67,6 +67,18 @@ pub enum Input {
     Outward,
 }
 
+impl Input {
+    /// A word for the input.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Face => "face",
+            Self::Tangent => "tangent",
+            Self::Outward => "outward",
+        }
+    }
+}
+
 /// Why a mark was not made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -247,8 +259,8 @@ impl SymbolError {
 impl fmt::Display for SymbolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFinite { input } => write!(f, "the {input:?} input is not finite"),
-            Self::ZeroDirection { input } => write!(f, "the {input:?} direction is zero"),
+            Self::NotFinite { input } => write!(f, "the {} input is not finite", input.name()),
+            Self::ZeroDirection { input } => write!(f, "the {} direction is zero", input.name()),
             Self::NotPerpendicular { dot } => {
                 write!(f, "the directions are not perpendicular (dot {dot})")
             }

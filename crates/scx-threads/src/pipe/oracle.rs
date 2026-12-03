@@ -1,17 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! What exists only to reproduce the database's files: the rows of `all/limits-pipe-g.csv`,
 //! `all/limits-pipe-r.csv`, `all/limits-pipe-npt.csv` and `all/limits-pipe-straight.csv`, the database's
-//! spellings and ids, its free-text columns and the order its files list the threads in. (The pipe rows of
-//! `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! spellings and ids, its free-text columns and the order its files list the threads in. (Its rows of `catalogue/threads.csv` are here too.)
 
 use scx_num::units::Length;
 
 use super::american::{self, AngleOn, GaugePlane};
 use super::iso;
 use super::{Class, Series, Size, Spelling, Thread, arith, float};
-use crate::num::mm_as_written;
-use crate::oracle::{Cell, Row};
-use crate::ratio::Ratio;
+use crate::num::{mm_as_written, py_round};
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
+use crate::ratio::{Ratio, Tie};
 use crate::types::{Inches, Side};
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -452,6 +451,152 @@ pub fn limits_straight_rows() -> crate::Result<Vec<Row>> {
                 r.push("length_of_engagement_basis", Cell::Empty);
                 out.push(r);
             }
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// catalogue/threads.csv
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The catalogue's group of every pipe item.
+pub const CATALOGUE_GROUP: &str = "2. Pipe and sealing threads";
+
+/// The catalogue's items of this family, in the catalogue's order, with the series of each.
+pub const CATALOGUE_ITEMS: [(&str, Series); 6] = [
+    ("NPT", Series::Npt),
+    ("NPTF", Series::Nptf),
+    ("NPSM", Series::Npsm),
+    ("NPSL", Series::Npsl),
+    ("BSPP (G)", Series::G),
+    ("BSPT (R, Rp, Rc)", Series::R),
+];
+
+/// The places the collection stored a series' pitch in millimetres with, the input of the database's formulas: G
+/// the three-place pitch of ISO 228-1's table (0.907); R and NPT six places (0.907143, 0.940741); NPTF five
+/// (0.94074); NPSM and NPSL four (0.9407), as collected. `None`: the pitch as the standard prints it (G).
+pub fn catalogue_pitch_places(series: Series) -> Option<u32> {
+    match series {
+        Series::G => None,
+        Series::R | Series::Npt => Some(6),
+        Series::Nptf => Some(5),
+        _ => Some(4),
+    }
+}
+
+/// The limits file the catalogue's column `class_limits_in` names for a series.
+pub fn limits_file(series: Series) -> &'static str {
+    match series {
+        Series::G => "limits-pipe-g.csv",
+        Series::R | Series::Rc | Series::Rp => "limits-pipe-r.csv",
+        Series::Npt | Series::Nptf => "limits-pipe-npt.csv",
+        _ => "limits-pipe-straight.csv",
+    }
+}
+
+/// The pitch the collection stored for a thread, millimetres, as a float (see [`catalogue_pitch_places`]).
+pub fn stored_pitch_mm(t: Thread) -> crate::Result<f64> {
+    let n = Ratio::from_f64_repr(t.tpi()).ok_or_else(arith)?;
+    let p = Ratio::new(254, 10)
+        .and_then(|i| i.checked_div(n))
+        .ok_or_else(arith)?;
+    match catalogue_pitch_places(t.series()) {
+        None => float(p.round(3, Tie::Up)),
+        Some(places) => float(p.round(places, Tie::Even)),
+    }
+}
+
+fn r4(x: f64) -> crate::Result<Cell> {
+    py_round(x, 4).map(Cell::Number).ok_or_else(arith)
+}
+
+/// The pipe rows of `catalogue/threads.csv`, item by item in the catalogue's order, each item's threads in the
+/// family's order. The diameters are the database's: for G and R the 55 degree formula (h = 0.640327 P, d2 = d - h,
+/// d1 = d - 2h, each to four places) on the stored major and pitch; for NPT and NPTF E0, L2 and h = 0.8 P in
+/// millimetres from inch values; for NPSM and NPSL the collected figures (the external largest major and pitch
+/// diameters in millimetres). Key: `item|designation`.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut out = Vec::new();
+    for (item, series) in CATALOGUE_ITEMS {
+        let (fid, sid) = ids(series);
+        for t in series.threads() {
+            let des = designation(t);
+            let nominal = t.size().label(if series.is_iso() {
+                Spelling::Spaced
+            } else {
+                Spelling::Hyphenated
+            });
+            let p = stored_pitch_mm(t)?;
+            let mut dims: Vec<(&'static str, Cell)> = Vec::new();
+            let (major, from) = match series {
+                Series::G | Series::R => {
+                    let d = iso::basic(t.size())?.major.mm();
+                    let h = 0.640327 * p;
+                    dims.push(("pitch_diameter_mm", r4(d - h)?));
+                    dims.push(("minor_diameter_mm", r4(d - 2.0 * h)?));
+                    dims.push(("thread_depth_mm", r4(h)?));
+                    (d, "formula")
+                }
+                Series::Npt | Series::Nptf => {
+                    let b = american::npt_basic(t.size())?;
+                    let d = float(
+                        Ratio::from_f64_repr(b.outside_diameter.inches())
+                            .and_then(|x| x.checked_mul(Ratio::new(254, 10)?)),
+                    )?;
+                    let (di, pi) = (d / 25.4, p / 25.4);
+                    dims.push((
+                        "pitch_diameter_at_small_end_E0_mm",
+                        r4((di - (0.05 * di + 1.1) * pi) * 25.4)?,
+                    ));
+                    dims.push((
+                        "effective_thread_length_L2_mm",
+                        r4((0.8 * di + 6.8) * pi * 25.4)?,
+                    ));
+                    dims.push(("thread_height_mm", r4(0.8 * p)?));
+                    (d, "formula")
+                }
+                _ => {
+                    let class = if series == Series::Npsm {
+                        Class::A2
+                    } else {
+                        Class::External
+                    };
+                    let super::ThreadLimits::American(l) = t.limits(class)? else {
+                        return Err(arith());
+                    };
+                    let major = l
+                        .limits
+                        .major_max
+                        .and_then(|x| mm_as_written(x.inches()))
+                        .ok_or_else(arith)?;
+                    dims.push((
+                        "pitch_diameter_mm",
+                        opt(l.limits.pitch_max.and_then(|x| mm_as_written(x.inches()))),
+                    ));
+                    (major, "computed when collected")
+                }
+            };
+            let mut r = Row::new(format!("{item}|{des}"));
+            r.push("group", Cell::text(CATALOGUE_GROUP));
+            r.push("item", Cell::text(item));
+            r.push("designation", Cell::text(des));
+            r.push("nominal", Cell::text(nominal));
+            r.push("major_diameter_mm", r4(major)?);
+            r.push(
+                "pitch_mm",
+                py_round(p, 5).map(Cell::Number).ok_or_else(arith)?,
+            );
+            r.push("tpi", num(t.tpi()));
+            for (c, cell) in dims {
+                r.push(c, cell);
+            }
+            r.push("dimensions_from", Cell::text(from));
+            r.push("class_limits_in", Cell::text(limits_file(series)));
+            r.push("source_family", Cell::text(fid));
+            r.push("series", Cell::text(sid));
+            fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
+            out.push(r);
         }
     }
     Ok(out)

@@ -48,7 +48,7 @@ impl From<StructureError> for BuildError {
 
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "body record did not build at {:?}", self.site)
+        write!(f, "body record did not build at {}", self.site.name())
     }
 }
 
@@ -163,13 +163,13 @@ impl fmt::Display for BuildCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Structure(c) => c.fmt(f),
-            Self::Frame(e) => write!(f, "frame: {e:?}"),
+            Self::Frame(e) => write!(f, "frame: {e}"),
             Self::NotRightHanded => f.write_str("a frame's y axis is not z cross x"),
             Self::DegeneratePlane => f.write_str("a plane's axes are parallel or of no length"),
-            Self::Curve(e) => write!(f, "curve: {e:?}"),
-            Self::Surface(e) => write!(f, "surface: {e:?}"),
-            Self::Nurbs(e) => write!(f, "spline curve: {e:?}"),
-            Self::NurbsSurface(e) => write!(f, "spline surface: {e:?}"),
+            Self::Curve(e) => write!(f, "curve: {e}"),
+            Self::Surface(e) => write!(f, "surface: {e}"),
+            Self::Nurbs(e) => write!(f, "spline curve: {e}"),
+            Self::NurbsSurface(e) => write!(f, "spline surface: {e}"),
             Self::FormOffLabel {
                 distance,
                 allowance,
@@ -189,7 +189,7 @@ impl fmt::Display for BuildCause {
             Self::PoleVertexLoop => {
                 f.write_str("a vertex loop at a pole no edge loop passes would need a seam")
             }
-            Self::Pcurve(e) => write!(f, "pcurve: {e:?}"),
+            Self::Pcurve(e) => write!(f, "pcurve: {e}"),
             Self::TableFull(e) => e.fmt(f),
         }
     }

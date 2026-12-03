@@ -383,7 +383,10 @@ impl fmt::Display for SweepSolidError {
         match self {
             Self::Refused(SweepSolidRefusal::Motion { vector, floor }) => write!(
                 f,
-                "sweep_solid: the motion {vector:?} mm is not finite and longer than the resolution {} mm",
+                "sweep_solid: the motion ({}, {}, {}) mm is not finite and longer than the resolution {} mm",
+                vector[0],
+                vector[1],
+                vector[2],
                 floor.mm()
             ),
             Self::Refused(SweepSolidRefusal::Turn {
@@ -392,7 +395,8 @@ impl fmt::Display for SweepSolidError {
                 angle,
             }) => write!(
                 f,
-                "sweep_solid: the turn by {angle} about {origin:?} along {axis:?} is not finite, has no axis or moves nothing by more than the resolution"
+                "sweep_solid: the turn by {angle} about ({}, {}, {}) along ({}, {}, {}) is not finite, has no axis or moves nothing by more than the resolution",
+                origin[0], origin[1], origin[2], axis[0], axis[1], axis[2]
             ),
             Self::Refused(SweepSolidRefusal::Pinch { angle, at }) => write!(
                 f,
@@ -405,7 +409,8 @@ impl fmt::Display for SweepSolidError {
                 pitch,
             }) => write!(
                 f,
-                "sweep_solid: the screw by {angle} at pitch {pitch} about {origin:?} along {axis:?} is not finite, has no axis or no angle"
+                "sweep_solid: the screw by {angle} at pitch {pitch} about ({}, {}, {}) along ({}, {}, {}) is not finite, has no axis or no angle",
+                origin[0], origin[1], origin[2], axis[0], axis[1], axis[2]
             ),
             Self::Refused(SweepSolidRefusal::Composed) => write!(
                 f,
@@ -414,31 +419,31 @@ impl fmt::Display for SweepSolidError {
             Self::Refused(SweepSolidRefusal::NoPieces) => {
                 write!(f, "sweep_solid: the path has no pieces")
             }
-            Self::Refused(SweepSolidRefusal::NotSolid { face }) => {
-                write!(f, "sweep_solid: {face:?} bounds no material on one side")
+            Self::Refused(SweepSolidRefusal::NotSolid { .. }) => {
+                write!(f, "sweep_solid: a face bounds no material on one side")
             }
-            Self::Unsupported(SweepSolidUnsupported::Surface { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::Surface { .. }) => write!(
                 f,
-                "sweep_solid: {face:?} lies on a surface not swept yet (only planes and one quadric)"
+                "sweep_solid: a face lies on a surface not swept yet (only planes and one quadric)"
             ),
-            Self::Unsupported(SweepSolidUnsupported::Quadrics { first, second }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::Quadrics { .. }) => write!(
                 f,
-                "sweep_solid: {first:?} and {second:?} lie on different quadrics, not swept yet"
+                "sweep_solid: two faces lie on different quadrics, not swept yet"
             ),
-            Self::Unsupported(SweepSolidUnsupported::Lean { face }) => {
-                write!(f, "sweep_solid: the lean of {face:?} is undecided")
+            Self::Unsupported(SweepSolidUnsupported::Lean { .. }) => {
+                write!(f, "sweep_solid: the lean of a face is undecided")
             }
-            Self::Unsupported(SweepSolidUnsupported::ObliqueArc { face, edge }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::ObliqueArc { .. }) => write!(
                 f,
-                "sweep_solid: the circular {edge:?} of {face:?} crosses the motion obliquely; its elliptic wall is not united yet"
+                "sweep_solid: a circular edge of a face crosses the motion obliquely; its elliptic wall is not united yet"
             ),
-            Self::Unsupported(SweepSolidUnsupported::Edge { face, edge }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::Edge { .. }) => write!(
                 f,
-                "sweep_solid: {edge:?} of the planar {face:?} is neither a line nor a circle"
+                "sweep_solid: an edge of a planar face is neither a line nor a circle"
             ),
-            Self::Unsupported(SweepSolidUnsupported::Pipe { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::Pipe { .. }) => write!(
                 f,
-                "sweep_solid: the ball {face:?} under a composed motion fills a tube about a curve no face kind holds yet"
+                "sweep_solid: a ball face under a composed motion fills a tube about a curve no face kind holds yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::Planar) => write!(
                 f,
@@ -448,9 +453,9 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: a composed motion that tumbles the body in space sweeps an envelope no route builds yet"
             ),
-            Self::Unsupported(SweepSolidUnsupported::Turned { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::Turned { .. }) => write!(
                 f,
-                "sweep_solid: {face:?} is neither parallel nor normal to the turn's axis, not swept yet"
+                "sweep_solid: a face is neither parallel nor normal to the turn's axis, not swept yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::AcrossAxis) => write!(
                 f,
@@ -468,9 +473,9 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: a body of revolution turned back over its start short of a whole turn, not swept yet"
             ),
-            Self::Unsupported(SweepSolidUnsupported::TorusSlide { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::TorusSlide { .. }) => write!(
                 f,
-                "sweep_solid: {face:?} is a torus slid other than square to a body of revolution's axis, not swept yet"
+                "sweep_solid: a face on a torus is slid other than square to a body of revolution's axis, not swept yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::Screw) => {
                 write!(
@@ -478,21 +483,21 @@ impl fmt::Display for SweepSolidError {
                     "sweep_solid: a screw's helicoidal walls are procedural faces the Boolean does not take yet"
                 )
             }
-            Self::Unsupported(SweepSolidUnsupported::ScrewFace { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => write!(
                 f,
-                "sweep_solid: under a screw, {face:?} is not a plane bounded by one loop of straight edges"
+                "sweep_solid: under a screw, a face is not a plane bounded by one loop of straight edges"
             ),
-            Self::Unsupported(SweepSolidUnsupported::ScrewSplit { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::ScrewSplit { .. }) => write!(
                 f,
-                "sweep_solid: under a screw, {face:?} leads on part of it and trails on the rest; not split yet"
+                "sweep_solid: under a screw, a face leads on part of it and trails on the rest; not split yet"
             ),
             Self::Planar(e) => write!(f, "sweep_solid: the plane union: {e}"),
             Self::Rim(e) => write!(f, "sweep_solid: the rim: {e}"),
             Self::Make(e) => write!(f, "sweep_solid: a prism: {e}"),
             Self::Boolean(e) => write!(f, "sweep_solid: the union: {e}"),
             Self::Join(e) => write!(f, "sweep_solid: the join of side edges: {e}"),
-            Self::Transform(e) => write!(f, "sweep_solid: a map: {e:?}"),
-            Self::Finish(e) => write!(f, "sweep_solid: a mapped body: {e:?}"),
+            Self::Transform(e) => write!(f, "sweep_solid: a map: {e}"),
+            Self::Finish(e) => write!(f, "sweep_solid: a mapped body: {e}"),
             Self::Defect { why } => write!(f, "sweep_solid: internal defect: {why}"),
         }
     }

@@ -183,7 +183,7 @@ impl fmt::Display for DecodeCause {
             Self::NotNative => f.write_str("not a body file (no SCBREP magic)"),
             Self::Version { found } => write!(
                 f,
-                "body file version {:?}, not 05",
+                "body file version `{}`, not 05",
                 String::from_utf8_lossy(found)
             ),
             Self::Truncated => {

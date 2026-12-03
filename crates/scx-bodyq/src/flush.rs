@@ -213,6 +213,19 @@ pub enum FlushDoubt {
     Overlay,
 }
 
+impl core::fmt::Display for FlushDoubt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Surface => "the surfaces are not two of one analytic kind",
+            Self::Edge => {
+                "a face's boundary has an edge the chart does not take to a line or an arc"
+            }
+            Self::Loops => "a face's loops are no region in the chart",
+            Self::Overlay => "the certified crossings cannot settle the overlay",
+        })
+    }
+}
+
 /// Where `a` and `b` lie face to face: every pair of a face of `a` and a face of `b` whose
 /// surfaces are one surface turned over within the coincidence, with the regions where the
 /// faces overlap (research 74 §6, the port of `flush_contact`; it replaces the centroid

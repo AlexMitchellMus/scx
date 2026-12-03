@@ -188,16 +188,77 @@ impl BridgeError {
     }
 }
 
+impl fmt::Display for BridgeUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GregoryCorner { sides } => write!(
+                f,
+                "a patch through {sides} boundaries needs a Gregory-type corner"
+            ),
+            Self::EdgeContinuity { .. } => {
+                f.write_str("continuity held on curves of both directions of a patch is not built")
+            }
+        }
+    }
+}
+
 impl fmt::Display for BridgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Frames(e) => write!(f, "the chain's frames: {e:?}"),
-            Self::Blend(e) => write!(f, "the blend: {e:?}"),
-            Self::Patch(e) => write!(f, "the patch: {e:?}"),
-            Self::Make(e) => write!(f, "the sheet: {e:?}"),
-            Self::Stitch(e) => write!(f, "the stitch: {e:?}"),
-            Self::Fit(e) => write!(f, "the fit: {e:?}"),
-            other => write!(f, "{other:?}"),
+            Self::BoundaryCount(n) => write!(f, "a patch takes 2 to 4 boundaries, not {n}"),
+            Self::Samples(n) => write!(
+                f,
+                "a patch needs 2 to {MAX_SAMPLES} stations per boundary, not {n}"
+            ),
+            Self::Crown(c) => write!(
+                f,
+                "the crown {c} is outside {} to {}",
+                CROWN.start(),
+                CROWN.end()
+            ),
+            Self::StationCount { count, samples, .. } => write!(
+                f,
+                "a boundary carries {count} stations where the patch's carry {samples}"
+            ),
+            Self::NotFinite { .. } => f.write_str("a boundary has a station that is not finite"),
+            Self::NoLeave { .. } => f.write_str("a boundary has a station with no leave direction"),
+            Self::NoLength { .. } => f.write_str("a boundary has no length"),
+            Self::LoopGap { gap, .. } => write!(
+                f,
+                "a boundary ends {gap} mm from the start of the next of the loop"
+            ),
+            Self::BetweenStations(n) => write!(
+                f,
+                "a blend takes {} to {} stations, not {n}",
+                BETWEEN_STATIONS.start(),
+                BETWEEN_STATIONS.end()
+            ),
+            Self::AlignSeam => {
+                f.write_str("the align or seam is not finite, or the align sits on the boundary")
+            }
+            Self::ClosedOpen => f.write_str(
+                "a closed chain blends only to a closed chain, and an open one to an open one",
+            ),
+            Self::Coincide => f.write_str("the two chains coincide: there is nothing to blend"),
+            Self::Curves { us, vs } => write!(
+                f,
+                "a boundary surface takes 2 and 2 or at least 2 curves each way, not {us} and {vs}"
+            ),
+            Self::Points { .. } => f.write_str("a curve's points are not 2 to 10000 finite points"),
+            Self::NoSharedEdge => f.write_str("the two surfaces share no edge"),
+            Self::NoFace { .. } => f.write_str(
+                "a curve held for continuity is not an edge or an edge chain: it has no face",
+            ),
+            Self::InnerHeld { .. } => {
+                f.write_str("a curve held for continuity lies inside the network or the loft")
+            }
+            Self::Unsupported(u) => write!(f, "not built: {u}"),
+            Self::Frames(e) => write!(f, "the chain's frames: {e}"),
+            Self::Blend(e) => write!(f, "the blend: {e}"),
+            Self::Patch(e) => write!(f, "the patch: {e}"),
+            Self::Make(e) => write!(f, "the sheet: {e}"),
+            Self::Stitch(e) => write!(f, "the stitch: {e}"),
+            Self::Fit(e) => write!(f, "the fit: {e}"),
         }
     }
 }

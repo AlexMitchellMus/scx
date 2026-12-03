@@ -218,6 +218,19 @@ pub enum Short {
     Defect(&'static str),
 }
 
+impl fmt::Display for Short {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => f.write_str("the caller stopped the search"),
+            Self::Precision => f.write_str(
+                "the pieces that keep the bracket open cannot be cut finer in floating point",
+            ),
+            Self::Defect(what) => write!(f, "the search failed inside: {what}"),
+        }
+    }
+}
+
 /// Why a gap has no bracket that meets its aim.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
