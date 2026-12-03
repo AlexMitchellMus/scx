@@ -28,6 +28,8 @@ pub enum Quantity {
     CrestTolerance,
     /// A pitch diameter tolerance.
     PitchTolerance,
+    /// A number of threads per inch.
+    ThreadsPerInch,
     /// A number of the R40 series.
     R40Number,
     /// A fundamental deviation.
@@ -47,6 +49,7 @@ impl Quantity {
             Self::LimitInMillimetres => "a limit in millimetres",
             Self::CrestTolerance => "crest diameter tolerance",
             Self::PitchTolerance => "pitch diameter tolerance",
+            Self::ThreadsPerInch => "threads per inch",
             Self::R40Number => "R40 number",
             Self::Deviation => "deviation",
             Self::MinorTolerance => "minor diameter tolerance",
@@ -74,6 +77,10 @@ pub enum Sought {
     ClassToleranceAtPitch,
     /// A diameter range of ISO 965-1's tables 4 and 5.
     Iso965DiameterRange,
+    /// A knuckle thread of DIN 405 with that diameter and pitch.
+    KnuckleThread,
+    /// A knuckle thread of a designation.
+    KnuckleDesignation,
     /// A trapezoidal thread of a designation.
     TrapezoidalDesignation,
     /// A trapezoidal thread of ISO 2902's general plan with that diameter and pitch.
@@ -107,6 +114,8 @@ impl Sought {
             }
             Self::ClassToleranceAtPitch => "ISO 965-1 tolerance of that class at this pitch",
             Self::Iso965DiameterRange => "diameter range of ISO 965-1",
+            Self::KnuckleThread => "knuckle thread of DIN 405",
+            Self::KnuckleDesignation => "knuckle thread of that designation",
             Self::TrapezoidalDesignation => "trapezoidal thread of that designation",
             Self::TrapezoidalPlanThread => "trapezoidal thread of ISO 2902's plan",
             Self::Iso2902Pitch => "pitch of ISO 2902's list",

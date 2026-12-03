@@ -16,6 +16,7 @@
 //! `SCXT`, declared with its record by the catalogue (row `LP2-A6`).
 
 mod error;
+pub mod knuckle;
 pub mod metric;
 pub(crate) mod num;
 pub mod trapezoidal;

@@ -13,5 +13,6 @@
 
 mod common;
 mod harness;
+mod knuckle;
 mod metric;
 mod trapezoidal;
