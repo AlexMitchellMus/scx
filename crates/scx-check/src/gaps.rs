@@ -502,10 +502,27 @@ fn norm(v: [Ivl; 3]) -> Ivl {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
+/// The pcurve's points over `t`. A line's coordinate that is constant, or the parameter
+/// itself or its negative, is exact: a collapsed side's pcurve runs on the surface's domain
+/// from corner to corner, and outward rounding would take it past the net there, where the
+/// surface has no control hull to bound it by.
+fn image_over(pc: &Curve2, t: Ivl) -> Point2<Ivl> {
+    let p = pc.point_over(t);
+    let Curve2::Line(l) = pc else { return p };
+    let (o, d) = (l.origin(), l.direction());
+    let exact = |o: f64, d: f64, rounded: Ivl| match (o, d) {
+        (_, 0.0) => Ivl::from(o),
+        (0.0, 1.0) => t,
+        (0.0, -1.0) => -t,
+        _ => rounded,
+    };
+    Point2::new(exact(o.x, d.x, p.x), exact(o.y, d.y, p.y))
+}
+
 /// The enclosed distance between the lift and the target over `t`.
 fn lift_at(surface: &Surface, lift: Lift<'_>, target: Target<'_>, t: Ivl) -> Option<Ivl> {
     let uv = match lift {
-        Lift::Pcurve(pc, _) => pc.point_over(t),
+        Lift::Pcurve(pc, _) => image_over(pc, t),
         Lift::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
     };
     let s = ivl_box(
@@ -873,6 +890,45 @@ mod tests {
                 assert_eq!(b.exceeds(allowed), Some(over), "{d}: {b:?}");
                 assert!(budget.used() < 1000, "{}", budget.used());
             }
+        }
+    }
+
+    /// The collapsed side of a net (a round that closes to a point) is its vertex whichever
+    /// way its pcurve runs, and is read at the side's own control points: no subdivision.
+    #[test]
+    fn a_nets_collapsed_side_is_its_vertex() {
+        let knots = |p: usize| {
+            let k = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            scx_nurbs::KnotVector::new(p, k).unwrap()
+        };
+        let pts = (0..3)
+            .flat_map(|i| {
+                let x = f64::from(i);
+                [[x, 0.0, 1.0], [x, x, 1.0], [x, x, 1.0 + x]]
+            })
+            .collect();
+        let net = scx_nurbs_surface::Net::new(3, 3, pts).unwrap();
+        let net = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(2), net, None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        for (dir, over) in [(1.0, (0.0, 1.0)), (-1.0, (-1.0, 0.0))] {
+            let line = scx_curve::Line2::new(
+                Point2::new(0.0, 0.0),
+                scx_num::vector2d::Vec2::new(0.0, dir),
+            );
+            let line = Curve2::Line(line.unwrap());
+            let over = Extent1d::new(over.0, over.1).unwrap();
+            let mut budget = Budget::unlimited();
+            let b = lift_gap(
+                &s,
+                Lift::Pcurve(&line, over),
+                Target::Point(Point3::new(0.0, 0.0, 1.0)),
+                1e-5,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(b.exceeds(1e-5), Some(false), "{b:?}");
+            assert!(budget.used() < 100, "{}", budget.used());
         }
     }
 }

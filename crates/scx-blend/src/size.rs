@@ -48,7 +48,9 @@
 //! reads it at every point, so every certificate holds the varying size. The trace reaches by
 //! the top of the law's certified range over the edge, refuses a law whose range there is
 //! not above zero ([`SizeError::LawNotPositive`]), and past an open end marches no further
-//! than the law stays, certified, above half its least value on the edge.
+//! than the law stays, certified, above half its least value on the edge. A law that is zero
+//! at an end of its chain ([`EdgeLaw::zero_end`], row `PF535`) is marched to that end, where
+//! the rails meet on the vertex and the round closes to a point.
 
 use core::f64::consts::PI;
 use core::fmt;
@@ -329,14 +331,21 @@ impl EdgeLaw {
     }
 
     /// Whether the law is zero at one of its ends (the pin allows it): the first value of
-    /// the first piece, or the last of the last. The edge there reads the law's range down
-    /// to zero, so the trace refuses it ([`SizeError::LawNotPositive`]); [`crate::blend`]
-    /// asks first, to refuse at the cost of a refusal.
+    /// the first piece, or the last of the last. The round runs out at the vertex there,
+    /// its rails meeting on it.
     #[must_use]
     pub fn zero_end(&self) -> bool {
-        let first = self.values(0).first();
-        let last = self.values(self.pieces.saturating_sub(1)).last();
-        first == Some(&0.0) || last == Some(&0.0)
+        self.zero_at_end(true) || self.zero_at_end(false)
+    }
+
+    /// Whether the law is zero at its first end (`first`, at [`EdgeLaw::from`]), or its last.
+    pub(crate) fn zero_at_end(&self, first: bool) -> bool {
+        let v = if first {
+            self.values(0).first()
+        } else {
+            self.values(self.pieces.saturating_sub(1)).last()
+        };
+        v == Some(&0.0)
     }
 
     /// The vertex the first value is at.
@@ -760,7 +769,9 @@ pub enum SizeError {
         /// The edge.
         edge: EdgeId,
     },
-    /// A law's certified range over its edge is not above zero: `low` is its bottom.
+    /// A law's certified range over its edge is not above zero: `low` is its bottom. A law
+    /// zero only at an end of its chain is built, except beside a round of some width at the
+    /// vertex there, on a closed chain, and under a [`Section::Smooth`].
     LawNotPositive {
         /// The edge.
         edge: EdgeId,
