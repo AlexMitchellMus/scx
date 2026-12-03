@@ -67,6 +67,7 @@ use scx_brep::{
     LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
 };
 use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -153,7 +154,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///
 /// Before the faces are offset, the seam of each face that wraps about its axis is turned
 /// clear of its loops, and turned back after on the faces the shell keeps ([`crate::seams`],
-/// research 80 `SE1b`).
+/// research 80 `SE1b`). Where a seam's end is then passed by its rim's next vertex (a notch
+/// beside the seam, grown over it), the shell is tried once more with the seams turned clear
+/// of the features of their rims too; the first refusal stands if that one is refused as
+/// well.
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -168,12 +172,28 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
-    match crate::seams::clear(body, cx) {
+    let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
         None => hollow(body, open, thickness, join, cx),
         Some(cleared) => {
             let done = hollow(&cleared.body, open, thickness, join, cx)?;
             Ok(crate::seams::back(cleared, done, cx))
         }
+    };
+    let refusal = match on(crate::seams::clear(body, cx), cx) {
+        Err(
+            e @ OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::SeamPassed { .. },
+            ))),
+        ) => e,
+        done => return done,
+    };
+    let Some(cleared) = crate::seams::clear_features(body, cx) else {
+        return Err(refusal);
+    };
+    match on(Some(cleared), cx) {
+        Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
+        Err(_) => Err(refusal),
+        done => done,
     }
 }
 
