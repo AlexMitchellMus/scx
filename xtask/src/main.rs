@@ -62,6 +62,8 @@
 //!   the pin function it follows, every site that gives it and every `built sampled` count row,
 //!   generated between markers in `docs/05-status.md` (`ledger.rs`). `lint` checks that the code
 //!   says all of it for every kind, not that the block is current (`--check`, outside the gate).
+//! - `test-list [crate ...]`: rewrite `tests/all.rs`, the one test program of a big crate, from its
+//!   `tests/` directory (`test_programs.rs`); `lint` fails on a test file it does not list.
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
 //!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
 //!   by hand, outside the gate.
@@ -78,6 +80,7 @@ mod json;
 mod ledger;
 mod pin_cases;
 mod pin_ledger;
+mod test_programs;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -115,7 +118,8 @@ fn main() -> ExitCode {
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
-        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs>".to_string()),
+        Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
+        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | test-list [crate ...]>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1245,6 +1249,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", headers(root)?);
     println!("{}", display_lint::check(root)?);
     println!("{}", ledger::check(root)?);
+    println!("{}", test_programs::check(root)?);
     Ok("lint: passed".to_string())
 }
 
@@ -1456,7 +1461,7 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool) -> Result<(), Strin
 /// cargo invocations, side by side ([`cargo_parallel`]).
 fn tests_cargo(root: &Path, libs: &[String], extras: bool) -> Result<(), String> {
     // The targets are cargo's auto-discovered ones (`src/lib.rs`, `src/main.rs`, `tests/*.rs`,
-    // `tests/*/main.rs`) and the doctests; no library crate sets a custom target.
+    // `tests/*/main.rs`) and the doctests, but for a crate with `tests/all.rs`: its one test.
     let mut long = Vec::new();
     let mut short = Vec::new();
     for lib in libs {
@@ -1470,6 +1475,8 @@ fn tests_cargo(root: &Path, libs: &[String], extras: bool) -> Result<(), String>
             v
         };
         let mut tests: Vec<String> = Vec::new();
+        // A crate with `tests/all.rs` builds its integration tests as that one program (TB1).
+        let one_program = dir.join("tests/all.rs").is_file();
         for e in fs::read_dir(dir.join("tests"))
             .into_iter()
             .flatten()
@@ -1477,11 +1484,17 @@ fn tests_cargo(root: &Path, libs: &[String], extras: bool) -> Result<(), String>
         {
             let path = e.path();
             let name = e.file_name().to_string_lossy().to_string();
+            if one_program {
+                continue;
+            }
             if path.is_dir() && path.join("main.rs").exists() {
                 tests.push(name);
             } else if let Some(stem) = name.strip_suffix(".rs") {
                 tests.push(stem.to_string());
             }
+        }
+        if one_program {
+            tests.push("all".to_string());
         }
         tests.sort();
         for t in &tests {
