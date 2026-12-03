@@ -259,9 +259,15 @@ const EXPECT: &[(&str, &str)] = &[
     ("overlap 2x boolean side union", "TRUTH"),
     // A pocket ending a hair short of the far face leaves a wall no thicker than the
     // resolution: refused by name (PF506); a finer document builds it.
-    ("end 0.0000001 boolean tool short", "REFUSED ThinnerThanResolution"),
+    (
+        "end 0.0000001 boolean tool short",
+        "REFUSED ThinnerThanResolution",
+    ),
     ("end 0.0000001 boolean tool past", "TRUTH"),
-    ("end 0.00001 boolean tool short", "REFUSED ThinnerThanResolution"),
+    (
+        "end 0.00001 boolean tool short",
+        "REFUSED ThinnerThanResolution",
+    ),
     ("end 0.00001 boolean tool past", "TRUTH"),
     ("end 0.001 boolean tool short", "TRUTH"),
     ("end 0.001 boolean tool past", "TRUTH"),
