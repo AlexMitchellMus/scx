@@ -679,6 +679,22 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
             "{err:?}"
         );
     }
+    // rails that leave the vertex apart and bend across each other later, read off the rails
+    let bend = law(Measure::Radius, &[0.0, 3.2, 9.0, 0.5], v0);
+    let err = run(
+        &body,
+        &[edges[0], edges[1]].map(|e| edge_ask(e, bend.clone())),
+    )
+    .unwrap_err();
+    assert_eq!(err.name(), "blend_via_setback", "{err:?}");
+    let curved = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        &[0.0, 1.0, 0.0].map(mm),
+        v0,
+    );
+    let err = run(&body, &[edge_ask(edges[0], Size::law(curved.unwrap()))]).unwrap_err();
+    assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
     for beside in [law(Measure::Radius, &[1.0, 2.0], v0), Size::Radius(mm(1.0))] {
         let asks = [
             edge_ask(edges[0], cross.clone()),

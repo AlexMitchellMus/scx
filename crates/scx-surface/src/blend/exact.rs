@@ -908,8 +908,10 @@ pub(super) fn law_cone(
     .map(ExactRound::Cone)
 }
 
-/// Whether Bernstein values lie on a line: the polynomial is of degree one at most.
-fn linear(values: &[f64]) -> bool {
+/// Whether Bernstein values lie on a line: the polynomial is of degree one at most. A
+/// varying rolling-ball law off a line has no closed form ([`super::BlendError::RollingBallLaw`]).
+#[must_use]
+pub fn linear(values: &[f64]) -> bool {
     let (Some(&first), Some(&last)) = (values.first(), values.last()) else {
         return false;
     };

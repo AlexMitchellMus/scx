@@ -39,12 +39,14 @@ use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{LawRound, Section};
+use scx_surface::blend::{BlendError, LawRound, Measure, Section, linear};
 
-use crate::corner::{CornerEvent, SetbackWhy};
+use crate::corner::{CornerEvent, SetbackWhy, reflex_at};
 use crate::error::{PlanError, TraceError};
 use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::plan::{CornerKind, EndKind, Plan};
+use crate::runout::{leaving, outward};
+use crate::tight::faces_of;
 use crate::{BlendAsk, InsertError, Size, SizeError};
 
 /// The body with the asked law edges cut at their laws' breaks.
@@ -182,6 +184,8 @@ pub(crate) fn cut(
 /// [`SizeError::LawNotPositive`], naming the law's edge: at a vertex shared with a round of
 /// some width, on a closed chain (its ends are one vertex), and under a [`Section::Smooth`]
 /// (its control points are read over the wedge of its size, which is not one at no width).
+/// [`TraceError::Blend`] for a curved rolling-ball law, and [`InsertError::ViaSetback`] for
+/// two rounds whose rails cross at once from the vertex (the rest is [`apart_at_zeros`]'s).
 pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertError> {
     let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
     // the chains' vertices where a law is zero, each with its ask and its edge there
@@ -193,6 +197,16 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
         };
         if matches!(a.section, Section::Smooth { .. }) {
             return Err(not_positive(i, first));
+        }
+        // a curved rolling-ball law is an envelope with no closed form on any supports
+        if law.round() == LawRound::RollingBall && (0..law.pieces()).any(|j| !linear(law.values(j)))
+        {
+            return Err(InsertError::Plan(PlanError::Trace {
+                ask: i,
+                cause: TraceError::Blend {
+                    cause: BlendError::RollingBallLaw,
+                },
+            }));
         }
         let at: Vec<(EdgeId, VertexId)> = a
             .edges
@@ -219,6 +233,16 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
         });
         if beside {
             return Err(not_positive(i, edge));
+        }
+    }
+    for (k, &(i, e, v)) in zeros.iter().enumerate() {
+        let rest = zeros.iter().skip(k + 1).filter(|z| z.2 == v);
+        for &(j, g, _) in rest {
+            if let (Some(a), Some(b)) = (asks.get(i), asks.get(j))
+                && cross_at(body, v, [(a, e), (b, g)]) == Some(true)
+            {
+                return Err(not_apart(v));
+            }
         }
     }
     Ok(())
@@ -257,11 +281,7 @@ pub(crate) fn apart_at_zeros(
                 .all(|g| rails_apart(body, v, f, g) == Some(true))
         });
         if !apart {
-            return Err(InsertError::ViaSetback {
-                vertex: v,
-                event: CornerEvent::End(EndKind::Vanishes),
-                why: SetbackWhy::SizeNotRadius,
-            });
+            return Err(not_apart(v));
         }
     }
     Ok(())
@@ -308,19 +328,65 @@ fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option
 /// The angle two rails' cones must keep between them, in radians: the rounding of the angles.
 const ANGLE_SLACK: f64 = 1e-9;
 
-/// The unit tangent of edge `e` away from its end `v`.
-fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
-    let edge = body.edge(e)?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+/// How far each rail of `ask`'s law round leaves its edge per unit along it at `v`, where
+/// the law is zero: the angle, in radians. `None` unless the ask is one line edge between two
+/// planes, where a foot is `r tan(b/2)` back for the angle `b` between the planes' normals.
+fn leaves_at(body: &Brep, ask: &BlendAsk, v: VertexId) -> Option<f64> {
+    let (Size::Law(law), [e]) = (&ask.size, ask.edges.as_slice()) else {
         return None;
     };
-    let [a, _] = edge.ends();
-    let d = if a == v {
-        curve.jet::<1>(interval.min(), Approach::Above).d[0]
-    } else {
-        -curve.jet::<1>(interval.max(), Approach::Below).d[0]
+    let edge = body.edge(*e)?;
+    let EdgeShape::Curve {
+        curve: Curve::Line(_),
+        ..
+    } = edge.shape()
+    else {
+        return None;
     };
-    Some(d.normalized()?.as_vec())
+    let long = (edge.end().point() - edge.start().point()).length();
+    let [m, n] = faces_of(body, *e)?.map(|f| outward(body, f));
+    let (m, n) = (m?, n?);
+    // the law's value beside its zero end, over that piece's share of the edge
+    let j = if v == law.from() { 0 } else { law.pieces() - 1 };
+    let (values, breaks) = (law.values(j), law.breaks());
+    let beside = if v == law.from() {
+        values.get(1)?
+    } else {
+        values.get(values.len().checked_sub(2)?)?
+    };
+    let over = (breaks.get(j + 1)? - breaks.get(j)?) * long;
+    let rate = beside * (values.len() - 1) as f64 / over;
+    let half = 0.5 * fmath::atan2(m.cross(n).length(), m.dot(n));
+    let back = match law.measure() {
+        Measure::Radius => fmath::tan(half),
+        Measure::ChordWidth => 0.5 / fmath::cos(half),
+    };
+    Some(fmath::atan2(rate * back, 1.0))
+}
+
+/// Whether the rails of the two asks' rounds cross at once on a plane the edges share at
+/// `v`, by the directions they leave `v` in: the angles they turn through from their edges
+/// are more than the face's angle there. [`apart_at_zeros`] could not prove these apart.
+fn cross_at(body: &Brep, v: VertexId, [f, g]: [(&BlendAsk, EdgeId); 2]) -> Option<bool> {
+    let beside = faces_of(body, g.1)?;
+    let shared = faces_of(body, f.1)?
+        .into_iter()
+        .find(|a| beside.contains(a))?;
+    if reflex_at(body, shared, v)? {
+        return None;
+    }
+    let (a, b) = (leaving(body, f.1, v)?, leaving(body, g.1, v)?);
+    let between = fmath::atan2(a.cross(b).length(), a.dot(b));
+    Some(leaves_at(body, f.0, v)? + leaves_at(body, g.0, v)? > between)
+}
+
+/// The corner of two rounds of laws at `v`, which is not built.
+fn not_apart(v: VertexId) -> InsertError {
+    InsertError::ViaSetback {
+        vertex: v,
+        event: CornerEvent::End(EndKind::Vanishes),
+        why: SetbackWhy::SizeNotRadius,
+    }
 }
 
 fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
