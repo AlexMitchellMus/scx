@@ -11,6 +11,7 @@
 //!   with a controlled root radius (MIL-S-8879C), and the tapped holes for helical coil inserts
 //!   (MS33537E).
 //! - [`whitworth`]: British Standard Whitworth (BSW), Fine (BSF) and British Association (BA).
+//! - [`hose`]: the American National hose coupling threads NPSH and NH, nipple and coupling (handbook H28, section X).
 //! - [`pipe`]: the ISO pipe threads G, R, Rc and Rp and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI.
 //! - [`types`]: what every family shares: [`Limits`], [`Side`], where a value comes from
 //!   ([`Provenance`]), the typed units [`Inches`] and [`Microns`].
@@ -24,6 +25,7 @@
 pub mod acme;
 pub mod buttress;
 mod error;
+pub mod hose;
 pub mod knuckle;
 pub mod metric;
 pub(crate) mod num;
