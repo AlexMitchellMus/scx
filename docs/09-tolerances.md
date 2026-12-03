@@ -211,6 +211,7 @@ pub struct Cert {
 pub enum Claim {
     PcurveOnSurface { edge_use: EdgeUseId },        // |S(p(t)) - C(t)|
     CurveToIntersection { edge: EdgeId },           // delta: C within delta of S1 ∩ S2
+    CurveOnSurfaces { edge: EdgeId },               // C within this of S1 and of S2, a contact (PF816)
     NetToDefinition { face: FaceId },               // epsilon of a procedural face
     EndsAtVertex { edge: EdgeId, end: End },
     Outward,                                        // a predicate: valid and facing out
@@ -230,7 +231,9 @@ pub enum Claim {
 - As built in `scx-num::cert` (11-26, 01 §10.1 item 5; for owner review). The ids in the sketch
   above are defined two layers up, so:
   - `Claim` names what is bounded, not whose. Its variants are `PcurveOnSurface`,
-    `CurveToIntersection`, `NetToDefinition`, `EndsAtVertex(EdgeEnd)` and `Outward`. The owner is
+    `CurveToIntersection`, `CurveOnSurfaces`, `NetToDefinition`, `EndsAtVertex(EdgeEnd)` and
+    `Outward`. `CurveOnSurfaces` (row `PF816`) is a tangent section's: within the bound of each
+    surface, and nothing about where they cross. The owner is
     wherever the `Recorded` is stored.
   - `Reads` holds at most four opaque `u64` keys, which the body layer assigns.
   - `Method` is `Interval`, `Bernstein`, `Taylor` or `Krawczyk`. There is no `Exact`, per the

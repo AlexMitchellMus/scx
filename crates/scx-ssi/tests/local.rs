@@ -1166,8 +1166,8 @@ fn a_plane_across_a_paraboloid_is_one_loop_of_the_exact_radius() {
             assert_eq!(t.branches.len(), 1, "r {r}: {} branches", t.branches.len());
             let br = &t.branches[0];
             assert_eq!(br.ends, general::Ends::Closed, "r {r}");
-            assert_eq!(br.contact, Contact::Transversal);
-            let claim = br.certificate.to_intersection.mm();
+            assert_eq!(br.contact(), Contact::Transversal);
+            let claim = br.certificate.curve.to_surfaces().mm();
             assert!(claim <= 2e-6, "r {r}: claims {claim}");
             let ks = br.curve.knots();
             for i in 0..=128 {

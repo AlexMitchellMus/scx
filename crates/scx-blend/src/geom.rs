@@ -3036,7 +3036,7 @@ impl Ctx<'_> {
                 let mut out = Vec::with_capacity(traced.branches.len());
                 for b in traced.branches {
                     let c = &b.certificate;
-                    let loose = !(c.to_intersection <= within)
+                    let loose = !(c.curve.to_surfaces() <= within)
                         || c.on_surface
                             .iter()
                             .any(|o| matches!(o, TracedOn::Within(w) if !(*w <= within)));

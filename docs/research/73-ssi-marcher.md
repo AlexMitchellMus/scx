@@ -942,6 +942,9 @@ from §4.10 and §4.11, and the case for and against each choice.
   - `Certificate::curve_cert(reads)` and `OnSurface::cert(reads)` give the `scx_num::cert::Cert`
     records (`CurveToIntersection` by `Krawczyk`, `PcurveOnSurface` by `Interval`). The caller
     supplies the keys. An exact pcurve has no record.
+  - Since row `PF816` the field is `curve: CurveBound`: `ToIntersection(d)` for a crossing and
+    `ToSurfaces(d)` for a contact, whose record is `CurveOnSurfaces` by `Bernstein`
+    (`CurveBound::cert`). See research 88, "PF816 as built".
 - In `scx-boolean`:
   - `BooleanUnsupported::SsiPair` gains `cause: SsiError`, and its Display appends the cause's
     line.
@@ -4797,3 +4800,36 @@ failed on both.
   chords.
 - **Order 4 and higher** (`g_dd = 0` along the curve). Still §22's flat-valley refusal
   (`Singular`).
+
+## 39. PF817: a zero set along a knot line (12-03)
+
+The trace joins the arcs of different cells by place (`zeros::link`), and each cell reads its
+crossings from its own coefficients, zero counted as positive. Two cells with one polynomial
+along their shared edge agree on its signs, and a curve that runs along the edge is then in
+one of them. Where the field is within its rounding bound along the edge the signs are noise:
+they differ between the two cells and from cell to cell along the line, the curve changes
+sides at the corners, and the crossings that meet there cannot be paired by place.
+
+`general/flat.rs` sets the coefficients of such edges to zero before the trace. An edge is
+**flat** when
+
+1. exactly two cells have it as a whole edge, and neither field is within its bound over the
+   whole cell;
+2. every coefficient of both on it is within that cell's own bound;
+3. every cell with a corner at one of its ends has that corner's value within its own bound.
+
+Every cell with a corner at a flat edge's end has that corner set to zero as well.
+
+- **Soundness.** The Bernstein basis is non-negative and sums to one, so coefficients changed
+  by at most `d` change the polynomial by at most `d` over the whole cell. The cell's bound
+  grows by its largest change, at most the bound itself, and every later proof reads the
+  grown bound.
+- **One answer.** (1) to (3) read the fields as computed, never the settled ones.
+- **One sign.** By (3) all cells at a flat edge's end hold a zero there. At a corner where no
+  flat edge ends nothing is changed.
+- **Not touched.** The rim's edges (§34), and a region in the surface with its border (§14).
+- **Cost.** A cell whose four corner values are past its bound has no flat edge and looks no
+  further. Only a cell near one asks for its neighbours' fields, which are then kept for
+  their own turn.
+
+Left open: an edge within rounding over a part only (PF834).

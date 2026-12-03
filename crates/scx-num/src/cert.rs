@@ -25,6 +25,11 @@ pub enum Claim {
     /// An edge's curve, against the intersection of its two faces' surfaces: the curve
     /// lies within the bound of `S1 ∩ S2`.
     CurveToIntersection,
+    /// An edge's curve, against each of its faces' surfaces on its own: the curve lies within
+    /// the bound of every one of them. It says nothing of `S1 ∩ S2`, which may be far away
+    /// along surfaces that touch: a tangency's two real crossings lie `sqrt(bound R)` off
+    /// (row `PF816`). [`Self::CurveToIntersection`] implies it.
+    CurveOnSurfaces,
     /// A procedural surface's net (its stored approximant), against its definition, over
     /// one span.
     NetToDefinition,

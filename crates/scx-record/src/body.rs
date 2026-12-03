@@ -213,6 +213,7 @@ tags! {
         Outward = 5, "outward";
         BackwardTangent = 6, "backward_tangent";
         CutAtBoundary = 7, "cut_at_boundary";
+        CurveOnSurfaces = 8, "curve_on_surfaces";
     }
 }
 
@@ -413,6 +414,7 @@ fn put_cert<S: Sink>(w: &mut S, c: &Cert) -> Result<(), WriteError> {
         Claim::Outward => ClaimKind::Outward,
         Claim::BackwardTangent => ClaimKind::BackwardTangent,
         Claim::CutAtBoundary => ClaimKind::CutAtBoundary,
+        Claim::CurveOnSurfaces => ClaimKind::CurveOnSurfaces,
     });
     w.f64(c.bound.mm())?;
     w.tag(match c.method {
@@ -671,6 +673,7 @@ fn take_cert<R: Source>(r: &mut R) -> Result<Cert, ReadError> {
         ClaimKind::Outward => Claim::Outward,
         ClaimKind::BackwardTangent => Claim::BackwardTangent,
         ClaimKind::CutAtBoundary => Claim::CutAtBoundary,
+        ClaimKind::CurveOnSurfaces => Claim::CurveOnSurfaces,
     };
     let bound = Length::from_mm(r.f64()?);
     let method = match r.tag()? {

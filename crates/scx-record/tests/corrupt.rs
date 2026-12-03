@@ -842,6 +842,7 @@ fn accuracies_and_certificates() {
         [
             "pcurve_on_surface",
             "curve_to_intersection",
+            "curve_on_surfaces",
             "outward",
             "ends_at_start",
             "ends_at_end",
