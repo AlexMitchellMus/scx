@@ -48,17 +48,18 @@ use scx_brep::{
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
 
 use crate::boolean::Interference;
 use crate::contact::On;
@@ -726,32 +727,150 @@ impl Build<'_> {
         }
     }
 
-    /// [`loops_error`] for `operand`'s face `f`'s loops, where an edge's curve off the
-    /// face's surface by no more than their coincidence is [`BooleanUnsupported::Pcurve`]: the
-    /// operands meet there, and its pcurve needs the edge's accuracy raised to the miss,
-    /// which a fit is refused too ([`certified`]).
-    fn loops_error(
-        &self,
-        e: &PcurveWriteError,
+    /// `write`'s loops of `operand`'s face `f` on `surface`. An edge the writer finds off the
+    /// surface by more than its accuracy, and by no more than the coincidence of the two
+    /// entities, meets the face there by the operands' own accuracies: how far it lies off is
+    /// recorded as its accuracy (PF606) and the loops are written again. The distance is
+    /// certified, and no entity is matched by it.
+    fn write_loops<T>(
+        &mut self,
+        surface: &Surface,
         operand: scx_brep::Operand,
         f: FaceId,
-    ) -> BooleanError {
-        if let PcurveWriteError::OffSurface { edge, miss, .. } = *e {
-            let acc = self
-                .draft
-                .edge(edge)
-                .and_then(|v| crate::geom::recorded(v.accuracy()));
-            let side = if operand == Side::A.operand() {
-                Side::A
-            } else {
-                Side::B
+        budget: &mut Budget,
+        stop: &Stop,
+        write: impl Fn(&Draft, &Document, &mut Budget) -> Result<T, PcurveWriteError>,
+    ) -> Result<T, BooleanError> {
+        let mut recorded: Vec<EdgeId> = Vec::new();
+        loop {
+            let e = match write(&self.draft, &self.doc, budget) {
+                Ok(written) => return Ok(written),
+                Err(e) => e,
             };
-            let face = self.ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
-            if miss <= self.ops.coincidence(acc, face) {
-                return BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
+            let PcurveWriteError::OffSurface { edge, miss, .. } = e else {
+                return Err(loops_error(&e, operand, f));
+            };
+            let within = self.met(edge, operand, f);
+            if miss > within {
+                return Err(loops_error(&e, operand, f));
             }
+            let refused =
+                BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
+            if recorded.contains(&edge) {
+                return Err(refused);
+            }
+            let Some(EdgeShape::Curve { curve, interval }) =
+                self.draft.edge(edge).map(|v| v.geometry().shape.clone())
+            else {
+                return Err(refused);
+            };
+            let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
+            let gap = match curve_surface_gap(&curve, &interval, surface, aim, budget, stop) {
+                Ok(gap) => gap,
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Err(GapError::Undecided { reached, .. }) => reached,
+                Err(_) => return Err(refused),
+            };
+            if gap.upper().is_nan() || gap.upper() > within {
+                return Err(refused);
+            }
+            self.record_gap(edge, gap.upper())?;
+            recorded.push(edge);
         }
-        loops_error(e, operand, f)
+    }
+
+    /// The coincidence of the draft's `edge` with `operand`'s face `f`.
+    fn met(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> f64 {
+        let acc = self
+            .draft
+            .edge(edge)
+            .and_then(|v| crate::geom::recorded(v.accuracy()));
+        let side = if operand == Side::A.operand() {
+            Side::A
+        } else {
+            Side::B
+        };
+        let face = self.ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
+        self.ops.coincidence(acc, face)
+    }
+
+    /// Records the measured distance `mm` as `edge`'s accuracy. A Sampled edge stays Sampled
+    /// (its gap joins the record it has).
+    fn record_gap(&mut self, edge: EdgeId, mm: f64) -> Result<(), BooleanError> {
+        let g = self
+            .draft
+            .edge_mut(edge)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        let basis = g
+            .accuracy
+            .as_ref()
+            .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+        g.accuracy = measured(mm).map(|r| Arc::new(Recorded { basis, ..*r }));
+        Ok(())
+    }
+
+    /// The pcurve a use `u` of `b`'s piece `p`, written as `a`'s edge, has on that edge's
+    /// parameter: `u`'s own, moved by the affine map of `a`'s interval onto the piece's. Its
+    /// gap is `u`'s plus how far the two edges' curves stand apart under that map, recorded
+    /// where they do. `None` where that distance is past the edge's reach and the zone
+    /// (D10's sum), or the curves are neither lines nor equal.
+    fn carried(&self, p: &Piece, sense: Sense, u: &EdgeUse) -> Option<Given> {
+        let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+            return None;
+        };
+        let onto = self.draft.edge(p.edge)?.geometry();
+        let EdgeShape::Curve { curve: a, interval } = &onto.shape else {
+            return None;
+        };
+        let EdgeShape::Curve { curve: b, .. } = &self.ops.b.edge(u.edge)?.geometry().shape else {
+            return None;
+        };
+        let t = p.t?;
+        let (pc, b, from) = if p.reversed {
+            let t = Extent1d::new(-t.max(), -t.min())?;
+            (pc.reversed(), b.reversed(), t)
+        } else {
+            (pc.clone(), b.clone(), t)
+        };
+        let shift = if from == *interval {
+            ParamShift::NONE
+        } else {
+            let stretch = (from.max() - from.min()) / (interval.max() - interval.min());
+            ParamShift::try_affine(interval.min() * stretch - from.min(), stretch)?
+        };
+        let apart = if shift == ParamShift::NONE && *a == b {
+            0.0
+        } else {
+            lines_apart(a, &b, *interval, shift)?
+        };
+        let zone = self.doc.resolution().zone().mm();
+        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+        if apart > reach(onto.accuracy.as_deref()) + zone {
+            return None;
+        }
+        let bound = if apart == 0.0 {
+            u.bound.clone()
+        } else {
+            let basis = u
+                .bound
+                .as_ref()
+                .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+            measured(reach(u.bound.as_deref()) + apart).map(|r| Arc::new(Recorded { basis, ..*r }))
+        };
+        Some(Given {
+            edge: p.edge,
+            sense,
+            pcurve: if shift == ParamShift::NONE {
+                pc
+            } else {
+                pc.reparametrized(shift)?
+            },
+            interval: *interval,
+            bound,
+        })
     }
 
     /// The lying pieces inside a face, as cuts of that face.
@@ -804,16 +923,7 @@ impl Build<'_> {
                 }
             }
             if need > 0.0 {
-                let g = self
-                    .draft
-                    .edge_mut(e)
-                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-                // A Sampled edge stays Sampled (its gap joins the record it has).
-                let basis = g
-                    .accuracy
-                    .as_ref()
-                    .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-                g.accuracy = measured(need).map(|r| Arc::new(Recorded { basis, ..*r }));
+                self.record_gap(e, need)?;
             }
         }
         self.made = made;
@@ -972,11 +1082,14 @@ impl Build<'_> {
         // NURBS face each boundary piece's own from the operand (its uv is the operand's: a
         // seam's two uses stand a span apart, which no period of a bounded `u` moves). A
         // procedural face has no chart for the fitter either, so its pieces keep theirs too
-        // (BO32).
+        // (BO32), a piece written as one of `a`'s on that edge's parameter (PF661).
         let mut given = self.given.get(&(side, f)).cloned().unwrap_or_default();
         if matches!(view.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
             for (p, s, u) in loops.iter().flatten() {
                 if p.shared {
+                    if let Surface::Procedural(_) = view.surface() {
+                        given.extend(self.carried(p, *s, u));
+                    }
                     continue;
                 }
                 if let UseGeom::Pcurve { curve, interval } = restricted(p, *s, u).geom {
@@ -997,11 +1110,17 @@ impl Build<'_> {
                     .map(|l| l.iter().map(|(p, s, _)| (p.edge, *s)).collect())
                     .collect();
                 let (lr, fitted) = self
-                    .draft
-                    .fitted_loops(view.surface(), &seq, &given, &self.doc, budget, stop)
-                    .map_err(|e| {
-                        self.on_rim(self.loops_error(&e, operand, f), side, f, rec, &cuts)
-                    })?;
+                    .write_loops(
+                        view.surface(),
+                        operand,
+                        f,
+                        budget,
+                        stop,
+                        |d, doc, budget| {
+                            d.fitted_loops(view.surface(), &seq, &given, doc, budget, stop)
+                        },
+                    )
+                    .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?;
                 certified(&fitted, operand, f)?;
                 lr
             } else {
@@ -1182,10 +1301,10 @@ impl Build<'_> {
         }
         // Each cycle written alone, a cut with no exact pcurve fitted once for both of its
         // cycles (BO24).
-        let (alone, fitted) = self
-            .draft
-            .fitted_loops_alone(surface, &seqs, given, &self.doc, budget, stop)
-            .map_err(|e| self.loops_error(&e, operand, f))?;
+        let (alone, fitted) =
+            self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
+                d.fitted_loops_alone(surface, &seqs, given, doc, budget, stop)
+            })?;
         certified(&fitted, operand, f)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
@@ -1388,6 +1507,21 @@ fn restricted(p: &Piece, sense: Sense, u: &EdgeUse) -> EdgeUse {
     let mut out = EdgeUse::new(p.edge, sense, geom);
     out.bound.clone_from(&u.bound);
     out
+}
+
+/// The largest distance `|a(s) - b(shift.unapply(s))|` over `over` for two lines: their
+/// difference is affine in `s`, so it is the larger of the two ends', rounded up. `None` for
+/// any other kinds.
+fn lines_apart(a: &Curve, b: &Curve, over: Extent1d, shift: ParamShift) -> Option<f64> {
+    let (Curve::Line(a), Curve::Line(b)) = (a, b) else {
+        return None;
+    };
+    let end = |s: f64| {
+        let s = Ivl::from(s);
+        let t = s * Ivl::from(shift.stretch()) - Ivl::from(shift.by());
+        (a.point_over(s) - b.point_over(t)).norm().hi
+    };
+    Some(end(over.min()).max(end(over.max())))
 }
 
 /// The interval of a curve edge.
