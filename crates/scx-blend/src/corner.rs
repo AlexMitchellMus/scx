@@ -165,6 +165,10 @@ pub enum CornerEvent {
     Apex,
     /// Rounds meet where no closed form takes them: the vertex blend's.
     Setback,
+    /// A chain's round runs into a corner cylinder tighter than its ball: the flanks end on
+    /// planes through the arc's ends and one patch bridges the arc (row `PF102`, the `tight`
+    /// module docs).
+    Bridge,
 }
 
 /// Why a corner goes to the vertex blend.
@@ -472,6 +476,8 @@ pub fn classify(
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
+        // the plan bridges an arc only where every check of the closed form holds
+        CornerKind::Bridge => CornerRoute::Built(CornerEvent::Bridge),
         CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
         CornerKind::Join(JoinKind::Unequal) => via(
             CornerEvent::Join(JoinKind::Unequal),
@@ -2809,7 +2815,7 @@ fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<M
 
 /// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
 /// plane through `q` normal to `n`, and rebuilds its pcurves there.
-fn trim_rail(
+pub(crate) fn trim_rail(
     body: &Brep,
     surface: &Surface,
     rail: &mut FaceRail,

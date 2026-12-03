@@ -37,6 +37,7 @@ use scx_brep::{
     PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
@@ -56,6 +57,9 @@ pub struct SplineEdge {
     pub interval: Extent1d,
     /// The points at its start and end.
     pub ends: [usize; 2],
+    /// Its recorded accuracy where it is off a face it bounds past the resolution (a curve
+    /// fitted through points on the face); `None` for one on its faces.
+    pub accuracy: Option<Arc<Recorded>>,
 }
 
 /// A face of a [`SplineBody`].
@@ -210,7 +214,7 @@ fn pieces(body: &SplineBody) -> Vec<usize> {
 /// points or edges, an empty loop, no faces, loops with no pcurves on their face, or faces
 /// that make no valid body ([`Draft::finish`]'s cause); [`MakeError::Full`] if a table runs
 /// out of ids.
-pub fn spline_body(body: &SplineBody, cx: &mut Cx<'_>) -> Result<Made<SplineBodyFaces>, MakeError> {
+pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFaces>, MakeError> {
     let doc: Document = *cx.doc;
     if body.faces.is_empty() {
         return Err(refuse(SplineBodyFault::NoFaces));
@@ -241,7 +245,9 @@ pub fn spline_body(body: &SplineBody, cx: &mut Cx<'_>) -> Result<Made<SplineBody
             curve: e.curve.clone(),
             interval: e.interval,
         };
-        edges.push(draft.add_edge(EdgeGeom::new(shape, ends))?);
+        let mut geom = EdgeGeom::new(shape, ends);
+        geom.accuracy.clone_from(&e.accuracy);
+        edges.push(draft.add_edge(geom)?);
     }
     // The shells either side of each piece's faces: (outside, inside) for a solid, one shell
     // on both sides for a sheet.

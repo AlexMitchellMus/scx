@@ -390,15 +390,16 @@ pub struct KeptAsPrinted {
 }
 
 /// A limit of a result given as the source prints it where the construction gives another:
-/// which limit (a family's own quantity `Q`), the value given and the construction's value.
+/// which limit (a family's own quantity `Q`), the value given and the construction's value, in
+/// the unit `D` of the standard (a bare number unless the family says otherwise).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct KeptLimit<Q> {
+pub struct KeptLimit<Q, D = f64> {
     /// The limit.
     pub quantity: Q,
-    /// The value given (the printed one), in the unit of the standard.
-    pub value: f64,
+    /// The value given (the printed one).
+    pub value: D,
     /// The construction's value.
-    pub construction: f64,
+    pub construction: D,
 }
 
 /// How a rule of the database stands: the four bases of its rules ("Basis").

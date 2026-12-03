@@ -245,12 +245,56 @@ pub fn distance_by_span<const D: usize>(
     let origin = a.points().first().copied().ok_or(DeviationError::Empty)?;
     let (na, nb) = (Net::new(a, origin, rational), Net::new(b, origin, rational));
     let size = na.size.max(nb.size);
-    let spans = common_spans(a, b, da)?;
+    let spans = common_spans(a, b, da, da)?;
     if rational {
         rational_spans(&na, &nb, size, &spans)
     } else {
         polynomial_spans::<D>(&na, &nb, size, &spans)
     }
+}
+
+/// [`distance`] over `[from, to]` alone: a bound `d` with `|a(t) - b(t)| <= d` at every
+/// parameter `t` of `[from, to]`, every rounding included, the largest of
+/// [`distance_by_span`]'s bounds for the common spans that meet it (each the same bound). The
+/// work is that of those spans, plus a search of the knots: a piece of a long curve is read
+/// at its own length, where [`distance`] reads the whole curve (PF34: each edge on a
+/// thread's intersection curve, a piece of the whole helix, read it all).
+///
+/// # Errors
+///
+/// As [`distance`]; [`DeviationError::Curve`] for `[from, to]` not inside the domain (or not
+/// in order).
+pub fn distance_within<const D: usize>(
+    a: &NurbsCurve<D>,
+    b: &NurbsCurve<D>,
+    [from, to]: [f64; 2],
+) -> Result<f64> {
+    let (da, db) = (domain(a), domain(b));
+    if da != db {
+        return Err(DeviationError::Domains { a: da, b: db });
+    }
+    if !(da[0] <= from && from <= to && to <= da[1]) {
+        return Err(NurbsError::ParameterOutside {
+            parameter: if from < da[0] || from > to { from } else { to },
+            domain: da,
+        }
+        .into());
+    }
+    let rational = a.is_rational() || b.is_rational();
+    let origin = a.points().first().copied().ok_or(DeviationError::Empty)?;
+    let (na, nb) = (Net::new(a, origin, rational), Net::new(b, origin, rational));
+    let size = na.size.max(nb.size);
+    let spans = common_spans(a, b, da, [from, to])?;
+    let by_span = if rational {
+        rational_spans(&na, &nb, size, &spans)?
+    } else {
+        polynomial_spans::<D>(&na, &nb, size, &spans)?
+    };
+    by_span
+        .iter()
+        .map(|s| s.bound)
+        .reduce(f64::max)
+        .ok_or(DeviationError::Empty)
 }
 
 /// A number that no bound of [`distance`] for `a` and another (polynomial) curve, and no
@@ -511,11 +555,27 @@ fn common_spans<const D: usize>(
     a: &NurbsCurve<D>,
     b: &NurbsCurve<D>,
     [lo, hi]: [f64; 2],
+    [from, to]: [f64; 2],
 ) -> Result<Vec<(f64, f64, usize, usize)>> {
-    let mut breaks: Vec<f64> = a
-        .knots()
+    // Each curve's knots from its last at or before `from` to its first at or after `to`
+    // (all of them for the whole domain). Between the later of the two first ones and the
+    // earlier of the two last ones (`start`, `end`) they are every break there: the common
+    // spans meeting `[from, to]` are the windows inside.
+    fn near(k: &[f64], from: f64, to: f64) -> &[f64] {
+        let s = k.partition_point(|&u| u <= from).saturating_sub(1);
+        let e = k
+            .partition_point(|&u| u < to)
+            .saturating_add(1)
+            .min(k.len());
+        k.get(s..e).unwrap_or(&[])
+    }
+    let (ka, kb) = (near(a.knots(), from, to), near(b.knots(), from, to));
+    let first = |k: &[f64]| k.first().map_or(lo, |&u| u.max(lo));
+    let last = |k: &[f64]| k.last().map_or(hi, |&u| u.min(hi));
+    let (start, end) = (first(ka).max(first(kb)), last(ka).min(last(kb)));
+    let mut breaks: Vec<f64> = ka
         .iter()
-        .chain(b.knots())
+        .chain(kb)
         .copied()
         .filter(|&u| u > lo && u < hi)
         .collect();
@@ -526,6 +586,7 @@ fn common_spans<const D: usize>(
     let spans: Vec<_> = breaks
         .windows(2)
         .filter_map(|w| Some((*w.first()?, *w.get(1)?)))
+        .filter(|&(s, e)| s >= start && e <= end)
         .map(|(s, e)| {
             (
                 s,

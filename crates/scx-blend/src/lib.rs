@@ -102,6 +102,7 @@ mod room;
 mod runout;
 mod setback;
 mod size;
+mod tight;
 mod trace;
 mod turn;
 mod unroll;
