@@ -8439,3 +8439,89 @@ Docs only. Rule R10 marked 197 open rows of `solidcore-tess` `not-ported -> PTnn
 | PT42a | Display levels of detail: one run of `scx_mesh::reduce` per descending target count, skipping a level not at least a fifth smaller, each level's error monotone and certified by `mesh_hausdorff` (or the cheaper `vertex_distances` for display), with the facet-order weld of `levels_from_indexed_facets` and the 50 million triangle cap | about 150 / 150 to 250 | 3: `make_levels`, `levels_from_indexed_facets`, `Collapser::level` | The viewport calls `simplify::levels`. Thin driver over existing code; the pin's optimal vertex placement is not part of it |
 
 **Not a port row.** The pin's structured-grid and Coons meshing for four-sided faces, the sag flips, and the pin's lenient fill of an unmeshable face are replaced or refused in scx's design; a Coons speed row would be opened only from a profile.
+
+## LP1-NG8/NG9 as built (12-03)
+
+Builder LP1-NG8, branch `lp1ng8`. It covers the ledger's NG8 rows (corner setback overlap, #13649 and #23581) and NG9 rows (chamfer sides, the notched loop #22797, the trace start).
+
+**Design: the setback's room.** An asked setback was refused only below its least. Past its edge it ran on into the corner solve and failed there with a generic `CornerSolve` `Trim`, and no size was named. The pin names the largest that fits. It has two forms: `Overlap` (the far end's asked setback) and `PastRails` (#13649, where a far corner's cut on a rail is nearer). scx uses one closed form, `scx_blend::corner::room`:
+
+- `largest = length - claim - 1000 tol`.
+- `tol` is the edge's recorded accuracy, at least the resolution zone. 1000 is the pin's fit margin.
+- `claim` is the setback asked at the far end. If none is asked there, it is the far corner's own least setback for this edge (`clearing`, the closed form already used for the least). That least is where the far corner's rails cut the round, so it is the pin's `PastRails` cut. A far vertex that is no corner, or that has no closed form, claims nothing.
+
+`setbacks` refuses an asked setback past `largest` as `SetbackError::TooLong { edge, largest }`. Its kind is `Refused`, and the refusal comes before the corner is filled. The least-setback loop moved into `clearing` unchanged, so `room` can ask the far corner for its least. The pin's ease has no scx counterpart (scx has no ease), so the pin's `35 - 1 - margin` is `35 - margin` here.
+
+**NG9.**
+
+- `chamfer_side::edge_sides` is replaced by `scx_blend::wedge::widest_wedge`. That function finds the sides from the faces' normals, with a certified bound on their cosine (BL54b).
+- `cosine_search` is `partial`. The pin's sign +1 (widest) is scx's search. Its sign -1 is #25530's narrowest station for a ring (PF118 #25652). scx measures a ring at its widest on purpose (BL54b), so this rule is left open. It is not ported here.
+- `calc_line_spine_chamfer_geom` (#22797) is replaced by `scx_surface::blend::Blend::exact`. A chamfer between planes on a line edge is its plane in closed form, so a chamfer wider than a short notch edge of its loop builds, as it already did on main.
+- `rail_far_ends` and `another_on_vertex_tip_shares_a_rail_end` are replaced by `scx_blend::trace::starts`. They are the pin's on-vertex tip bookkeeping (#20026). scx starts a run from its own stations and has no tips.
+
+**Tests** (ported from the pin, with closed-form truths):
+
+- `tests/setback_overlap.rs`:
+  - `a_setback_past_its_edge_is_refused_naming_the_largest_that_fits`. This is the pin's `a_setback_asked_that_does_not_fit_or_stops_short_is_refused`. A 60 x 40 x 20 box with r 5: 20 is refused naming `20 - margin`, the named size builds with 15 faces, and named + 1e-9 is refused.
+  - `a_setback_under_the_least_is_still_refused_and_one_between_builds`: 0 is refused with least 5, and 8 builds.
+  - `a_setback_past_the_far_corner_s_rail_cut_is_refused`. This is the pin's `a_setback_asked_past_its_room_names_a_far_cut_short_of_it`. 37, 40 and 45 are each refused naming `40 - 5 - margin`, and that size builds.
+  - `setbacks_asked_at_both_ends_that_overlap_are_refused`. This is the pin's `two_setbacks_that_overlap_on_their_edge_are_refused_before_the_trace`: 35 and 30 on one 60-long edge are refused naming `60 - other - margin`.
+- `tests/chamfer_notched_loop.rs`: `a_notched_loop_s_chamfer_wider_than_the_notch_s_side_edges_builds`. This is the pin's test of the same name (#22797). The five (a, b) pairs match `V = 59856 - b (102.4 a - 4 a^2 / 3)` to 1e-9, with 18 faces each.
+- Not ported: the pin's N x N variant (#3145). scx has no N x N setback corner with no fill. It is the same room rule.
+
+**Left (Open).**
+
+- `face_closes_to_a_point` and `narrowing_vertex` (#18648). Case `1390-chamfer-hole-rim-touching-bottom#3` stays unsupported at BL9, while the pin refuses it.
+- `refuse_corner_past_its_face` (#23732): no scx case reaches it.
+- `planar_anchor_within_tolerance`. scx keeps the planar anchor only within the measured angle's rounding (`64 eps / sin w`). The pin keeps it while the links' offsets agree within the model tolerance.
+- `prepare_closed_chamfer_supports`: case 25210 is refused at the offset record, which PF110 owns.
+
+**Ledger.** 13 rows:
+
+| State | Rows | Targets |
+|---|---|---|
+| `ported` | 2 | `corner::room`, `corner::setbacks` |
+| `replaced` | 5 | `corner::room`, `wedge::widest_wedge`, `Blend::exact`, `trace::starts` x2 |
+| `partial` | 1 | `cosine_search` |
+| `not-ported` | 5 | |
+
+**Cost**
+(`instructions:u`, one pinned core, best of 3, main 0e91c80f against the branch).
+
+Refused and built cases, measured in a probe test process with an empty run subtracted (1.42M):
+
+| Case | main | branch |
+|---|---|---|
+| 3-edge, asked 20 (refused) | 10.90M, late `CornerSolve` `Trim` | 0.88M, `TooLong` |
+| 4-edge, asked 40 (refused) | 13.46M, late `Trim` | 0.95M, `TooLong` |
+| 3-edge, asked 8 (built) | 46.40M | 46.42M (+0.06%) |
+
+The refusals cost a fraction of main's because they now come before the corner fill.
+
+Test binaries, main against branch:
+
+| Binary | main | branch | Change |
+|---|---|---|---|
+| `setback` | 125.03M | 125.29M | +0.21% |
+| `setback_fill` | 233.54M | 233.82M | +0.12% |
+| `setback_insert`, `corner`, `chamfer_corner`, `join_setback`, `turn_setback`, lib | | | within ±0.002% |
+
+The added work is `room`'s one closed-form far-corner `clearing` per asked setback.
+
+Difftest (`case-cost.sh`, each case on its own pinned core):
+
+| Group | main | branch |
+|---|---|---|
+| fillets | 3159.25G | 3159.24G |
+| blend_replay | 192.68G | 192.70G |
+| booleans | 6505.11G | 6505.07G |
+
+No case moved past the thresholds. The corpus's two setback calls are:
+- `cov-fillet-g2-corner-beside-a-cylinder#3`, refused `NotPlanar` before the room check: 0.9758G on both sides.
+- `cov-fillet-g2-oblique-three-edge-corner#3`, built: 109.1039G against 109.1042G.
+
+The count files are unchanged.
+
+**Built cases against the pin** (`pin-cost.sh`, op only). The corpus's one built setback call, `cov-fillet-g2-oblique-three-edge-corner#3`, costs 63.49G in the pin's op and 109.10G in scx's (1.72x). This branch adds 0.0003G to it, so the gap is main's: the call is owed `RibTrace` for its G2 corner, and the setback room is not the cause. The ported tests' built cases are not corpus calls. On them the branch is within 0.06% of main.
+
+**Checks.** fmt, `clippy -p scx-blend --all-targets -D warnings`, `nextest -p scx-blend` (418 passed), difftest `fillets_corpus_progress` and `blend_replay_progress` (count files unchanged), `cargo xtask lint`, `cargo xtask pin-ledger --check`.
