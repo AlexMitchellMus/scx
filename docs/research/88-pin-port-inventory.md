@@ -10988,7 +10988,7 @@ A slow-down in scx's own method (research 73 §38), so there is no pin function 
 | `t_fillets` | 2051.23G | 2051.28G | 1.000 |
 | `t_blend_replay` | 933.17G | 933.13G | 1.000 |
 
-2891 goes from 84.42G to 4.75G and is refused on both sides. Its whole process is 4.860G in each of three runs. No other case moved by more than 0.4% up or 2% down. The scx-ssi test binaries are within 0.04% of main, except `tangent`: 33.1G to 119.4G, all of it the four new tests.
+2891 goes from 84.42G to 4.75G and is refused on both sides. Its whole process is 4.860G in each of three runs. No other case rose by more than 0.2% or fell by 1%. The scx-ssi test binaries are within 0.04% of main, except `tangent`: 33.1G to 119.4G, all of it the four new tests.
 
 **Tests** (`scx-ssi/tests/tangent.rs`, 4).
 - `a_wall_touches_a_cylinder_along_a_line`: outside, inside and flat. A wide inside wall is still refused, and the test asserts that (PF815).
