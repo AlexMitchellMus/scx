@@ -204,10 +204,10 @@ fn crosses(open: [f64; 2], out: f64) {
         panic!("{open:?}: {:?} {:?}", f.list, f.undecided);
     };
     let truth = 2.0 * fmath::sin((open[1] - open[0]) / 2.0);
-    // The lower bound is not held to the truth: a sheet's free edges are left out of the
-    // distance to a face's boundary (row PF807), which overstates it.
     assert!(
-        depth.lower() > allowed.mm() && depth.upper() >= truth * (1.0 - 1e-6),
+        depth.lower() > allowed.mm()
+            && depth.lower() <= truth * (1.0 + 1e-6)
+            && depth.upper() >= truth * (1.0 - 1e-6),
         "{open:?}: {depth:?} for {truth}"
     );
     let theta = fmath::atan2(witness.x, witness.z);
@@ -238,4 +238,61 @@ fn a_shared_edge_tangent_to_a_boxs_side_is_not_searched() {
     sound(&b);
     let f = found(&b);
     assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+}
+
+/// Flat sheets that share nothing, each its four corners in order about its normal.
+fn flats(sheets: &[[Point3; 4]]) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    for &[a, b, c, e] in sheets {
+        let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let v = [a, b, c, e].map(|p| s.v(p));
+        let uses = (0..4).map(|i| s.line(v[i], v[(i + 1) % 4])).collect();
+        let plane = Frame::new(a, (b - a).cross(e - a), b - a).unwrap();
+        let plane = Surface::Plane(Plane::new(plane));
+        let loops = s.d.exact_loops(&plane, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+            .unwrap();
+    }
+    s.d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The rectangle `x` by `y` at `z = 0`.
+fn flat(x: [f64; 2], y: [f64; 2]) -> [Point3; 4] {
+    [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(i, j)| Point3::new(x[i], y[j], 0.0))
+}
+
+/// An upright sheet over the middle of a flat one, its lower free edge `below` it; and two flat
+/// sheets in one plane, the second's free edge `below` inside the first.
+fn poked(below: f64) -> [Brep; 2] {
+    let wall = [(-2.0, -below), (2.0, -below), (2.0, 3.0), (-2.0, 3.0)];
+    [
+        flats(&[
+            flat([-5.0, 5.0], [-5.0, 5.0]),
+            wall.map(|(y, z)| Point3::new(0.0, y, z)),
+        ]),
+        flats(&[
+            flat([-5.0, 0.0], [-5.0, 5.0]),
+            flat([-below, 5.0], [-2.0, 2.0]),
+        ]),
+    ]
+}
+
+/// Neither sheet reaches further than `below` into the other past its free edge.
+#[test]
+fn sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross() {
+    for b in poked(5e-6) {
+        let f = found(&b);
+        assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    }
+    for b in poked(1e-3) {
+        let f = found(&b);
+        let [Finding::FacesCross { depth, .. }] = &f.list[..] else {
+            panic!("{f:?}");
+        };
+        assert!(
+            depth.lower() > 0.5e-3 && depth.lower() <= 1e-3 * (1.0 + 1e-6),
+            "{depth:?}"
+        );
+    }
 }

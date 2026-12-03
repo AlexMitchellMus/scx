@@ -117,7 +117,7 @@ use core::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -233,8 +233,14 @@ struct Bound<'a> {
     uv: Option<&'a Curve2>,
 }
 
-/// The face's boundary edges: every edge with a curve that is not a seam (both of its uses
-/// on this face), each once. `None` when one cannot be enclosed.
+/// Whether `e` is a seam of `face`: used more than once, by this face alone. A sheet's free edge,
+/// used once, bounds it.
+fn seam(e: Edge<'_>, face: Face<'_>) -> bool {
+    e.fins().len() > 1 && e.uses().all(|w| w.face().id() == face.id())
+}
+
+/// The face's boundary edges: every edge with a curve that is not a [`seam`], each once.
+/// `None` when one cannot be enclosed.
 fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
     let mut out: Vec<Bound<'_>> = Vec::new();
     for l in face.loops() {
@@ -243,8 +249,7 @@ fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
-            if out.iter().any(|b| b.edge == e.id()) || e.uses().all(|w| w.face().id() == face.id())
-            {
+            if out.iter().any(|b| b.edge == e.id()) || seam(e, face) {
                 continue;
             }
             let p = curve.enclose_over(interval.min(), interval.max());
@@ -549,7 +554,7 @@ enum Cut {
 /// it is on a face with no loop and across a closed direction the box spans a whole period
 /// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
 /// `|S_v|`) over `uv` ([`Surface::along`] on the three axes); `uv` whole when that bound is
-/// not finite.
+/// not finite. A sheet's free edge counts as a seam here, which cuts less.
 fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2d> {
     let s = face.surface();
     let axes = [

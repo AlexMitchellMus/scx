@@ -11141,10 +11141,34 @@ No case changed status. No case above 200M rose by more than 0.2%. 27 booleans o
 
 **PF513.** (b) and (c) do not help it, and neither does (a). PF508's unfinished branch, merged onto this one, offsets an elliptic cylinder (5 by 3, 10 high) inward by 1. That test, two runs of the op and one more check, passes and costs 178.78G instructions with main's `cross.rs` and the same with this one (+0.001%). Its other two tests stop earlier, at the round join's convexity (PF514), and were not run. The pairs there are tangent along a seam, so PF513 still needs its band beside a shared smooth edge.
 
-**Open.** PF806, above. PF807: `bounds` leaves out every edge whose uses are all on one face. That is meant for seams, but it also drops a sheet's free edges, so the depth it reports for a crossing near one is too large: 1.32 where the truth is 0.40 in the first test. The crossing is still found. The tests hold only the upper bound to the truth for this reason.
+**Open.** PF806, above. PF807 (since fixed, below): `bounds` left out every edge whose uses are all on one face. That is meant for seams, but it also dropped a sheet's free edges, so the depth it reported for a crossing near one was too large: 1.32 where the truth is 0.40 in the first test. The crossing was still found. The tests held only the upper bound to the truth for this reason.
 
 **Checks.** scx-check, scx-offset and scx-local: 667 of 668 pass. The one failure, scx-local's `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius`, refuses in the section of a moved face, which does not call this check, and main's own gate fails on it too. The fillets, booleans, blend_replay, offset_replay, t_local and defeature_replay groups, clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.
 
+### PF807 as built (2026-12-03)
+
+**The question.** Can dropping a sheet's free edges flag a crossing that is really within the allowance of a free edge? Yes: main has that false finding.
+
+**The pair.** Two analytic sheets: a flat one, and a wall whose lower free edge is 5e-6 mm below it. The allowance is 1e-5 mm, so the wall only touches the flat sheet. Main reports a crossing 3.00001 mm deep, the distance to the next edge it had kept.
+
+**What changed.** `bounds` in `crates/scx-check/src/cross.rs` asks a new `seam`: an edge with more than one fin, all on the face. A free edge has one fin, so it now bounds the depth. `inner`, which finds the edges inside a face, keeps the old test: with free edges counted there too, the intersection stalled and the 4e-3 mm crossing of PF805 was lost.
+
+**Tests**, in `crates/scx-check/tests/faces_cross_shared.rs`:
+
+| pair | main | branch |
+|---|---|---|
+| wall 5e-6 below the flat sheet | crossing, 3.00001 deep | no finding |
+| wall 1e-3 below it | not run | crossing, 0.5e-3 to 1e-3 deep |
+| coplanar sheets overlapping by 5e-6 | undecided | no finding |
+| coplanar sheets overlapping by 1e-3 | undecided | crossing, 0.5e-3 to 1e-3 deep |
+
+PF805's crossings now hold the depth's lower bound to the truth as well.
+
+**Open.** The same pairs as NURBS images stay undecided, as on main: the intersection itself stalls or is singular. They are not in the test.
+
+**Cost.** User instructions, main bc96dabd5 against the branch: fillets, booleans and blend_replay (980 cases) 1.000 in total with no case over the threshold; offset_replay +0.00002%, defeature_replay +0.0014%, t_local -0.0006%.
+
+**Checks.** scx-check, scx-offset and scx-local: 668 of 669 pass; the one failure is PF655's, on main too. Clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.
 ## PF728 as built, step A (12-03)
 
 Builder PF728, branch `pf728`, the first of two steps: the boundary. Step B (creases inside a face) follows PF725's second part, which rewrites the same functions; step C (an anisotropic lattice) is on hold.
