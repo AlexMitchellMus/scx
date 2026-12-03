@@ -2126,7 +2126,15 @@ fn scx_mesh(b: &scx_brep::Brep, r: &Recipe) -> Verdict {
         vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
         triangles: mesh.triangles.clone(),
     };
-    let v = scx_testkit::mesh::violations(&m, scx_testkit::mesh::Limits::default());
+    let on = scx_testkit::mesh::Surfaces {
+        face: mesh.face_of.iter().map(|f| f.index()).collect(),
+        normals: mesh
+            .normals
+            .iter()
+            .map(|n| n.map(|n| [n.x, n.y, n.z]))
+            .collect(),
+    };
+    let v = scx_testkit::mesh::body_violations(&m, &on, scx_testkit::mesh::Limits::default());
     if !v.is_empty() {
         return Verdict::Fail(format!(
             "chord {chord}: {} violations, first {:?}",
