@@ -58,10 +58,10 @@
 //!
 //! - `api [--check | --snippets]`: the public API reference, `docs/api/` and the index in
 //!   `docs/11-api.md`, generated between markers from the library sources (`api.rs`).
-//! - `sampled-ledger [--check]`: the Sampled tier's ledger (04 §1, 12-01), every site building
-//!   a `Basis::Sampled` and every `built sampled` count row, by owed proof, generated between
-//!   markers in `docs/05-status.md` (`ledger.rs`). `--check` is a lint, not part of `lint` or
-//!   the gate.
+//! - `sampled-ledger [--check]`: the Sampled tier's ledger (04 §1, 12-01), each owed proof with
+//!   the pin function it follows, every site that gives it and every `built sampled` count row,
+//!   generated between markers in `docs/05-status.md` (`ledger.rs`). `lint` checks that the code
+//!   says all of it for every kind, not that the block is current (`--check`, outside the gate).
 //!
 //! The manifests are read line by line, which is enough for the plain manifests this
 //! repository writes. The one dependency is `syn` (with `proc-macro2` and `quote`), for `api`,
@@ -1239,6 +1239,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", own_workspace_lints(root)?);
     println!("{}", headers(root)?);
     println!("{}", display_lint::check(root)?);
+    println!("{}", ledger::check(root)?);
     Ok("lint: passed".to_string())
 }
 

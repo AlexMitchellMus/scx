@@ -11454,3 +11454,36 @@ The difftest groups and the two crates' test binaries (the tests both sides have
 - **In a cylinder's rim round:** square pockets and an obround one, a radial hole at the round's top edge, two radial holes, and a cylinder notch under a draft.
 - **In a block:** a hole in the round of one edge or of a parted edge, and a hole or a pocket in the four mitred rounds.
 - Two notches in the mitred rounds are refused by the pin, under a move and a draft, and build exactly here.
+
+## PF845 as built (2026-12-03)
+
+The record of the Sampled tier is now complete enough to come back and prove each kind from, and it
+is all read from the code (`xtask/src/ledger.rs`).
+
+**The scan.** The ledger parses each library crate from its `lib.rs` and takes every expression
+that names an `Owed` kind as a site, however it is written, with the function it stands in. Before,
+it matched only the text `owed: Owed::<Kind>`. It therefore missed `CrestMarch` (a march's
+`Some(Owed::CrestMarch)`), `FootRamp` (`built(Owed::FootRamp)`) and every kind given by `then_some(Owed::..)`, skipped
+everything after a file's first `#[cfg(test)]`, and counted files named `tests.rs`. Patterns, the
+operands of `==` and the assert macros' arguments are not sites. Importing a kind, renaming `Owed`,
+or choosing a kind by `Owed::ALL` or `Owed::from_name` in library code is an error, since it would
+hide a site. The scan finds 55 sites of 37 kinds.
+
+**The entries.** Each kind has its proof (the text after `Owed: ` in its doc), the pin function it
+follows with file and line, its sites and its cases. `Owed::pin_method` now answers an exact key of
+the pin function ledger (88-data), or the application's file and function (`HelixTilt`,
+`ChordTouch`); it answered a module for many kinds. Nothing but the ledger reads it, so no result
+changes. The wire names and tags are unchanged.
+
+**Unused kinds.** `OverflowNotLine`, `SetbackNotPlanar` and `RailsCross` were named with the tier
+(`UK1`) before any port, and no library code has ever given them; a record file can still hold
+them. They stay because their wire tags are fixed, and each doc says so after `Unused: `.
+
+**The check.** `cargo xtask lint` fails when a kind has no proof text, no exact pin method, no
+library site and no `Unused: ` reason, or a reason and a site; and when a count row owes a kind no
+site gives. It never reads the generated block in 05.
+
+**What it cannot see.** Sampled code that names no kind (the audit's subject); which of a kind's
+sites a case went through; a module a macro declares; and a method that only compares
+(`kinds.contains(&Owed::X)`) would be listed as a site. An application function's name is checked
+for its form only, as 88-data does not cover the application.
