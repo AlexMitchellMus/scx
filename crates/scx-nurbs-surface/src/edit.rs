@@ -302,7 +302,7 @@ impl NurbsSurface<3> {
     /// Affine only: under a projective map the control points do not map the surface (the
     /// homogeneous points must be mapped, and the weights change). The pin takes a 4 × 4
     /// matrix and divides each mapped point by its own projective row, which is wrong for a
-    /// projective matrix (21 §N).
+    /// projective matrix (21 §N, `bug:perspective-derivatives-wrong`).
     ///
     /// Errs with [`NurbsSurfaceError::AffineNotFinite`] (`Refused`) for a matrix with an
     /// infinite or NaN coefficient, and [`NurbsSurfaceError::Overflow`] (`Unsupported`)

@@ -25,7 +25,8 @@
 //! mapped by the linear part, as the pin's. Differences from the pin, in scx idiom:
 //! - **Perspective derivatives** are the exact derivatives of the map (the quotient rule,
 //!   any order), where the pin projects each derivative as a vector based at the already
-//!   projected point, which is not the derivative of the projected curve (truth over pin).
+//!   projected point, which is not the derivative of the projected curve
+//!   (`bug:perspective-derivatives-wrong`).
 //!   A point in the eye's plane parallel to the view plane has no image: [`ProjectedCurve::point`]
 //!   and [`ProjectedCurve::jet`] give `None` there, where the pin divides by zero.
 //! - The pin's `Unknown` kind (which returns the base curve's values) and its ownership

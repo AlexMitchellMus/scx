@@ -9,6 +9,9 @@ names. Timings are indicative unless the report says otherwise (shared server, o
 counts are exact. Raw data, probes and logs are NOT copied here: they are under
 a data directory kept outside this repository (`count-kit/`, `scratch*/`, `perf-*`, `logs/`), 200 MB.
 
+solidcore's bugs are written up in [../12-solidcore-bugs.md](../12-solidcore-bugs.md) only. Research
+names one by its slug, `bug:slug`.
+
 ## First investigation: where caches and hidden writes are
 
 | Report | Subject | Main finding | Trust |
