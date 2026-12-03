@@ -181,6 +181,16 @@ enum Pick {
     Plane([f64; 3], f64),
     /// The one face on a surface of this kind (`"cone"`, `"cylinder"`, `"sphere"`).
     Kind(&'static str),
+    /// The faces on the upright cylinder about the axis through this `(x, y)`: one, or its
+    /// pieces where another wall touches it.
+    Upright([f64; 2]),
+}
+
+impl Pick {
+    /// Whether `n` faces are what the pick names.
+    const fn takes(self, n: usize) -> bool {
+        n == 1 || (n > 1 && matches!(self, Self::Upright(_)))
+    }
 }
 
 fn z_at(at: f64) -> Pick {
@@ -503,17 +513,22 @@ fn faces_scx(b: &Brep, pick: Pick) -> Vec<FaceId> {
             (Pick::Kind("cone"), Surface::Cone(_))
             | (Pick::Kind("cylinder"), Surface::Cylinder(_))
             | (Pick::Kind("sphere"), Surface::Sphere(_)) => true,
+            (Pick::Upright([x, y]), Surface::Cylinder(c)) => {
+                let o = c.frame().origin();
+                (o.x - x).abs() < 1e-6 && (o.y - y).abs() < 1e-6
+            }
             _ => false,
         })
         .map(scx_brep::Face::id)
         .collect()
 }
 
-fn pick_one_scx(b: &Brep, pick: Pick) -> Result<FaceId, Land> {
+fn picked_scx(b: &Brep, pick: Pick) -> Result<Vec<FaceId>, Land> {
     let v = faces_scx(b, pick);
-    match v.as_slice() {
-        [f] => Ok(*f),
-        _ => Err(Land::Input(format!("{} faces for {pick:?}", v.len()))),
+    if pick.takes(v.len()) {
+        Ok(v)
+    } else {
+        Err(Land::Input(format!("{} faces for {pick:?}", v.len())))
     }
 }
 
@@ -574,8 +589,8 @@ fn run_scx(c: &Case) -> Land {
         Act::Shell { open, t } => {
             let mut ids = Vec::new();
             for &p in open {
-                match pick_one_scx(&body, p) {
-                    Ok(f) => ids.push(f),
+                match picked_scx(&body, p) {
+                    Ok(f) => ids.extend(f),
                     Err(l) => return l,
                 }
             }
@@ -584,8 +599,8 @@ fn run_scx(c: &Case) -> Land {
         Act::Move { faces, d } => {
             let mut asks = Vec::new();
             for &p in faces {
-                match pick_one_scx(&body, p) {
-                    Ok(f) => asks.push((f, mm(*d))),
+                match picked_scx(&body, p) {
+                    Ok(f) => asks.extend(f.into_iter().map(|f| (f, mm(*d)))),
                     Err(l) => return l,
                 }
             }
@@ -809,6 +824,9 @@ mod pin_side {
                 (Pick::Kind("cone"), S::Cone { .. })
                 | (Pick::Kind("cylinder"), S::Cylinder { .. })
                 | (Pick::Kind("sphere"), S::Sphere { .. }) => true,
+                (Pick::Upright([x, y]), S::Cylinder { frame, .. }) => {
+                    (frame.origin[0] - x).abs() < 1e-6 && (frame.origin[1] - y).abs() < 1e-6
+                }
                 _ => false,
             })
             .map(|(i, _)| i)
@@ -828,10 +846,10 @@ mod pin_side {
             let mut ids = Vec::new();
             for &p in ps {
                 let v = faces_pin(&record, p);
-                match v.as_slice() {
-                    [i] => ids.push(*i),
-                    _ => return Err(Land::Input(format!("{} faces for {p:?}", v.len()))),
+                if !p.takes(v.len()) {
+                    return Err(Land::Input(format!("{} faces for {p:?}", v.len())));
                 }
+                ids.extend(v);
             }
             Ok((ids, order))
         };
@@ -1767,6 +1785,68 @@ fn cases_two_pins(v: &mut Vec<Case>) {
             Truth::Vol(16.0 * (1.0 + d) + (0.14 - d) * (2.0 * PI * R * R - lens)),
         ));
     }
+    // The side of the pin about `(1.5, -y)` moved by `d`, with the bottom or alone (PF741): off
+    // the touch, out of it into the other pin, and across a gap of 0.01.
+    let pins = |y: f64| {
+        un(
+            un(
+                bx([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]),
+                cyl([1.5, -y, -0.14], R, 0.14),
+            ),
+            cyl([1.5, y, -0.14], R, 0.14),
+        )
+    };
+    for (name, y, d, bottom) in [
+        (
+            "issue25285-touching-pins-bottom-and-side-in",
+            R,
+            -0.01,
+            true,
+        ),
+        ("issue25285-touching-pins-side-in", R, -0.01, false),
+        ("issue25285-touching-pins-side-out", R, 0.01, false),
+        ("issue25285-parted-pins-side-out", 0.075, 0.02, false),
+    ] {
+        let side = Pick::Upright([1.5, -y]);
+        let (faces, b) = if bottom {
+            (vec![z_at(0.0), side], d)
+        } else {
+            (vec![side], 0.0)
+        };
+        let (r1, c) = (R + d, 2.0 * y);
+        let lens = if r1 + R > c {
+            let a = (c * c + R * R - r1 * r1) / (2.0 * c);
+            R * R * (a / R).acos() - a * (R * R - a * a).sqrt() + r1 * r1 * ((c - a) / r1).acos()
+                - (c - a) * (R * R - a * a).sqrt()
+        } else {
+            0.0
+        };
+        v.push(case(
+            name,
+            pins(y),
+            Act::Move { faces, d },
+            Truth::Vol(16.0 * (1.0 + b) + (0.14 - b) * (PI * (R * R + r1 * r1) - lens)),
+        ));
+    }
+    // Three in a row, the middle one's side in.
+    v.push(case(
+        "issue25285-three-touching-pins-middle-in",
+        un(
+            un(
+                un(
+                    bx([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]),
+                    cyl([1.5, -2.0 * R, -0.14], R, 0.14),
+                ),
+                cyl([1.5, 0.0, -0.14], R, 0.14),
+            ),
+            cyl([1.5, 2.0 * R, -0.14], R, 0.14),
+        ),
+        Act::Move {
+            faces: vec![Pick::Upright([1.5, 0.0])],
+            d: -0.01,
+        },
+        Truth::Vol(16.0 + 0.14 * PI * (2.0 * R * R + 0.06 * 0.06)),
+    ));
 }
 
 /// #25614 (research 80 `PM1-8c-d`, `PF119`): a 45 x 25 plate 27.5 tall with its end at

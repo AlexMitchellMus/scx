@@ -1,4 +1,4 @@
-# pin 08ddd4cd091612068ad3f0e72725bd553c849054 driver 1db2bb8a965097ec
+# pin 08ddd4cd091612068ad3f0e72725bd553c849054 driver c061f788f94bc5b5
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
 block-shell-in-15-open-top-no-room bceeec908548fff8 refused NoRoom
@@ -48,6 +48,11 @@ issue1502-poles-cap-shell--1-open-flat df85942afb957842 truth 1
 issue1502-poles-cap-shell-1-open-flat 7f7b7210220b5117 truth 1
 issue24992-pins-overlap-1e-5-bottom-out-0.07 5c4a23c34c4cee11 truth 1
 issue24992-pins-overlap-2e-6-bottom-out-0.07 0c5921c80b27762c truth 1
+issue25285-parted-pins-side-out dedd4366dc169fff refused OffsetRefused
+issue25285-three-touching-pins-middle-in 218e4cc9eb8fe9cd refused Argument
+issue25285-touching-pins-bottom-and-side-in 7bab33875023fad8 refused Argument
+issue25285-touching-pins-side-in d38187236c92a701 refused Argument
+issue25285-touching-pins-side-out d990e918183c0f46 refused Argument
 issue25355-pins-touch-bottom-in-0.05 0494153f8bf00e4f refused Argument
 issue25355-pins-touch-bottom-out-0.07 7fd932e846087430 refused Argument
 issue25614-round-ended-plate-shell-in-0.375-open-side 8ecfb17a25f9c5aa truth 1
