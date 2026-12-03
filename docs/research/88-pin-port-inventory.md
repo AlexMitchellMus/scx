@@ -11172,10 +11172,34 @@ No case changed status. No case above 200M rose by more than 0.2%. 27 booleans o
 
 **PF513.** (b) and (c) do not help it, and neither does (a). PF508's unfinished branch, merged onto this one, offsets an elliptic cylinder (5 by 3, 10 high) inward by 1. That test, two runs of the op and one more check, passes and costs 178.78G instructions with main's `cross.rs` and the same with this one (+0.001%). Its other two tests stop earlier, at the round join's convexity (PF514), and were not run. The pairs there are tangent along a seam, so PF513 still needs its band beside a shared smooth edge.
 
-**Open.** PF806, above. PF807: `bounds` leaves out every edge whose uses are all on one face. That is meant for seams, but it also drops a sheet's free edges, so the depth it reports for a crossing near one is too large: 1.32 where the truth is 0.40 in the first test. The crossing is still found. The tests hold only the upper bound to the truth for this reason.
+**Open.** PF806, above. PF807 (since fixed, below): `bounds` left out every edge whose uses are all on one face. That is meant for seams, but it also dropped a sheet's free edges, so the depth it reported for a crossing near one was too large: 1.32 where the truth is 0.40 in the first test. The crossing was still found. The tests held only the upper bound to the truth for this reason.
 
 **Checks.** scx-check, scx-offset and scx-local: 667 of 668 pass. The one failure, scx-local's `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius`, refuses in the section of a moved face, which does not call this check, and main's own gate fails on it too. The fillets, booleans, blend_replay, offset_replay, t_local and defeature_replay groups, clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.
 
+### PF807 as built (2026-12-03)
+
+**The question.** Can dropping a sheet's free edges flag a crossing that is really within the allowance of a free edge? Yes: main has that false finding.
+
+**The pair.** Two analytic sheets: a flat one, and a wall whose lower free edge is 5e-6 mm below it. The allowance is 1e-5 mm, so the wall only touches the flat sheet. Main reports a crossing 3.00001 mm deep, the distance to the next edge it had kept.
+
+**What changed.** `bounds` in `crates/scx-check/src/cross.rs` asks a new `seam`: an edge with more than one fin, all on the face. A free edge has one fin, so it now bounds the depth. `inner`, which finds the edges inside a face, keeps the old test: with free edges counted there too, the intersection stalled and the 4e-3 mm crossing of PF805 was lost.
+
+**Tests**, in `crates/scx-check/tests/faces_cross_shared.rs`:
+
+| pair | main | branch |
+|---|---|---|
+| wall 5e-6 below the flat sheet | crossing, 3.00001 deep | no finding |
+| wall 1e-3 below it | not run | crossing, 0.5e-3 to 1e-3 deep |
+| coplanar sheets overlapping by 5e-6 | undecided | no finding |
+| coplanar sheets overlapping by 1e-3 | undecided | crossing, 0.5e-3 to 1e-3 deep |
+
+PF805's crossings now hold the depth's lower bound to the truth as well.
+
+**Open.** The same pairs as NURBS images stay undecided, as on main: the intersection itself stalls or is singular. They are not in the test.
+
+**Cost.** User instructions, main bc96dabd5 against the branch: fillets, booleans and blend_replay (980 cases) 1.000 in total with no case over the threshold; offset_replay +0.00002%, defeature_replay +0.0014%, t_local -0.0006%.
+
+**Checks.** scx-check, scx-offset and scx-local: 668 of 669 pass; the one failure is PF655's, on main too. Clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.
 ## PF728 as built, step A (12-03)
 
 Builder PF728, branch `pf728`, the first of two steps: the boundary. Step B (creases inside a face) follows PF725's second part, which rewrites the same functions; step C (an anisotropic lattice) is on hold.
@@ -11396,3 +11420,101 @@ Test binaries of scx-boolean, scx-make, scx-ssi and scx-surface, the new tests s
 **Deferred.** PF686 (a coplanar patch with a curved side that overlaps with width), PF687 (the two faces left apart), PF688 (`13462#16`).
 
 **Checks.** On the branch with main 6ca4524a0 merged: fmt; workspace clippy `--all-targets`; xtask lint; nextest scx-surface, scx-boolean, scx-make and scx-ssi (2049 passed, 27 skipped); all difftest groups (578 passed, 1 ignored); pin-ledger. No error type, setter or out-param added; no new Owed tag.
+
+### PF678 as built (2026-12-03)
+
+**Was.** A notch parts an edge in two, and the pieces carry rounds of different sizes between the same two faces. Moving the top was refused (`NoEdge`), since one blend was asked for both pieces.
+
+**Now.** `scx_offset::blends::follow` gives each such round its own piece (`own_piece`). The heal and the move keep the faces that cap a round, so a round's piece is the one whose ends touch them. The pairing must be one round to one piece, or the move is refused as before. Rounds that are all alike still go back with one ask.
+
+**The pin's wrong solid is not ported.** A radial hole (r 0.5 at z 59) through the rim round of a cylinder, its side drafted 0.5 degrees: the pin builds a closed solid of 73,340.867 without the hole, where the part drafted first and drilled after is 73,333.642. scx refuses it (`MixedLoops`), and the test takes only a refusal or the exact volume.
+
+**Tests.**
+- `pin_move_pm1_5c.rs`, against closed forms at 1e-9: `each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp` (six pairs of radii) and `three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds`. The half round notch, whose one wall both pieces end on, is held to the same part made taller.
+- `draft_rounded_rim.rs`: `a_radial_hole_in_the_round_is_never_lost`.
+
+**Open (PF808): the same body turned in space.** Turned about an oblique axis, the body is refused (`Delete(PatchIntersectsFace)`), on main too, where the pin builds it. So are the moves of PF735 and some with one round. The heal's `plan`, `patch_meets` and `clears` test boxes along the axes; research 80, "BL19 as built", item 3, has the oriented box or exact patch check this needs. The tests hold a turned body to the same volume or a refusal.
+
+### PF735 as built (2026-12-03)
+
+**What the pin does.** Of the holes, pockets and notches in a round that the row lists, the pin builds one: a block with its four top edges rounded and mitred, and a notch in one side, under a move of the top and under a draft of the sides. The others it refuses too (below).
+
+**The heal** (`scx_local::delete`, `band_try`). The notch leaves the rounds one open chain, from one of its walls round the block to the other, and the chain comes back to the side it left. An open band took each side once. Its last side may now be its first again, if that is a plane and `follows` proves that the two new edges lie on one line, run one way, and keep apart by more than the tolerance.
+
+**The move** (`scx_offset::blends`, `analytic`). A chain of rounds follows an offset too, not only a draft, when each of its rounds lies on an asked face. Still refused as `Chain`: a chain whose two sides move by one distance, and, before the heal is asked:
+- a ring of rounds that ends on any face, or an open chain that ends on more than two: a hole or a pocket in the rounds;
+- a chain that ends on a round which is not its own, because a wall cuts that round's contact.
+
+**Tests.**
+- `mitred_rounds_a_notch_cuts_follow_the_top`: four notches, the top moved by 2, -1 and 15, closed form at 1e-12; the block with no notch, its top moved and its sides moved.
+- `the_rounds_a_notch_cuts_follow_the_sides_that_lean_in`: closed form, 3 degrees.
+- `notches_that_touch_overlap_or_lean_are_exact_or_refused` (13 cases) and `rounds_cut_by_notches_that_touch_or_overlap_are_exact_or_refused` (10 cases at four angles), against the part made taller, or drafted first and cut after.
+
+**Costs.** Instructions of the one op, best of 3, one core, in millions:
+
+| Case | Main | Now | Pin |
+|---|---|---|---|
+| PF678, radii 1 and 2 | 4.32, `NoEdge` | 9.95, built | 874 |
+| PF735, top moved | 1.50, `Chain` | 20.7, built | 3,304 |
+| PF735, sides drafted 3 degrees | 3.11, `NeighbourCount` | 17.2, built | 2,401 |
+| two notches, top moved | 0.60, `Chain` | 26.0, built | refused |
+| hole in one round, top moved | 1.344, `Chain` | 1.353, `Chain` | refused |
+| hole in one round, sides drafted | 2.751, `MixedLoops` | 2.749, `MixedLoops` | refused |
+| notch near a corner, top moved | 1.318, `Chain` | 1.325, `Chain` | refused |
+| pocket short of the side, top moved | 1.735, `Chain` | 1.742, `Chain` | not made |
+| notch and pocket that touch along an edge | 1.495, `Chain` | 3.428, `MeetsOtherFaces` | not made |
+| PF735 turned in space, top moved | 5.47, `Chain` | 6.28, `PatchIntersectsFace` | built |
+
+- The refused moves cost up to 0.7% more than main: the reading of the chain's neighbours, 7,000 to 10,000 instructions.
+- The last two rows cost more. Their chains look like the one that builds, and only the heal can tell them apart. The turned one is PF808's to build.
+
+The difftest groups and the two crates' test binaries (the tests both sides have), before main's PF741 was merged in, best of 3, one core:
+
+| Group | Main | Now | Change |
+|---|---|---|---|
+| `t_offset_replay` | 141,202,609,477 | 141,206,980,279 | +0.003% |
+| `t_local` | 96,441,000 | 96,440,015 | -0.001% |
+| `t_defeature_replay::defeature_replay_count` | 4,016,452,408 | 4,018,157,763 | +0.042% |
+| 59 test binaries of scx-offset and scx-local | | | -0.020% to +0.044% |
+
+**Checks**, on the branch with main (PF741) merged in: fmt; clippy `-D warnings` on scx-offset and scx-local, every target; nextest on scx-check, scx-offset and scx-local (680 passed); xtask lint and pin-ledger. The three groups pass on the branch before that merge.
+
+**Beyond the pin, recorded and not built.** The pin refuses each of these as well:
+- **Two or more separate holes in one rim round, and an overlapping pair beside a separate hole (PF676).** `ring_bitten` generalises to n bites. The missing piece is the apply step, which must split the plane's bitten loop into n loops.
+- **Two opposite notches, or three at 120 degrees, in a rim round (PF675).** A coplanar wall has to be certified by its own region.
+- **In a cylinder's rim round:** square pockets and an obround one, a radial hole at the round's top edge, two radial holes, and a cylinder notch under a draft.
+- **In a block:** a hole in the round of one edge or of a parted edge, and a hole or a pocket in the four mitred rounds.
+- Two notches in the mitred rounds are refused by the pin, under a move and a draft, and build exactly here.
+
+## PF845 as built (2026-12-03)
+
+The record of the Sampled tier is now complete enough to come back and prove each kind from, and it
+is all read from the code (`xtask/src/ledger.rs`).
+
+**The scan.** The ledger parses each library crate from its `lib.rs` and takes every expression
+that names an `Owed` kind as a site, however it is written, with the function it stands in. Before,
+it matched only the text `owed: Owed::<Kind>`. It therefore missed `CrestMarch` (a march's
+`Some(Owed::CrestMarch)`), `FootRamp` (`built(Owed::FootRamp)`) and every kind given by `then_some(Owed::..)`, skipped
+everything after a file's first `#[cfg(test)]`, and counted files named `tests.rs`. Patterns, the
+operands of `==` and the assert macros' arguments are not sites. Importing a kind, renaming `Owed`,
+or choosing a kind by `Owed::ALL` or `Owed::from_name` in library code is an error, since it would
+hide a site. The scan finds 55 sites of 37 kinds.
+
+**The entries.** Each kind has its proof (the text after `Owed: ` in its doc), the pin function it
+follows with file and line, its sites and its cases. `Owed::pin_method` now answers an exact key of
+the pin function ledger (88-data), or the application's file and function (`HelixTilt`,
+`ChordTouch`); it answered a module for many kinds. Nothing but the ledger reads it, so no result
+changes. The wire names and tags are unchanged.
+
+**Unused kinds.** `OverflowNotLine`, `SetbackNotPlanar` and `RailsCross` were named with the tier
+(`UK1`) before any port, and no library code has ever given them; a record file can still hold
+them. They stay because their wire tags are fixed, and each doc says so after `Unused: `.
+
+**The check.** `cargo xtask lint` fails when a kind has no proof text, no exact pin method, no
+library site and no `Unused: ` reason, or a reason and a site; and when a count row owes a kind no
+site gives. It never reads the generated block in 05.
+
+**What it cannot see.** Sampled code that names no kind (the audit's subject); which of a kind's
+sites a case went through; a module a macro declares; and a method that only compares
+(`kinds.contains(&Owed::X)`) would be listed as a site. An application function's name is checked
+for its form only, as 88-data does not cover the application.

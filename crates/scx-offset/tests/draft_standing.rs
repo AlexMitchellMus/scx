@@ -384,6 +384,98 @@ fn a_slot_through_the_mitred_rounds_leaves_two_chains_that_follow() {
     }
 }
 
+/// A notch in one side, 2 wide, 5 deep and from z 20 up, leaves the four rounds one chain from
+/// one of its walls round to the other (PF735). It takes off the half of the slot's corners
+/// above that its one side has.
+#[test]
+fn the_rounds_a_notch_cuts_follow_the_sides_that_lean_in() {
+    let t = tan(THREE);
+    let turn = PI / 2.0 - THREE;
+    let off = 2.0 * (5.0 * 5.0 - t * (25.0 * 25.0 - 20.0 * 20.0) / 2.0)
+        - 2.0 * 4.0 * (tan(turn / 2.0) - turn / 2.0);
+    let notch = block_at([-1.0, 15.0, 20.0], [2.0, 10.0, 10.0]);
+    let cut = join(&rounded_block(), &notch, BooleanOp::Subtract);
+    let d = drafted(&cut, &sides(&cut), THREE).unwrap();
+    assert_solid("notch", &d.body, BLOCK - off);
+    assert_eq!(d.body.faces().count(), 15);
+}
+
+/// Notches that touch, overlap, lean or come near a corner, at four angles: each is the plain
+/// part drafted first and cut after, or refused.
+#[test]
+fn rounds_cut_by_notches_that_touch_or_overlap_are_exact_or_refused() {
+    let at = |x: f64, y: f64, z: f64, w: f64, l: f64| block_at([x, y, z], [w, l, 20.0]);
+    let lean = |y: f64, side: f64, w: f64| {
+        let o = Point3::new(0.0, y, 15.0);
+        let f = Frame::new(o, Vec3::Z, Vec3::new(1.0, side, 0.0)).unwrap();
+        with_cx(|cx| scx_make::block(&f, [w, 20.0, 20.0].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let cases: Vec<(&str, bool, Vec<Brep>)> = vec![
+        (
+            "stepped",
+            true,
+            vec![
+                at(-2.0, 14.0, 15.0, 4.0, 9.0),
+                at(0.0, 10.0, 15.0, 4.0, 13.0),
+            ],
+        ),
+        (
+            "side by side",
+            true,
+            vec![
+                at(-4.0, 14.0, 15.0, 4.0, 9.0),
+                at(0.0, 14.0, 15.0, 4.0, 9.0),
+            ],
+        ),
+        (
+            "overlap",
+            true,
+            vec![
+                at(-4.0, 14.0, 15.0, 5.0, 9.0),
+                at(0.0, 14.0, 17.0, 4.0, 9.0),
+            ],
+        ),
+        (
+            "two in one side",
+            true,
+            vec![
+                at(-14.0, 14.0, 15.0, 4.0, 9.0),
+                at(9.0, 14.0, 15.0, 4.0, 9.0),
+            ],
+        ),
+        (
+            "two sides",
+            true,
+            vec![
+                at(-2.0, 14.0, 15.0, 4.0, 9.0),
+                at(24.0, -3.0, 15.0, 9.0, 4.0),
+            ],
+        ),
+        ("corner", true, vec![at(24.0, 14.0, 15.0, 9.0, 9.0)]),
+        ("askew", false, vec![lean(15.0, 0.3, 5.0)]),
+        ("point in", true, vec![lean(13.0, 1.0, 20.0)]),
+        ("near a corner", false, vec![at(24.5, 14.0, 15.0, 4.0, 9.0)]),
+        ("hole", false, vec![post([0.0, 17.5, 15.0], 1.5, 20.0, 0.0)]),
+    ];
+    for angle in [THREE, -THREE, THREE / 6.0, 3.0 * THREE] {
+        let plain = rounded_block();
+        let plain = drafted(&plain, &sides(&plain), angle).unwrap().body;
+        for (what, builds, cuts) in &cases {
+            let cut = |b: &Brep| {
+                cuts.iter()
+                    .fold(b.clone(), |b, c| join(&b, c, BooleanOp::Subtract))
+            };
+            let body = cut(&rounded_block());
+            match drafted(&body, &sides(&body), angle) {
+                Ok(d) => assert_solid(&format!("{what} {angle}"), &d.body, vol(&cut(&plain))),
+                Err(e) => assert!(!builds, "{what} {angle}: {e:?}"),
+            }
+        }
+    }
+}
+
 /// At 25 degrees the cylinder's side closes to a point at z 42.9, below the top at 60: the
 /// refusal is the one with the boss, not looked for again without it.
 #[test]
