@@ -9016,6 +9016,52 @@ Test binaries (106 of scx-blend and scx-offset, main vs branch): all within 0.5%
 
 **Checks.** fmt; clippy `-p scx-blend -p scx-offset --all-targets -D warnings`; nextest scx-blend and scx-offset 684 pass; the three difftest corpora through `case-cost.sh`; xtask lint; pin-ledger `--check`.
 
+## PF47 as built (12-03)
+
+Builder PF47/PF5, branch `pf4705`. The pin's #24205: a coil whose section has an edge on the axis (research 80 PM1-5-d). Main refused it as `ScrewFault::Axis`.
+
+**Built** (`scx-make` `screw.rs`). With no law offset, a profile in the axis's plane may touch the axis at a vertex or along a line. A vertex on the axis rises along it, and a line on it sweeps no face. The walls and caps beside it meet along one run of axis edges, cut at every height where a path or a cap's edge ends. The profile may touch in one run of vertices joined by lines on the axis. A second run, or an arc or circle that reaches the axis inside it, is still `ScrewFault::Axis`. `scx_paths::sweep_helix` gets the same through `screw`. No new error type and no Owed tag: nothing is Sampled.
+
+**Departures from the pin.** The pin's `on_axis` reads an end as on the axis within 16 eps; scx uses the resolution's zone, as the rest of the screw does. The pin also builds coils whose turns meet (the 4 x 2 rectangle at pitch 1.5), as a union. scx refuses every such coil (`ScrewFault::Coils`). Open, PF656.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op run less skip run, per op; main `94cb807f7`).
+
+| Built case (main refused each) | Pin op | Branch op | Ratio |
+|---|---|---|---|
+| rectangle, pitch 8, 3 turns | 2928.3M | 254.7M | 0.087 |
+| half (cut on the diagonal), 3 turns | 1303.9M | 26.9M | 0.021 |
+| triangle touching at a corner, 3 turns | 1277.1M | 254.2M | 0.199 |
+| rectangle, an eighth of a turn | 174.8M | 14.5M | 0.083 |
+| rectangle, 2.6 turns | 2258.8M | 224.6M | 0.099 |
+
+Both sides are dev builds at opt-level 2. The refused cases are release builds, 1000 ops:
+
+| Refused case | Main | Branch | Change |
+|---|---|---|---|
+| two runs on the axis | 2738 | 2585 | -5.6% |
+| circle touching the axis | 1554 | 1552 | -0.1% |
+| arc bulging to the axis | 2669 | 2623 | -1.7% |
+| rectangle on the axis with a law | 2144 | 2071 | -3.4% |
+| control: too few turns, clear of the axis | 2152 | 2057 | -4.4% |
+| control: pitch 0, refused before any changed code | 356 | 361 | +5 instructions (+1.4%) |
+
+The new check alone put the first four 0.7 to 19% over main. The reach loop paid for it: it made and dropped an error value for every segment and grew its list from empty, and now does neither. The pitch 0 control runs no changed line; the 5 instructions are presumably code generation.
+
+| Test binary (dev) | Main | Branch | Tests on both sides, main to branch |
+|---|---|---|---|
+| scx-make `screw` | 79.737G | 114.063G (2 new tests) | 79.737G to 79.744G, +0.008% |
+| scx-paths `helix` | 334.690G | 340.767G (1 new test) | 334.662G to 334.669G, +0.002% |
+
+Difftest corpora (release, `case-cost.sh`, 957 cases each side): booleans 6488.09G to 6488.07G, fillets 2805.59G to 2805.65G, blend_replay 195.78G both. No outcome changed, no refused case moved by 0.1%, and the largest rise of a built case is 0.2%.
+
+**Pin tests.** Ported: `a_section_with_an_edge_on_the_axis_builds_its_coil` (scx-make `screw`, same name) and the kernel's `a_coil_with_an_edge_on_the_axis_builds` (scx-paths `helix`, same name), each to its Pappus volume. Not portable: the first test's pitch 1.5 case (turns that meet, PF656; scx's refusal is tested) and the second's face names (`sweep_helix` names nothing). Added: `a_section_touching_the_axis_twice_or_inside_a_curve_is_refused`. The old refusal test's touching section now has a law, since without one it builds. Two gaps are in the coordinator's test-gaps list.
+
+**Checks.** fmt; clippy `-p scx-make -p scx-paths --all-targets -D warnings`; nextest scx-make and scx-paths 553 pass (9 skipped); xtask lint. The difftest `booleans_corpus_progress` fails on main and the branch alike (run before the last cost change, which moved no corpus outcome), on `sweeps/561-extrude-the-start-face-of-a-coil#6`: it builds Sampled (`NurbsEdgeFoot`) where the count file records truth+pin.
+
+**Ledger.** `sweep::screw::on_axis` ported.
+
+**PF5 (#23084, thicken on spline rims) not built.** Deferred as PF655. `sheets::certified_image` refuses a NURBS rim and a ruling line on a `Route::Defined` offset. Building it needs an edge on an iso line of a Defined offset imaged as that offset net's iso curve (the pin's `seams_onto_iso_curves`), and ruled walls on spline rims. No PF5 code or test moved.
+
 ## PF518 as built (12-03)
 
 NodeCraft N4b (research 90 §3). One trait, `scx_brep::op::Outcome`, beside `Done`: `body() -> &Brep`, `changes() -> Cow<'_, Changes>`, `into_body() -> Brep` (`where Self: Sized`, so `&dyn Outcome` and `Box<dyn Outcome>` work). Each family keeps its own type and typed records; the trait is one adapter over them.
