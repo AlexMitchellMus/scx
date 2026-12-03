@@ -1533,7 +1533,9 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
     }
     // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
     // d 5e-6 builds since PR1k's thin-lens touches (research 88), its volume the closed form.
-    log.expect_known(&[], &[("d 0.00001 Subtract", "Seeds")]);
+    // d 1e-5 stopped at `Seeds` until stage 4 took the seam's stretch beside the crossing
+    // (#24064); another gap of the same cut is left.
+    log.expect_known(&[], &[("d 0.00001 Subtract", "Loops")]);
 }
 
 /// A cylinder of radius 10 + d standing flush on one of radius 10, d under the coincidence reach:
