@@ -9123,6 +9123,47 @@ Refusals: `SheetRegions` is new. The existing refusal paths are unchanged apart 
 - The difftest groups `t_slice` and `t_slice7` fail their work baselines on main and the branch alike (`s7-all-intersect-3-cubes` +16%, `s7-all-subtract-2-cubes` +11%). This is not from this branch.
 - `scx-boolean`'s `nurbs_faces_reach_their_stage` fails on main `ff91f4b3` as well as on this branch: the bicylinder and tpipe NURBS cases are refused `Unsupported(Nurbs)`. This is not from this branch.
 
+## LP1-NG4 as built (2026-12-03)
+
+**Scope.** The nine NG4 ledger rows: a round's end capped past the vertex where its rail runs out short of a side edge that dips away from it (#23675, the pin's `cap_end_whose_rail_misses_side_edge`).
+
+**Built.** `runout::crossing` reports a rail whose least distance to its support's edge `e_k` lies inside the edge, farther than the reach, as `Missed::Crest`. `geom::ready` keeps that end as `EndAt::Crest` where the round is exact, open, poleless and of fixed radius; a net, pole or varying-ball round refuses a cap, so there the rail runs out as on main, at main's cost. `geom::crest_at` measures the cap in `ready`, as soon as the rail crests and before the other rail is run on: the section at the rail's end `T` (in space only), its plane, `Q` (`e_k` ∩ plane) and `D` (section ∩ end face). It refuses `GeomError::Grazes` (`geom_grazes`, naming the radius below which the rail reaches the edge, the pin's `describe_end_edge_grazing_rail`) where `|Q−T|` or `|D−Q|` is within the rib reach. The width is tested before `D` is sought, and the section's stretch within the reach of `Q` is searched for `D` before the whole section, so a grazing cap is refused early. `Ctx::round_crest` builds the section from `D` to `T`, the end face's cut from the other rail's end to `D`, and the side rib (end face ∩ plane from `Q` to `D`). `Insert::add_crest` writes the `T→Q` line, the side edge and the cap face on the plane (`FaceEnd::Crest`).
+
+**Sampled.** The cut and the side rib are marched at a hundredth of the part's accuracy (`March`, `Ctx::crest_march`). They are tagged `Owed::CrestMarch` (record tag 52). The default march left 48.2 and 48.5 failing the cut, and the fit search then cost about 43G before refusing. PF526 owes a certified bound of the two ribs from their exact intersections.
+
+**Moved** (`t_blend_replay`, the pin's two `blend.rs` lobed-disc tests ported with their closed-form volume truth):
+
+| Case | Was | Now |
+|---|---|---|
+| bulge 47, 48, 48.05, 48.2, 48.3, 48.5, 49, 49.5 | unsupported `geom_run_out` | built, within 1e-11 to 1e-9 of the closed form |
+| 48.13 | unsupported `geom_run_out` | refused `geom_grazes`, as the pin |
+
+`cov-junction-boss-tilt-20-root-round#3` is unchanged: unsupported `geom_run_out`, at main's cost.
+
+**Open.**
+- 50 (smooth vertex): the pin builds the smooth end's cap; scx still runs out. `cap_end_whose_rail_misses_side_edge` stays partial.
+- 48.1 and 48.11: scx refuses `blend_too_large` after its fit search (about 43G). The pin builds them (about 4G).
+- 48.13 costs +0.26% over main (3.558G against 3.548G, op only): the exact first rail and the cap's measure, which main does not reach.
+- The pin's asserts on added-face counts and on 48.13's fit size are not ported (coord/test-gaps.md).
+
+**Cost** (instructions:u, release, one pinned core, best of 3, op only = op run minus disc-only run):
+
+| Case | Pin | Main | Branch | Branch/pin |
+|---|---|---|---|---|
+| 47 | 3.828G | 1.395G (unsupported) | 1.394G | 0.36x |
+| 49 | 2.117G | 2.196G (unsupported) | 2.770G | 1.31x |
+| 48.2 | 3.303G | 2.657G (unsupported) | 3.770G | 1.14x |
+| 48.3 | 2.978G | 2.385G (unsupported) | 3.634G | 1.22x |
+| 48.5 | 2.499G | 2.152G (unsupported) | 3.289G | 1.32x |
+| 49.5 | 2.332G | 1.404G (unsupported) | 1.882G | 0.81x |
+| 48.13 (refused) | 1.103G | 3.548G | 3.558G | +0.26% on main |
+| 48.1 / 48.11 (refused) | 4.04G / 4.10G built | 43.104G / 43.887G | 43.107G / 43.896G | equal (+0.01%, +0.02%) |
+| 50 (unsupported) | n/a | 0.636G | 0.636G | equal |
+
+Main to branch, measured before the cap's measure moved into `ready`: the `scx-blend` test binaries total 6616.70G both ways, none over 0.5%. `fillets_corpus_progress` is 3225.85G both ways. `blend_replay_progress` goes from 366.7G to 417.6G, because the crest cases now build and are checked.
+
+**Checks.** fmt; clippy (`scx-blend`, `scx-offset`, `scx-num`, `scx-record`, ± `scx-difftest`) `-D warnings`; nextest on the same crates (1206/1206 after merging main); the fillets and replay corpora blessed; `cargo xtask lint`; `pin-ledger --check` against 67f842e559.
+
 ## PF43/PF45 as built (12-03)
 
 Builder PF43/PF45, branch `pf4345`. Rows PF45 (#23956) and PF43 (#23920, #23106) from research 80 `PM1-5-c`. No kernel code changed: two fixes are already right in scx and their tests are moved; #23106 is deferred (PF645, PF646) with its tests ignored. New test file `scx-offset/tests/pin_move_pm1_5c.rs`.
