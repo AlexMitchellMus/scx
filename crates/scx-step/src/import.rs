@@ -241,7 +241,8 @@ impl fmt::Display for BuildError {
                 reached,
             } => write!(
                 f,
-                "the {gap:?} gap of #{entity} is undecided in [{}, {}] mm",
+                "the {} gap of #{entity} is undecided in [{}, {}] mm",
+                gap.name(),
                 reached.lower(),
                 reached.upper()
             ),
