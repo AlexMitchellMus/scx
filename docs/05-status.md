@@ -138,9 +138,9 @@ empty or the owner accepts the named kinds.
 | `CoincidentRange` | `scx-boolean/src/imprint.rs:115` | none |
 | `ColumnRise` | `scx-bodyq/src/rise.rs:79` | none |
 | `CreaseTrim` | `scx-blend/src/crease_trim.rs:179` | 1: fillets_count: 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 |
-| `FacesJoint` | `scx-weld/src/foot.rs:409` | none |
+| `FacesJoint` | `scx-weld/src/foot.rs:473` | none |
 | `FarNetSpan` | `scx-blend/src/geom.rs:3136` | none |
-| `FootNet` | `scx-weld/src/foot.rs:302` | none |
+| `FootNet` | `scx-weld/src/foot.rs:357` | none |
 | `GeodesicOffset` | `scx-surface/src/geodesic_offset.rs:202` | none |
 | `HelixTilt` | `scx-make/src/screw.rs:465` | none |
 | `MatchSeam` | `scx-nurbs-surface/src/matching.rs:387` | none |

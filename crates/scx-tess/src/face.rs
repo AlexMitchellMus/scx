@@ -481,10 +481,10 @@ fn grid_face(
     let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
     grid.lattice(surface, s)
         .map_err(|needed| TessError::Refused(TessRefusal::FaceTooFine { face: id, needed }))?;
-    // A crease not kept as edges leaves the angle bound unproved across it; the chord bound
-    // is read over the triangles' boxes as before. After the lattice, so the lattice's points
-    // on a crease become its stops.
-    if grid.constrain(surface, s).is_err() && grid.angled() {
+    // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
+    // form needs the surface C1 along a triangle, the angle its normal continuous. After the
+    // lattice, so the lattice's points on a crease become its stops.
+    if grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
             face: id,
             kind: SurfaceKind::of(surface),

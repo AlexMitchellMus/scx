@@ -120,6 +120,7 @@ impl Patches {
     fn new(kind: BodyKind) -> Self {
         Self {
             body: SplineBody {
+                collapsed: Vec::new(),
                 points: Vec::new(),
                 edges: Vec::new(),
                 faces: Vec::new(),
@@ -164,6 +165,7 @@ impl Patches {
         ));
         let lp = (0..4).map(|k| self.line(c[k], c[(k + 1) % 4])).collect();
         self.body.faces.push(SplineFace {
+            pcurves: Vec::new(),
             surface,
             front: Sense::Forward,
             loops: vec![lp],
@@ -298,6 +300,7 @@ fn spline_cylinder_from(r: f64, h: f64, start: f64, seam: Curve) -> SplineBody {
     let whole = Extent1d::new(0.0, 4.0).unwrap();
     let (f, b) = (Sense::Forward, Sense::Reversed);
     SplineBody {
+        collapsed: Vec::new(),
         points: vec![pt([r, 0.0, 0.0]), pt([r, 0.0, h])],
         edges: vec![
             SplineEdge {
@@ -321,16 +324,19 @@ fn spline_cylinder_from(r: f64, h: f64, start: f64, seam: Curve) -> SplineBody {
         ],
         faces: vec![
             SplineFace {
+                pcurves: Vec::new(),
                 surface: Surface::Nurbs(Arc::new(wall)),
                 front: f,
                 loops: vec![vec![(0, f), (2, f), (1, b), (2, b)]],
             },
             SplineFace {
+                pcurves: Vec::new(),
                 surface: cap(0.0),
                 front: b,
                 loops: vec![vec![(0, f)]],
             },
             SplineFace {
+                pcurves: Vec::new(),
                 surface: cap(h),
                 front: f,
                 loops: vec![vec![(1, f)]],
