@@ -129,12 +129,13 @@ The wrong meshes already cost 28 to 723 times solidcore's. With a least angle se
 cost 3.3 to 9.5 times the wrong mesh (chord 0.02, angle 0.2). Bodies that had no fold keep their mesh,
 at +0.49% at most.
 
-**Where the time goes.** Mostly in a mesh far too fine to begin with: 23 to 237 times solidcore's
-triangles. Each pass of the mend then triangulates and bounds the whole face again. There are at
-most 16 passes.
+**Where the time goes.** Mostly in a mesh far too fine to begin with: 16 to 237 times solidcore's
+triangles. Each pass of the mend then triangulates and bounds the whole face again. The first four
+need one extra pass over one face. The peg needs five: one with the neighbour's normal, then four that
+add points. The limit is 16.
 
 **Ideas left** (estimates, not measured): a coarser first mesh (PF728); meshing only the triangles round
-a fold again (PF852).
+a fold again (PF852), which would help mostly `14755-...#0` and the peg.
 
 **Follow-up:** PF728, PF852. The measurements are in research 88, "Part 2: the folds".
 
