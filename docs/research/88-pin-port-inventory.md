@@ -7326,7 +7326,7 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 
 **Not built here.**
 - `offset/elliptic-cylinder-grown`, `-shrunk`, `flat-elliptic-cylinder-grown`: beyond the pin (it refuses all three, `OffsetRefused`).  The extrude gives four NURBS quarter faces; `offset_faces` refuses with `Local(Unsupported(Replace(Section { cause: Untraced })))` at the tangent seam between two quarters: the two offset surfaces are tangent along it, so the general trace cannot follow the section. The fix is in `scx-local` replace: a smooth edge between two faces moved by the same distance is the edge moved along the common normal, not a traced section.
-- `thicken/parabolic-trough`: three gaps. `Read::of` takes a rim edge only as a line or circle; `certified_image` has no image of a NURBS edge on the offset surface (the offset curve: a fit, `fit_within` against `C + h·σ·k×Ĉ'`, Sampled under a new Owed (tag 50) for the normal lying in the rim's plane); `wall` has no planar-wall rule for a planar rim curve whose normals lie in its plane. And the recipe's `Toward` point (0, 5, −1.5) is on the convex side, 1.5 below the vertex at z = 0 (its comment takes the middle control point's z = −2 for the vertex): the pin's runner takes the first sign's solid when neither holds the point, so the pin grades built, but scx's `Thicken::Toward` would honestly build the convex side and grade wrong. The point should be (0, 5, 0.5); that is a recipe change, left to the bench's owner.
+- `thicken/parabolic-trough`: built by PF509 (see "PF655 and PF509 as built"). The case's `Toward` point (0, 5, −1.5) is on the convex side, 1.5 below the vertex at z = 0 (its comment takes the middle control point's z = −2 for the vertex). The pin's runner takes the first sign's solid when neither holds the point, so the pin grades built, but scx's `Thicken::Toward` builds the convex side and grades wrong. The point should be (0, 5, 0.5); that is a recipe change, left to the bench's owner.
 - `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin is wrong on the first (dV 1.0e-2) and refuses the second, so both are beyond the pin.
 
 **Ledger.** `p2::collapsed_face_radius` and both `edgeuse_across_collapsed_face` rows move from `replaced` to `partial`, target `scx_offset::thick_section::revolved`.
@@ -9060,7 +9060,7 @@ Difftest corpora (release, `case-cost.sh`, 957 cases each side): booleans 6488.0
 
 **Ledger.** `sweep::screw::on_axis` ported.
 
-**PF5 (#23084, thicken on spline rims) not built.** Deferred as PF655. `sheets::certified_image` refuses a NURBS rim and a ruling line on a `Route::Defined` offset. Building it needs an edge on an iso line of a Defined offset imaged as that offset net's iso curve (the pin's `seams_onto_iso_curves`), and ruled walls on spline rims. No PF5 code or test moved.
+**PF5 (#23084, thicken on spline rims).** Not built here; built later as PF655 (see "PF655 and PF509 as built").
 
 ## PF518 as built (12-03)
 

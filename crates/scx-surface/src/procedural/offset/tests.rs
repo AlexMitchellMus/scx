@@ -684,7 +684,11 @@ fn a_net_is_cut_at_the_joints_of_its_base() {
     let sides = 8_u32;
     let on = |j: u32| {
         let a = f64::from(j % sides) * core::f64::consts::TAU / f64::from(sides);
-        Vec3::new(10.0 * a.cos(), 6.0 * a.sin(), 0.0)
+        Vec3::new(
+            10.0 * scx_num::fmath::cos(a),
+            6.0 * scx_num::fmath::sin(a),
+            0.0,
+        )
     };
     let mut ring = Vec::new();
     for j in 0..sides {

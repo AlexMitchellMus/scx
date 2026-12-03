@@ -315,17 +315,15 @@ impl Sweep<'_> {
                 let to = *p + mid(f.normal) * s;
                 let mut others = from.iter().enumerate().filter(|(j, _)| *j != i);
                 s != 0.0
-                    && others.any(|(_, y)| {
-                        y.is_some_and(|(start, q, g)| self.hits(to, *uv, (start, q, g), s))
-                    })
+                    && others.any(|(_, y)| y.as_ref().is_some_and(|y| self.hits(to, *uv, y, s)))
             })
         })
     }
 
     /// Whether `P` takes a point well inside the box, and not the one over `own`, to `to`:
     /// Newton's method from the height `s` over a uv.
-    fn hits(&self, to: Vec3, own: [f64; 2], from: ([f64; 2], Vec3, Frame), mut s: f64) -> bool {
-        let (mut uv, mut p, mut f) = from;
+    fn hits(&self, to: Vec3, own: [f64; 2], from: &([f64; 2], Vec3, Frame), mut s: f64) -> bool {
+        let (mut uv, mut p, mut f) = *from;
         let [w, h] = self.domain.map(|d| d.hi - d.lo);
         let tall = self.heights.hi - self.heights.lo;
         for _ in 0..NEWTON {

@@ -13,13 +13,12 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::Bound;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
 use scx_surface::Surface;
@@ -95,7 +94,7 @@ fn trough() -> Brep {
 /// The trough's solid on its side of the focus by `up` and on the other by `down`: the
 /// parabola's arc length `L` and turn `theta = pi / 2` give `h (t L -+ t^2 theta / 2)`.
 fn trough_volume(up: f64, down: f64) -> f64 {
-    let l = 4.0 * 2f64.sqrt() + 4.0 * 1f64.asinh();
+    let l = 4.0 * 2f64.sqrt() + 4.0 * scx_num::fmath::ln(1.0 + 2f64.sqrt());
     10.0 * ((up + down) * l - (up * up - down * down) * PI / 4.0)
 }
 
@@ -161,7 +160,7 @@ fn a_saddle_thickens_between_ruled_walls() {
             let w = 1.0 + p * p + q * q;
             let cell = 100.0 / f64::from(n * n);
             area += w.sqrt() * cell;
-            gauss -= 0.16 * 0.16 / w.powf(1.5) * cell;
+            gauss -= 0.16 * 0.16 / (w * w.sqrt()) * cell;
         }
     }
     for how in [Thicken::Out(mm(2.0)), Thicken::In(mm(2.0))] {
@@ -179,7 +178,7 @@ fn a_saddle_thickens_between_ruled_walls() {
     close("both", vol(&made), 2.0 * area + 2.0 / 3.0 * gauss, 5e-4);
 }
 
-fn changes(r: Result<Brep, OffsetError>) -> bool {
+fn changes(r: &Result<Brep, OffsetError>) -> bool {
     matches!(
         r,
         Err(OffsetError::Unsupported(
@@ -195,7 +194,7 @@ fn a_trough_thickens_up_to_its_radius() {
     let sheet = trough();
     let made = thick(&sheet, Thicken::Out(mm(3.9))).unwrap();
     close("3.9", vol(&made), trough_volume(3.9, 0.0), 1e-6 * 110.0);
-    assert!(changes(thick(&sheet, Thicken::Out(mm(4.1)))));
+    assert!(changes(&thick(&sheet, Thicken::Out(mm(4.1)))));
     let made = thick(&sheet, Thicken::In(mm(20.0))).unwrap();
     close("-20", vol(&made), trough_volume(0.0, 20.0), 1e-6 * 440.0);
 }
@@ -217,7 +216,7 @@ fn an_open_loop_is_refused_where_its_ends_meet() {
         None,
     );
     sound(&thick(&sheet, Thicken::In(mm(1.5))).unwrap());
-    assert!(changes(thick(&sheet, Thicken::In(mm(1.55)))));
+    assert!(changes(&thick(&sheet, Thicken::In(mm(1.55)))));
     sound(&thick(&sheet, Thicken::Out(mm(3.0))).unwrap());
 }
 
@@ -387,6 +386,47 @@ fn dome() -> NurbsSurface<3> {
     .unwrap()
 }
 
+/// The volume between `surface` and its offset by `t` along its normal, taken towards
+/// `inside`: the integral of `t - t^2 H + t^3 K / 3` over it, `H` and `K` its mean and Gauss
+/// curvatures, by three Gauss points each way on every one of `cells` in `u` and in `v`.
+fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2]) -> f64 {
+    let s = Surface::Nurbs(Arc::new(surface.clone()));
+    let x = 0.6_f64.sqrt();
+    let rule = [(-x, 5.0 / 18.0), (0.0, 8.0 / 18.0), (x, 5.0 / 18.0)];
+    let over = surface.domain();
+    let (w, h) = (
+        over.x_length() / f64::from(cells[0]),
+        over.y_length() / f64::from(cells[1]),
+    );
+    let mut total = 0.0;
+    for (i, j) in (0..cells[0]).flat_map(|i| (0..cells[1]).map(move |j| (i, j))) {
+        for ((a, p), (b, q)) in rule.iter().flat_map(|x| rule.map(|y| (*x, y))) {
+            let uv = Point2::new(
+                over.min().x + w * (f64::from(i) + f64::midpoint(a, 1.0)),
+                over.min().y + h * (f64::from(j) + f64::midpoint(b, 1.0)),
+            );
+            let jet = s.jet::<2>(uv, [Approach::Above; 2]);
+            let d = |i, j| jet.get(i, j).unwrap();
+            let (su, sv) = (d(1, 0), d(0, 1));
+            let m = su.cross(sv);
+            let n = m.normalized().unwrap().as_vec();
+            let n = if n.dot(inside - s.point(uv)) > 0.0 {
+                n
+            } else {
+                -n
+            };
+            let (l, k, g) = (d(2, 0).dot(n), d(1, 1).dot(n), d(0, 2).dot(n));
+            let (e, f, o) = (su.dot(su), su.dot(sv), sv.dot(sv));
+            let w2 = m.dot(m);
+            let mean = (e * g - 2.0 * f * k + o * l) / (2.0 * w2);
+            let gauss = (l * g - k * k) / w2;
+            let high = t - t * t * mean + t * t * t * gauss / 3.0;
+            total += p * q * w * h * w2.sqrt() * high;
+        }
+    }
+    total
+}
+
 /// #23139: the dome cut along x = 0 thickens 3.2 inwards as the uncut one does: the cuts run
 /// along knot lines of the net, where its knots are triple and the surface smooth in fact, and
 /// with the seam they leave three faces. Each thickens to its own four-sided piece, with no
@@ -416,10 +456,9 @@ fn a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one() {
     let pieces = thick(&cut, inwards).unwrap();
     assert_eq!([whole.faces().len(), pieces.faces().len()], [4, 12]);
     sound(&pieces);
-    close(
-        "the cut dome",
-        vol(&pieces),
-        vol(&whole),
-        2e-8 * vol(&whole),
-    );
+    let truth = layer_truth(&surface, 3.2, Point3::new(0.0, 120.0, 0.0), [64, 16]);
+    let coarse = layer_truth(&surface, 3.2, Point3::new(0.0, 120.0, 0.0), [32, 8]);
+    close("the truth", coarse, truth, 1e-8 * truth);
+    close("the dome", vol(&whole), truth, 1e-6 * truth);
+    close("the cut dome", vol(&pieces), vol(&whole), 2e-8 * truth);
 }

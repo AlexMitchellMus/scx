@@ -559,7 +559,7 @@ impl Read {
         let surface = body.face(first).ok_or_else(defect)?.surface();
         let over = body
             .faces()
-            .map(|f| f.uv_extent())
+            .map(scx_brep::Face::uv_extent)
             .reduce(|a, b| Some(a?.union(b?)))
             .flatten()
             .ok_or_else(no_net)?;

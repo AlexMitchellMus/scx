@@ -14,6 +14,9 @@
 //! ([`SurfaceFn::partials_over`], and at a box's centre [`SurfaceFn::partials_at`]) read the
 //! base once in a box jet one order higher and take `B_u`, `B_v` as its exact partials, the
 //! work of one reading of the base where a dual's slopes cost three (research 77).
+//! For a base with an exact net they go to order 4 ([`SurfaceFn::partials_over_deep`]), and
+//! the fit's net has a knot repeated to degree less one at each break of the base where it is
+//! not known to be three times differentiable ([`SurfaceFn::joints`]; 88 "PF655 as built").
 //!
 //! The net is FT7's certified fit over the box the caller names. Where the fit's search ends
 //! within the aim, every point of the net over the box is within [`Offset::bound`] of the
