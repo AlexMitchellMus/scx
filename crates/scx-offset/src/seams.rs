@@ -7,9 +7,16 @@
 //! then offsets inside one period of the face. After the operation the faces it kept turn
 //! back ([`turn_back`]); the faces it made keep the turned seam.
 //!
+//! A shell refused because a seam's end was passed on its rim
+//! ([`SeamPassed`](scx_local::ReplaceRefusal::SeamPassed)) is tried once more from the
+//! input body with the seams turned clear of the rims' features too ([`clear_features`], the
+//! pin's `Clearance::Features`): a notch beside the seam would otherwise put the seam's end
+//! on the notch's offset floor.
+//!
 //! A face the step cannot place or turn (no gap, a pole or apex the bound does not clear, a
-//! rim of several edges) is left on its input seam: the operation then runs on it as it
-//! did before the step, and any refusal is the operation's own.
+//! rim of several edges the seam does not end between two arcs of) is left on its input
+//! seam: the operation then runs on it as it did before the step, and any refusal is the
+//! operation's own.
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{Region, SeamRoom, Turned, seam_room, turn_back, turn_seam};
@@ -46,13 +53,23 @@ fn wraps(face: Face<'_>) -> bool {
 /// `body` with the seam of every wrapping face turned clear of the face's loops, where one
 /// is to turn; `None` where none is (the operation runs on `body`).
 pub(crate) fn clear(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
+    clear_of(body, &Region::Loops, cx)
+}
+
+/// [`clear`], with the seams that end on a rim broken by other edges turned clear of those
+/// too; `None` where no such seam turns, so where the body would be [`clear`]'s again.
+pub(crate) fn clear_features(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
+    clear_of(body, &Region::Features, cx).filter(|c| c.turned.iter().any(Turned::slid))
+}
+
+fn clear_of(body: &Brep, region: &Region, cx: &Cx<'_>) -> Option<Cleared> {
     let mut draft = None;
     let mut turned = Vec::new();
     for f in body.faces() {
         if !wraps(f) {
             continue;
         }
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f.id(), &Region::Loops) else {
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f.id(), region) else {
             continue;
         };
         // A refused turn leaves the draft as it was: the face keeps its input seam.

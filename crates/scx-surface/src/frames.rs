@@ -35,6 +35,13 @@
 //! ([`crate::Motion::Path`], research 77 `PK3b`): one G1 rule and one set of closed forms for
 //! the B-rep sweep and the procedural surface. `scx-make` re-exports it.
 
+mod curve;
+
+pub use curve::{
+    CurveFrameError, CurveFrames, CurveStation, FrameRate, Neighbours, NormalSource, SweepMotion,
+    cross_tangent, curve_frames, frame_rate,
+};
+
 use core::fmt;
 
 use scx_num::fmath;
@@ -608,3 +615,45 @@ impl fmt::Display for FrameError {
 }
 
 impl core::error::Error for FrameError {}
+
+/// The double reflection step (Wang, Juettler, Zheng and Liu, ACM TOG 27, 2008): the
+/// reference axis `r` at `x` with tangent `t` carried to `x1` with tangent `t1`, reflected in
+/// the plane bisecting `x x1` and then in the plane bisecting the reflected tangent and `t1`,
+/// taken square to `t1` and made unit. Exact on a circle; fourth order on any smooth curve.
+/// `None` when the carried axis has no part square to `t1`.
+#[must_use]
+pub fn reflect(r: Vec3, x: Point3, t: Vec3, x1: Point3, t1: Vec3) -> Option<Vec3> {
+    let v1 = x1 - x;
+    let c1 = v1.dot(v1);
+    if c1 == 0.0 {
+        return Some(r);
+    }
+    let rl = r - v1 * (2.0 / c1 * v1.dot(r));
+    let tl = t - v1 * (2.0 / c1 * v1.dot(t));
+    let v2 = t1 - tl;
+    let c2 = v2.dot(v2);
+    let r1 = if c2 == 0.0 {
+        rl
+    } else {
+        rl - v2 * (2.0 / c2 * v2.dot(rl))
+    };
+    // back onto the plane square to t1, unit
+    let r1 = r1 - t1 * r1.dot(t1);
+    r1.normalized().map(UnitVec3::as_vec)
+}
+
+/// The rotation taking the frame `(t0, r0, t0 x r0)` onto `(t, r, t x r)`, `r0` and `r` taken
+/// square to their tangents; `None` when either lies along its tangent.
+#[must_use]
+pub fn frame_rotation((t0, r0): (UnitVec3, Vec3), (t, r): (UnitVec3, Vec3)) -> Option<Rotation> {
+    let frame = |t: UnitVec3, r: Vec3| -> Option<[Vec3; 3]> {
+        let tv = t.as_vec();
+        let r = (r - tv * r.dot(tv)).normalized()?.as_vec();
+        Some([tv, r, tv.cross(r)])
+    };
+    let [a0, b0, c0] = frame(t0, r0)?;
+    let [a1, b1, c1] = frame(t, r)?;
+    // f1 f0^T applied to each axis
+    let col = |e: Vec3| a1 * a0.dot(e) + b1 * b0.dot(e) + c1 * c0.dot(e);
+    Some(Rotation([col(Vec3::X), col(Vec3::Y), col(Vec3::Z)]))
+}

@@ -1013,6 +1013,9 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
 fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f64> {
     let surface = &face.surface;
     let net = Net::new(surface);
+    // Every inner integral runs along `u` at one `v`: the basis or the profile at that `v` is
+    // read once for all its nodes.
+    let mut jets = surface.jets::<1>();
     let mut total = 0.0;
     for lp in &face.loops {
         // Any one `u` serves as the reference of a loop: the constant drops from a closed
@@ -1043,7 +1046,7 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
                     let parts = level.split * net.parts(0, lo, hi, cuts.len() + 1, level.groups);
                     for (s0, s1) in cut(lo, hi, &cuts, parts) {
                         inner += gauss(rule, s0, s1, |s| {
-                            let j = surface.jet::<1>(Point2::new(s, p.y), [Approach::Above; 2]);
+                            let j = jets.jet(Point2::new(s, p.y), [Approach::Above; 2]);
                             let n = j.get(1, 0)?.cross(j.get(0, 1)?);
                             Some((j.point() - c).dot(n))
                         })?;
