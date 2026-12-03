@@ -16,12 +16,12 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Curve, Line};
 use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon};
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -80,7 +80,7 @@ fn bounded(b: SpanBound) -> f64 {
 }
 
 fn made(us: &[PatchSide], vs: &[PatchSide]) -> (NurbsSurface<3>, GordonFaces) {
-    let m = gordon(us, vs, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let m = gordon(us, vs, &mut PlainCx::new().cx(&doc())).unwrap();
     let s = nurbs_of(&m.body, m.faces.face);
     (s, m.faces)
 }
@@ -261,7 +261,7 @@ fn a_deck_whose_rails_cross_at_different_parameters_holds_every_curve() {
 #[test]
 fn a_deck_the_refit_cannot_hold_within_the_zone_is_refused_with_its_bound() {
     let (us, vs) = deck([0.0, 5.0, 35.0, 50.0], [0.0, 20.0, 30.0, 50.0]);
-    match gordon(&us, &vs, &doc(), &mut Budget::unlimited(), &Stop::new()) {
+    match gordon(&us, &vs, &mut PlainCx::new().cx(&doc())) {
         Err(PatchError::Refused(PatchRefusal::PastTolerance { bound })) => {
             assert!(bounded(bound) > zone(), "{bound:?}");
         }

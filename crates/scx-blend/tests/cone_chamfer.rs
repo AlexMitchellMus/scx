@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Chain, Chamfer, Size, blend_with, trace};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -54,7 +55,9 @@ fn turned(section: &[[f64; 2]]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    revolve(&region, &axis, Turn::Full, &doc).unwrap().body
+    revolve(&region, &axis, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
 }
 
 /// The section's twice-signed area moment about the axis, `2 pi` times which is the volume.

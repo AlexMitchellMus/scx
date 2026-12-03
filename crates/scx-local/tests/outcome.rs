@@ -15,7 +15,7 @@ use std::borrow::Cow;
 
 use common::{doc, mm, plain, with_cx};
 use scx_boolean::{BooleanOp, Tool, boolean, split};
-use scx_brep::op::{Done, Outcome};
+use scx_brep::op::{Done, Outcome, PlainCx};
 use scx_brep::{Brep, Changes, Origin};
 use scx_check::{Contacts, Featured, contract};
 use scx_local::remove_faces;
@@ -34,7 +34,7 @@ fn at(x: f64, y: f64, z: f64) -> Frame {
 }
 
 fn cube() -> Made<BlockFaces> {
-    block(&plain(), [mm(10.0); 3], &doc()).unwrap()
+    block(&plain(), [mm(10.0); 3], &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 /// What a caller holding any result reads: the counts of the body and of what changed.
@@ -78,9 +78,13 @@ fn a_made_body_is_all_new() {
 fn every_family_reads_through_one_adapter() {
     let made = cube();
     let base = &made.body;
-    let other = block(&at(5.0, 5.0, 5.0), [mm(10.0); 3], &doc())
-        .unwrap()
-        .body;
+    let other = block(
+        &at(5.0, 5.0, 5.0),
+        [mm(10.0); 3],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
 
     let union: Done<_> = with_cx(|cx| boolean(base, &other, BooleanOp::Union, cx)).unwrap();
     let plane = Surface::Plane(Plane::new(at(0.0, 0.0, 4.0)));

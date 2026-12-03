@@ -18,6 +18,7 @@
 
 use scx_blend::{BlendAsk, Chamfer, MixedError, Plan, Size, mixed_edges, mixed_vertices, plan};
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{PatchSide, coons};
@@ -272,7 +273,7 @@ fn the_chamfered_corner_s_faces_are_coons_patches_on_their_sides() {
     let doc = Document::default();
     let zone = doc.resolution().zone().mm();
     for (name, sides) in [("L", m.lower()), ("U", m.upper())] {
-        let made = coons(&sides, &doc, &mut Budget::new(100_000_000), &Stop::new()).unwrap();
+        let made = coons(&sides, &mut PlainCx::with_budget(100_000_000).cx(&doc)).unwrap();
         for (k, b) in made.faces.sides.iter().enumerate() {
             match b {
                 SpanBound::Bounded(x) => assert!(x.mm() <= zone, "{name} side {k}: {x:?}"),

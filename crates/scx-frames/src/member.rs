@@ -479,7 +479,7 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
         &start,
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
-        cx.doc,
+        cx,
     )?;
 
     // One half-space tool per cut end, subtracted in one Boolean.
@@ -498,7 +498,7 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
                 .or_else(|| Frame::new(f.origin, z, fallback))
                 .ok_or(FramesError::Defect(Defect::Frame { end: which }))?;
             let len = Length::from_mm(f.length);
-            tools.push(cylinder(&frame, Length::from_mm(f.radius), len, cx.doc)?.body);
+            tools.push(cylinder(&frame, Length::from_mm(f.radius), len, cx)?.body);
         }
     }
     let cuts = [(Which::Start, plan_s), (Which::End, plan_e)];
@@ -532,7 +532,7 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
                 Length::from_mm(2.0 * h),
                 Length::from_mm(h),
             ];
-            tools.push(block(&frame, size, cx.doc)?.body);
+            tools.push(block(&frame, size, cx)?.body);
         }
     }
     let (body, work) = if tools.is_empty() {

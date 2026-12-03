@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -36,12 +37,19 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
         continuous_flanks: true,
     };
     let z = Vec3::new(0.0, 0.0, 1.0);
-    let thread = sweep_helix(&region, &plane, o, z, &h, &doc).unwrap().body;
-    let base = Frame::new(Point3::new(0.0, 0.0, -6.0), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-    let height = Length::from_mm(6.0 * turns + 12.0);
-    let shaft = scx_make::cylinder(&base, Length::from_mm(47.5), height, &doc)
+    let thread = sweep_helix(&region, &plane, o, z, &h, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
+    let base = Frame::new(Point3::new(0.0, 0.0, -6.0), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let height = Length::from_mm(6.0 * turns + 12.0);
+    let shaft = scx_make::cylinder(
+        &base,
+        Length::from_mm(47.5),
+        height,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let u = boolean(&shaft, &thread, BooleanOp::Union, &mut cx)

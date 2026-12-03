@@ -11,6 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, FaceId, Origin, Touch};
@@ -98,11 +99,16 @@ fn thick(b: &Brep, how: Thicken) -> Result<scx_brep::op::Done<scx_offset::Thicke
 }
 
 fn block(a: f64, b: f64, c: f64) -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&plain(), [mm(a), mm(b), mm(c)], &doc()).unwrap()
+    scx_make::block(
+        &plain(),
+        [mm(a), mm(b), mm(c)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 fn cylinder(r: f64, h: f64) -> scx_make::Made<scx_make::CylinderFaces> {
-    scx_make::cylinder(&plain(), mm(r), mm(h), &doc()).unwrap()
+    scx_make::cylinder(&plain(), mm(r), mm(h), &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -120,7 +126,9 @@ fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
 
 fn sheet_of(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Brep {
     let region = Region::new(outer, holes, doc().resolution()).unwrap();
-    scx_make::sheet(&[region], &plain(), &doc()).unwrap().body
+    scx_make::sheet(&[region], &plain(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn plate(a: f64, b: f64) -> Brep {
@@ -224,7 +232,7 @@ fn ell(h: f64) -> Brep {
         &region,
         &plain(),
         scx_make::Span::new(mm(0.0), mm(h)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -296,7 +304,13 @@ fn turned(pin: f64) -> (Brep, FaceId, FaceId) {
         [0.0, 3.0],
     ]);
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    let m = scx_make::revolve(&region, &plain(), Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let face = |i: usize| match m.faces.walls[0][i] {
         Wall::Face(f) => f,
         ref w => panic!("{w:?}"),
@@ -589,7 +603,9 @@ fn thicken_refusals_are_typed() {
             doc().resolution(),
         )
         .unwrap();
-        scx_make::sheet(&[a, b], &plain(), &doc()).unwrap().body
+        scx_make::sheet(&[a, b], &plain(), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
     };
     assert!(matches!(
         thick(&two, Thicken::Out(mm(1.0))),
@@ -654,7 +670,7 @@ fn a_rounded_tray_shells_round_its_corners() {
     // 10 (280 - 16 + 4 pi) less the cavity 9 (216 - 4 + pi), corners of radius 1.
     let region = Region::new(rounded(20.0, 14.0, 2.0), vec![], doc().resolution()).unwrap();
     let span = scx_make::Span::new(mm(0.0), mm(10.0));
-    let m = scx_make::extrude(&region, &plain(), span, &doc()).unwrap();
+    let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
     held(
         || shelled(&m.body, &[m.faces.end], -1.0).unwrap().body,
         732.0 + 31.0 * PI,
@@ -664,9 +680,14 @@ fn a_rounded_tray_shells_round_its_corners() {
 /// A full turn of `profile` about the frame's y axis.
 fn revolved(profile: Vec<Segment>) -> Brep {
     let region = Region::new(profile, vec![], doc().resolution()).unwrap();
-    scx_make::revolve(&region, &plain(), Turn::Full, &doc())
-        .unwrap()
-        .body
+    scx_make::revolve(
+        &region,
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 #[test]
@@ -866,7 +887,7 @@ fn a_half_torus_open_at_its_ends() {
             &region,
             &plain(),
             Turn::Partial { from: 0.0, to: PI },
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap()
         .body;
@@ -900,7 +921,7 @@ fn a_hole_whose_skin_merges_with_the_wall() {
         .unwrap(),
         mm(3.0),
         mm(12.0),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
@@ -936,7 +957,7 @@ fn l_step() -> (Brep, Vec<FaceId>) {
         &region,
         &plain(),
         scx_make::Span::new(mm(0.0), mm(20.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
@@ -1092,7 +1113,7 @@ fn l_prism() -> (Brep, Vec<FaceId>) {
     ];
     let region = Region::new(polygon(&pts), vec![], doc().resolution()).unwrap();
     let span = scx_make::Span::new(mm(0.0), mm(8.0));
-    let m = scx_make::extrude(&region, &plain(), span, &doc()).unwrap();
+    let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
     (m.body, vec![m.faces.end])
 }
 
@@ -1130,7 +1151,7 @@ fn a_dumbbell_whose_neck_the_wall_fills() {
     ];
     let region = Region::new(polygon(&pts), vec![], doc().resolution()).unwrap();
     let span = scx_make::Span::new(mm(0.0), mm(6.0));
-    let m = scx_make::extrude(&region, &plain(), span, &doc()).unwrap();
+    let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
     let prim = |u: f64| 0.5 * (u * (2.25 - u * u).sqrt() + 2.25 * scx_num::fmath::asin(u / 1.5));
     let bulge = 2.0 * (1.5 - (prim(1.0) - prim(0.0)));
     held(

@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -55,7 +56,9 @@ fn at(z: f64) -> Frame {
 
 fn on_box(s: &Surface, u0: f64, v0: f64, u1: f64, v1: f64) -> Brep {
     let b = Bound::Box(Extent2d::from_bounds(u0, v0, u1, v1).unwrap());
-    face(s, &b, &Document::default()).unwrap().body
+    face(s, &b, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
 }
 
 /// The cup: the floor disc of radius `c` in z = 0, the quarter torus of tube radius `r`
@@ -68,7 +71,9 @@ fn cup(c: f64, r: f64, top: f64) -> Brep {
         d.resolution(),
     )
     .unwrap();
-    let floor = scx_make::sheet(&[disc], &at(0.0), &d).unwrap().body;
+    let floor = scx_make::sheet(&[disc], &at(0.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
     let t = Torus::new(at(r), mm(c), mm(r), Sense::Forward).unwrap();
     let bend = on_box(&Surface::Torus(t), 0.0, 0.75, 1.0, 1.0);
     let w = Cylinder::new(at(r), mm(c + r), Sense::Forward).unwrap();

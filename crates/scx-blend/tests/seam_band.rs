@@ -14,6 +14,7 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{block, cylinder};
@@ -40,9 +41,13 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// from +X toward +Z about it, joined, and a vertical hole r 1 at (20 + dx, -10) cut.
 fn cross_hole(seam: f64, dx: f64) -> Brep {
     let doc = Document::default();
-    let plate = block(&Frame::WORLD, [mm(40.0), mm(40.0), mm(10.0)], &doc)
-        .unwrap()
-        .body;
+    let plate = block(
+        &Frame::WORLD,
+        [mm(40.0), mm(40.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let (s, c) = fmath::sin_cos(seam.to_radians());
     let frame = Frame::new(
         Point3::new(20.0, 0.0, 5.0),
@@ -50,14 +55,18 @@ fn cross_hole(seam: f64, dx: f64) -> Brep {
         Vec3::new(c, 0.0, s),
     )
     .unwrap();
-    let pin = cylinder(&frame, mm(3.0), mm(20.0), &doc).unwrap().body;
+    let pin = cylinder(&frame, mm(3.0), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let hole_frame = Frame::new(
         Point3::new(20.0 + dx, -10.0, -5.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let hole = cylinder(&hole_frame, mm(1.0), mm(20.0), &doc).unwrap().body;
+    let hole = cylinder(&hole_frame, mm(1.0), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     with_cx(|cx| {
         let joined = boolean(&plate, &pin, BooleanOp::Union, cx).unwrap().body;
         boolean(&joined, &hole, BooleanOp::Subtract, cx)
@@ -298,9 +307,14 @@ fn a_swept_cut_rounds_at_the_cylinder_seam() {
             Vec3::new(seam_cos, seam_sin, 0.0),
         )
         .unwrap();
-        let stock = cylinder(&stock_frame, mm(10.0), mm(20.0), &doc)
-            .unwrap()
-            .body;
+        let stock = cylinder(
+            &stock_frame,
+            mm(10.0),
+            mm(20.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
         // The profile in the plane x = 0 at the path's start (0, 0, -12): its x the world's
         // +Y and its y the world's +Z, so (y, z + 12).
         let corners = [
@@ -344,7 +358,7 @@ fn a_swept_cut_rounds_at_the_cylinder_seam() {
             &plane,
             &path,
             &PathFrame::Shaped(Shape::PLAIN),
-            &doc,
+            &mut PlainCx::new().cx(&doc),
         )
         .unwrap()
         .body;

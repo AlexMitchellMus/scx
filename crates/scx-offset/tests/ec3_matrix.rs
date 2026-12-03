@@ -26,6 +26,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -70,11 +71,15 @@ fn at(o: [f64; 3]) -> Frame {
 }
 
 fn blk(o: [f64; 3], size: [f64; 3]) -> Brep {
-    scx_make::block(&at(o), size.map(mm), &doc()).unwrap().body
+    scx_make::block(&at(o), size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn cyl_on(f: &Frame, r: f64, h: f64) -> Brep {
-    scx_make::cylinder(f, mm(r), mm(h), &doc()).unwrap().body
+    scx_make::cylinder(f, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn cyl(base: [f64; 3], r: f64, h: f64) -> Brep {
@@ -146,7 +151,7 @@ fn prism(outer: Vec<Segment>, z0: f64, z1: f64) -> Brep {
         &region(outer, vec![]),
         &Frame::WORLD,
         Span::new(mm(z0), mm(z1)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -482,7 +487,7 @@ fn swept_on(profile: &Region, plane: &Frame, pieces: &[Piece]) -> Result<Brep, S
         plane,
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .map(|m| m.body)
     .map_err(|e| format!("{e:?}"))
@@ -516,7 +521,7 @@ fn d_prism(c: f64) -> Brep {
         &d_region(c),
         &Frame::WORLD,
         Span::new(mm(0.0), mm(10.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -663,7 +668,7 @@ fn viviani(r: f64) -> f64 {
 #[test]
 fn pole_on_a_cut_rim_boolean() {
     let mut c = Cells::default();
-    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &doc())
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
     let tool = cyl([2.0, 0.0, -6.0], 2.0, 12.0);
@@ -680,9 +685,14 @@ fn pole_on_a_cut_rim_boolean() {
         v,
         1e-8,
     );
-    let cone = scx_make::cone(&at([0.0; 3]), [mm(3.0), mm(0.0)], mm(5.0), &doc())
-        .unwrap()
-        .body;
+    let cone = scx_make::cone(
+        &at([0.0; 3]),
+        [mm(3.0), mm(0.0)],
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let tool = cyl([1.5, 0.0, -1.0], 1.5, 7.0);
     let v = 5.0 * (9.0 * PI / 4.0 - 4.0);
     c.cell(
@@ -718,9 +728,14 @@ fn half_cone_volume(slope_r0: f64, z_from: f64, y0: f64) -> f64 {
 }
 
 fn half_cone() -> Brep {
-    let cone = scx_make::cone(&at([0.0; 3]), [mm(3.0), mm(0.0)], mm(5.0), &doc())
-        .unwrap()
-        .body;
+    let cone = scx_make::cone(
+        &at([0.0; 3]),
+        [mm(3.0), mm(0.0)],
+        mm(5.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     run(
         &cone,
         &blk([-4.0, -4.0, -1.0], [8.0, 4.0, 7.0]),
@@ -930,9 +945,13 @@ fn tangent_contact_at_one_point() {
     let mut c = Cells::default();
     // boolean: a ball resting on a block's top face
     let block = blk([-5.0, -5.0, 0.0], [10.0, 10.0, 4.0]);
-    let ball = scx_make::sphere(&at([0.0, 0.0, 7.0]), mm(3.0), &doc())
-        .unwrap()
-        .body;
+    let ball = scx_make::sphere(
+        &at([0.0, 0.0, 7.0]),
+        mm(3.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     c.cell(
         "tangent boolean intersect",
         &run(&block, &ball, BooleanOp::Intersect),
@@ -1070,9 +1089,14 @@ fn past_an_edges_end_shell_offset_sweep() {
 fn thicken_of_a_closed_turned_sheet() {
     let mut c = Cells::default();
     let reg = rect_region(2.0, 4.0, 0.0, 3.0);
-    let sheet = scx_make::revolve_sheet(&reg, &Frame::WORLD, Turn::Full, &doc())
-        .unwrap()
-        .body;
+    let sheet = scx_make::revolve_sheet(
+        &reg,
+        &Frame::WORLD,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let out = |t: f64| {
         with_cx(|cx| {
             scx_offset::thicken(&sheet, scx_offset::Thicken::Out(mm(t)), Join::Extend, cx)
@@ -1096,9 +1120,14 @@ fn thicken_of_a_closed_turned_sheet() {
 fn stitch_of_a_closed_turned_sheet() {
     let mut c = Cells::default();
     let reg = rect_region(2.0, 4.0, 0.0, 3.0);
-    let sheet = scx_make::revolve_sheet(&reg, &Frame::WORLD, Turn::Full, &doc())
-        .unwrap()
-        .body;
+    let sheet = scx_make::revolve_sheet(
+        &reg,
+        &Frame::WORLD,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let r = with_cx(|cx| {
         scx_stitch::stitch(&[&sheet], scx_stitch::Want::Solid, cx)
             .map(|s| s.done.body)
@@ -1143,9 +1172,13 @@ fn shell_of_a_dome_on_a_chamfered_block() {
     let block = blk([0.0; 3], [20.0, 20.0, 10.0]);
     let top = edges_where(&block, |q| (q[2] - 10.0).abs() < 1e-9);
     let chamfered = chamfer(&block, top, 1.0).unwrap();
-    let ball = scx_make::sphere(&at([10.0, 10.0, 10.0]), mm(4.0), &doc())
-        .unwrap()
-        .body;
+    let ball = scx_make::sphere(
+        &at([10.0, 10.0, 10.0]),
+        mm(4.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let body = run(&chamfered, &ball, BooleanOp::Union);
     let v_body = 3600.0 + (8000.0 - 5832.0) / 6.0 + 2.0 / 3.0 * PI * 64.0;
     c.cell("dome on chamfered block", &body, v_body, 1e-9);
@@ -1180,15 +1213,9 @@ fn shell_of_a_lofted_neck_on_a_cylinder() {
             )
         })
         .collect();
-    let neck = loft(
-        &secs,
-        &Loft::new(),
-        &doc(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .body;
+    let neck = loft(&secs, &Loft::new(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let base = cyl([0.0; 3], 6.0, 10.0);
     let body = run(&base, &neck, BooleanOp::Union);
     let frustum = |h: f64, r1: f64, r2: f64| PI * h / 3.0 * (r1 * r1 + r1 * r2 + r2 * r2);
@@ -1217,7 +1244,7 @@ fn shell_of_a_lofted_neck_on_a_cylinder() {
 #[test]
 fn shell_of_a_cut_ball_with_a_hole_near_the_rim() {
     let mut c = Cells::default();
-    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &doc())
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
     let cap = run(
@@ -1247,7 +1274,9 @@ fn thicken_of_a_seamed_cylinder_sheet() {
     let mut c = Cells::default();
     let surface = Surface::Cylinder(Cylinder::new(at([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
     let bound = scx_make::Bound::Box(Extent2d::from_bounds(0.0, 0.0, 2.0 * PI * 3.0, 5.0).unwrap());
-    let sheet = scx_make::face(&surface, &bound, &doc()).unwrap().body;
+    let sheet = scx_make::face(&surface, &bound, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let out = with_cx(|cx| {
         scx_offset::thicken(&sheet, scx_offset::Thicken::Out(mm(0.2)), Join::Extend, cx)
             .map(|d| d.body)
@@ -1533,9 +1562,15 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band
         };
         let shortest = pieces.iter().map(length).fold(f64::INFINITY, f64::min);
         for frame in &frames {
-            let r = sweep(&rect, &start_plane([0.0; 3]), &path, frame, &doc())
-                .map(|m| m.body)
-                .map_err(|e| format!("{e:?}"));
+            let r = sweep(
+                &rect,
+                &start_plane([0.0; 3]),
+                &path,
+                frame,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .map(|m| m.body)
+            .map_err(|e| format!("{e:?}"));
             let got = cls(&r, f64::NAN, 1e-9);
             assert!(
                 !got.starts_with("DEFECT"),

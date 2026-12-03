@@ -133,16 +133,17 @@ impl From<MakeError> for HelixCause {
 ///
 /// [`HelixCause`]: an axis with no direction or a point not finite; turns or pitch out of
 /// range; a law out of order; a profile with no area; the constructor's own refusals (a
-/// segment other than a line, an arc or a circle; a profile on both sides of the axis or
-/// touching it, coils that would meet, a pitch of zero without offset; across the helix, a
-/// motion running along the plane or a profile reaching half a turn round the axis).
+/// segment other than a line, an arc or a circle; a profile on both sides of the axis, or
+/// touching it other than at one stretch of line ends and lines on it with no law moving it;
+/// coils that would meet, a pitch of zero without offset; across the helix, a motion running
+/// along the plane or a profile reaching half a turn round the axis).
 pub fn sweep_helix(
     profile: &Region,
     plane: &Frame,
     axis_origin: Point3,
     axis: Vec3,
     helix: &Helix<'_>,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, HelixCause> {
     let k = axis.normalized().ok_or(HelixCause::Axis)?.as_vec();
     if !(axis_origin.is_finite() && k.is_finite()) {
@@ -189,7 +190,7 @@ pub fn sweep_helix(
         origin: axis_origin,
         direction: k,
     };
-    Ok(scx_make::screw(profile, plane, axis, &motion, doc)?)
+    Ok(scx_make::screw(profile, plane, axis, &motion, cx)?)
 }
 
 /// The faces of a [`loft_to_point`], by role.
@@ -228,7 +229,6 @@ pub fn loft_to_point(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<ApexLoft>, HelixCause> {
-    let (doc, stop) = (cx.doc, cx.stop);
     if !apex.is_finite() || segments.is_empty() || segments.len() > 10_000 {
         return Err(HelixCause::Apex);
     }
@@ -245,7 +245,7 @@ pub fn loft_to_point(
         return Err(HelixCause::Segment);
     }
     let section = Section::new(*plane, segments.to_vec());
-    match loft_hull_to_point(&section, apex, doc) {
+    match loft_hull_to_point(&section, apex, cx) {
         Ok(Made { body, faces }) => {
             // The walls meet at the apex: where the crossing check cannot decide the pairs the body
             // is exact but its proof is owed (the pin builds it).
@@ -264,8 +264,9 @@ pub fn loft_to_point(
             })
         }
         Err(MakeError::Loft(LoftError::Refused(LoftRefusal::NotConvex { .. }))) => {
-            let Made { body, faces } =
-                scx_make::loft::loft_to_point(&[section], apex, LoftEnd::Free, doc, budget, stop)?;
+            let Made { body, faces } = cx.metered(budget, |cx| {
+                scx_make::loft::loft_to_point(&[section], apex, LoftEnd::Free, cx)
+            })?;
             Ok(Made {
                 body,
                 faces: ApexLoft {
@@ -451,11 +452,10 @@ pub fn loft_to_point_with_rails(
         .map(|r| rail_curve(r))
         .collect::<Option<_>>()
         .ok_or(HelixCause::Rails)?;
-    let (doc, stop) = (cx.doc, cx.stop);
     let section = Section::new(*plane, segments.to_vec());
-    let Made { body, faces } = scx_make::loft::loft_rails_to_point(
-        &section, apex, &curves, fit, tolerance, doc, budget, stop,
-    )?;
+    let Made { body, faces } = cx.metered(budget, |cx| {
+        scx_make::loft::loft_rails_to_point(&section, apex, &curves, fit, tolerance, cx)
+    })?;
     let basis = apex_basis(&body, cx);
     Ok(Made {
         body,

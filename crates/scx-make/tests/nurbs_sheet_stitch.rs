@@ -15,6 +15,7 @@
     clippy::panic
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
@@ -35,7 +36,7 @@ fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
 }
 
 fn sheet(s: NurbsSurface<3>) -> Brep {
-    scx_make::nurbs_sheet(s, None, &Document::default())
+    scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body
 }

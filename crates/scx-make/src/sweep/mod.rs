@@ -57,6 +57,7 @@ pub use walls::SweepFaces;
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
+use scx_brep::op::Cx;
 
 use scx_brep::Document;
 use scx_num::fmath;
@@ -642,8 +643,10 @@ pub fn sweep(
     plane: &Frame,
     path: &Path,
     frame: &PathFrame,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     if *frame == PathFrame::Shaped(Shape::PLAIN) {
         return walls::build(profile, plane, path, *doc);
     }

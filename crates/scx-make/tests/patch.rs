@@ -25,6 +25,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -126,11 +127,11 @@ fn at(s: &NurbsSurface<3>, u: f64, v: f64) -> Point3 {
 }
 
 fn make_coons(sides: &[PatchSide; 4]) -> Result<scx_make::Made<scx_make::CoonsFaces>, PatchError> {
-    coons(sides, &doc(), &mut Budget::unlimited(), &Stop::new())
+    coons(sides, &mut PlainCx::new().cx(&doc()))
 }
 
 fn make_n(sides: &[PatchSide]) -> Result<scx_make::Made<NSidedFaces>, PatchError> {
-    n_sided(sides, &doc(), &mut Budget::unlimited(), &Stop::new())
+    n_sided(sides, &mut PlainCx::new().cx(&doc()))
 }
 
 fn bounded(b: SpanBound) -> f64 {
@@ -224,14 +225,7 @@ fn a_chamfer_patch_is_blended_by_its_height_over_the_wall() {
         bulge(v, x, up, 0.3),
     ];
     let doc = doc();
-    let m = coons_chamfer(
-        &sides,
-        Length::from_mm(1e-9),
-        &doc,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    let m = coons_chamfer(&sides, Length::from_mm(1e-9), &mut PlainCx::new().cx(&doc)).unwrap();
     let s = nurbs_of(&m.body, m.faces.face);
     // X–V at v: the cubic from V to X at 1 - v, its height the Bernstein sum
     let height = |v: f64| {
@@ -265,14 +259,7 @@ fn a_chamfer_patch_is_blended_by_its_height_over_the_wall() {
         line(pp, v),
         bulge(v, p(0.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), 0.3),
     ];
-    let c = coons_chamfer(
-        &flat,
-        Length::from_mm(1e-9),
-        &doc,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    let c = coons_chamfer(&flat, Length::from_mm(1e-9), &mut PlainCx::new().cx(&doc)).unwrap();
     let d = make_coons(&flat).unwrap();
     assert_eq!(
         nurbs_of(&c.body, c.faces.face),
@@ -707,11 +694,14 @@ fn middles_on_one_line_are_unsupported() {
 fn stop_and_budget_are_honoured() {
     let stop = Stop::new();
     stop.set();
-    let e = n_sided(&pentagon(5.0), &doc(), &mut Budget::unlimited(), &stop)
-        .err()
-        .unwrap();
+    let e = n_sided(
+        &pentagon(5.0),
+        &mut PlainCx::new().cx_stopping(&doc(), &stop),
+    )
+    .err()
+    .unwrap();
     assert_eq!(e, PatchError::Stopped);
-    let e = n_sided(&pentagon(5.0), &doc(), &mut Budget::new(0), &Stop::new())
+    let e = n_sided(&pentagon(5.0), &mut PlainCx::with_budget(0).cx(&doc()))
         .err()
         .unwrap();
     assert!(matches!(e, PatchError::Exhausted(_)), "{e:?}");

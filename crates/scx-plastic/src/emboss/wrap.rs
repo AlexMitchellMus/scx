@@ -587,7 +587,7 @@ fn bent_prism(
         reg,
         &flat,
         scx_make::Span::new(Length::from_mm(h0.min(h1)), Length::from_mm(h0.max(h1))),
-        cx.doc,
+        cx,
     )
     .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
     .body;

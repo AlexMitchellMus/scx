@@ -8,6 +8,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
@@ -84,9 +85,14 @@ fn turned(segs: Vec<Segment>) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc())
-        .unwrap()
-        .body
+    scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
@@ -108,13 +114,13 @@ fn frame_at(o: [f64; 3]) -> Frame {
 }
 
 fn block_at(lo: [f64; 3], size: [f64; 3]) -> Brep {
-    scx_make::block(&frame_at(lo), size.map(mm), &doc())
+    scx_make::block(&frame_at(lo), size.map(mm), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
 
 fn cylinder_at(o: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&frame_at(o), mm(r), mm(h), &doc())
+    scx_make::cylinder(&frame_at(o), mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
 }
@@ -246,7 +252,7 @@ fn an_open_slot_deleted_gives_the_block() {
         &region,
         &frame_at([0.0; 3]),
         scx_make::Span::new(mm(-1.0), mm(11.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
