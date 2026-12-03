@@ -71,6 +71,15 @@ pub enum SurfaceFitError {
     /// The conditions of an [`Edge::Held`] or [`Edge::Homogeneous`] are not all of one order,
     /// so the lines would have different numbers of control points.
     EdgeOrders,
+    /// The derivatives of [`interpolate_rows_tangents`] are not one per control point of the
+    /// rows (`count` given, `needed` wanted), or carry weight derivatives exactly when the
+    /// rows are rational.
+    Tangents {
+        /// The derivatives given.
+        count: usize,
+        /// The rows' control points.
+        needed: usize,
+    },
     /// A step failed through the module's own fault. A bug.
     Defect {
         /// The step.
@@ -86,7 +95,7 @@ impl SurfaceFitError {
             Self::Fit { cause, .. } => cause.kind(),
             Self::Curves(e) => e.kind(),
             Self::Surface(e) => e.kind(),
-            Self::EdgeCount { .. } | Self::EdgeOrders => ErrorKind::Refused,
+            Self::EdgeCount { .. } | Self::EdgeOrders | Self::Tangents { .. } => ErrorKind::Refused,
             Self::Defect { .. } => ErrorKind::Defect,
         }
     }
@@ -100,6 +109,7 @@ impl SurfaceFitError {
             Self::Surface(_) => "surface_fit_surface",
             Self::EdgeCount { .. } => "surface_fit_edge_count",
             Self::EdgeOrders => "surface_fit_edge_orders",
+            Self::Tangents { .. } => "surface_fit_tangents",
             Self::Defect { .. } => "surface_fit_defect",
         }
     }
@@ -115,6 +125,10 @@ impl fmt::Display for SurfaceFitError {
                 write!(f, "{count} end conditions for {lines} lines")
             }
             Self::EdgeOrders => f.write_str("the end conditions are not all of one order"),
+            Self::Tangents { count, needed } => write!(
+                f,
+                "{count} derivatives for {needed} control points, or weight derivatives that do not match the rows"
+            ),
             Self::Defect { why } => write!(f, "internal defect: {why}"),
         }
     }
@@ -435,6 +449,74 @@ pub fn interpolate_rows_on<const D: usize>(
             .map(|s| s.points().to_vec())
     };
     assemble(rows, kv, count, cols, solve, Some((wp, w)), solve_w)
+}
+
+/// The surface of degree 2 or 3 along `v` through the rows `rows` at `v` with the derivative
+/// along `v` of each row's control points held at its parameter (the pin's
+/// `create_skin_spine` with derivatives at every section): each control column is
+/// [`fit::interpolate_tangents`] on [`fit::hermite_knots`], so the surface has
+/// `2 * rows.count()` control columns.
+///
+/// `tangents` is laid out as `rows.points()`, row after row. Rational rows are fitted in
+/// homogeneous space: `tangents` are then the derivatives of the weighted points and
+/// `weight_tangents` those of the weights, given exactly when the rows are rational.
+///
+/// # Errors
+///
+/// [`SurfaceFitError::Tangents`] for derivatives that do not match the rows;
+/// [`SurfaceFitError::Fit`] for parameters that do not increase or match the count, or a
+/// degree other than 2 or 3; [`SurfaceFitError::Surface`] for a fitted weight that is not
+/// positive.
+pub fn interpolate_rows_tangents<const D: usize>(
+    rows: &CompatibleCurves<D>,
+    v: &[f64],
+    degree: usize,
+    tangents: &[[f64; D]],
+    weight_tangents: Option<&[f64]>,
+) -> Result<NurbsSurface<D>> {
+    let needed = rows.points().len();
+    let weights_match = match weight_tangents {
+        Some(w) => rows.is_rational() && w.len() == needed,
+        None => !rows.is_rational(),
+    };
+    if tangents.len() != needed || !weights_match {
+        return Err(SurfaceFitError::Tangents {
+            count: tangents.len(),
+            needed,
+        });
+    }
+    let kv = fit::hermite_knots(v, degree).map_err(along(ParamAxis::V))?;
+    let n = rows.knot_vector().point_count();
+    let column = |data: &[[f64; D]], i: usize| -> Vec<[f64; D]> {
+        data.chunks_exact(n)
+            .filter_map(|r| r.get(i).copied())
+            .collect()
+    };
+    let solve = |i: usize, data: &[[f64; D]]| {
+        fit::interpolate_tangents(data, &column(tangents, i), v, degree)
+            .map(|s| s.points().to_vec())
+    };
+    let count = rows.count();
+    let cols = kv.point_count();
+    match (rows.weighted_points().zip(rows.weights()), weight_tangents) {
+        (Some((wp, w)), Some(wd)) => {
+            let wd1: Vec<[f64; 1]> = wd.iter().map(|&x| [x]).collect();
+            let wcol = |i: usize| -> Vec<[f64; 1]> {
+                wd1.chunks_exact(n)
+                    .filter_map(|r| r.get(i).copied())
+                    .collect()
+            };
+            let solve_w = |i: usize, data: &[[f64; 1]]| {
+                fit::interpolate_tangents(data, &wcol(i), v, degree).map(|s| s.points().to_vec())
+            };
+            assemble(rows, &kv, count, cols, solve, Some((wp, w)), solve_w)
+        }
+        _ => assemble(rows, &kv, count, cols, solve, None, |_, _| {
+            Err(FitError::Defect {
+                why: "a polynomial fit has no weights",
+            })
+        }),
+    }
 }
 
 /// The surface of degrees `(p, q)` with `points = (nu, nv)` control points closest to `grid`

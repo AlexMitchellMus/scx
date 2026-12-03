@@ -902,11 +902,18 @@ impl March<'_, '_> {
 
     /// The sign of `n_A x n_B` that enters every extent the rim seed at `st` is on; `None`
     /// when it enters one and leaves another (the curve only grazes a corner).
+    ///
+    /// An edge within the seeds' reach may lie ahead of the seed rather than at it: where a
+    /// branch crosses from one rim to another in less than that reach, the way in is the one
+    /// that runs on for more than the coincidence before any edge. A shorter run is the
+    /// grazed corner: its two ends are one seed (`Seed::same_as`).
     fn inward(&self, st: &State, at: Point3) -> Result<Option<f64>, SsiError> {
         let fr = frame(st).ok_or_else(|| stalled(at, 0.0))?;
-        let (mut plus, mut minus) = (false, false);
+        // How far the curve runs along each sign to an edge it leaves by.
+        let (mut plus, mut minus) = (f64::INFINITY, f64::INFINITY);
         let [va, vb] = fr.vel;
         for (k, v) in [(0, va), (1, vb)] {
+            let sd = self.side(k);
             for axis in 0..2 {
                 let Some(low) = self.on_edge(st, k, axis) else {
                     continue;
@@ -917,17 +924,29 @@ impl March<'_, '_> {
                 if c.abs() <= 1e-9 * (v.x.abs() + v.y.abs()) {
                     return Err(stalled(at, 0.0));
                 }
-                if c > 0.0 {
-                    plus = true;
+                let x = coord(&st.uv, k, axis);
+                let depth = if low {
+                    x - sd.lo(axis)
                 } else {
-                    minus = true;
+                    sd.hi(axis) - x
+                };
+                let run = depth.max(0.0) / c.abs();
+                if c > 0.0 {
+                    minus = minus.min(run);
+                } else {
+                    plus = plus.min(run);
                 }
             }
         }
-        Ok(match (plus, minus) {
-            (true, false) => Some(1.0),
-            (false, true) => Some(-1.0),
-            _ => None,
+        Ok(match (plus.is_finite(), minus.is_finite()) {
+            (false, true) => Some(1.0),
+            (true, false) => Some(-1.0),
+            (false, false) => None,
+            (true, true) => match (plus > self.tol, minus > self.tol) {
+                (true, false) => Some(1.0),
+                (false, true) => Some(-1.0),
+                _ => None,
+            },
         })
     }
 

@@ -9,6 +9,7 @@
 //! | `interp_knot_vector`, `knot_vector_end_derivs`, `knot_vector_deriv`, `knots_end_derivs`, `knots_derivs`, `knots_high_end_derivs` | [`averaging`] with the two ends' orders |
 //! | `knot_vector_approx`, `approx_knots`' knots | [`approximation`] |
 //! | `interp_given_params`, `interp`, `interp_knots_and_derivs`, `interp_knots_and_deriv`, `interp_end_derivs`, `interp_high_derivs`, `cubic_spline_interp` | [`interpolate`], [`interpolate_on`] |
+//! | `interp_first_derivs_and_knots`, `interp_first_derivs`, `knots_derivs` (degree 2 and 3) | [`interpolate_tangents`], [`hermite_knots`] |
 //! | `approx_knots`, `approx_lst_sq`, `approx_end_derivs`, `weighted_lst_sq_knots` | [`least_squares`], [`weighted_least_squares`] |
 //! | `NL_START`/`NL_END`, `DerivEnd::flag`, the `i32` option flags | [`End`] (a variant per condition), no flags |
 //! | `RealMatrix` LU (dense), normal equations | one banded rotation solver (`band`, private) |
@@ -16,8 +17,7 @@
 //! | `approx_end_directions`, `EndDirectionFit` (`end_directions`) | [`least_squares_along`], [`Directed`] |
 //! | `refit_within`, `WithinFit` (`within`) | [`fit_within`] on any [`CurveFn`], [`Fitted`] with a [`SpanBound`] per span |
 //!
-//! Not ported here: first derivatives at *every* point (`interp_first_derivs*`,
-//! `interp_knots_and_tangents`: the surface fit's, CN3), the closed-curve conditions
+//! Not ported here: `interp_knots_and_tangents` (the surface fit's, CN3), the closed-curve conditions
 //! (`approx_closed_conditions`), the `LU`-reuse solves (`cpts_with_matrix`,
 //! `cpts_from_srf_data`; a banded factor is not kept between solves, a surface fit pushes its
 //! rows again), `square_to_plane` (MK12's) and `interp_end_directions`. The fits at given
@@ -37,7 +37,7 @@ mod within;
 pub use along::{Directed, least_squares_along};
 pub use ends::{End, MAX_END_ORDER, Spline};
 pub use error::FitError;
-pub use interp::{interpolate, interpolate_on};
+pub use interp::{hermite_knots, interpolate, interpolate_on, interpolate_tangents};
 pub use knots::{approximation, averaging};
 pub use lsq::{least_squares, weighted_least_squares};
 pub use param::{Param, parameters};
