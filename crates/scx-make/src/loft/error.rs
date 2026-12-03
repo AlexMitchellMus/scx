@@ -53,8 +53,8 @@ pub enum LoftRefusal {
         /// Which segment does not end where the next starts.
         segment: usize,
     },
-    /// A segment of a section has no length: an arc of no turn or no radius, or a circle of
-    /// no radius, or a segment of a kind the loft does not take.
+    /// A segment of a section has no length: an arc of no turn or no radius, a circle of no
+    /// radius, an elliptical arc of no turn or a cubic of no length.
     Degenerate {
         /// Which section.
         section: usize,
@@ -157,6 +157,15 @@ pub enum LoftRefusal {
     /// A hull loft's sections are not on parallel planes: the second tilts past the
     /// resolution over its own extent ([`loft_hull`](super::loft_hull)).
     NotParallel,
+    /// A hull loft's section has an elliptical arc or a cubic: its walls are built from
+    /// lines and circular arcs only
+    /// ([`loft_hull`](super::loft_hull), [`loft_hull_to_point`](super::loft_hull_to_point)).
+    FreeForm {
+        /// Which section.
+        section: usize,
+        /// Which segment.
+        segment: usize,
+    },
     /// A loft to a point's apex is not past the last section's plane along the loft: within
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).
     ApexNotAhead,
@@ -302,6 +311,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
+            Self::Refused(LoftRefusal::FreeForm { .. }) => "loft_hull_free_form",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -339,10 +349,9 @@ impl fmt::Display for LoftError {
                 f,
                 "section {section} is not closed: segment {segment} does not end where the next starts"
             ),
-            Self::Refused(LoftRefusal::Degenerate { section, segment }) => write!(
-                f,
-                "segment {segment} of section {section} is degenerate or of a kind the loft does not take"
-            ),
+            Self::Refused(LoftRefusal::Degenerate { section, segment }) => {
+                write!(f, "segment {segment} of section {section} is degenerate")
+            }
             Self::Refused(LoftRefusal::NotFinite { section }) => {
                 write!(f, "section {section} has a coordinate that is not finite")
             }
@@ -418,6 +427,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::NotParallel) => {
                 write!(f, "the sections of a hull loft are not on parallel planes")
             }
+            Self::Refused(LoftRefusal::FreeForm { section, segment }) => write!(
+                f,
+                "segment {segment} of section {section} is an elliptical arc or a cubic, which a hull loft does not take"
+            ),
             Self::Refused(LoftRefusal::ApexNotAhead) => write!(
                 f,
                 "the apex of a loft to a point is not past the last section's plane"

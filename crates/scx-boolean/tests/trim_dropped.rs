@@ -18,8 +18,8 @@ use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
 use scx_boolean::{
-    BooleanError, BooleanRefusal, BooleanUnsupported, Cut, CutUnsupported, DroppedRefusal,
-    DroppedUnsupported, NoItems, Source, TrimRefusal, trim_by_dropped_curves,
+    BooleanError, BooleanRefusal, BooleanUnsupported, Cut, DroppedRefusal, DroppedUnsupported,
+    NoItems, Source, TrimRefusal, trim_by_dropped_curves,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{
@@ -561,8 +561,10 @@ fn what_cannot_be_dropped_or_picked_is_refused() {
 }
 
 /// Curved faces: a circle dropped onto a cylinder has no closed drop here (the fitter's), a
-/// line in a plane through the axis drops onto rulings that cannot be imprinted on the wall
-/// yet, and a curve at other heights than the wall's is not on it.
+/// line in a plane through the axis drops onto a ruling that, a slit with both ends inside
+/// the wall and clear of its edges, bounds nothing (taken by its box before the imprint), and
+/// a curve at other heights than the
+/// wall's is not on it.
 #[test]
 fn a_cylinder_is_read_only_as_far_as_its_drop() {
     let b = tube();
@@ -574,12 +576,10 @@ fn a_cylinder_is_read_only_as_far_as_its_drop() {
         other => panic!("{:?}", other.map(|d| d.body.faces().len())),
     }
     let ruling = [vec![line([0.0, 20.0, 12.0], [0.0, 20.0, 28.0])]];
-    assert!(matches!(
-        dropped(&b, &ruling, &[[0.0, 10.0, 20.0]]),
-        Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
-            CutUnsupported::Surface(_)
-        )))
-    ));
+    assert_eq!(
+        refusal(dropped(&b, &ruling, &[[0.0, 10.0, 20.0]])),
+        DroppedRefusal::DoesNotCut(0)
+    );
     let high = [vec![circle([0.0, 0.0, 90.0], 12.0)]];
     assert_eq!(
         refusal(dropped(&b, &high, &[[10.0, 0.0, 10.0]])),

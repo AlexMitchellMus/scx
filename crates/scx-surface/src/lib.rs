@@ -169,6 +169,7 @@ pub use health::{Flaw, Health, nurbs_health, procedural_health};
 pub use hull::{Hull, Hulls};
 pub use intersect::{
     Contact, CurveSurfaceHit, OnSurface, curve_on_surface, curve_within_nurbs, intersect_curve,
+    intersect_curve_ranged,
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;

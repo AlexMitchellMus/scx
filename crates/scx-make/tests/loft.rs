@@ -685,14 +685,13 @@ fn a_point_only_one_section_has_splits_the_other_straight_across() {
 
 /// Pin #23853 (`a_loft_whose_net_turns_back_across_uneven_sections_is_valid`): flanged
 /// sections on the planes `x = X`, `2 W` wide and 4.8 high, a line along the bottom and up the
-/// right, a curve over the top through `(0, 3.4)` and a line down the left. The chord-length
-/// parameters follow the jump in width, so the net's control lines along x turn back inside a
-/// face; SMLib's check refused that and the pin refines the net across the sections. The pin's
-/// top is a parabola (a quadratic Bezier); the loft takes lines and arcs only (a cubic is
-/// refused `Degenerate`, sub-row PF19-a3), so the top here is the arc through the same three
-/// points, radius `(W² + 1) / 2`, which keeps the jump. The net is not checked for turning
-/// back: the body is valid, and its volume lies between the smallest and largest section's
-/// area (`9.6 W` and the arc's segment) times the length.
+/// right, the parabola through `(0, 2.9)` over the top (the pin's quadratic Bézier of control
+/// points `(W, 2.4), (0, 3.4), (-W, 2.4)`, here raised to a cubic, PF19-a3) and a line down the
+/// left. The chord-length parameters follow the jump in width, so the net's control lines
+/// along x turn back inside a face; SMLib's check refused that and the pin refines the net
+/// across the sections. The net is not checked for turning back: the body is valid, and its
+/// volume lies between the smallest and largest section's area (`9.6 W + 2 W / 3`, the
+/// parabola's segment two thirds of its box) times the length.
 #[test]
 fn a_loft_whose_net_turns_back_across_uneven_sections_is_valid() {
     const X: [f64; 4] = [0.0, 6.182971801232, 9.715335, 12.617678882943];
@@ -705,12 +704,16 @@ fn a_loft_whose_net_turns_back_across_uneven_sections_is_valid() {
         )
         .unwrap();
         let p = Point2::new;
-        let r = (w * w + 1.0) / 2.0;
         let (a, b) = (p(w, 2.4), p(-w, 2.4));
         let segments = vec![
             Segment::line(p(-w, -2.4), p(w, -2.4)),
             Segment::line(p(w, -2.4), a),
-            Segment::arc(p(0.0, 3.4 - r), a, b, Sense::Forward),
+            Segment::cubic(
+                a,
+                p(w / 3.0, 2.4 + 2.0 / 3.0),
+                p(-w / 3.0, 2.4 + 2.0 / 3.0),
+                b,
+            ),
             Segment::line(b, p(-w, -2.4)),
         ];
         Section::new(frame, segments)
@@ -718,12 +721,142 @@ fn a_loft_whose_net_turns_back_across_uneven_sections_is_valid() {
     let sections: Vec<Section> = X.iter().zip(W).map(|(&x, w)| section(x, w)).collect();
     let m = made(&sections, &Loft::new());
     assert_valid(&m.body);
-    let area = |w: f64| {
-        let r = (w * w + 1.0) / 2.0;
-        let turn = 2.0 * scx_num::fmath::asin(w / r);
-        9.6 * w + r * r * (turn - scx_num::fmath::sin(turn)) / 2.0
-    };
+    let area = |w: f64| 9.6 * w + 2.0 * w / 3.0;
     let v = measure(&m.body).volume;
     let len = X[3];
     assert!(area(W[0]) * len < v && v < area(W[3]) * len, "{v}");
+}
+
+/// A box of half-width 2 and depth 1 under the parabola `y = 1 - x² / 4` (the cubic raised
+/// from the quadratic Bézier `(2, 0), (0, 2), (-2, 0)`), scaled by `k` about the origin:
+/// area `(4 + 8 / 3) k²`.
+fn arched(k: f64) -> Vec<Segment> {
+    let p = |x: f64, y: f64| Point2::new(k * x, k * y);
+    vec![
+        Segment::line(p(-2.0, -1.0), p(2.0, -1.0)),
+        Segment::line(p(2.0, -1.0), p(2.0, 0.0)),
+        Segment::cubic(
+            p(2.0, 0.0),
+            p(2.0 / 3.0, 4.0 / 3.0),
+            p(-2.0 / 3.0, 4.0 / 3.0),
+            p(-2.0, 0.0),
+        ),
+        Segment::line(p(-2.0, 0.0), p(-2.0, -1.0)),
+    ]
+}
+
+const ARCHED: f64 = 4.0 + 8.0 / 3.0;
+
+/// PF19-a3: sections with a cubic are lofted. Two equal arched sections 5 apart make the
+/// prism of volume `area × 5`; the section scaled by 2 at the top makes the frustum of
+/// `7 h A / 3` (the area grows as `(1 + t)²` up the height). With the top's arch cut into two
+/// cubics at its middle (de Casteljau), the base's arch is cut where the top's is, by its
+/// share of the length, so the volume is the same.
+#[test]
+fn sections_with_a_cubic_loft_to_their_closed_form_volumes() {
+    let prism = made(
+        &[
+            Section::new(level(0.0), arched(1.0)),
+            Section::new(level(5.0), arched(1.0)),
+        ],
+        &Loft::new(),
+    );
+    assert_valid(&prism.body);
+    assert_near(measure(&prism.body).volume, 5.0 * ARCHED, 1e-9, "prism");
+
+    let frustum = made(
+        &[
+            Section::new(level(0.0), arched(1.0)),
+            Section::new(level(3.0), arched(2.0)),
+        ],
+        &Loft::new(),
+    );
+    assert_valid(&frustum.body);
+    let want = 7.0 * 3.0 * ARCHED / 3.0;
+    assert_near(measure(&frustum.body).volume, want, 1e-9, "frustum");
+
+    // The top's arch in two halves: (4, 0), (4/3, 8/3), (-4/3, 8/3), (-4, 0) cut at 1/2.
+    let p = Point2::new;
+    let mut top = arched(2.0);
+    top.splice(
+        2..3,
+        [
+            Segment::cubic(
+                p(4.0, 0.0),
+                p(8.0 / 3.0, 4.0 / 3.0),
+                p(4.0 / 3.0, 2.0),
+                p(0.0, 2.0),
+            ),
+            Segment::cubic(
+                p(0.0, 2.0),
+                p(-4.0 / 3.0, 2.0),
+                p(-8.0 / 3.0, 4.0 / 3.0),
+                p(-4.0, 0.0),
+            ),
+        ],
+    );
+    let cut = made(
+        &[
+            Section::new(level(0.0), arched(1.0)),
+            Section::new(level(3.0), top),
+        ],
+        &Loft::new(),
+    );
+    assert_valid(&cut.body);
+    assert_near(measure(&cut.body).volume, want, 1e-9, "cut frustum");
+}
+
+/// The ellipse of half axes `3 k` and `2 k` about the origin, its major axis turned by 0.3,
+/// as two elliptical halves: area `6π k²`.
+fn ellipse(k: f64) -> Vec<Segment> {
+    let (s, c) = scx_num::fmath::sin_cos(0.3);
+    let major = scx_num::vector2d::Vec2::new(3.0 * k * c, 3.0 * k * s);
+    let o = Point2::new(0.0, 0.0);
+    let (a, b) = (o + major, o - major);
+    vec![
+        Segment::ellipse(o, major, 2.0 / 3.0, [a, b], Sense::Forward),
+        Segment::ellipse(o, major, 2.0 / 3.0, [b, a], Sense::Forward),
+    ]
+}
+
+/// PF19-a3: elliptical sections are lofted. The ellipse to itself scaled by 2, 4 above: the
+/// elliptic frustum of `7 h A / 3`.
+#[test]
+fn elliptical_sections_loft_to_their_closed_form_volumes() {
+    let frustum = made(
+        &[
+            Section::new(level(0.0), ellipse(1.0)),
+            Section::new(level(4.0), ellipse(2.0)),
+        ],
+        &Loft::new(),
+    );
+    assert_valid(&frustum.body);
+    assert_near(
+        measure(&frustum.body).volume,
+        7.0 * 4.0 * 6.0 * PI / 3.0,
+        1e-9,
+        "elliptic frustum",
+    );
+}
+
+/// A hull loft takes lines and circular arcs only: a section with a cubic or an elliptical
+/// arc is refused by name, naming the segment.
+#[test]
+fn a_hull_loft_refuses_a_free_form_segment() {
+    let e = scx_make::loft::loft_hull(
+        &[
+            Section::new(level(0.0), arched(1.0)),
+            Section::new(level(3.0), arched(1.0)),
+        ],
+        &Document::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        MakeError::Loft(LoftError::Refused(LoftRefusal::FreeForm {
+            section: 0,
+            segment: 2
+        }))
+    );
+    assert_eq!(e.name(), "loft_hull_free_form");
 }

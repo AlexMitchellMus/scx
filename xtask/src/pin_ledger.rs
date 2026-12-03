@@ -54,6 +54,7 @@ const PIN_CRATES: &[&str] = &[
     "solidcore-record",
     "solidcore-convert",
     "solidcore-cadir",
+    "cad-values",
 ];
 
 /// The states a ledger row may take (research 88 PI2 as built); `unmapped` is Open.
