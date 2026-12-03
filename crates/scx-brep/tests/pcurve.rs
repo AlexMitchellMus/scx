@@ -17,20 +17,22 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, PcurveWriteError,
-    RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Given,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::math::Affine;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{Intersection, section_by_plane};
@@ -80,14 +82,18 @@ fn judge(b: &Brep) {
             else {
                 panic!("a curve edge's use is a point");
             };
-            assert!(u.bound().is_none(), "an exact write records no bound");
+            // 01 §2.1: no record is an exact pcurve, a fit's record covers its distance.
+            let fit = matches!(pc, Curve2::Nurbs(_));
+            assert_eq!(u.bound().is_some(), fit, "face {}", f.id());
+            let allowed = u.bound().map_or(1e-13, |r| r.acc.length().mm());
+            assert!(allowed <= zone);
             let (lo, hi) = (interval.min(), interval.max());
             let uv: Vec<[f64; 2]> = (0..=1000)
                 .map(|k| {
                     let t = lo + (hi - lo) * (f64::from(k) / 1000.0);
                     let p = pc.point(t);
                     let miss = (s.point(p) - curve.point(t)).length();
-                    assert!(miss <= zone, "face {}: lift misses by {miss}", f.id());
+                    assert!(miss <= allowed, "face {}: lift misses by {miss}", f.id());
                     [p.x, p.y]
                 })
                 .collect();
@@ -803,6 +809,72 @@ fn the_fitting_writer_fits_a_circle_on_a_nurbs_disk() {
         let (b, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
         judge(&b);
     }
+}
+
+/// A given pcurve with no bound (01 §2.1): one on its edge to rounding keeps none, one off it
+/// inside its edge's reach records its certified distance, and one past the reach is refused
+/// with the gap: no smaller figure is written for it.
+#[test]
+fn a_given_pcurve_with_no_bound_records_its_distance() {
+    let f = frames()[1];
+    let (mut d, _) = solid();
+    let flat = Plane::new(f)
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let flat = Surface::Nurbs(flat.into());
+    let ring = Curve::Circle(Circle::new(f, mm(1.0), FWD).unwrap());
+    let v = vertex(&mut d, ring.point(0.0));
+    let e = edge(&mut d, ring, span(0.0, TAU), [v, v]);
+    let zone = doc().resolution().zone().mm();
+    let written = |d: &Draft, off: f64| {
+        let pcurve = Curve2::Circle(Circle2::new(Frame2::WORLD, mm(1.0 + off), FWD).unwrap());
+        let given = Given {
+            edge: e,
+            sense: FWD,
+            pcurve,
+            interval: span(0.0, TAU),
+            bound: None,
+        };
+        d.fitted_loops(
+            &flat,
+            &[vec![(e, FWD)]],
+            &[given],
+            &doc(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map(|(recs, fitted)| {
+            assert!(fitted.is_empty());
+            recs[0].uses[0].bound.clone()
+        })
+    };
+    assert_eq!(written(&d, 0.0), Ok(None));
+    for off in [1e-9, 3e-6] {
+        let r = written(&d, off).unwrap().unwrap();
+        let got = r.acc.length().mm();
+        assert!(matches!(r.basis, Basis::Certified(_)), "{off}: {r:?}");
+        assert!(got >= off * (1.0 - 1e-6) && got <= zone, "{off}: {got}");
+    }
+    let off = 3.0 * zone;
+    let got = written(&d, off).unwrap_err();
+    assert!(
+        matches!(got, PcurveWriteError::PastReach { edge, gap }
+            if edge == e && gap.lower() > zone && gap.upper() >= off * (1.0 - 1e-6)),
+        "{got:?}"
+    );
+    assert_eq!(got.kind(), ErrorKind::Unsupported);
+    // The same pcurve on an edge recorded that far off is in its reach.
+    d.edge_mut(e).unwrap().accuracy = Accuracy::new(mm(4.0 * zone)).map(|acc| {
+        let basis = Basis::Measured;
+        Arc::new(Recorded { acc, basis })
+    });
+    let r = written(&d, off).unwrap().unwrap();
+    let got = r.acc.length().mm();
+    assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+    assert!(
+        got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0,
+        "{got}"
+    );
 }
 
 /// An edge used twice on one face is fitted once, and each use is the fit, moved and

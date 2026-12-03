@@ -46,6 +46,8 @@
 //! face's trim is not this crate's). One budget unit per point evaluated, as the analytic
 //! kinds, and the nearest point search's own units at each point.
 
+use std::cell::OnceCell;
+
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -379,6 +381,8 @@ pub(super) struct PcurveOnNurbs<'a> {
     pub(super) kept: [Option<Ivl>; 2],
     /// Whether a piece is first bounded in closed form ([`super::compose`]).
     pub(super) closed: bool,
+    /// `n`'s steepest slope along `u` and `v` ([`super::compose::steepest`]), once asked for.
+    pub(super) steep: [OnceCell<Option<f64>>; 2],
 }
 
 /// Per direction `n` repeats in, its domain where the pcurve's values provably stay in
@@ -491,7 +495,20 @@ impl PcurveOnNurbs<'_> {
     fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
         // Within one polynomial piece of everything, the gap in closed form, no jets.
         if self.closed
-            && let Some(g) = super::compose::composed_bound(self.n, self.pcurve, self.curve, a, b)
+            && let Some(g) = super::compose::composed_bound(
+                self.n,
+                self.pcurve,
+                self.curve,
+                (a, b),
+                self.kept.map(|k| k.is_some()),
+                |axis| {
+                    let held = match axis {
+                        ParamAxis::U => &self.steep[0],
+                        ParamAxis::V => &self.steep[1],
+                    };
+                    *held.get_or_init(|| super::compose::steepest(self.n, axis))
+                },
+            )
         {
             return g;
         }

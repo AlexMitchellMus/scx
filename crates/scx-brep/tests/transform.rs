@@ -10,7 +10,8 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{
-    Brep, Carry, Changes, Document, EdgeShape, FaceSide, Touch, TransformError, UseGeom, carry,
+    Brep, Carry, Changes, Document, EdgeShape, Face, FaceRecord, FaceSide, Touch, TransformError,
+    UseGeom, carry,
 };
 use scx_curve::Curve2;
 use scx_num::error::ErrorKind;
@@ -154,8 +155,7 @@ fn check_moved(kind: Kind, b: &Brep, a: &Affine, tol: f64) {
         x.dot(y.cross(z)) < 0.0
     };
     for (f, g) in b.faces().zip(m.faces()) {
-        let sides =
-            |f: scx_brep::Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).id());
+        let sides = |f: Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).id());
         let mut want = sides(f);
         if mirrored {
             want.reverse();
@@ -320,10 +320,21 @@ fn the_identity_writes_nothing() {
 
 /// The records of two bodies, compared field by field: surfaces, sides, loops, edge
 /// shapes and accuracies, fins, points and vertex accuracies.
+/// A use's `None` that a scale up widened comes
+/// back as a record of the resolution, not as `None`: a use's bound is never dropped (01 §2.1),
+/// so one of exactly the resolution is set aside.
 fn same_records(b: &Brep, c: &Brep) -> bool {
+    let zone = doc().resolution().zone();
+    let loops = |f: &FaceRecord| {
+        let mut loops = f.loops.clone();
+        for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.bound = u.bound.take().filter(|r| r.acc.length() != zone);
+        }
+        loops
+    };
     b.faces().zip(c.faces()).all(|(f, g)| {
         let (f, g) = (f.record(), g.record());
-        f.surface == g.surface && f.sides == g.sides && f.loops == g.loops
+        f.surface == g.surface && f.sides == g.sides && loops(f) == loops(g)
     }) && b.edges().zip(c.edges()).all(|(e, g)| {
         e.shape() == g.shape() && e.accuracy() == g.accuracy() && e.fins().eq(g.fins())
     }) && b
@@ -395,6 +406,34 @@ fn bounds_scale_with_the_map() {
     // A rigid motion leaves every bound as it was.
     let (r, _) = moved(&b, &rigid());
     assert!(r.edges().all(|e| e.accuracy().is_none()));
+}
+
+/// A body mapped there and back keeps no more than the first trip gave it: a use's record is
+/// scaled by the map and by its inverse, never widened again (PF800).
+#[test]
+fn repeated_round_trips_do_not_grow_the_records() {
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let largest = |b: &Brep| {
+        b.faces()
+            .filter_map(Face::accuracy)
+            .map(|a| a.length().mm())
+            .fold(0.0, f64::max)
+    };
+    let zone = doc().resolution().zone().mm();
+    // Up then down ends at the resolution; down then up at the last map's own widening.
+    for (k, most) in [(4.0, 1.0), (2.5, 1.0), (0.25, 4.0), (0.4, 2.5)] {
+        let a = Affine::uniform_scaling(o, k).unwrap();
+        let back = a.inverse().unwrap();
+        let mut b = body(Kind::Block, 1, 1);
+        for trip in 0..20 {
+            b = moved(&moved(&b, &a).0, &back).0;
+            let got = largest(&b);
+            assert!(
+                got <= most * zone * (1.0 + 1e-12),
+                "{k}, trip {trip}: {got}"
+            );
+        }
+    }
 }
 
 #[test]

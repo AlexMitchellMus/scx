@@ -18,8 +18,10 @@ use std::sync::Arc;
 use scx_brep::{Edge, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
@@ -139,16 +141,17 @@ pub(crate) enum Image {
 
 /// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
 /// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
-/// pcurve recorded with a gap, an edge on no iso line, or one that is not a line or circle
-/// shared with a curved analytic face.
-pub(crate) fn image_of(e: Edge<'_>) -> Result<Option<Image>, ()> {
+/// pcurve recorded with a gap past the resolution's `zone`, an edge on no iso line, or one
+/// that is not a line or circle shared with a curved analytic face.
+pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
     let mut spline = None;
     let mut iso = None;
     let mut other = None;
-    let mut gap = e.accuracy().is_some();
+    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.length() > zone);
+    let mut gap = past(e.accuracy());
     for u in e.uses() {
         let face = u.face();
-        gap |= u.bound().is_some();
+        gap |= past(u.bound());
         if is_spline(face.surface()) {
             spline = Some(());
             iso = iso.or_else(|| Iso::of(u.geom()).map(|i| Image::Net(face.id(), i)));

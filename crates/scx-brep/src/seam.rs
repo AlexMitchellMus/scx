@@ -1244,7 +1244,7 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
                 body.vertex(v).map(|v| {
                     (
                         v.point(),
-                        v.accuracy().map_or(zone, |a| a.acc.length().mm()),
+                        v.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone)),
                     )
                 })
             };
@@ -1817,7 +1817,7 @@ pub fn turn_back(
                 draft.vertex(v).map(|v| {
                     (
                         v.point(),
-                        v.accuracy().map_or(zone, |a| a.acc.length().mm()),
+                        v.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone)),
                     )
                 })
             };
@@ -1874,6 +1874,46 @@ mod tests {
             Extent1d::new(from.to_radians(), to.to_radians()).unwrap(),
             1e-6,
         );
+    }
+
+    /// A meridian through the pole: the seam half a turn away is clear of it only within the
+    /// pole's vertex's tolerance (`SE1b`). A body's own tolerance is at least the zone, so only
+    /// this reaches the refusal.
+    #[test]
+    fn a_seam_clears_a_piece_on_the_axis_only_within_the_vertex_tolerance() {
+        let sphere = Sphere::new(frame(), Length::from_mm(2.0), Sense::Forward).unwrap();
+        let upright = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let meridian: Curve = Circle::new(upright, Length::from_mm(2.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let interval = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let read = FaceRead {
+            surface: sphere.into(),
+            edges: vec![FaceEdge {
+                id: EdgeId::from_raw(0),
+                shape: EdgeShape::Curve {
+                    curve: meridian.clone(),
+                    interval,
+                },
+                ends: [VertexId::from_raw(0), VertexId::from_raw(1)],
+                reach: 1e-6,
+                uses: 1,
+            }],
+        };
+        let hull = hull_of(&read, &frame(), &[0], 0.0);
+        assert!(hull.touches_axis() && !hull.is_whole());
+        let clear = |tol: f64| {
+            axis_clear(&read, &frame(), &hull, 0.5, |v| {
+                let t = if v == VertexId::from_raw(0) {
+                    interval.min()
+                } else {
+                    interval.max()
+                };
+                Some((meridian.point(t), tol))
+            })
+        };
+        assert!(clear(1e-5));
+        assert!(!clear(0.0));
     }
 
     /// A circle about the axis covers its own angles, widened by the reach's angle.
