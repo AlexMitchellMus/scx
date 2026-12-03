@@ -309,6 +309,160 @@ fn pow2(n: i32) -> Option<f64> {
         .map(|b| f64::from_bits(b << 52))
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Roundings and texts of the inch families
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `numlib.half_up(x, places)`: `int(x * 10**places + 0.5 + 1e-9) / 10**places`.
+///
+/// The expression is evaluated in the same order with the same floats, `int()` is a truncation toward zero, and the
+/// final division of two whole numbers is correctly rounded in both languages. A tie goes up for positive numbers,
+/// and so does a scaled value within 1e-9 below the half, as in the script. `None` for a non-finite `x` or more than
+/// [`MAX_PLACES`] places.
+#[must_use]
+pub fn half_up(x: f64, places: u32) -> Option<f64> {
+    if !x.is_finite() || places > MAX_PLACES {
+        return None;
+    }
+    let k = pow10_f64(places)?;
+    let t = (x * k + 0.5 + 1e-9).trunc();
+    if !t.is_finite() {
+        return None;
+    }
+    // Python's int() has no negative zero: int(-0.4) is 0, and 0 / k is +0.0.
+    if t == 0.0 {
+        return Some(0.0);
+    }
+    Some(t / k)
+}
+
+/// `10^n` as an `f64`, exact up to `10^22`.
+fn pow10_f64(n: u32) -> Option<f64> {
+    const P: [f64; 23] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    ];
+    P.get(usize::try_from(n).ok()?).copied()
+}
+
+/// `numlib.r4(x)`: four decimals, a tie going up ([`half_up`]).
+#[must_use]
+pub fn r4(x: f64) -> Option<f64> {
+    half_up(x, 4)
+}
+
+/// `numlib.half_even(x, places)`:
+/// `float(Decimal(repr(round(x, 10))).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_EVEN))`: the float
+/// is rounded to ten places ([`py_round`]), taken as the decimal its shortest text gives, and that decimal rounded
+/// to `places` with a tie going to the even digit. `None` for a non-finite `x`, or one too large for the exact
+/// arithmetic.
+#[must_use]
+pub fn half_even(x: f64, places: u32) -> Option<f64> {
+    let y = py_round(x, 10)?;
+    // The shortest text that reads back as `y` (Python's repr): digits and a decimal exponent.
+    let text = format!("{:e}", y.abs());
+    let (mantissa, exponent) = text.split_once('e')?;
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let value: u128 = digits.parse().ok()?;
+    // |y| = value * 10^(exponent - (len - 1)); scaled to `places` it is value * 10^shift.
+    let shift = i64::from(exponent.parse::<i32>().ok()?) - i64::try_from(digits.len() - 1).ok()?
+        + i64::from(places);
+    let q = if shift >= 0 {
+        value.checked_mul(pow10(u32::try_from(shift).ok()?)?)?
+    } else if shift < -38 {
+        0
+    } else {
+        divide_half_even(value, pow10(u32::try_from(-shift).ok()?)?)?
+    };
+    // Python's context holds 28 digits: a quotient of more raises InvalidOperation.
+    if q >= pow10(28)? {
+        return None;
+    }
+    decimal_text(y.is_sign_negative(), q, places)
+        .parse::<f64>()
+        .ok()
+}
+
+const SIXTEENTH: u32 = 625;
+
+fn gcd_u32(a: u32, b: u32) -> u32 {
+    let (mut a, mut b) = (a, b);
+    // At most about 50 steps for 32-bit numbers.
+    for _ in 0..64 {
+        // `None` once b is 0, when a is the greatest common divisor.
+        let Some(r) = a.checked_rem(b) else { break };
+        (a, b) = (b, r);
+    }
+    a
+}
+
+/// A size of a whole number of sixteenths of an inch as a fraction in lowest terms: `1/4`, `5`, and a whole number
+/// with a fraction written with `separator` between them (`1 1/8` with `" "`, `1-1/8` with `"-"`), as the families'
+/// designations write it. `None` for a size (in ten-thousandths of an inch) that is not a whole number of
+/// sixteenths.
+#[must_use]
+pub fn inch_fraction_label(ten_thousandths: u32, separator: &str) -> Option<String> {
+    if !ten_thousandths.is_multiple_of(SIXTEENTH) {
+        return None;
+    }
+    let s = ten_thousandths / SIXTEENTH;
+    let (whole, rest) = (s / 16, s % 16);
+    if rest == 0 {
+        return Some(whole.to_string());
+    }
+    let g = gcd_u32(rest, 16).max(1);
+    let frac = format!("{}/{}", rest.checked_div(g)?, 16u32.checked_div(g)?);
+    Some(if whole == 0 {
+        frac
+    } else {
+        format!("{whole}{separator}{frac}")
+    })
+}
+
+/// A size in ten-thousandths of an inch as a decimal: `3.590` when `places` is 3 and the fourth place is zero, four
+/// places otherwise (`0.5313`, and `3.5900` when `places` is 4).
+#[must_use]
+pub fn inch_decimal_label(ten_thousandths: u32, places: u32) -> String {
+    let whole = ten_thousandths / 10000;
+    let rest = ten_thousandths % 10000;
+    if places == 3 && rest.is_multiple_of(10) {
+        format!("{whole}.{:03}", rest / 10)
+    } else {
+        format!("{whole}.{rest:04}")
+    }
+}
+
+/// A whole number and a proper fraction (`1-1/8`, `1 1/8`, `1/2`, spaces around the parts allowed) in units of
+/// 1/`scale`, when it is a whole number of them: `parse_fraction("1 1/8", 10000)` is 11250 and
+/// `parse_fraction("2 1/2", 4)` is 10. `None` for anything else: no fraction, a zero or improper fraction (`0/4`,
+/// `5/4`), a value that is not a whole number of units (`1/3` in ten-thousandths) or that leaves a `u32`, and a zero
+/// scale. A fraction in higher terms reads as its value (`1250000/5000000` as `1/4`).
+#[must_use]
+pub fn parse_fraction(text: &str, scale: u32) -> Option<u32> {
+    if scale == 0 {
+        return None;
+    }
+    let (num, den) = text.split_once('/')?;
+    let (whole, num) = match num.trim().rsplit_once([' ', '-']) {
+        Some((w, n)) => (w.trim().parse::<u32>().ok()?, n),
+        None => (0, num),
+    };
+    let num: u32 = num.trim().parse().ok()?;
+    let den: u32 = den.trim().parse().ok()?;
+    if den == 0 || num == 0 || num >= den {
+        return None;
+    }
+    // In 64 bits, which hold the product of two `u32`: the part is below the scale, as the fraction is below one.
+    let part = u64::from(num).checked_mul(u64::from(scale))?;
+    let den = u64::from(den);
+    if part.checked_rem(den)? != 0 {
+        return None;
+    }
+    whole
+        .checked_mul(scale)?
+        .checked_add(u32::try_from(part.checked_div(den)?).ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,5 +611,84 @@ mod tests {
             assert_eq!(r40_step(1e308, tie), None);
             assert_eq!(r40_step(9.99e-308, tie), None);
         }
+    }
+
+    #[test]
+    fn half_up_is_the_numlib_expression() {
+        assert_eq!(r4(0.12345), Some(0.1235));
+        assert_eq!(r4(0.21875), Some(0.2188));
+        // 1e-9 is added after scaling: a value 1e-9 of a unit below the half does not reach it
+        assert_eq!(r4(0.123449999), Some(0.1234));
+        // the float 0.3 * 0.0055 times 10000 is 16.499999999999996; the added 1e-9 takes it up
+        assert_eq!(r4(0.3 * 0.0055), Some(0.0017));
+        assert_eq!(r4(0.12344), Some(0.1234));
+        assert_eq!(half_up(f64::NAN, 4), None);
+        assert_eq!(half_up(1.0, 40), None);
+        assert_eq!(half_up(1e300, 22), None);
+        assert_eq!(half_up(1.0, 23), None);
+    }
+
+    #[test]
+    fn half_even_is_the_numlib_expression() {
+        assert_eq!(half_even(0.21875, 4), Some(0.2188));
+        assert_eq!(half_even(0.23125, 4), Some(0.2312));
+        assert_eq!(half_even(f64::INFINITY, 4), None);
+        // 0.3 * 0.0055 is 0.0016499999999999998; at ten places it is the decimal 0.00165, a tie: even gives 0.0016.
+        assert_eq!(half_even(0.3 * 0.0055, 4), Some(0.0016));
+        // 0.00485 is a tie at four places: even gives 0.0048; 0.00495 gives 0.005.
+        assert_eq!(half_even(0.00485, 4), Some(0.0048));
+        assert_eq!(half_even(0.00495, 4), Some(0.005));
+        assert_eq!(half_even(-0.00485, 4), Some(-0.0048));
+        // Python's 28 digits: a result of more raises InvalidOperation.
+        assert_eq!(half_even(1e26, 3), None);
+        assert!(half_even(1e24, 3).is_some());
+    }
+
+    #[test]
+    fn the_sign_of_zero_is_pythons() {
+        // int(-1.5 + 0.5 + 1e-9) / 1 is 0 / 1, which is +0.0 in Python.
+        let z = half_up(-1.5, 0).unwrap();
+        assert!(z == 0.0 && z.is_sign_positive());
+        let z = half_up(-0.125, 1).unwrap();
+        assert!(z == 0.0 && z.is_sign_positive());
+        assert_eq!(half_up(-1.56, 1), Some(-1.5));
+        // Decimal('-0.5').quantize(Decimal(1), rounding=ROUND_HALF_EVEN) is Decimal('-0'): float -0.0.
+        for (x, n) in [(-0.5, 0), (-0.125, 0), (-0.0, 2), (-1e-5, 2)] {
+            let z = half_even(x, n).unwrap();
+            assert!(z == 0.0 && z.is_sign_negative(), "{x} {n}");
+        }
+    }
+
+    /// Every power of ten of `half_up`'s table: 0.6 units of the last place rounds up to one unit, at every place
+    /// from 0 to 22, so a wrong power at any place moves the result.
+    #[test]
+    fn half_up_at_every_place() {
+        for n in 0..=22u32 {
+            let x: f64 = format!("6e-{}", n + 1).parse().unwrap();
+            let one: f64 = format!("1e-{n}").parse().unwrap();
+            assert_eq!(half_up(x, n), Some(one), "{n}");
+            assert_eq!(half_up(0.4 * one, n), Some(0.0), "{n}");
+        }
+    }
+
+    #[test]
+    fn inch_texts() {
+        assert_eq!(inch_fraction_label(11250, " ").as_deref(), Some("1 1/8"));
+        assert_eq!(inch_fraction_label(11250, "-").as_deref(), Some("1-1/8"));
+        assert_eq!(inch_fraction_label(2500, " ").as_deref(), Some("1/4"));
+        assert_eq!(inch_fraction_label(50000, " ").as_deref(), Some("5"));
+        assert_eq!(inch_fraction_label(35900, " "), None);
+        assert_eq!(inch_decimal_label(35900, 3), "3.590");
+        assert_eq!(inch_decimal_label(5313, 3), "0.5313");
+        assert_eq!(inch_decimal_label(35900, 4), "3.5900");
+        assert_eq!(parse_fraction("1 1/8", 10000), Some(11250));
+        assert_eq!(parse_fraction("1-1/8", 10000), Some(11250));
+        assert_eq!(parse_fraction("2 1/2", 4), Some(10));
+        assert_eq!(parse_fraction("1250000/5000000", 10000), Some(2500));
+        assert_eq!(parse_fraction("1/3", 10000), None);
+        assert_eq!(parse_fraction("0/4", 4), None);
+        assert_eq!(parse_fraction("5/4", 4), None);
+        assert_eq!(parse_fraction("1/2", 0), None);
+        assert_eq!(parse_fraction("99999999999/2", u32::MAX), None);
     }
 }
