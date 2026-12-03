@@ -1525,8 +1525,15 @@ impl Found {
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
             let sampled = if loose {
-                let Some((curve, pcurves, dev)) =
-                    refit(&b.curve, &b.pcurves, surfaces, tol.mm(), budget, stop)?
+                let Some((curve, pcurves, dev)) = refit(
+                    &b.curve,
+                    &b.pcurves,
+                    b.contact,
+                    surfaces,
+                    tol.mm(),
+                    budget,
+                    stop,
+                )?
                 else {
                     let d = b.curve.domain();
                     let at = b
