@@ -10963,3 +10963,58 @@ Over the corpora no case changed status. blend_replay (295 cases) is +0.003% in 
 **Open.** PF776: no check tests a face's loops against each other or themselves; `contract` passes 12 of the 14 wrong bodies and is undecided on two, and `Scope::Full` calls the boss with chamfers at 6 clean. PF575 and the touch half of PF785, above.
 
 **Checks.** On the merge with main ccc3c6b2e: scx-blend's tests, clippy (scx-blend, scx-difftest, scx-record), `fillets_corpus_progress`, `blend_replay_progress`, fmt, `cargo xtask lint` and `pin-ledger --check`.
+
+### PF805 as built (2026-12-03)
+
+**What was wrong.** A rim-rounded cylinder (r 20, 60 high, round 2) with one notch 4 wide, its side drafted 0.5 degrees, gave no answer in 100 s. The op itself had built the right solid. The time went into `scx_check::faces_cross`, which the offset gate runs on the result.
+
+The notch's side plane and the round share the edge the Boolean traced. The check traces the pair again and gets the same curve, then cuts away the part that follows the shared edge. That test was all or nothing: every one of the edge's 9 samples had to lie on the new branch. The edge starts tangent to the side of the plane's box. The tracer's rim strip there is 3.3e-9 wide, which stops the branch 1.2e-4 short of the edge's end, so the end sample missed and nothing was cut. The whole branch was then searched against its own edge.
+
+**What changed**, all in `crates/scx-check/src/cross.rs`:
+
+- (a) When a traced branch does not follow the edge whole, `unshared` asks again over the part both cover (`covered`), and cuts only the branch's span beside that part. What the branch does past either end is still searched, however short. A branch end's foot on the edge is accepted within the allowance less the branch's claim, so nothing is added to today's allowance. The span's own samples must also lie within that of the edge.
+- (b) `beside` asks its distance against the allowance less the item's claim, which the caller adds back. Before, an answer just inside the allowance settled nothing once the claim was added.
+- (c) `beside` asks once where both faces' nearest edge is the same one.
+
+Closed-form intersection curves go through the old test only.
+
+**A defect found on the way.** The first version of (a) lost three crossings that main finds. For a circle or a line, the foot on a part of the curve came back as the foot on the whole curve, so the branch past the edge's end was cut too. Its notch results were right all the same, since that edge is a NURBS curve. `foot_near` now keeps to the part, and the three crossings are tests.
+
+**Still sampled.** Both tests take 9 evenly spaced samples, an eighth of the part apart: 5 mm on a 40 mm part. Nothing between them is bounded. A crossing that leaves the edge and returns between two neighbours is missed, on main too (PF806). Both faces hold the edge, so that takes an edge which is itself off the faces' intersection: off a surface, or on two faces at a small angle, within its accuracy of both and that accuracy over the angle to one side.
+
+**Tests.** `crates/scx-check/tests/faces_cross_shared.rs`, a plane and a cylinder that share an arc with its end tangent to the plane's box, both as NURBS images:
+
+| case | main | branch |
+|---|---|---|
+| crossing from 0.5 rad past the arc's end, 0.4 rad long | found, work 5,666 | found, work 1,478 |
+| crossing from 0.2 rad past it, 0.7 rad long | found, work 375 | found, work 739 |
+| crossing from 2e-3 mm past it, 4e-3 mm long | found, work 27,549 | found, work 675 |
+| no crossing | clean, work 132 | clean, work 132 |
+
+The last row guards against a false finding. It does not show the fix, since it costs the same on main; the two drafts do.
+
+`crates/scx-offset/tests/draft_rounded_rim.rs`, 0.5 degrees, to 1e-9 relative against the section's closed form integrated by Simpson's rule:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| one notch (9 faces) | no answer in 100 s | -8.5e-11, 0.77G instructions | refuses (`EdgeVanishes`) |
+| two notches a quarter turn apart (13 faces) | no answer in 160 s | -1.7e-10, 1.91G instructions | refuses (`Unsound`, its own check) |
+
+**Cost.** User instructions on one pinned core, main 70e3eaa12 against the branch.
+
+| corpus | cases | total |
+|---|---|---|
+| fillets | 332 | -0.007% |
+| booleans | 353 | -0.001% |
+| blend_replay | 295 | -0.002% |
+| offset_replay | whole group | -0.001% |
+| t_local | whole group | +0.003% |
+| defeature_replay | whole group | +0.012% |
+
+No case changed status. No case above 200M rose by more than 0.2%. 27 booleans of 20 to 85M read more than 0.5% higher, by up to 1.1M or 2.5%. I reran 24 of them, best of 3, and all 24 still did. I counted two of them with callgrind, the first (+0.76M) and the largest (+1.14M). No solidcorex function's count changed in either; the difference is in the harness's `malloc` and path sorting. I did not count the other 25.
+
+**PF513.** (b) and (c) do not help it, and neither does (a). PF508's unfinished branch, merged onto this one, offsets an elliptic cylinder (5 by 3, 10 high) inward by 1. That test, two runs of the op and one more check, passes and costs 178.78G instructions with main's `cross.rs` and the same with this one (+0.001%). Its other two tests stop earlier, at the round join's convexity (PF514), and were not run. The pairs there are tangent along a seam, so PF513 still needs its band beside a shared smooth edge.
+
+**Open.** PF806, above. PF807: `bounds` leaves out every edge whose uses are all on one face. That is meant for seams, but it also drops a sheet's free edges, so the depth it reports for a crossing near one is too large: 1.32 where the truth is 0.40 in the first test. The crossing is still found. The tests hold only the upper bound to the truth for this reason.
+
+**Checks.** scx-check, scx-offset and scx-local: 667 of 668 pass. The one failure, scx-local's `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius`, refuses in the section of a moved face, which does not call this check, and main's own gate fails on it too. The fillets, booleans, blend_replay, offset_replay, t_local and defeature_replay groups, clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.

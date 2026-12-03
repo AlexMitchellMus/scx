@@ -72,7 +72,8 @@
 //! `scx_surface::point_curve_gap`'s bracket, edges taken nearest box first and skipped once
 //! their box is past the nearest distance found. The spans of a curve that follow an edge
 //! the pair shares are not scored: there the faces meet along their common boundary, and
-//! whether that edge lies on both faces is the gap check's question (`CF2a`).
+//! whether that edge lies on both faces is the gap check's question (`CF2a`). A traced branch
+//! that stops short of the edge's end is cut over the part both cover, and scored past it.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -117,7 +118,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
-use scx_curve::{Curve, Curve2, CurveError};
+use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -425,6 +426,7 @@ fn pair(
                     c.span,
                     &shared_bounds,
                     2.0 * allowed,
+                    None,
                     budget,
                     stop,
                 );
@@ -444,7 +446,15 @@ fn pair(
         // Three times the certificate (module doc), rounded up.
         let claim = 3.0 * c * (1.0 + 4.0 * f64::EPSILON);
         let tol = 2.0 * allowed + claim;
-        let spans = unshared(curve, br.curve.domain(), &shared_bounds, tol, budget, stop);
+        let spans = unshared(
+            curve,
+            br.curve.domain(),
+            &shared_bounds,
+            tol,
+            Some(allowed - claim),
+            budget,
+            stop,
+        );
         let residual = br.certificate.on_surface.map(|o| match o {
             OnSurface::Exact => 0.0,
             OnSurface::Within(r) => r.mm(),
@@ -686,14 +696,27 @@ fn span_of(f: Face<'_>) -> f64 {
 
 /// The parts of `span` of the intersection curve `c` that follow none of the `shared` edges:
 /// an edge is followed where all of its samples lie within `tol` of `c`, over the span of
-/// `c`'s parameter their feet run through (unwrapped by whole turns on a circle or an
-/// ellipse). A NURBS curve's feet are its certified search's ([`Curve::invert_within`]),
-/// charged to `budget`; an analytic curve's are closed forms and charge nothing.
+/// `c`'s parameter their feet run through ([`followed`]).
+///
+/// A traced branch may stop short of the edge it follows: a rim strip cuts it, far back along
+/// it where the strip's side is tangent to the edge (a round's end on the face it leaves). So
+/// on one (`reach`, the allowance less the branch's claim) an edge not followed whole is asked
+/// again over the part both cover ([`covered`]), and only the branch's span beside that part is
+/// cut away. That span's own samples must also lie within `reach` of the edge: a branch that
+/// starts and ends at one point of it is not beside it between.
+///
+/// Both tests sample, at [`FOLLOW_SAMPLES`] evenly spaced parameters: an eighth of the part
+/// apart, 5 mm on a 40 mm one, and nothing between them is bounded. A branch that leaves the
+/// edge by more than the allowance and is back on it between two neighbours is taken to follow
+/// it. Both faces hold the edge, so this takes an edge that is itself off their intersection
+/// there: off a surface (the gap check's question), or, on two faces that meet at a small
+/// angle, within its accuracy of both and that accuracy over the angle to one side.
 fn unshared(
     c: &Curve,
     span: Extent1d,
     shared: &[&Bound<'_>],
     tol: f64,
+    reach: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(f64, f64)>, Halt> {
@@ -701,38 +724,19 @@ fn unshared(
     let periodic = matches!(c, Curve::Circle(_) | Curve::Ellipse(_));
     let turn = core::f64::consts::TAU;
     for bd in shared {
-        let (t0, t1) = (bd.over.min(), bd.over.max());
-        let mut feet: Vec<f64> = Vec::with_capacity(FOLLOW_SAMPLES);
-        let mut on = true;
-        for i in 0..FOLLOW_SAMPLES {
-            let t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
-            let inv = match c.invert_within(bd.curve.point(t), None, budget, stop) {
-                Ok(inv) => inv,
-                Err(CurveError::Exhausted(_)) => return Err(Halt::Exhausted),
-                Err(CurveError::Stopped) => return Err(Halt::Cancelled),
-                Err(_) => {
-                    on = false;
-                    break;
-                }
-            };
-            let foot = inv.foot();
-            if foot.distance.is_nan() || foot.distance > tol {
-                on = false;
-                break;
-            }
-            let at = match feet.last() {
-                Some(&prev) if periodic => {
-                    prev + (foot.at - prev + 0.5 * turn).rem_euclid(turn) - 0.5 * turn
-                }
-                _ => foot.at,
-            };
-            feet.push(at);
+        let whole = (bd.over.min(), bd.over.max());
+        let mut on = followed(bd.curve, whole, c, None, tol, budget, stop)?;
+        if on.is_none()
+            && let Some(reach) = reach
+            && let Some(part) = covered(c, span, bd, tol, reach, budget, stop)?
+            && let Some(beside) = followed(bd.curve, part, c, None, tol, budget, stop)?
+            && followed(c, beside, bd.curve, Some(&bd.over), reach, budget, stop)?.is_some()
+        {
+            on = Some(beside);
         }
-        if !on {
+        let Some((lo, hi)) = on else {
             continue;
-        }
-        let lo = feet.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = feet.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        };
         if periodic {
             let k0 = ((span.min() - hi) / turn).floor() as i64;
             let k1 = ((span.max() - lo) / turn).ceil() as i64;
@@ -745,6 +749,101 @@ fn unshared(
         }
     }
     Ok(left)
+}
+
+/// The span of `on`'s parameter the feet of `c`'s samples over `[t0, t1]` run through
+/// (unwrapped by whole turns on a circle or an ellipse); `None` when one lies further than
+/// `tol` from `on` (over `within`).
+fn followed(
+    c: &Curve,
+    (t0, t1): (f64, f64),
+    on: &Curve,
+    within: Option<&Extent1d>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, Halt> {
+    let periodic = matches!(on, Curve::Circle(_) | Curve::Ellipse(_));
+    let turn = core::f64::consts::TAU;
+    let mut prev: Option<f64> = None;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..FOLLOW_SAMPLES {
+        let t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
+        let Some(foot) = foot_near(on, within, c.point(t), tol, budget, stop)? else {
+            return Ok(None);
+        };
+        let at = match prev {
+            Some(prev) if periodic => {
+                prev + (foot - prev + 0.5 * turn).rem_euclid(turn) - 0.5 * turn
+            }
+            _ => foot,
+        };
+        prev = Some(at);
+        (lo, hi) = (lo.min(at), hi.max(at));
+    }
+    Ok(Some((lo, hi)))
+}
+
+/// The part of the edge `bd` that the traced branch `c` over `span` reaches along: between the
+/// edge's ends that lie within `tol` of the branch and the feet of the branch's ends that lie
+/// within `reach` of the edge. `None` where these are fewer than two points of the edge.
+fn covered(
+    c: &Curve,
+    span: Extent1d,
+    bd: &Bound<'_>,
+    tol: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, Halt> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in [span.min(), span.max()] {
+        if let Some(t) = foot_near(bd.curve, Some(&bd.over), c.point(s), reach, budget, stop)? {
+            (lo, hi) = (lo.min(t), hi.max(t));
+        }
+    }
+    // No end of the branch on the edge: it does not stop short along it.
+    if lo > hi {
+        return Ok(None);
+    }
+    for t in [bd.over.min(), bd.over.max()] {
+        if foot_near(c, Some(&span), bd.curve.point(t), tol, budget, stop)?.is_some() {
+            (lo, hi) = (lo.min(t), hi.max(t));
+        }
+    }
+    Ok((lo < hi).then_some((lo, hi)))
+}
+
+/// The parameter of `p`'s foot on `on` when it lies within `tol` of `p`. With `within`, the
+/// foot is on that part of `on` alone: where the whole curve's lies past it (an analytic edge's
+/// curve runs on), the nearer end of the part, which is no closer than the part is. A NURBS
+/// curve's foot is its certified search's ([`Curve::invert_within`]), charged to `budget`; an
+/// analytic curve's is a closed form and charges nothing.
+fn foot_near(
+    on: &Curve,
+    within: Option<&Extent1d>,
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Halt> {
+    match on.invert_within(p, within, budget, stop) {
+        Ok(inv) => {
+            let foot = inv.foot();
+            let (at, distance) = match (inv, within) {
+                (Inversion::Outside(_), Some(part)) => {
+                    let [lo, hi] =
+                        [part.min(), part.max()].map(|t| (t, (on.point(t) - p).length()));
+                    if hi.1 < lo.1 { hi } else { lo }
+                }
+                _ => (foot.at, foot.distance),
+            };
+            Ok((distance <= tol).then_some(at))
+        }
+        Err(CurveError::Exhausted(_)) => Err(Halt::Exhausted),
+        Err(CurveError::Stopped) => Err(Halt::Cancelled),
+        Err(_) => Ok(None),
+    }
 }
 
 /// `parts` less `[lo, hi]`.
@@ -1156,27 +1255,41 @@ impl Pair<'_> {
     /// lies further from face `k`'s boundary than from its edge `near[k]`, so the one-sided
     /// Hausdorff distance from the piece to that edge bounds `sd_k` over the piece. Where the
     /// piece runs beside an edge (a crossing at the allowance) this is the distance to the
-    /// edge, not the piece's length; `INFINITY` where it cannot be had.
+    /// edge, not the piece's length; `INFINITY` where it cannot be had. The distance is asked
+    /// against the allowance less the item's `claim`, which the caller adds to it, and once
+    /// where both faces' nearest is one edge.
     fn beside(
         &self,
         curve: &Curve,
         (s0, s1): (f64, f64),
         near: [Option<usize>; 2],
+        claim: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, Halt> {
         let Some(over) = Extent1d::new(s0, s1) else {
             return Ok(f64::INFINITY);
         };
+        // Rounded down, so that the claim added back stays within the allowance. A claim past
+        // the allowance settles nothing at any distance.
+        let left = (self.allowed - claim) * (1.0 - 4.0 * f64::EPSILON);
         let aim = Aim::Decide {
-            allowance: self.allowed,
+            allowance: if claim > 0.0 && left > 0.0 {
+                left
+            } else {
+                self.allowed
+            },
             width: self.width,
         };
         let mut best = f64::INFINITY;
+        let mut asked = None;
         for (k, n) in near.iter().enumerate() {
             let Some(b) = n.and_then(|i| self.bounds.get(k)?.get(i)) else {
                 continue;
             };
+            if asked.replace(b.edge) == Some(b.edge) {
+                continue;
+            }
             match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {
                 Ok(r)
                 | Err(GapError::Undecided {
@@ -1224,7 +1337,7 @@ impl Pair<'_> {
         let mut upper = v.hi + box_far(p, &bx) + slack + it.claim;
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         if upper > self.allowed && lower <= self.allowed {
-            let beside = self.beside(it.curve, (s0, s1), near, budget, stop)?;
+            let beside = self.beside(it.curve, (s0, s1), near, it.claim, budget, stop)?;
             upper = upper.min(beside + it.claim);
         }
         Ok((
