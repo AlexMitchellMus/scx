@@ -7833,6 +7833,35 @@ Main for M100 is `09ba07a09` (before the merge); the rest is main `47a0c7f02` ag
 
 **Open.** The check still leaves about 6 enclosures a turn undecided (`RadialOrder`; 100 at 16 turns). They are cheap but not proved clean, which is a candidate PF row.
 
+## PF119 as built (12-03)
+
+Builder PF119, branch `pf119` (on main b1df3f63a; the costs below are main 73bd6076a against this change on it, as main moved during the run). Scope: the PM1-8c-d offset, shell and local fixes (research 80 "PM1-8c as built"): #25306, #25417, #25205, #25243 and #25614. One is ported, two already build in scx and get truth tests, two stay Open.
+
+**#25614 (ported).** A plate with one rounded end, the end face open, shelled inward. On main the regions route read the plate's prism with no rounds, and a convex round ending on an open face was refused (`TopologyChanges`). The pin's `opening_tube` and `build_opening_tube` (p2.rs): where the round's inset circle (radius r − |t|) misses the open plane, the cavity near the arc's edge is bounded by a tube of radius |t| about that edge, from the opening to the end ray where it touches the inset circle. In scx the regions route now gives prism readings their convex rounds (`round_side`, the meridian end check only for revolved readings, and a shared `add_side`), and `regions::tubes` reads a round as the new `Side::Tubed` when each open end lies on an open line its moved circle misses. `intersect` clips each closed end at the moved radius as before and subtracts the tube's disc (centre the round's end point, radius |t|) at each open end with `scx_planar::boolean`. Every face is exact (planes and cylinders); no Sampled step, no Owed tag. Truth: the cavity is the plate inset by t, less the arc's region past the opening, plus the tube's quarter, in closed form.
+- `pin_move_pm1_8c_d.rs` `a_round_ended_plate_shells_past_its_opening_mitre`: openings at y = 0 and y = 25, t ∈ {0.2, 0.375, 0.75, 1.5, 3}, at 1e-8 relative, `Class::Solid`.
+- Offset replay: `issue25614-round-ended-plate-shell-in-0.375-open-side` and `-in-1.5-open-side`, the pin recorded at truth; scx at truth. No other replay line changes.
+- The #25245 case that PM1-8a marked as known-failing is not in scx's corpus (no replay case or test carries it), so there was nothing to un-mark.
+
+**#25306 (already built; test only).** A plate's spline wall (one cubic Bezier bump, extruded, leaning in over its neighbours) moved along its normal, out and in by 0.5 and 2. scx already builds it: `scx_local` motion makes the moved NURBS face PK2's certified `Definition::Offset` (LO4n). The test `a_spline_wall_leaning_in_moves_onto_its_parallel` holds the volume to the area under the bump's parallel curve (root found by bisection, Green's integral), to the approximation tolerance times the wall's area. Ledger: `offset_faces::lies_on_offset` is `replaced`.
+
+**#25205 (already built; test only).** A square pad turned on a slab, shelled at a wall of exactly half its width at several placements: `a_turned_square_pad_at_half_its_width_stays_solid_wherever_it_stands` holds each to its closed-form volume and `Class::Solid`.
+
+**Open.**
+- #25417 (a face moved past two pins that touch exactly) builds on PF111's #25285, which has not landed. `a_bottom_moves_past_two_pins_that_touch` is an ignored test with its truth; `reach::two_parallel` stays `unmapped`.
+- #25243 (a slab with a turned pad overhanging its edge, shelled, split or not): scx-boolean cannot build the input (the pad's union with the slab, `Defect(Build)`, as PM1-4c's #23122). `a_slab_with_a_turned_pad_overhanging_its_edge_shells_split_or_not` is an ignored test with its truth.
+
+**Cost** (op = nocheck − noop, `instructions:u` best of 3, one pinned core, one thread; main refuses both cases with `TopologyChanges`):
+
+| Case | Pin | Main | Branch | Branch / pin |
+|---|---|---|---|---|
+| plate shell in 0.375, open side | 6612.96M | refused | 23.79M | 0.0036× |
+| plate shell in 1.5, open side | 5686.15M | refused | 24.53M | 0.0043× |
+
+Groups, main vs branch (best of 3): `t_offset_replay::offset_replay` 139060.18M / 139214.89M, of which the two new cases are 144.00M (the rest +0.008%); `t_offset::offset_point` 3.367M / 3.369M; `t_local::t_local` 96.55M / 96.55M; `t_local::t_local_controls` 1.428M / 1.432M. The 32 scx-offset test binaries (both built with `CARGO_INCREMENTAL=0`, one thread): 2655.692G / 2655.693G in all, each within ±0.13% (largest: the unit tests +0.12%, `shell_smooth_vertex` +0.11%, both about 1M). No refused case costs more.
+
+**Checks**: fmt; `xtask lint` (clippy `-p scx-offset -p scx-difftest --all-targets -D warnings`); nextest `scx-offset`; `t_offset_replay`, `t_offset`, `t_local`.
+
+**Ledger.** `p2::OffsetExecutive::opening_tube` and `build_opening_tube` are `ported` (`scx_offset::regions::tubes`, `Side::Tubed` in `intersect`); `offset_faces::lies_on_offset` is `replaced`; `reach::two_parallel` stays `unmapped` (#25417 Open).
 ## LP2-A4 as built (12-03)
 
 Builder LP2-A4, branch `lp2a4`, on the main of LP2-A2. The Whitworth and pipe thread families of `scx-threads` (PF97, #23155): `whitworth` (British Standard Whitworth BSW, Fine BSF and British Association BA) and `pipe` (the ISO threads G, R, Rc and Rp, and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI, with `pipe::iso` and `pipe::american`). Hose, tap drills, the catalogue and the custom thread (A5, A6) are not touched.
