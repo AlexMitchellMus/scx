@@ -9778,3 +9778,38 @@ The touched crates' own tests, without the new ones, summed over 135 test binari
 **Open.** The notched frustum (#24728, row PF87) still refuses at some angles, for other causes (read on this branch before `SeamPassed`, when the retry ran on any `Winds`; not read again): `TopologyChanges` (seam 0.6131, notch at 10 and 45) and `Section { Unresolved }` (seam 0, notch at 110 and 250). With the notch centred on the seam (0.6131, 35) its shell had not finished after 7 minutes on main.
 
 **Checks.** fmt; clippy on scx-brep, scx-local, scx-offset, scx-make and scx-difftest with all targets; nextest on the first four (1219 passed); `t_offset_replay`; xtask lint and pin-ledger.
+## FIX-500 as built (12-03)
+
+Builder FIX-500, branch `fix500` (merged at 65d65182). PF500 added the single arc's middle to every angle line's jet, a lift of `0.0` on the quarter arcs. An interval sum rounds outward even by an exact zero, so each quarter-arc enclosure widened by an ulp a side, and fillets 556#3 and 926#3 lost their build. `AngleLine2::jet_over` now adds the middle only on a single arc; `a_quarter_arc_line_does_not_widen_the_arc_map` pins it. Costs, `instructions:u` on one core, b847fb074 being main before PF500:
+
+| what | before | after | |
+|---|---|---|---|
+| fillets 556 (case, b847fb074 to a821a297d) | 0.6067G | 0.6068G | 1.000 |
+| fillets 926 (same) | 0.7313G | 0.7312G | 1.000 |
+| 957 cases of fillets, blend_replay, booleans (same) | 9854.9G | 9500.0G | 0.964 |
+| 556#3 op, pin to scx | 1.461G | 0.602G | 0.41 |
+| 926#3 op, pin to scx | 1.163G | 0.727G | 0.63 |
+| sweeps 3936 op, pin to scx | 0.983G | 0.407G | 0.41 |
+| booleans 4726 (94cb807f to a821a297d, refused) | 20.076G | 20.531G | 1.023, see PF705 |
+
+## PF705 as built (12-03)
+
+Builder FIX-500, branch `pf705`, on main 923875d47. 4726 (an M48x0.75 thread, refused) cost 20.076G at 94cb807f and 20.531G at a821a297d, with only FIX-500 between them.
+
+**Cause.** The compiler's inlining, not more work. Callgrind on both: the orientation check's `curved_flux` makes the same 2,325,048 jet calls and the same 4,657,266 basis evaluations. At a821a297d `BasisJet::at` was inlined into `NurbsSurface::basis_jet_at`, which then stayed a call that copies its basis out, two more `memcpy` a jet: +490M of the +500M. 923875d47 is back at 20.074G with no change to that code, so the rise was already gone; any change to a crate below can bring it back.
+
+**Fix** (`scx-brep` `check/orient.rs`). Those calls were mostly repeated work: `curved_flux` integrates along `u` at one `v`, and computed the same `v` basis again at every node. It now reads the face through `Surface::jets`, as `scx-mass` does, which keeps a basis by its parameter's bits and gives `Surface::jet`'s value bit for bit. Basis evaluations in 4726 go from 4.66M to 0.24M.
+
+**Cost.** `instructions:u`, release, one core, best of 3, whole run (a run that matches no case is 0.167G):
+
+| case | 94cb807f | a821a297d | 923875d47 | pf705 | pf705 / main |
+|---|---|---|---|---|---|
+| booleans 4726 | 20.076G | 20.530G | 20.074G | 15.180G | 0.756 |
+| sweeps 561 | 1.1983G | 1.2018G | 1.1986G | 1.1643G | 0.971 |
+| booleans 4829 | 1.7687G | 1.7710G | 1.7695G | 1.7695G | 1.000 |
+
+Over the 969 cases of fillets, blend_replay and booleans (main to pf705, one run each): 9852.3G to 9836.0G net, every status the same, none over a threshold. The largest falls are 4726, 1140 (0.903), 2038 (0.954) and the M10 threads 017 and 027 (0.958). The largest rises, 1-2.5%, are on cases of 0.02-0.08G; the two re-measured best of 3 (4008 and 114) are within 0.3% on the whole run.
+
+**Tests.** None added or removed: `SurfaceJets::jet` is already pinned to `Surface::jet` bit for bit (`scx-surface` `eval_tp`, `scx-nurbs-surface` `jets`). The Boolean count file does not change: all 393 rows land as recorded.
+
+**Checks.** On main 923875d47: `booleans_corpus_progress` unfiltered, nextest of scx-brep, scx-check and scx-make (842 passed), clippy on scx-brep, fmt, xtask lint.
