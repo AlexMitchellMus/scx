@@ -1,4 +1,4 @@
-# pin 5e7018e9bdb9f8fb7fbea3df337564ef302199c9 driver 3a6b6baa61b2dbdc
+# pin ca720fa791dbd50fbadcda6916574ae11872b529 driver 3a6b6baa61b2dbdc
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -120,6 +120,7 @@
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot%235 05b2bef7e1f1a600 built ok 40cfb353b3cbcc2c ok
 24691-chamfer-two-distances-slot-rim-running-into-post-foot%235 190f6658f10f7b77 built ok 40cfb353b3cbcc2c ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b7 ok
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity%232 40ce8e76e677a3c3 built ok 40890851fcfd0d34 ok
 2672-chamfer-one-pick-large-plate%233 3ddb2182839de76f built ok 410a3e25e630c156 ok
 2708-fillet-curvature-continuous-angled-ends%233 88df03c68452f5e4 built ok 40c707aa42a8c860 ok
 2719-chamfer-as-wide-as-corner-round%233 e41c5fdbd642a44b built ok 40df282f3282e92e ok
@@ -235,7 +236,7 @@ cov-fillet-turn-swept-pocket-sharp-corner-refused-r1%2312 d7d6d3a739aad66e refus
 cov-fillet-variable-box-edge-1-to-5-on-its-cone%233 b1296ce7e7e4c123 built ok 40c75a1c787a9ab1 ok
 cov-junction-boss-tilt-00-root-round%233 3739a5dfb59d2802 built ok 40e2db8eab224370 ok
 cov-junction-boss-tilt-20-root-round%233 646d15b41b299800 refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%200.26251417399905425
-cov-junction-boss-tilt-40-root-round%233 fb83f3d8514467ad built ok 40e2d8d6fdb017dd ok
+cov-junction-boss-tilt-40-root-round%233 fb83f3d8514467ad built ok 40e2d8d6fdb017df ok
 cov-junction-tee-equal-round%233 7f82986aad0aa33f built ok 40ceb78a0397dcfc ok
 cov-junction-tee-oblique-round%233 1ff3e9b0b01e0d76 built ok 40ca10518096f4bb ok
 cov-junction-tee-oblique-unequal-round%233 cbf6cc69c2e5a1f9 built ok 40c8f759854f7b90 ok
@@ -262,7 +263,7 @@ cov-junction-wedge-150-round%233 97efdc97ba764baa built ok 40a76e8627efd6f0 ok
 cov-junction-y-junction-120-round%233 75c8ce35e32d4299 refused the%20round%20of%20edge%207%20is%20too%20small%20to%20change%20the%20part:%20the%20smallest%20is%200.003657212078802113
 every-block-cylinder-crease-block-top-edge-r2-curvature%233 a8983ca093b72bcb built ok 40cb45942afb2ca4 ok
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain%233 eaddcb9e2c83b6b0 built ok 40cb45944f45982c ok
-every-block-cylinder-crease-concave-arc-r2%233 ddaba9c60041cbb2 built ok 40cb576823a400e1 ok
+every-block-cylinder-crease-concave-arc-r2%233 ddaba9c60041cbb2 built ok 40cb576823a400e0 ok
 every-block-cylinder-crease-cylinder-top-rim-r2%233 1ec3ed19624a9e4e built ok 40cb392ade28580a ok
 every-block-cylinder-crease-top-edge-after-arc-round-r1%233 638ea617e0a790dc built ok 40cb541ea7701af4 ok
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain%233 94a02e1615887510 built ok 40d29721a6937330 ok
