@@ -4,7 +4,7 @@
 //!
 //! With `G` the deleted faces and `N` the faces left that share an edge with them, the
 //! neighbours' uses of edges on `G` chain into closed gap cycles, one or more per connected
-//! piece of `G`. A piece closes in one of three ways, each exact:
+//! piece of `G`. A piece closes in one of these ways, each exact:
 //!
 //! - **Loop drop.** Every cycle of the piece is a whole loop of one neighbour and that loop
 //!   is a hole of it (a boss's foot, a pocket's or hole's rim): the loop is taken off and the
@@ -28,6 +28,14 @@
 //!   as a ring's, cut at the `n` junctions, where each pair of vertices merges (on a spoke's
 //!   hit with the other neighbour, else at their midpoint's foot) and each rail is replaced by
 //!   the new edge between its ends' junctions.
+//! - **Seam in a run** (PF645, #23106). A collapse's run may hold a vertex its own face's seam
+//!   ends on (a cylinder wall a notch cuts): the seam is carried along its line to the new
+//!   edge, which is cut there.
+//! - **Bitten ring** (PF646, #23106). A rim round a hole cuts has two cycles, one the rail on
+//!   the side, the other the top's rail broken by the hole wall's arcs. The side and the top
+//!   close to the sharp rim as a ring's neighbours do, and the hole wall runs on to the top,
+//!   where its mouth becomes a hole of the top. One bite of one rim only; the top, a plane,
+//!   must still bound a region.
 //! - **Fuse** (LO12). Where a four-run collapse has no meeting pair, or a ring's neighbours'
 //!   section is the whole surface, because the two neighbours are one surface (decided
 //!   exactly on their stored numbers: one plane, one cylinder or one cone, however their
@@ -41,7 +49,8 @@
 //! The predicate of §2.6 (a closure through other faces needs the Boolean branch) is checked
 //! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
 //! deleted faces' boxes, the new points and the new edge) is
-//! [`DeleteUnsupported::MeetsOtherFaces`]. The exact geometry reuses LO3's engine: the
+//! [`DeleteUnsupported::MeetsOtherFaces`], unless it is a polygon certified clear of the heal
+//! (`clears`). The exact geometry reuses LO3's engine: the
 //! closed-form section of two surfaces, the curve-surface hit nearest the old point, and an
 //! edge's interval between moved ends (refused where the ends cross).
 //!
@@ -659,39 +668,33 @@ fn plan(
                     && !ridges.contains(&f.id())
             })
         };
-        let mut meets: Vec<FaceId> = others()
-            .filter(|f| {
-                f.bounding_box()
-                    .is_none_or(|b| !b.are_disjoint(&hull, touch) && meets_zone(&b, touch))
-            })
-            .map(scx_brep::Face::id)
-            .collect();
-        meets.sort_unstable();
         // Faces whose boxes meet the hull at all (touching ones too): a face that crosses a
         // surface the heal extends, or touches it at a point of the deleted faces' own box, is named.
-        let mut near: Vec<FaceId> = others()
-            .filter(|f| {
+        let mut near = Vec::new();
+        let mut meets = Vec::new();
+        for f in others() {
+            let within = |by: f64| {
                 f.bounding_box()
-                    .is_none_or(|b| !b.are_disjoint(&hull, 0.0) && meets_zone(&b, 0.0))
-            })
-            .map(scx_brep::Face::id)
-            .collect();
-        if !near.is_empty() {
-            let around: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
-            let gap: BTreeSet<VertexId> = faces
-                .iter()
-                .filter_map(|&g| body.face(g))
-                .flat_map(|g| g.uses().map(|u| u.start().id()))
-                .collect();
-            let mut clear = BTreeSet::new();
-            for &f in &near {
-                if let Some(rests) = clears(body, f, &around, &gap, &hull, work.tol)? {
-                    clear.insert(f);
-                    for n in rests {
-                        plan.apart.insert(n, Some(f));
-                    }
+                    .is_none_or(|b| !b.are_disjoint(&hull, by) && meets_zone(&b, by))
+            };
+            if within(0.0) {
+                near.push(f.id());
+                if within(touch) {
+                    meets.push(f.id());
                 }
             }
+        }
+        meets.sort_unstable();
+        let mut clear = BTreeSet::new();
+        for &f in &near {
+            if let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? {
+                clear.insert(f);
+                for n in rests {
+                    plan.apart.insert(n, Some(f));
+                }
+            }
+        }
+        if !clear.is_empty() {
             near.retain(|f| !clear.contains(f));
             meets.retain(|f| !clear.contains(f));
         }
@@ -721,7 +724,7 @@ fn plan(
 /// Whether the heal shows no contact with the polygon face `f` (a plane's, every edge a
 /// line), though its box meets the heal's (the back wall of a notch across a rim round,
 /// #23106: the round's box is the whole rim's). What the heal adds or takes off is bounded by
-/// the deleted faces and by what the neighbours `around` gain or lose, so `f`, with a vertex
+/// the deleted faces and by what the neighbours round the gap gain or lose, so `f`, with a vertex
 /// outside its `hull`, keeps clear of it when it crosses no neighbour's surface there:
 ///
 /// - it lies strictly inside a cylinder or a sphere (convex, so its vertices say it);
@@ -735,12 +738,19 @@ fn plan(
 fn clears(
     body: &Brep,
     f: FaceId,
-    around: &BTreeSet<FaceId>,
-    gap: &BTreeSet<VertexId>,
+    cycles: &[Vec<Bound>],
+    gone: &BTreeSet<FaceId>,
     hull: &Extent3d,
     tol: f64,
 ) -> Result<Option<Vec<FaceId>>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    // The cheapest test first: most faces a heal meets lie in its hull.
+    if face
+        .uses()
+        .all(|u| hull.contains_point(u.start().point(), tol))
+    {
+        return Ok(None);
+    }
     let polygon = matches!(face.surface(), Surface::Plane(_))
         && face.uses().all(|u| {
             matches!(
@@ -749,17 +759,17 @@ fn clears(
                     curve: Curve::Line(_),
                     ..
                 }
-            ) && !gap.contains(&u.start().id())
+            ) && !u
+                .start()
+                .edges()
+                .any(|e| e.fins().any(|x| gone.contains(&x.face)))
         });
-    if !polygon
-        || face
-            .uses()
-            .all(|u| hull.contains_point(u.start().point(), tol))
-    {
+    if !polygon {
         return Ok(None);
     }
+    let around: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
     let mut rests = Vec::new();
-    for &n in around {
+    for n in around {
         let nf = body.face(n).ok_or_else(|| absent(n.into()))?;
         let c = Carrier {
             surface: nf.surface().clone(),
@@ -1209,28 +1219,27 @@ fn close(
         ring_reach(work, faces, [*b0, *b1], reach)?;
         return ring(work, faces, [*b0, *b1], [&[], &[]], plan).map(Reach::whole);
     }
-    if let [c0, c1] = cycles
-        && let Some(chain) = chain_of(body, &faces.iter().copied().collect(), [c0, c1])?
-    {
-        ring_reach(
-            work,
-            faces,
-            [*nth(&chain.rails[0], 0)?, *nth(&chain.rails[1], 0)?],
-            reach,
-        )?;
-        return ring_chain(work, faces, &chain, plan).map(Reach::whole);
-    }
-    // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
-    // round, its seam apart from the cylinder's): each rail closes as one edge.
-    if let [c0, c1] = cycles
-        && let (Some((b0, r0)), Some((b1, r1))) = (
-            rail_of(body, &faces.iter().copied().collect(), c0)?,
-            rail_of(body, &faces.iter().copied().collect(), c1)?,
-        )
-        && b0.face != b1.face
-    {
-        ring_reach(work, faces, [b0, b1], reach)?;
-        return ring(work, faces, [b0, b1], [&r0, &r1], plan).map(Reach::whole);
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut rails = [None, None];
+    if let [c0, c1] = cycles {
+        if let Some(chain) = chain_of(body, &gone, [c0, c1])? {
+            ring_reach(
+                work,
+                faces,
+                [*nth(&chain.rails[0], 0)?, *nth(&chain.rails[1], 0)?],
+                reach,
+            )?;
+            return ring_chain(work, faces, &chain, plan).map(Reach::whole);
+        }
+        // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
+        // round, its seam apart from the cylinder's): each rail closes as one edge.
+        rails = [rail_of(body, &gone, c0)?, rail_of(body, &gone, c1)?];
+        if let [Some((b0, r0)), Some((b1, r1))] = &rails
+            && b0.face != b1.face
+        {
+            ring_reach(work, faces, [*b0, *b1], reach)?;
+            return ring(work, faces, [*b0, *b1], [r0, r1], plan).map(Reach::whole);
+        }
     }
     // No other closure measures how far its neighbours grow.
     if let Some(b) = cycles
@@ -1241,7 +1250,7 @@ fn close(
         return Err(DeleteUnsupported::Reach { face: b.face }.into());
     }
     if let [c0, c1] = cycles
-        && let Some(patch) = ring_bitten(work, faces, [c0, c1], plan)?
+        && let Some(patch) = ring_bitten(work, &gone, [c0, c1], rails, plan)?
     {
         return Ok(Reach::whole(patch));
     }
@@ -1712,6 +1721,33 @@ fn spoke_growth(
     Ok(out)
 }
 
+/// Whether the mouth, a circle, crosses the circle the cylinder `rail` and the plane `top` meet
+/// in, by more than `tol`: decided on the two circles before any section is made. `false` where
+/// the two are not such circles, which the healed plane's loops decide.
+fn mouth_crosses(body: &Brep, mouth: EdgeId, rail: FaceId, top: FaceId, tol: f64) -> bool {
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let (Some(Surface::Cylinder(side)), Some(Surface::Plane(plane)), Some(edge)) =
+        (surface(rail), surface(top), body.edge(mouth))
+    else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(hole),
+        ..
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let (n, z) = (plane.frame().z().as_vec(), side.frame().z().as_vec());
+    let (big, small) = (side.radius().mm(), hole.radius().mm());
+    if n.cross(z).length() * big > tol {
+        return false;
+    }
+    let off = hole.frame().origin() - side.frame().origin();
+    let d = (off - z * off.dot(z)).length();
+    d < big + small - tol && d > (big - small).abs() + tol
+}
+
 /// A rim round a hole bites (the pin's #23106): one cycle is a rail on one neighbour `A`, the
 /// other runs along a plane `T` and then across the round on the hole's wall `W`, from
 /// junction to junction on `T` and `W`'s own edges. The round closes where `A` meets `T`, a
@@ -1720,25 +1756,21 @@ fn spoke_growth(
 /// junctions lie on that meeting already and stay. `None` for any other gap.
 fn ring_bitten(
     work: &mut Work<'_, '_>,
-    faces: &[FaceId],
+    gone: &BTreeSet<FaceId>,
     cycles: [&[Bound]; 2],
+    rails: [Option<(Bound, Vec<Bound>)>; 2],
     plan: &mut Plan,
 ) -> Result<Option<Extent3d>, LocalError> {
     let body = work.body;
-    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let mut shape = None;
-    for (a, c) in [(cycles[0], cycles[1]), (cycles[1], cycles[0])] {
-        if let Some(rail) = rail_of(body, &gone, a)?
-            && let Some(runs) = runs_of(c)
-            && runs.len() == 2
-        {
-            shape = Some((rail, runs));
-            break;
-        }
-    }
-    let Some(((rail, rest), runs)) = shape else {
+    let (rail, c) = match rails {
+        [Some(r), None] => (r, cycles[1]),
+        [None, Some(r)] => (r, cycles[0]),
+        _ => return Ok(None),
+    };
+    let Some(runs) = runs_of(c).filter(|r| r.len() == 2) else {
         return Ok(None);
     };
+    let (rail, rest) = rail;
     let plane = |r: &Run| {
         matches!(
             body.face(r.face).map(scx_brep::Face::surface),
@@ -1780,6 +1812,9 @@ fn ring_bitten(
             return Ok(None);
         }
         mouth.push(s);
+    }
+    if mouth_crosses(body, *nth(&mouth, t)?, rail.face, top.face, work.tol) {
+        return Ok(None);
     }
     // Inside the runs: the wall's own seams, carried up to the plane.
     let mut carried: Vec<Carry> = Vec::new();

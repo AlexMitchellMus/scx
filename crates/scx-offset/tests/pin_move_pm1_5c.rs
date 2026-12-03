@@ -328,3 +328,65 @@ fn a_small_hole_into_the_rim_round_follows_the_top_up() {
     let want = rim_rounded_volume(1.0, 3.8, 0.1) - (PI * h * h * 1.8 - gap);
     close("small hole", vol(&got), want, 1e-9);
 }
+
+/// A block whose top front edge a notch parts in two, `rounds` of the two pieces rounded
+/// (by radius), its top moved up 2: each piece keeps its own round or stays sharp.
+fn parted_edge(rounds: [Option<f64>; 2]) -> Result<f64, scx_offset::OffsetError> {
+    let mut b = op(
+        &block([0.0; 3], [30.0, 20.0, 10.0]),
+        &block([12.0, -1.0, 4.0], [6.0, 5.0, 8.0]),
+        BooleanOp::Subtract,
+    );
+    for (r, lo, hi) in [(rounds[0], 0.0, 12.0), (rounds[1], 18.0, 30.0)] {
+        let Some(r) = r else { continue };
+        let on = edges(&b, |p| {
+            p.y.abs() < 1e-7 && (p.z - 10.0).abs() < 1e-7 && p.x > lo - 1e-7 && p.x < hi + 1e-7
+        });
+        assert_eq!(on.len(), 1);
+        let ask = BlendAsk {
+            edges: on,
+            section: Section::Circle,
+            size: Size::Radius(mm(r)),
+        };
+        b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    }
+    let top = flat_at(&b, 10.0);
+    with_cx(|cx| offset_faces(&b, &[(top, mm(2.0))], Join::Extend, cx)).map(|d| {
+        assert_eq!(class(&d.body), Class::Solid);
+        vol(&d.body)
+    })
+}
+
+#[test]
+fn a_sharp_piece_of_a_parted_edge_stays_sharp() {
+    let gap = |r: Option<f64>| r.map_or(0.0, |r| 12.0 * r * r * (1.0 - PI / 4.0));
+    // 30 x 20 x 12 less the notch, 6 x 4 and 8 deep.
+    for rounds in [[Some(1.0), None], [None, Some(1.0)], [Some(1.0), Some(1.0)]] {
+        let want = 7200.0 - 192.0 - gap(rounds[0]) - gap(rounds[1]);
+        close("parted edge", parted_edge(rounds).unwrap(), want, 1e-9);
+    }
+    // Two sizes between the same two faces are not told apart.
+    assert!(parted_edge([Some(1.0), Some(2.0)]).is_err());
+}
+
+/// #23106 with two notches, a quarter turn apart: the round is in two pieces between the same
+/// two faces, and one blend goes back on both.
+#[test]
+fn a_rim_round_two_notches_cut_follows_the_top() {
+    let part = rim_rounded(20.0, 60.0, 2.0);
+    let one = op(
+        &part,
+        &block([-2.0, 16.0, 50.0], [4.0, 6.0, 11.0]),
+        BooleanOp::Subtract,
+    );
+    let body = op(
+        &one,
+        &block([16.0, -2.0, 50.0], [6.0, 4.0, 11.0]),
+        BooleanOp::Subtract,
+    );
+    let got = top_moved(&body, 60.0, 2.0, "two notches");
+    let footprint = 2.0 * 396f64.sqrt() + 400.0 * fmath::asin(0.1) - 64.0;
+    let gap = round_gap(20.0, 2.0, 18.0, 20.0, |rho| 2.0 * fmath::asin(2.0 / rho));
+    let want = rim_rounded_volume(20.0, 62.0, 2.0) - 2.0 * (12.0 * footprint - gap);
+    close("two notches", vol(&got), want, 1e-9);
+}

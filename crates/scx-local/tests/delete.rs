@@ -868,7 +868,7 @@ fn a_rim_round_bitten_by_a_notch_deleted_gives_the_sharp_notched_rim() {
         ([-22.0, -2.0, 50.0], [6.0, 4.0, 11.0]),
     ] {
         let body = combine(&part, &block_at(at, size), BooleanOp::Subtract);
-        let footprint = 2.0 * 396f64.sqrt() + 400.0 * (0.1f64).asin() - 64.0;
+        let footprint = 2.0 * 396f64.sqrt() + 400.0 * scx_num::fmath::asin(0.1) - 64.0;
         let done = healed(&body, &tori(&body), SHARP - 10.0 * footprint);
         assert!(tori(&done.body).is_empty());
     }
