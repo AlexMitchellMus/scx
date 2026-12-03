@@ -482,7 +482,7 @@ impl fmt::Display for BodyqError {
                 surface,
             }) => write!(
                 f,
-                "{face}: projecting a {curve:?} curve onto its {surface:?} surface needs the fitter"
+                "{face}: projecting a {curve} onto its {surface} needs the fitter"
             ),
             Self::Unsupported(BodyqUnsupported::Fitter { face, cause }) => {
                 write!(

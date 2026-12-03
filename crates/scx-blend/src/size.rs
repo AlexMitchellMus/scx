@@ -859,42 +859,43 @@ impl fmt::Display for SizeError {
                     "the chamfer's angle {angle} is not finite and above zero"
                 )
             }
-            Self::NoWedge { edge, wedge } => {
-                write!(
-                    f,
-                    "the wedge {wedge} at edge {edge:?} is not inside (0, pi]"
-                )
+            Self::NoWedge { wedge, .. } => {
+                write!(f, "the wedge {wedge} at the edge is not inside (0, pi]")
             }
-            Self::AngleTooLarge { edge, angle, room } => write!(
+            Self::AngleTooLarge { angle, room, .. } => write!(
                 f,
-                "the chamfer's angle {angle} at edge {edge:?} is not below {room}, pi less \
+                "the chamfer's angle {angle} at the edge is not below {room}, pi less \
                  the wedge"
             ),
-            Self::Folds { edge, offsets } => write!(
+            Self::Folds { offsets, .. } => write!(
                 f,
-                "the chamfer's distances fold at edge {edge:?} (offsets {offsets:?})"
+                "the chamfer's distances ({} mm and {} mm) fold at the edge",
+                offsets[0], offsets[1]
             ),
-            Self::NotAlong { edge, face } => {
-                write!(f, "face {face:?} is not one of edge {edge:?}'s faces")
+            Self::NotAlong { .. } => {
+                write!(f, "the face is not one of the edge's faces")
             }
             Self::ChamferNeedsChord { section } => {
-                write!(f, "a chamfer takes a chord section, not {section:?}")
-            }
-            Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
-            Self::LawNotOnEdge { edge, from } => write!(
-                f,
-                "the size law's vertex {from:?} is not an end of edge {edge:?} (or the edge \
-                 is closed)"
-            ),
-            Self::LawNotMapped { edge } => {
                 write!(
                     f,
-                    "the size law at edge {edge:?} was read without its edge's map"
+                    "a chamfer takes a chord section, not a {section} section"
                 )
             }
-            Self::LawNotPositive { edge, low } => write!(
+            Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
+            Self::LawNotOnEdge { from, .. } => write!(
                 f,
-                "the size law at edge {edge:?} falls to {low} mm, not above zero, on the edge"
+                "the size law's vertex is not an end of the edge (or the edge \
+                 is closed)"
+            ),
+            Self::LawNotMapped { .. } => {
+                write!(
+                    f,
+                    "the size law at the edge was read without its edge's map"
+                )
+            }
+            Self::LawNotPositive { low, .. } => write!(
+                f,
+                "the size law at the edge falls to {low} mm, not above zero, on the edge"
             ),
             Self::LawKnots {
                 degree,
@@ -909,31 +910,31 @@ impl fmt::Display for SizeError {
                 f,
                 "a B-spline law of {pieces} spans has more than {LAW_PIECES} pieces"
             ),
-            Self::LawBreaks { edge } => {
-                write!(f, "edge {edge:?} runs across a break of its size law")
+            Self::LawBreaks { .. } => {
+                write!(f, "the edge runs across a break of its size law")
             }
-            Self::LawChain { edge } => write!(
+            Self::LawChain { .. } => write!(
                 f,
-                "a size law's chain of edges does not run on through edge {edge:?} as one \
+                "a size law's chain of edges does not run on through the edge as one \
                  open tangent chain from its start"
             ),
-            Self::LawCornerRolling { edge, at } => write!(
+            Self::LawCornerRolling { at, .. } => write!(
                 f,
-                "the rolling-ball law at edge {edge:?} turns at a corner {at} of the way along; \
+                "the rolling-ball law at the edge turns at a corner {at} of the way along; \
                  its corner ball's zone is not built"
             ),
-            Self::AlongCurved { edge, face } => write!(
+            Self::AlongCurved { .. } => write!(
                 f,
-                "a distance-and-angle chamfer at edge {edge:?} is measured along face \
-                 {face:?}, whose section is curved"
+                "a distance-and-angle chamfer at the edge is measured along the face \
+                 whose section is curved"
             ),
-            Self::AngleMissesFace { edge, angle } => write!(
+            Self::AngleMissesFace { angle, .. } => write!(
                 f,
-                "the chamfer's line at angle {angle} at edge {edge:?} never meets the other face"
+                "the chamfer's line at angle {angle} at the edge never meets the other face"
             ),
-            Self::AngleNotHeld { edge } => write!(
+            Self::AngleNotHeld { .. } => write!(
                 f,
-                "the distance-and-angle chamfer at edge {edge:?} beside a curved face varies \
+                "the distance-and-angle chamfer at the edge beside a curved face varies \
                  along the edge (no analytic class holds it)"
             ),
         }

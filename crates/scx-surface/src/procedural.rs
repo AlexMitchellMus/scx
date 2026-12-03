@@ -312,7 +312,7 @@ impl fmt::Display for ProceduralError {
             Self::Fit(_) => f.write_str("the in-volume surface's net could not be fitted"),
             Self::NotWithin { bound, ended } => write!(
                 f,
-                "the in-volume surface's fit stopped ({ended:?}) at {bound}, past its aim"
+                "the in-volume surface's fit stopped ({ended}) at {bound}, past its aim"
             ),
             Self::SelfIntersecting { at, radius } => write!(
                 f,

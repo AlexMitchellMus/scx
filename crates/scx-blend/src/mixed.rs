@@ -221,7 +221,48 @@ impl MixedError {
 
 impl fmt::Display for MixedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {self:?}", self.name())
+        let name = self.name();
+        match self {
+            Self::NotMixed { .. } => {
+                write!(f, "{name}: the plan has no mixed corner at the vertex")
+            }
+            Self::NotClosedForm { .. } => write!(
+                f,
+                "{name}: a blended edge has no traced run of an analytic round"
+            ),
+            Self::NoPlaneTop => write!(f, "{name}: the two blends share no plane support"),
+            Self::SeamNotNormal { .. } => write!(
+                f,
+                "{name}: the seam is not a line along the top's normal through the vertex"
+            ),
+            Self::RailNotFlat { .. } => write!(
+                f,
+                "{name}: a rail is neither a line nor a circle parallel to the top"
+            ),
+            Self::Crossing { found, .. } => write!(
+                f,
+                "{name}: a rail crossing is missing or not unique ({found} found)"
+            ),
+            Self::SeamSides => write!(
+                f,
+                "{name}: the wall rails do not cross the seam's line one on each side"
+            ),
+            Self::NoRoom { .. } => write!(f, "{name}: two vertices of the corner coincide"),
+            Self::Trim { .. } => write!(
+                f,
+                "{name}: a blend has no closed-form piece through both ends of its trimline"
+            ),
+            Self::InflectionTangentsMiss => {
+                write!(f, "{name}: the inflection conic's end tangents do not meet")
+            }
+            Self::NotChamfer { .. } => write!(
+                f,
+                "{name}: a round's inflection leaves along the asymptotic direction"
+            ),
+            Self::Round { .. } => write!(f, "{name}: the rounded corner's step refuses"),
+            Self::ThreeTwo { .. } => write!(f, "{name}: the 3x2 corner's step refuses"),
+            Self::ConcaveNxN { .. } => write!(f, "{name}: the concave corner's step refuses"),
+        }
     }
 }
 
