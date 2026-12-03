@@ -189,16 +189,19 @@ pub fn leaves(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
-    leaves_in(body, run, false, budget, stop)
+    leaves_in(body, run, false, [false; 2], budget, stop)
 }
 
 /// [`leaves`], with the crossings across a smooth seam that row `BL16u` reads (an analytic
 /// face's double root, a cylinder support's ruling) read only where `seams` is set
-/// ([`crate::plan_across_seams`] and its chained roll-ons).
+/// ([`crate::plan_across_seams`] and its chained roll-ons), and none read at an end where
+/// `bridged` is set (row `PF102`: the bridge's planes cut the round there, its wall rail
+/// grazing the corner cylinder).
 pub(crate) fn leaves_in(
     body: &Brep,
     run: &Run,
     seams: bool,
+    bridged: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
@@ -209,6 +212,9 @@ pub(crate) fn leaves_in(
     let mut out = Vec::new();
     for (j, ends) in run.ends().iter().enumerate() {
         for (end, e) in ends.iter().enumerate() {
+            if bridged.get(end).copied().unwrap_or(false) {
+                continue;
+            }
             if let TraceEnd::Boundary { bracket } = e {
                 stop.check()?;
                 out.push(leave(body, run, j, end, *bracket, seams, budget, stop)?);

@@ -17933,3 +17933,42 @@ PM1-8c-g (speed and features, listed with their place):
 - #25657 (9ea25a9062): (interface, PF123) a planar region's certified reach along a direction: `scx-planar`.
 
 **Open.** PF117-PF123. PM1-8d: 6887f372e1 (#25258's restructure) to solidcore's main.
+
+## PM1-8d as built (12-03)
+
+**What.** The last step of PM1-8: the comparison pin moves from solidcore 67f842e559 to 08ddd4cd09, solidcore's main, through #25258's restructure. The range has 26 first-parent commits touching solidcore, all direct commits of that restructure:
+- feature crates named `feature-*`;
+- SolidCraft's smlib adapter moved into `solidcore-ops` as its `isolated` module;
+- `solidcore-ssi-core` merged into `solidcore-ssi` as its `patches` module;
+- the dome, mesh reconstruction, the developable maths and the leg-defined blend body (the weld bead) moved back into the kernel from the app's feature crates;
+- the commits that rebase that branch on main.
+
+None of the 26 commits is a fix: no function the pin already had changes its body (the per-function body hash is the same at both pins for every key in both).
+
+**What moved in scx.** The pin edits are PM1-8b's: the recorder's and bench's `PIN`/`PIN_TREE`, the difftest's `PIN`, the CI pin script with its mirror commit 81ab9174fa (tree 2e6f07c3fb), and `NOTICE`. No copied kernel source moved: `krawczyk.rs`, `tangent_edge.rs` and `spatial.rs` are where they were and unchanged. `sync-pin-cases --pin` changed no case. `pin-ledger` drops `solidcore-ssi-core` from its crate list, since that crate is now a module of `solidcore-ssi`.
+
+**Ledger.** `pin_fn_ledger.tsv` moves from 67f842e559 to 08ddd4cd09, re-keyed through the moves:
+- 304 rows of `solidcore_ssi_core::*` are carried to `solidcore_ssi::patches::*`, by path. Five of them have a different body hash (`Field::foot`, `Patch::nurbs`, `trace_local`, `Emit::placed`, `Emit::ray_point`): the only change is `crate::` paths becoming `crate::patches::` plus the formatting that follows, so their states stay.
+- 199 stale rows are present again at their own keys: mesh reconstruction 93, the develop module 38, blend 34 (the weld bead), topology 29 (the dome), ops 5. They are compared with their last listing in a pin, at ca720fa791 (PM1-8a's pin, before the restructure took them out):
+  - 190 have the same body;
+  - 9 differ: 6 `unmapped` rows of the weld bead, plus `develop::chart::Flatten::region`, `weld_bead::toe_on_face` and `toes_on_faces`, which are `ported`. In those three the changes are an error type's rename (`PanelRefusal` to `FlattenRefusal`), a `Site` filled field by field from outside the kernel, and line layout. They stay `ported`.
+- 23 stale rows are carried to the module they moved back under, by the same item path below it: `geom::entry_rise` to `query::face_rise` (10), `develop::layout` to `develop::chart` (3), the ops `develop::hermite` to the ops `developable` (9), and the ops `develop::region_extent_along` to the ops `prism` (1). No candidate was ambiguous: each carry is the only stale row under the old module with that item path.
+- 683 rows are added `unmapped` (rule `PI-ledger`):
+  - 632 are SolidCraft's smlib adapter, now `solidcore_ops::isolated::*` (the pin's types behind a safe wrapper for the app's kernel crate: import, export, history, sweeps, the adapter's geometry checks). The ledger never listed them, since they lived outside `solidcore/`. They are noted "moved in at pin 08ddd4cd09 with SolidCraft's smlib adapter (#25258), not ledgered before (PM1-8d)". They are not kernel logic scx ports one for one; their states are left for a ruling (Open).
+  - 51 rows are functions new to the pin. They are in the weld bead body (`blend::weld_bead`: `bead_body`, corner beads, the bead joint), `query::face_rise` (a face's rise inside a cylinder, material re-entry along a ray), `prism::section` (a body's plane section as regions), and the ops `spline` (planar B-splines: evaluation, split, Bezier pieces, degree reduction, banded solve), `region_bound` (a region's certified inward bound), `developable` (flat maps) and `prism` (region extent, overlap, plane-section regions). scx places to start from: `scx_weld::bead`, `scx_bodyq`, `scx_planar`, `scx_sheetmetal::develop`, `scx-nurbs`.
+- `dome::cross`, back with the dome, was a `duplicate` of `nurbs_grid_mesh::trim::cross3`, which is no longer in the pin. It now names that clone's port (`scx_surface::volume_map::curve::cross`).
+- No row goes back to `partial`: no ported body changed beyond paths and layout.
+- 1,653 rows are stale (218 fewer than at 67f842e559).
+- `cargo xtask pin-ledger --check` at 08ddd4cd09: 33,431 pin functions, 35,084 rows, all present, 1,653 stale.
+
+**What the pin's answers did.** Re-recorded with `--all` at 08ddd4cd09: 43 answer files take the new pin line, and one answer moves. `slice7` `prism-annulus` (radii 2 and 1, height 1) gives a volume of `4022d97c7f3321d3`, one unit in the last place above `4022d97c7f3321d2`. The old value is the correctly rounded 3 pi (3.7e-16 below it); the new one is 1.4e-15 above it. The area and every other answer are unchanged. Both pins are re-recorded on one host, and each gives its own value every run (3 runs at 08ddd4cd09). So the move is the pin's own and is deterministic. The source on its path has the same text at both pins: `extrude_planar_regions`, `Body::volume`, `brep_volume`, and the prism and mass modules, which only gained modules and tests. The move therefore comes from the build of the larger kernel (the adapter and the moved-back modules compiled in), not from a change in logic. The case's truth (3 pi within the gate's tolerance) holds for both values, and scx's answer is unchanged. The recorder's lock picks up `log`, a new dependency of `solidcore-ops`.
+
+**Gate.** `cargo xtask diff`: 579 run, 579 passed, 2 skipped. Nothing blessed. `cargo xtask pin-ledger --check` (as above); `cargo xtask sampled-ledger --check` is current (42 sites, 79 cases); clippy `-D warnings` on the changed crates; `cargo fmt --check`.
+
+**Upstream fixes in this range.** None. The restructure's commits move and rewire code; the main fixes it was rebased over (#25478, #25657, #25665 and the PF117-PF123 merges) were triaged in PM1-8c. No PF row is added.
+
+**Open.**
+- A ruling on the 632 `solidcore_ops::isolated` rows. They are the app's wrapper over the pin; most are likely `not-needed` (adapter glue scx replaces by its own API) or `replaced`, with their geometry checks mapped where scx holds them.
+- The 51 new kernel functions are `unmapped` for the PI scan.
+- `prism-annulus` volume's ulp move at the same source text (above): not chased further. If a later pin move shifts it again, look for an order that depends on layout (an address or a hash) in the mass integrator's walk.
+- PM1-8 is complete: the pin is solidcore's main at 08ddd4cd09.

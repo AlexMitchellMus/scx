@@ -1,4 +1,4 @@
-# pin 67f842e559ea8a57422a7ab2b22914a433cb8d5a driver 06d38ff744c22b0f
+# pin 08ddd4cd091612068ad3f0e72725bd553c849054 driver 06d38ff744c22b0f
 cone-circle-apex a83e99c2dc4d6cac 2 volume ok 4020c152382d7367 faces ok 4000000000000000
 dumbbell-below-the-neck 6a1dc311bfc1b175 2 volume ok 4025ee402bb0cf8a faces ok 402c000000000000
 frustum-circle-in-15 b5fe23a275fe434b 2 volume ok 4068f89be53c6b27 faces ok 4008000000000000
