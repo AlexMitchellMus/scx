@@ -56,6 +56,10 @@ pub enum Quantity {
     PrintedCell,
     /// A constant of a standard's table of constants.
     TableConstant,
+    /// A number of the R40 series.
+    R40Number,
+    /// A fundamental deviation.
+    Deviation,
 }
 
 impl Quantity {
@@ -83,6 +87,8 @@ impl Quantity {
             Self::RootRadius => "root radius",
             Self::PrintedCell => "a printed cell",
             Self::TableConstant => "constant of the standard's table",
+            Self::R40Number => "R40 number",
+            Self::Deviation => "deviation",
         }
     }
 }
@@ -125,6 +131,40 @@ pub enum Sought {
     MetricSti,
     /// The limits of a metric STI thread, which no free source gives.
     MetricStiLimits,
+    /// A buttress thread of a designation.
+    ButtressDesignation,
+    /// An inch buttress thread of the preferred list with that diameter and pitch.
+    ButtressInchThread,
+    /// A metric buttress thread of the series with that diameter and pitch.
+    ButtressMetricThread,
+    /// The limits of a metric buttress thread (no free source gives them).
+    MetricButtressLimits,
+    /// An Acme thread with that diameter and threads per inch.
+    AcmeThread,
+    /// An Acme thread of a designation.
+    AcmeDesignation,
+    /// A class of a thread.
+    ClassOfThread,
+    /// A knuckle thread of DIN 405 with that diameter and pitch.
+    KnuckleThread,
+    /// A knuckle thread of a designation.
+    KnuckleDesignation,
+    /// A trapezoidal thread of a designation.
+    TrapezoidalDesignation,
+    /// A trapezoidal thread of ISO 2902's general plan with that diameter and pitch.
+    TrapezoidalPlanThread,
+    /// A pitch of ISO 2902's list.
+    Iso2902Pitch,
+    /// A tolerance grade of ISO 2903 (7, 8 or 9).
+    Iso2903Grade,
+    /// A diameter range of ISO 2903's tables.
+    Iso2903DiameterRange,
+    /// A pitch diameter tolerance that a free page gives for a range, pitch and grade.
+    PitchToleranceOnAFreePage,
+    /// The minor diameter tolerance of a bolt in position H (a bolt has none).
+    MinorToleranceInPositionH,
+    /// The minor diameter tolerance of a bolt that a free page gives for a range and position.
+    MinorToleranceOnAFreePage,
 }
 
 impl Sought {
@@ -151,6 +191,29 @@ impl Sought {
             Self::InchSti => "inch STI thread",
             Self::MetricSti => "metric STI thread",
             Self::MetricStiLimits => "limits of a metric STI thread (no free source gives them)",
+            Self::ButtressDesignation => "buttress thread of that designation",
+            Self::ButtressInchThread => "inch buttress thread of the preferred list",
+            Self::ButtressMetricThread => "metric buttress thread of the series",
+            Self::MetricButtressLimits => {
+                "limits of a metric buttress thread (no free source gives them)"
+            }
+            Self::AcmeThread => "Acme thread of that diameter and pitch",
+            Self::AcmeDesignation => "Acme thread of that designation",
+            Self::ClassOfThread => "class of this thread",
+            Self::KnuckleThread => "knuckle thread of DIN 405",
+            Self::KnuckleDesignation => "knuckle thread of that designation",
+            Self::TrapezoidalDesignation => "trapezoidal thread of that designation",
+            Self::TrapezoidalPlanThread => "trapezoidal thread of ISO 2902's plan",
+            Self::Iso2902Pitch => "pitch of ISO 2902's list",
+            Self::Iso2903Grade => "tolerance grade of ISO 2903 (7, 8 or 9)",
+            Self::Iso2903DiameterRange => "diameter range of ISO 2903's tables",
+            Self::PitchToleranceOnAFreePage => {
+                "pitch diameter tolerance on any free page for this range, pitch and grade"
+            }
+            Self::MinorToleranceInPositionH => "minor diameter tolerance of the bolt in position H",
+            Self::MinorToleranceOnAFreePage => {
+                "minor diameter tolerance of the bolt on any free page for this range and position"
+            }
         }
     }
 }
@@ -188,6 +251,24 @@ pub enum Broken {
     ToleranceBelowAmountOff,
     /// A minor diameter tolerance would not be above zero.
     MinorToleranceNotPositive,
+    /// The threads per inch are not one of the handbook's preferred pitches.
+    TpiNotPreferred,
+    /// The pitch diameter tolerance would not be above zero.
+    PitchToleranceNotPositive,
+    /// The crest tolerance would not be above zero.
+    CrestToleranceNotPositive,
+    /// The allowance would not be above zero.
+    AllowanceNotPositive,
+    /// The pitch is too coarse for the diameter: the minor diameter would not be above zero (an inch thread).
+    PitchTooCoarseForDiameter,
+    /// The class is not one of the series.
+    ClassNotInSeries,
+    /// The centralizing classes begin at 1/2 in.
+    CentralizingBelowHalfInch,
+    /// The diameter is not a whole number of micrometres.
+    DiameterNotWholeMicrometres,
+    /// The diameter is outside the range the standard gives the class for.
+    DiameterOutsideClassRange,
 }
 
 impl Broken {
@@ -225,6 +306,23 @@ impl Broken {
             }
             Self::MinorToleranceNotPositive => {
                 "the minor diameter tolerance would not be above zero"
+            }
+            Self::TpiNotPreferred => {
+                "the threads per inch are not one of the handbook's preferred pitches (20, 16, 12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.25, 1)"
+            }
+            Self::PitchToleranceNotPositive => {
+                "the pitch diameter tolerance would not be above zero"
+            }
+            Self::CrestToleranceNotPositive => "the crest tolerance would not be above zero",
+            Self::AllowanceNotPositive => "the allowance would not be above zero",
+            Self::PitchTooCoarseForDiameter => "the pitch is too coarse for the diameter",
+            Self::ClassNotInSeries => "the class is not one of the series",
+            Self::CentralizingBelowHalfInch => "the centralizing classes begin at 1/2 in",
+            Self::DiameterNotWholeMicrometres => {
+                "the diameter is not a whole number of micrometres"
+            }
+            Self::DiameterOutsideClassRange => {
+                "the diameter is outside the range the standard gives the class for"
             }
         }
     }

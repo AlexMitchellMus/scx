@@ -173,9 +173,9 @@ blend_hollow.rs::an_inside_round_holds_the_wall_an_outer_round_runs_over#r13.8_r
 blend_hollow.rs::an_inside_round_holds_the_wall_an_outer_round_runs_over#r7_r7 built truth -
 blend_hollow.rs::an_inside_round_meeting_another_round_is_no_fill built truth -
 boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet built sampled owed=SideFaceTurn
-fillets/17346-convex-box-top-round-r5-over-r2-corners refused plan_trace_trace_too_tight
-fillets/17346-pocket-floor-round-r4-over-r2-corners refused plan_trace_trace_too_tight
-fillets/17346-pocket-floor-round-r5-over-r2-corners refused plan_trace_trace_too_tight
+fillets/17346-convex-box-top-round-r5-over-r2-corners built truth -
+fillets/17346-pocket-floor-round-r4-over-r2-corners built truth -
+fillets/17346-pocket-floor-round-r5-over-r2-corners built truth -
 issue_2656_blend_regressions.rs::ladder_012_variable_round_runs_on_into_the_upright_round built truth -
 issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round unsupported plan_trace_trace_folds
 issue_2656_blend_regressions.rs::rig_1207_round_runs_on_past_the_end_arc built truth -

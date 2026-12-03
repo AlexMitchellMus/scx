@@ -228,10 +228,10 @@ fn unified_beyond_the_tables() {
                     if let Ok(l2) = unified_limits(d * (1.0 + 1e-9), n, series, c) {
                         no_jump(&mut r, &ctx, &l.limits, &l2.limits, p);
                     }
-                    if c.side() == Side::External {
-                        if let Ok(li) = unified_limits(d, n, series, unified::Class::B3) {
-                            fits(&mut r, &ctx, &l.limits, &li.limits);
-                        }
+                    if c.side() == Side::External
+                        && let Ok(li) = unified_limits(d, n, series, unified::Class::B3)
+                    {
+                        fits(&mut r, &ctx, &l.limits, &li.limits);
                     }
                 }
             }
