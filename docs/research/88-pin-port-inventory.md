@@ -10626,3 +10626,48 @@ The merged vertex is up to half the zone from where a wall or a cap's profile pu
 | `LastTurn`, the rectangle's half | 0.16105M | 0.16123M | +0.112% |
 
 **Open.** PF707 as before.
+## PF761 as built (12-03)
+
+Builder PF761, branch `pf761`, on main a9e0d75c7. A slow-down found by PF611: a NURBS curve against a plane, cylinder or sphere (`scx-surface` `intersect/nurbs_curve.rs`) proves each span whose equation is zero within its bound (a *flat* span) to be within `tol` of the surface with the certified gap, which halves the span until an interval is under `tol` wide. On a large radius that is very many pieces: about 17 s for each of two Booleans of a ball r 1200.
+
+**Built.** `flat_within` reads the proof from the coefficients the equation already has, and the search (`prove_flat`) runs only where it does not decide. For a cylinder or sphere, at distance `d` from the axis line or the centre, the equation is `g = (d^2 - r^2) H^2`, `H` the weight.
+
+- **The bound.** A Bernstein form lies in the hull of its coefficients. With each coefficient's error added outward, `|g| <= m H^2` over the span, where `m` is the largest ratio of a `g` coefficient to the same `H^2` coefficient less its error (`certificate::max_ratio`). A span where a coefficient of `H^2` is not positive falls back. So `|d - r| = |d^2 - r^2| / (d + r) <= m / (r + sqrt(r^2 - m))`. The rounding of `r^2` and of the axes is added: `16 eps` of the span's reach and `r`.
+- **Clipped spans.** The net is that of the part read (`restrict`, its error carried), so the hull covers just that part.
+- **The surface's own ends.** A cylinder here is unbounded along its axis and a sphere whole. An overlap is clipped by the surface's extent afterwards, where it was before.
+- **Verdicts.** The bound proves only "within `tol`", for the search's own `tol`. Where it does not, the search decides, so nothing turns from within to not within. Planes keep the search.
+
+**Does it prove a span the search gave up on?** None found. A temporary build ran both on every flat span of the difftests:
+
+| Difftest | Cylinder, sphere spans | Proved by both | By the bound only | Plane spans (search, as before) |
+|---|---|---|---|---|
+| `t_booleans` | 233 | 233 | 0 | 5668 |
+| `t_fillets` | 0 | 0 | 0 | 169 |
+| `t_blend_replay` | 0 | 0 | 0 | 264 |
+| `t_offset_replay`, `t_slice` | 0 | 0 | 0 | 0 |
+
+In the random test: 3000 spans, 2462 proved by the bound, 0 of them not by the search. No case of the three corpora changed its status.
+
+**Tests** (`intersect/nurbs_curve/tests.rs`, 4). Spans just inside and just outside `tol`, on a cylinder and a sphere, rational and polynomial; a ruling, by its distance from the axis; what the coefficients do not bound is left to the search; 3000 random spans, never "within" where a dense sample is outside, and never a gain over the search. The pin has no test of this query.
+
+**Cost.** `instructions:u`, release, one core per process, main a9e0d75c7 against the branch.
+
+| Difftest | Main | Branch | Ratio |
+|---|---|---|---|
+| `t_booleans` (353 cases, net) | 6480.76G | 6476.17G | 0.9993 |
+| `t_fillets` (332 cases, net) | 2804.20G | 2804.24G | 1.0000 |
+| `t_blend_replay` (284 cases, net) | 555.163G | 555.162G | 1.0000 |
+| `t_offset_replay` | 139.0134G | 139.0134G | 1.0000 |
+| `t_slice` | 185.343G | 185.310G | 0.9998 |
+| `t_ssi` | 123.769G | 123.773G | 1.0000 |
+| `t_curve_surface` | 8.78341G | 8.78335G | 1.0000 |
+
+Cases that moved: `2552-thread-groove-cut-by-a-square-coil-in-a-bore` 6.66G to 2.56G (0.38), `3936-loft-join-circle-to-rectangle-on-a-cylinder` 0.418G to 0.187G (0.45), `3011-revolved-dome-1e-8-off-joined-to-its-mirror` 0.662G to 0.468G (0.71). No case rose by more than 0.0007G; the ratios over 1.01 are all on cases under 0.07G, within the process's own noise.
+
+PF611's target (the pin's #23785: the closed shell of the cut ball r 1200), the operation alone (the whole run less the run that only makes the body), test profile, one core, the PF611 branch with and without this change:
+
+| Case | Without | With | Ratio | Pin |
+|---|---|---|---|---|
+| shell of the cut ball, hole near the rim | 414.00G | 29.70G | 0.072 | 75.1G |
+
+**Checks.** fmt; clippy `-p scx-surface --all-targets -D warnings`; nextest scx-surface (740 passed, 3 skipped) and scx-boolean (569 passed, 11 skipped); the difftests above pass; xtask lint passed. No error type, setter or out-param added; no Owed tag.
