@@ -23,6 +23,7 @@
 //! counter-clockwise in uv.
 
 use core::f64::consts::TAU;
+use scx_brep::op::Cx;
 
 use scx_brep::{Document, EdgeId, FaceId, VertexId};
 use scx_curve::arcs::Arcs;
@@ -68,7 +69,9 @@ pub enum Bound {
 ///   (anything but a line along `u` or `v`, off a plane), or that lies on a pole.
 /// - [`Refusal::Resolution`] and the region's other refusals, as for [`sheet`].
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
-pub fn face(surface: &Surface, bound: &Bound, doc: &Document) -> Result<Made<FaceId>, MakeError> {
+pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<FaceId>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     if let Surface::Nurbs(n) = surface {
         return nurbs_face(surface, n, bound, *doc);
     }
@@ -77,7 +80,7 @@ pub fn face(surface: &Surface, bound: &Bound, doc: &Document) -> Result<Made<Fac
         Bound::Box(b) => in_box(surface, &shape, b, *doc),
         Bound::Region(r) => {
             if let Surface::Plane(p) = surface {
-                let made = sheet(core::slice::from_ref(r), p.frame(), doc)?;
+                let made = sheet(core::slice::from_ref(r), p.frame(), cx)?;
                 let face = made
                     .faces
                     .faces

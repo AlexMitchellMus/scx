@@ -11,6 +11,7 @@
 //!   reports whatever order the parts were found in.
 
 use core::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_num::budget::{Budget, Stop};
@@ -54,10 +55,91 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
+    /// the work the constructors inside charged: for a caller that meters its own budget across
+    /// several calls.
+    pub fn metered<R>(&mut self, budget: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        let settings = self.settings.with_budget(budget.remaining());
+        let before = self.scratch.charged();
+        let made = f(&mut Cx::new(
+            self.doc,
+            &settings,
+            &mut *self.scratch,
+            self.stop,
+            self.trace,
+        ));
+        let _ = budget.charge(self.scratch.charged().saturating_sub(before));
+        made
+    }
+
     /// A fresh budget of the settings' limit, for one operation.
     #[must_use]
     pub const fn budget(&self) -> Budget {
         self.settings.budget()
+    }
+}
+
+/// The owned pieces of a [`Cx`] for a caller with no settings, memo or cancellation of its own:
+/// the default settings, an empty scratch, a clear stop and no trace. [`PlainCx::cx`] lends the
+/// context over a document.
+#[derive(Debug, Default)]
+pub struct PlainCx {
+    settings: Settings,
+    scratch: Scratch,
+    stop: Stop,
+}
+
+impl PlainCx {
+    /// Fresh pieces.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fresh pieces whose settings carry a budget of `limit` units.
+    #[must_use]
+    pub fn with_budget(limit: u64) -> Self {
+        Self {
+            settings: Settings::new().with_budget(limit),
+            ..Self::default()
+        }
+    }
+
+    /// The work the constructors run through this context charged ([`Scratch::charged`]).
+    #[must_use]
+    pub const fn charged(&self) -> u64 {
+        self.scratch.charged()
+    }
+
+    /// The context over `doc`.
+    pub fn cx<'a>(&'a mut self, doc: &'a Document) -> Cx<'a> {
+        Cx::new(doc, &self.settings, &mut self.scratch, &self.stop, &NoTrace)
+    }
+
+    /// The context over `doc` that polls the caller's `stop` in place of its own.
+    pub fn cx_stopping<'a>(&'a mut self, doc: &'a Document, stop: &'a Stop) -> Cx<'a> {
+        Cx::new(doc, &self.settings, &mut self.scratch, stop, &NoTrace)
+    }
+
+    /// Runs `f` on a context over `doc` that polls the caller's `stop`, with a budget of what
+    /// `budget` has left, then charges `budget` the work done: for a caller that holds a
+    /// document, a budget and a stop and no context.
+    pub fn metered<R>(
+        budget: &mut Budget,
+        doc: &Document,
+        stop: &Stop,
+        f: impl FnOnce(&mut Cx<'_>) -> R,
+    ) -> R {
+        let mut own = Self::with_budget(budget.remaining());
+        let made = f(&mut Cx::new(
+            doc,
+            &own.settings,
+            &mut own.scratch,
+            stop,
+            &NoTrace,
+        ));
+        let _ = budget.charge(own.scratch.charged());
+        made
     }
 }
 
@@ -141,6 +223,8 @@ pub struct Scratch {
     pass: u64,
     /// The kept entries' [`Slot::bytes`], summed.
     bytes: usize,
+    /// Work the budgeted makers charged, summed ([`Scratch::charged`]).
+    charged: u64,
 }
 
 impl Default for Scratch {
@@ -156,6 +240,7 @@ impl core::fmt::Debug for Scratch {
             .field("bytes", &self.bytes)
             .field("pass", &self.pass)
             .field("limits", &self.limits)
+            .field("charged", &self.charged)
             .finish()
     }
 }
@@ -340,6 +425,18 @@ where
 }
 
 impl Scratch {
+    /// Adds `work` units to the sum of what budgeted constructors charged in this scratch.
+    pub fn note_charged(&mut self, work: u64) {
+        self.charged = self.charged.saturating_add(work);
+    }
+
+    /// The units the budgeted constructors run in this scratch charged: the work a caller that
+    /// meters its own budget adds to it after the call.
+    #[must_use]
+    pub const fn charged(&self) -> u64 {
+        self.charged
+    }
+
     /// An empty memo under [`Limits::DEFAULT`].
     #[must_use]
     pub fn new() -> Self {
@@ -354,6 +451,7 @@ impl Scratch {
             limits,
             pass: 0,
             bytes: 0,
+            charged: 0,
         }
     }
 
@@ -647,6 +745,45 @@ impl<C> Done<C> {
             report,
         }
     }
+}
+
+impl<C> Outcome for Done<C> {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
+}
+
+/// What every operation's result gives, whatever its family: the body, what changed and the
+/// body given up. One adapter for an app that chains results of every family; each family's
+/// own type keeps its typed records (roles, regions, open edges) and its report beside.
+///
+/// [`Outcome::changes`] is against the body the operation was given. A result that made its
+/// body from nothing (a maker, a loader) has no input, so every live entity in it is new:
+/// it gives [`Changes::made`], built when asked (72 S6). A result that holds its changes
+/// lends them, so asking costs nothing.
+///
+/// Object safe: an app may hold `&dyn Outcome` (or `Box<dyn Outcome>`, without
+/// [`Outcome::into_body`]).
+pub trait Outcome {
+    /// The body.
+    fn body(&self) -> &Brep;
+
+    /// What the operation changed in the body it was given: borrowed where the result holds
+    /// it, made ([`Changes::made`], every entity new) where the body was made from nothing.
+    fn changes(&self) -> Cow<'_, Changes>;
+
+    /// The body, given up.
+    fn into_body(self) -> Brep
+    where
+        Self: Sized;
 }
 
 #[cfg(test)]

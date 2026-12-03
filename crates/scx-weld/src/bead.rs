@@ -2,7 +2,7 @@
 //! The bead along one edge: a line between two planes swept here, any other joint (and legs
 //! that leave a toe obtuse) by toes along it ([`crate::foot`]).
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{Span, extrude};
@@ -14,9 +14,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, fmath};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use std::borrow::Cow;
 
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
+use crate::foot::Planar;
 use crate::room::{Strip, room};
+use crate::run::BeadRun;
 use crate::section::{Crown, Legs, Section};
 
 /// The bead has no items to skip: it is made whole or refused.
@@ -44,8 +47,9 @@ pub struct BeadFaces {
     pub crowns: Vec<FaceId>,
     /// The faces lying on the joint's first and second face, one per segment.
     pub sides: [Vec<FaceId>; 2],
-    /// The ends at the edge's start and at its end; `None` for a closed joint, a ring.
-    pub ends: Option<[FaceId; 2]>,
+    /// The square end caps, in order along the edge: each span's start and end (none for a
+    /// shaped end, where two spans meet across a closed joint's seam, or on a ring).
+    pub ends: Vec<FaceId>,
 }
 
 /// A bead body, its faces and its section.
@@ -60,6 +64,20 @@ pub struct Bead {
     pub section: Option<Section>,
 }
 
+impl Outcome for Bead {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
+}
+
 /// One of the joint's faces as the bead reads it.
 struct Side {
     face: FaceId,
@@ -71,7 +89,14 @@ struct Side {
 
 /// The bead filling the inside corner at `joint.edge` of `body` with `crown`, as a new body
 /// of its own: the section (the edge's point, the toes at the legs along each face, and the
-/// crown between them) swept along the whole edge. `body` is only read.
+/// crown between them) swept along the edge over `run`'s spans, each end square or shaped
+/// ([`BeadRun`]; [`BeadRun::whole`] for the whole edge, square). `body` is only read.
+///
+/// Spans and shaped ends are built by the toes along the joint ([`crate::foot`]), on a line
+/// between planes too, at the planar section's legs: a span is placed by arc length, a
+/// shaped end's zone is as long as the section is high (a taper) or reaches (a round), and
+/// over it the legs and the sagitta shrink to the end's point on the edge. A sagitta past
+/// its bound names its fit only where every span holds its shaped ends at it.
 ///
 /// # Errors
 ///
@@ -86,10 +111,17 @@ struct Side {
 ///   [`BeadRefusal::NoToe`], [`BeadRefusal::ToeOffFace`], [`BeadRefusal::BeadCutsFace`];
 ///   unsupported [`BeadUnsupported::CurvedJoint`] (legs not two distances),
 ///   [`BeadUnsupported::ArcOnSupport`], [`BeadUnsupported::FootNotConverged`],
-///   [`BeadUnsupported::NetPastCap`].
+///   [`BeadUnsupported::NetPastCap`]; with spans or shaped ends, refused
+///   [`BeadRefusal::SpanShort`] and [`BeadRefusal::EndCutsFace`].
 /// - [`BeadError::Exhausted`] (a unit per trim read) and [`BeadError::Stopped`].
 /// - A defect when the checked section is not built.
-pub fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead, BeadError> {
+pub fn bead(
+    body: &Brep,
+    joint: Joint,
+    crown: Crown,
+    run: &BeadRun,
+    cx: &mut Cx<'_>,
+) -> Result<Bead, BeadError> {
     let refused = |r| BeadError::Refused(r);
     let res = cx.doc.resolution();
     if body.resolution() != res {
@@ -110,7 +142,7 @@ pub fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead
             .uses()
             .all(|u| matches!(u.face().surface(), Surface::Plane(_)));
     let (Curve::Line(line), true) = (curve, straight) else {
-        return crate::foot::bead_along(body, joint, crown, cx);
+        return crate::foot::bead_along(body, joint, crown, run, Planar::No, cx);
     };
     let start = line.point(interval.min());
     let (len, along) = (line.point(interval.max()) - start)
@@ -179,10 +211,27 @@ pub fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead
         Err(BeadError::Unsupported(BeadUnsupported::ObtuseToe { .. }))
             if matches!(joint.legs, Legs::Distances(_)) =>
         {
-            return crate::foot::bead_along(body, joint, crown, cx);
+            return crate::foot::bead_along(body, joint, crown, run, Planar::No, cx);
+        }
+        // spans or shaped ends: the foot blend's build, the planar section's legs and its
+        // refusal, which names a fit only where the spans hold their ends at it
+        Err(e @ BeadError::Refused(BeadRefusal::BeadCutsFace { .. })) if !run.is_whole() => {
+            let legs = Section::new(joint.legs, wedge, Crown::Flat, zone)?.legs();
+            let joint = Joint {
+                legs: Legs::Distances(legs),
+                ..joint
+            };
+            return crate::foot::bead_along(body, joint, crown, run, Planar::Refused(e), cx);
         }
         made => made?,
     };
+    if !run.is_whole() {
+        let joint = Joint {
+            legs: Legs::Distances(section.legs()),
+            ..joint
+        };
+        return crate::foot::bead_along(body, joint, crown, run, Planar::Fits, cx);
+    }
     let legs = section.legs();
     for (side, leg) in [&first, &second].into_iter().zip(legs) {
         cx.stop.check()?;
@@ -216,7 +265,7 @@ fn build(
     along: Vec3,
     [first, second]: [&Side; 2],
     len: f64,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Bead, BeadError> {
     let defect = BeadError::Defect;
@@ -268,7 +317,7 @@ fn build(
         &region,
         &frame,
         Span::new(Length::ZERO, Length::from_mm(len)),
-        cx.doc,
+        cx,
     )
     .map_err(|e| defect(BeadDefect::Build(e)))?;
     let walls = made.faces.walls.first();
@@ -279,7 +328,7 @@ fn build(
     let faces = BeadFaces {
         crowns: vec![cr],
         sides: [vec![s1], vec![s2]],
-        ends: Some([made.faces.start, made.faces.end]),
+        ends: vec![made.faces.start, made.faces.end],
     };
     Ok(Bead {
         done: Done::new(made.body, Changes::default(), Report::empty(budget.used())),

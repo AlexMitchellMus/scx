@@ -25,9 +25,10 @@
 //!   ([`Changes::then`]): a selection's changes are against operand 0, operand `k`'s
 //!   entities named as operand `k`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, Draft, Operand, RegionId};
 
 use crate::boolean::{Meet, NoItems, meet, same_document};
@@ -96,6 +97,20 @@ pub struct Cells {
     pub done: Done<NoItems>,
     /// The cell each region of the body is; the outside is in none.
     pub regions: BTreeMap<RegionId, Membership>,
+}
+
+impl Outcome for Cells {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// A cell is solid in the walls body when it lies in some operand.

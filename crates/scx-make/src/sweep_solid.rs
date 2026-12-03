@@ -23,10 +23,13 @@
 //! axis, from the regions its sections sweep in the plane (the `sweep_turn` module).
 
 use core::fmt;
+use std::borrow::Cow;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, FinishCause, TransformError};
+use scx_brep::op::{Cx, Outcome};
+use scx_brep::{
+    Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId, FinishCause, TransformError,
+};
 use scx_curve::Curve;
 use scx_hlr::{HlrError, Lean, sweep_rim};
 use scx_num::error::ErrorKind;
@@ -125,6 +128,21 @@ pub struct Swept {
     pub route: Route,
     /// The number of solids united with the body.
     pub pieces: usize,
+}
+
+impl Outcome for Swept {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// Why the input is wrong.
@@ -656,20 +674,20 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
     let route = if let Some((_, q)) = quadric {
         pieces.push(moved(body, &Affine::translation(v), doc)?);
         for (face, _) in &planar {
-            pieces.extend(prism(*face, v, doc)?);
+            pieces.extend(prism(*face, v, cx)?);
         }
         let plane = q.diametral(v).ok_or(SweepSolidError::Defect {
             why: "the quadric has no diametral plane across the motion",
         })?;
         let cut = section(body, &Surface::Plane(Plane::new(plane)), cx)?;
         for face in cut.body.faces() {
-            pieces.extend(prism(face, v, doc)?);
+            pieces.extend(prism(face, v, cx)?);
         }
         Route::Quadric
     } else {
         for (face, leads) in &planar {
             if *leads {
-                pieces.extend(prism(*face, v, doc)?);
+                pieces.extend(prism(*face, v, cx)?);
             }
         }
         Route::Planar
@@ -727,7 +745,8 @@ pub(crate) fn moved(body: &Brep, a: &Affine, doc: Document) -> Result<Brep, Swee
 /// (turned to lean with `v`) to the height of `v` across it, then sheared so the extrusion
 /// runs along `v`. `None` when `v` crosses the face's plane by no more than the resolution:
 /// such a prism has no thickness to add.
-fn prism(face: Face<'_>, v: Vec3, doc: Document) -> Result<Option<Brep>, SweepSolidError> {
+fn prism(face: Face<'_>, v: Vec3, cx: &mut Cx<'_>) -> Result<Option<Brep>, SweepSolidError> {
+    let doc = *cx.doc;
     let Surface::Plane(plane) = face.surface() else {
         return Err(SweepSolidError::Defect {
             why: "a prism's base is not planar",
@@ -752,7 +771,7 @@ fn prism(face: Face<'_>, v: Vec3, doc: Document) -> Result<Option<Brep>, SweepSo
         &region,
         &frame,
         Span::new(Length::from_mm(0.0), Length::from_mm(h)),
-        &doc,
+        cx,
     )?;
     // p -> p + ((p - o).z / h) w, which keeps the base and takes its height along z to v.
     let w = v - z * h;

@@ -194,8 +194,10 @@ tags! {
         MorphFit = 48, "morph_fit";
         FootNet = 50, "foot_net";
         ColumnRise = 51, "column_rise";
+        CrestMarch = 52, "crest_march";
         FacesJoint = 54, "faces_joint";
         TrimShape = 56, "trim_shape";
+        FootRamp = 62, "foot_ramp";
     }
 }
 
@@ -389,8 +391,10 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MorphFit => OwedKind::MorphFit,
                 Owed::FootNet => OwedKind::FootNet,
                 Owed::ColumnRise => OwedKind::ColumnRise,
+                Owed::CrestMarch => OwedKind::CrestMarch,
                 Owed::FacesJoint => OwedKind::FacesJoint,
                 Owed::TrimShape => OwedKind::TrimShape,
+                Owed::FootRamp => OwedKind::FootRamp,
             });
         }
     }
@@ -642,8 +646,10 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MorphFit => Owed::MorphFit,
                 OwedKind::FootNet => Owed::FootNet,
                 OwedKind::ColumnRise => Owed::ColumnRise,
+                OwedKind::CrestMarch => Owed::CrestMarch,
                 OwedKind::FacesJoint => Owed::FacesJoint,
                 OwedKind::TrimShape => Owed::TrimShape,
+                OwedKind::FootRamp => Owed::FootRamp,
             },
         },
     };

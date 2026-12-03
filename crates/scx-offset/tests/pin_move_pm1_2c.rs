@@ -21,6 +21,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -85,15 +86,24 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(f: &Frame, s: [f64; 3]) -> Brep {
-    scx_make::block(f, [mm(s[0]), mm(s[1]), mm(s[2])], &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        f,
+        [mm(s[0]), mm(s[1]), mm(s[2])],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&up(o), mm(r), mm(h), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &up(o),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
@@ -193,9 +203,13 @@ fn a_turned_narrow_pad_stays_solid_when_shelled() {
 
 /// The ball of radius `big` about the origin cut flat at `h`, the flat's rim rounded `r`.
 fn rounded_ball(big: f64, h: f64, r: f64) -> Brep {
-    let ball = scx_make::sphere(&Frame::WORLD, mm(big), &Document::default())
-        .unwrap()
-        .body;
+    let ball = scx_make::sphere(
+        &Frame::WORLD,
+        mm(big),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     let side = 3.0 * big;
     let above = block(&up([-side / 2.0, -side / 2.0, h]), [side, side, 2.0 * big]);
     let cut = op(&ball, &above, BooleanOp::Subtract);

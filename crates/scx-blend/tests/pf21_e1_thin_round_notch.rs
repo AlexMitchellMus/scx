@@ -17,6 +17,7 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -89,7 +90,7 @@ fn rounded_half_torus() -> Brep {
         &region,
         &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
         scx_make::Turn::Full,
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body
@@ -146,7 +147,7 @@ fn a_notch_through_a_thin_round_on_a_large_half_torus_is_cut() {
         &frame([BIG + TUBE, 0.0, -0.1], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         mm(R),
         mm(0.35),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;

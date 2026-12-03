@@ -24,6 +24,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -69,9 +70,14 @@ fn prism() -> Brep {
         })
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(H)), &doc)
-        .unwrap()
-        .body
+    extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(H)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 /// The top rim's edges: the curves at `z = H`.

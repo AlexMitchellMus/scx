@@ -12,6 +12,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -75,7 +76,12 @@ fn volume_of(b: &Brep) -> f64 {
 }
 
 fn cube() -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&Frame::WORLD, [mm(10.0); 3], &Document::default()).unwrap()
+    scx_make::block(
+        &Frame::WORLD,
+        [mm(10.0); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
 }
 
 /// A cube's top 5 up is a 10 x 10 square at z = 15, the offset of the top, its four corners
@@ -133,7 +139,13 @@ fn planes_move_and_sharp_edges_come_apart() {
 /// axis: refused, naming the radius.
 #[test]
 fn a_cylinder_side_changes_radius() {
-    let c = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &Document::default()).unwrap();
+    let c = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let wall = c.faces.wall;
     let out = run(&c.body, &[(wall, 2.0)]).unwrap();
     assert!(rel(area_of(&out.done.body), 2.0 * PI * 12.0 * 20.0) < 1e-9);
@@ -178,7 +190,12 @@ fn a_cylinder_side_changes_radius() {
 /// its centre: refused.
 #[test]
 fn a_ball_closes_and_is_refused_at_its_centre() {
-    let s = scx_make::sphere(&Frame::WORLD, mm(10.0), &Document::default()).unwrap();
+    let s = scx_make::sphere(
+        &Frame::WORLD,
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let out = run(&s.body, &[(s.faces.face, 2.0)]).unwrap();
     assert!(out.closed, "the offset ball closes into a solid");
     assert_eq!(out.done.body.edges().len(), s.body.edges().len());
@@ -242,7 +259,13 @@ fn with_tilted_rim(body: &Brep, face: FaceId, angle: f64) -> Brep {
 #[test]
 fn an_edge_whose_image_is_no_circle_is_refused_by_name() {
     let doc = Document::default();
-    let cyl = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &doc).unwrap();
+    let cyl = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     let bent = with_tilted_rim(&cyl.body, cyl.faces.wall, 1e-7);
     let Err(OffsetSheetsError::Edge { face, why, .. }) = run(&bent, &[(cyl.faces.wall, 1.0)])
     else {
@@ -257,7 +280,13 @@ fn an_edge_whose_image_is_no_circle_is_refused_by_name() {
         }
     );
 
-    let cone = scx_make::cone(&Frame::WORLD, [mm(10.0), mm(5.0)], mm(20.0), &doc).unwrap();
+    let cone = scx_make::cone(
+        &Frame::WORLD,
+        [mm(10.0), mm(5.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     let bent = with_tilted_rim(&cone.body, cone.faces.wall, 1e-7);
     let Err(OffsetSheetsError::Edge { why, .. }) = run(&bent, &[(cone.faces.wall, 1.0)]) else {
         panic!("a tilted rim has no circle image");
@@ -312,7 +341,7 @@ fn a_cone_wall_moves_to_the_closed_form_frustum() {
         &Frame::WORLD,
         [mm(2.0), mm(6.0)],
         mm(8.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let slant = 80.0_f64.sqrt();
@@ -344,7 +373,13 @@ fn a_cone_wall_moves_to_the_closed_form_frustum() {
 /// torus of tube radius 4: area 4 pi^2 R r', volume 2 pi^2 R r'^2.
 #[test]
 fn a_torus_closes_on_its_seams_with_the_new_tube() {
-    let t = scx_make::torus(&Frame::WORLD, mm(10.0), mm(3.0), &Document::default()).unwrap();
+    let t = scx_make::torus(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(3.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let out = run(&t.body, &[(t.faces.face, 1.0)]).unwrap();
     assert!(out.closed);
     assert_eq!(out.done.body.edges().len(), t.body.edges().len());
@@ -364,7 +399,12 @@ fn a_defined_offset_is_refused_by_name() {
         Surface::Nurbs(n) => n.domain(),
         _ => unreachable!(),
     };
-    let made = scx_make::face(&s, &scx_make::Bound::Box(dom), &Document::default()).unwrap();
+    let made = scx_make::face(
+        &s,
+        &scx_make::Bound::Box(dom),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let e = run(&made.body, &[(made.faces, 1.0)]).unwrap_err();
     assert!(matches!(
         e,

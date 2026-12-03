@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The exact case: lines and arcs that lie in one plane (module docs of [`super`]).
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
+use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -27,8 +28,9 @@ pub(super) fn ruled(
     a: &RuledSide,
     b: &RuledSide,
     join: Join,
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<Made<FaceId>>, RuledError> {
+    let doc = *cx.doc;
     if !lines_or_arcs(a, b) {
         return Ok(None);
     }
@@ -126,7 +128,7 @@ pub(super) fn ruled(
     let Ok(region) = Region::new(loop_, Vec::new(), doc.resolution()) else {
         return Ok(None);
     };
-    let made = match sheet(core::slice::from_ref(&region), &frame, &doc) {
+    let made = match sheet(core::slice::from_ref(&region), &frame, cx) {
         Ok(m) => m,
         Err(MakeError::Refused(_) | MakeError::Unsupported(_)) => return Ok(None),
         Err(e) => return Err(e.into()),

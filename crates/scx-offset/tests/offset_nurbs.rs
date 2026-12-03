@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
@@ -113,7 +114,12 @@ fn nurbs_image(b: &Brep, faces: &[FaceId]) -> Brep {
 /// A cube of side `a` whose top, bottom and two opposite sides are NURBS images (every
 /// vertex keeps one analytic side), and its six faces.
 fn block_image(a: f64) -> (Brep, Vec<FaceId>) {
-    let m = scx_make::block(&plain(), [mm(a), mm(a), mm(a)], &doc()).unwrap();
+    let m = scx_make::block(
+        &plain(),
+        [mm(a), mm(a), mm(a)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let mut f = vec![m.faces.bottom, m.faces.top];
     f.extend(m.faces.sides);
     let b = nurbs_image(&m.body, &[f[0], f[1], f[2], f[4]]);
@@ -146,7 +152,12 @@ fn a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain() {
 fn an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d() {
     // Every face a NURBS image: each new vertex is where a traced (NURBS) edge meets a third
     // NURBS net, a NURBS curve against a NURBS surface (searched since 80 BO23g).
-    let m = scx_make::block(&plain(), [mm(10.0), mm(10.0), mm(10.0)], &doc()).unwrap();
+    let m = scx_make::block(
+        &plain(),
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let mut f = vec![m.faces.bottom, m.faces.top];
     f.extend(m.faces.sides);
     let b = nurbs_image(&m.body, &f);
@@ -176,7 +187,13 @@ fn segment_prism(half: f64, ds: &[f64]) {
         Segment::line(p(-c, h), p(c, h)),
     ];
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
-    let made = scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(8.0)), &doc()).unwrap();
+    let made = scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(8.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let mut faces = vec![made.faces.start, made.faces.end];
     faces.extend(made.faces.walls[0].iter().copied());
     let wall = made.faces.walls[0][0];

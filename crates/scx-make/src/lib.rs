@@ -38,7 +38,10 @@ mod extrude;
 mod face;
 mod face_nurbs;
 // MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
+use scx_brep::op::Outcome;
+use scx_brep::{Brep, Changes};
 use scx_surface::frames;
+use std::borrow::Cow;
 pub mod loft;
 mod nurbs_form;
 mod nurbs_solid;
@@ -76,11 +79,13 @@ pub use frames::{
 };
 pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
-    AcrossFace, CoonsFaces, CurvatureJump, CurvedFaces, G1_ANGLE, GordonFaces, GordonFit,
-    HeldGordonFaces, HeldLoftFaces, InnerJoin, LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MIN_CURVES,
-    MIN_SIDES, NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide,
-    PatchUnsupported, Tangency, TangentFaces, chain_side, coons, coons_chamfer, gordon,
-    gordon_across, loft_curves, loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent,
+    AcrossFace, CORNER_TOLERANCE, CoonsCurve, CoonsData, CoonsFaces, Corners, CurvatureJump,
+    CurvedFaces, G1_ANGLE, GordonFaces, GordonFit, HeldGordonFaces, HeldLoftFaces, InnerJoin,
+    LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MIN_CURVES, MIN_SIDES, NSidedFaces, Neighbour,
+    OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, TWIST_TOLERANCE, Tangency,
+    TangentFaces, chain_side, coons, coons_bicubic, coons_chamfer, cross_derivative,
+    fit_cross_ends, gordon, gordon_across, loft_curves, loft_curves_across, n_sided,
+    n_sided_curvature, n_sided_tangent,
 };
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
@@ -97,7 +102,8 @@ pub use sheet_blend::{
 };
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
-    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, spline_body,
+    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, SplinePcurve,
+    spline_body,
 };
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
@@ -109,8 +115,6 @@ pub use sweep_solid::{
 };
 pub use torus::{TorusFaces, torus};
 
-use scx_brep::Brep;
-
 /// A body just made, with its faces by role.
 ///
 /// `R` is the constructor's record ([`BlockFaces`] for [`block`]). A new body has no inputs,
@@ -121,4 +125,19 @@ pub struct Made<R> {
     pub body: Brep,
     /// Its faces, by role.
     pub faces: R,
+}
+
+impl<R> Outcome for Made<R> {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }

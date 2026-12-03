@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The Coons patch of four curves and its net (module docs of `patch`).
 
-use scx_brep::Document;
+use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -28,13 +28,22 @@ use crate::face::{Bound, face};
 /// blended weights are not all positive; [`PatchError::Compatible`] where the forms cannot be
 /// made compatible exactly; [`PatchError::Exhausted`] and [`PatchError::Stopped`] from the
 /// certificates; [`PatchError::Make`] where the face's constructor refuses.
-pub fn coons(
+pub fn coons(sides: &[PatchSide; 4], cx: &mut Cx<'_>) -> Result<Made<CoonsFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = coons_within(sides, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`coons`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn coons_within(
     sides: &[PatchSide; 4],
-    doc: &Document,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<Made<CoonsFaces>, PatchError> {
-    patch(sides, None, *doc, budget, stop)
+    let stop = cx.stop;
+    patch(sides, None, cx, budget, stop)
 }
 
 /// A chamfer's Coons patch of the four `sides` (the pin's `coons_chamfer`, its Mixed
@@ -52,21 +61,35 @@ pub fn coons(
 pub fn coons_chamfer(
     sides: &[PatchSide; 4],
     wall: Length,
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<CoonsFaces>, PatchError> {
-    patch(sides, Some(wall.mm()), *doc, budget, stop)
+    let mut budget = cx.budget();
+    let made = coons_chamfer_within(sides, wall, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`coons_chamfer`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn coons_chamfer_within(
+    sides: &[PatchSide; 4],
+    wall: Length,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<CoonsFaces>, PatchError> {
+    let stop = cx.stop;
+    patch(sides, Some(wall.mm()), cx, budget, stop)
 }
 
 /// [`coons`], or [`coons_chamfer`] with its wall's tolerance.
 fn patch(
     sides: &[PatchSide; 4],
     wall: Option<f64>,
-    doc: Document,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<CoonsFaces>, PatchError> {
+    let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
     let work = looped(sides, zone)?;
     let [s0, s1, s2, s3] = work.as_slice() else {
@@ -109,7 +132,7 @@ fn patch(
     }
     let sides: [_; 4] = bounds.try_into().map_err(|_| defect("four certificates"))?;
     let domain = surface.domain();
-    let made = face(&held(surface), &Bound::Box(domain), &doc)?;
+    let made = face(&held(surface), &Bound::Box(domain), cx)?;
     Ok(Made {
         body: made.body,
         faces: CoonsFaces {

@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
@@ -138,7 +139,13 @@ fn mirrored(l: &[Seg]) -> Vec<Seg> {
 }
 
 fn make(loops: &[Vec<Seg>], frame: &Frame, turn: Turn) -> (Brep, RevolveFaces) {
-    let m = revolve(&region(loops), frame, turn, &Document::default()).unwrap();
+    let m = revolve(
+        &region(loops),
+        frame,
+        turn,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     (m.body, m.faces)
 }
 
@@ -542,7 +549,7 @@ fn a_sheet_has_the_walls_alone() {
             &region(core::slice::from_ref(&p)),
             &tilted(),
             t,
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
         assert_eq!(m.body.faces().len(), 4);
@@ -562,7 +569,12 @@ fn a_sheet_has_the_walls_alone() {
 #[test]
 fn a_profile_across_the_axis_is_refused() {
     let p = polygon(&[[-1.0, 0.0], [5.0, 0.0], [5.0, 4.0], [-1.0, 4.0]]);
-    let r = revolve(&region(&[p]), &plain(), Turn::Full, &Document::default());
+    let r = revolve(
+        &region(&[p]),
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    );
     assert!(
         matches!(r, Err(MakeError::Refused(Refusal::CrossesAxis { .. }))),
         "{r:?}"
@@ -572,7 +584,12 @@ fn a_profile_across_the_axis_is_refused() {
         arc([1.0, 0.0], [1.0, 2.0], [1.0, -2.0], true),
         ln([1.0, -2.0], [1.0, 2.0]),
     ];
-    let r = revolve(&region(&[p]), &plain(), Turn::Full, &Document::default());
+    let r = revolve(
+        &region(&[p]),
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    );
     assert!(
         matches!(r, Err(MakeError::Refused(Refusal::CrossesAxis { .. }))),
         "{r:?}"
@@ -657,7 +674,7 @@ fn turns_that_are_not_partial_turns_are_refused() {
             &reg,
             &plain(),
             Turn::Partial { from, to },
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         );
         assert!(
             matches!(r, Err(MakeError::Refused(Refusal::Turn { .. }))),

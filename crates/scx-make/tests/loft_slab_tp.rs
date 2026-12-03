@@ -17,6 +17,7 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{Loft, Section, loft};
@@ -70,9 +71,7 @@ fn carved_top() -> (Brep, Vec<scx_brep::FaceId>) {
     let m = loft(
         &sections,
         &Loft::new(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     (m.body, m.faces.walls)

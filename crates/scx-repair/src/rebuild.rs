@@ -37,6 +37,7 @@
 //! The rebuild retries nothing and widens no tolerance: one candidate list, one
 //! certificate each, at one tolerance.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
@@ -64,6 +65,20 @@ pub struct Rebuild {
     pub done: Done<RebuildCause>,
     /// Each item's verdict, in item order.
     pub faces: Vec<FaceRebuild>,
+}
+
+impl scx_brep::op::Outcome for Rebuild {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// One NURBS face's verdict.

@@ -10,6 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -91,7 +92,12 @@ fn all(faces: &[FaceId], d: f64) -> Vec<(FaceId, f64)> {
 }
 
 fn block(a: f64, b: f64, c: f64) -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&plain(), [mm(a), mm(b), mm(c)], &doc()).unwrap()
+    scx_make::block(
+        &plain(),
+        [mm(a), mm(b), mm(c)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 fn block_faces(m: &scx_make::Made<scx_make::BlockFaces>) -> Vec<FaceId> {
@@ -148,7 +154,8 @@ fn an_inward_offset_past_half_the_least_width_collapses() {
 
 #[test]
 fn a_cylinder_offset_by_d() {
-    let m = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let m =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let faces = [m.faces.bottom, m.faces.top, m.faces.wall];
     for d in [1.0, -2.0] {
         offset(
@@ -190,7 +197,13 @@ fn a_non_convex_prism_offset_by_d_extends_every_corner() {
         })
         .collect();
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
-    let made = scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(8.0)), &doc()).unwrap();
+    let made = scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(8.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let mut faces = vec![made.faces.start, made.faces.end];
     faces.extend(made.faces.walls[0].iter().copied());
     for d in [1.0, -2.0] {
@@ -201,7 +214,7 @@ fn a_non_convex_prism_offset_by_d_extends_every_corner() {
 
 #[test]
 fn a_sphere_past_its_radius_collapses_and_grows_past_its_seam() {
-    let m = scx_make::sphere(&plain(), mm(10.0), &doc()).unwrap();
+    let m = scx_make::sphere(&plain(), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     // Offset to its centre the ball leaves no solid (80 `OF10`): the erosion is a point.
     match off(&m.body, &[(m.faces.face, -10.0)]) {
         Err(OffsetError::Collapses { short: 0.0 }) => {}

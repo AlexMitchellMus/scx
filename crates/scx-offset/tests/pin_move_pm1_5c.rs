@@ -20,7 +20,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -77,15 +77,24 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&up(o), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
-    scx_make::cylinder(&up(o), mm(r), mm(h), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &up(o),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
@@ -111,9 +120,13 @@ fn flat_at(b: &Brep, z: f64) -> FaceId {
 /// The napkin ring: the ball of radius 5 about the origin less the cylinder of radius 3
 /// along z.
 fn napkin_ring() -> Brep {
-    let ball = scx_make::sphere(&Frame::WORLD, mm(5.0), &Document::default())
-        .unwrap()
-        .body;
+    let ball = scx_make::sphere(
+        &Frame::WORLD,
+        mm(5.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     op(
         &ball,
         &cylinder([0.0, 0.0, -6.0], 3.0, 12.0),

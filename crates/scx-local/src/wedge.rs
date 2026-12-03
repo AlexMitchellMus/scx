@@ -335,7 +335,7 @@ pub(crate) fn heal_by_wedge(
         return Ok(None);
     };
     let ring_list: Vec<&Vec<usize>> = rings.iter().map(|(_, r)| r).collect();
-    let Ok(made) = scx_make::polyhedron(&pts, &ring_list, cx.doc) else {
+    let Ok(made) = scx_make::polyhedron(&pts, &ring_list, cx) else {
         return Ok(None);
     };
     // The wedge's faces lie on the neighbours' planes: their pieces are those neighbours.

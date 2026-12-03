@@ -16,6 +16,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Entity};
@@ -62,24 +63,11 @@ fn circle(r: f64) -> Vec<Segment> {
 }
 
 fn made(sections: &[Section], how: &Loft) -> scx_make::Made<LoftFaces> {
-    loft(
-        sections,
-        how,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
+    loft(sections, how, &mut PlainCx::new().cx(&Document::default())).unwrap()
 }
 
 fn refused(sections: &[Section], how: &Loft) -> LoftError {
-    match loft(
-        sections,
-        how,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    ) {
+    match loft(sections, how, &mut PlainCx::new().cx(&Document::default())) {
         Err(MakeError::Loft(e)) => e,
         other => panic!("not a loft error: {other:?}"),
     }
@@ -487,9 +475,7 @@ fn guided(rails: Vec<NurbsCurve<3>>, tol: f64) -> scx_make::Made<LoftFaces> {
         &Loft::new(),
         &Corners { rails },
         Accuracy::new(Length::from_mm(tol)).unwrap(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
 }
@@ -610,9 +596,7 @@ fn a_guided_tolerance_below_the_resolution_is_refused() {
         &Loft::new(),
         &Corners { rails: vec![line] },
         Accuracy::new(Length::from_mm(res / 2.0)).unwrap(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     );
     assert!(
         matches!(
@@ -848,7 +832,7 @@ fn a_hull_loft_refuses_a_free_form_segment() {
             Section::new(level(0.0), arched(1.0)),
             Section::new(level(3.0), arched(1.0)),
         ],
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap_err();
     assert_eq!(

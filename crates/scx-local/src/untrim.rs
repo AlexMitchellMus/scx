@@ -26,10 +26,11 @@
 //!
 //! [`remove_faces`]: crate::remove_faces
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId};
+use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId};
 use scx_make::{Bound, MakeError, face};
 use scx_num::extent2d::Extent2d;
 use scx_surface::Surface;
@@ -100,6 +101,20 @@ pub struct Untrimmed {
     pub kept: Vec<LoopId>,
     /// Whether the face was a solid's and was copied out as a sheet.
     pub copied_out: bool,
+}
+
+impl Outcome for Untrimmed {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// `face` of `body` untrimmed as `what` says, built in `body.edit()`.
@@ -245,9 +260,9 @@ pub fn untrim(
 fn face_on(
     surface: &Surface,
     natural: Extent2d,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<(Brep, FaceId), LocalError> {
-    match face(surface, &Bound::Box(natural), cx.doc) {
+    match face(surface, &Bound::Box(natural), cx) {
         Ok(made) => Ok((made.body, made.faces)),
         Err(e @ (MakeError::Refused(_) | MakeError::Unsupported(_))) => {
             Err(LocalError::Unsupported(LocalCause::Boundary(e)))

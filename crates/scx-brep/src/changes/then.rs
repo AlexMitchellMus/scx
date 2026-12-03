@@ -67,7 +67,7 @@ impl Changes {
 }
 
 /// What the first edit made and merged, across the kinds, for resolving the next's origins.
-struct First {
+pub(super) struct First {
     made: BTreeMap<Entity, Vec<Origin>>,
     /// Each survivor's holdings beyond itself: the entities it absorbed, then what the new
     /// entities it took in came from (`Log`'s `held` as the edit finished).
@@ -75,7 +75,7 @@ struct First {
 }
 
 impl First {
-    fn of(c: &Changes) -> Self {
+    pub(super) fn of(c: &Changes) -> Self {
         fn kind<I: Tracked>(
             k: &EntityChanges<I>,
             made: &mut BTreeMap<Entity, Vec<Origin>>,
@@ -103,7 +103,7 @@ impl First {
     /// An entity of the first edit's result, in the first body's terms: a new one its
     /// origins; a kept one itself and all it took in, the entities it absorbed among them,
     /// as `Log::resolve` reads it within one edit.
-    fn own(&self, e: Entity) -> Vec<Origin> {
+    pub(super) fn own(&self, e: Entity) -> Vec<Origin> {
         if let Some(o) = self.made.get(&e) {
             o.clone()
         } else {
@@ -134,7 +134,7 @@ impl First {
 }
 
 /// Where an entity went in one edit: `None` gone, else its heir (itself if it stayed).
-fn fate<I: Tracked>(c: &EntityChanges<I>) -> BTreeMap<I, Option<I>> {
+pub(super) fn fate<I: Tracked>(c: &EntityChanges<I>) -> BTreeMap<I, Option<I>> {
     let mut to: BTreeMap<I, Option<I>> = c.removed.iter().map(|&r| (r, None)).collect();
     for m in &c.merged {
         for &a in &m.absorbed {
