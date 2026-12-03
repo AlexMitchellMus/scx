@@ -882,7 +882,7 @@ impl fmt::Display for SizeError {
                 )
             }
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
-            Self::LawNotOnEdge { from, .. } => write!(
+            Self::LawNotOnEdge { .. } => write!(
                 f,
                 "the size law's vertex is not an end of the edge (or the edge \
                  is closed)"
