@@ -260,45 +260,51 @@ fn analytic(
     if !across.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
-    let chain = match scx_local::blend::identify(body, f, cx) {
-        Ok(Recognised::Found(chain)) => chain,
-        Ok(_) => return Ok(None),
-        Err(e) => return Err(OffsetError::Local(e)),
-    };
-    debug_assert!(matches!(
-        chain.how(),
-        Identified::ByPredicate | Identified::Certified
-    ));
-    let rounds = chain
-        .kinds()
-        .iter()
-        .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
-    let alone = chain.faces() == [f];
-    if !rounds
-        || !(alone || moves == Moves::Turned)
-        || chain
-            .faces()
-            .iter()
-            .any(|g| *g != f && asked.contains_key(g))
-    {
-        return Err(unsupported(f, BlendWhy::Chain));
-    }
-    if !alone {
-        across.retain(|g| !chain.faces().contains(g));
-        let stays = across.iter().find(|g| !asked.contains_key(g));
-        let turns = |g: &FaceId| {
-            let near: BTreeSet<FaceId> = body
-                .face(*g)
-                .into_iter()
-                .flat_map(scx_brep::Face::uses)
-                .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-                .collect();
-            stays.is_some_and(|s| near.contains(s)) && near.iter().any(|n| asked.contains_key(n))
+    // A round of a chain read from another of its rounds is proved already.
+    if linked.contains(&f) {
+        across.retain(|g| !linked.contains(g));
+    } else {
+        let chain = match scx_local::blend::identify(body, f, cx) {
+            Ok(Recognised::Found(chain)) => chain,
+            Ok(_) => return Ok(None),
+            Err(e) => return Err(OffsetError::Local(e)),
         };
-        if !chain.faces().iter().all(turns) {
+        debug_assert!(matches!(
+            chain.how(),
+            Identified::ByPredicate | Identified::Certified
+        ));
+        let rounds = chain
+            .kinds()
+            .iter()
+            .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
+        let alone = chain.faces() == [f];
+        if !rounds
+            || !(alone || moves == Moves::Turned)
+            || chain
+                .faces()
+                .iter()
+                .any(|g| *g != f && asked.contains_key(g))
+        {
             return Err(unsupported(f, BlendWhy::Chain));
         }
-        linked.extend(chain.faces());
+        if !alone {
+            across.retain(|g| !chain.faces().contains(g));
+            let stays = across.iter().find(|g| !asked.contains_key(g));
+            let turns = |g: &FaceId| {
+                let near: BTreeSet<FaceId> = body
+                    .face(*g)
+                    .into_iter()
+                    .flat_map(scx_brep::Face::uses)
+                    .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+                    .collect();
+                stays.is_some_and(|s| near.contains(s))
+                    && near.iter().any(|n| asked.contains_key(n))
+            };
+            if !chain.faces().iter().all(turns) {
+                return Err(unsupported(f, BlendWhy::Chain));
+            }
+            linked.extend(chain.faces());
+        }
     }
     let mut it = across.iter().copied();
     let (Some(s1), Some(s2), None) = (it.next(), it.next(), it.next()) else {

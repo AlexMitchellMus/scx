@@ -31,10 +31,10 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
-use scx_local::Drafted;
+use scx_local::{DeleteRefusal, Drafted, LocalError, LocalRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{cos, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -198,7 +198,7 @@ fn assert_stays(cases: &[(&str, [f64; 2])]) {
     }
 }
 
-/// #24990: the boss stands across the round's contact line, its underside over the round. At
+/// #25136: the boss stands across the round's contact line, its underside over the round. At
 /// rho 17.6 on the cylinder the drafted top (contact circle rho 14.96) ends short of the boss
 /// (from rho 15.2), which stays where it stood: two pieces.
 #[test]
@@ -359,5 +359,35 @@ fn what_stands_over_a_round_and_is_not_apart_is_refused_naming_the_round() {
     assert!(matches!(
         body.face(face).unwrap().surface(),
         Surface::Torus(_)
+    ));
+}
+
+/// A slot across the block's middle and through its rounds parts them in two chains, each made
+/// again. Truth: the slot (2 wide, z 20 to 25) takes the leaning sides' width, less the two
+/// rounds' corners, `r^2 (tan(p / 2) - p / 2)` each where the side turns `p` into the top.
+#[test]
+fn a_slot_through_the_mitred_rounds_leaves_two_chains_that_follow() {
+    let b = rounded_block();
+    let slot = block_at([-1.0, -30.0, 20.0], [2.0, 60.0, 10.0]);
+    let cut = join(&b, &slot, BooleanOp::Subtract);
+    let t = tan(THREE);
+    let sharp = 4.0 * (20.0 * 5.0 - t * (25.0 * 25.0 - 20.0 * 20.0) / 2.0);
+    let turn = PI / 2.0 - THREE;
+    let corners = 4.0 * 4.0 * (tan(turn / 2.0) - turn / 2.0);
+    let d = drafted(&cut, &sides(&cut), THREE).unwrap();
+    assert_solid("slot", &d.body, BLOCK - sharp + corners);
+}
+
+/// At 25 degrees the cylinder's side closes to a point at z 42.9, below the top at 60: the
+/// refusal is the one with the boss, not looked for again without it.
+#[test]
+fn a_side_that_closes_below_the_boss_is_refused_as_it_was() {
+    let b = rounded(&post([0.0; 3], 20.0, 60.0, 0.0), 60.0);
+    let u = join(&b, &post([5.0, 0.0, 60.0], 2.4, 4.8, 0.0), BooleanOp::Union);
+    assert!(matches!(
+        drafted(&u, &sides(&u), 25.0 * PI / 180.0),
+        Err(OffsetError::Local(LocalError::Refused(
+            LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace { .. })
+        )))
     ));
 }

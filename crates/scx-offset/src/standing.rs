@@ -28,12 +28,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, outward_plane, tangent_all_along};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, Origins};
+use scx_brep::{
+    Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin, Origins,
+};
 use scx_local::TANGENT_ANGLE;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
 use crate::error::{BlendWhy, OffsetError, OffsetUnsupported};
 use crate::shell::solid_boolean;
@@ -43,6 +46,49 @@ pub(crate) struct Standing {
     origin: Point3,
     up: Vec3,
     faces: BTreeSet<FaceId>,
+}
+
+impl Standing {
+    /// Whether a drafted cylinder under the plane closes to its apex at or below it, so that
+    /// nothing is left of the plane and the draft is refused without what stands there too.
+    /// Read only for a cylinder along `pull`, the neutral plane across it, holding its
+    /// material; `false` says nothing.
+    pub(crate) fn closed_below(
+        &self,
+        body: &Brep,
+        asked: &BTreeSet<FaceId>,
+        (neutral, pull, angle): (&Plane, Vec3, f64),
+    ) -> bool {
+        let along = |v: Vec3| v.cross(pull).length() <= 1e-9;
+        let rise = (self.origin - neutral.frame().origin()).dot(pull);
+        if !(along(neutral.frame().z().as_vec()) && along(self.up)) {
+            return false;
+        }
+        asked.iter().filter_map(|&f| body.face(f)).any(|f| {
+            let Surface::Cylinder(c) = f.surface() else {
+                return false;
+            };
+            let natural_out = f.shell(FaceSide::Back).region().is_solid();
+            let holds = natural_out == (c.sense().sign() > 0.0);
+            let closes = rise * fmath::tan(angle) >= c.radius().mm();
+            holds
+                && closes
+                && along(c.frame().z().as_vec())
+                && beside(f)
+                    .iter()
+                    .filter_map(|&(_, r)| body.face(r))
+                    .any(|r| {
+                        !is_plane(body, r.id())
+                            && beside(r).iter().any(|&(_, g)| {
+                                outward_plane(body, g).is_ok_and(|q| {
+                                    q.outward.cross(self.up).length() <= 1e-9
+                                        && (q.point - self.origin).dot(self.up).abs()
+                                            <= body.resolution().xsect().mm()
+                                })
+                            })
+                    })
+        })
+    }
 }
 
 /// The faces on a plane face's plane: the ones facing as it does and its opposites.

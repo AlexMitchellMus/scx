@@ -85,6 +85,7 @@ pub fn draft_faces(
         _ => return Err(e),
     };
     match holding(body, &asked, face) {
+        Some(on) if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle)) => Err(e),
         Some(on) => match without(body, &on, cx, follow) {
             Ok(Some(done)) => Ok(done),
             Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
