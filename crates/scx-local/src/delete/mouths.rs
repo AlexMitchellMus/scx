@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! A rim round with holes through it (the pin's #23106, `heal_rolling_band`): the round lies
-//! between a side `A` (a shaft's wall) and a plane `T`, and hole walls cut it. `A` and `T`
-//! close to the sharp rim, as a ring's neighbours do, and each hole wall runs on to the one
-//! of them it comes out through, where its mouth closes.
+//! A rim round with holes through it (the pin's #23106, which takes the round off with its
+//! deletion of features): the round lies between a side `A` (a shaft's wall) and a plane `T`,
+//! and hole walls cut it. `A` and `T` close to the sharp rim, as a ring's neighbours do, and
+//! each hole wall runs on to the one of them it comes out through, where its mouth closes.
 //!
 //! **The gap's cycles** ([`read`]). `A` and `T` each have one: the whole rail of the round
 //! ([`rail_of`]), or the rail *bitten* by a hole whose mouth lies across it, partly on the
