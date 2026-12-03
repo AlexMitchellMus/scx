@@ -9098,3 +9098,32 @@ Builder PF43/PF45, branch `pf4345`. Rows PF45 (#23956) and PF43 (#23920, #23106)
 Test binaries: the new `pin_move_pm1_5c` (scx-offset) runs 1.2005G, main has none; no other binary changes.
 
 **Checks.** fmt; clippy `-p scx-offset --all-targets -D warnings`; nextest scx-offset; xtask lint. No difftest group is affected (tests only).
+
+## R10K7 as built (12-03)
+
+Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across its sides (the pin's `srf_adv/p4.rs`: `create_coons_boundary_crvs`, `create_cross_boundary_deriv_crv`, `approx_cross_boundary_derivs`, and the bicubic use of `combine_coons`), in the new `scx_make::patch::bicubic`.
+
+**Built.** `coons_bicubic(&CoonsData, Corners)`: four sides and the four derivatives across them (`CoonsData`, borrowed `NurbsCurve<3>`s), the patch on the sides' own domain. Polynomial curves only; the bottom/top pair and their derivatives across share the u domain exactly, left/right the v domain. With `Corners::Checked` each derivative across must meet the matching side's end derivative within `CORNER_TOLERANCE` (1e-7, the pin's `MODEL_TOL`) and the two estimates of each twist must agree within `TWIST_TOLERANCE` (1e-5); `Corners::Free` builds anyway (the pin's `cpf = false`). The twists are the mean of the two estimates, as the pin's. The Boolean sum is the existing `patch::hermite::hermite_net`, now on any domain (`hermite_net_on`, an exact affine map of the knots), so the bilinear-Hermite and bicubic patches share the one combination. `cross_derivative(side, normals, ends)`: `B = p C' + q T`, `T` linear between `N x D / |N x D|` at the ends, built exactly by blossoms (de Boor with a distinct argument per level; `q T` written as a power-basis blossom), degree `max(p, 2)` on the side's knots with each interior knot raised to keep the side's continuity; the ends set to the given vectors. `fit_cross_ends(across, twists, angle)`: the end derivatives of a derivative across set to the twists by moving its second and second-last points; where a move turns past `angle` (radians) a knot goes in near that end (a single span split at its middle first when the ends are close), as the pin's.
+
+**Deviations, truth over pin.** `p` and `q` are exact projections (`C'` is orthogonal to `T`), where the pin intersects two lines (a midpoint for skew input). `B` runs on the side's own domain (the pin's product rescales the shorter knot range). An angle equal to the tolerance is within it (the pin refuses). The angle test is the sign of `|a x b| cos(angle) - (a . b) sin(angle)` (no `acos` clamp, no inverse trigonometry). A derivative across with fewer than four points is degree-raised first (the pin moves one point twice and loses the first end derivative). A side with a knot of full multiplicity (kinked) is `Unsupported::Kinked`, where the pin multiplies through the jump. Rational sides are `Unsupported` (the pin's cross derivative accepts them, its patch does not).
+
+**Idiom.** Typed `PatchRefusal` causes with the curve, end and gap (`Domain`, `CornerDerivative`, `Twist`, `NoTangent`, `ZeroAcross`, `EndKnot`, `AcrossAngle`) and `PatchUnsupported` (`Rational`, `RationalAcross`, `Kinked`); no in-place edits, no out-params, nothing Sampled (Owed 70 unused).
+
+**Tests** (`scx-make/tests/coons_bicubic.rs`, 11): a Bezier surface cubic in either parameter is its own patch (degrees 3x3, 5x3, 3x6, 2x1, on a domain away from the unit square, within 1e-12); a quintic surface's patch takes every side and derivative across; four lines with the bilinear derivatives give the bilinear patch (the pin's unit test); corner and twist gaps refused when checked, built when free; rational curves and other domains refused; the derivative across against its closed form; a line's derivative across is quadratic and a polyline's unsupported; the fitted ends take the twists, knots kept within the angle and one inserted past it; a single span split first and short curves raised; the pin's coverage fixture cases `cov_coons_boundary_consistent`, `_derivative_end_mismatch_{1,3,5,7}` and `_twist_mismatch_{1,3,5,7}` (inline data, ported: built and taking every side and derivative across; refused with the curve/corner and gap); rational and zero derivatives across refused. The pin's unit test `coons_of_unit_square_is_bilinear` is the bilinear patch (covered by scx `coons` tests and the four-lines case). Not portable: the pin's 27 `*_approx_*`/`*_cross_deriv` golden cases read upstream TestFiles curves (not in scx, outside the licence bar), and its seeded `gen*` goldens record pin outputs (the projection and domain deviations above), checked here by closed forms instead.
+
+**Not ported.** `adjust_deriv_srf` and `adjust_weight_scale` are helpers of the boundary-continuity skin (p5 `create_skin_srf_boundary_continuity_mapped`, partial under PT1300); scx skin has no derivative strips, so they port with that composition (ledger: not-ported, PT1300). The pin's other caller, `fill_n_sided_hole` (p6), is scx `n_sided`, which keeps its own design; it is not rerouted here.
+
+**Cost.** Op-only instructions:u, one pinned core, best of 3, run minus skip run, 100 iterations, pin op beside scx op on the same inputs:
+
+| case | pin | scx | scx/pin |
+|---|---|---|---|
+| coons5 (bicubic patch, 5x5 net) | 180693 | 102734 | 0.57 |
+| coons3 (bicubic patch, cubic sides) | 48591 | 72766 | 1.50 |
+| cross (cross derivative) | 28397 | 26354 | 0.93 |
+| fit_keep (ends within the angle) | 1036 | 1469 | 1.42 |
+| fit_insert (a knot inserted) | 4094 | 5107 | 1.25 |
+| refuse_corner | 7648 | 3112 | 0.41 |
+| refuse_rational | 281 | 108 | 0.38 |
+| refuse_angle | 4366 | 62 | 0.01 |
+
+The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
