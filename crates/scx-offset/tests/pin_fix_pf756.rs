@@ -1,0 +1,169 @@
+// Written for solidcorex. Apache-2.0.
+//! Three of the shells of #24728 (#18285) that took minutes before pin-fix row PF756: a
+//! frustum with a notch in its top rim, hollowed open at its top, against its closed forms.
+//! Nothing here bounds the work: `scx-surface`'s gap tests count it.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{acos, cos, sin};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, shell};
+use scx_surface::Surface;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(settings: &Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The frustum, r 25 at z = 0 to r 10 at z = 50, less a notch of r 1.2 from z = 40 up whose
+/// axis is on the top rim `at` degrees round; both seams `seam` radians off +X.
+fn notched_frustum(at: f64, seam: f64) -> Brep {
+    let turned = |o: [f64; 3]| {
+        Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(cos(seam), sin(seam), 0.0),
+        )
+        .unwrap()
+    };
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cone = scx_make::cone(
+        &turned([0.0; 3]),
+        [mm(25.0), mm(10.0)],
+        mm(50.0),
+        &mut plain.cx(&doc),
+    );
+    let a = at.to_radians();
+    let foot = turned([10.0 * cos(a), 10.0 * sin(a), 40.0]);
+    let notch = scx_make::cylinder(&foot, mm(1.2), mm(10.0), &mut plain.cx(&doc));
+    let (cone, notch) = (cone.unwrap().body, notch.unwrap().body);
+    with_cx(&Settings::new(), |cx| {
+        boolean(&cone, &notch, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// `∫ f` over `[a, b]` by Simpson's rule in `u`, `z = a + (b - a) u^2`: `f` may start as a
+/// square root at `a`.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 4000;
+    let g = |i: i32| {
+        let u = f64::from(i) / f64::from(n);
+        2.0 * u * f(a + (b - a) * u * u)
+    };
+    let inner: f64 = (1..n)
+        .map(|i| g(i) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    (b - a) * (g(0) + inner + g(n)) / (3.0 * f64::from(n))
+}
+
+/// Half the angle of the circle of radius `r` about the axis that a disc of radius `s`
+/// whose centre is 10 off the axis covers.
+fn covered(r: f64, s: f64) -> f64 {
+    acos(((r * r + 100.0 - s * s) / (20.0 * r)).clamp(-1.0, 1.0))
+}
+
+/// Half the angle of that disc's rim outside the circle of radius `r`.
+fn outside(r: f64, s: f64) -> f64 {
+    acos(((r * r - 100.0 - s * s) / (20.0 * s)).clamp(-1.0, 1.0))
+}
+
+/// The area the disc shares with the circle's.
+fn lens(r: f64, s: f64) -> f64 {
+    let (a, b) = (covered(r, s), PI - outside(r, s));
+    r * r * (a - sin(a) * cos(a)) + s * s * (b - sin(b) * cos(b))
+}
+
+/// The shell's volume and area at every angle: the body less the cavity, which is the
+/// frustum moved in by 1 (its side by `sqrt 1.09` across, from z = 1 up) less the notch
+/// grown by 1 (from z = 39 up).
+fn closed_forms() -> (f64, f64) {
+    let slant = 1.09_f64.sqrt();
+    let side = |z: f64| 25.0 - 0.3 * z;
+    let inner = |z: f64| side(z) - slant;
+    let frustum = |h: f64, a: f64, b: f64| PI * h / 3.0 * (a * a + a * b + b * b);
+    let lateral = |h: f64, a: f64, b: f64| PI * (a + b) * h * slant;
+    // Where the grown notch reaches the moved side.
+    let z0 = (25.0 - slant - 12.2) / 0.3;
+    let (r1, r50) = (inner(1.0), inner(50.0));
+    let body = frustum(50.0, 25.0, 10.0)
+        - (PI * 1.44 * 6.0 + integral(46.0, 50.0, |z| lens(side(z), 1.2)));
+    let cavity = frustum(49.0, r1, r50)
+        - (PI * 4.84 * (z0 - 39.0) + integral(z0, 50.0, |z| lens(inner(z), 2.2)));
+    let out = PI * 625.0 + lateral(50.0, 25.0, 10.0)
+        - integral(46.0, 50.0, |z| {
+            2.0 * slant * side(z) * covered(side(z), 1.2)
+        })
+        + PI * 1.44
+        + 2.4 * PI * 10.0
+        - integral(46.0, 50.0, |z| 2.4 * outside(side(z), 1.2));
+    let cavity_faces = PI * r1 * r1 + lateral(49.0, r1, r50)
+        - integral(z0, 50.0, |z| {
+            2.0 * slant * inner(z) * covered(inner(z), 2.2)
+        })
+        + PI * 4.84
+        + 4.4 * PI * 11.0
+        - integral(z0, 50.0, |z| 4.4 * outside(inner(z), 2.2));
+    let rim = (PI * 100.0 - lens(10.0, 1.2)) - (PI * r50 * r50 - lens(r50, 2.2));
+    (body - cavity, out + cavity_faces + rim)
+}
+
+#[test]
+fn a_frustum_notched_on_its_rim_shells_to_its_closed_forms() {
+    let rel = |got: f64, want: f64| (got - want).abs() / want;
+    let (v, s) = closed_forms();
+    assert!(rel(v, 7_414.491_782_593_225) < 1e-11, "{v}");
+    let mut fails = Vec::new();
+    for (seam, at) in [(0.6131, 35.0), (0.6131, 180.0), (0.0, 0.0)] {
+        let body = notched_frustum(at, seam);
+        let is_top = |f: &Surface| matches!(f, Surface::Plane(p) if (p.frame().origin().z - 50.0).abs() < 1e-9);
+        let top: FaceId = body.faces().find(|f| is_top(f.surface())).unwrap().id();
+        let done = with_cx(&Settings::new(), |cx| {
+            shell(&body, &[top], mm(-1.0), Join::Extend, cx)
+        });
+        let done = match done {
+            Ok(d) => d.body,
+            Err(e) => {
+                fails.push(format!("{seam} {at}: {e:?}"));
+                continue;
+            }
+        };
+        let class = with_cx(&Settings::new(), |cx| {
+            scx_check::check(&done, cx, Scope::Import).unwrap().class
+        });
+        let acc = RelAccuracy::new(1e-10).unwrap();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let got_v = volume(&done, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+            .unwrap()
+            .value;
+        let got_s = area(&done, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+            .unwrap()
+            .value;
+        println!(
+            "{seam} {at}: {class:?} volume off {:e} area {got_s} want {s} off {:e}",
+            rel(got_v, v),
+            rel(got_s, s)
+        );
+        if class != Class::Solid || rel(got_v, v) > 1e-9 || rel(got_s, s) > 1e-9 {
+            fails.push(format!("{seam} {at}: {class:?} {got_v} {got_s}"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

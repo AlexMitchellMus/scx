@@ -61,14 +61,12 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
-use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{PcurveError, Surface, SurfaceError, UvMap, pcurve_of};
 
 use super::Draft;
@@ -832,7 +830,7 @@ fn direction(d: &ParamDomain, e: Ivl) -> Option<Extent1d> {
 
 /// A use's image on its face's refit NURBS image, which keeps the old uv (module docs,
 /// Refit): the pcurve kept where the edge's parameter is unshifted, else moved onto the
-/// shifted parameter exactly ([`reparametrized`]).
+/// shifted parameter exactly ([`Curve2::reparametrized`]).
 fn refit_use(face: FaceId, u: &EdgeUse, edge: &EdgeImage) -> Result<UseGeom> {
     let (curve, interval) = match &u.geom {
         UseGeom::Point(_) => return Ok(u.geom.clone()),
@@ -847,72 +845,11 @@ fn refit_use(face: FaceId, u: &EdgeUse, edge: &EdgeImage) -> Result<UseGeom> {
         .ok_or_else(|| TransformError::Overflow {
             entity: u.edge.into(),
         })?;
-    let curve =
-        reparametrized(curve, shift).ok_or(TransformError::PcurveKind { face, edge: u.edge })?;
+    let curve = curve
+        .reparametrized(shift)
+        .ok_or(TransformError::PcurveKind { face, edge: u.edge })?;
     Ok(UseGeom::Pcurve {
         curve,
         interval: moved,
     })
-}
-
-/// `curve` on the edge's shifted parameter: `p'(t') = p(stretch t' - by)`, where the
-/// image's parameter is `t' = (t + by) / stretch` ([`ParamShift`]). Exact up to the
-/// rounding of the new coefficients for a line (any stretch), an angle line or an angle
-/// wave (stretch one: their angle runs at unit rate), a NURBS curve (its knots
-/// moved, where none two distinct meet) and an `OnChart` (its shift composed); `None` for
-/// any other kind or case. On a refit face no `None` is reached: only a parabola's
-/// parameter stretches, and a parabola's pcurve on a surface of revolution is an
-/// `OnChart` (the angle kinds are a circle's or an ellipse's).
-fn reparametrized(curve: &Curve2, shift: ParamShift) -> Option<Curve2> {
-    let (by, k) = (shift.by(), shift.stretch());
-    match curve {
-        Curve2::Line(l) => {
-            let d = l.direction();
-            Line2::new(l.origin() - d * by, d * k)
-                .ok()
-                .map(Curve2::Line)
-        }
-        Curve2::AngleLine(l) if k == 1.0 => AngleLine2::new(
-            l.arcs(),
-            l.axis(),
-            l.start() - l.sense().sign() * by,
-            l.sense(),
-            l.other() - l.rate() * by,
-            l.rate(),
-        )
-        .ok()
-        .map(Curve2::AngleLine),
-        Curve2::AngleWave(w) if k == 1.0 => {
-            // `c cos(t' - b) + d sin(t' - b)` in `cos t'` and `sin t'`.
-            let (c, d) = w.amplitudes();
-            let (cb, sb) = (fmath::cos(by), fmath::sin(by));
-            AngleWave2::new(
-                w.arcs(),
-                w.start() - w.sense().sign() * by,
-                w.sense(),
-                w.mean(),
-                c * cb - d * sb,
-                c * sb + d * cb,
-            )
-            .ok()
-            .map(Curve2::AngleWave)
-        }
-        Curve2::OnChart(o) => o.reparametrized(shift).ok().map(Curve2::from),
-        Curve2::Nurbs(n) => {
-            let knots: Vec<f64> = n.knots().iter().map(|&t| (t + by) / k).collect();
-            let kept = n
-                .knots()
-                .windows(2)
-                .zip(knots.windows(2))
-                .all(|(a, b)| matches!((a, b), ([a0, a1], [b0, b1]) if (a0 < a1) == (b0 < b1)));
-            if !kept {
-                return None;
-            }
-            let kv = KnotVector::new(n.knot_vector().degree(), knots).ok()?;
-            NurbsCurve::new(kv, n.points().to_vec(), n.weights().map(<[f64]>::to_vec))
-                .ok()
-                .map(|c| Curve2::Nurbs(Arc::new(c)))
-        }
-        _ => None,
-    }
 }

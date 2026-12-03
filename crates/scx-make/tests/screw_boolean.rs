@@ -122,12 +122,14 @@ fn procedural(body: &Brep) -> usize {
 
 /// The result is a valid body, keeps procedural walls, and has the closed form's volume.
 fn assert_cut(what: &str, got: &Brep, want: f64) {
+    assert_cut_within(what, got, want, 1e-9);
+}
+
+/// [`assert_cut`], the pcurves of a loop joining within `uv`.
+fn assert_cut_within(what: &str, got: &Brep, want: f64, uv: f64) {
     // Within the zone: a screw wall's edges lie on its net, within the net's bound of the
     // definition (the operand itself is off by that at the default 1e-7).
-    let zone = Tolerance {
-        space: 1e-5,
-        uv: 1e-9,
-    };
+    let zone = Tolerance { space: 1e-5, uv };
     let bad = violations(&got.edit(), zone);
     assert!(bad.is_empty(), "{what}: {bad:?}");
     assert!(procedural(got) > 0, "{what}: no procedural wall kept");
@@ -623,8 +625,8 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
 /// The thread with a block grown from its start face (PF660, the shape of the pin's "extrude
 /// the start face of a coil"). The outer helices are tangent to the block's wall `x = 6` at
 /// the corners the two bodies share. The two vertices place each corner, so nothing in the
-/// union rests on a foot on a helix and nothing is Sampled: `V = turns 11 pi + 1`. The block
-/// first is refused as `Pcurve` (PF661, open).
+/// union rests on a foot on a helix and nothing is Sampled: `V = turns 11 pi + 1`, whichever
+/// body comes first (PF661).
 #[test]
 fn a_block_grown_from_the_start_face_owes_no_edge_foot() {
     for turns in [0.5, 0.75] {
@@ -636,9 +638,76 @@ fn a_block_grown_from_the_start_face_owes_no_edge_foot() {
         )
         .unwrap()
         .body;
-        let got = run(&thread(Walls::Pieces, turns), &grown, BooleanOp::Union);
-        assert_cut(&format!("turns {turns}"), &got, turns * 11.0 * PI + 1.0);
-        let owed = sampled_warnings(&got);
-        assert!(owed.is_empty(), "turns {turns}: {owed:?}");
+        let wound = thread(Walls::Pieces, turns);
+        for (what, a, b) in [
+            ("thread first", &wound, &grown),
+            ("block first", &grown, &wound),
+        ] {
+            let what = format!("turns {turns}, {what}");
+            let got = run(a, b, BooleanOp::Union);
+            assert_cut(&what, &got, turns * 11.0 * PI + 1.0);
+            let owed = sampled_warnings(&got);
+            assert!(owed.is_empty(), "{what}: {owed:?}");
+        }
+    }
+}
+
+/// The same union with a block whose edges run on other parameters than the thread's: the
+/// same box set out from its far corner (its edges run the other way), a box twice as wide and
+/// one from a millimetre below (an edge is split at the thread's corner, so its piece is part
+/// of it), and the box a fifth of the zone aside (the two lines stand apart by that, and so do
+/// a face's pcurves where one edge is the thread's and the next the block's). The thread's
+/// walls keep their own pcurves, carried onto the block's edges (PF661).
+#[test]
+fn a_block_grown_from_the_start_face_builds_on_any_edge_parameter() {
+    let aside = Document::default().resolution().zone().mm() / 5.0;
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let back = [-1.0, 0.0, 0.0];
+    let exact = 1e-9;
+    for (what, at, size, gain, uv) in [
+        (
+            "far corner",
+            frame([6.0, 1.0, 0.0], z, back),
+            [1.0; 3],
+            1.0,
+            exact,
+        ),
+        (
+            "wide",
+            frame([5.0, 0.0, 0.0], z, x),
+            [2.0, 1.0, 1.0],
+            2.0,
+            exact,
+        ),
+        (
+            "below",
+            frame([5.0, -1.0, 0.0], z, x),
+            [1.0, 2.0, 1.0],
+            2.0,
+            exact,
+        ),
+        (
+            "aside",
+            frame([5.0, aside, 0.0], z, x),
+            [1.0; 3],
+            1.0,
+            aside + exact,
+        ),
+    ] {
+        let grown = block(
+            &at,
+            size.map(Length::from_mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let wound = thread(Walls::Pieces, 0.5);
+        for (order, a, b) in [
+            ("thread first", &wound, &grown),
+            ("block first", &grown, &wound),
+        ] {
+            let got = run(a, b, BooleanOp::Union);
+            assert_cut_within(&format!("{what}, {order}"), &got, 5.5 * PI + gain, uv);
+        }
     }
 }

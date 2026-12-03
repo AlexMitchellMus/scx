@@ -83,6 +83,10 @@ const TURN: f64 = 0.125;
 /// tolerance before it keeps the span ([`Tracer::knot_at`]).
 const SAMPLED_HALVINGS: u32 = 24;
 
+/// The power of the aim over the bound such a step is shortened by: the bound falls as the
+/// step's eighth power or so while its series is wide (the net's `SPLIT_RATE`).
+const CUT_RATE: f64 = 0.125;
+
 /// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
 const CONTRACTION: f64 = 0.15;
 
@@ -767,9 +771,6 @@ fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
     out
 }
 
-/// A law's certified range over the spine parameters `run`, refused unless above zero there
-/// ([`SizeError::LawNotPositive`]); its top as the largest offset and setback across a
-/// wedge of angle `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
 /// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
 /// circular round of radius `r`, or an equal chamfer `d` cut along the chord of the ball of radius
 /// `d` that fits there (the cusp has no wedge to measure a setback along), its feet
@@ -792,6 +793,10 @@ fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate::size::AtWe
     })
 }
 
+/// A law's certified range over the spine parameters `run`, refused unless above zero there
+/// ([`SizeError::LawNotPositive`]) or zero only at an end of the run that is the law's own
+/// ([`Law::zero_at`]); its top as the largest offset and setback across a wedge of angle
+/// `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
 fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
     let range = law.range(run[0], run[1]).ok_or(TraceError::Size {
         edge: e,
@@ -800,7 +805,8 @@ fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], T
             low: f64::NAN,
         },
     })?;
-    if !(range.lo > 0.0) {
+    let zero_end = run.iter().any(|&t| law.zero_at(t));
+    if !(range.lo > 0.0 || zero_end) {
         return Err(TraceError::Size {
             edge: e,
             cause: SizeError::LawNotPositive {
@@ -883,6 +889,9 @@ struct Tracer<'a> {
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
     unrolled: [Option<(ParamAxis, f64)>; 2],
+    /// At the run's start and end, where its law runs to zero at the edge's own end: the
+    /// vertex there. The rails march to it and meet there.
+    zeros: [Option<VertexId>; 2],
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
     /// Whether an earlier attempt traced this run by the pin's sampled trace ([`Kept`]);
@@ -1067,6 +1076,7 @@ fn run(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
+        zeros: [None, None],
         sampled: unrolled
             .iter()
             .any(Option::is_some)
@@ -1093,7 +1103,26 @@ fn run(
             *l = if (o - most) * dir > 0.0 { most } else { o };
         }
     }
+    let mut zeros = [None, None];
     if let Some(l) = law {
+        let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
+        zeros = [(ta, ends[0]), (tb, ends[1])].map(|(t, v)| l.zero_at(t).then_some(v));
+    }
+    if let Some(l) = law
+        && zeros.iter().any(Option::is_some)
+    {
+        // the law runs to zero at an end: the march ends there, and the other end's limit is
+        // held above half the law's least value from the first station to that end
+        for (((lim, t), zero), join) in lims.iter_mut().zip([ta, tb]).zip(zeros).zip(joins) {
+            *lim = match zero {
+                Some(_) if join.is_some() => {
+                    return Err(size_err(SizeError::LawNotPositive { edge: e, low: 0.0 }));
+                }
+                Some(_) => t,
+                None => law_held(l, t, *lim, 0.5 * law_low(l, e, [tm, t])?),
+            };
+        }
+    } else if let Some(l) = law {
         // past an open end the polynomial runs on and may fall to zero within the reach: each
         // limit is drawn in to where the law stays, certified, above half its least value
         // over the edge
@@ -1145,6 +1174,7 @@ fn run(
     // system turns singular there, and the run closes on the vertex (Tracer::close)
     let tracer = Tracer {
         vanish: vanishing(body, e, [ta, tb], joins, budget, stop)?,
+        zeros,
         ..tracer
     };
     // the march along the edge's own spine; where its stations' planes fold (row BL44) round
@@ -1402,6 +1432,11 @@ fn march_run(
         match leg.exits.get(j).copied().flatten() {
             Some(bracket) => (bracket[1], TraceEnd::Boundary { bracket }),
             None if let Some((t, vertex)) = vanish(leg, i) => (t, TraceEnd::Vanishes { vertex }),
+            None if let (Some(vertex), false) =
+                (tracer.zeros.get(i).copied().flatten(), leg.out) =>
+            {
+                (leg.reached, TraceEnd::Vanishes { vertex })
+            }
             None => match (join, leg.out) {
                 (Some(vertex), false) => (leg.reached, TraceEnd::Join { vertex }),
                 _ => (leg.reached, TraceEnd::RunsOut { t: leg.reached }),
@@ -2159,7 +2194,7 @@ impl Tracer<'_> {
         !self.sampled()
             && self
                 .kept
-                .unwrap_or_else(|| CONTRACTED * CONTRACTION / k0.rate() < own)
+                .unwrap_or_else(|| CONTRACTED * CONTRACTION / k0.row_rate() < own)
     }
 
     fn station_at(
@@ -2698,17 +2733,65 @@ impl Tracer<'_> {
         t1: f64,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
-        let mut t1 = t1;
+        if !self.sampled() {
+            return self.knot_aimed(cur, t1, budget);
+        }
         // a sampled trace halves a span whose measured deviation passes the tolerance, as
-        // the pin's does (research 80 `SE1j`); a certified one aims its step instead
+        // the pin's does (research 80 `SE1j`); a certified one aims its step
+        let mut t1 = t1;
         for _ in 0..SAMPLED_HALVINGS {
             let (knot, span) = self.knot_at_once(cur, t1, budget)?;
-            if !self.sampled() || worst(&span) <= self.tol {
+            if worst(&span) <= self.tol {
                 return Ok((knot, span));
             }
             t1 = 0.5 * (cur.t() + t1);
         }
         self.knot_at_once(cur, t1, budget)
+    }
+
+    /// [`Tracer::knot_at`] of a certified trace. A step past the one the contraction's rows
+    /// allow summed as they are ([`RailKnot::row_rate`]) is a try: where its span is not
+    /// proved, or its bound passes the tolerance, it is shortened, down to that step, whose
+    /// answer is the march's. So what the march reads from a refusal (past the edge's end,
+    /// that the rails run out) is never read from a step that was only too long. Toward a
+    /// vanishing end a bound past the tolerance is kept: the march tries the closing piece.
+    fn knot_aimed(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
+        let dir = (t1 - cur.t()).signum();
+        let least = CONTRACTION / cur.row_rate();
+        // the least step's end: a try that ends there is the last one, whatever `h` rounds to
+        let last = cur.t() + dir * least;
+        let vanishes = self.vanishes(dir).is_some();
+        let mut t1 = t1;
+        for _ in 0..SAMPLED_HALVINGS {
+            let h = (t1 - cur.t()).abs();
+            let tried = self.knot_at_once(cur, t1, budget);
+            // the part of the step to try next
+            let part = match &tried {
+                Ok((_, span)) if vanishes || worst(span) <= self.tol => return tried,
+                Ok((_, span)) => {
+                    fmath::powf(AIM * self.tol / worst(span), CUT_RATE).clamp(0.0625, 0.5)
+                }
+                // a knot line is crossed or shortened for by the march
+                Err(TraceError::Rail {
+                    cause: RailError::KnotLine { .. },
+                    ..
+                }) => return tried,
+                Err(_) => 0.5,
+            };
+            if !(h > least) || t1 == last {
+                return tried;
+            }
+            if part * h <= least {
+                break;
+            }
+            t1 = cur.t() + dir * part * h;
+        }
+        self.knot_at_once(cur, last, budget)
     }
 
     /// [`Tracer::knot_at`]'s one try at `t1`.
@@ -2805,6 +2888,36 @@ impl Tracer<'_> {
             return Ok(None);
         }
         let (a, b) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
+        // toward the vertex where the law runs to zero, the rail and the face's corner narrow
+        // together: the span is read by halves of what is left, until the foot is at the
+        // vertex to the tolerance
+        let end = self
+            .edge_t
+            .into_iter()
+            .zip(self.zeros)
+            .find_map(|(t, v)| v.filter(|_| t == knot.t()))
+            .and_then(|v| self.body.vertex(v));
+        if let Some(v) = end {
+            let mut from = *cur.station();
+            for _ in 0..64 {
+                let near = from
+                    .feet()
+                    .get(j)
+                    .is_none_or(|f| f.distance(v.point()) <= self.tol);
+                let m = 0.5 * (from.t() + knot.t());
+                if near || m == from.t() || m == knot.t() {
+                    break;
+                }
+                let to = self.station_at(a, b, m, budget)?;
+                let (t0, t1) = (from.t(), m);
+                let x = self.first_exit(j, a, b, t0, t1, to, CELL_DEPTH, budget, stop)?;
+                if x.is_some() {
+                    return Ok(x);
+                }
+                from = to;
+            }
+            return Ok(None);
+        }
         self.first_exit(
             j,
             a,
@@ -3046,6 +3159,104 @@ mod tests {
             face.loops()
                 .any(|lp| lp.uses().filter(|u| u.record().edge == seam).count() == 2)
         );
+    }
+
+    /// A ball of 0.1 rolling on a plane about a round wall. Inside a cylinder of 1 the rail
+    /// goes all the way round: a step of most of a turn is not certified as asked, and its
+    /// shorter one is. Outside a sphere of 1 whose centre is as high as the ball's, the
+    /// ball's centre runs on the circle of 1.1, and the planes `x = t` past it hold no
+    /// station: the steps shorten up to there and the last is refused.
+    #[test]
+    fn a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused() {
+        use scx_curve::{Circle, Line, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector2d::Vec2;
+        use scx_surface::{Cylinder, Plane, Sphere};
+        let mm = Length::from_mm;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let body = scx_testkit::bodies::made::cylinder(
+            &Frame::WORLD,
+            mm(1.0),
+            mm(1.0),
+            &scx_brep::Document::default(),
+        )
+        .unwrap()
+        .body;
+        let face = body.faces().next().unwrap().id();
+        let edge = body.edges().next().unwrap().id();
+        let tracer = |wall: Surface, side: Side, spine: Curve| {
+            let on = |s: Surface, side: Side| {
+                let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+                Support::new(Arc::new(s), side, Curve2::Line(rail))
+            };
+            let floor = Surface::Plane(Plane::new(Frame::WORLD));
+            let blend = Blend::new(
+                [on(floor, Side::Front), on(wall, side)],
+                spine,
+                DefSize::Constant(mm(0.1)),
+                Section::Circle,
+            )
+            .unwrap();
+            Tracer {
+                body: &body,
+                edge,
+                faces: [face; 2],
+                blend,
+                edge_t: [0.0, 6.0],
+                tol: 1e-5,
+                scale: 0.1,
+                entry: None,
+                vanish: [None; 2],
+                past: [false; 2],
+                unrolled: [None; 2],
+                zeros: [None; 2],
+                sampled: None,
+                kept: None,
+            }
+        };
+        let knot = |t: &Tracer<'_>, at: f64, seed: [Point2; 2]| {
+            t.rail_knot(&t.blend.station_from(at, seed).unwrap())
+                .unwrap()
+        };
+        // within the tolerance, or no longer than the step the rows as they are allow
+        let kept = |t: &Tracer<'_>, cur: &RailKnot, (next, span): &(RailKnot, RailSpan)| {
+            let least = CONTRACTION / cur.row_rate();
+            worst(span) <= t.tol || next.t() - cur.t() <= least * (1.0 + 1e-12) + f64::EPSILON
+        };
+        let mut budget = Budget::unlimited();
+
+        let wall = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let round = Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let t = tracer(Surface::Cylinder(wall), Side::Back, Curve::Circle(round));
+        let (s, c) = fmath::sin_cos(1.0);
+        let start = knot(
+            &t,
+            1.0,
+            [Point2::new(0.9 * c, 0.9 * s), Point2::new(1.0, 0.1)],
+        );
+        assert!(t.knot_at_once(&start, 4.5, &mut budget).is_err());
+        let next = t.knot_at(&start, 4.5, &mut budget).unwrap();
+        assert!(next.0.t() > 1.0 && next.0.t() < 4.5, "{}", next.0.t());
+        assert!(kept(&t, &start, &next));
+
+        let up = Frame::new(Point3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let ball = Sphere::new(up, mm(1.0), Sense::Forward).unwrap();
+        let line = Line::new(Point3::ORIGIN, x).unwrap();
+        let t = tracer(Surface::Sphere(ball), Side::Front, Curve::Line(line));
+        let y = (1.21_f64 - 0.25).sqrt();
+        // a sphere's parameters run over [0, 1]: the turn, and half way between its poles
+        let turn = fmath::atan2(y, 0.5) / core::f64::consts::TAU;
+        let mut cur = knot(&t, 0.5, [Point2::new(0.5, y), Point2::new(turn, 0.5)]);
+        let mut steps = 0;
+        while let Ok(next) = t.knot_at(&cur, 1.5, &mut budget) {
+            let at = next.0.t();
+            assert!(at > cur.t() && at < 1.1, "{at}");
+            assert!(kept(&t, &cur, &next), "{at} from {}", cur.t());
+            cur = next.0;
+            steps += 1;
+            assert!(steps < 500, "no end by {}", cur.t());
+        }
+        assert!(cur.t() > 1.0, "{} after {steps}", cur.t());
     }
 
     /// Two section normals at the feet, the second turned by `turn` (an enclosure) about the

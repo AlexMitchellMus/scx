@@ -35,10 +35,18 @@ use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
+use scx_curve::Curve;
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::LawRound;
+use scx_surface::blend::{BlendError, LawRound, Measure, Section, linear};
 
+use crate::corner::{CornerEvent, SetbackWhy, reflex_at};
 use crate::error::{PlanError, TraceError};
+use crate::geom::{BlendFace, FaceEnd, FaceRail};
+use crate::plan::{CornerKind, EndKind, Plan};
+use crate::runout::{leaving, outward};
+use crate::tight::faces_of;
 use crate::{BlendAsk, InsertError, Size, SizeError};
 
 /// The body with the asked law edges cut at their laws' breaks.
@@ -164,6 +172,231 @@ pub(crate) fn cut(
         asks: out,
         back,
     }))
+}
+
+/// Where a law runs to zero at an end of its chain, the round has no width at the vertex
+/// there and its rails meet on it. That is built where every other asked edge at the vertex
+/// runs to zero there too: a round of some width beside one of none is not. Decided before
+/// any trace runs.
+///
+/// # Errors
+///
+/// [`SizeError::LawNotPositive`], naming the law's edge: at a vertex shared with a round of
+/// some width, on a closed chain (its ends are one vertex), and under a [`Section::Smooth`]
+/// (its control points are read over the wedge of its size, which is not one at no width).
+/// [`TraceError::Blend`] for a curved rolling-ball law, and [`InsertError::ViaSetback`] for
+/// two rounds whose rails cross at once from the vertex (the rest is [`apart_at_zeros`]'s).
+pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertError> {
+    let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
+    // the chains' vertices where a law is zero, each with its ask and its edge there
+    let mut zeros: Vec<(usize, EdgeId, VertexId)> = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let Size::Law(law) = &a.size else { continue };
+        let Some(&first) = a.edges.first().filter(|_| law.zero_end()) else {
+            continue;
+        };
+        if matches!(a.section, Section::Smooth { .. }) {
+            return Err(not_positive(i, first));
+        }
+        // a curved rolling-ball law is an envelope with no closed form on any supports
+        if law.round() == LawRound::RollingBall && (0..law.pieces()).any(|j| !linear(law.values(j)))
+        {
+            return Err(InsertError::Plan(PlanError::Trace {
+                ask: i,
+                cause: TraceError::Blend {
+                    cause: BlendError::RollingBallLaw,
+                },
+            }));
+        }
+        let at: Vec<(EdgeId, VertexId)> = a
+            .edges
+            .iter()
+            .flat_map(|&e| ends(e).into_iter().flatten().map(move |v| (e, v)))
+            .collect();
+        let known = zeros.len();
+        for &(e, v) in &at {
+            let open = at.iter().filter(|(_, w)| *w == v).count() == 1;
+            if open && law.zero_at_end(v == law.from()) {
+                zeros.push((i, e, v));
+            }
+        }
+        let asked = [true, false].into_iter().filter(|&k| law.zero_at_end(k));
+        if zeros.len() - known != asked.count() {
+            return Err(not_positive(i, first));
+        }
+    }
+    for &(i, edge, v) in &zeros {
+        let beside = asks.iter().enumerate().any(|(j, a)| {
+            a.edges
+                .iter()
+                .any(|&e| ends(e).is_some_and(|x| x.contains(&v)) && !zeros.contains(&(j, e, v)))
+        });
+        if beside {
+            return Err(not_positive(i, edge));
+        }
+    }
+    for (k, &(i, e, v)) in zeros.iter().enumerate() {
+        let rest = zeros.iter().skip(k + 1).filter(|z| z.2 == v);
+        for &(j, g, _) in rest {
+            if let (Some(a), Some(b)) = (asks.get(i), asks.get(j))
+                && cross_at(body, v, [(a, e), (b, g)]) == Some(true)
+            {
+                return Err(not_apart(v));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where rounds run to zero at one vertex ([`zero_ends`]), two that share a face must keep
+/// their rails apart on it: their cones from the vertex, in the plane of the two edges'
+/// tangents there, are proved to have no direction in common. Rails that cross would need a
+/// corner between the two rounds, however narrow.
+///
+/// # Errors
+///
+/// [`InsertError::ViaSetback`] of [`SetbackWhy::SizeNotRadius`], the corner of two rounds of
+/// laws, where the cones are not proved apart.
+pub(crate) fn apart_at_zeros(
+    body: &Brep,
+    plan: &Plan,
+    all: &[Vec<BlendFace>],
+) -> Result<(), InsertError> {
+    for c in plan.corners() {
+        let kind = CornerKind::End(EndKind::Vanishes);
+        if c.kind() != kind || c.blended().len() < 2 {
+            continue;
+        }
+        let v = c.vertex();
+        let ends_here = |f: &&BlendFace| {
+            f.ends()
+                .iter()
+                .any(|e| matches!(e, FaceEnd::Corner { vertex } if *vertex == v))
+        };
+        let faces: Vec<&BlendFace> = all.iter().flatten().filter(ends_here).collect();
+        let apart = faces.iter().enumerate().all(|(i, f)| {
+            faces
+                .iter()
+                .skip(i + 1)
+                .all(|g| rails_apart(body, v, f, g) == Some(true))
+        });
+        if !apart {
+            return Err(not_apart(v));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the rails of `f` and `g` on each face they share leave `v` in cones with no
+/// direction in common; `None` where that is not read.
+fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option<bool> {
+    let p = body.vertex(v)?.point();
+    let least = body.resolution().approx().mm();
+    let (a, b) = (leaving(body, f.edge(), v)?, leaving(body, g.edge(), v)?);
+    let n = a.cross(b).normalized()?.as_vec();
+    let between = fmath::atan2(a.cross(b).length(), a.dot(b));
+    // the least and greatest angle of a rail's hull from `x`, turning about `m`
+    let cone = |rail: &FaceRail, x: Vec3, m: Vec3| -> Option<[f64; 2]> {
+        let ends = [rail.over().min(), rail.over().max()];
+        let hull: Vec<Point3> = match rail.curve() {
+            Curve::Line(_) => ends.map(|t| rail.curve().point(t)).to_vec(),
+            Curve::Nurbs(n) => n.points().iter().map(|&q| Point3::from_array(q)).collect(),
+            _ => return None,
+        };
+        let y = m.cross(x);
+        Some(
+            hull.iter()
+                .map(|&q| q - p)
+                .filter(|d| d.length() > least)
+                .map(|d| fmath::atan2(d.dot(y), d.dot(x)))
+                .fold([0.0, 0.0], |[lo, hi], t| [t.min(lo), t.max(hi)]),
+        )
+    };
+    for r in f.rails() {
+        for s in g.rails().iter().filter(|s| s.face() == r.face()) {
+            let ([a0, a1], [b0, b1]) = (cone(r, a, n)?, cone(s, b, -n)?);
+            let inner = a1 + b1 < between - ANGLE_SLACK;
+            let outer = -a0 - b0 < core::f64::consts::TAU - between - ANGLE_SLACK;
+            if !(inner && outer) {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// The angle two rails' cones must keep between them, in radians: the rounding of the angles.
+const ANGLE_SLACK: f64 = 1e-9;
+
+/// How far each rail of `ask`'s law round leaves its edge per unit along it at `v`, where
+/// the law is zero: the angle, in radians. `None` unless the ask is one line edge between two
+/// planes, where a foot is `r tan(b/2)` back for the angle `b` between the planes' normals.
+fn leaves_at(body: &Brep, ask: &BlendAsk, v: VertexId) -> Option<f64> {
+    let (Size::Law(law), [e]) = (&ask.size, ask.edges.as_slice()) else {
+        return None;
+    };
+    let edge = body.edge(*e)?;
+    let EdgeShape::Curve {
+        curve: Curve::Line(_),
+        ..
+    } = edge.shape()
+    else {
+        return None;
+    };
+    let long = (edge.end().point() - edge.start().point()).length();
+    let [m, n] = faces_of(body, *e)?.map(|f| outward(body, f));
+    let (m, n) = (m?, n?);
+    // the law's value beside its zero end, over that piece's share of the edge
+    let j = if v == law.from() { 0 } else { law.pieces() - 1 };
+    let (values, breaks) = (law.values(j), law.breaks());
+    let beside = if v == law.from() {
+        values.get(1)?
+    } else {
+        values.get(values.len().checked_sub(2)?)?
+    };
+    let over = (breaks.get(j + 1)? - breaks.get(j)?) * long;
+    let rate = beside * (values.len() - 1) as f64 / over;
+    let half = 0.5 * fmath::atan2(m.cross(n).length(), m.dot(n));
+    let back = match law.measure() {
+        Measure::Radius => fmath::tan(half),
+        Measure::ChordWidth => 0.5 / fmath::cos(half),
+    };
+    Some(fmath::atan2(rate * back, 1.0))
+}
+
+/// Whether the rails of the two asks' rounds cross at once on a plane the edges share at
+/// `v`, by the directions they leave `v` in: the angles they turn through from their edges
+/// are more than the face's angle there. [`apart_at_zeros`] could not prove these apart.
+fn cross_at(body: &Brep, v: VertexId, [f, g]: [(&BlendAsk, EdgeId); 2]) -> Option<bool> {
+    let beside = faces_of(body, g.1)?;
+    let shared = faces_of(body, f.1)?
+        .into_iter()
+        .find(|a| beside.contains(a))?;
+    if reflex_at(body, shared, v)? {
+        return None;
+    }
+    let (a, b) = (leaving(body, f.1, v)?, leaving(body, g.1, v)?);
+    let between = fmath::atan2(a.cross(b).length(), a.dot(b));
+    Some(leaves_at(body, f.0, v)? + leaves_at(body, g.0, v)? > between)
+}
+
+/// The corner of two rounds of laws at `v`, which is not built.
+fn not_apart(v: VertexId) -> InsertError {
+    InsertError::ViaSetback {
+        vertex: v,
+        event: CornerEvent::End(EndKind::Vanishes),
+        why: SetbackWhy::SizeNotRadius,
+    }
+}
+
+fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
+    InsertError::Plan(PlanError::Trace {
+        ask,
+        cause: TraceError::Size {
+            edge,
+            cause: SizeError::LawNotPositive { edge, low: 0.0 },
+        },
+    })
 }
 
 /// One edge of a law's chain.

@@ -54,7 +54,9 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
-use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
+use scx_local::{
+    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
+};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -487,7 +489,9 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
 
 /// Whether the loops of face `f`, if it lies on a plane, make a region in the plane's own
 /// coordinates (lines, arcs and circles; a face with another edge is left to the full
-/// check). A region the planar read cannot decide is not taken as one.
+/// check). A region the planar read cannot decide is not taken as one. Loops that touch at a
+/// vertex, as below two pins that touch along an edge (#25285), are judged there as the
+/// replacement judges them ([`touching_loops_hold`]).
 fn plane_loops_hold(body: &Brep, f: FaceId) -> bool {
     let Some(face) = body.face(f) else {
         return true;
@@ -504,6 +508,7 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> bool {
     }
     let outer = loops.remove(0);
     Region::new(outer, loops, body.resolution()).is_ok()
+        || touching_loops_hold(body, f) == Some(true)
 }
 
 /// The loops of a plane face as segments in the coordinates `((p - o).x, (p - o).y)` of
