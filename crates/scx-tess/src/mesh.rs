@@ -40,6 +40,13 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// The triangles as the indexed mesh exchange formats carry: positions and triangles, no
+    /// normals, edges or face ids (the pin's `Mesh::faceted`).
+    #[must_use]
+    pub fn faceted(&self) -> scx_interchange::mesh::Mesh {
+        scx_interchange::mesh::Mesh::new(self.positions.clone(), self.triangles.clone())
+    }
+
     /// Which faces have triangles, by face index, for a body of `slots` face slots
     /// ([`scx_brep::Brep::face_slots`]); a face past `slots` is not counted.
     #[must_use]
@@ -140,4 +147,32 @@ pub struct EdgePolyline {
     /// The proved bound on the distance between the polyline and the edge's curve, each
     /// way; zero for a line or a collapsed edge.
     pub chord: Length,
+}
+
+#[cfg(test)]
+mod faceted_tests {
+    use scx_num::vector3d::Point3;
+
+    use super::Mesh;
+
+    #[test]
+    fn the_faceted_mesh_is_the_positions_and_triangles_alone() {
+        // One triangle in the z = 0 plane, legs 2 and 3: area 3.
+        let mesh = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(0.0, 3.0, 0.0),
+            ],
+            triangles: vec![[0, 1, 2]],
+            normals: Vec::new(),
+            face_of: Vec::new(),
+            edges: Vec::new(),
+            chord_bound: Vec::new(),
+        };
+        let faceted = mesh.faceted();
+        assert_eq!(faceted.positions(), mesh.positions.as_slice());
+        assert_eq!(faceted.triangles(), mesh.triangles.as_slice());
+        assert!((faceted.area_mm2() - 3.0).abs() < 1e-12);
+    }
 }
