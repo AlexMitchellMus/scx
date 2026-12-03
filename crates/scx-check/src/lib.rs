@@ -125,7 +125,8 @@ use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
-    Finding, Findings, Scope, Spent, Undecided, Why, check, faces_cross, faces_cross_pairs,
+    Finding, Findings, Scope, Spent, Undecided, Why, check, check_proved, faces_cross,
+    faces_cross_pairs,
 };
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).

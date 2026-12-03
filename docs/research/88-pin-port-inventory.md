@@ -7060,3 +7060,38 @@ The refusals rise by 100 to 215 instructions: the closest point between the axes
 1. Cone: its circles wrap into whole circles, and its band's cone has its apex on `A`. The union fails on an unresolved Cone/Cone SSI at the apex.
 2. Coin: the axes are skew. The swept rim is a hyperboloid.
 3. Bar-end, bar facing, creased bar and cube: plane faces with edges skew to `A` sweep hyperboloids. Neither Procedural surfaces nor the Boolean take these yet.
+
+## PF107 as built (12-02)
+
+Builder PF107, branch `pf107` (on main 5d64fcb4c). Scope: the straight-seam band's read (`scx_p21::parse` and import) cost 2.07× the pin's `step_import`. Ruled (a), with (b) only if (a) fell short. (b) was not needed.
+
+**Where the cost was.** Of the straight probe's 1127M op, 776M was the import check proving each use's pcurve gap again (the rim circles' uses, about 190M each). 299M was the assembler's edge-to-face gaps, and 52M was the rest. Parsing was a small part.
+
+**Built** ((a): the writer hands the check what it proved):
+- `scx-brep` `use_proof.rs`. `OnSurface` is an edge's curve proved within a distance of a surface. It is made only by its own gap search (`OnSurface::prove`, which runs `curve_surface_gap`). `UseProof` is a written use's proved gap. It holds the surface, the edge's curve and interval, the pcurve, and a `PcurveOnSurface` certificate. `cert_for` answers only when all four are exactly equal.
+- The writer (`Draft::exact_loops_proved`, `fitted_loops_proved`, returning `Written`) proves each use it wrote:
+  - an exact form whose curve has an `OnSurface`: `chart_gap` of that bound (QK3c);
+  - a fit whose spans all came within the aim: its certified bound (the fitter's existing `proved`; `SpanCertificate` unchanged);
+  - a given or projected pcurve, or a loop that placing moves by a period: none.
+- `scx-step` assembler: the gaps keep each `OnSurface` per face, the writer is called with them, and `Assembled::proofs` carries the result to `scx_check::check_proved`.
+- `scx-check` `gaps`: under Import and Stitched, a use with no recorded bound is decided by a proof with exactly its values and a bound within the zone. Otherwise it is proved as before. `check` is `check_proved` with no proofs: one path, no flag.
+
+**Why a file's pcurve cannot get one.** `UseProof::new` is `pub(crate)` in `scx-brep` and is called only in the writer, from the pcurve the writer computed. No public API builds a `UseProof` from a given pcurve. `OnSurface` holds no pcurve. A proof answers only for values equal to its own, so a changed pcurve, curve, interval or surface is proved in full. The `scx-cadir` read, which keeps file pcurves, calls plain `check`.
+
+**Costs** (op = parse + import, nocheck − noop, `instructions:u` best of 3, one pinned core):
+
+| Case | Pin | Main | Branch | Branch / pin |
+|---|---|---|---|---|
+| straight probe | 544.9M | 1127.2M | 351.3M | 0.64× |
+| start0 | 590.1M | 2257.9M | 706.0M | 1.20× |
+| start0_3 | 802.4M | 1129.8M | 353.9M | 0.44× |
+
+The check now proves none of these cases' uses. (b) (merging Width into the first pass) was not built: all three are under 1.5×.
+
+**step_replay**: 70/1/84, and every case's line is identical to main's.
+
+**Tests**: `use_proof` unit tests (values compared exactly); `scx-check` `gaps`: `a_writers_proofs_decide_its_own_uses` (block and cylinder: clean, less work under Import and Stitched, Full unchanged) and `a_pcurve_the_writer_did_not_prove_is_still_refused` (a use bumped off its edge between `finish`'s samples is still `PcurveOffEdge` with the writer's proofs at hand).
+
+**Other importers' tests** (`instructions:u`, each test binary, one pinned core, one thread, main vs branch): `scx-step` `tp_step` −21.3%, `analytic` −20.1%, `extras` −18.2%, `nurbs` −12.6%, `relations` −0.7%, `tp_kernel` −0.5%, `assemble` +0.5% (each proof clones its curve and surface), the rest within ±0.1%. `scx-p21`, `scx-cadir` and `scx-import-sc` are within ±0.15%, except the `scx-import-sc` fuzz binaries, which vary by more than that between two runs of the same build and do not reach the changed code.
+
+**Checks**: fmt; `xtask lint` (its workspace clippy `--all-targets -D warnings`); nextest `scx-brep`, `scx-check`, `scx-step`, `scx-cadir`, `scx-import-sc`, `scx-p21` (687 passed); `t_step_replay` 70/1/84.
