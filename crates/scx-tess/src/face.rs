@@ -504,9 +504,15 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
         let (ab, bc, ca) = (b - a, c - b, a - c);
         let n = ab.cross(bc);
         let sides = [ab.dot(ab), bc.dot(bc), ca.dot(ca)];
-        let longest = sides[0].max(sides[1]).max(sides[2]);
-        // Twice the area is the height times the longest side.
-        if n.dot(n) <= LEAST * longest * longest {
+        let [x, y, z] = sides;
+        // Twice the area is the height times the longest side, whose square is at most the sum:
+        // the longest is looked for only where that does not settle it.
+        let (area, sum) = (n.dot(n), x + y + z);
+        if area <= LEAST * sum * sum {
+            let longest = x.max(y).max(z);
+            if area > LEAST * longest * longest {
+                continue;
+            }
             if sides.iter().any(|s| *s <= LEAST * longest) {
                 return Err(TessError::Defect(TessDefect::Duplicate { face }));
             }
