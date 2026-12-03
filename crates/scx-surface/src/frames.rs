@@ -443,8 +443,8 @@ pub enum Stop {
     Corner(usize),
 }
 
-impl core::fmt::Display for Stop {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::At(u) => write!(f, "the fraction {u} of the path"),
             Self::Corner(j) => write!(f, "the mitre of corner {j}"),
