@@ -41,6 +41,7 @@
 //!   bit-identical across runs and platforms.
 
 mod field;
+mod flat;
 mod implicit;
 mod lens;
 mod local;

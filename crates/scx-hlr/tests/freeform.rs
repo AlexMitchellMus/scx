@@ -622,3 +622,63 @@ fn refusals_are_named() {
     assert_eq!(format!("{:?}", Refusal::Unresolved), "Unresolved");
     assert_eq!(format!("{:?}", Refusal::NoForm), "NoForm");
 }
+
+// ---- a silhouette along a knot line --------------------------------------------------------
+
+/// A half cylinder of radius 2 about the frame's z, its middle generator a knot line, in
+/// `rows` spans of 0.3 along the axis.
+fn half_cylinder(f: &Frame, rows: usize) -> (Surface, Extent2d) {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = [
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, w),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, w),
+        (-1.0, 0.0, 1.0),
+    ];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (x, y, w) in arc {
+        for k in 0..=rows {
+            let q = f.to_affine().apply(p(2.0 * x, 2.0 * y, 0.3 * k as f64));
+            points.push([q.x, q.y, q.z]);
+            weights.push(w);
+        }
+    }
+    let mut kv = vec![0.0];
+    kv.extend((0..=rows).map(|k| k as f64));
+    kv.push(rows as f64);
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, kv).unwrap(),
+        Net::new(5, rows + 1, points).unwrap(),
+        Some(Net::new(5, rows + 1, weights).unwrap()),
+    )
+    .unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 2.0, rows as f64).unwrap();
+    (Surface::Nurbs(Arc::new(n)), over)
+}
+
+/// Seen along the frame's x, the half cylinder's silhouette is its middle generator, on the
+/// knot line the cells of both sides share, where `n . d` is zero to rounding (PF817).
+#[test]
+fn a_silhouette_along_a_knot_line_is_one_curve() {
+    for f in [
+        Frame::new(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        tilted(p(0.0, 0.0, 0.0)),
+        tilted(p(1.0, -2.0, 3.0)),
+        Frame::new(p(0.1, 0.7, -0.3), v(1.0, 2.0, 3.0), v(1.0, -0.4, 0.9)).unwrap(),
+    ] {
+        for rows in [2, 5, 9, 16] {
+            let (s, over) = half_cylinder(&f, rows);
+            let got = trace(&s, &over, *f.x(), 1e-5);
+            assert_eq!(got.len(), 1, "{rows}: {got:?}");
+            let long = 0.3 * rows as f64;
+            assert!((total_length(&got) - long).abs() <= 1e-12, "{rows}");
+            let map = f.to_affine();
+            for z in [0.0, 0.5 * long, long] {
+                let q = map.apply(p(0.0, 2.0, z));
+                assert!(to_polyline(&got[0], q) <= 1e-12, "{rows}");
+            }
+        }
+    }
+}
