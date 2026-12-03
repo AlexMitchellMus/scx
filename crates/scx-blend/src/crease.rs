@@ -48,7 +48,7 @@
 //! edge at the vertex. A mitre between turned rounds is taken only in a plane through the
 //! axis. Because the region turns through the material about the axis, it may reach another
 //! feature there: a face it cuts that is not the edge's, one across a face the round is off,
-//! or one at the edge's ends is refused ([`RollWhy::Blocked`]).
+//! one a rail leaves onto, or one at the edge's ends is refused ([`RollWhy::Blocked`]).
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
 //! round's torus or cone) for a circular round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
@@ -1289,7 +1289,8 @@ fn turned_cap(
 
 /// A face of `body` a turned round's region cut (`changes`) that it has no business with:
 /// not one of the edge's faces, a face across a face the round is off (where the region runs
-/// on to), or a face at one of the edge's ends. Its region turns through the material about
+/// on to), a face a rail leaves onto (the crease it is cut at), or a face at one of the
+/// edge's ends. Its region turns through the material about
 /// the axis, so it may reach another feature there (a second hole, a boss), whose faces the
 /// trim does not certify.
 fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<FaceId> {
@@ -1315,6 +1316,11 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
             }
         }
     }
+    // the faces a rail leaves onto: the creases the round runs on to and is cut at
+    ok.extend(plan.overflows().iter().filter_map(|o| match o {
+        Overflow::Leaves { chain, leave, .. } if *chain == r.chain => Some(leave.onto),
+        _ => None,
+    }));
     let f = &changes.faces;
     f.replaced
         .iter()

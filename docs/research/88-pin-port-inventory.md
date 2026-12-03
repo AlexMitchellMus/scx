@@ -7879,3 +7879,54 @@ Each is the whole test: it reads the data file, makes every row of the limits fi
 **For the merge.** `ratio.rs` is new; A5 should use it as it stands. `num::repr_text` is `pub(crate)` now.
 
 **Open.** The catalogue rows of the families (A6).
+
+## PF37 as built (12-02)
+
+Builder PF37, branch `pf37` (from main 06aae1d8, pin 5e7018e9bd; merged main 773a94f6, 09ba07a0 and 10d4ac2e). Scope: the pin's #24197, case `7770` call 8. A disc r 50 x 10 has a through hole r 5 about (35, 0), whose top rim is chamfered 6 (out to r 11, reaching x = 46). The disc's top rim is then chamfered 6 (in to r 44), so the two chamfer cones cross. The pin builds it; scx refused it `blend_crease` (`Crease { chain: 0, cause: Boolean(Defect(Build)) }`).
+
+**Cause.** The crease trim (BL36e, turned) takes away the chamfer's region: the triangle (50, 10), (44, 10), (50, 4) turned a whole turn about the z axis. Its cone, r 54 - z about the z axis, crosses the hole chamfer's cone, r 1 + z about x = 35. Their axes are parallel and their walls slope alike, at 45 degrees either way. `analytic::intersect` answered `General` for the pair, and the general method returned no branch, so the Boolean missed the crossing. The holed disc without the hole chamfer was already built.
+
+**Built.**
+- `scx-ssi/src/analytic/quadric.rs` `equal_slopes`, tried where `parallel_walls` answers `General`. It covers two cones whose axes are parallel within the tolerance and whose slopes are equal up to sign (`k_b = +- k_a`). In `a`'s axes, `|q|^2 = (r_a + k_a h)^2` and `|q - c|^2 = (r_b + k_b h)^2`. Their difference is linear, because the `h^2` terms cancel. So the curve is `a`'s section by that plane (`section::cone`), which lies on `b`, clipped to both extents. The rest of the quartic is at infinity.
+  - It answers `General` where tilting or resloping `b` onto `a` moves a point past the tolerance less the rounding, as Miller-Goldman does. It also answers `General` where there is no plane (the axes are one), or where the section grazes `a` (a tangent piece or touch, for the general path's depth rule).
+  - The pin sends such pairs to its general marcher in `intersect_with_cone_on_into`. The section is the exact curve, so this is truth over pin. Nothing is sampled, and there is no Owed.
+- `scx-blend/src/crease.rs` `strayed`: a face that one of the chain's rails leaves onto (`Overflow::Leaves`, `leave.onto`) is no longer a stray. It is the crease the round runs on to and is cut at, which is the trim's own job (module docs). Before this change, once the Boolean finished, the hole chamfer's face was refused `Unrolled(Blocked)`.
+- Docs: the off-axis table in `analytic/mod.rs`, and the module docs of `quadric.rs` and `crease.rs`.
+
+**Tests.**
+- `scx-blend/tests/pf37_crossed_chamfers.rs`:
+  - `the_truth_is_solidcrafts`: the closed form against the case's recorded truth, 71541.8137914993, to 1e-6. The form is the disc less the hole, the hole chamfer and the rim chamfer, plus the part both chamfers take. That part, `pi (z + 1)^2` less the two circles' lens over z in [4, 10], is integrated by 8-point Gauss-Legendre on 4000 panels.
+  - `a_rim_chamfer_crossing_a_hole_rim_chamfer_takes_their_union`: a valid solid, 6 faces, volume to 1e-9 of the truth.
+- `scx-ssi/tests/quadrics.rs`:
+  - `cones_with_parallel_axes_sloping_alike_meet_in_a_conic`: the case's two cones, with the curve's heights 9 to 10. Also two cones sloping the same way, a unit apart, with the curve's heights 0 to 5. Every order and sense; every sample on both walls to 1e-9.
+  - `cones_sloping_alike_past_the_tolerance_are_general`: resloped by 1e-4 rad, the answer is `General`.
+- Difftest `t_fillets`: `7770-hole-rim-chamfer-meets-disc-rim-chamfer#8` goes from `failed - pin=built blend_crease` to `built - pin=built -`. No other line moved. The blessed file also re-printed the `851-fillet-arc-then-top-front#3` input line, with a `period` field newer than the file; that drift is main's, so it is left out.
+
+**Cost.** These are `instructions:u` counts on one pinned P-core, release, single thread. The branch is 04a5cc53 and main is 09ba07a0. The later merge of main 10d4ac2e adds nothing to PF37's code.
+
+| guard | main | branch | change |
+|---|---|---|---|
+| built: case `7770` call 8, op only | pin 837.5M | scx 29.4M | 0.035x the pin |
+| `t_fillets` group (refused cases included) | 2,924,306M | 2,924,161M | -0.005% |
+| `t_blend_replay` group | 188,733.4M | 188,733.4M | 0.000% |
+| `t_booleans` group | 6,690,013M | 6,690,083M | +0.001% |
+| 37 `scx-ssi` and `scx-blend` test binaries | | | -0.17% to +0.035% |
+
+The binaries' extremes are `plane_sections` (-0.173%), `tangent` (+0.035%) and `mixed_wrap` (-0.017%). Every other binary is within 0.01%.
+
+The pin's op-only cost comes from a probe at pin 5e7018e9bd. It reads record b13 of the case and calls `blend_ordered` with chamfer 6, filled corners and a mitre turn. The op run's count less the skip run's count is 845.9M - 8.4M.
+
+No refused case got dearer: the fillets group, which holds the refused cases, fell by 0.005%.
+
+**Checks.**
+On the tip, merged with main 10d4ac2e:
+- fmt and clippy (`-p scx-ssi -p scx-blend --all-targets -D warnings`) are clean, and `cargo xtask lint` passes.
+- nextest on `scx-ssi`, `scx-blend` and `scx-difftest`: 1146 tests run, 1144 passed, 14 skipped.
+  - The two failures are `t_slice7` and `t_slice`, which report work rises in `boolean_all`/`boolean_api` cube cases.
+  - Main 10d4ac2e fails both identically, so they are main's.
+- `fillets_count.txt` is unchanged by the run.
+
+**Ledger.** `88-data/pin_fn_ledger.tsv`: `Cone::intersect_with_cone_on_into` now has the target `scx_ssi::analytic::section::section + scx_ssi::analytic::quadric::equal_slopes`. Its note records the PF37 closed form (still ported, JUDGED).
+
+**Open.**
+- A cone and a cylinder with parallel axes that cross (unequal slopes, a true quartic) are still `General`. So are two cones with unequal slopes. Neither is in the corpus as a refusal.
