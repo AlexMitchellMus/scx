@@ -219,3 +219,40 @@ fn a_net_across_a_joint_is_certified_and_meets_the_cylinder() {
         }
     }
 }
+
+/// Measuring each unknown by how far it moves its foot, the contraction is the same
+/// whatever unit a support's parameter is in, and the rows' sums are not (PF543).
+#[test]
+fn the_scaled_contraction_does_not_depend_on_a_parameters_unit() {
+    // a system's Jacobian by columns, and `I - C F'` in units where it contracts evenly
+    let columns = [
+        [1.0, 0.0, 0.0, 0.5],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.6, 0.8, 0.0],
+    ];
+    let e = [[0.0625; 4]; 4];
+    // the first unknown counted in units `k` times as long
+    let with_unit = |k: f64| {
+        let mut c = columns.map(|c| c.map(Ivl::from));
+        c[0] = c[0].map(|x| x * Ivl::from(k));
+        let mut m = e.map(|r| r.map(Ivl::from));
+        for j in 1..4 {
+            m[0][j] = m[0][j] / Ivl::from(k);
+            m[j][0] = m[j][0] * Ivl::from(k);
+        }
+        (c, m)
+    };
+    for k in [0.0009765625, 1.0, 1024.0] {
+        let (c, m) = with_unit(k);
+        let d = super::foot_scales(&c).unwrap();
+        let n = super::scaled_norm(&m, d);
+        assert!((0.25..0.25 + 1e-12).contains(&n), "{k}: {n}");
+        let plain = super::scaled_norm(&m, [1.0; 4]);
+        assert!(k == 1.0 || plain > 1.0, "{k}: {plain}");
+    }
+    // an unknown that moves nothing has no scale
+    let (mut c, _) = with_unit(1.0);
+    c[2] = [Ivl::from(0.0); 4];
+    assert!(super::foot_scales(&c).is_none());
+}

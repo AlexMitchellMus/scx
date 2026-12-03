@@ -1,0 +1,358 @@
+// Written for solidcorex. Apache-2.0.
+//! The edges of a thickened sheet's spline faces (research 88 rows `PF655`, `PF509`): an
+//! edge's image on a face whose offset has no closed form, and the wall on such a rim.
+//!
+//! - **The face is its offset's net**, as `crate::meets` puts a moved NURBS face on it: the
+//!   certified net within the resolution's approximation tolerance, on the source's own uv.
+//! - **An edge on an iso line** of the face has the net's iso curve there as its image,
+//!   exactly on the face and at the edge's own parameter ([`Iso::image`]). This is the pin's
+//!   `seam_iso_curve` for a seam, and its ruled wall's far side for a rim. Both edges of a
+//!   pair at one parameter are a normal apart, so every use's pcurve on the offset face is
+//!   the source's, unchanged.
+//! - **The wall** is the surface the normals sweep along the rim: a plane where the rim and
+//!   the normals lie in one ([`plane`]), else ruled between the rim's two images, which are
+//!   at one parameter ([`ruled`]; the pin's `create_edge_edge_blend`).
+
+use std::sync::Arc;
+
+use scx_brep::{Edge, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
+use scx_curve::{Curve, Curve2, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::{Definition, Plane, Surface};
+
+use crate::net::certified_offset_net;
+
+/// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
+/// procedural one that is not a blend (its offset is a blend).
+pub(crate) fn is_spline(s: &Surface) -> bool {
+    match s {
+        Surface::Nurbs(_) => true,
+        Surface::Procedural(p) => !matches!(p.definition(), Definition::Blend(_)),
+        _ => false,
+    }
+}
+
+/// The certified net of the offset `s`, within `aim` as it stands; `None` where it has none.
+pub(crate) fn net_of(s: &Surface, aim: f64, budget: &mut Budget, stop: &Stop) -> Option<Surface> {
+    certified_offset_net(s, aim, budget, stop)
+        .ok()
+        .flatten()
+        .map(|n| n.net)
+}
+
+/// An edge's place on its face: the iso line at `at` of `axis`, the other parameter being
+/// `from + rate t` at the edge's `t`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Iso {
+    axis: ParamAxis,
+    at: f64,
+    from: f64,
+    rate: f64,
+}
+
+impl Iso {
+    /// The iso line `geom` runs along, if it is one at an affine parameter.
+    fn of(geom: &UseGeom) -> Option<Self> {
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            ..
+        } = geom
+        else {
+            return None;
+        };
+        let (o, d) = (l.origin(), l.direction());
+        let (axis, at, from, rate) = if d.x == 0.0 {
+            (ParamAxis::U, o.x, o.y, d.y)
+        } else if d.y == 0.0 {
+            (ParamAxis::V, o.y, o.x, d.x)
+        } else {
+            return None;
+        };
+        Some(Self {
+            axis,
+            at,
+            from,
+            rate,
+        })
+    }
+
+    /// The edge's uv at `t`.
+    pub(crate) fn uv(&self, t: f64) -> Point2 {
+        let along = self.from + self.rate * t;
+        match self.axis {
+            ParamAxis::U => Point2::new(self.at, along),
+            ParamAxis::V => Point2::new(along, self.at),
+        }
+    }
+
+    /// The iso curve of `net` here, on the edge's own parameter over `interval`.
+    pub(crate) fn image(&self, net: &NurbsSurface<3>, interval: Extent1d) -> Option<Curve> {
+        let iso = net.iso(self.axis, self.at).ok()?;
+        // `c(from + rate t)`: a curve run backwards is first negated, exactly.
+        let (iso, from, rate) = if self.rate < 0.0 {
+            (iso.reversed(), -self.from, -self.rate)
+        } else {
+            (iso, self.from, self.rate)
+        };
+        let iso = if from == 0.0 && rate == 1.0 {
+            iso
+        } else {
+            let ends = [interval.min(), interval.max()];
+            let near = 8.0 * f64::EPSILON * (ends[0].abs().max(ends[1].abs()) + from.abs() / rate);
+            let knots = iso
+                .knots()
+                .iter()
+                .map(|k| {
+                    let t = (k - from) / rate;
+                    // The map's rounding must not leave the interval's end off the domain.
+                    ends.into_iter()
+                        .find(|e| (e - t).abs() <= near)
+                        .unwrap_or(t)
+                })
+                .collect();
+            NurbsCurve::new(
+                KnotVector::new(iso.degree(), knots).ok()?,
+                iso.points().to_vec(),
+                iso.weights().map(<[f64]>::to_vec),
+            )
+            .ok()?
+        };
+        let d = iso.domain();
+        (d.min() <= interval.min() && interval.max() <= d.max())
+            .then(|| Curve::Nurbs(Arc::new(iso)))
+    }
+}
+
+/// How the image of an edge of a sheet is made.
+pub(crate) enum Image {
+    /// In closed form on this face, which is not a spline.
+    Closed(FaceId),
+    /// On this face's net at this iso line.
+    Net(FaceId, Iso),
+}
+
+/// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
+/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
+/// pcurve recorded with a gap, an edge on no iso line, or one that is not a line or circle
+/// shared with a curved analytic face.
+pub(crate) fn image_of(e: Edge<'_>) -> Result<Option<Image>, ()> {
+    let mut spline = None;
+    let mut iso = None;
+    let mut other = None;
+    let mut gap = e.accuracy().is_some();
+    for u in e.uses() {
+        let face = u.face();
+        gap |= u.bound().is_some();
+        if is_spline(face.surface()) {
+            spline = Some(());
+            iso = iso.or_else(|| Iso::of(u.geom()).map(|i| Image::Net(face.id(), i)));
+        } else {
+            other = Some(face);
+        }
+    }
+    if spline.is_none() {
+        return Ok(None);
+    }
+    if gap {
+        return Err(());
+    }
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        return Ok(None);
+    };
+    match other {
+        Some(f) if matches!(curve, Curve::Line(_) | Curve::Circle(_)) => {
+            Ok(Some(Image::Closed(f.id())))
+        }
+        Some(f) if !matches!(f.surface(), Surface::Plane(_)) => Err(()),
+        _ => iso.map(Some).ok_or(()),
+    }
+}
+
+/// The parameter of its spline faces' one surface that `e` closes: `e` is used on two iso
+/// lines of it.
+pub(crate) fn closes(e: Edge<'_>) -> Option<ParamAxis> {
+    let mut isos = e.uses().filter_map(|u| Iso::of(u.geom()));
+    let (a, b) = (isos.next()?, isos.next()?);
+    (a.axis == b.axis && a.at != b.at).then_some(a.axis)
+}
+
+/// The unit tangent of `curve` at `t`.
+fn tangent(curve: &Curve, t: f64) -> Option<Vec3> {
+    let d = *curve.jet::<1>(t, Approach::Above).d.first()?;
+    Vec3::from(d.to_array())
+        .normalized()
+        .map(scx_num::vector3d::UnitVec3::as_vec)
+}
+
+/// The greatest distance of `curve` from `plane`: of its control points for a NURBS curve,
+/// else of five points (a line or conic through them is in the plane).
+pub(crate) fn off_plane(curve: &Curve, interval: Extent1d, plane: &Plane) -> f64 {
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let off = |p: Point3| (p - o).dot(n).abs();
+    match curve {
+        Curve::Nurbs(c) => c
+            .points()
+            .iter()
+            .map(|&p| off(Point3::from(p)))
+            .fold(0.0, f64::max),
+        _ => (0..5)
+            .map(|k| off(curve.point(interval.min() + interval.length() * f64::from(k) / 4.0)))
+            .fold(0.0, f64::max),
+    }
+}
+
+/// The plane of a rim `curve` through `from` and of the up directions `ups` at `ts`, its
+/// front away from the material when the rim runs by `sign`; `None` where they are in none.
+/// `same` is the greatest difference of two unit vectors taken as one.
+pub(crate) fn plane(
+    curve: &Curve,
+    interval: Extent1d,
+    from: Point3,
+    sign: f64,
+    at: impl Iterator<Item = (f64, Vec3)>,
+    same: f64,
+) -> Option<Plane> {
+    let mut normal: Option<(Vec3, Vec3)> = None;
+    for (t, up) in at {
+        let d = tangent(curve, t)? * sign;
+        let n = d.cross(up).normalized()?.as_vec();
+        match normal {
+            Some((first, _)) if (first - n).length() > same => return None,
+            Some(_) => {}
+            None => normal = Some((n, d)),
+        }
+    }
+    let (n, d) = normal?;
+    let plane = Plane::new(Frame::new(from, n, d)?);
+    let size = from.max_dimension().max(1.0);
+    (off_plane(curve, interval, &plane) <= same * size).then_some(plane)
+}
+
+/// Whether a ruled wall can stand on a rim `curve`: a line, or a NURBS curve whose weights at
+/// the ends of `interval` are one, so that the wall's ends are run at even speed.
+pub(crate) fn rules(curve: &Curve, interval: Extent1d) -> bool {
+    match curve {
+        Curve::Line(_) => true,
+        Curve::Nurbs(c) => !c.is_rational() || side(curve, interval).is_some(),
+        _ => false,
+    }
+}
+
+/// `curve` over `interval` as a NURBS curve on its own parameter, its end weights 1.
+fn side(curve: &Curve, interval: Extent1d) -> Option<NurbsCurve<3>> {
+    let (a, b) = (interval.min(), interval.max());
+    match curve {
+        Curve::Line(_) => NurbsCurve::new(
+            KnotVector::new(1, vec![a, a, b, b]).ok()?,
+            vec![curve.point(a).to_array(), curve.point(b).to_array()],
+            None,
+        )
+        .ok(),
+        Curve::Nurbs(c) => {
+            let c = c.trimmed(interval).ok()?.clamped().ok()?;
+            let Some(w) = c.weights() else {
+                return Some(c);
+            };
+            let (first, last) = (*w.first()?, *w.last()?);
+            if (first - last).abs() > 8.0 * f64::EPSILON * first {
+                return None;
+            }
+            let w = w.iter().map(|x| x / first).collect();
+            NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), Some(w)).ok()
+        }
+        _ => None,
+    }
+}
+
+/// A ruled wall's edges: the rim's on the low and high layers, and the up edges at the run's
+/// start and end (one edge where the rim is closed), each on `[0, 1]` from low to high.
+pub(crate) struct WallEdges {
+    pub(crate) low: EdgeId,
+    pub(crate) high: EdgeId,
+    pub(crate) start: EdgeId,
+    pub(crate) end: EdgeId,
+}
+
+/// The wall ruled between a rim's images `low` and `high`, both at the rim's parameter over
+/// `interval`, and its loop: the rim along `travel`, up, back along the high image and down.
+/// Its front is away from the material.
+///
+/// The surface's `u` is the rim's parameter and its `v` runs over `[0, 1]`: up where `travel`
+/// is forward and down where it is reversed, which keeps the front out.
+pub(crate) fn ruled(
+    [low, high]: [&Curve; 2],
+    interval: Extent1d,
+    travel: Sense,
+    edges: &WallEdges,
+) -> Option<(Surface, LoopRecord)> {
+    let (l, h) = (side(low, interval)?, side(high, interval)?);
+    let forward = travel == Sense::Forward;
+    let (rows, v_low, v_high) = if forward {
+        ([l, h], 0.0, 1.0)
+    } else {
+        ([h, l], 1.0, 0.0)
+    };
+    let both = CompatibleCurves::from_curves(&rows).ok()?;
+    let (a, b) = (both.curve(0)?, both.curve(1)?);
+    let n = a.points().len();
+    let points = a
+        .points()
+        .iter()
+        .zip(b.points())
+        .flat_map(|(p, q)| [*p, *q])
+        .collect();
+    let weights = match (a.weights(), b.weights()) {
+        (Some(x), Some(y)) => {
+            let w = x.iter().zip(y).flat_map(|(p, q)| [*p, *q]).collect();
+            Some(Net::new(n, 2, w).ok()?)
+        }
+        _ => None,
+    };
+    let surface = NurbsSurface::new(
+        a.knot_vector().clone(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?,
+        Net::new(n, 2, points).ok()?,
+        weights,
+    )
+    .ok()?;
+    let unit = Extent1d::new(0.0, 1.0)?;
+    let (u_start, u_end) = if forward {
+        (interval.min(), interval.max())
+    } else {
+        (interval.max(), interval.min())
+    };
+    let used = |edge, sense, origin, along, interval| {
+        let curve = Curve2::Line(Line2::new(origin, along).ok()?);
+        Some(EdgeUse::new(
+            edge,
+            sense,
+            UseGeom::Pcurve { curve, interval },
+        ))
+    };
+    let rim = |edge, sense, v| {
+        used(
+            edge,
+            sense,
+            Point2::new(0.0, v),
+            Vec2::new(1.0, 0.0),
+            interval,
+        )
+    };
+    let up = |edge, sense, u| {
+        let along = Vec2::new(0.0, v_high - v_low);
+        used(edge, sense, Point2::new(u, v_low), along, unit)
+    };
+    let uses = vec![
+        rim(edges.low, travel, v_low)?,
+        up(edges.end, Sense::Forward, u_end)?,
+        rim(edges.high, travel.reversed(), v_high)?,
+        up(edges.start, Sense::Reversed, u_start)?,
+    ];
+    Some((Surface::Nurbs(Arc::new(surface)), LoopRecord::new(uses)))
+}

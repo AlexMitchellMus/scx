@@ -274,7 +274,9 @@ pub enum OffsetUnsupported {
     /// The offsets do not meet where the old edges and vertices can follow: an edge's ends
     /// meet or cross, a pair never meets, or a face's loops cross or two faces pass through
     /// each other. The offset changes the body's topology; resolving the crossing loops and
-    /// closing the gaps by one merge is not built (`OF3a`'s open half).
+    /// closing the gaps by one merge is not built (`OF3a`'s open half). From
+    /// [`crate::thicken`] of a spline sheet, also one the proof that the thickened sheet does
+    /// not meet itself is not found for within its limits.
     TopologyChanges {
         /// The faces where it was found, in id order.
         faces: Vec<FaceId>,
@@ -368,7 +370,8 @@ pub enum SheetWhy {
     },
     /// The edge is not a line or a circle, or the face uses it twice ([`crate::offset_sheet`]);
     /// for [`crate::thicken`], an edge with no faces or more than two, or a rim or smooth
-    /// edge whose image on the offset is not a line or circle in closed form.
+    /// edge whose image on the offset is not built: not a line or circle in closed form, nor
+    /// on an iso line of a spline face.
     Edge {
         /// The edge.
         edge: EdgeId,
@@ -399,10 +402,23 @@ pub enum SheetWhy {
         vertex: VertexId,
     },
     /// The rim edge's wall (the surface swept by the face's normal along it) is not a plane,
-    /// cylinder or cone: the normal turns along the edge other than about a circle's axis.
+    /// cylinder or cone (the normal turns along the edge other than about a circle's axis),
+    /// nor, on a spline face's rim, ruled between the rim's images.
     Wall {
         /// The edge.
         edge: EdgeId,
+    },
+    /// A spline face's offset has no certified net within the resolution, or its own surface
+    /// no exact net (an offset surface).
+    Net {
+        /// The face.
+        face: FaceId,
+    },
+    /// The face is on a spline and another face of the sheet is on another surface:
+    /// [`crate::thicken`] builds a spline sheet on one surface.
+    Mixed {
+        /// The face.
+        face: FaceId,
     },
 }
 

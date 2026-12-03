@@ -22,8 +22,9 @@
 //! gives no probe, as every event there would be far and part nothing (74 §55g).
 //!
 //! **Overlaps.** A span whose `g` is zero within its coefficients' bound lies on the surface
-//! to rounding; the certified gap ([`curve_surface_gap`]) proves it within `tol` before it
-//! is read so. A run of near events holding such a span is one
+//! to rounding; on a cylinder or sphere the coefficients themselves prove it within `tol`
+//! ([`flat_within`]), else the certified gap ([`curve_surface_gap`]) does, before it is read
+//! so. A run of near events holding such a span is one
 //! [`CurveSurfaceHit::Overlap`] from its first event to its last (a NURBS curve can lie on a
 //! surface over some spans and leave it over others). Every event near is the whole extent,
 //! as the analytic arms. An overlap is clipped by `se` where the curve meets the planes that
@@ -49,7 +50,7 @@ use scx_num::units::Resolution;
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::{Contact, CurveSurfaceHit, Event, Kind, OnSurface, Shape, SidePlane, Target, classify};
-use crate::certificate::curve_spans;
+use crate::certificate::{curve_spans, max_ratio};
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
 use crate::nurbs_invert::{Hb, up};
@@ -122,7 +123,9 @@ pub(super) fn isolate(
         let [x, y, z, h] = forms(&span.net)?;
         let g = equation(target.shape, &x, &y, &z, &h)?;
         if zero_within(&g) {
-            prove_flat(c, span, s, tol, budget, stop)?;
+            if !flat_within(target.shape, &g, &h, &span.net, tol)? {
+                prove_flat(c, span, s, tol, budget, stop)?;
+            }
             flat.push(true);
             slopes.push((0.0, 0.0));
             continue;
@@ -454,6 +457,48 @@ fn zero_within(f: &Bounded) -> bool {
     f.f.coefficients().iter().all(|c| c.abs() <= f.err)
 }
 
+/// Whether the equation's own coefficients prove a span within `tol` of a cylinder or sphere
+/// of radius `r`, with no search (88 PF761).
+///
+/// At a point at distance `d` from the axis line or the centre, `g / H^2 = d^2 - r^2 =
+/// (d - r)(d + r)`. A Bernstein form lies in the hull of its coefficients on `[0, 1]`, so
+/// `|g| <= m H^2` there when it holds coefficient by coefficient, each with its error
+/// outward and every one of `H^2` positive ([`max_ratio`]; no bound otherwise). Then
+/// `d^2 >= r^2 - m` and `|d - r| <= m / (r + sqrt(r^2 - m))`. Added to it: the rounding of
+/// `r^2` and of the frame's axes, `16 eps` of the span's reach and `r`. A span cut by the
+/// extent has the net of the part it is read over ([`restrict`], its error carried), so its
+/// `[0, 1]` is that part; its ends' rounding moves them by a few `eps` of the span, within
+/// the factor on `m`.
+///
+/// `false` decides nothing: the certified gap does ([`prove_flat`]), by halving the span
+/// until an interval's width is under `tol`, which on a large radius is very many pieces.
+fn flat_within(
+    shape: Shape,
+    g: &Bounded,
+    h: &Bounded,
+    net: &[Hb],
+    tol: f64,
+) -> Result<bool, SurfaceError> {
+    let (Shape::Cylinder { r, .. } | Shape::Sphere { r }) = shape else {
+        return Ok(false);
+    };
+    let Some(m) = max_ratio(g, &defect(h.mul(h))?) else {
+        return Ok(false);
+    };
+    let m = up(m * (1.0 + 64.0 * EPS));
+    let mut reach = 0.0_f64;
+    for ([x, y, z, h], e) in net {
+        let low = (h - e[3]) * (1.0 - 2.0 * EPS);
+        if low.is_nan() || low <= 0.0 {
+            return Ok(false);
+        }
+        reach = reach.max(up((x.abs() + y.abs() + z.abs() + e[0] + e[1] + e[2]) / low));
+    }
+    let foot = (r * r * (1.0 - 4.0 * EPS) - m).max(0.0).sqrt() * (1.0 - 2.0 * EPS);
+    let gap = up(m / (r + foot) * (1.0 + 4.0 * EPS)) + 16.0 * EPS * (reach + r);
+    Ok(up(gap) <= tol)
+}
+
 /// A span whose equation is zero within its bound: lies on the surface within `tol` by the
 /// certified gap, or is undecided at its middle.
 fn prove_flat(
@@ -686,3 +731,6 @@ fn clip(
 fn defect<T, E>(r: Result<T, E>) -> Result<T, SurfaceError> {
     r.map_err(|_| SurfaceError::Defect { reason: DEFECT })
 }
+
+#[cfg(test)]
+mod tests;

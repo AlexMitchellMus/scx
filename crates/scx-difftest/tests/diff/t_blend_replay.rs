@@ -3306,28 +3306,206 @@ fn lobed_discs(cs: &mut Vec<Case>) {
     case(cs, format!("{f}#bulge48.13"), || round_lobe(48.13, None));
 }
 
-/// The pin's `window_plate` as scx draws it: a 240 x 10 x 160 plate with a window through it,
-/// its outline two cubics in (x, z) whose joins at `x = 0` turn by `atan(d / 107)` (tangent at
-/// `d = 0`), each split at its middle (de Casteljau) so a region's piece turns less than a half
-/// turn. The pin's own outline, two clamped uniform cubic B-splines of 9 points each, adds
-/// smooth joins between spans along each half; scx's plan trace stalls running on past them
-/// (`trace_stalled`, about 550 G instructions a case), so this case leaves them out.
-fn window_spans(d: f64) -> Vec<[(f64, f64); 4]> {
-    let halves = |c: [(f64, f64); 4]| {
-        let mid = |a: (f64, f64), b: (f64, f64)| (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
-        let (p01, p12, p23) = (mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[3]));
-        let (p012, p123) = (mid(p01, p12), mid(p12, p23));
-        let m = mid(p012, p123);
-        [[c[0], p01, p012, m], [m, p123, p23, c[3]]]
-    };
-    let right = halves([(0.0, -40.0), (107.0, -40.0), (107.0, 60.0), (0.0, 60.0)]);
-    let left = halves([
-        (0.0, 60.0),
-        (-107.0, 60.0 + d),
-        (-107.0, -40.0 + d),
+/// The pin's `window_plate`: a 240 x 10 x 160 plate with a window through it, its outline two
+/// clamped uniform cubic B-splines in (x, z) whose joins at `x = 0` turn by `atan(d / 25)`
+/// (tangent at `d = 0`). The window's spans as cubic Beziers. With `one`, each half is one
+/// cubic instead (scx's case, the same joins without the joins between spans).
+fn window_spans(d: f64, one: bool) -> Vec<[(f64, f64); 4]> {
+    if one {
+        // each cubic split at its middle (de Casteljau), a region's piece turning less than
+        // a half turn
+        let halves = |c: [(f64, f64); 4]| {
+            let mid = |a: (f64, f64), b: (f64, f64)| (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+            let (p01, p12, p23) = (mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[3]));
+            let (p012, p123) = (mid(p01, p12), mid(p12, p23));
+            let m = mid(p012, p123);
+            [[c[0], p01, p012, m], [m, p123, p23, c[3]]]
+        };
+        let right = halves([(0.0, -40.0), (107.0, -40.0), (107.0, 60.0), (0.0, 60.0)]);
+        let left = halves([
+            (0.0, 60.0),
+            (-107.0, 60.0 + d),
+            (-107.0, -40.0 + d),
+            (0.0, -40.0),
+        ]);
+        return right.into_iter().chain(left).collect();
+    }
+    window_controls(d)
+        .iter()
+        .flat_map(|half| {
+            let pts: Vec<Point2> = half.iter().map(|q| Point2::new(q.0, q.1)).collect();
+            scx_planar::spline::control_beziers(&pts, 3, scx_planar::spline::Closure::Open)
+                .unwrap()
+                .into_iter()
+                .map(|b| {
+                    let c = b.controls();
+                    [0, 1, 2, 3].map(|i| (c[i].x, c[i].y))
+                })
+        })
+        .collect()
+}
+
+/// The pin's `window_plate` outline: two cubic B-splines in (x, z) of nine control points
+/// each on clamped uniform knots (six spans), meeting at x = 0 at z = 60 and z = -40. The
+/// right half leaves and arrives along x; the left half's second and eighth control points are
+/// raised by `d`, so its end tangents stand `atan(d / 25)` off x.
+fn window_controls(d: f64) -> [[(f64, f64); 9]; 2] {
+    let right = [
         (0.0, -40.0),
-    ]);
-    right.into_iter().chain(left).collect()
+        (25.0, -40.0),
+        (55.0, -38.0),
+        (75.0, -20.0),
+        (80.0, 10.0),
+        (72.0, 40.0),
+        (50.0, 58.0),
+        (25.0, 60.0),
+        (0.0, 60.0),
+    ];
+    let left = [
+        (0.0, 60.0),
+        (-25.0, 60.0 + d),
+        (-50.0, 58.0),
+        (-72.0, 40.0),
+        (-80.0, 10.0),
+        (-75.0, -20.0),
+        (-55.0, -38.0),
+        (-25.0, -40.0 + d),
+        (0.0, -40.0),
+    ];
+    [right, left]
+}
+
+/// The outline's halves as the pin draws them, in the plane y = 0.
+fn window_halves(d: f64) -> [scx_nurbs::NurbsCurve<3>; 2] {
+    let knots: Vec<f64> = [0.0; 3]
+        .into_iter()
+        .chain((0..=6).map(|i| f64::from(i) / 6.0))
+        .chain([1.0; 3])
+        .collect();
+    window_controls(d).map(|h| {
+        scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(3, knots.clone()).unwrap(),
+            h.iter().map(|q| [q.0, 0.0, q.1]).collect(),
+            None,
+        )
+        .unwrap()
+    })
+}
+
+/// The pin's window tool: the outline's two halves moved to `y = -10` and drawn along y
+/// by 40, each half's wall one face, as the pin's extrude makes it.
+fn window_tool(d: f64) -> Brep {
+    let halves = window_halves(d);
+    use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace};
+    let (y0, y1) = (-10.0, 30.0);
+    let at = |c: &scx_nurbs::NurbsCurve<3>, y: f64| {
+        scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(3, c.knots().to_vec()).unwrap(),
+            c.points().iter().map(|p| [p[0], y, p[2]]).collect(),
+            None,
+        )
+        .unwrap()
+    };
+    let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let line = |a: Point3, b: Point3| {
+        scx_curve::Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(
+                scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[a.x, a.y, a.z], [b.x, b.y, b.z]],
+                None,
+            )
+            .unwrap(),
+        ))
+    };
+    let edge = |curve: scx_curve::Curve, ends: [usize; 2]| SplineEdge {
+        curve,
+        interval: unit,
+        ends,
+        accuracy: None,
+    };
+    let nurbs = |c: scx_nurbs::NurbsCurve<3>| scx_curve::Curve::Nurbs(std::sync::Arc::new(c));
+    // A0 (0, y0, -40), B0 (0, y0, 60), A1 (0, y1, -40), B1 (0, y1, 60)
+    let points = vec![
+        Point3::new(0.0, y0, -40.0),
+        Point3::new(0.0, y0, 60.0),
+        Point3::new(0.0, y1, -40.0),
+        Point3::new(0.0, y1, 60.0),
+    ];
+    let [right, left] = &halves;
+    let edges = vec![
+        edge(nurbs(at(right, y0)), [0, 1]),
+        edge(nurbs(at(left, y0)), [1, 0]),
+        edge(nurbs(at(right, y1)), [2, 3]),
+        edge(nurbs(at(left, y1)), [3, 2]),
+        edge(line(points[0], points[2]), [0, 2]),
+        edge(line(points[1], points[3]), [1, 3]),
+    ];
+    // each wall the half's ruled net along y, as scx's extrude makes a cubic's
+    let wall = |c: &scx_nurbs::NurbsCurve<3>| {
+        let pts: Vec<[f64; 3]> = c
+            .points()
+            .iter()
+            .flat_map(|p| [[p[0], y0, p[2]], [p[0], y1, p[2]]])
+            .collect();
+        let net = scx_nurbs_surface::Net::new(c.points().len(), 2, pts).unwrap();
+        scx_surface::Surface::Nurbs(std::sync::Arc::new(
+            scx_nurbs_surface::NurbsSurface::new(
+                scx_nurbs::KnotVector::new(3, c.knots().to_vec()).unwrap(),
+                scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                net,
+                None,
+            )
+            .unwrap(),
+        ))
+    };
+    let cap = |y: f64, n: f64| {
+        scx_surface::Surface::Plane(scx_surface::Plane::new(
+            Frame::new(
+                Point3::new(0.0, y, 0.0),
+                Vec3::new(0.0, n, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ))
+    };
+    let (f, r) = (Sense::Forward, Sense::Reversed);
+    let body = SplineBody {
+        points,
+        edges,
+        collapsed: Vec::new(),
+        faces: vec![
+            // the walls' natural normals point into the window: the outside is behind
+            SplineFace {
+                surface: wall(right),
+                front: r,
+                loops: vec![vec![(0, f), (5, f), (2, r), (4, r)]],
+                pcurves: Vec::new(),
+            },
+            SplineFace {
+                surface: wall(left),
+                front: r,
+                loops: vec![vec![(1, f), (4, f), (3, r), (5, r)]],
+                pcurves: Vec::new(),
+            },
+            SplineFace {
+                surface: cap(y0, -1.0),
+                front: f,
+                loops: vec![vec![(0, f), (1, f)]],
+                pcurves: Vec::new(),
+            },
+            SplineFace {
+                surface: cap(y1, 1.0),
+                front: f,
+                loops: vec![vec![(2, r), (3, r)]],
+                pcurves: Vec::new(),
+            },
+        ],
+        kind: BodyKind::Solid,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_make::spline_body(&body, &cx).unwrap().body
 }
 
 /// The window's point and velocity on span `c` at `t`.
@@ -3350,37 +3528,48 @@ fn bezier(c: &[(f64, f64); 4], t: f64) -> ((f64, f64), (f64, f64)) {
 
 fn window_rim(cs: &mut Vec<Case>) {
     // a_window_rim_round_runs_through_its_near_tangent_joins (#23151): the rounds of the
-    // window's front rim meet at its joins at a slight angle, the trims there proved. One
-    // turn of the pin's six (`d` 0 to 0.2): each case costs about 23 G instructions while
-    // scx's plan trace refuses it
+    // window's front rim meet at its joins at a slight angle, the trims there proved
+    // and scx's: each half one cubic, so the rounds run between the joins on one face each
+    for (one, d) in [false, true]
+        .into_iter()
+        .flat_map(|one| [0.0, 0.002, 0.02, 0.05, 0.1, 0.2].map(|d| (one, d)))
     {
-        let d = 0.02;
-        let name = "a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins";
+        let name = if one {
+            "a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins"
+        } else {
+            "a_window_rim_round_runs_through_its_near_tangent_joins"
+        };
         case(cs, format!("blend.rs::{name}#d{d}"), move || {
             go(|| {
-                let spans = window_spans(d);
-                let doc = Document::default();
-                // the profile in (x, z), drawn on the plane y = 30 and cut back to y = -10
-                let p = |q: (f64, f64)| Point2::new(q.0, q.1);
-                let segs: Vec<Segment> = spans
-                    .iter()
-                    .map(|c| Segment::cubic(p(c[0]), p(c[1]), p(c[2]), p(c[3])))
-                    .collect();
-                let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-                let on = Frame::new(
-                    Point3::new(0.0, 30.0, 0.0),
-                    Vec3::new(0.0, -1.0, 0.0),
-                    Vec3::new(1.0, 0.0, 0.0),
-                )
-                .unwrap();
-                let cut = scx_make::extrude(
-                    &region,
-                    &on,
-                    Span::new(mm(0.0), mm(40.0)),
-                    &mut PlainCx::new().cx(&doc),
-                )
-                .unwrap()
-                .body;
+                let spans = window_spans(d, one);
+                // the pin's tool is its outline's two halves drawn along y, a face each; the
+                // two cubics are a region's eight pieces extruded
+                let cut = if one {
+                    let doc = Document::default();
+                    // the profile in (x, z), drawn on the plane y = 30 and cut back to y = -10
+                    let p = |q: (f64, f64)| Point2::new(q.0, q.1);
+                    let segs: Vec<Segment> = spans
+                        .iter()
+                        .map(|c| Segment::cubic(p(c[0]), p(c[1]), p(c[2]), p(c[3])))
+                        .collect();
+                    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+                    let on = Frame::new(
+                        Point3::new(0.0, 30.0, 0.0),
+                        Vec3::new(0.0, -1.0, 0.0),
+                        Vec3::new(1.0, 0.0, 0.0),
+                    )
+                    .unwrap();
+                    scx_make::extrude(
+                        &region,
+                        &on,
+                        Span::new(mm(0.0), mm(40.0)),
+                        &mut PlainCx::new().cx(&doc),
+                    )
+                    .unwrap()
+                    .body
+                } else {
+                    window_tool(d)
+                };
                 let b = minus(&bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]), &cut);
                 // the outline's length and area, by 64 x 5-point Gauss on each span
                 let (gx, gw) = (
@@ -3410,14 +3599,24 @@ fn window_rim(cs: &mut Vec<Case>) {
                         }
                     }
                 }
-                let at: Vec<[f64; 3]> = spans
-                    .iter()
-                    .map(|c| {
-                        let (q, _) = bezier(c, 0.5);
-                        [q.0, 0.0, q.1]
-                    })
-                    .collect();
-                // the boolean's rim edges are its fits of the spans: the nearest
+                // the rim's edges: one per span of the cubics, one per half of the pin's
+                let at: Vec<[f64; 3]> = if one {
+                    spans
+                        .iter()
+                        .map(|c| {
+                            let (q, _) = bezier(c, 0.5);
+                            [q.0, 0.0, q.1]
+                        })
+                        .collect()
+                } else {
+                    // (the pin's (+-80, 0, 10) lies about 2 off: its halves' middles here)
+                    [3, 9]
+                        .map(|i| {
+                            let (q, _) = bezier(&spans[i], 0.0);
+                            [q.0, 0.0, q.1]
+                        })
+                        .to_vec()
+                };
                 let es = at
                     .iter()
                     .map(|p| edge_near(&b, *p))
