@@ -860,7 +860,8 @@ fn blend_placed(
 }
 
 /// [`blend_with`] on a body whose asked laws are each one piece on its edge: in two turns
-/// where equal chamfers turn over ([`turned_over_in_turns`]), else at once ([`blend_seams`]).
+/// where equal chamfers turn over ([`turned_over_in_turns`]) or their Ends meet across an
+/// edge not asked ([`crossing_ends_in_turns`]), else at once ([`blend_seams`]).
 fn blend_uncut(
     body: &Brep,
     asks: &[BlendAsk],
@@ -868,6 +869,9 @@ fn blend_uncut(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     if let Some(made) = turned_over_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
         return Ok(made);
     }
     match blend_seams(body, asks, opts, cx) {
@@ -1128,6 +1132,59 @@ fn turned_over_in_turns(
     else {
         return Ok(None);
     };
+    in_turns(body, asks, &turns, budget.used(), opts, cx)
+}
+
+/// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
+/// edge not asked ([`crate::crossing_ends::passes`]: a box's top edges after its upright
+/// edges were chamfered past the upright chamfers' short top edges) built in two turns, no
+/// two meeting edges in one turn, each turn as [`blend_seams`] builds it: a chamfer between
+/// planes keeps a half-space near the corner, and intersections commute. The changes and
+/// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
+///
+/// `None` where no two asked edges meet that way, a setback is asked, or a turn is refused
+/// or fails (the chamfers are then built together, as before). The turns are decided from
+/// the geometry before anything is built.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the decision or a turn.
+fn crossing_ends_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if !opts.setbacks.is_empty() {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let Some(turns) = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop)
+        .map_err(InsertError::Plan)?
+    else {
+        return Ok(None);
+    };
+    in_turns(body, asks, &turns, budget.used(), opts, cx)
+}
+
+/// `turns` of `asks` built one after another, each on what the one before left, as
+/// [`blend_seams`] builds it, `work` spent before. A later turn's edges are carried through
+/// the turns before: an edge kept is itself, an edge split is its pieces. The changes are
+/// the turns' composed ([`Changes::then`]); each [`MadeFace`] names its ask in `asks`, its
+/// chain numbered on from the turns before. `None` where a turn is refused or fails, or an
+/// edge of a later turn is gone.
+///
+/// # Errors
+///
+/// A spent budget or a stop in a turn.
+fn in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    turns: &[Vec<BlendAsk>],
+    mut work: u64,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     // each turn's asks' places in `asks`
     let place = |a: &BlendAsk| {
         asks.iter()
@@ -1137,9 +1194,32 @@ fn turned_over_in_turns(
     let mut changes: Option<Changes> = None;
     let (mut made, mut fills) = (Vec::new(), Vec::new());
     let mut chains = 0;
-    let mut work = budget.used();
-    for turn in &turns {
-        let done = match blend_seams(&at, turn, opts, cx) {
+    for turn in turns {
+        let carried = match &changes {
+            None => turn.clone(),
+            Some(before) => {
+                let mut carried = Vec::with_capacity(turn.len());
+                for a in turn {
+                    let mut edges = Vec::with_capacity(a.edges.len());
+                    for &e in &a.edges {
+                        if let Some(split) = before.edges.split_of(e) {
+                            edges.extend(split.pieces.iter().copied());
+                        } else if at.edge(e).is_some() {
+                            edges.push(e);
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    carried.push(BlendAsk {
+                        edges,
+                        size: a.size.clone(),
+                        section: a.section,
+                    });
+                }
+                carried
+            }
+        };
+        let done = match blend_seams(&at, &carried, opts, cx) {
             Ok(done) => done,
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Err(_) => return Ok(None),

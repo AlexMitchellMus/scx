@@ -333,8 +333,10 @@ fn a_shell_whose_floors_cross_under_a_blind_hole_keeps_the_floor_solid() {
 /// cylinder to the round's centre, and the round `r - t` about the same circle. A cylinder is
 /// `pi R² L`, a frustum `pi L (R1² + R1 R2 + R2²) / 3`, and a quarter-turn round `a` about the
 /// circle of radius `b` is `pi (a b² + pi a² b / 2 + 2 a³ / 3)`.
+///
+/// Already right on main: scx's seam trim needs no `Contains` root (research 88
+/// `PF7/PF9 as built`).
 #[test]
-#[ignore = "Open: the dome's offset is refused (NurbsInversion), research 80 PM1-2c"]
 fn a_dome_on_a_chamfered_base_shells_open_at_its_bottom() {
     let cyl = |r: f64, l: f64| PI * r * r * l;
     let frustum = |r1: f64, r2: f64, l: f64| PI * l * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;

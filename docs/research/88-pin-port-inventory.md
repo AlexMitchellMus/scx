@@ -8470,6 +8470,46 @@ Docs only. Rule R10 marked 197 open rows of `solidcore-tess` `not-ported -> PTnn
 
 **Not a port row.** The pin's structured-grid and Coons meshing for four-sided faces, the sag flips, and the pin's lenient fill of an unmeshable face are replaced or refused in scx's design; a Coons speed row would be opened only from a profile.
 
+## PT42a as built (2026-12-03)
+
+Builder PT42a, branch `pt42a`. Display levels of detail for `scx-mesh`: the pin's `make_levels`, `levels_from_indexed_facets` and `Collapser::level` (`solidcore-tess` `simplify.rs`), as a thin driver over `reduce` and `mesh_hausdorff`.
+
+**Design.**
+- `scx_mesh::levels(mesh, targets, report, budget, stop)` runs `reduce` once per descending target, each from the level before it (one chain of collapses, not a restart from the full mesh).
+- A target not below the mesh so far is skipped. A level that is not at least a fifth smaller than the one before it ends the list (the pin's `break`).
+- Each level's deviation is the certified `mesh_hausdorff` bound to the original, enclosed to `within`, and never below a finer level's. `Report::Nothing` gives `None` (nothing proved); an unproven search gives `None` too (ruling J). The pin's sampled vertex and centre distance is replaced by the proof.
+- `vertex_distances` measures to a `Brep`, not a mesh, so it cannot serve a level against its original mesh. The cheaper display choice is `Report::Nothing`, or a looser `within`.
+- `levels_from_indexed_facets` expands the facets into a soup in facet order and welds exactly. `weld` numbers vertices by first corner, which is the pin's facet-order weld, so equal-cost collapses go the same way as on the expanded facets.
+- The pin leaves out a bad triangle silently. scx refuses it, typed: `IndexOutOfRange` (new), `NotFinite`, `Collapsed`, and the manifold refusals of `weld`.
+- Caps: `MAX_LEVEL_TRIANGLES` = 50 million (`TooManyTriangles`); an empty mesh is `Empty`; a `within` not positive and finite is `PrecisionNotPositive`. The 50-million cap has no test (a mesh that size is too large for one).
+- Not ported: the pin's optimal vertex placement (`Quadric::best`), as the row said.
+
+**Tests** (`crates/scx-mesh/tests/levels.rs`), ported from the pin's `simplify/tests.rs`:
+- `a_sphere_comes_down_to_each_target_within_its_certified_deviation`: the pin's sphere test. Closed, volume within 12%, deviation monotone, every kept position on the sphere, deterministic.
+- `a_flat_sheet_keeps_its_outline_at_no_deviation`: the pin's flat sheet. Area exact, deviation under 1e-6.
+- `bad_input_is_a_typed_refusal`: the pin's `hostile_meshes_never_panic`, now typed refusals (the pin left bad triangles out).
+- `indexed_facets_weld_in_corner_order`: the pin's test of the same name, against the expanded soup's levels.
+- New: the fifth-smaller skip and stop rule, and `Report::Nothing`.
+- Not ported: `unused_welded_vertices_need_no_collapse_state` (the pin's `Collapser` internals; scx's `TriMesh` has no unused vertices) and `simplify_timing` (an ignored timing).
+
+**Ledger.** `make_levels` and `levels_from_indexed_facets` ported; `Collapser::level` replaced (a level is the `TriMesh` that `reduce` returns). `cargo xtask pin-ledger --check` passes.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op alone: the run less the run that builds the mesh and stops).
+
+Pin `simplify::levels` against `scx_mesh::levels` on the test's sphere (radius 50, `n` by `2n` quads), targets a quarter and a sixteenth of the triangles:
+
+| Mesh | pin op | scx, `Report::Nothing` | scx, within 5 | scx, within 1 | scx, within 0.01 |
+|---|---|---|---|---|---|
+| n=24 (1104 triangles) | 38.5M | 155.5M (4.0x) | 1068M | 4496M | 6063M |
+| n=48 (4512 triangles) | 171.4M | 669.5M (3.9x) | 3001M | 5111M | 24529M |
+
+- The driver's own cost is small: one `reduce` straight to the finest target is 143.5M at n=24, so the chain adds 8%.
+- The rest is `reduce` itself (ME7), whose exact crossing test and guards cost about 3.7 times the pin's collapser per collapse, and is unchanged by this row.
+- The certified deviation costs more than the pin's sampled one, by design. It is optional (`Report::Nothing`) and its cost falls as `within` loosens.
+- **Over the 1.5x bar** for the pin's op. The cause is `reduce`'s own cost, not the driver. It needs a `reduce` profile row, not a change here.
+
+Refused cases cost main's, as the refusals come before any work (an empty mesh, a bad `within`, an index past the positions).
+
 
 ## PT5d as built (12-03)
 
@@ -8754,3 +8794,31 @@ NodeCraft N5 (research 90): no error `Display` text carries Debug output, and ea
 - **Lint.** `cargo xtask lint` runs `display_lint::check`: it scans every `.rs` file under `crates/` and `xtask/` for a Debug placeholder or `Debug::fmt` inside an `impl ... Display for` body. It is textual, so a helper called from `fmt` that formats with Debug is not seen; a `Display` that reaches Debug through a helper is still a defect. Three unit tests cover it.
 - **Cost.** `Display` is off every hot path and no op changed, so there is no pin op and no refused case to cost; test-binary counts are unchanged in kind (only `Display` bodies moved).
 - **Deferrals.** None.
+## PF7/PF9 as built (12-03)
+
+Builder PF7/PF9, branch `pf0709`. Rows PF7 (#23020) and PF9 (#22743, #19065) from research 80 `PM1-2c as built`; all three live in scx-blend or are already right, so scx-offset's code is untouched.
+
+**#19065 built.** The pin's `blend_corner::crossing_ends` is ported as `scx_blend::crossing_ends::passes`: when every ask is an equal chamfer on a convex line between two planes and two picks' bands overlap (past the approximation tolerance, roundoff `gamma(64)`) across an unasked edge at a vertex they share, the picks are grouped by shared vertices, the meetings two-coloured and the chamfer runs in two turns. `insert::crossing_ends_in_turns` runs it after the turned-over check, before the one-pass chamfer; both now share `insert::in_turns`, which carries each later turn's edges through the composed `Changes` (`split_of` pieces, a gone edge refuses the turn). With setbacks asked, or no meeting, nothing changes. `runout::outward` became `pub(crate)` for the meeting test. The cube's top chamfers past the vertical chamfers' short edges (s 1.2, 1.5, 2) now build to the pin's closed form `7840 - 32 s² - 4 s³/3 + 8 (s - 1)³/3` within 1e-9 (main refused `TooLarge`, fits 1).
+
+**#23020 already right.** The dome on a chamfered base shells open at its bottom on main (volume within 1e-9 of the closed form). The pin's fix (`BoundaryRoot::Contains` in the periodic seam trim) has no scx counterpart to port: scx's seam trim never took the bounding support. The test is un-ignored.
+
+**#22743 open (PF615).** One rim edge of a sphere on a plate, rounded alone, still refuses `Corner { End(AtSmooth) }`. The rim's ends sit at the sphere's poles, beside collapsed pole edges, and the round is plane+sphere; BL10 caps (`corner::cap_by`, `insert::add_cap`) build plane rounds with line spokes only. Building it needs great-circle spokes in the cap plane and a vertex star holding the collapsed edge; deferred as PF615.
+
+**Ledger.** `crossing_ends::{is_plane, straight, pick, other_face, candidates_of, meeting_end, meets, plan}` ported (`straight` as `line_faces`, `plan` as `passes`); `reserve` not-needed (no allocation refusal); ops `crossing_end_passes` partial (`crossing_ends_in_turns`; the running-out fill sections of #22821 stay PT805); `end::cap_edge_heading` notes PF615. PT206 built.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op run minus skip run on each side; pin from the pin tree at 08ddd4cd09 through `solidcore-ops`, scx through a local-only probe test; main 3e917f11a).
+
+| Case | Main | Pin op | Branch op | |
+|---|---|---|---|---|
+| cube top chamfers s 1.2 (#19065) | refused, 6.254G | 0.137G | 0.352G | 2.56x pin |
+| s 1.5 | refused, 0.329G | 0.137G | 0.348G | 2.54x pin |
+| s 2.0 | refused, 6.273G | 0.132G | 0.287G | 2.18x pin |
+| s 0.5 / 1.0 (one pass, planner says none) | 0.330G / 0.333G | 0.131G / 0.130G | 0.330G / 0.333G | main's cost |
+| dome shell (#23020) | 147.92G | 22.47G | 147.92G | 6.58x pin, main's cost |
+| #22743 rim edge (refused, test binary) | 0.10479G | | 0.10479G | +0.0005% |
+
+The two-turn chamfer costs what scx's one-pass chamfer of the same edges does (s 0.5/1.0 run 2.5x the pin too): a flat profile is certified blend station solves (`krawczyk::contraction` on `station::system`) and `patch::Jet2` interval arithmetic, not PF9 code. Deferred as PF616 (scx's equal chamfer between planes, 2.5x the pin op) and PF617 (the dome shell, 6.6x the pin op on main).
+
+Test binaries (106 of scx-blend and scx-offset, main vs branch): all within 0.5% but the two `pin_move_pm1_2c`, which now run their un-ignored tests: scx-blend 1.650G to 3.388G (the three two-turn cubes with checks and volumes), scx-offset 68.36G to 434.54G (the dome shell). Difftest corpora (fillets, booleans, blend_replay; 957 cases each side by `case-cost.sh`): 9489.4G both sides, no case over threshold, so no refused case costs more.
+
+**Checks.** fmt; clippy `-p scx-blend -p scx-offset --all-targets -D warnings`; nextest scx-blend and scx-offset 684 pass; the three difftest corpora through `case-cost.sh`; xtask lint; pin-ledger `--check`.
