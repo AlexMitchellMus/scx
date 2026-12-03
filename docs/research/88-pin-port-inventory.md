@@ -8743,3 +8743,32 @@ Builder R10K2, branch `r10k23`. Projection of control splines and arcs between s
 Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (every edge-on extent went through `extent_over`). Tests, main `965cd0ab5` / branch (G): difftest `sketch_replay` 19.4813 / 19.4813; every other scx-planar binary within 0.0003; `sketch_projection` 0.0009 / 0.0017 (8 new tests); `control_spline` new, 0.1843. No refused case costs more than main (the refusals are new paths).
 
 **Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).
+
+## PF7/PF9 as built (12-03)
+
+Builder PF7/PF9, branch `pf0709`. Rows PF7 (#23020) and PF9 (#22743, #19065) from research 80 `PM1-2c as built`; all three live in scx-blend or are already right, so scx-offset's code is untouched.
+
+**#19065 built.** The pin's `blend_corner::crossing_ends` is ported as `scx_blend::crossing_ends::passes`: when every ask is an equal chamfer on a convex line between two planes and two picks' bands overlap (past the approximation tolerance, roundoff `gamma(64)`) across an unasked edge at a vertex they share, the picks are grouped by shared vertices, the meetings two-coloured and the chamfer runs in two turns. `insert::crossing_ends_in_turns` runs it after the turned-over check, before the one-pass chamfer; both now share `insert::in_turns`, which carries each later turn's edges through the composed `Changes` (`split_of` pieces, a gone edge refuses the turn). With setbacks asked, or no meeting, nothing changes. `runout::outward` became `pub(crate)` for the meeting test. The cube's top chamfers past the vertical chamfers' short edges (s 1.2, 1.5, 2) now build to the pin's closed form `7840 - 32 s² - 4 s³/3 + 8 (s - 1)³/3` within 1e-9 (main refused `TooLarge`, fits 1).
+
+**#23020 already right.** The dome on a chamfered base shells open at its bottom on main (volume within 1e-9 of the closed form). The pin's fix (`BoundaryRoot::Contains` in the periodic seam trim) has no scx counterpart to port: scx's seam trim never took the bounding support. The test is un-ignored.
+
+**#22743 open (PF615).** One rim edge of a sphere on a plate, rounded alone, still refuses `Corner { End(AtSmooth) }`. The rim's ends sit at the sphere's poles, beside collapsed pole edges, and the round is plane+sphere; BL10 caps (`corner::cap_by`, `insert::add_cap`) build plane rounds with line spokes only. Building it needs great-circle spokes in the cap plane and a vertex star holding the collapsed edge; deferred as PF615.
+
+**Ledger.** `crossing_ends::{is_plane, straight, pick, other_face, candidates_of, meeting_end, meets, plan}` ported (`straight` as `line_faces`, `plan` as `passes`); `reserve` not-needed (no allocation refusal); ops `crossing_end_passes` partial (`crossing_ends_in_turns`; the running-out fill sections of #22821 stay PT805); `end::cap_edge_heading` notes PF615. PT206 built.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op run minus skip run on each side; pin from the pin tree at 08ddd4cd09 through `solidcore-ops`, scx through a local-only probe test; main 3e917f11a).
+
+| Case | Main | Pin op | Branch op | |
+|---|---|---|---|---|
+| cube top chamfers s 1.2 (#19065) | refused, 6.254G | 0.137G | 0.352G | 2.56x pin |
+| s 1.5 | refused, 0.329G | 0.137G | 0.348G | 2.54x pin |
+| s 2.0 | refused, 6.273G | 0.132G | 0.287G | 2.18x pin |
+| s 0.5 / 1.0 (one pass, planner says none) | 0.330G / 0.333G | 0.131G / 0.130G | 0.330G / 0.333G | main's cost |
+| dome shell (#23020) | 147.92G | 22.47G | 147.92G | 6.58x pin, main's cost |
+| #22743 rim edge (refused, test binary) | 0.10479G | | 0.10479G | +0.0005% |
+
+The two-turn chamfer costs what scx's one-pass chamfer of the same edges does (s 0.5/1.0 run 2.5x the pin too): a flat profile is certified blend station solves (`krawczyk::contraction` on `station::system`) and `patch::Jet2` interval arithmetic, not PF9 code. Deferred as PF616 (scx's equal chamfer between planes, 2.5x the pin op) and PF617 (the dome shell, 6.6x the pin op on main).
+
+Test binaries (106 of scx-blend and scx-offset, main vs branch): all within 0.5% but the two `pin_move_pm1_2c`, which now run their un-ignored tests: scx-blend 1.650G to 3.388G (the three two-turn cubes with checks and volumes), scx-offset 68.36G to 434.54G (the dome shell). Difftest corpora (fillets, booleans, blend_replay; 957 cases each side by `case-cost.sh`): 9489.4G both sides, no case over threshold, so no refused case costs more.
+
+**Checks.** fmt; clippy `-p scx-blend -p scx-offset --all-targets -D warnings`; nextest scx-blend and scx-offset 684 pass; the three difftest corpora through `case-cost.sh`; xtask lint; pin-ledger `--check`.
