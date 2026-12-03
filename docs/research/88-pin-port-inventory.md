@@ -7826,11 +7826,19 @@ Not ported from the pin's tests, by A1's rule: the catalogue tests (the BSW, BSF
 
 | Binary | Main | Branch |
 |---|---|---|
-| `scx-threads` tests | 65.148 G | COSTBRANCH |
+| `scx-threads` tests | 65.148 G | 65.866 G (+0.72 G, +1.1%: the 52 new tests, the limits files and their sweeps) |
 
 No crate depends on `scx-threads`, so no other crate's tests and no difftest group change; no kernel op or case is touched (the thread cases of the kernel use metric threads only), so there is no refused case and no built case of an op. The op against the pin (the same test of the pin built at opt-level 2, one pinned core, best of 3):
 
-COSTOP
+| Test (the same name in both) | Pin | scx | Ratio |
+|---|---|---|---|
+| `whitworth::limits_file_every_row` | 29.34 M | 25.49 M | 0.87 |
+| `pipe::limits_g_every_row` | 6.86 M | 4.72 M | 0.69 |
+| `pipe::limits_r_every_row` | 6.52 M | 4.44 M | 0.68 |
+| `pipe::limits_npt_every_row` | 12.69 M | 10.29 M | 0.81 |
+| `pipe::limits_straight_every_row` | 9.77 M | 7.50 M | 0.77 |
+
+Each is the whole test: it reads the data file, makes every row of the limits file (the op) and compares it cell by cell, in both trees; the pin is the comparison pin 08ddd4cd09, built at opt-level 2.
 
 **Ledger.** 183 rows: 172 `ported` to `scx_threads::{whitworth,pipe,ratio}::...` (rule R8; the two `arith` rows of pipe name the shared `pipe::arith`, `iso::step` names `Steps::at`), 2 `replaced` (`whitworth::Fit::factor`, `whitworth::crest_segment_over`), 9 `not-needed` (the three `unit` accessors, `american::checked`, `Exact::decimal`, four test helpers of `Ratio`).
 
