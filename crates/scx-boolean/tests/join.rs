@@ -96,10 +96,29 @@ fn traced(h: &Changes, body: &Brep, operands: &[&Brep]) -> [usize; 4] {
     n
 }
 
-/// The edges born where the operands meet: new in the joined history, from nothing.
+/// The edges born where the operands meet: new in the joined history, no operand's edge
+/// among their origins, which name instead the face of each operand they lie on.
 fn new_edges(h: &Changes, body: &Brep) -> usize {
     body.edges()
-        .filter(|e| h.edges.origins(e.id()).unwrap().as_slice() == [Origin::Free])
+        .filter(|e| {
+            let origins = h.edges.origins(e.id()).unwrap().as_slice();
+            let carried = origins
+                .iter()
+                .any(|o| matches!(o, Origin::Operand(_, Entity::Edge(_))));
+            if carried {
+                return false;
+            }
+            let mut faces: Vec<u32> = origins
+                .iter()
+                .map(|o| match *o {
+                    Origin::Operand(k, Entity::Face(_)) => k.raw(),
+                    o => panic!("new edge {:?} from {o:?}", e.id()),
+                })
+                .collect();
+            faces.dedup();
+            assert_eq!(faces.len(), 2, "edge {:?} lies on both operands", e.id());
+            true
+        })
         .count()
 }
 

@@ -48,8 +48,9 @@ impl Changes {
     ///   stands for.
     ///
     /// A graph that starts each leaf with [`Changes::of_operand`] under its own number never
-    /// names a start body, so `b` is only read for a `tool` with one. Where the operands
-    /// meet, a Boolean makes edges and vertices from nothing (`Free`), never faces.
+    /// names a start body, so `b` is only read for a `tool` with one. What the Boolean made
+    /// names no entity of its own kind: an edge where the operands meet names the face of
+    /// each it lies on. Every face is a piece of an operand's face.
     #[must_use]
     pub fn join(self, tool: &Self, mut boolean: Self, body: &Brep, b: Operand) -> Self {
         let first = First::of(tool);
