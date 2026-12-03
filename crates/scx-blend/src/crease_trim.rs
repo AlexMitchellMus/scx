@@ -21,16 +21,28 @@
 //! link.
 //!
 //! **Sampled** ([`Owed::CreaseTrim`]): the sheet between the stations is the loft's
-//! interpolant. Its distance from the ball's chord is read at the middle of every interval
-//! between stations (the pin's sampled span test) and recorded as the accuracy of every
-//! edge the blend's face has. Owed: a certified bound of the sheet from the exact sections
-//! between stations, span by span.
+//! interpolant. It is read against [`READS`] sections of every interval between stations,
+//! and again about the largest of those readings ([`peak`]); an interval that misses by more
+//! than the tolerance gets another station. The sections the sheet goes through are proved
+//! stations, the ones it is only read against are not
+//! ([`Blend::feet_from`](scx_surface::blend::Blend::feet_from)). The largest reading is
+//! recorded as the accuracy of every edge the blend's face has. It is the largest distance
+//! read, not a bound: between the sections read the sheet may be farther off. Owed (row
+//! `PF829`): a proved distance between the sheet and its chords.
 //!
-//! **Refused**, leaving the crease's own refusal: more than one chain, a concave chain, a
-//! face the chain runs off that is not a face of every link (decided on the topology before
-//! the trace past it, row `BL63c-cost`), a chain with no trace past its face, an end vertex
-//! with no one plane end face, a section that does not solve, a loft or Boolean that does not finish, or a sheet off its chords
-//! by more than the tolerance.
+//! **Refused**, leaving the crease's own refusal: more than one chain (row `BL63d`: the
+//! insert blends a plan's other chains first and trims the chain alone on that body), a
+//! concave chain, a face the chain runs off that is not a face of every link (decided on the
+//! topology before the trace past it, row `BL63c-cost`), a chain with no trace past its
+//! face, an end vertex with no one plane end face, a section that does not solve, a loft or
+//! Boolean that does not finish, or a sheet off its chords by more than the tolerance.
+//!
+//! **Refused early** (row `PF106`): a chain whose solid is proved, before any loft, to take a
+//! corner of a face of the blends made before it (`cuts_into`). The pin refuses two bands on
+//! one face where a rail of one is inside the other by more than the tolerance; here the
+//! Boolean would cut the made face and the insert would drop the result, so the proof only
+//! spares the loft and the Booleans. Bands that touch, and cuts that take no corner, go on to
+//! the Boolean.
 
 use std::sync::Arc;
 
@@ -41,6 +53,7 @@ use scx_make::loft::{Loft, Section, loft};
 use scx_make::polyhedron;
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -58,6 +71,13 @@ pub(crate) type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
 const START: usize = 16;
 /// The most rounds of halving the intervals whose middle the sheet misses.
 const ROUNDS: usize = 16;
+/// How many sections of every interval between stations the finished sheet is read against:
+/// odd, so that one is the middle.
+const READS: usize = 9;
+/// The share of the sheet's largest reading from which an interval is read again about its
+/// own largest ([`peak`]), and the sections that takes to each side of it.
+const PEAK: f64 = 0.75;
+const CLOSER: usize = 4;
 /// The most stations of a chain's sheet.
 const MOST: usize = 1200;
 /// How far each chord is run on past its feet, as a share of its length.
@@ -66,7 +86,8 @@ const PAST_FEET: f64 = 0.1;
 const APEX: f64 = 2.0;
 
 /// The crease trim of `plan` (traced past its face, [`crate::plan::plan_past`]) on `body`
-/// (the module docs); `None` where it does not take the plan.
+/// (the module docs); `None` where it does not take the plan, or where its first sections
+/// show that it cuts a face of `kept` ([`cuts_into`]), decided before any loft.
 ///
 /// # Errors
 ///
@@ -74,6 +95,7 @@ const APEX: f64 = 2.0;
 pub(crate) fn crease_trim(
     body: &Brep,
     plan: &Plan,
+    kept: &[FaceId],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
@@ -88,14 +110,11 @@ pub(crate) fn crease_trim(
         return Ok(None);
     };
     let chain = planned.chain();
-    // the sheet, its stations refined until it keeps within the tolerance of its chords
-    let Some(Sheet {
-        lofted,
-        all,
-        middle,
-        off,
-    }) = sheet(body, chain, trace, tol, budget, cx)?
-    else {
+    let Some((runs, stations)) = started(body, chain, trace, tol, budget, cx)? else {
+        return Ok(None);
+    };
+    let chords = in_order(&runs, &stations, tol);
+    let Some(within) = chords.get(chords.len() / 2).map(mid) else {
         return Ok(None);
     };
     // the chain's end vertices and their end faces' planes, each keeping the chain's side
@@ -125,9 +144,22 @@ pub(crate) fn crease_trim(
         chain_faces.extend(r.faces());
     }
     let (Some(p0), Some(p1)) = (
-        end_plane(body, v0, &chain_faces, middle),
-        end_plane(body, v1, &chain_faces, middle),
+        end_plane(body, v0, &chain_faces, within),
+        end_plane(body, v1, &chain_faces, within),
     ) else {
+        return Ok(None);
+    };
+    if cuts_into(body, kept, &runs, &stations, [p0, p1], tol, budget, cx)? {
+        return Ok(None);
+    }
+    // the sheet, its stations refined until it keeps within the tolerance of its chords
+    let Some(Sheet {
+        lofted,
+        all,
+        middle,
+        off,
+    }) = sheet(body, &runs, stations, tol, budget, cx)?
+    else {
         return Ok(None);
     };
 
@@ -238,73 +270,223 @@ struct Sheet {
     all: Vec<Point3>,
     /// The middle section's chord's middle.
     middle: Point3,
-    /// The chord wall's largest distance from the chords at the middles between stations.
+    /// The chord wall's largest distance from the chords it is read against between stations.
     off: f64,
 }
 
-/// The sheet of `trace` along `chain` (the module docs). Each run starts at [`START`]
-/// intervals. Each round solves the middle section of every interval not yet solved (a
-/// station's and a middle's section are solved once, and an interval halved keeps its
-/// middle as the new station), lofts the sheet, and reads its chord wall against every
-/// middle; an interval it misses by more than `tol` is halved, for at most [`ROUNDS`] rounds
-/// and [`MOST`] stations. `None` where a section does not solve, the loft does not finish
-/// or the sheet does not keep to its chords.
-fn sheet(
+/// A run of a chain and whether the chain takes it forwards.
+type Taken<'a> = (&'a crate::trace::Run, bool);
+
+/// The runs of `trace` along `chain`, and the first stations of each, [`START`] intervals of
+/// it; `None` where a link has no run or a section does not solve.
+#[allow(clippy::type_complexity)]
+fn started<'a>(
     body: &Brep,
     chain: &crate::Chain,
-    trace: &crate::Trace,
+    trace: &'a crate::Trace,
     tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Sheet>, InsertError> {
-    let mut runs: Vec<(&crate::trace::Run, bool)> = Vec::new();
+) -> Result<Option<(Vec<Taken<'a>>, Vec<Vec<(f64, Chord)>>)>, InsertError> {
+    let mut runs: Vec<Taken<'a>> = Vec::new();
     for link in chain.links() {
         let Some(run) = trace.runs().iter().find(|r| r.edge() == link.edge()) else {
             return Ok(None);
         };
         runs.push((run, link.is_forward()));
     }
-    // per run: its stations, and per interval its middle section once solved and whether
-    // the sheet misses it
     let mut stations: Vec<Vec<(f64, Chord)>> = Vec::with_capacity(runs.len());
-    let mut middles: Vec<Vec<Option<(Chord, bool)>>> = Vec::with_capacity(runs.len());
     for (run, _) in &runs {
         let [lo, hi] = crate::trace::station_span(run);
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
             .collect();
-        let Some(at) = solved(body, run, &ts, tol, budget, cx)? else {
+        let Some(at) = solved(body, run, &ts, true, tol, budget, cx)? else {
             return Ok(None);
         };
         stations.push(ts.into_iter().zip(at).collect());
-        middles.push(vec![None; START]);
     }
-    for _ in 0..ROUNDS {
-        // the middles not yet solved, solved
-        for (((run, _), st), mids) in runs.iter().zip(&stations).zip(&mut middles) {
-            let ts: Vec<(usize, f64)> = st
-                .iter()
-                .zip(st.iter().skip(1))
-                .zip(mids.iter())
-                .enumerate()
-                .filter(|(_, (_, m))| m.is_none())
-                .map(|(k, ((a, b), _))| (k, 0.5 * (a.0 + b.0)))
-                .collect();
-            if ts.is_empty() {
-                continue;
-            }
-            let just: Vec<f64> = ts.iter().map(|(_, t)| *t).collect();
-            let Some(at) = solved(body, run, &just, tol, budget, cx)? else {
-                return Ok(None);
-            };
-            for ((k, _), c) in ts.iter().zip(at) {
-                if let Some(m) = mids.get_mut(*k) {
-                    *m = Some((c, false));
+    Ok(Some((runs, stations)))
+}
+
+/// Whether the solid to be taken off is proved to cut a face of `kept`: a corner of the face
+/// is inside the section through it, between the two end cuts. `stations` are the first of
+/// `runs`; the section through a corner is solved between the two it lies between
+/// ([`section_at`]).
+///
+/// The sheet is taken only where it keeps within `tol` of the sections read between its
+/// stations, so a corner further than that inside its section is inside the solid, and the
+/// Boolean takes it away. A corner on a section or nearer, and a cut that takes no corner, is
+/// no proof: `false` leaves the answer to the Boolean.
+#[allow(clippy::too_many_arguments)]
+fn cuts_into(
+    body: &Brep,
+    kept: &[FaceId],
+    runs: &[Taken<'_>],
+    stations: &[Vec<(f64, Chord)>],
+    ends: [Cut; 2],
+    tol: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut corners: Vec<VertexId> = kept
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.loops().flat_map(|l| l.uses().map(|u| u.record().edge)))
+        .filter_map(|e| body.edge(e))
+        .flat_map(scx_brep::Edge::ends)
+        .collect();
+    corners.sort_unstable();
+    corners.dedup();
+    let corners = corners
+        .into_iter()
+        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+        .filter(|p| ends.iter().all(|c| (*p - c.at).dot(c.normal) > tol));
+    for p in corners {
+        for ((run, _), st) in runs.iter().zip(stations) {
+            for (a, b) in st.iter().zip(st.iter().skip(1)) {
+                let tips = [triangle(&a.1), triangle(&b.1)];
+                let near = Extent3d::hull(tips.into_iter().flatten().flatten());
+                if !near.is_some_and(|n| n.contains_point(p, 0.0)) {
+                    continue;
+                }
+                let at = section_at(body, run, a, b, p, tol, budget, cx)?;
+                if at.is_some_and(|c| depth(&c, p) > 3.0 * tol) {
+                    return Ok(true);
                 }
             }
         }
-        // the sheet, its chord wall read against every middle
-        let chords = in_order(&runs, &stations, tol);
+    }
+    Ok(false)
+}
+
+/// The most sections [`section_at`] solves.
+const FALSE_POSITIONS: usize = 12;
+
+/// The section of `run` between its neighbouring sections `a` and `b` whose plane `p` is
+/// within `tol` of, by false position; `None` where `p` is not between their planes, or no
+/// such section is found beside them.
+#[allow(clippy::too_many_arguments)]
+fn section_at(
+    body: &Brep,
+    run: &crate::trace::Run,
+    a: &(f64, Chord),
+    b: &(f64, Chord),
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Chord>, InsertError> {
+    let (Some(fa), Some(fb)) = (ahead(&a.1, p), ahead(&b.1, p)) else {
+        return Ok(None);
+    };
+    if fa * fb > 0.0 {
+        return Ok(None);
+    }
+    let apart = (b.1.centre - a.1.centre).length();
+    let (mut lo, mut hi) = ((a.0, fa), (b.0, fb));
+    for _ in 0..FALSE_POSITIONS {
+        let t = lo.0 + (hi.0 - lo.0) * lo.1 / (lo.1 - hi.1);
+        if !(lo.0..=hi.0).contains(&t) {
+            return Ok(None);
+        }
+        let Some(c) =
+            solved(body, run, &[t], true, tol, budget, cx)?.and_then(|c| c.first().copied())
+        else {
+            return Ok(None);
+        };
+        // a section solved elsewhere is not the chain's
+        if [&a.1, &b.1]
+            .iter()
+            .any(|x| (c.centre - x.centre).length() > 2.0 * apart)
+        {
+            return Ok(None);
+        }
+        let Some(f) = ahead(&c, p) else {
+            return Ok(None);
+        };
+        if f.abs() <= tol {
+            return Ok(Some(c));
+        }
+        // the end kept twice is halved (Illinois), or one end could stay for good
+        if f * lo.1 > 0.0 {
+            lo = (t, f);
+            hi.1 *= 0.5;
+        } else {
+            hi = (t, f);
+            lo.1 *= 0.5;
+        }
+    }
+    Ok(None)
+}
+
+/// How far `p` is ahead of the plane of `c`'s triangle, signed by the triangle's own turn.
+fn ahead(c: &Chord, p: Point3) -> Option<f64> {
+    let [a, b, apex] = triangle(c)?;
+    let n = (b - a).cross(apex - a);
+    let d = (p - a).dot(n) / n.length();
+    d.is_finite().then_some(d)
+}
+
+/// How far `p` is inside `c`'s triangle, seen along the triangle's normal; negative outside.
+fn depth(c: &Chord, p: Point3) -> f64 {
+    let Some([a, b, apex]) = triangle(c) else {
+        return f64::NEG_INFINITY;
+    };
+    let Some(frame) = Frame::new(a, (b - a).cross(apex - a), b - a) else {
+        return f64::NEG_INFINITY;
+    };
+    let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+    let flat = |q: Point3| Point2::new((q - a).dot(x), (q - a).dot(y));
+    inside([a, b, apex].map(flat), flat(p))
+}
+
+/// How far `p` is inside the triangle `t`, the least of its distances to the sides' lines;
+/// negative outside.
+fn inside(t: [Point2; 3], p: Point2) -> f64 {
+    let [a, b, c] = t;
+    let turn = crate::mixed::cross(b - a, c - a).signum();
+    [(a, b), (b, c), (c, a)]
+        .iter()
+        .map(|&(s, e)| turn * crate::mixed::cross(e - s, p - s) / (e - s).length())
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// An interval between two neighbouring stations of a run, and the sections the sheet is read
+/// against in it.
+#[derive(Clone, Default)]
+struct Between {
+    /// None yet, the middle one, or [`READS`] evenly spaced, in the run's order.
+    sections: Vec<Chord>,
+    /// The sheet's largest distance from them, as last read.
+    off: f64,
+    /// Which of them that is from.
+    at: usize,
+    /// The round whose sheet that was read on; `None` where the interval is to be read again.
+    on: Option<usize>,
+}
+
+/// The sheet through `stations` of `runs` (the module docs), refined. Each round lofts the
+/// sheet and reads its chord wall against the middle section of every interval and, once it
+/// keeps to those, against [`READS`] sections of every interval; an interval it misses by
+/// more than `tol` is halved, for at most [`ROUNDS`] rounds and [`MOST`] stations. Each
+/// section is solved once. A round reads the halves and the intervals beside them, where the
+/// new stations move the sheet; the sheet taken is read in full, and its largest distance is
+/// the one answered.
+fn sheet(
+    body: &Brep,
+    runs: &[Taken<'_>],
+    mut stations: Vec<Vec<(f64, Chord)>>,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Sheet>, InsertError> {
+    let mut between: Vec<Vec<Between>> = stations
+        .iter()
+        .map(|s| vec![Between::default(); s.len().saturating_sub(1)])
+        .collect();
+    for round in 0..ROUNDS {
+        let chords = in_order(runs, &stations, tol);
         let Some((lofted, all, middle)) = lofted(&chords, budget, cx)? else {
             return Ok(None);
         };
@@ -314,33 +496,37 @@ fn sheet(
         let Some(face) = lofted.body.face(wall) else {
             return Ok(None);
         };
-        let points: Vec<Point3> = middles
-            .iter()
-            .flatten()
-            .flatten()
-            .flat_map(|(c, _)| [c.feet[0], mid(c), c.feet[1]])
-            .collect();
-        budget.charge(u64::try_from(points.len()).unwrap_or(u64::MAX))?;
-        let Ok(offs) = face
-            .surface()
-            .distances_within(&points, tol, budget, cx.stop)
-        else {
-            return Ok(None);
-        };
-        let mut worst = 0.0_f64;
-        let mut offs = offs.chunks(3);
-        for m in middles.iter_mut().flatten() {
-            let Some((c, _)) = *m else {
-                continue;
-            };
-            let Some(off) = offs
-                .next()
-                .map(|o| o.iter().fold(0.0_f64, |a, &b| a.max(b)))
-            else {
+        let mut worst = f64::INFINITY;
+        for (reads, whole) in [(1, false), (READS, false), (READS, true)] {
+            for (((run, _), st), bs) in runs.iter().zip(&stations).zip(&mut between) {
+                if !read_at(body, run, st, bs, reads, tol, budget, cx)? {
+                    return Ok(None);
+                }
+                if whole {
+                    for b in bs.iter_mut().filter(|b| b.on != Some(round)) {
+                        b.on = None;
+                    }
+                }
+            }
+            if !read(face.surface(), runs, &mut between, round, budget, cx)? {
                 return Ok(None);
-            };
-            worst = worst.max(off);
-            *m = Some((c, off > tol));
+            }
+            worst = between.iter().flatten().map(|b| b.off).fold(0.0, f64::max);
+            if worst > tol {
+                break;
+            }
+        }
+        if worst <= tol {
+            for (((run, _), st), bs) in runs.iter().zip(&stations).zip(&mut between) {
+                for (b, ends) in bs.iter_mut().zip(st.windows(2)) {
+                    if b.off >= PEAK * worst
+                        && !peak(body, run, face.surface(), b, ends, tol, budget, cx)?
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+            worst = between.iter().flatten().map(|b| b.off).fold(0.0, f64::max);
         }
         if worst <= tol {
             return Ok(Some(Sheet {
@@ -350,8 +536,8 @@ fn sheet(
                 off: worst,
             }));
         }
-        for (st, mids) in stations.iter_mut().zip(&mut middles) {
-            halve(st, mids);
+        for (st, bs) in stations.iter_mut().zip(&mut between) {
+            halve(st, bs, tol);
         }
         if stations.iter().map(Vec::len).sum::<usize>() > MOST {
             return Ok(None);
@@ -360,33 +546,201 @@ fn sheet(
     Ok(None)
 }
 
-/// Each interval of `st` whose middle in `mids` the sheet misses halved at that middle (its
-/// section kept as the new station), its two halves' middles not yet solved.
-fn halve(st: &mut Vec<(f64, Chord)>, mids: &mut Vec<Option<(Chord, bool)>>) {
+/// Solves the sections of `run` that the intervals `between` its stations `st` lack of
+/// `reads` (an odd number) each, evenly spaced; one that has its middle keeps it. `false`
+/// where one does not solve.
+#[allow(clippy::too_many_arguments)]
+fn read_at(
+    body: &Brep,
+    run: &crate::trace::Run,
+    st: &[(f64, Chord)],
+    between: &mut [Between],
+    reads: usize,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let lacks = |b: &Between| b.sections.len() < reads;
+    let held = |b: &Between, k: usize| b.sections.len() == 1 && k == reads / 2;
+    let ts: Vec<f64> = st
+        .iter()
+        .zip(st.iter().skip(1))
+        .zip(between.iter())
+        .filter(|(_, b)| lacks(b))
+        .flat_map(|((lo, hi), b)| {
+            (0..reads).filter(move |&k| !held(b, k)).map(|k| {
+                #[allow(clippy::cast_precision_loss)]
+                let at = (k + 1) as f64 / (reads + 1) as f64;
+                lo.0 + (hi.0 - lo.0) * at
+            })
+        })
+        .collect();
+    if ts.is_empty() {
+        return Ok(true);
+    }
+    let Some(solved) = solved(body, run, &ts, reads == 1, tol, budget, cx)? else {
+        return Ok(false);
+    };
+    let mut solved = solved.into_iter();
+    for b in between.iter_mut().filter(|b| lacks(b)) {
+        b.on = None;
+        let middle = b.sections.pop();
+        let before = if middle.is_some() { reads / 2 } else { reads };
+        b.sections.extend(solved.by_ref().take(before));
+        if let Some(m) = middle {
+            b.sections.push(m);
+            b.sections.extend(solved.by_ref().take(reads / 2));
+        }
+    }
+    Ok(true)
+}
+
+/// Reads `wall`, the sheet of `round`, against the sections of the intervals still to be
+/// read, at both feet and the middle of each chord; `false` where a distance is not found.
+fn read(
+    wall: &Surface,
+    runs: &[Taken<'_>],
+    between: &mut [Vec<Between>],
+    round: usize,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    // in the chain's order, a stretch of neighbouring intervals at a time, so that each point
+    // of it is near the last
+    let mut order: Vec<(&mut Between, bool)> = Vec::new();
+    for ((_, forward), bs) in runs.iter().zip(between) {
+        let at = order.len();
+        order.extend(bs.iter_mut().map(|b| (b, *forward)));
+        if !forward && let Some(these) = order.get_mut(at..) {
+            these.reverse();
+        }
+    }
+    for stretch in order.chunk_by_mut(|a, b| a.0.on.is_none() == b.0.on.is_none()) {
+        if stretch.first().is_none_or(|(b, _)| b.on.is_some()) {
+            continue;
+        }
+        let mut points: Vec<Point3> = Vec::new();
+        for (b, forward) in stretch.iter() {
+            let each = b.sections.iter().map(|c| [c.feet[0], mid(c), c.feet[1]]);
+            if *forward {
+                points.extend(each.flatten());
+            } else {
+                points.extend(each.rev().flatten());
+            }
+        }
+        budget.charge(u64::try_from(points.len()).unwrap_or(u64::MAX))?;
+        let Ok(offs) = wall.distances_along(&points, budget, cx.stop) else {
+            return Ok(false);
+        };
+        let mut offs = offs.into_iter();
+        for (b, forward) in stretch {
+            let n = b.sections.len();
+            (b.off, b.at) = (0.0, n / 2);
+            for k in 0..n {
+                let off = offs.by_ref().take(3).fold(0.0, f64::max);
+                if off > b.off {
+                    (b.off, b.at) = (off, if *forward { k } else { n - 1 - k });
+                }
+            }
+            b.on = Some(round);
+        }
+    }
+    Ok(true)
+}
+
+/// Reads the interval `b` between the stations `ends` again about its largest reading,
+/// [`CLOSER`] sections to each side of it as far as the next one, twice over, so that a
+/// distance that peaks between two sections (beside the crossing of a rail from one face to
+/// the next) is found. `false` where a section or a distance is not.
+#[allow(clippy::too_many_arguments)]
+fn peak(
+    body: &Brep,
+    run: &crate::trace::Run,
+    wall: &Surface,
+    b: &mut Between,
+    ends: &[(f64, Chord)],
+    tol: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (Some((lo, _)), Some((hi, _))) = (ends.first(), ends.last()) else {
+        return Ok(false);
+    };
+    let [mut at, mut step] = {
+        #[allow(clippy::cast_precision_loss)]
+        let [k, n] = [b.at + 1, b.sections.len() + 1].map(|k| k as f64);
+        [lo + (hi - lo) * (k / n), (hi - lo) / n]
+    };
+    for _ in 0..2 {
+        #[allow(clippy::cast_precision_loss)]
+        let closer = CLOSER as f64 + 1.0;
+        step /= closer;
+        let mut ts: Vec<f64> = Vec::with_capacity(2 * CLOSER);
+        let mut d = -closer + 1.0;
+        while d < closer {
+            let t = at + step * d;
+            if d != 0.0 && *lo < t && t < *hi {
+                ts.push(t);
+            }
+            d += 1.0;
+        }
+        let Some(chords) = solved(body, run, &ts, false, tol, budget, cx)? else {
+            return Ok(false);
+        };
+        let points: Vec<Point3> = chords
+            .iter()
+            .flat_map(|c| [c.feet[0], mid(c), c.feet[1]])
+            .collect();
+        budget.charge(u64::try_from(points.len()).unwrap_or(u64::MAX))?;
+        let Ok(offs) = wall.distances_along(&points, budget, cx.stop) else {
+            return Ok(false);
+        };
+        for (t, off) in ts.iter().zip(offs.chunks(3)) {
+            let off = off.iter().copied().fold(0.0, f64::max);
+            if off > b.off {
+                (b.off, at) = (off, *t);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Each interval of `st` that the sheet misses by more than `tol` halved at its middle (its
+/// section kept as the new station), its two halves' sections not yet solved, and the
+/// intervals beside it to be read again.
+fn halve(st: &mut Vec<(f64, Chord)>, between: &mut Vec<Between>, tol: f64) {
     let mut s2: Vec<(f64, Chord)> = Vec::with_capacity(2 * st.len());
-    let mut m2: Vec<Option<(Chord, bool)>> = Vec::with_capacity(2 * mids.len());
-    for ((a, b), m) in st.iter().zip(st.iter().skip(1)).zip(mids.iter()) {
+    let mut b2: Vec<Between> = Vec::with_capacity(2 * between.len());
+    let mut split = false;
+    for ((a, b), mut x) in st.iter().zip(st.iter().skip(1)).zip(between.drain(..)) {
         s2.push(*a);
-        if let Some((c, true)) = *m {
-            s2.push((0.5 * (a.0 + b.0), c));
-            m2.extend([None, None]);
-        } else {
-            m2.push(*m);
+        match x.sections.get(x.sections.len() / 2) {
+            Some(c) if x.off > tol => {
+                if let Some(before) = b2.last_mut() {
+                    before.on = None;
+                }
+                s2.push((0.5 * (a.0 + b.0), *c));
+                b2.extend([Between::default(), Between::default()]);
+                split = true;
+            }
+            _ => {
+                if split {
+                    x.on = None;
+                }
+                b2.push(x);
+                split = false;
+            }
         }
     }
     if let Some(last) = st.last() {
         s2.push(*last);
     }
     *st = s2;
-    *mids = m2;
+    *between = b2;
 }
 
 /// The stations of every run in the chain's order, one kept where two runs meet.
-fn in_order(
-    runs: &[(&crate::trace::Run, bool)],
-    stations: &[Vec<(f64, Chord)>],
-    tol: f64,
-) -> Vec<Chord> {
+fn in_order(runs: &[Taken<'_>], stations: &[Vec<(f64, Chord)>], tol: f64) -> Vec<Chord> {
     let mut chords: Vec<Chord> = Vec::new();
     for ((_, forward), st) in runs.iter().zip(stations) {
         let mut these: Vec<Chord> = st.iter().map(|(_, c)| *c).collect();
@@ -405,16 +759,19 @@ fn in_order(
     chords
 }
 
-/// The sections of `run` at `ts`; `None` where one does not solve.
+/// The sections of `run` at `ts`, each proved a station where `proved`; `None` where one
+/// does not solve.
+#[allow(clippy::too_many_arguments)]
 fn solved(
     body: &Brep,
     run: &crate::trace::Run,
     ts: &[f64],
+    proved: bool,
     tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<Chord>>, InsertError> {
-    match crate::trace::chords_at(body, run, ts, tol, budget, cx.stop) {
+    match crate::trace::chords_at(body, run, ts, proved, tol, budget, cx.stop) {
         Ok(c) => Ok(Some(c)),
         Err(crate::TraceError::Exhausted(e)) => Err(InsertError::Exhausted(e)),
         Err(crate::TraceError::Stopped) => Err(InsertError::Stopped),
@@ -458,16 +815,21 @@ fn lofted(
         };
         let [a, b, apex] = tri;
         let m = mid(c);
+        // counterclockwise about the way the chain runs, the chord first either way, so that
+        // the loft's first wall is the chords'
         let mut normal = (b - a).cross(apex - m);
-        if normal.dot(dir_of(i)) < 0.0 {
+        let (first, second) = if normal.dot(dir_of(i)) < 0.0 {
             normal *= -1.0;
-        }
-        let Some(frame) = Frame::new(m, normal, b - a) else {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let Some(frame) = Frame::new(m, normal, second - first) else {
             return Ok(None);
         };
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         let local = |p: Point3| Point2::new((p - m).dot(x), (p - m).dot(y));
-        let (la, lb, lc) = (local(a), local(b), local(apex));
+        let (la, lb, lc) = (local(first), local(second), local(apex));
         sections.push(Section::new(
             frame,
             vec![
@@ -609,4 +971,95 @@ fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
         ],
     );
     polyhedron(&corners, &rings, cx).ok().map(|m| m.body)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_methods)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::{Budget, Stop};
+
+    use super::*;
+
+    /// The chord from `(x, 1, 0)` to `(x, 0, 1)` of a ball at `(x, 1, 1)`, its feet swapped
+    /// where `swapped`.
+    fn chord(x: f64, swapped: bool) -> Chord {
+        let (a, b) = (Point3::new(x, 1.0, 0.0), Point3::new(x, 0.0, 1.0));
+        Chord {
+            centre: Point3::new(x, 1.0, 1.0),
+            feet: if swapped { [b, a] } else { [a, b] },
+        }
+    }
+
+    /// The loft's first wall is the chords' whichever way they run and whichever foot is
+    /// first: every chord's middle is on it.
+    #[test]
+    fn the_first_wall_is_the_chords_either_way_along_the_chain() {
+        for (back, swapped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut chords: Vec<Chord> = [0.0, 1.0, 2.0, 3.0, 4.0]
+                .map(|x| chord(x, swapped))
+                .to_vec();
+            if back {
+                chords.reverse();
+            }
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let (made, _, _) = lofted(&chords, &mut Budget::unlimited(), &mut cx)
+                .unwrap()
+                .unwrap();
+            let wall = made.body.face(*made.faces.walls.first().unwrap()).unwrap();
+            for c in &chords {
+                let on = wall
+                    .surface()
+                    .invert(mid(c), None, None, &mut Budget::unlimited(), &stop)
+                    .unwrap();
+                let d = (wall.surface().point(on.foot().at) - mid(c)).length();
+                assert!(d < 1e-9, "{back} {swapped}: {d}");
+            }
+        }
+    }
+
+    /// How deep a point is in a section: past the chord, on it, and on the kept side of it;
+    /// seen along the section's normal, so a point off its plane is as deep.
+    #[test]
+    fn a_point_is_as_deep_in_a_section_as_it_is_past_the_chord() {
+        for swapped in [false, true] {
+            let c = chord(0.0, swapped);
+            let h = 0.5_f64.sqrt();
+            for past in [-0.1, -1e-6, 0.0, 1e-6, 0.1] {
+                for off in [0.0, 0.3] {
+                    let p = Point3::new(off, 0.5 - past * h, 0.5 - past * h);
+                    assert!((depth(&c, p) - past).abs() < 1e-12, "{swapped} {past}");
+                    assert!((ahead(&c, p).unwrap().abs() - off).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    /// The halves of a split interval and the intervals beside it are read again, the others
+    /// not; the middle section becomes the station between the halves.
+    #[test]
+    fn a_split_interval_and_its_neighbours_are_read_again() {
+        let mut st: Vec<(f64, Chord)> = (0..6)
+            .map(|i| (f64::from(i), chord(f64::from(i), false)))
+            .collect();
+        let mut between: Vec<Between> = (0..5)
+            .map(|i| Between {
+                sections: vec![chord(f64::from(i) + 0.5, false)],
+                off: if i == 3 { 2.0 } else { 0.5 },
+                at: 0,
+                on: Some(7),
+            })
+            .collect();
+        halve(&mut st, &mut between, 1.0);
+        let at: Vec<f64> = st.iter().map(|s| s.0).collect();
+        assert_eq!(at, [0.0, 1.0, 2.0, 3.0, 3.5, 4.0, 5.0]);
+        assert_eq!(st.get(4).map(|s| s.1), Some(chord(3.5, false)));
+        let on: Vec<Option<usize>> = between.iter().map(|b| b.on).collect();
+        assert_eq!(on, [Some(7), Some(7), None, None, None, None]);
+        let held: Vec<usize> = between.iter().map(|b| b.sections.len()).collect();
+        assert_eq!(held, [1, 1, 1, 0, 0, 1]);
+    }
 }

@@ -113,6 +113,7 @@ fn every_point_of_a_strip_with_its_net_off_the_surface_is_found_on_it() {
         assert!((f.at.y - uv.y).abs() <= 1e-3, "{uv:?} {:?}", f.at);
     };
     // the point of the first run inside the second span, where the pin lost it
+    // (`bug:spline-foot-lost-on-stacked-runs`)
     check(Point2::new(0.8395, 0.5), None);
     // every point along the strip, cold and warm-started at the wrong run
     for i in 0..400 {

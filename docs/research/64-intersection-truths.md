@@ -394,13 +394,15 @@ found in the 60-input draft of `pin_curve_surface_against_t2` (seed `0x7264`). D
 - Truth: no points; the rounded line misses.
 - Error: a curve segment `6.62e-4` off the surface.
 
-Defects 1 and 2 have the same likely cause (JUDGED). The overlaps are within the pin's fixed
+Defects 1 and 2 are `bug:curve-on-surface-false-overlap`, and have the same likely cause
+(JUDGED). The overlaps are within the pin's fixed
 `0.001` curve-on-surface solve tolerance, so a near-tangent or shallow crossing is accepted as
 "on the surface". scx keeps no fixed-tolerance overlap (ruling 11-27): an on-surface or overlap
 answer is given only when it is exact or certified, and a tolerance-based overlap is one a
 caller asks for with an explicit tolerance.
 
-**3. A near-tangent line to a cone is reported as no intersection.**
+**3. A near-tangent line to a cone is reported as no intersection**
+(`bug:near-tangent-line-cone-crossing-error`)**.**
 
 - Line: through `[-0.3847209854774346, -0.7063326847433884, -0.49177426208596553]`.
 - Cone:

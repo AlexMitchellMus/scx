@@ -1,0 +1,261 @@
+// Written for solidcorex. Apache-2.0.
+//! Solidcore #18823 (PR #18833), row `PF106`: a chamfer whose section changes along its
+//! tangent chain, asked together with a chamfer beside it on the same wall.
+//!
+//! A 20 mm block's front half slopes at 45 degrees, a groove runs down the slope, both its
+//! edges rounded 1 mm, and a slot slanted 65 degrees in plan cuts the slope, the round and
+//! the groove. The slot's inner wall meets the three along one tangent chain. A window
+//! 0.2 wide, 0.5 tall and 1 deep is cut into that wall, and the chain and the window's top
+//! edge are chamfered 0.4 in one call. Where the two bands on the wall are apart the body is
+//! made; where they overlap, by 0.004 or by only 0.0008, the call is refused.
+//!
+//! The volumes are worked out by hand and by quadrature, with no kernel output: the part
+//! without the window 4962.01269; the window 0.1; the chain's chamfer 0.44378, the material
+//! beyond the chord between the feet, its offset `0.4 tan(36.306 deg)` off the wall and off
+//! the slope, the round and the groove in turn, integrated on a 0.005 grid; the window's
+//! chamfer `0.4^2 / 2 * 0.2 = 0.016`. The whole is within 0.003.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, TurnChoice, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::{Class, Scope};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
+}
+
+/// The polygon `ps` in the plane at `o` spanned by `x` and `z * x`, extruded along `z`.
+fn extruded(ps: &[[f64; 2]], o: Point3, z: Vec3, x: Vec3, by: f64) -> Brep {
+    let at = |i: usize| Point2::new(ps[i % ps.len()][0], ps[i % ps.len()][1]);
+    let segs = (0..ps.len())
+        .map(|i| Segment::line(at(i), at(i + 1)))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let frame = Frame::new(o, z, x).unwrap();
+    let span = Span {
+        start: mm(0.0),
+        end: mm(by),
+    };
+    with_cx(|cx| scx_make::extrude(&region, &frame, span, cx))
+        .unwrap()
+        .body
+}
+
+fn minus(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// The edge of `b` whose ends are within 1e-3 of `p` and `q`.
+fn edge(b: &Brep, p: [f64; 3], q: [f64; 3]) -> EdgeId {
+    let near = |v: Point3, w: [f64; 3]| (v - Point3::new(w[0], w[1], w[2])).length() < 1e-3;
+    let found: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let (s, t) = (e.start().point(), e.end().point());
+            (near(s, p) && near(t, q)) || (near(s, q) && near(t, p))
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(found.len(), 1, "{p:?} {q:?}");
+    found[0]
+}
+
+/// The slot's inner wall: from its back corner along the wall, to the front.
+const BACK: [f64; 2] = [1.3115, -7.2811];
+const FRONT: [f64; 2] = [3.2133, -11.3595];
+
+/// Along the wall and into it, in plan.
+fn wall() -> ([f64; 2], [f64; 2]) {
+    let d = [FRONT[0] - BACK[0], FRONT[1] - BACK[1]];
+    let l = d[0].hypot(d[1]);
+    ([d[0] / l, d[1] / l], [d[1] / l, -d[0] / l])
+}
+
+/// The part with its window, centred `s` along the wall, its top edge at `z = top`.
+fn part(s: f64, top: f64) -> Brep {
+    let block = extruded(
+        &[
+            [-10.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 15.0],
+            [0.0, 15.0],
+            [-10.0, 5.0],
+        ],
+        Point3::new(-10.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        20.0,
+    );
+    let h = 0.5_f64.sqrt();
+    let groove = with_cx(|cx| {
+        // the axis 2.5 off the slope, from below it to past its top
+        let o = Point3::new(0.0, -10.0 - 10.0 * h - 2.5 * h, 5.0 - 10.0 * h + 2.5 * h);
+        let f = Frame::new(o, Vec3::new(0.0, h, h), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        scx_make::cylinder(&f, mm(3.0), mm(40.0), cx)
+    })
+    .unwrap()
+    .body;
+    let grooved = minus(&block, &groove);
+    let x = (9.0_f64 - 6.25).sqrt();
+    let rims: Vec<EdgeId> = grooved
+        .edges()
+        .filter(|e| {
+            let ends = [e.start().point(), e.end().point()];
+            (ends[0].x - ends[1].x).abs() < 1e-6
+                && ends
+                    .iter()
+                    .all(|p| (p.x.abs() - x).abs() < 1e-6 && (p.z - p.y - 15.0).abs() < 1e-6)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(rims.len(), 2);
+    let rounded = with_cx(|cx| {
+        let ask = BlendAsk {
+            edges: rims,
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        blend_with(&grooved, &[ask], &BlendOptions::default(), cx)
+    })
+    .unwrap()
+    .done
+    .body;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let slot = extruded(
+        &[FRONT, [5.0236, -11.3595], [3.1218, -7.2811], BACK],
+        Point3::new(0.0, 0.0, 2.0),
+        up,
+        Vec3::new(1.0, 0.0, 0.0),
+        20.0,
+    );
+    let (a, n) = wall();
+    let at = |along: f64, into: f64| {
+        [
+            BACK[0] + a[0] * along + n[0] * into,
+            BACK[1] + a[1] * along + n[1] * into,
+        ]
+    };
+    let mut plan = [
+        at(s - 0.1, -0.3),
+        at(s + 0.1, -0.3),
+        at(s + 0.1, 1.0),
+        at(s - 0.1, 1.0),
+    ];
+    let turn = (plan[1][0] - plan[0][0]) * (plan[2][1] - plan[0][1])
+        - (plan[1][1] - plan[0][1]) * (plan[2][0] - plan[0][0]);
+    if turn < 0.0 {
+        plan.reverse();
+    }
+    let window = extruded(
+        &plan,
+        Point3::new(0.0, 0.0, top - 0.5),
+        up,
+        Vec3::new(1.0, 0.0, 0.0),
+        0.5,
+    );
+    minus(&minus(&rounded, &slot), &window)
+}
+
+/// The chain and the window's top edge chamfered `d` in one call, or the refusal's kind.
+fn chamfered(b: &Brep, s: f64, top: f64, d: f64) -> Result<Brep, ErrorKind> {
+    let (a, _) = wall();
+    let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
+    // the chain's links: with the slope, with the round and with the groove
+    let (p, q) = (
+        [1.936_475_578, -8.621_356_808, 6.378_643_192],
+        [1.452_353_202, -7.583_158_943, 7.240_064_786],
+    );
+    let edges = vec![
+        edge(b, p, [2.579_351_123, -10.0, 5.0]),
+        edge(b, on(s - 0.1), on(s + 0.1)),
+        edge(b, p, q),
+        edge(b, [BACK[0], BACK[1], 7.438_696_885], q),
+    ];
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx))
+        .map(|x| x.done.body)
+        .map_err(|e| e.kind())
+}
+
+/// The chain's link at its front end is given first. The planner walks a chain the way its
+/// first given edge is stored; given the back link first this one is walked the other way and
+/// is still refused (row `PF830`), and nothing here tests that.
+#[test]
+fn a_chain_asked_from_its_front_and_a_window_whose_bands_are_apart_are_chamfered_together() {
+    for (s, top) in [(1.65, 5.1), (1.85, 4.95)] {
+        let b = part(s, top);
+        let sharp = vol(&b);
+        assert!((sharp - 4961.91269).abs() < 1e-4, "{sharp}");
+        let out = chamfered(&b, s, top, 0.4).unwrap();
+        assert_eq!(class(&out), Class::Solid);
+        let v = vol(&out);
+        assert!((v - 4961.45291).abs() < 0.003, "{s} {top}: {v}");
+        // the blend's two faces, one along the whole chain and one at the window
+        assert_eq!(out.faces().count(), b.faces().count() + 2);
+    }
+}
+
+#[test]
+fn a_chain_and_a_window_whose_bands_overlap_are_refused() {
+    for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
+        let b = part(s, top);
+        assert_eq!(
+            chamfered(&b, s, top, 0.4).err(),
+            Some(ErrorKind::Unsupported),
+            "{s} {top}"
+        );
+    }
+}

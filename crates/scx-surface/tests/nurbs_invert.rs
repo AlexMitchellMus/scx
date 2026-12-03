@@ -10,9 +10,8 @@
 //!   a face of 16384 patches the distance is the closed form's;
 //! - the budget and the stop flag end the search with errors, and a search that finishes
 //!   returns the same bits under any budget that lets it and any warm start's place;
-//! - many points through [`Surface::distances_within`]: each entry past `within` exactly
-//!   where the nearest distance is, and then that distance; each within it no nearer than
-//!   the nearest.
+//! - many points through [`Surface::distances_along`]: no entry is nearer than the nearest
+//!   distance, and along close points beside a cylinder and a sphere each is the closed form's.
 
 #![allow(
     missing_docs,
@@ -571,47 +570,75 @@ fn a_far_curved_face_gives_the_analytic_distance_in_few_units() {
 }
 
 #[test]
-fn many_distances_keep_the_nearest_side_of_within() {
+fn distances_along_a_chain_are_never_understated() {
     let mut rng = Rng::new(0x63);
     for n in randoms(0x66).into_iter().step_by(5) {
         let s = Surface::from(n.clone());
-        // a walk of points near the surface, neighbours near each other
         let e = n.domain();
         let (lo, hi) = (e.min(), e.max());
-        let mut ps = Vec::new();
-        for i in 0..24 {
-            let t = f64::from(i) / 23.0;
-            let uv = Point2::new(
-                lo.x + (hi.x - lo.x) * t,
-                lo.y + (hi.y - lo.y) * (0.5 + 0.4 * rng.next_signed_unit()),
-            );
-            let off = Vec3::new(
-                rng.next_signed_unit(),
-                rng.next_signed_unit(),
-                rng.next_signed_unit(),
-            );
-            ps.push(point(&n, uv) + off * 0.05);
-        }
-        for within in [0.0, 0.02, 0.05, 1.0] {
-            let got = s
-                .distances_within(&ps, within, &mut Budget::unlimited(), &Stop::new())
+        let ps: Vec<Point3> = (0..24)
+            .map(|i| {
+                let t = f64::from(i) / 23.0;
+                let uv = Point2::new(
+                    lo.x + (hi.x - lo.x) * t,
+                    lo.y + (hi.y - lo.y) * (0.5 + 0.4 * rng.next_signed_unit()),
+                );
+                let off = Vec3::new(
+                    rng.next_signed_unit(),
+                    rng.next_signed_unit(),
+                    rng.next_signed_unit(),
+                );
+                point(&n, uv) + off * 0.05
+            })
+            .collect();
+        let got = s
+            .distances_along(&ps, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert_eq!(got.len(), ps.len());
+        for (&p, &d) in ps.iter().zip(&got) {
+            // the certified search alone
+            let inv = s
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
                 .unwrap();
-            assert_eq!(got.len(), ps.len());
-            for (&p, &d) in ps.iter().zip(&got) {
-                // the certified search alone, the same one each point falls back to
-                let inv = s
-                    .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-                    .unwrap();
-                let nearest = (s.point(inv.foot().at) - p).length();
-                assert_eq!(d > within, nearest > within, "{d} {nearest} {within}");
-                if d > within {
-                    assert_eq!(d, nearest);
+            let nearest = (s.point(inv.foot().at) - p).length();
+            // the foot is a point of the surface: never nearer than the nearest by more than
+            // the search's own resolution
+            assert!(d >= nearest - 1e-9, "{d} {nearest}");
+        }
+    }
+}
+
+#[test]
+fn distances_along_close_points_beside_a_smooth_surface_are_the_nearest() {
+    let (c, s) = analytic_images([0.0; 3]);
+    let f = framed([0.0; 3]);
+    let (x, y, z): (Vec3, Vec3, Vec3) = (f.x().into(), f.y().into(), f.z().into());
+    // three quarters of a turn, rising, each point its own distance off, in and out
+    let walk = |r: f64, rise: f64, round: bool| -> (Vec<Point3>, Vec<f64>) {
+        (0..200)
+            .map(|i| {
+                let t = f64::from(i) / 199.0;
+                let off = 1e-3 * (f64::from(i % 7) - 3.0);
+                let (sin, cos) = fmath::sin_cos(0.3 + 4.7 * t);
+                let up = 0.1 + rise * t;
+                let flat = x * cos + y * sin;
+                let p = if round {
+                    let (su, cu) = fmath::sin_cos(up);
+                    (flat * cu + z * su) * (r + off)
                 } else {
-                    // Newton's foot is a point of the surface: never nearer than the nearest
-                    // by more than the search's own resolution
-                    assert!(d >= nearest - 1e-9, "{d} {nearest}");
-                }
-            }
+                    flat * (r + off) + z * up
+                };
+                (Point3::ORIGIN + p, off.abs())
+            })
+            .unzip()
+    };
+    for (surface, (ps, truth)) in [(c, walk(1.2, 2.0, false)), (s, walk(1.3, 1.0, true))] {
+        let got = surface
+            .distances_along(&ps, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert_eq!(got.len(), truth.len());
+        for (d, t) in got.iter().zip(&truth) {
+            assert!((d - t).abs() < 1e-9, "{d} {t}");
         }
     }
 }

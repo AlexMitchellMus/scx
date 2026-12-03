@@ -43,7 +43,7 @@ use scx_nurbs_surface::ParamAxis;
 
 use super::net::{FOURTH, feet_coefficients};
 use super::station::{self, Over};
-use super::{Blend, Station, StationError, Support, TangentClose};
+use super::{Blend, FeetNear, Station, StationError, Support, TangentClose};
 use crate::Surface;
 use crate::patch::Patch;
 
@@ -672,6 +672,18 @@ impl Blend {
     pub fn station_from(&self, t: f64, seed: [Point2; 2]) -> Result<Station, StationError> {
         let [p, q] = seed;
         station::solve_from(self, t, [p.x, p.y, q.x, q.y])
+    }
+
+    /// The feet and the centre of [`Self::station_from`] without its proof (about a fifth of
+    /// its cost): the same Newton's root, so the same values wherever that answers. A root
+    /// that did not settle shows in its residual.
+    ///
+    /// # Errors
+    ///
+    /// As [`Blend::station_in`], but for what only the proof finds.
+    pub fn feet_from(&self, t: f64, seed: [Point2; 2]) -> Result<FeetNear, StationError> {
+        let [p, q] = seed;
+        station::feet_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
     /// The rail's end at the station `s`: the feet's parameters and their derivative along

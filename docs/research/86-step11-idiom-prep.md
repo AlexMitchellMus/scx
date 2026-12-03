@@ -4225,7 +4225,7 @@ Result<Identity, PointIdentityError>`, `Identity::{Same, Moved { index }, Ambigu
    difftest to 1e-6 (the pin reports the exact circle area).
 5. *Polygon pitch is exact.* The pitch is the least lattice spacing at which the nearest neighbours are one web
    apart: the convex hull of the cell's difference body, bisected along each grid vector. **The pin looks
-   wrong** for an odd number of sides: it spaces by `width + web`, which leaves the nearest neighbours more than
+   wrong** (`bug:polygon-cell-pitch`) for an odd number of sides: it spaces by `width + web`, which leaves the nearest neighbours more than
    a web apart. Truth test `polygon_cells_keep_exactly_the_web_to_their_nearest_neighbours_on_both_grids`
    (n = 3..12, both grids) proves the gap is the web; squares on the square grid and hexagons on the
    hexagonal grid come out at `size + web`, as the tilings do. The pin is conservative (fewer cells), never

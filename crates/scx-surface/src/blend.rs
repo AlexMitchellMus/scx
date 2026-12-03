@@ -389,6 +389,21 @@ impl Blend {
     }
 }
 
+/// The feet and the centre of a ball at a spine parameter as Newton leaves them: a
+/// [`Station`]'s values without its proof, for a caller that samples
+/// ([`Blend::feet_from`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FeetNear {
+    /// The feet's parameters on the two supports.
+    pub uv: [Point2; 2],
+    /// The feet.
+    pub feet: [Point3; 2],
+    /// The ball's centre.
+    pub centre: Point3,
+    /// The largest component of the station's system left at the feet: 0 at a station.
+    pub residual: f64,
+}
+
 /// A certified station: the feet on the two supports and the ball's centre at a spine
 /// parameter, with the box proved to hold the exact feet's parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]

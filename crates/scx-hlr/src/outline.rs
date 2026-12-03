@@ -23,7 +23,7 @@
 //! decides it. A crossing too many splits a stretch in two that are then merged. The pin
 //! looks at 32 even samples of the parameter and bisects, so a stretch between two
 //! samples (a face that turns toward the viewer and away again within a 32nd of an edge)
-//! is missed: not here.
+//! is missed (`bug:hidden-line-sliver-missed`): not here.
 //!
 //! This is the whole outline, not the visible lines: a stretch is reported whether or not
 //! another part hides it, and an edge between two faces that both face the viewer (a

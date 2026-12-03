@@ -285,7 +285,7 @@ fn a_twice_notched_cylinders_side_drafts_in_under_its_rounded_rim() {
 }
 
 /// A radial hole (r 0.5, at z 59) through the round alone, the side drafted 0.5 degrees. The pin
-/// builds a closed solid that has lost the hole; the part is the drafted one drilled after.
+/// loses the hole (`bug:drafted-cylinder-loses-radial-hole`); the part is the drafted one drilled after.
 #[test]
 fn a_radial_hole_in_the_round_is_never_lost() {
     let axis = Frame::new(Point3::new(10.0, 0.0, 59.0), Vec3::X, Vec3::Y).unwrap();
