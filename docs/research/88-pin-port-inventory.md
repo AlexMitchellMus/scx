@@ -7633,3 +7633,21 @@ The replaced rows are the pin's solver and join plumbing (`set_bridge_join_verti
   - the lib unit tests +45e6 (+19%): the new `tight.rs` tests.
 
 **Open (cost).** The pocket rounds cost 1.41–1.47x the pin's op. The profile puts most of it in the flanks' net evaluation (`scx_num::interval::product` alone 35%, with interval `blend_about` and the `Ser` products), not the closed-form bridge. It is inside the guard, so no perf row is open for it.
+
+## LP1-NG1 as built (12-03)
+
+**Scope.** The pin's blend seam turn (`blend/chain_seams.rs`, 14 rows) and seam pieces off short rim pieces (`blend/seam_pieces.rs`, 4 rows): PF83 #24721, #24940, #24959 and PF68 #24554, #20872. WIP: tests only, no library change.
+
+**Found.** scx needs no seam turn for a chain beside a cylinder's seam. A hole through a pin (plate 40 x 40 x 10, pin r 3 along -Y, hole r 1) blends its opening to the same volume and face count wherever the pin's seam lies outside the opening: the seam at 35.12 degrees against the twin with the seam opposite, rounded r 0.6 (hole 0.5 off the axis, 16545.830181382) and chamfered 0.3 (hole 1 off, 16547.233805908); a hole on the axis rounded r 0.5 at seams -90 and 56 to 68, 112 to 124 when probed (16546.148416839). The pin turned only on a failure (#24940) and put the seam back after; scx never fails there, so the ten turn rows are replaced.
+
+**Tests.** New `scx-blend/tests/seam_band.rs`: `round_beside_the_seam_equals_twin`, `chamfer_beside_the_seam_equals_twin`, `centred_sweep_equals_twin` (two builds each, the seam beside the opening and the twin: volume at rel 1e-9 and face count; the probe checked every build a solid with no clashes, left out of the tests for cost). The pin's `a_swept_cut_rounds_at_the_cylinder_seam` (#24782, open round pre-turn) is not yet ported.
+
+**Left.**
+- #24554 short seam pieces: where the seam cuts the opening near its side, the chain is split into short pieces and the blend fails (seam 60.0001 and 99.594: `Loop` on the pin face; 60.001 and 99.593: `Trace Folds`; at 60.01 the boolean itself fails with `StepControl`). Porting the pin's turn-and-join needs `scx_brep::seam::turn_seam` to carry a seam whose vertices split another face's chain (it refuses `SeamShape` now) and to join the pieces after (`Draft::join_edges_at`). Rows `chain_off_short_seam_pieces`, `short_seam_piece_faces`, `no_longer_than`, `turned_about_axis`, `spline_seam_in_gap`, `widest_gap_middle`, `pcurve_u`, `step_arc` stay not-ported.
+- The notch cases #19689 (half torus, every gap 9e-5 to 2.33), 23648 (frustum) and 19679 (sphere) are refused first by `ViaSetback { event: Turn(Mitre), why: NotPlanar }` at the notch corner, independent of the seam (BL60 corner gap); their truths (7.4117001 to 7.4141868; 29.8314709 ± 1e-4) wait on that. The fillets harness skips `boolean_tagged` inputs, so 19691, 23648, 19679, 19684 are uncounted there.
+- #24959 (an untouched lamina edge of an open sheet skips the boundary tests): not probed.
+- #20872: replaced by scx's design. NURBS evaluation past the domain gives the end piece's polynomial and the variable-law trace runs on with `law_held`, so the run-on is C-infinity natively.
+- PF520: a hole 1 off the axis rounded r 0.4 fails `RailOff` (edge 21, reach 8.9e-6, `at_least: None`) at seams -110.905 and -111.5 only, building 16547.377661362 at the seams around them.
+- PF521: a hole 0.5 off the axis chamfered 0.8 fails at every seam (`Trace Stalled` or `Rail Order` on edge 21, t about 6.17): not seam-related.
+
+**Cost.** No library change, so built and refused cases are as on main (fillets and blend_replay difftests run on the merged tip). New test binary `seam_band`: 426G instructions:u, 15 s wall in the dev profile, six blends. Each blend of the opening costs about 4.3 s, most of it interval-series work on the round over the cylinder-cylinder rail (`scx_num::interval` multiply, `scx_nurbs::eval_over`, `blend::net::ser`); the full check and contract (about 3.5 s and 2.2 s each) are left out of the tests for that reason.
