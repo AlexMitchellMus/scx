@@ -12531,3 +12531,62 @@ The two refusals pay for looking for a common point of the edges. In their other
 **Tests.** `tests/mend.rs`, seven: the four bodies; a vertex at 0, 0.5 and 0.95 of the resolution is put in, at 1.05 and 10 times it is refused; near misses in closed form; orders of faces and edges; a notch's corner close inside an arc is mended where the gap is 1.1 and 2 times the resolution, and refused on the body's first cap where it is 0.99 and 0.5 times, with the outline begun at each of its 7 sides; the three wrong bodies stay refused, at two chords, flat and with the angle bound. `boundary.rs` has one on the limit of rounds and one that tells a crossing of edges from one of chords, each pair in both orders (a true crossing is refused at once); `scx-curve` one on `proved_apart`. `tests/boundary.rs` `a_round_that_folds_back_across_its_edges_is_meshed_again` closes PF725's gap: with the mend across an edge turned off by hand it fails with two folds. In `tests/plan.rs`, the thin wall that a plan used to leave out now meshes, so that test asks for its whole mesh and `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` uses PF819's wrong body.
 
 **Sampled.** None: every distance is proved. Solidcore bugs: none.
+
+## N1c as built, exact pcurves alone (2026-12-04)
+
+A NURBS curve that is a patch's iso curve over a part of the iso's domain, or run against it, whole or in part, gets the exact line as its pcurve (`scx_surface::pcurve::pcurve_of`). Before, only a curve on the iso's whole domain did, and a reversed one only on a procedural surface's net; everything else was fitted. One function, `iso_line`, now serves NURBS patches and procedural nets. The pin does it in `drop_iso_curve` and `exact_iso_ends` (#18325).
+
+**The certificate.** `scx_nurbs::deviation::distance_within` bounds the distance of the curve and the iso at every parameter of the edge's interval, rounding included, from their common Bezier pieces. It now takes curves on different domains and reads their shared part. The curve is the iso when the bound is within the resolution. Nothing is sampled in that decision; the nine points checked after it can only refuse. A curve on both sides of a closed patch (a seam) is still left to the fit.
+
+**What was left out.** The other two parts of the row, the iso stretches in `nurbs_hits` and an edge read as its own face's boundary in a Boolean's contacts, are held on their own branch: see "PF693 as measured" below.
+
+**Costs**, user instructions, main against this, over the fillets, blend replay and Boolean corpora (980 cases, the sweeps rows among them): 9753.5G to 9737.9G. No case changes its result and no count row moves. Every case above +0.5%, and all that fell by 4% or more among the fillets:
+
+| case | main | here | pin's op |
+|---|---|---|---|
+| 15858-round-circle-loft-larger-end-rim | 5.240G | 3.967G | 0.862G |
+| 15858-round-spline-loft-equal-sections-rim | 3.187G | 2.605G | 15.230G |
+| 3779-chamfer-all-spline-spans | 13.422G | 12.850G | 10.013G |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11 | 3.818G | 3.839G | 19.274G |
+
+Seven blend replay calls fall by 2 to 6% (`a_window_rim_round_runs_through_its_near_tangent_joins#d0`: 177.1G to 166.7G). The two 1140 rows, best of 3 with the empty process in: 0.39156G and 0.39156G; 2.97927G and 2.97932G. The first case in the table is still 4.6 times the pin's op (6.1 on main).
+
+**One test is dearer.** The two blends in `scx-blend`'s `hole_rim` (a hole's elliptic rim rounded and chamfered) take 7.5% and 5% more instructions as tests. The blend itself is about 14% faster (1.91 s against 2.22 s); the test's check of the result is slower (3.89 s against 3.35 s). Two of the round's four rails on the hole's wall were fits with recorded bounds of 6e-6 and 1e-5 mm and are exact lines now, with no bound recorded. The check then probably has the tighter resolution to prove for them; this was not traced. The volume agrees with the closed form to 2e-12 both ways.
+
+**Tests.** `scx-surface/tests/pcurve_nurbs_iso.rs`: a part at either end and in the middle; a reversed curve, whole and in part; an arc of a tube's section; a curve moved off the iso by 0.9 and 1.1 times the allowance, and by 10 times it at one inner control point; the pin's collapsed patch with a restricted box (#18325). `scx-nurbs`: the bound on the shared part of two domains. All six fail on main. For the curve moved off the iso it is the 0.9 half that fails there; main refuses the other two as well.
+
+## PF693 as measured (2026-12-03): the two 1140 rows with the plane tests
+
+Two throwaway tests were built on row N1c in full (exact pcurves for part of an iso curve, the iso stretches of `nurbs_hits`, and an edge read as its own face's boundary in a Boolean's contacts). The first answers two patches on opposite sides of the plane of a shared planar rim; the second an edge on one side of such a plane and a patch on the other. Neither is merged, nor are the last two parts of N1c.
+
+User instructions, one run each on one pinned core, less the empty process. "Pin" is the pin's whole operation.
+
+| row | main | N1c in full | with the tests | pin | end with the tests |
+|---|---|---|---|---|---|
+| sweeps/1140 | 0.219G | 25.8G | 4.3G (5.9G with the face test only) | 29.35G | `failed undecided_span` |
+| booleans/1140 | 2.80G | 4.9G | 7.6G (edge test) | 40.36G | `failed undecided_span` |
+
+Neither row builds: each goes from a typed refusal to a defect, which the count file records as worse. No cheap proved fact was found that would refuse them early: with its first two face pairs answered, sweeps/1140 had already spent about 3.2G.
+
+Which part of N1c costs it:
+
+| row | both on | edge as boundary off | both off | main |
+|---|---|---|---|---|
+| sweeps/1140 | 25.8G | 1.07G | 0.220G | 0.219G |
+| booleans/1140 | 4.9G | 2.80G | 2.80G | 2.80G |
+
+The iso stretches off alone change neither row. The three fillet rows that N1c makes cheaper come out the same, within 0.03%, in all four settings, so they need only the exact pcurves.
+
+Over the whole corpus (980 cases), each test was run beside the search and compared with it:
+
+| | asked | answered | added | the search's own time |
+|---|---|---|---|---|
+| net against net | 833 pairs (829 in booleans) | 2 (one saves 82,301 units, the other 2) | 22 to 34 ms | 49 s |
+| NURBS edge against patch | 3,131 | 57, at least 45 of them in the two 1140 rows | about 0.18 s | 22 s |
+
+**Open before either test may be used.**
+
+- 15 of the 57 edge answers differ from the search's. In 14 the search gives a tiny overlap at the edge's end where the test gives a point; in one the search is undecided. Which is right is not shown. They need an independent check.
+- The proof does not close. The bound δ on how far the contact reaches from the rim is about 3e-5 mm on these pairs, and 2.1e-3 mm on another, at a tolerance of 1e-5 mm. The shared-boundary rule needs δ ≤ tol/4.
+- What the corpus costs with the tests' answers in use was not measured.
+- The cause of `undecided_span` is row PF872.
