@@ -16,7 +16,7 @@
 //! work of one reading of the base where a dual's slopes cost three (research 77).
 //! For a base with an exact net they go to order 4 ([`SurfaceFn::partials_over_deep`]), and
 //! the fit's net has a knot repeated to degree less one at each break of the base where it is
-//! not known to be three times differentiable ([`SurfaceFn::joints`]; 88 "PF655 as built").
+//! not three times differentiable ([`SurfaceFn::joints`]; 88 "PF655 as built").
 //!
 //! The net is FT7's certified fit over the box the caller names. Where the fit's search ends
 //! within the aim, every point of the net over the box is within [`Offset::bound`] of the
@@ -710,19 +710,31 @@ fn least_radius(base: &Surface, d: f64, u: f64, v: f64) -> f64 {
     1.0 / kd.abs()
 }
 
-/// The knots of a NURBS base inside `over` across which its offset is not known to be twice
-/// differentiable: the base is only known to be `degree - multiplicity` times, and the normal
-/// takes one more.
+/// The knots of a NURBS base inside `over` across which its offset is not twice
+/// differentiable: the normal takes one derivative more, so those where a partial of the base
+/// of order up to 3 steps ([`NurbsSurface::steps`]).
+///
+/// The multiplicity only says that one may. A base continued past its ends
+/// ([`crate::extend::extend`]) has a knot of its degree's multiplicity at each old end and one
+/// polynomial on both sides: cut there, the net would have a knot line on the face's old edge,
+/// where the sections with its neighbours run.
+///
+/// A joint only places the net's knots. The fit's cells are cut at every knot of the base
+/// ([`SurfaceFn::breaks`]) and bounded on each piece's own polynomial, so a step too small to
+/// be told from rounding, and taken for none, is inside the bound as any other error is.
 fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     let Surface::Nurbs(n) = base else {
         return Vec::new();
     };
     let k = n.knot_vector(axis);
-    k.knots()
-        .chunk_by(|a, b| a == b)
-        .filter(|same| k.degree() < same.len() + 3)
-        .filter_map(|same| same.first().copied())
-        .filter(|&t| over.min() < t && t < over.max())
+    k.breakpoints()
+        .filter(|&(t, times)| {
+            over.min() < t
+                && t < over.max()
+                && k.degree() < times + 3
+                && n.steps::<3>(axis, t).unwrap_or(true)
+        })
+        .map(|(t, _)| t)
         .collect()
 }
 

@@ -155,9 +155,9 @@ use super::traced::{
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
-    casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link, range, rim,
-    root, strict_sign, trace_cell,
+    ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
+    StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
+    range, rim, root, strict_sign,
 };
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
@@ -379,6 +379,55 @@ impl Rules for FieldRules<'_> {
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
         bbox.is_none_or(|b| b.max_length() <= self.floor)
+    }
+}
+
+/// The squares a piece's trace takes before its floors are tried. A piece the trace answers
+/// is nearly always done by then; one it will refuse may take thousands of times as many.
+const SHARE: usize = 256;
+
+/// What a piece came to.
+enum PieceOut {
+    Cell(CellOut),
+    Floors(Vec<valley::Floor>),
+}
+
+/// Traces `cell`, or finds its floors where it is a tangency (research 73 §38): tried when
+/// the trace has taken [`SHARE`] squares and the piece looks like one
+/// ([`valley::likely`]), else when the trace refuses. The floors are proved by themselves
+/// (`valley`'s docs), so they answer the piece whatever the trace would have come to: two
+/// crossings it might have followed to their ends are then one contact, the surfaces being
+/// within the tolerance between them. Where they are not proved, the trace goes on from
+/// where it paused.
+fn trace_or_floors<'a>(
+    cell: &Cell<'_, FieldRules<'_>>,
+    wk: &Bounded,
+    margins: impl Fn() -> Margins<'a>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PieceOut, Halt<SsiError>> {
+    let mut trace = Trace::new(cell, Some(wk.clone()));
+    let first = trace.run(cell, SHARE, budget, stop);
+    let paused = matches!(first, Ok(None));
+    let floors = |budget: &mut Budget| {
+        valley::piece(&cell.uv, &cell.g, wk, &margins(), budget, stop).map_err(Halt::Rule)
+    };
+    let tried = paused && valley::likely(&cell.g, wk, cell.rules.b.coincident);
+    if tried && let Some(f) = floors(budget)? {
+        return Ok(PieceOut::Floors(f));
+    }
+    let traced = match first {
+        Ok(Some(o)) => Ok(o),
+        Ok(None) => trace.finish(cell, budget, stop),
+        Err(h) => Err(h),
+    };
+    match traced {
+        Ok(o) => Ok(PieceOut::Cell(o)),
+        Err(Halt::Stall(at)) if !tried => match floors(budget)? {
+            Some(f) => Ok(PieceOut::Floors(f)),
+            None => Err(Halt::Stall(at)),
+        },
+        Err(h) => Err(h),
     }
 }
 
@@ -2256,47 +2305,28 @@ pub(crate) fn trace(
             rim: rim(&uv, ne),
             rules: &piece,
         };
-        let o = match trace_cell(&cell, Some(wk), budget, stop) {
-            Ok(o) => o,
-            // A refused piece may be a tangency: its floors (research 73 §38).
-            Err(Halt::Stall(at)) => {
-                let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
-                let margins = Margins {
-                    form: &form,
-                    ns,
-                    coincident: piece.b.coincident,
-                    exact: piece.b.exact,
-                    tol,
-                    bar,
-                    d2,
-                    rim: *ne,
-                    j,
-                    partners: piece.partners.clone(),
-                };
-                match valley::piece(&uv, &cell.g, &wk, &margins, budget, stop)? {
-                    Some(f) => {
-                        floors.extend(f);
-                        continue;
-                    }
-                    None => return Err(piece_error(Halt::Stall(at), ns, &uv)),
-                }
+        let margins = || Margins {
+            form: &form,
+            ns,
+            coincident: piece.b.coincident,
+            exact: piece.b.exact,
+            tol,
+            bar,
+            d2,
+            rim: *ne,
+            j,
+            partners: piece.partners.clone(),
+        };
+        let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
+            Ok(PieceOut::Cell(o)) => o,
+            Ok(PieceOut::Floors(f)) => {
+                floors.extend(f);
+                continue;
             }
             Err(h) => return Err(piece_error(h, ns, &uv)),
         };
         if o.arcs.is_empty() && !o.touches.is_empty() {
-            let margins = Margins {
-                form: &form,
-                ns,
-                coincident: piece.b.coincident,
-                exact: piece.b.exact,
-                tol,
-                bar,
-                d2,
-                rim: *ne,
-                j,
-                partners: piece.partners.clone(),
-            };
-            touched.push((uv, margins, near.len()..near.len() + o.touches.len()));
+            touched.push((uv, margins(), near.len()..near.len() + o.touches.len()));
         }
         arcs.extend(o.arcs);
         ports.extend(o.ports);
