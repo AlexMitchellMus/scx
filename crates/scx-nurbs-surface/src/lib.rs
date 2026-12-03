@@ -70,6 +70,7 @@ pub mod matching;
 mod net;
 pub mod net_edit;
 pub mod patch_tree;
+mod seconds;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;

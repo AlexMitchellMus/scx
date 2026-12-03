@@ -111,33 +111,33 @@ planned as PF755 step 2.
 
 **Follow-up:** PF890.
 
-### The meshes of five blend bodies whose folds are mended (PF725 part 2, 2026-12-03)
+### The meshes of seven blend bodies (PF725 part 2, PF728 step B, 2026-12-03)
 
-Main at f3644492c meshed these five wrongly, with triangles folded back on their neighbours. They are
-right now. One mesh at a chord of 0.005 of the box diagonal, instructions in user code, best of 3, one
-thread. Branch `pf725t` with that main merged, against solidcore 08ddd4cd09 at the same chord.
+The meshes of fourteen blend bodies cost 5.8 to 1,134 times solidcore's. Seven are now within 1.5
+times. These seven are not. One mesh at a chord of 0.005 of the box diagonal, instructions in user
+code, best of 3, one thread, branch `pf728b` (main 365ed9321 merged) against solidcore 08ddd4cd09 at
+the same chord. "Before" is main 7456151aa.
 
-| Body | Wrong mesh, before | Now | Change | Over solidcore | Triangles, now / solidcore |
+| Body | solidcore | Before | Now | Over solidcore, before / now | Triangles, before / now / solidcore |
 |---|---|---|---|---|---|
-| `14755-round-between-cone-and-plane-chamfers#0` | 6.338G | 14.649G | +131% | 1,134 | 6,182 / 162 |
-| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 8.631G | 10.192G | +18% | 846 | 35,518 / 150 |
-| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 13.447G | 15.645G | +16% | 842 | 28,250 / 266 |
-| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 1.891G | 2.070G | +9% | 87 | 7,954 / 270 |
-| `report-drafted-peg-front-round-r2#3` | 0.385G | 0.635G | +65% | 47 | 3,452 / 210 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 62.5M | 3,042M | 255.2M | 48.7 / 4.1 | 10,734 / 3,194 / 370 |
+| `14755-round-between-cone-and-plane-chamfers#0` | 12.9M | 14,743M | 41.5M | 1,134 / 3.2 | 6,182 / 326 / 162 |
+| `3779-fillet-all-spline-spans#3` | 53.0M | 6,822M | 150.7M | 128.6 / 2.8 | 37,506 / 2,628 / 518 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 18.6M | 15,538M | 43.0M | 842 / 2.3 | 28,250 / 462 / 266 |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 12.0M | 10,169M | 22.7M | 846 / 1.9 | 35,518 / 166 / 150 |
+| `3779-chamfer-all-spline-spans#3` | 31.1M | 1,001M | 58.5M | 32.2 / 1.9 | 10,868 / 876 / 240 |
+| `report-drafted-peg-front-round-r2#3` | 13.5M | 635M | 25.4M | 47 / 1.9 | 3,452 / 572 / 210 |
 
-The wrong meshes already cost 28 to 723 times solidcore's. With a least angle set, three bodies
-cost 3.3 to 9.5 times the wrong mesh (chord 0.02, angle 0.2). Bodies that had no fold keep their mesh,
-at +0.49% at most.
+**Where the time goes.** On the long thin strips (`cov-fillet`, both `3779`, the peg), in triangles:
+the lattice has one side length in both directions, set by the worse one. On the other three,
+merging the spans (the search and the proof together) is 43% of `14755-...#0` and 54% each of
+`every-fillet-after-...` and `...-top-edge-after-arc-round-r1` (about 110 to 210 samples each).
 
-**Where the time goes.** Mostly in a mesh far too fine to begin with: 16 to 237 times solidcore's
-triangles. Each pass of the mend then triangulates and bounds the whole face again. The first four
-need one extra pass over one face. The peg needs five: one with the neighbour's normal, then four that
-add points. The limit is 16.
+**Ideas left** (estimates, not measured): a lattice with a side for each direction (PF728 step C, on
+hold); meshing only the triangles round a fold again (PF852), which would help mostly `14755-...#0` and
+the peg.
 
-**Ideas left** (estimates, not measured): a coarser first mesh (PF728); meshing only the triangles round
-a fold again (PF852), which would help mostly `14755-...#0` and the peg.
-
-**Follow-up:** PF728, PF852. The measurements are in research 88, "Part 2: the folds".
+**Follow-up:** PF728 step C, PF852. The measurements are in research 88, "PF728 as built, step B".
 
 ## Known, not accepted
 
