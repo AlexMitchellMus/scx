@@ -163,6 +163,28 @@ before the blend is refused.
 
 **Follow-up:** PF791, PF840. The measurements are in research 88, "PF841 as built".
 
+### Faces whose edges cross (PF560, 2026-12-04)
+
+Instructions of one flat mesh of the recorded body at a chord of 0.5% of its box diagonal, main f91acf12a
+against branch `pf560`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 0.419M | 0.438M | +4.5% |
+| `report-chamfer-slanted-side-into-upright-corner#17` | 0.529M | 0.550M | +3.9% |
+
+Their plans cost 4.8% and 5.0% more. Both bodies are wrong, and rightly refused. Four right bodies that were
+refused as these are now mesh.
+
+**Where the time goes.** Before a face whose chords cross is refused, a common point of the two edges is
+looked for, to tell edges that cross from edges whose chords do. The share falls as the outline grows: on made
+prisms with a crossing face it is at most 21% at 8 sides, and 4% to 7% at 2048.
+
+**Ideas left.** None that keep the repair: the wireframe is already reused, and one refused face is looked at.
+
+**Follow-up:** PF819 and PF820, which build the two bodies right, so that they mesh and these refusals are not
+reached. The measurements are in research 88, "PF560 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

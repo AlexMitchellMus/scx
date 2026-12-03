@@ -12456,3 +12456,78 @@ Solidcore's volume is 33218.773340. The case's own figure is 33218.622695, so so
 The first row meets solidcore's solid to 1e-7. The case file's formula is a third definition: it holds the sum of the normal distances, which is neither the offsets nor the setbacks.
 
 scx already follows the offset definition (`wedge.rs`, `chain::measure_chain`), so it would give the first row's volume. That is the truth to check a port against.
+
+
+## PF560 as built (12-03)
+
+Builder PF560, branch `pf560`. PF725 part 1 left 8 bodies of the fillets and `blend_replay` corpora refused over their face boundaries. Four now mesh, right. Three were wrong bodies and stay refused, rightly. The eighth, the tee, meshes since PF728's step B.
+
+| Body | Was | Now |
+|---|---|---|
+| `1080-fillet-notched-block-top-outline-r7#3` | `Duplicate` | 406 triangles, closed |
+| `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0_r0.5 and p1_rev1_r0.5 | `Crack` | 34 triangles each, closed |
+| `a_round_past_an_inside_round_is_refused_as_breaking_through` r25 | `Crossing` | 132 triangles, closed |
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | `Crossing` | the same: a wrong body, PF819 |
+| `report-chamfer-slanted-side-into-upright-corner#17` | `Crossing` | the same: a wrong body, PF820 |
+| `851-fillet-arc-and-upright#3` as built before PF821 | `Crossing` | the same: a wrong body. As built since PF821 it meshes closed, with or without this branch (204 triangles, one mesh) |
+| `cov-junction-tee-equal-round#3` | `Refinement` | meshes with or without this branch, 1024 triangles, one mesh (below) |
+
+**The repair** (`scx-tess` `boundary.rs`). It runs on the polylines alone, after a face was refused and before any is meshed again, on planar faces only. The body is then meshed once more, so a refused body has at most one more meshing.
+
+- *Chords that cross.* First a common point of the two pieces of curve is looked for, with at most 5 Newton steps. Where one is proved nearer than the resolution, the face is refused at once. Otherwise both segments are cut on their own curves at the crossing, at most 16 rounds (the pin's `MAX_UNTANGLE`), looking again only at the faces of the edges that changed. A pair is cut only where the two pieces of curve are proved at least the resolution apart (`Curve::proved_apart`, new, interval arithmetic). Edges that cross cannot be proved apart, so they stay `Crossing` at any chord. The proof is on boxes and bounded, so two skewed arcs that nearly touch a few resolutions apart can be refused too, as on main. At the limit the first refusal stands.
+- *A vertex inside another edge.* Where one straight edge runs back along another, its end vertex goes into the other's polyline. The distance must be proved within the resolution and is added to the polyline's chord bound. Edges that only touch stay refused.
+- The points go on the edge, so both its faces, and a third one on it, get the same ones. All faces' points are read from one round and put in together, so no order matters.
+- The plan (`plan`) does the same, so it is still the whole mesh where there is one.
+
+**Where the pin differs.** It looks at every body's boundaries before meshing, takes curve points that coincide or nearly do as one node, and works on curved faces too. Here a body that meshes pays nothing. Near misses on curved faces are not mended, and no body of the two corpora needs it.
+
+**A fault on main, fixed.** A body of two cells, with a vertex exactly on another edge, came back as a success though its triangles did not meet along an edge that more than two faces use: `cracks` looked only at edges with two uses. It now checks every edge (`shared_uses`).
+
+**What is reused.** A body refused before any edge was cut keeps its wireframe for the meshing that names the refused face, shaped (with an angle bound) or not. A plan first asks whether every refused face can be mended at all (`hopeful`); if none can, it goes on as before.
+
+**Meshes against main.** 536 bodies recorded on main 365ed9321, meshed by main f91acf12a (after PF728's step B) and by this branch with it merged. Each is meshed at a chord of 0.5% of its box diagonal, flat and with the angle bound of 0.2, whole and as a plan.
+
+- 4 move, the ones in the table. Each plan is the same as its mesh.
+- 518 are the same to the bit, refusals included.
+- 14 did not finish all four within 60 s. Their flat meshes were then run alone and are the same to the bit. **Their meshes with the angle bound, and their plans, are not compared:** `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0, p1_rev1, p2_rev0 and p2_rev1, r0.4999; `blends_join_at_a_near_straight_corner_only_within_the_vertex_check` k0.00115, k0.0015, k0.002, k0.003 and k0.005, concave_round; `fillets_17346-convex-box-top-round-r5-over-r2-corners`; `fillets_17346-pocket-floor-round-r5-over-r2-corners`; `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`; `cov-junction-tee-equal-round#3`; `report-peg-front-and-concave-rounds-together-r5#5`.
+
+Still refused, on both: PF819's and PF820's old bodies, and `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` with the angle bound only (`Folded`). PF893's ten window-rim bodies mesh since step B.
+
+**PF819's and PF820's bodies once those are fixed.** Both were recorded with the two fixes merged (the blend crate of branch `pf819c`). The lip's meshes closed with 60 triangles, volume 22473.000, and the slanted side's with 42, volume 32608.370, both exact, on main and here alike. So neither refusal is reached after they merge.
+
+**The tee** (`cov-junction-tee-equal-round#3`). Its mesh is closed, with no fold and no degenerate triangle. Its volume is 15307.06 of 15727.08 at 0.5% (gap -420, stated bound 1600), and the gap falls to -86.3 at 0.1% and -17.3 at 0.02%. No triangle is further than 0.360 mm from its surface, for a chord of 0.3675 mm. So PF892 keeps only the blend's closing piece, which is shorter than the resolution and still in the body.
+
+**Areas and volumes of the four**, against the body's own. Both converge to it with the chord, and every volume is inside the mesh's stated bound.
+
+| Body | Volume | Gap at 0.5%, 0.1%, 0.02% | Area, relative gap |
+|---|---|---|---|
+| 1080 | 10584.366 | -72.7, -16.2, -3.76 | -3.0e-3, -7.3e-4, -1.6e-4 |
+| p1_rev0, p1_rev1 | 1194.581 | -3.74, -1.21, -0.349 | -1.4e-3, -5.1e-4, -1.4e-4 |
+| r25 | 5806.371 | -124, -35.3, -6.62 | -3.6e-3, -1.1e-3, -2.2e-4 |
+
+**Cost** (instructions per flat mesh, one thread, one core).
+
+| | Main | Branch | Pin, same chord | Branch / pin |
+|---|---|---|---|---|
+| the 530 bodies that mesh on both sides, together | 13.534G | 13.535G (1.0001) | | |
+| 1080 | 0.19M, refused | 5.91M | 14.21M (228 triangles) | 0.42 |
+| p1_rev0 | 0.47M, refused | 1.04M | 8.27M (106) | 0.13 |
+| p1_rev1 | 0.47M, refused | 1.05M | 8.26M (106) | 0.13 |
+| r25 | 0.34M, refused | 7.56M | 12.92M (180) | 0.59 |
+| PF819's wrong body, refused | 0.419M | 0.438M (1.045) | 3.45M, meshed (60) | 0.13 |
+| PF820's wrong body, refused | 0.529M | 0.550M (1.039) | 2.03M, meshed (34) | 0.27 |
+
+Every body that meshes on both sides is within 1% of main, 522 of the 530 within 0.5%; what is left is noise both ways. The pin's bodies were built by the pin, with the same volumes; for the two refused ones they are right bodies, not the wrong ones refused here. The 851's old body is refused at main's cost.
+
+The two refusals pay for looking for a common point of the edges. In their other modes:
+
+| | Angle bound | Plan | Plan, angle bound |
+|---|---|---|---|
+| PF819's | 1.041 | 1.048 | 1.018 |
+| PF820's | 1.020 | 1.050 | 1.038 |
+
+**How a refusal grows.** Made prisms with one truly crossing face, the dearer of it first and last in order: an outline round a circle costs 1.10 of main at 8 sides, 1.05 at 32, 128 and 512, and 1.04 at 2048. A comb, whose sides all overlap in x so that every pair is looked at, costs 1.21 at 8 sides, 1.14 at 32, 1.09 at 128, 1.06 at 512 and 1.07 at 2048 (542M to 578M instructions). So the share falls as the outline grows. One refused face is looked at; a crossing pair takes at most 5 Newton steps; the interval proof is bounded, and runs only where no common point is proved.
+
+**Tests.** `tests/mend.rs`, seven: the four bodies; a vertex at 0, 0.5 and 0.95 of the resolution is put in, at 1.05 and 10 times it is refused; near misses in closed form; orders of faces and edges; a notch's corner close inside an arc is mended where the gap is 1.1 and 2 times the resolution, and refused on the body's first cap where it is 0.99 and 0.5 times, with the outline begun at each of its 7 sides; the three wrong bodies stay refused, at two chords, flat and with the angle bound. `boundary.rs` has one on the limit of rounds and one that tells a crossing of edges from one of chords, each pair in both orders (a true crossing is refused at once); `scx-curve` one on `proved_apart`. `tests/boundary.rs` `a_round_that_folds_back_across_its_edges_is_meshed_again` closes PF725's gap: with the mend across an edge turned off by hand it fails with two folds. In `tests/plan.rs`, the thin wall that a plan used to leave out now meshes, so that test asks for its whole mesh and `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` uses PF819's wrong body.
+
+**Sampled.** None: every distance is proved. Solidcore bugs: none.
