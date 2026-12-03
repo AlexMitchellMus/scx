@@ -68,6 +68,7 @@
 //! blend is built, as before the check); a cavity wholly inside the region a round takes, with
 //! no face crossing the new face, is not seen (a void shell left outside the body).
 
+use core::fmt;
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
@@ -97,6 +98,15 @@ pub enum Breaker {
         /// The corner's vertex (as [`MadeFill::vertex`]).
         vertex: VertexId,
     },
+}
+
+impl fmt::Display for Breaker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Round { .. } => "the blend face of an edge",
+            Self::Fill { .. } => "a face of a setback corner's fill",
+        })
+    }
 }
 
 /// A round, chamfer or fill whose new face runs through the cavity behind a wall (module

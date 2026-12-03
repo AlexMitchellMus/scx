@@ -287,29 +287,26 @@ impl fmt::Display for HoleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setback(cause) => write!(f, "the corner's setbacks: {cause}"),
-            Self::SharpEdge { edge } => write!(f, "edge {edge:?} at the corner is not rounded"),
-            Self::NotCircle { edge } => {
+            Self::SharpEdge { .. } => write!(f, "the edge at the corner is not rounded"),
+            Self::NotCircle { .. } => {
                 write!(
                     f,
-                    "the section along edge {edge:?} is neither a ball's arc nor a chord"
+                    "the section along the edge is neither a ball's arc nor a chord"
                 )
             }
-            Self::NoLoop { vertex } => {
-                write!(f, "the faces about vertex {vertex:?} close in no one loop")
+            Self::NoLoop { .. } => {
+                write!(f, "the faces about the vertex close in no one loop")
             }
-            Self::NoCentre { edge } => {
-                write!(
-                    f,
-                    "the section of the round along edge {edge:?} has no ball"
-                )
+            Self::NoCentre { .. } => {
+                write!(f, "the section of the round along the edge has no ball")
             }
-            Self::Pinched { face } => write!(
+            Self::Pinched { .. } => write!(
                 f,
-                "the rails on face {face:?} cross at a rail end: no room for its spring"
+                "the rails on the face cross at a rail end: no room for its spring"
             ),
-            Self::Seam { edge } => write!(
+            Self::Seam { .. } => write!(
                 f,
-                "edge {edge:?} at the join is no seam its spring crosses at its middle"
+                "the edge at the join is no seam its spring crosses at its middle"
             ),
         }
     }

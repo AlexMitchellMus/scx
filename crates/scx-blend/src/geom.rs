@@ -647,81 +647,75 @@ impl fmt::Display for GeomError {
         match self {
             Self::NoChain { chain } => write!(f, "the plan has no chain {chain}"),
             Self::NoTrace { chain } => write!(f, "chain {chain} has no trace"),
-            Self::NeedsFitter { face } => write!(
+            Self::NeedsFitter { .. } => write!(
                 f,
-                "support face {face:?} is procedural: row BL8n's pcurves by the fitter"
+                "the support face is procedural: row BL8n's pcurves by the fitter"
             ),
-            Self::RibNeedsGeneral { edge, face } => write!(
+            Self::RibNeedsGeneral { .. } => write!(
                 f,
-                "the round along edge {edge:?} has no closed-form cut by end face {face:?}: \
+                "the round along the edge has no closed-form cut by the end face: \
                  row BL7n's intersector"
             ),
-            Self::RibTrace { edge, face, cause } => write!(
+            Self::RibTrace { cause, .. } => write!(
                 f,
-                "the round along edge {edge:?} has no traced cut by end face {face:?}: {cause}"
+                "the round along the edge has no traced cut by the end face: {cause}"
             ),
-            Self::PastFace { edge, face, other } => write!(
+            Self::PastFace { .. } => write!(
                 f,
-                "a rail end of the round along edge {edge:?} lies past the far end of end \
-                 face {face:?}'s edge {other:?}: the cut past the face is not built"
+                "a rail end of the round along the edge lies past the far end of the end \
+                 face's other edge: the cut past the face is not built"
             ),
-            Self::Crossing { edge, other } => write!(
+            Self::Crossing { .. } => write!(
                 f,
-                "the end faces' shared edge {other:?} does not cross the round along edge \
-                 {edge:?} at one point"
+                "the end faces' shared edge does not cross the round along the edge \
+                 at one point"
             ),
-            Self::CapShort { edge, face } => write!(
+            Self::CapShort { .. } => write!(
                 f,
-                "the rail along edge {edge:?} leaves face {face:?} before the cap at the \
+                "the rail along the edge leaves the face before the cap at the \
                  smooth vertex: row BL16's overflow"
             ),
-            Self::AtSeam { edge, face } => write!(
+            Self::AtSeam { .. } => write!(
                 f,
-                "the rail along closed edge {edge:?} stops at face {face:?}'s seam instead of \
+                "the rail along the closed edge stops at the face's seam instead of \
                  running on across it"
             ),
-            Self::RunOut { edge, face } => write!(
+            Self::RunOut { .. } => write!(
                 f,
-                "the rail along edge {edge:?} that runs out does not cross its support's edge \
-                 on end face {face:?} (row BL35)"
+                "the rail along the edge that runs out does not cross its support's edge \
+                 on the end face (row BL35)"
             ),
             Self::RollOn { cause } => write!(f, "{cause}"),
-            Self::HandOff { edge, face } => write!(
+            Self::HandOff { .. } => write!(
                 f,
-                "the round along edge {edge:?} is not proved to run on in face {face:?} to its join"
+                "the round along the edge is not proved to run on in the face to its join"
             ),
-            Self::PoleEnd { edge, vertex } => write!(
+            Self::PoleEnd { .. } => write!(
                 f,
-                "the round along edge {edge:?} stands at a pole and ends at vertex {vertex:?} \
+                "the round along the edge stands at a pole and ends at the vertex \
                  other than at a join or a corner"
             ),
-            Self::RollingBallLaw { edge } => write!(
+            Self::RollingBallLaw { .. } => write!(
                 f,
-                "the rolling ball of varying radius along edge {edge:?} is built only as its \
+                "the rolling ball of varying radius along the edge is built only as its \
                  cone cut by an end face at each end (row BL56c)"
             ),
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
-            Self::Empty { edge } => write!(f, "the rails along edge {edge:?} span nothing"),
-            Self::Net { edge, cause } => write!(f, "the net along edge {edge:?}: {cause}"),
-            Self::Surface { edge, cause } => {
-                write!(f, "the blend surface along edge {edge:?}: {cause}")
+            Self::Empty { .. } => write!(f, "the rails along the edge span nothing"),
+            Self::Net { cause, .. } => write!(f, "the net along the edge: {cause}"),
+            Self::Surface { cause, .. } => {
+                write!(f, "the blend surface along the edge: {cause}")
             }
-            Self::Orient { edge } => {
-                write!(
-                    f,
-                    "the blend surface along edge {edge:?} has no normal or row"
-                )
+            Self::Orient { .. } => {
+                write!(f, "the blend surface along the edge has no normal or row")
             }
-            Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
+            Self::Station { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::RailOff {
-                edge,
-                face,
-                reach,
-                at_least,
+                reach, at_least, ..
             } => {
                 write!(
                     f,
-                    "the rail along edge {edge:?} is not proved to lie on support face {face:?} \
+                    "the rail along the edge is not proved to lie on the support face \
                      within {reach:e} mm"
                 )?;
                 match at_least {
@@ -729,7 +723,7 @@ impl fmt::Display for GeomError {
                     None => Ok(()),
                 }
             }
-            Self::Pcurve { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
+            Self::Pcurve { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend geometry was stopped"),
         }

@@ -163,14 +163,14 @@ impl core::fmt::Display for FillError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Hole(e) => write!(f, "setback fill: {e}"),
-            Self::NotPlane { face } => write!(f, "setback fill: face {face:?} is not a plane"),
+            Self::NotPlane { .. } => write!(f, "setback fill: the face is not a plane"),
             Self::Patch(e) => write!(f, "setback fill: {e}"),
-            Self::Net { edge, cause } => {
-                write!(f, "setback fill: the round along edge {edge:?}: {cause}")
+            Self::Net { cause, .. } => {
+                write!(f, "setback fill: the round along the edge: {cause}")
             }
-            Self::BelowG2 { face } => write!(
+            Self::BelowG2 { .. } => write!(
                 f,
-                "setback fill: G2 refused beside face {face:?}, which is not a plane"
+                "setback fill: G2 refused beside the face, which is not a plane"
             ),
         }
     }
