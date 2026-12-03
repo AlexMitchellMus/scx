@@ -17,6 +17,8 @@
 //!   operand edge lying on the other face, a [`Lying`] piece. A sample near a boundary that
 //!   decides nothing is refined by halving, at most [`REFINE`] levels, then it is
 //!   [`BooleanDefect::UndecidedSpan`].
+//!   Where stage 2 read that edge as crossing the face at a small angle, with no span, the
+//!   edge's stretch between the piece's ends is the lying piece ([`stretch`]).
 //! - **Edges on faces.** The spans of stage 2 (an edge within coincidence of the other
 //!   operand's surface over the surface's uv box) are cut the same way, at the merged points
 //!   on the edge, and each sub-span is kept as a [`Lying`] piece when inside the face or
@@ -44,7 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
-use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -370,6 +372,26 @@ impl Index {
         ix
     }
 
+    /// The points on the edge `ed` of `side`, each with its parameter: inside it, then at its
+    /// ends.
+    fn along(&self, side: Side, ed: Edge<'_>, interval: &Extent1d) -> Vec<(f64, usize)> {
+        let k = usize::from(side == Side::B);
+        let mut cuts: Vec<(f64, usize)> = self
+            .edges
+            .get(k)
+            .and_then(|m| m.get(&ed.id()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for (v, t) in ed.ends().into_iter().zip([interval.min(), interval.max()]) {
+            if let Some(&i) = self.vertices.get(k).and_then(|m| m.get(&v)) {
+                cuts.push((t, i));
+            }
+        }
+        cuts
+    }
+
     /// The points through both `fa` and `fb`, ascending.
     fn through(&self, fa: FaceId, fb: FaceId) -> Vec<usize> {
         let [ma, mb] = &self.faces;
@@ -512,7 +534,8 @@ fn fractions() -> impl Iterator<Item = f64> {
     })
 }
 
-/// The verdict on the piece of `curve` over `t` against `faces`.
+/// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
+/// its two ends, `None` at an open one.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -520,6 +543,7 @@ fn judge(
     faces: &[Of<'_>],
     curve: &Curve,
     t: Extent1d,
+    ends: [Option<&Point>; 2],
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -591,8 +615,12 @@ fn judge(
             // The samples stop short of the piece's ends: a piece from a point beyond
             // coincidence of the edge to one on it (a stub the merge kept apart from the
             // edge) has every sample within it. Such a piece does not run along the edge;
-            // its far end, placed against the faces, decides it (no cut lies inside it).
-            for end in [t.min(), t.max()] {
+            // its far end, placed against the faces, decides it (no cut lies inside it). An
+            // end at a point the merge holds on the edge is on it, with no foot to take.
+            for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
+                if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
+                    continue;
+                }
                 let p = curve.point(end);
                 if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)?
                     && let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)?
@@ -607,6 +635,23 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
+fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
+    let [a, b] = &q.on;
+    let on = match side {
+        Side::A => a,
+        Side::B => b,
+    };
+    on.iter().any(|o| match *o {
+        On::Edge { edge, .. } => edge == e,
+        On::Vertex(v) => ops
+            .of(side)
+            .edge(e)
+            .is_some_and(|ed| ed.ends().into_iter().any(|w| w == v)),
+        On::Face { .. } => false,
+    })
 }
 
 /// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
@@ -1851,6 +1896,7 @@ fn pairs(
     let ix = Index::of(ops, touched, &found.points);
     let res = ops.a.resolution();
     let mut out = FaceFace::default();
+    let mut beside = Vec::new();
     for &(fa, fb) in &found.pairs {
         stop.check()?;
         let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
@@ -2011,6 +2057,7 @@ fn pairs(
                 budget,
                 stop,
                 &mut out.sections,
+                (&found.spans, &mut beside),
             )?;
         }
         for &p in &found_here.points {
@@ -2037,7 +2084,15 @@ fn pairs(
             }
         }
     }
-    for span in &found.spans {
+    // Stage 2's spans, then the stretches it read as crossings ([`stretch`]), each once: the
+    // pairs of both faces beside an edge may name one.
+    beside.sort_by(|p: &Span, q| {
+        (p.side, p.edge, p.face)
+            .cmp(&(q.side, q.edge, q.face))
+            .then(p.t.min().total_cmp(&q.t.min()))
+    });
+    beside.dedup();
+    for span in found.spans.iter().chain(&beside) {
         lying(
             ops,
             touched,
@@ -2295,6 +2350,7 @@ fn sections(
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Vec<Section>,
+    (spans, beside): (&[Span], &mut Vec<Span>),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
@@ -2349,8 +2405,26 @@ fn sections(
         Some(Curve2::Nurbs(Arc::new(p)))
     });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
-        match judge(ops, ix, of, &curve, t, acc, budget, stop)? {
-            Verdict::Drop | Verdict::Along(..) => {}
+        let at = ends.map(|i| i.and_then(|i| merged(points, i)));
+        match judge(ops, ix, of, &curve, t, at, acc, budget, stop)? {
+            Verdict::Drop => {}
+            Verdict::Along(side, e) => {
+                if let [Some(i), Some(j)] = ends {
+                    let mid = curve.point(t.mid());
+                    beside.extend(stretch(
+                        ops,
+                        ix,
+                        of,
+                        spans,
+                        (side, e),
+                        [i, j],
+                        mid,
+                        acc,
+                        budget,
+                        stop,
+                    )?);
+                }
+            }
             Verdict::Keep => {
                 if beside_pole(of, &curve, &t, ops.a.resolution().zone().mm() + reach) {
                     return Err(BooleanError::Unsupported(
@@ -2386,6 +2460,70 @@ fn sections(
         }
     }
     Ok(())
+}
+
+/// The stretch of the edge `e` of `side` that a dropped piece of a section between the points
+/// `ends`, its middle `mid`, runs along: the edge's piece between the same two points, next to
+/// each other on it. It lies on the other face within coincidence, so it stands for the
+/// section there.
+///
+/// Stage 2 reads an edge that crosses a surface at a small angle as a crossing, not as a
+/// span, though it stays within coincidence of the surface for a while on either side. Where
+/// another point falls in that while (a screw's seam, its axis 4e-4 off its hole's: #24064),
+/// the section ends there and the crossing is a second point: without the stretch between
+/// them the cut is left open.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn stretch(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: &[Of<'_>; 2],
+    spans: &[Span],
+    (side, e): (Side, EdgeId),
+    ends: [usize; 2],
+    mid: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Span>, BooleanError> {
+    let (Some(ed), Some(other)) = (
+        ops.of(side).edge(e),
+        of.iter().find(|o| o.side == side.other()),
+    ) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { interval, .. } = ed.shape() else {
+        return Ok(None);
+    };
+    // Stage 2's spans are in (side, edge, face) order: one there answers for the edge.
+    let face = other.face.id();
+    if spans
+        .binary_search_by_key(&(side, e, face), |s| (s.side, s.edge, s.face))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let mut cuts = ix.along(side, ed, interval);
+    if !ends.iter().all(|i| cuts.iter().any(|(_, k)| k == i)) {
+        return Ok(None);
+    }
+    let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+    let Some(foot) = edge_foot(ed, side, mid, reach, budget, stop)? else {
+        return Ok(None);
+    };
+    cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    let t = cuts.windows(2).find_map(|w| match *w {
+        [(a, i), (b, j)] if (a..=b).contains(&foot.t) && ([i, j] == ends || [j, i] == ends) => {
+            Extent1d::new(a, b)
+        }
+        _ => None,
+    });
+    Ok(t.map(|t| Span {
+        side,
+        edge: e,
+        face,
+        t,
+        ranged: false,
+    }))
 }
 
 /// The poles of `s` the body's check holds pcurves to: a sphere's two, a cone's apex, a
@@ -2742,7 +2880,6 @@ fn lying(
 ) -> Result<(), BooleanError> {
     let side = span.side;
     let fside = side.other();
-    let k = usize::from(side == Side::B);
     let (Some(ed), Some(face), Some(parts)) = (
         ops.of(side).edge(span.edge),
         ops.of(fside).face(span.face),
@@ -2758,22 +2895,7 @@ fn lying(
     let lo = span.t.min();
     let hi = span.t.max();
     // The points on the edge: inside it by parameter, and at its ends.
-    let edge_points = || {
-        let mut cuts: Vec<(f64, usize)> = ix
-            .edges
-            .get(k)
-            .and_then(|m| m.get(&span.edge))
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect();
-        for (v, t) in ed.ends().into_iter().zip([interval.min(), interval.max()]) {
-            if let Some(&i) = ix.vertices.get(k).and_then(|m| m.get(&v)) {
-                cuts.push((t, i));
-            }
-        }
-        cuts
-    };
+    let edge_points = || ix.along(side, ed, interval);
     let mut cuts = edge_points();
     // A closed curve's span may be read a period away from the edge's interval (stage 2
     // takes it in the face's surface box): each point is also a cut a whole number of
@@ -2796,13 +2918,18 @@ fn lying(
     // A cut past an end of the span is that end only if the curve stays within reach of it
     // between them (eight samples): a closed curve's point a period away is at the same
     // place but not the same end, and its copy inside the span stands for it.
-    let at_end = |t: f64, end: f64| {
-        (0..8).all(|k| {
-            let s = t + (end - t) * f64::from(k) / 8.0;
-            slack(s).distance(slack(end)) <= reach
+    let tips = [lo, hi].map(|t| (t, slack(t)));
+    let at_end = |t: f64| {
+        let p = slack(t);
+        tips.iter().any(|&(end, q)| {
+            p.distance(q) <= reach
+                && (1..8).all(|k| {
+                    let s = t + (end - t) * f64::from(k) / 8.0;
+                    slack(s).distance(q) <= reach
+                })
         })
     };
-    cuts.retain(|&(t, _)| (lo..=hi).contains(&t) || at_end(t, lo) || at_end(t, hi));
+    cuts.retain(|&(t, _)| (lo..=hi).contains(&t) || at_end(t));
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // One point named twice (inside the edge and at its end) is one cut; the two ends of a
     // closed edge at one vertex are two, a curve's length apart. Same point only if the
@@ -2833,7 +2960,8 @@ fn lying(
     };
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, reach) {
         let t = home(t);
-        let along = match judge(ops, ix, &of, curve, t, worst, budget, stop)? {
+        let at = ends.map(|i| i.and_then(|i| points.get(i)));
+        let along = match judge(ops, ix, &of, curve, t, at, worst, budget, stop)? {
             Verdict::Drop => continue,
             Verdict::Keep => None,
             Verdict::Along(_, e) => Some(e),

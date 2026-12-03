@@ -8956,7 +8956,7 @@ Builder PF44, branch `pf44`. The shell rows of research 80 PM1-5-c and PM1-5-e1:
 
 **#23785.** The SSI half was already in scx: the cylinder just inside the ball at its seam is cut from it (two offsets, 1e-4 and 2e-4 inside, to their closed forms). Only the test was ported. The shell of the cut ball with that hole refuses `TopologyChanges` on its sphere face: this is the known Not built case "topology changes on curved faces (the pin's cut ball)". Open, PF611.
 
-**#23976.** The pin's second class (the notch wall's seam beside the wall's end) already builds in scx at every angle tested (seam 0.6131: 0, 90, 135, 150, 280; seam 0: 120, 240). The first class (the outer seam 6.9 to 11.9 degrees from the notch's middle: seam 0.6131 at 25 and 45, seam 0 at 10 and 350) refuses `Local(Defect(Pcurves(Winds)))`. The pin's retry turns the seams clear of the rim's features. In scx that is a `Region::Band` of the face's edges that neither are its seam nor reach its seam's vertices: `seam_room` places it, half a turn round. But `scx_brep::seam::turn_seam` refuses to turn a seam whose rim is several edges (`SeamShape`, research 80 SE1a Open). The retry was drafted, could never turn a notched face, and was taken out so that it adds no cost. Open, PF610: it needs `turn_seam` to split the rim at the new seam, then the retry in `seams.rs`/`shell.rs`.
+**#23976.** The pin's second class (the notch wall's seam beside the wall's end) already builds in scx at every angle tested (seam 0.6131: 0, 90, 135, 150, 280; seam 0: 120, 240). The first class (the outer seam 6.9 to 11.9 degrees from the notch's middle: seam 0.6131 at 25 and 45, seam 0 at 10 and 350) refuses `Local(Defect(Pcurves(Winds)))`. The pin's retry turns the seams clear of the rim's features. In scx that is a `Region::Band` of the face's edges that neither are its seam nor reach its seam's vertices: `seam_room` places it, half a turn round. But `scx_brep::seam::turn_seam` refuses to turn a seam whose rim is several edges (`SeamShape`, research 80 SE1a Open). The retry was drafted, could never turn a notched face, and was taken out so that it adds no cost. Open, PF610: it needs `turn_seam` to split the rim at the new seam, then the retry in `seams.rs`/`shell.rs`. (Built 12-03, see PF610 as built: the seam's end slides along its rim's two arcs, so no split is needed.)
 
 **#23690.** A boss r 2.4 over a block's edge by any amount above zero (1e-8 up; tangent or inside builds) refuses `TopologyChanges`: the cavity's top loops cross on the side face. The pin reads the overhang as a touch within its contact tolerance. No tolerance is raised here. Open, PF612.
 
@@ -9654,6 +9654,165 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 **Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
+
+## N1d as built (12-03)
+
+Builder N1d, branch `n1d`. NodeCraft N1, the straight edge on a curved NURBS patch. The row read corpus case `booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16` as an edge grazing the patch. **It does not graze: the edge is the patch's own straight end.** The flank of a helical channel is rational quadratic along the helix and straight across it, and the edge is its end `u = 0`, held as a NURBS curve of degree 1 with two points.
+
+**Moved.** `scx_surface::nurbs_hits::along_linear_boundary` answered a `Curve::Line` on a straight boundary span as an overlap with no search; the same segment held as a NURBS curve went to the box search, which cannot separate it from the patch and ended undecided. It now takes both (`is_segment`: degree 1, two points, no weights, the range inside its domain). Same certificate: both ends enclosed within the tolerance of the span's segment, so the whole piece is. Nothing is sampled, so there is no Sampled answer and no new `Owed`.
+
+**Grazing.** A segment or a line tangent to a curved patch, just missing it and just crossing it was already answered by main's search; the new truth tests hold it there.
+
+**The case still refuses** (`unsupported nurbs`). On main it stops before this edge, at the NURBS edge foot (N1a+b). With that foot lifted for the experiment only, it passes this edge and stops at the coincidence exit of `intersect_core`, on a NURBS arc across the channel's end at `z = 94`. With N1c's branch merged as well, the one exit left in `nurbs_hits` is a whole helix edge (rational quadratic, 15 spans, `[0, 2 pi]`) that the coincidence check reads as lying on a patch over `[0, 2 pi] x [0, 1]` and N1c's exact iso and own-edge answers do not take. Why they do not was not looked into. No corpus case changes outcome by this row alone.
+
+**Tests** (`crates/scx-surface/tests/nurbs_curve_hits.rs`):
+- `a_nurbs_segment_on_a_patchs_straight_end_overlaps_it_with_no_search`: either way round, over a part, budget 0; lifted off, no overlap. Fails without the change.
+- `a_segment_grazing_a_curved_patch_touches_misses_or_crosses_it`: the rational unit cylinder at gaps 0, half a tolerance either way, +2 and -20 tolerances and -1e-3, against the closed form. The tangent and near-miss part of the pin's `a_cylinder_is_touched_by_a_tangent_and_a_near_miss`. Passes without the change.
+- `a_segment_touches_the_crown_of_a_dome_and_overlaps_its_straight_side`: the pin's `the_foot_rule_types_b_spline_tangencies` dome; its side of degree 2, which the pin's pass leaves undecided, is one overlap here. Not run without the change.
+- Not ported: the pin's line passing within a tolerance above a rim (in the test gaps list).
+
+**Ledger.** No rows change: the pin's line paths were already mapped to `nurbs_hits`.
+
+**Cost** (`instructions:u`, one pinned core, main `ea393dea8` vs the change `1d030c2d9`; `nurbs_hits.rs` is the same on the merged tip, so not run again after the merges):
+
+| what | main | branch |
+|---|---:|---:|
+| fillets, booleans and blend replay corpora, 969 cases, one run a side | 9852.2 G | 9852.2 G |
+| booleans corpus, one run a side | 6496.236 G | 6496.225 G |
+| worst refused case of 138 (`011-crossing-pleated-loft-skins-joined`), one run a side | 16.4781 G | 16.4954 G (+0.10%) |
+| 13462, both calls, one run a side | 0.7067 G | 0.7065 G |
+| scx-surface test binaries (46, new tests skipped), best of 3 | 1150.334 G | 1150.332 G |
+| overlap test, whole process, one run | fails | 954,072 |
+| built cases, pin op vs scx op | no case newly builds | not measured |
+
+**Checks** on the branch with main `19c80c9a9` merged: fmt, clippy over the workspace with all targets, nextest scx-surface (736), xtask lint, the booleans difftest group (393 calls, none worse than its record).
+## PF50 as built (12-03)
+
+Builder PF50/PF51, branch `pf5051`. The pin's #24064 (#24058): a screw seated flush on a plate interferes where its shank stands off its hole, and only touches where flush. Main answered the flush seat, refused the overlap at 3.92e-4 to 4e-3 as `Defect(Seeds)`, and built 6e-3 and 8.5e-3.
+
+**Cause.** The shank's wall and the hole's cross at a small angle and stay within coincidence (1e-5) of each other for a while beside the crossing. A seam in that while is a second merged point. Stage 4 dropped the section's piece between the two as running along the edge, for the edge's own lying span to stand for it; but stage 2 had read that edge as a crossing, with no span. The cut was left open.
+
+**Fix.** No tolerance raised, no Sampled code, no Owed tag.
+- `faceface.rs` `stretch`: the edge's piece between the same two neighbouring points becomes the lying piece, judged as stage 2's spans are. Each is judged once, whichever face pairs name it.
+- `classify.rs` `strips`, `strip_gap`: two pieces that share all their edges, every point of one within coincidence of the other's surface, are one place (`Class::On`). The gap is a closed-form bound, for a cylinder against a plane or a cylinder.
+- `faceface.rs` `lying`: a span's ends are evaluated once for all the cuts tested against them.
+
+The pin instead tests the midpoints of two edges against their end vertices' balls (`midpoint_drop_distance`, `midpoint_in_end_ball`).
+
+**Tests.**
+- `scx-boolean/tests/interference.rs` `a_screw_seated_flush_on_a_plate_interferes_where_it_overlaps`: flush touches; 3.92e-4, 1e-3, 4e-3, 5e-3, 6e-3 and 8.5e-3 overlap. The three operations, both orders, the contract proved, the closed-form volumes to 1e-7.
+- `classify/tests.rs` `a_strip_bounds_its_gap_from_a_crossing_wall_or_plane`.
+- `ops_cases` `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`: still refused at exactly 1e-5, now as `Loops` instead of `Seeds`.
+- Not portable: the pin's `two_curves_closer_than_the_end_vertex_balls_are_one_edge`, on its proto topology. Its two distances are in the test above.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; the Boolean alone, in millions, intersect / subtract / unite).
+
+| Off by | Pin | Main | Branch |
+|---|---|---|---|
+| 0 (touch) | 41.9 / 56.3 / 113.6 | 3.140 / 3.877 / 5.705 | 3.166 / 3.905 / 5.736 |
+| 1e-4 | 3178 / 3177 refused, 5779 built | refused 3.369 | refused 3.445 (**+2.3%**) |
+| 3.92e-4 | 521.9 / 444.7 / 714.0 | refused 3.279 | built 8.115 / 8.959 / 10.598 |
+| 1e-3 | 339.4 / 264.8 / 526.6 | refused 3.258 | built 8.055 / 8.890 / 10.529 |
+| 4e-3 | 726.3 / 721.4 / 748.3 | refused 3.387 | built 9.037 / 10.687 / 11.459 |
+| 6e-3 | 773.0 / 767.5 / 797.9 | 6.594 / 7.159 / 8.266 | 6.595 / 7.159 / 8.266 |
+| 8.5e-3 | 178.4 / 175.8 / 199.4 | 6.492 / 7.045 / 8.155 | 6.492 / 7.045 / 8.155 |
+
+Every built case is at most 0.08x the pin. **Bar missed:** the refused 1e-4 case costs 2.3% more than main (0.076M), over the 0.5% bar. It now finds and judges the stretches before it stops at the same `Trace`. It was 3.3% before each stretch was judged once; judging them at all is most of what is left.
+
+Corpus (`case-cost.sh 19c80c9a 91fbd924`, 969 cases of three groups): no status change. Group totals (G): booleans 6496.158 → 6496.312, fillets 2804.680 → 2804.660, blend_replay 555.052 → 555.049. One case is over 0.5%, and over the bar for a refused one: `21687-insert-intersect-chamfered-block-corner`, 43.3M → 44.3M (**+2.4%**). It is refused as `no_exact_pcurve` on both; the pin builds it. The rise is probably the extra cut traced in the imprint; main's side was not profiled.
+
+Test binaries of scx-boolean and scx-make: 25315.62G → 25322.62G. 6.88G of the rise is the new test in `interference` (1.93G → 8.82G). The largest other change is `tp_kernel_untouched`, 0.2035G → 0.2042G (+0.3%).
+
+**Ledger.** `midpoint_drop_distance` and `midpoint_in_end_ball` go from unmapped to replaced.
+
+**Open.**
+- PF670: a screw 1e-5 to 2e-4 off its hole is refused, as on main. At 1e-4 the pin refuses the common part and the cut too; its union comes back as the plate alone (volume 1178.79, not 1221.2), which is wrong.
+- At 4e-3 the stretch stands for the crossing within coincidence, so the common volume is 1.6e-8 off the closed form (0.0359999893), which the pin's matches. At 1e-3 both are off by the same 2.5e-10.
+- `strips` on a plane against a cylinder is only unit-tested (`strip_gap`).
+
+## PF51 as built (12-03)
+
+Same branch. The pin's #23768: a cut it cannot close (#23570) is refused by name (`LoopLeftOpenAcrossCut`, `EdgeMergeOverreaches`), where it used to return the operand unchanged.
+
+**No source change.** scx has no such path: it classifies every piece from every cut beside it, never grows an edge to close a loop, and stops an open one at `BooleanDefect::Seeds` or `Loops`. Main already refused the groove cuts with a typed cause, `Unsupported(Nurbs)` on the sweep, and the four `23570` corpus cases stop the same way.
+
+**Tests.** `scx-make/tests/screw_boolean.rs` `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`: both groove cuts are refused as `Unsupported(Nurbs)`, or built at the exact volume, 479π/24. Not portable: the pin's re-worded assert in `issue_1036_coincident_skin_sides.rs`, a C++ status on a record.
+
+**Cost.** The refused groove cuts, the whole test with its sweeps: main 293.41M, branch 293.41M. The pin refuses them too.
+
+**Ledger.** Twelve rows go from unmapped to replaced.
+
+**Open.** The groove cut stops at the sweep's NURBS, so it does not reach an open loop; no test of this cut reaches `Seeds` or `Loops`.
+
+**Checks (both).** fmt; clippy on the workspace, all targets; nextest on scx-boolean and scx-make (1096 passed); xtask lint; the corpus run above.
+
+## PF610 as built (12-03)
+
+Builder PF610, branch `pf610`. The first class of the pin's #23976 (PF44 left it Open): a cylinder notched on its top rim shells open at its top at every seam angle. The outer seam 7 to 11 degrees from the notch's middle was refused `Local(Defect(Pcurves(Winds)))`, since the notch's offset floor grew over the seam's end.
+
+**Built.**
+- *The seam's end slides along its rim* (`scx-brep` `seam.rs`). New `Region::Features`: the hull of `Region::Loops` and, where the seam ends between two arcs of one circle about the axis, the rim's other edges. The vertex moves along the two arcs: one grows, the other shrinks by the same angle. Nothing is split and every id stays, so `Changes` names only modified edges, vertices and faces, and `turn_back` is exact. The rim's other edges cover the rest of the turn, so a gap always lies over those two arcs. A seam that would leave them, or that ends on another broken rim, is still refused.
+- *The passed seam is named* (`scx-local` `replace.rs`, new `ReplaceRefusal::SeamPassed { vertex }`). Where a replacement fails because a loop winds (or, with both the seam's ends passed, because the face wraps), the arcs' new lengths are read: an arc whose ends passed each other was given the rest of the turn. If each such arc ends at a seam and the arc beyond is longer than what was lost, the rim still stands and the refusal is `SeamPassed`. Otherwise the refusal is main's. Read on the failure path only.
+- *The retry* (`scx-offset` `shell.rs`, `seams.rs` `clear_features`). On `SeamPassed` alone, the shell runs once more from the input body with the seams clear of the features. If that is refused too, the first refusal stands; a cancelled retry is passed on. A shell that built before is untouched.
+
+**Differs from the row's plan and the pin.** The row asked for the rim to be split at the new seam, and `Changes` to name the pieces; sliding needs no split. The pin turns the seam to the widest gap anywhere round the axis; scx keeps it between its neighbouring notches. The pin retries on any refusal, scx on the one cause. The pin's torus half of the retry (`TorusRims`) and its join of a split notch wall (`join_seam_splits`) are not built; the cylinder cases of the second class build without the join.
+
+**Tests.** The pin's #23976 test was ported by PF44; its ignored half now runs. Added in `pin_fix_pf44.rs`: `a_notch_at_each_degree_beside_the_seam_shells_alike`, `notches_round_the_seam_and_at_both_its_ends_shell_to_their_closed_forms`, `notches_grown_into_each_other_are_refused_wherever_the_seam_is`, `a_shell_that_turned_its_seam_keeps_the_input_seam`. In `scx-make/tests/seam_turn.rs`: `a_seam_on_a_notched_rim_slides_clear_of_the_notch_and_back`, `a_seam_is_not_slid_past_the_arcs_it_ends_between`. Swept by hand, not kept: 54 notch angles at seams 0 and 0.6131, all 108 to the closed form within 1e-9.
+
+**Cost** (instructions:u, one pinned core, best of 3; main is the branch's base `853affd54`). The shell alone, in millions. scx is the workspace's test profile, the pin is its release build, with the input body's cost taken off.
+
+| Seam (rad), notches from the seam (degrees) | main | PF610 | pin | PF610 / pin |
+|---|---|---|---|---|
+| 0, 9 | 1.26 refused | 381.7 | 28,499 (one run) | 0.013 |
+| 0, 10 | 1.33 refused | 368.1 | 27,947 | 0.013 |
+| 0, -10 | 1.33 refused | 369.6 | 28,137 | 0.013 |
+| 0.6131, -10.13 | 1.37 refused | 1,047.8 | 32,918 | 0.032 |
+| 0, 10 and -16 | 2.18 refused | 1,189.7 | 24,286 | 0.049 |
+| 0, 90 (no retry) | 137.9 | 137.9 | 12,819 | 0.011 |
+| 0, 192 and 168 (no retry) | 631.4 | 631.4 | 16,234 | 0.039 |
+
+Still refused, notches grown into each other: +0.15% to +0.22% over main in six placements (8 and -8, 11.5 and -11.5, 188 and 172, 100 and 115, 5 and 20, 8 and -15). With the retry on any `Winds` they cost up to 2.7 times main, which is why `SeamPassed` exists.
+
+The touched crates' own tests, without the new ones, summed over 135 test binaries: scx-brep +0.000%, scx-local +0.001%, scx-make -0.007%, scx-offset +0.014%; the replay group `t_offset_replay` +0.002% (best of 3). A binary was counted once, and again pinned (best of 3, all but `offset_round_curved`, once) where the first counts differed by over 0.2%. The largest single rise is `offset_apex`, +0.10%, from one count each.
+
+**Open.** The notched frustum (#24728, row PF87) still refuses at some angles, for other causes (read on this branch before `SeamPassed`, when the retry ran on any `Winds`; not read again): `TopologyChanges` (seam 0.6131, notch at 10 and 45) and `Section { Unresolved }` (seam 0, notch at 110 and 250). With the notch centred on the seam (0.6131, 35) its shell had not finished after 7 minutes on main.
+
+**Checks.** fmt; clippy on scx-brep, scx-local, scx-offset, scx-make and scx-difftest with all targets; nextest on the first four (1219 passed); `t_offset_replay`; xtask lint and pin-ledger.
+## FIX-500 as built (12-03)
+
+Builder FIX-500, branch `fix500` (merged at 65d65182). PF500 added the single arc's middle to every angle line's jet, a lift of `0.0` on the quarter arcs. An interval sum rounds outward even by an exact zero, so each quarter-arc enclosure widened by an ulp a side, and fillets 556#3 and 926#3 lost their build. `AngleLine2::jet_over` now adds the middle only on a single arc; `a_quarter_arc_line_does_not_widen_the_arc_map` pins it. Costs, `instructions:u` on one core, b847fb074 being main before PF500:
+
+| what | before | after | |
+|---|---|---|---|
+| fillets 556 (case, b847fb074 to a821a297d) | 0.6067G | 0.6068G | 1.000 |
+| fillets 926 (same) | 0.7313G | 0.7312G | 1.000 |
+| 957 cases of fillets, blend_replay, booleans (same) | 9854.9G | 9500.0G | 0.964 |
+| 556#3 op, pin to scx | 1.461G | 0.602G | 0.41 |
+| 926#3 op, pin to scx | 1.163G | 0.727G | 0.63 |
+| sweeps 3936 op, pin to scx | 0.983G | 0.407G | 0.41 |
+| booleans 4726 (94cb807f to a821a297d, refused) | 20.076G | 20.531G | 1.023, see PF705 |
+
+## PF705 as built (12-03)
+
+Builder FIX-500, branch `pf705`, on main 923875d47. 4726 (an M48x0.75 thread, refused) cost 20.076G at 94cb807f and 20.531G at a821a297d, with only FIX-500 between them.
+
+**Cause.** The compiler's inlining, not more work. Callgrind on both: the orientation check's `curved_flux` makes the same 2,325,048 jet calls and the same 4,657,266 basis evaluations. At a821a297d `BasisJet::at` was inlined into `NurbsSurface::basis_jet_at`, which then stayed a call that copies its basis out, two more `memcpy` a jet: +490M of the +500M. 923875d47 is back at 20.074G with no change to that code, so the rise was already gone; any change to a crate below can bring it back.
+
+**Fix** (`scx-brep` `check/orient.rs`). Those calls were mostly repeated work: `curved_flux` integrates along `u` at one `v`, and computed the same `v` basis again at every node. It now reads the face through `Surface::jets`, as `scx-mass` does, which keeps a basis by its parameter's bits and gives `Surface::jet`'s value bit for bit. Basis evaluations in 4726 go from 4.66M to 0.24M.
+
+**Cost.** `instructions:u`, release, one core, best of 3, whole run (a run that matches no case is 0.167G):
+
+| case | 94cb807f | a821a297d | 923875d47 | pf705 | pf705 / main |
+|---|---|---|---|---|---|
+| booleans 4726 | 20.076G | 20.530G | 20.074G | 15.180G | 0.756 |
+| sweeps 561 | 1.1983G | 1.2018G | 1.1986G | 1.1643G | 0.971 |
+| booleans 4829 | 1.7687G | 1.7710G | 1.7695G | 1.7695G | 1.000 |
+
+Over the 969 cases of fillets, blend_replay and booleans (main to pf705, one run each): 9852.3G to 9836.0G net, every status the same, none over a threshold. The largest falls are 4726, 1140 (0.903), 2038 (0.954) and the M10 threads 017 and 027 (0.958). The largest rises, 1-2.5%, are on cases of 0.02-0.08G; the two re-measured best of 3 (4008 and 114) are within 0.3% on the whole run.
+
+**Tests.** None added or removed: `SurfaceJets::jet` is already pinned to `Surface::jet` bit for bit (`scx-surface` `eval_tp`, `scx-nurbs-surface` `jets`). The Boolean count file does not change: all 393 rows land as recorded.
+
+**Checks.** On main 923875d47: `booleans_corpus_progress` unfiltered, nextest of scx-brep, scx-check and scx-make (842 passed), clippy on scx-brep, fmt, xtask lint.
 
 ## PF596 as built (2026-12-03)
 
