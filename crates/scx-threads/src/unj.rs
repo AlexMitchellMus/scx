@@ -29,7 +29,7 @@ use scx_num::fmath;
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
 use crate::num::{Decimal, Rounding};
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range};
-use crate::unified::{self, Engagement, Size, Spelling, Tpi};
+use crate::unified::{self, Engagement, Size, Spelling, Tpi, parse_tpi};
 
 #[cfg(test)]
 pub(crate) mod oracle;
@@ -799,25 +799,6 @@ fn tpi_text(tpi: Tpi) -> String {
     } else {
         format!("{whole}.5")
     }
-}
-
-/// `20`, `4.5`, `4 1/2`, `4-1/2`.
-fn parse_tpi(text: &str) -> Option<Tpi> {
-    let t = text.trim();
-    let half = |w: &str| -> Option<Tpi> {
-        let w: u32 = w.trim().parse().ok()?;
-        Some(Tpi::from_halves(w.checked_mul(2)?.checked_add(1)?))
-    };
-    if let Some(w) = t.strip_suffix(" 1/2").or_else(|| t.strip_suffix("-1/2")) {
-        return half(w);
-    }
-    if let Some(w) = t.strip_suffix(".5") {
-        return half(w);
-    }
-    let w: u32 = t.strip_suffix(".0").unwrap_or(t).parse().ok()?;
-    (w > 0)
-        .then(|| w.checked_mul(2).map(Tpi::from_halves))
-        .flatten()
 }
 
 /// Every thread of every series, series by series.

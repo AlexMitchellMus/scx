@@ -33227,7 +33227,7 @@ solidcore::threads::unj::Thread::classes	solidcore-kernel	threads/unj.rs	778	3	s
 solidcore::threads::unj::Thread::limits	solidcore-kernel	threads/unj.rs	783	9	surface	ported	scx_threads::unj::Thread::limits	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
 solidcore::threads::unj::<Thread as Display>::fmt	solidcore-kernel	threads/unj.rs	796	3	surface	ported	scx_threads::unj::<Thread as Display>::fmt	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
 solidcore::threads::unj::tpi_text	solidcore-kernel	threads/unj.rs	802	8	surface	ported	scx_threads::unj::tpi_text	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
-solidcore::threads::unj::parse_tpi	solidcore-kernel	threads/unj.rs	812	17	surface	ported	scx_threads::unj::parse_tpi	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
+solidcore::threads::unj::parse_tpi	solidcore-kernel	threads/unj.rs	812	17	surface	ported	scx_threads::unified::parse_tpi	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
 solidcore::threads::unj::all_threads	solidcore-kernel	threads/unj.rs	831	3	surface	ported	scx_threads::unj::all_threads	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
 solidcore::threads::unj::find_in	solidcore-kernel	threads/unj.rs	839	11	surface	ported	scx_threads::unj::find_in	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)
 solidcore::threads::unj::find	solidcore-kernel	threads/unj.rs	853	8	surface	ported	scx_threads::unj::find	JUDGED	R8	LP2-A2: ported in scx-threads (12-03)

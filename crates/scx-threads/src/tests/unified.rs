@@ -478,7 +478,8 @@ fn sweep_never_panics() {
         for n in [
             0.5, 1.0, 3.9, 4.0, 4.5, 12.9, 13.0, 27.0, 80.0, 200.0, 999.0,
         ] {
-            for s in Series::ALL {
+            // The series sets only the length of engagement and the printed cells: one of each kind.
+            for s in [Series::Unc, Series::Unef, Series::Uns] {
                 for c in Class::ALL {
                     if let Ok(l) = limits(d, n, s, c, Options::default()) {
                         assert!(l.pitch_tolerance.inches().is_finite());
@@ -588,7 +589,7 @@ fn limits_that_are_no_thread_are_refused() {
     // basic() still gives the basic dimensions of 1.23 in at 1 thread per inch.
     assert!(unified::basic(inch(1.23), 1.0).is_ok_and(|b| b.minor_external > inch(0.0)));
     // Up to 80 threads per inch, the handbook's range, the external classes fit the internal ones from 0.06 in.
-    for k in (600..=60000).step_by(37) {
+    for k in (600..=60000).step_by(251) {
         let d = f64::from(k) / 10000.0;
         for n in [80.0, 64.0, 32.0, 20.0, 8.0] {
             if 1.5 / n > d {

@@ -1038,20 +1038,34 @@ impl Thread {
     /// The thread a designation names, in either spelling and with any spacing: `1/4-20 UNC`, `1 1/8-7 UNC`,
     /// `1-1/8-7 UNC`, `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. Case is ignored.
     pub fn from_designation(text: &str) -> Result<Thread> {
+        let missing = ThreadError::NotFound {
+            what: Sought::UnifiedDesignation,
+        };
         let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let symbol = wanted.rsplit(' ').next().unwrap_or("");
-        Series::ALL
-            .into_iter()
-            .filter(|s| s.symbol().eq_ignore_ascii_case(symbol))
-            .flat_map(Series::threads)
-            .find(|t| {
-                [Spelling::Spaced, Spelling::Hyphenated]
-                    .into_iter()
-                    .any(|sp| t.designation_spelled(sp).eq_ignore_ascii_case(&wanted))
-            })
-            .ok_or(ThreadError::NotFound {
-                what: Sought::UnifiedDesignation,
-            })
+        let (body, symbol) = wanted.rsplit_once(' ').ok_or(missing)?;
+        // The size and the threads per inch are split at each hyphen that can end the size (`1-1/8-7`
+        // splits at the second); the thread they name is the one whose designation is `wanted`.
+        for (i, _) in body.match_indices('-') {
+            let (Some(size), Some(tpi)) = (
+                body.get(..i).and_then(Size::parse),
+                body.get(i + 1..).and_then(parse_tpi),
+            ) else {
+                continue;
+            };
+            let found = Series::ALL
+                .into_iter()
+                .filter(|s| s.symbol().eq_ignore_ascii_case(symbol))
+                .filter_map(|s| Thread::new(s, size, tpi))
+                .find(|t| {
+                    [Spelling::Spaced, Spelling::Hyphenated]
+                        .into_iter()
+                        .any(|sp| t.designation_spelled(sp).eq_ignore_ascii_case(&wanted))
+                });
+            if let Some(t) = found {
+                return Ok(t);
+            }
+        }
+        Err(missing)
     }
 
     /// The series.
@@ -1161,6 +1175,25 @@ impl fmt::Display for Thread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.designation())
     }
+}
+
+/// `20`, `4.5`, `4 1/2`, `4-1/2`.
+pub(crate) fn parse_tpi(text: &str) -> Option<Tpi> {
+    let t = text.trim();
+    let half = |w: &str| -> Option<Tpi> {
+        let w: u32 = w.trim().parse().ok()?;
+        Some(Tpi::from_halves(w.checked_mul(2)?.checked_add(1)?))
+    };
+    if let Some(w) = t.strip_suffix(" 1/2").or_else(|| t.strip_suffix("-1/2")) {
+        return half(w);
+    }
+    if let Some(w) = t.strip_suffix(".5") {
+        return half(w);
+    }
+    let w: u32 = t.strip_suffix(".0").unwrap_or(t).parse().ok()?;
+    (w > 0)
+        .then(|| w.checked_mul(2).map(Tpi::from_halves))
+        .flatten()
 }
 
 /// Every thread of every series, series by series.

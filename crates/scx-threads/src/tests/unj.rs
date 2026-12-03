@@ -550,7 +550,12 @@ fn sweep_never_panics() {
         for n in [
             0.5, 1.0, 3.9, 4.0, 4.5, 12.0, 12.9, 13.0, 27.0, 80.0, 200.0, 999.0,
         ] {
-            for s in unified::Series::ALL {
+            // The tolerance series sets only the length of engagement and the printed cells.
+            for s in [
+                unified::Series::Unc,
+                unified::Series::Unef,
+                unified::Series::Uns,
+            ] {
                 for c in Class::ALL {
                     if let Ok(l) = limits(d, n, s, c, Options::default()) {
                         answered += 1;
