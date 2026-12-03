@@ -511,6 +511,59 @@ fn undecided_spans_are_named() {
     );
 }
 
+/// A net's run is its end knots: a run they differ from by the last place is refused by
+/// name, either end, and a zero's sign is the knot's.
+#[test]
+fn a_run_off_the_nets_end_knots_is_refused() {
+    let b = square(1.0, Section::Circle, x_line(1.0));
+    let n = b
+        .to_nurbs(
+            run(0.0, 1.0),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let done: Vec<_> = n
+        .knots
+        .windows(2)
+        .zip(&n.spans)
+        .map(|(w, s)| (w[0].clone(), w[1].clone(), s.proof))
+        .collect();
+    let made = |lo: f64, hi: f64, done: &[_]| {
+        super::build(
+            &n.blend,
+            run(lo, hi),
+            n.tolerance,
+            n.fit,
+            n.layout,
+            done,
+            n.recertified,
+            Vec::new(),
+            n.how,
+        )
+    };
+    assert_eq!(made(0.0, 1.0, &done).unwrap(), n);
+    let off = -1.743_152_798_421_049_5e-32;
+    assert_eq!(
+        made(off, 1.0, &done),
+        Err(super::NetError::Ends {
+            run: off,
+            knot: 0.0
+        })
+    );
+    assert_eq!(
+        made(0.0, 1.0_f64.next_down(), &done),
+        Err(super::NetError::Ends {
+            run: 1.0_f64.next_down(),
+            knot: 1.0
+        })
+    );
+    let signed = made(-0.0, 1.0, &done).unwrap();
+    assert_eq!(signed.along().min().to_bits(), 0.0_f64.to_bits());
+}
+
 fn g(order: SmoothOrder) -> Section {
     Section::Smooth {
         order,
