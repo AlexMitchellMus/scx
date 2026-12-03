@@ -9044,6 +9044,47 @@ No pin fix (a scx API row), so no pin tests to port. No behaviour change; no Owe
 | scx-frames lib | 476,270 | 476,021 | -0.05% |
 
 All within noise.
+## PF595 as built (12-03)
+
+NodeCraft N6 (research 90 §4): histories joined at a Boolean, so each change is tagged by the operand it came from. This adds two functions to scx-brep beside `Changes::then`, in `changes/join.rs`:
+- `Changes::of_operand(body, k)` makes a history's source. Every live entity is created, from itself in operand `k`. `Changes::made` would name each one `Free`.
+- `ha.join(&hb, boolean, &body, b)` reads `then(ha, boolean)` with B's `Operand(1, e)` origins and coincidences read through `hb`:
+  - `hb`'s operands keep their numbers.
+  - B's start-body entities become `Operand(b, ·)`.
+  - An offset is read as coming from its entity.
+  - A coincidence from B onto an entity new in the joined history joins that entity's origins (both tags). Onto an entity of A's start body, it stays a `Coincidence`.
+
+**Pin.** The pin's Boolean history is per call: `boolean_tagged` tags operands 0 and 1, and each face and edge reads back its set of (operand, index). scx's Boolean `Changes` already carry this. The pin's `issue_1462_boolean_attributes` is ported as lineage in `scx-boolean/src/tests/whole.rs`, so those tests are already covered. The pin composes nothing across calls, so `join` has no pin counterpart and no ledger row.
+
+**Design choices.**
+- *A plain operand number.* The function takes a plain operand number `b`, not a remap function. A graph numbers its leaves once with `of_operand`. A leaf starts from nothing, so `b` is read only when a history has a start body. (Coordinator 12-03.)
+- *What is new.* An entity is new when no origin names an entity of its own kind. An edge where the operands meet names the face of each operand that it lies on, so it is told apart from a carried edge, which names `Operand(k, Edge(·))`. A Boolean never makes a face from nothing.
+- *No `into_parts`.* `Done`'s fields are public.
+- *One join for two operands.* The n-ary join for `boolean_all`, `split_faces` and `imprint` tools is PF680.
+- `First`, `First::of`, `First::own` and `fate` in `changes/then.rs` become `pub(super)` so that `join` reuses `then`'s reading. `then` itself is unchanged.
+
+**Tests.** `scx-boolean/tests/join.rs`, 6 new; none removed. Each one traces every face to an operand face and checks that the two lie on the same plane:
+- a union (6 faces from A, 6 from B, 6 new edges each on both operands' faces);
+- a subtraction (6 from A, 3 from B);
+- an intersection (3 and 3);
+- coplanar union faces carrying both operands' tags (1 from A only, 1 from B only, 4 from both);
+- the chain `(A ∪ B) − C`, traced through both Booleans to leaves 0, 1 and 2 (6, 6 and 4 faces; 6 + 8 new edges; A's bored top still A's one face);
+- a join of two empty histories, which equals the Boolean's own `changes` for union, subtract and intersect.
+
+**Cost.** `join` is a function that only an app calls. No op path calls it, and the Boolean is unchanged.
+
+User instructions, one thread, on one core. The libs are the best of 3 runs; the difftest group is one run a side.
+
+| Run | main | PF595 | change |
+|---|---|---|---|
+| scx-brep lib, 105 tests | 9 106 414 593 | 9 106 357 322 | −0.001% |
+| scx-boolean lib, 174 tests | 32 909 846 310 | 32 909 383 318 | −0.001% |
+| difftest `t_booleans::`, 393 calls | 8 135 622 868 198 | 8 135 586 490 834 | −0.0004% |
+
+The cost of `join` itself was not measured.
+
+**Checks.** nextest of scx-brep and scx-boolean (758), clippy with `-D warnings` on both and on scx-difftest, and the lint pass. `booleans_corpus_progress` fails on both sides on one call, `sweeps/561-extrude-the-start-face-of-a-coil#6` (PF660, open on main). The outcome tables of the two sides are byte-identical over all 393 calls.
+
 ## LP3-CD as built (2026-12-03)
 
 Builder LP3-CD, branch `lp3cd`. It ports the pin's planar section entries (LP3-C) and the proved region bound (LP3-D). Each is composed from parts scx already has. No new tolerance is added.
