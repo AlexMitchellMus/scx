@@ -83,10 +83,6 @@ const TURN: f64 = 0.125;
 /// tolerance before it keeps the span ([`Tracer::knot_at`]).
 const SAMPLED_HALVINGS: u32 = 24;
 
-/// How often a certified march shortens a step whose span's bound passes the tolerance
-/// before it keeps the span ([`Tracer::knot_at`]).
-const CERTIFIED_CUTS: u32 = 4;
-
 /// The power of the aim over the bound such a step is shortened by: the bound falls as the
 /// step's eighth power or so while its series is wide (the net's `SPLIT_RATE`).
 const CUT_RATE: f64 = 0.125;
@@ -2706,29 +2702,62 @@ impl Tracer<'_> {
         t1: f64,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
-        let mut t1 = t1;
+        if !self.sampled() {
+            return self.knot_aimed(cur, t1, budget);
+        }
         // a sampled trace halves a span whose measured deviation passes the tolerance, as
-        // the pin's does (research 80 `SE1j`); a certified one aims its step, and where the
-        // span's series is wider than the aim took it for, shortens it by its bound. Toward
-        // a vanishing end the march tries the closing piece instead
-        let aimed = !self.sampled() && self.vanishes((t1 - cur.t()).signum()).is_none();
-        let tries = match (self.sampled(), aimed) {
-            (true, _) => SAMPLED_HALVINGS,
-            (_, true) => CERTIFIED_CUTS,
-            _ => 0,
-        };
-        for _ in 0..tries {
+        // the pin's does (research 80 `SE1j`); a certified one aims its step
+        let mut t1 = t1;
+        for _ in 0..SAMPLED_HALVINGS {
             let (knot, span) = self.knot_at_once(cur, t1, budget)?;
-            let bound = worst(&span);
-            if bound <= self.tol {
+            if worst(&span) <= self.tol {
                 return Ok((knot, span));
             }
-            let part = if aimed {
-                fmath::powf(AIM * self.tol / bound, CUT_RATE).clamp(0.0625, 0.5)
-            } else {
-                0.5
+            t1 = 0.5 * (cur.t() + t1);
+        }
+        self.knot_at_once(cur, t1, budget)
+    }
+
+    /// [`Tracer::knot_at`] of a certified trace. A step past the one the contraction's rows
+    /// allow summed as they are ([`RailKnot::row_rate`]) is a try: where its span is not
+    /// proved, or its bound passes the tolerance, it is shortened, down to that step, whose
+    /// answer is the march's. So what the march reads from a refusal (past the edge's end,
+    /// that the rails run out) is never read from a step that was only too long. Toward a
+    /// vanishing end a bound past the tolerance is kept: the march tries the closing piece.
+    fn knot_aimed(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
+        let dir = (t1 - cur.t()).signum();
+        let least = CONTRACTION / cur.row_rate();
+        let vanishes = self.vanishes(dir).is_some();
+        let mut t1 = t1;
+        for _ in 0..SAMPLED_HALVINGS {
+            let h = (t1 - cur.t()).abs();
+            let tried = self.knot_at_once(cur, t1, budget);
+            // the part of the step to try next
+            let part = match &tried {
+                Ok((_, span)) if vanishes || worst(span) <= self.tol => return tried,
+                Ok((_, span)) => {
+                    fmath::powf(AIM * self.tol / worst(span), CUT_RATE).clamp(0.0625, 0.5)
+                }
+                // a knot line is crossed or shortened for by the march
+                Err(TraceError::Rail {
+                    cause: RailError::KnotLine { .. },
+                    ..
+                }) => return tried,
+                Err(_) => 0.5,
             };
-            t1 = cur.t() + part * (t1 - cur.t());
+            if !(h > least) {
+                return tried;
+            }
+            if part * h <= least {
+                t1 = cur.t() + dir * least;
+                break;
+            }
+            t1 = cur.t() + dir * part * h;
         }
         self.knot_at_once(cur, t1, budget)
     }
