@@ -9192,4 +9192,10 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 
 **Test.** `scx-make` `screw_boolean`, `a_block_grown_from_the_start_face_owes_no_edge_foot`: a thread of 0.5 and 0.75 turns united with a block on its start face has its closed form's volume and no Sampled record. Without the fix four edges are Sampled. No test is removed.
 
+**Cost.** The case in the dev test binary, user instructions on one core less a run that matches no case, best of 3: 1.411G at a821a297d, 1.178G with the fix. The base is older than this branch's main, so the drop is not all shown to be the fix's; what it adds is one `vv` test per end of a touching curved NURBS edge at a vertex.
+
+**4829.** `booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6` lands `built sampled owed=NurbsEdgeFoot` at a821a297d and here, while the count file still records `unsupported ssi_pair`. The test fails only a row that lands worse. Left as recorded.
+
+**Checks.** The whole `booleans_corpus_progress`, unfiltered: 393 rows, passed.
+
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
