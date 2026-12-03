@@ -1714,8 +1714,9 @@ impl Work<'_, '_> {
         }
         let mut pieces = Vec::with_capacity(t.branches.len());
         for b in t.branches {
+            let contact = b.contact();
             let c = &b.certificate;
-            let loose = c.to_intersection > within
+            let loose = c.curve.to_surfaces() > within
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
@@ -1741,7 +1742,7 @@ impl Work<'_, '_> {
                     pieces.push(IntersectionCurve {
                         span: fit.domain(),
                         curve: Curve::Nurbs(fit),
-                        contact: b.contact,
+                        contact,
                     });
                     continue;
                 }
@@ -1754,7 +1755,7 @@ impl Work<'_, '_> {
             pieces.push(IntersectionCurve {
                 curve: Curve::Nurbs(b.curve),
                 span,
-                contact: b.contact,
+                contact,
             });
         }
         let touches = t.touches.iter().map(|x| x.point).collect();

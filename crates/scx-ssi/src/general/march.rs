@@ -138,7 +138,6 @@ use scx_surface::Surface;
 use super::loops::{Critical, Seed};
 use super::net::up;
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim};
-use crate::analytic::Contact;
 use crate::error::SsiError;
 
 mod certify;
@@ -1761,7 +1760,6 @@ impl March<'_, '_> {
         Ok(Some(Branch {
             curve: Arc::new(curve),
             pcurves: [Curve2::Nurbs(Arc::new(ca)), Curve2::Nurbs(Arc::new(cb))],
-            contact: Contact::Transversal,
             ends,
             certificate,
         }))

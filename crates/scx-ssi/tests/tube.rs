@@ -160,7 +160,7 @@ fn check(name: &str, a: &Side, b: &Side, cx: f64, cy: f64, rk: f64, tol: f64) ->
         .branches
         .iter()
         .map(|br| {
-            let claim = br.certificate.to_intersection.mm();
+            let claim = br.certificate.curve.to_surfaces().mm();
             assert!(claim <= tol, "{name}: claim {claim}");
             let pts: Vec<Point3> = br
                 .curve

@@ -11087,8 +11087,39 @@ A slow-down in scx's own method (research 73 §38), so there is no pin function 
 - `a_dip_closing_at_its_ends_is_a_contact_found_early`: 2891's shape. A contact at 0.01, 0.5 and 0.99 in at most 15,000 units, never at 1.01, 1.1 or 2.0.
 
 **Against.**
-- **Contact branches still carry a wrong claim (PF816).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
+- **Contact branches still carry a wrong claim (fixed by PF816, below).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
 - 2891 is still refused `ssi_pair`, cause `Uncertified`: the sampled refit of the helix contact fails, also with PT13f's `TangentContact`. That is the second half of the row and is not built here.
+
+## PF816 as built (2026-12-03)
+
+A claim on main was false. `general::Certificate::to_intersection` said of every traced branch that a true intersection point lies within its bound. Along a contact that does not hold: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 from the branch. What is proved there is the distance from each surface. The pin has no counterpart that a search of its intersector found; it keeps deviations as bare numbers.
+
+**Built.**
+- `scx_num::cert::Claim::CurveOnSurfaces`: the curve is within the bound of each surface.
+- `scx_ssi::general::CurveBound`: `ToIntersection(Length)` or `ToSurfaces(Length)`, in `Certificate::curve` in place of `to_intersection`. A reader has to match it, or ask `to_surfaces()` for what both give. `Branch::contact()` is read from it and is no longer a field, so the two cannot disagree.
+- A joined curve (`CurveBound::join`) has the larger bound, and the intersection's claim only where both parts make it.
+- scx-step's importer measures an edge against each of its faces and wrote `CurveToIntersection`. It writes `CurveOnSurfaces` now.
+
+No tolerance, curve or bar moved.
+
+**Readers.** The bars (blend cut and mitre, boolean, replace) and the chart gap need the distance from each surface and take both. `scx_check::gaps` answers an edge's faces by either. Its two matches on `Claim` have no default arm. `scx_check::cross` takes `ToIntersection` only, as main took transversal branches only.
+
+**Who writes it.** The importer does, but seldom in a body it finishes: an edge off its face at one of the pcurve's nine samples is refused (`PcurveFit`), so what remains is an edge that leaves the face between them. A boolean does not: a contact's vertices carry the whole coincidence as their error, which is over the boolean's bar of half of it, so a contact is always refitted and recorded Sampled (`TangentContact`). Run with prints at each reader, the fillets, booleans and blend replay corpora trace 6 contact branches, all in booleans; none reaches a certified record, and no reader meets the new claim.
+
+**Files and hashes.** Claim tag 8 (`curve_on_surfaces`) and content word 8 are new; tags and words 0 to 7 keep their meaning, so old files read as before. An old file's imported edges still say `CurveToIntersection`, which a reader cannot tell from a true one. The format version stays 2, so an older reader refuses the new tag and not the version. The content hash of an imported body with a recorded edge gap changes. No recorded file in the repository holds the claim.
+
+**Tests.**
+- `scx-ssi/tests/tangent.rs`: every contact is checked against its own claim, and in `a_dip_is_a_contact_only_within_the_tolerance` the exact crossings are at least 1000 bounds away.
+- `scx-check/tests/faces_cross_shared.rs`, `faces_that_touch_within_the_tolerance_do_not_cross`: it fails with a false `FacesCross`, 2 mm deep, if `cross` takes a contact as a crossing.
+- `scx-check/tests/gaps.rs`: the claim is believed, and proved past the allowance.
+- `scx-step/tests/analytic.rs`, `an_edge_off_its_face_claims_the_surfaces_not_their_intersection`: a spline edge with a 1e-3 mm peak off its plane records the claim.
+- scx-record's fixture body writes the claim and reads it back.
+
+**Cost.** User instructions, one run a side.
+- By case, main d6b1273eb against the branch before main 367e38a5b was merged in: 980 cases of the fillets, booleans and blend replay corpora, 9780.0G against 9780.1G. No case changed between built and refused, and none rose by more than 0.5%.
+- By test binary, main 367e38a5b against the branch: all 61 difftest groups and the test binaries of the nine touched crates (294 in all), 46,885.5G against 46,886.8G. No difftest group rose by more than 0.02%. Three test binaries rose by more than 0.5%, and each has new test content: scx-check `faces_cross_shared` (+14%, one test more), scx-record `corrupt` (+3.3%, the fixture body has one more record) and scx-check `gaps` (+0.7%, three more records checked).
+
+**Checks.** Every test of those 294 binaries passed on both sides but one new test in scx-step's `write`, which expected a gap the importer does not record. It was replaced by the one in `analytic` above; both files pass, and nothing but tests changed after the run. fmt, clippy on the workspace and scx-difftest, and `cargo xtask lint` pass. With main 25a7127be merged in: the same checks, and 783 of 783 tests of scx-ssi, scx-check, scx-record, scx-local and scx-step. The bodies and intersections were not compared bit for bit with main's.
 
 ### PF805 as built (2026-12-03)
 

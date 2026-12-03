@@ -61,7 +61,9 @@ pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use sampled::{Taken, refit, sampled_deviation};
-pub use traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced};
+pub use traced::{
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+};
 pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
 
 use scx_curve::Curve2;

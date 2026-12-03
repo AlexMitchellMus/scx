@@ -62,7 +62,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
-use scx_ssi::general::{self, Certificate, End, Ends, NodeKind, OnSurface, Taken, Traced, refit};
+use scx_ssi::general::{
+    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, Taken, Traced, refit,
+};
 use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
 use crate::boolean::Interference;
@@ -124,15 +126,14 @@ fn sampled_record(t: Taken) -> Arc<Recorded> {
 }
 
 /// What a traced branch's certificate (73 §4.8) states, in mm, carried from the
-/// intersector to the edge and its uses (`QK3c`): the curve is within `to_intersection` of
-/// the true intersection, and each side's traced pcurve within `on_surface` of the curve
+/// intersector to the edge and its uses (`QK3c`): what holds of the 3D curve, and each side's traced pcurve within `on_surface` of the curve
 /// on its surface (0 for the surface's chart inverse, whose gap the chart's own rule
-/// bounds from `to_intersection`, [`scx_brep::chart_gap`]). Joined arcs state the larger
-/// of each.
+/// bounds from the curve's distance from it, [`scx_brep::chart_gap`]). Joined arcs state the larger
+/// of each ([`CurveBound::join`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Stated {
-    /// The 3D curve's distance from the true intersection, at most.
-    pub(crate) to_intersection: f64,
+    /// The 3D curve's bound: of the intersection, or of each surface along a contact.
+    pub(crate) curve: CurveBound,
     /// Each traced pcurve's residual on its surface, at most: the first surface's, then
     /// the second's.
     pub(crate) on_surface: [f64; 2],
@@ -142,7 +143,7 @@ impl Stated {
     /// The certificate's bounds.
     fn of(c: &Certificate) -> Self {
         Self {
-            to_intersection: c.to_intersection.mm(),
+            curve: c.curve,
             on_surface: c.on_surface.map(|o| match o {
                 OnSurface::Within(w) => w.mm(),
                 OnSurface::Exact => 0.0,
@@ -155,7 +156,7 @@ impl Stated {
         let [a0, a1] = self.on_surface;
         let [b0, b1] = o.on_surface;
         Self {
-            to_intersection: self.to_intersection.max(o.to_intersection),
+            curve: self.curve.join(o.curve),
             on_surface: [a0.max(b0), a1.max(b1)],
         }
     }
@@ -1517,8 +1518,9 @@ impl Found {
         let tol = res.approx();
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
         for mut b in t.branches {
+            let contact = b.contact();
             let c = &b.certificate;
-            let loose = c.to_intersection > tol
+            let loose = c.curve.to_surfaces() > tol
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
@@ -1571,11 +1573,11 @@ impl Found {
                 stated: sampled.map_or_else(
                     || Stated::of(&b.certificate),
                     |Taken { dev, .. }| Stated {
-                        to_intersection: dev,
+                        curve: CurveBound::ToSurfaces(Length::from_mm(dev)),
                         on_surface: [dev, dev],
                     },
                 ),
-                contact: b.contact,
+                contact,
                 ends,
                 rims,
                 closed,

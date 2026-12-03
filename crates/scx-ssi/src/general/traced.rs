@@ -63,8 +63,6 @@ pub struct Branch {
     pub curve: Arc<NurbsCurve<3>>,
     /// Its uv on the first surface, then on the second.
     pub pcurves: [Curve2; 2],
-    /// How the surfaces meet along it.
-    pub contact: Contact,
     /// Where it starts and ends.
     pub ends: Ends,
     /// The proved bounds.
@@ -142,37 +140,92 @@ pub struct Touch {
     pub uv: [Point2; 2],
 }
 
+impl Branch {
+    /// How the surfaces meet along it: what its certificate claims.
+    #[must_use]
+    pub const fn contact(&self) -> Contact {
+        match self.certificate.curve {
+            CurveBound::ToIntersection(_) => Contact::Transversal,
+            CurveBound::ToSurfaces(_) => Contact::Tangent,
+        }
+    }
+}
+
+/// What is proved of a branch's 3D curve. The two claims are kept apart because the second
+/// does not give the first: where the surfaces touch, the intersection itself may be empty,
+/// or `sqrt(bound R)` away (a flat wall 0.99e-6 deep in a cylinder of radius 10 crosses it
+/// 4.4e-3 from the contact, row `PF816`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CurveBound {
+    /// The surfaces cross: a unique true intersection point lies within this of the curve,
+    /// on the plane across it, at every parameter.
+    ToIntersection(Length),
+    /// The surfaces touch: the curve lies within this of each surface.
+    ToSurfaces(Length),
+}
+
+impl CurveBound {
+    /// The curve lies within this of each surface: what both claims give.
+    #[must_use]
+    pub const fn to_surfaces(self) -> Length {
+        match self {
+            Self::ToIntersection(d) | Self::ToSurfaces(d) => d,
+        }
+    }
+
+    /// What holds of a curve joined from one of each bound: the larger, and the claim of
+    /// the intersection only where both make it.
+    #[must_use]
+    pub fn join(self, o: Self) -> Self {
+        let d = self.to_surfaces().max(o.to_surfaces());
+        match (self, o) {
+            (Self::ToIntersection(_), Self::ToIntersection(_)) => Self::ToIntersection(d),
+            (Self::ToSurfaces(_), _) | (_, Self::ToSurfaces(_)) => Self::ToSurfaces(d),
+        }
+    }
+
+    /// The same claim with `f` of its bound.
+    #[must_use]
+    pub(super) fn map(self, f: impl Fn(Length) -> Length) -> Self {
+        match self {
+            Self::ToIntersection(d) => Self::ToIntersection(f(d)),
+            Self::ToSurfaces(d) => Self::ToSurfaces(f(d)),
+        }
+    }
+
+    /// The claim as a record holds it, reading `reads` (the curve and both surfaces): a
+    /// crossing by [`Method::Krawczyk`], a contact by its field's coefficients.
+    #[must_use]
+    pub const fn cert(self, reads: Reads) -> Cert {
+        let (claim, bound, method) = match self {
+            Self::ToIntersection(d) => (Claim::CurveToIntersection, d, Method::Krawczyk),
+            Self::ToSurfaces(d) => (Claim::CurveOnSurfaces, d, Method::Bernstein),
+        };
+        Cert {
+            claim,
+            bound,
+            method,
+            reads,
+        }
+    }
+}
+
 /// The proved bounds of a branch (73 §4.8), over every knot span: the residual of its
-/// pcurves on their surfaces, enclosed, and the distance from the 3D curve to the true
-/// intersection, by parametric Krawczyk. Rounding is included in each.
+/// pcurves on their surfaces, enclosed, and what holds of the 3D curve. Rounding is included
+/// in each.
 ///
 /// The body layer stores them as `Basis::Certified` records with the inputs' keys
-/// ([`Certificate::curve_cert`], [`OnSurface::cert`]); this crate knows no keys.
+/// ([`CurveBound::cert`], [`OnSurface::cert`]); this crate knows no keys.
 ///
 /// Non-exhaustive: row SM8 may keep per-span bounds as a field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Certificate {
-    /// A unique true intersection point lies within this of the 3D curve, on the plane
-    /// across it, at every parameter.
-    pub to_intersection: Length,
+    /// The 3D curve's bound.
+    pub curve: CurveBound,
     /// Each pcurve's residual on its surface, against the 3D curve: the first surface's,
     /// then the second's.
     pub on_surface: [OnSurface; 2],
-}
-
-impl Certificate {
-    /// The 3D curve's claim, as a record holds it: [`Claim::CurveToIntersection`] by
-    /// [`Method::Krawczyk`], reading `reads` (the curve and both surfaces).
-    #[must_use]
-    pub const fn curve_cert(&self, reads: Reads) -> Cert {
-        Cert {
-            claim: Claim::CurveToIntersection,
-            bound: self.to_intersection,
-            method: Method::Krawczyk,
-            reads,
-        }
-    }
 }
 
 /// A pcurve's bound on its surface.

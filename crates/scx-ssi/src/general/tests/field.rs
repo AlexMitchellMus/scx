@@ -493,7 +493,7 @@ fn holds(case: &Case, t: &Traced) {
     );
     let mut chords = Vec::new();
     for b in &t.branches {
-        let bound = b.certificate.to_intersection.mm();
+        let bound = b.certificate.curve.to_surfaces().mm();
         assert!(bound <= ACC, "{}: {bound}", case.name);
         let c = &b.curve;
         // A cubic through the vertices (a span may stay a chord): the vertices are at the
@@ -599,7 +599,7 @@ fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
     let mut pts = Vec::new();
     let mut lines: Vec<Vec<Point3>> = Vec::new();
     for br in &traced.branches {
-        let bound = br.certificate.to_intersection.mm();
+        let bound = br.certificate.curve.to_surfaces().mm();
         assert!(bound <= bar, "{bound} > {bar}");
         let c = &br.curve;
         let mut knots: Vec<f64> = c.knots().to_vec();
@@ -1458,8 +1458,8 @@ fn a_far_pair_certifies_as_in_place() {
         assert_eq!(here.branches.len(), far.branches.len());
         for (h, f) in here.branches.iter().zip(&far.branches) {
             let (bh, bf) = (
-                h.certificate.to_intersection.mm(),
-                f.certificate.to_intersection.mm(),
+                h.certificate.curve.to_surfaces().mm(),
+                f.certificate.curve.to_surfaces().mm(),
             );
             assert!(bf <= res.approx().mm(), "far bound {bf:e}");
             assert!(bf <= 1.05 * bh, "far bound {bf:e} against {bh:e} in place");
