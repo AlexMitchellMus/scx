@@ -82,8 +82,7 @@ impl<'a> Cx<'a> {
 /// The owned pieces of a [`Cx`] for a caller with no settings, memo or cancellation of its own:
 /// the default settings, an empty scratch, a clear stop and no trace. [`PlainCx::cx`] lends the
 /// context over a document.
-#[derive(Default)]
-#[allow(missing_debug_implementations)] // `Scratch` has no `Debug`.
+#[derive(Debug, Default)]
 pub struct PlainCx {
     settings: Settings,
     scratch: Scratch,
@@ -241,6 +240,7 @@ impl core::fmt::Debug for Scratch {
             .field("bytes", &self.bytes)
             .field("pass", &self.pass)
             .field("limits", &self.limits)
+            .field("charged", &self.charged)
             .finish()
     }
 }
