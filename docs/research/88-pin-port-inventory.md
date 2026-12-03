@@ -7225,6 +7225,40 @@ Not Sampled: the meets are certified up to the zone's reach in uv, which is `4 c
 
 **Against the pin (op only).** A degree-(2,1) NURBS sheet lofted between two cubic NURBS curves, cut by a cubic across it and by a closed cubic loop inside it; tolerance 1e-5 on both sides, op-only as the op run minus the setup run, best of 3, core 5. Across: scx 42.3M, pin 5.45M (7.8x). Loop: scx 492.0M, pin 17.7M (27.8x). Of scx's op, `fit_pcurve` alone is 40.9M and 488.5M (the loop's pcurve is Fitted, not Exact); the meets and stage 5 are under 4M on both. The pin projects sample points and does not certify the pcurve's gap. Open: a cheaper certified pcurve for a NURBS curve on a NURBS surface (the fitter's interval bands), a follow-up PF row; the 1.5x bar is not met for built NURBS cuts.
 
+## PF109 as built (12-02/03)
+
+**What moved.** A NURBS cut's pcurve is certified per polynomial piece in closed form, not by the search's halving. `imprint_curves` on a NURBS sheet (the PF105 probe) now costs 0.71x and 0.48x the pin's op where it cost 7.8x and 27.8x. PF105's open item, a cheaper certified pcurve for a NURBS curve on a NURBS surface, is closed.
+
+**The route** (`crates/scx-surface`):
+1. `gap/compose.rs`: over `[a, b]` inside one span of the pcurve and one of the curve, with the pcurve's values inside one knot cell of the surface, `S(p(t)) - C(t)` over the common denominator `W(p(t)) c(t)` is a ratio of two polynomials of one degree. Their Bernstein coefficients are built in interval arithmetic (each piece from its blossom by de Boor, the surface's basis composed by Bernstein products, Farin §5), in the scaled form `b_k C(n, k)` so that a product is a plain convolution and no binomial is unscaled: the ratio `n_k / d_k` is the same in both forms. With every `d_k` proved positive the gap is at most `max_k |n_k| / d_k` (Farouki and Rajan 1987). `None` (the search's own bound decides) where a piece crosses a knot, leaves a periodic domain, a weight is not proved positive, or the degree passes 40. A pcurve that is the curve's own (an iso line, a curve made on the surface) bounds at the rounding at once; a fitted one within a few times its error.
+2. Only a fit's certificate uses it: `fit_pcurve`'s `EdgeGap::certify` calls the new `fitted_pcurve_gap`. The public `pcurve_edge_gap` keeps the search's bounds for every other caller, bit for bit.
+3. `gap.rs` tries the closed form only on an edge of kinds it takes (`compose::composes`: the curve a line or a NURBS curve, the pcurve a line or a polynomial NURBS curve), asked once an edge; an edge of any other kind (a circle) builds nothing and runs the search as main does. Within `composed_bound` the curve's piece is built after the cell's cheaper tests.
+4. The cut at the curve's corners this row first built is PF108's cut at the uv's kinks on main (`fit_by_pieces`, the one-span try first); the merge took PF108's and dropped this branch's `corner_knots` and its two tests. A fit across a kink halves toward it round after round (the loop case was 351M with no cut).
+
+The certificate keeps its shape (`SpanCertificate`, PF107). Not Sampled: every bound is an enclosure. No Owed tag.
+
+**Tests.** `gap/tests.rs`: a curve made on a NURBS sheet is bounded in closed form at once, at the rounding; on rational pieces the closed-form gap holds the sampled gap.
+
+**Costs** (instructions, `perf stat -e instructions:u`, one core, best of 3; main is 3d11ec2f, the pin's op from PF105 at the old pin).
+
+| Case | Main / pin | PF109 | Ratio |
+|---|---|---|---|
+| probe `across` (op only) | pin 9.27M | 6.58M | 0.71x pin |
+| probe `loop` (op only) | pin 22.25M | 10.66M | 0.48x pin |
+| refused: `trim_dropped` `a_cylinder_is_read_only_as_far_as_its_drop` | 1,253,203 | 1,254,083 | +0.07% |
+| `scx-surface` `lift_gap_curved` | 24,418,900 | 24,418,508 | -0.00% |
+| `scx-check` `surface_health` | 62,699,184 | 62,877,476 | +0.28% |
+| `scx-blend` `roll_on` | 6,325,894,270 | 6,325,530,469 | -0.01% |
+| `scx-brep` `pcurve` | 7,300,120,701 | 7,301,707,359 | +0.02% |
+| `scx-boolean` `fitted_pcurves` | 53,410,343,448 | 53,413,686,772 | +0.01% |
+| `scx-surface` `pcurve_nurbs_iso` / `pcurve_tp` | 17,105,807 / 935,636 | 17,116,214 / 936,561 | +0.06% / +0.10% |
+| `scx-import-sc` `build` | 1,816,194,998 | 1,816,480,298 | +0.02% |
+| difftest `t_pcurve`, `t_booleans`, `t_curve_surface` | 9,132,627,489 | 9,132,628,846 | +0.00% |
+| the other `scx-surface` test binaries (46) | | | all within +0.41% but `geodesic_offset` +0.85% |
+
+`geodesic_offset` runs no PF109 code: its added instructions are all in `a_circle_round_a_cylinder_offsets_to_the_circles_above_and_below`, whose profile holds no gap, fit or closed-form function on either side. Main inlines `Cylinder::jet` into `Surface::jet` and the branch does not (`Arcs::piece` likewise), a codegen move from the crate's changed code, not added work.
+Before the `composes` gate, `scx-import-sc` `build` was +6.9% (the closed form tried on circle edges, every piece built and dropped) and `scx-brep` `pcurve` +4%. `t_booleans` `booleans_corpus_progress` fails on main 3d11ec2f as on this branch (`sweeps/561-extrude-the-start-face-of-a-coil#6` lands built sampled, owed `NurbsEdgeFoot`, where the count file has truth+pin), so it is not this row's.
+
 ## PF19-a3 as built (12-02)
 
 Builder PF19-a3, branch `pf19a3`. Scope: loft sections whose loops hold ellipse arcs or cubics, which `section::pieces_in` refused `Degenerate`. The pin lofts them as the NURBS section curves they are (#16943, `loft_sections.rs`); this is that handling, ported in scx idiom.

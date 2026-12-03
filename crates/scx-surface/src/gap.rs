@@ -1486,6 +1486,36 @@ pub fn pcurve_edge_gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bracket, GapError> {
+    edge_gap(surface, pcurve, curve, over, aim, budget, stop, false)
+}
+
+/// As [`pcurve_edge_gap`], for a fit's span being certified (PF109): on a NURBS surface each
+/// piece of the search inside one polynomial piece of the pcurve, the curve and the surface
+/// is first bounded in closed form ([`compose`]), which closes on a fit's own error with no
+/// jets. Other callers keep the search's own bounds.
+pub(crate) fn fitted_pcurve_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
+    edge_gap(surface, pcurve, curve, over, aim, budget, stop, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+    closed: bool,
+) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
     let (net, pad) = match surface {
@@ -1530,6 +1560,7 @@ pub fn pcurve_edge_gap(
             curve,
             net: pad,
             kept: nurbs::kept_in(n, pcurve),
+            closed: closed && compose::composes(pcurve, curve),
         };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
@@ -1979,6 +2010,7 @@ pub fn seam_angle(
 }
 
 mod chart;
+mod compose;
 mod nurbs;
 mod seam;
 
