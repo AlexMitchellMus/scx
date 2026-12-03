@@ -11644,3 +11644,29 @@ None removed.
 | Row | What is left |
 |---|---|
 | PF834 | A knot line the field follows to rounding along part of an edge only: the edge is not flat, and its signs there are still noise |
+
+## PF855 as built (12-03)
+
+Every ledger row noted "new at pin" was read in the pin and looked for in scx, for all crates but `solidcore-kernel` and `solidcore` (PF856). Mapping only: no library code. 990 rows were `unmapped`, 2 are left.
+
+| Area | Unmapped before | After | ported | replaced | partial | not-ported | not-needed |
+|---|---|---|---|---|---|---|---|
+| ops | 605 | 0 | 17 | 251 | 23 | 310 | 4 |
+| make | 141 | 0 | 0 | 63 | 5 | 73 | 0 |
+| io | 100 | 0 | 5 | 61 | 10 | 23 | 1 |
+| offset | 48 | 0 | 0 | 21 | 9 | 17 | 1 |
+| weld | 25 | 0 | 0 | 11 | 2 | 12 | 0 |
+| planar | 22 | 0 | 4 | 0 | 0 | 18 | 0 |
+| tess | 16 | 2 | 1 | 4 | 3 | 6 | 0 |
+| core | 16 | 0 | 0 | 16 | 0 | 0 | 0 |
+| blend | 9 | 0 | 0 | 8 | 1 | 0 | 0 |
+| brep | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
+| taper | 2 | 0 | 0 | 0 | 0 | 2 | 0 |
+| bodyq | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| all | 990 | 2 | 28 | 440 | 53 | 461 | 6 |
+
+**Left unmapped.** `mesher::sag::overlapping_seam_edges` (a side of the chart that gets a third triangle once its seam is joined): scx keeps a seam's two uses apart by their pcurves, but that a closed face can't end so was not checked. `Mesh::buffers_within` (size and index checks on a display mesh): no caller in scx takes one.
+
+**How the rows were judged.** By reading, not by running: no body was built for this. A row is `replaced` where scx does the job by another design, and its note says which. The notes of `partial` and `not-ported` rows name what is missing and the PF or PT row that has it, where there is one. Rows with the rule `PF855` are these.
+
+**What is missing, by size.** The loft with placed connectors, runs, open sections and end handles (PF123) is the largest, then Forms (PF858), the corner where two weld beads meet (PF530) and walls that pass through each other (PT500). The helper functions of SolidCraft's tools in `solidcore-ops` are many and small.
