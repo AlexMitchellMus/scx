@@ -11178,3 +11178,34 @@ The difftest groups, instructions on one core. `t_mesh` and `t_slice` are the be
 **Tests.** `edge.rs`: `a_segment_over_many_knots_holds_the_chord` (400 corners, three chords, sampled densely against the bound given, and an angle held over the corners), `a_real_corner_stays_a_sample`, `a_jump_of_rounding_is_charged`. The nine bodies' deviation is measured here and not yet a test in the tree: it comes with B, which changes all nine.
 
 **Left.** The five bodies A shrinks are still 5.6 to 27 times the pin's instructions and the other four 26 to 138: (2) and (3), step B.
+
+## PF765 as built (12-03)
+
+**Cause.** A trim that runs along a break line of its surface lands a few ulps to either side of it. Green's base was the trims' lowest `v`, so from a base an ulp below the line every inner integral had a span of its own, a few ulps wide, up to the line, evaluated in full (15 points), and the enclosure had cells for it. On `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` those were 1115 enclosure cells (189M instructions) and 7825 inner integrals (65M). Counted over the two corpora before the change, spans at most 1e-12 wide took 14.4% of the booleans' instructions (nets and tori: base to a line just above, and base to a trim along it).
+
+**As built.**
+
+1. The base (`breaks::base_v`, for the integral and the enclosure both) is the break line within 1e-9 of the face's `v` range above the lowest `v`, where each trim whose `u` moves runs along that line or stays on or above it. One base per face, for every term. Green's theorem holds from any base where the loops' net `u` winding is zero, which both paths already refuse to go without, so no parameter moves, nothing is dropped and no term is added to the error.
+2. An inner span at most 1e-9 of the face's `v` range wide is integrated by a 3-point Kronrod rule (`K3`, exact to degree 5) with the midpoint as its Gauss rule, in place of 15 points with 7.
+
+**Proof or estimate.** The face integral's error was an estimate before (the two rules' difference, plus rounding bounds) and is one still: `K3` against the midpoint, with the same rounding terms. It is not a bound from the integrand's range. The enclosure is the proof; (2) does not touch it, and (1) changes only its base.
+
+**Costs** (instructions, release, one process a case on one core, main at the branch point against the branch; `scx-mass` is the same there and at the merged tip):
+
+| Group | Main | With (1) | With (1) and (2) | Change |
+|---|---|---|---|---|
+| booleans (353 cases) | 6589.7G | 6272.9G | 5546.6G | -15.8% |
+| fillets (332 cases) | 2082.4G | 2081.8G | 2080.2G | -0.11% |
+| `t_slice` | 178.19G | 178.42G | 178.40G | +0.11% |
+| the named case | 3069M | 2594M | 2594M | -15.5% |
+| the named case with PF543 | 3078M | | 2603M | -15.4% |
+
+The largest falls: `4505-join-coil-through-cylinder-wall` 416G to 226G (-46%), `004-external-m10-to-shoulder` 94.7G to 65.7G, `005-internal-m10-through` 84.0G to 58.2G.
+
+**Over +0.5%: 16 cases**, all from (1): `17167-cylinder-touching-a-torus-seam-r10` +2.50% (462M) and `-r2-5` +1.60%, `4280-circular-pattern-of-sweep-cut-groove-on-hub` +1.85%, and 13 fillets from +0.50% to +0.76% (3M to 21M). Counted in all 16, the face integrals make the same attempts and pieces as on main and no more evaluations. In nine of them, the choice of line switched off in the same executable gives the same count to the million, so the base does not move there. That leaves the compiled code: with `scx-mass` as one codegen unit the six fillets tried rise by at most 0.4%, the other three still by 1.0% to 1.4%. Moving the new code out of line in `attempt` changed none of them and is not kept. Enclosure cells were not counted in these.
+
+**Values.** 1008 volumes and areas over the two corpora: 31 differ from main's, all from (1), the largest by 7.1e-7 of the two stated errors' sum. The stated errors move by -1.1% to +0.0006%. Every case's printed result is the same. `t_slice`'s 259 measures are the same bits. The corpora measure no centroid; the test below does.
+
+**Tests.** `scx-mass/tests/base.rs`: a torus shell's outside face, its trim on the line at 1/2 moved by 1, 2 and 8 ulps each way, level and drifting: the volume, the area and the first moments are within their stated errors of the closed forms, the enclosure holds the volume, and a level trim takes the work of one on the line within a quarter. `breaks.rs`: `the_base_is_the_line_a_trim_runs_along`. `K3` joins the rules' exactness tests. Full tori, bands, spheres with a pole inside or slit at the seam, and Pappus screws hold in the tests that were there.
+
+**Left.** A trim that drifts across the line costs the enclosure 4 to 6 times one on the line, as on main. Cells on blend nets a few ulps past a `u` break line are 7.4% of the fillets' instructions (PF795). Building `scx-mass` as one codegen unit took 1% to 6% off the nine cases tried; not adopted here.

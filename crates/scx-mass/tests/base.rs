@@ -82,7 +82,7 @@ fn measured(ulps: f64, drift: f64) -> [u64; 3] {
     assert!((m.volume - want).abs() <= m.error.volume, "{what}: {m:?}");
     // Half an annulus about the tube's centre, turned about the axis; below the plane.
     // Moments are from `about`.
-    let down = -4.0 / 3.0 * PI * BIG * (OUTER.powi(3) - INNER.powi(3));
+    let down = -4.0 / 3.0 * PI * BIG * (OUTER * OUTER * OUTER - INNER * INNER * INNER);
     for (got, want, error) in [
         (m.first.x, -m.about.x * want, m.error.first.x),
         (m.first.y, -m.about.y * want, m.error.first.y),
