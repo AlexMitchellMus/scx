@@ -1696,8 +1696,8 @@ fn a_curve_made_on_a_nurbs_sheet_is_bounded_in_closed_form_at_once() {
 
 #[test]
 fn the_closed_form_gap_holds_the_sampled_gap_on_rational_pieces() {
-    // Rational, with a knot at u = 0.5 the pcurve crosses: the pieces inside one cell are
-    // in closed form, the ones across it take the jets.
+    // Rational, with a knot at u = 0.5 the pcurve crosses: the pieces across
+    // it are bounded on both cells.
     let w = vec![1.0, 1.3, 0.7, 1.1, 1.2, 0.9, 1.0, 1.4];
     let s = sheet(Some(w), vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
     let line = cubic2([[0.05, 0.1], [0.95, 0.8]], 0.0);

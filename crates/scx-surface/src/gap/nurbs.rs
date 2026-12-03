@@ -377,8 +377,6 @@ pub(super) struct PcurveOnNurbs<'a> {
     /// where `n` repeats along it: a box of the pcurve is cut back to it, so rounding
     /// that widens the box past the cut never takes in the other side.
     pub(super) kept: [Option<Ivl>; 2],
-    /// Whether a piece is first bounded in closed form ([`super::compose`]).
-    pub(super) closed: bool,
 }
 
 /// Per direction `n` repeats in, its domain where the pcurve's values provably stay in
@@ -434,7 +432,7 @@ pub(super) struct NetPad {
 
 impl NetPad {
     /// Whether the enclosure `(u, v)` lies in the box, within the rounding at its edges.
-    fn holds(&self, u: Ivl, v: Ivl) -> bool {
+    pub(super) fn holds(&self, u: Ivl, v: Ivl) -> bool {
         let (lo, hi) = (self.box_.min(), self.box_.max());
         let within = |x: Ivl, a: f64, b: f64| {
             let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
@@ -489,12 +487,6 @@ impl Field for PcurveOnNurbs<'_> {
 impl PcurveOnNurbs<'_> {
     /// The bound over `[a, b]` of `|N(p(t)) - C(t)|`, `N` the NURBS surface (the net).
     fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
-        // Within one polynomial piece of everything, the gap in closed form, no jets.
-        if self.closed
-            && let Some(g) = super::compose::composed_bound(self.n, self.pcurve, self.curve, a, b)
-        {
-            return g;
-        }
         let i = Ivl::new(a, b);
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
         let (x, y) = (

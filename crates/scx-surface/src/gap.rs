@@ -1536,10 +1536,9 @@ pub fn pcurve_edge_gap(
     edge_gap(surface, pcurve, curve, over, aim, budget, stop, false)
 }
 
-/// As [`pcurve_edge_gap`], for a fit's span being certified (PF109): on a NURBS surface each
-/// piece of the search inside one polynomial piece of the pcurve, the curve and the surface
-/// is first bounded in closed form ([`compose`]), which closes on a fit's own error with no
-/// jets. Other callers keep the search's own bounds.
+/// As [`pcurve_edge_gap`], for a fit's span being certified: on a NURBS surface the gap is
+/// bounded in closed form over each of the pcurve's pieces ([`compose`], `PF109`, `PF524`),
+/// and only what has no closed form is searched. Other callers keep the search alone.
 ///
 /// # Errors
 ///
@@ -1611,8 +1610,20 @@ fn edge_gap(
             curve,
             net: pad,
             kept: nurbs::kept_in(n, pcurve),
-            closed: closed && compose::composes(pcurve, curve),
         };
+        let cells = compose::PcurveOnCells(&field);
+        if closed && cells.composes() {
+            let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
+            let found = cells
+                .gap(&cuts, aim, budget, stop)
+                .map_err(|(reached, why)| GapError::Undecided { reached, why })?;
+            if found.left.is_empty() {
+                return Ok(found.bracket);
+            }
+            // The rest by the search, the closed form's bracket counted.
+            let given = Some((lo, found.bracket));
+            return distance(search_from(&field, &found.left, given, aim, budget, stop));
+        }
         let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
         return distance(search(&field, &cuts, aim, budget, stop));
     }

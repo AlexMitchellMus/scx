@@ -21,8 +21,8 @@
 //!   the fit: the curve's knots of low continuity and, on a NURBS face, where the curve
 //!   crosses the face's knot lines of low continuity or its seam. Each piece is fitted on
 //!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`).
-//! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`] (each
-//!   piece inside one polynomial piece of everything first bounded in closed form), the
+//! - **The acceptance**: every span of every fit is certified by [`fitted_pcurve_gap`] (in
+//!   closed form on a NURBS face), the
 //!   distance in 3-D between the surface's point at the fit and the edge's point at the
 //!   same parameter, to the aim. A fit is returned only when every span is within it
 //!   ([`Ended::Within`]); otherwise [`PcurveFitError::Missed`] holds the last fit made.
