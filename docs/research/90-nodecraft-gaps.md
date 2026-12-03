@@ -54,3 +54,54 @@ switches: both get harder as the API grows.
 N4a is built: see research 88, "PF517 as built (12-03)".
 
 N4b is built: see research 88, "PF518 as built (12-03)".
+
+## 4. N6 design: joining histories at a Boolean (PF595, 12-03)
+
+**What the Boolean already gives.** A Boolean's `Done.changes` is an edit of `a`. An entity of `a` keeps its
+id, or is named in origins as `Face(f)`, `Edge(e)` or `Vertex(v)`. An entity of `b` is named as
+`Operand(1, ·)`, or listed as a `Coincidence` from operand 1. Intersection edges and vertices are `Free`.
+This is the pin's whole Boolean history: `boolean_tagged` tags the operands 0 and 1, and the result reads
+(operand, index) sets per face and edge. It is already ported and tested: `issue_1462_boolean_attributes`
+in `scx-boolean/src/tests/whole.rs`. The pin has nothing that composes histories across a graph. An app
+of the pin re-tags each call's operands.
+
+**What is missing.** A node graph keeps one history per node, back to the graph's sources. `Changes::then`
+composes a chain, but a Boolean node has two chains. `then` reads `b`'s entities only as `Operand(1, id)`
+in `b`'s own ids. A made body's history (`Changes::made`) names every entity `Free`, so composing from it
+loses which source an entity came from.
+
+**API** (scx-brep, beside `then`):
+- `Changes::of_operand(body, k) -> Changes`. This is `body` as operand `k` of a history that starts from
+  nothing. Every live entity is created, and each one's origin is itself in operand `k`. It is the source
+  for a graph's leaf node: a maker, a loader, or any body the app treats as given.
+- `ha.join(hb, boolean, &body, b_operand) -> Changes`. `ha` is operand A's history: an edit of the body
+  A started from. `boolean` is the Boolean's `changes`: A edited, with B as operand 1, giving `body`.
+  `hb` is B's history. The result is one history of `body` from A's start, with B's origins read through
+  `hb`:
+  - B's entity `e` stands for its origins in `hb`.
+  - What `hb` names in B's start body (as `Face(g)` and the others, or `e` itself if `hb` kept it) becomes
+    `Operand(b_operand(Operand(0)), g)`.
+  - `hb`'s own operands `k` become `b_operand(k)`. `ha`'s operands keep their numbers, as in `then`.
+  - B's `Free` entities stay `Free`. An `Offset(g)` in `hb` is read as coming from `g`, because there is
+    no "offset of an operand's entity" origin.
+  - A coincidence from operand 1 is read through `hb` in the same way. When it lies on an entity that is
+    new in the joined history, it joins that entity's origins: both operands' tags, as the pin's
+    `coincident` rule gives. When it lies on an entity of A's start body, it stays a `Coincidence`, one
+    for each operand entity of the same kind that it stands for.
+- An app numbers its sources once. For two leaves, `of_operand(&a, 0).join(&of_operand(&b, 1), done.changes,
+  &done.body, |k| k)` gives every result entity as created, tagged `Operand(0, ·)` or `Operand(1, ·)`.
+  The tags are in the leaves' ids, so `carry` takes the app's per-leaf tables. A deeper graph composes
+  with `then` along chains and with `join` at each Boolean, and renumbers B's sources into the graph's
+  numbering through `b_operand`.
+- A Boolean never makes a face from nothing. A face whose lineage holds both operands is a coplanar
+  overlap: one operand's face lies on the other's. Only edges and vertices are born `Free` at the
+  intersection.
+- No `into_parts`: `Done`'s fields are public, so `let Done { body, changes, .. } = done` already gives
+  both owned.
+
+**Cost.** Nothing on the Boolean path changes. `join` is a function on `Changes` that runs only when an app
+calls it. It costs one `then` plus a pass over `hb` and over the Boolean's operand-1 origins. A Boolean
+that nobody joins does the same work as on main.
+
+**Deferred.** PF680: an n-ary join for `boolean_all` and the tool lists of `split_faces` and `imprint`
+(operands 1..n, each with a history), if NodeCraft asks for it.
