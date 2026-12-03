@@ -8,12 +8,12 @@
 
 use core::fmt;
 
-use scx_brep::FinishCause;
+use scx_brep::{FaceId, FinishCause};
 use scx_curve::CurveError;
 use scx_num::error::ErrorKind;
 use scx_num::frame::FrameError;
-use scx_surface::SurfaceError;
-use scx_surface::blend::{BlendError, LawError, SectionError};
+use scx_surface::blend::{BlendError, LawError, NetError, SectionError};
+use scx_surface::{ProceduralError, SurfaceError};
 
 /// Bytes or text that did not read: where, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +30,21 @@ impl ReadError {
     #[must_use]
     pub const fn new(at: usize, cause: ReadCause) -> Self {
         Self { at, cause }
+    }
+
+    /// The error in face `face` of a body: a net not proved is refused by its face.
+    pub(crate) fn in_face(mut self, face: FaceId) -> Self {
+        if let ReadCause::Surface(e) = &self.cause
+            && let SurfaceError::Procedural(ProceduralError::BlendNet(
+                cause @ NetError::NotProved { .. },
+            )) = &**e
+        {
+            self.cause = ReadCause::NotCertified {
+                face,
+                cause: Box::new(*cause),
+            };
+        }
+        self
     }
 
     /// What the caller does next: the cause's kind.
@@ -125,6 +140,14 @@ pub enum ReadCause {
     /// A surface as read does not build: its constructor's cause (a NURBS surface's as
     /// [`SurfaceError::Nurbs`]).
     Surface(Box<SurfaceError>),
+    /// A blend face's stored net, claimed certified, is not proved against its definition:
+    /// the proof's cause. [`ErrorKind::Refused`]: the net is not built again in its place.
+    NotCertified {
+        /// The face.
+        face: FaceId,
+        /// [`NetError::NotProved`].
+        cause: Box<NetError>,
+    },
     /// A blend as read does not build: [`Blend::new`]'s cause.
     ///
     /// [`Blend::new`]: scx_surface::blend::Blend::new
@@ -189,6 +212,7 @@ impl ReadCause {
             Self::Frame(e) => e.kind(),
             Self::Curve(e) => e.kind(),
             Self::Surface(e) => e.kind(),
+            Self::NotCertified { cause, .. } => cause.kind(),
             Self::Blend(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Law(e) => e.kind(),
@@ -220,6 +244,7 @@ impl ReadCause {
             Self::Frame(_) => "bad_frame",
             Self::Curve(_) => "bad_curve",
             Self::Surface(_) => "bad_surface",
+            Self::NotCertified { .. } => "not_certified",
             Self::Blend(_) => "bad_blend",
             Self::Section(_) => "bad_section",
             Self::Law(_) => "bad_law",
@@ -253,6 +278,10 @@ impl fmt::Display for ReadCause {
             Self::Frame(_) => f.write_str("a frame record is no frame"),
             Self::Curve(_) => f.write_str("a curve record does not build"),
             Self::Surface(_) => f.write_str("a surface record does not build"),
+            Self::NotCertified { face, .. } => write!(
+                f,
+                "the stored net of face {face:?} is not proved against its definition"
+            ),
             Self::Blend(_) => f.write_str("a blend record does not build"),
             Self::Section(_) => f.write_str("a blend section record does not build"),
             Self::Law(_) => f.write_str("a blend size law record does not build"),
@@ -277,6 +306,7 @@ impl std::error::Error for ReadCause {
             Self::Frame(e) => Some(e),
             Self::Curve(e) => Some(&**e),
             Self::Surface(e) => Some(&**e),
+            Self::NotCertified { cause, .. } => Some(&**cause),
             Self::Blend(e) => Some(&**e),
             Self::Section(e) => Some(&**e),
             Self::Law(e) => Some(&**e),

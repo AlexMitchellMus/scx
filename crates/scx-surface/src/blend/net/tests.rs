@@ -12,6 +12,7 @@ use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Frame2, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -19,7 +20,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Fullness, KnotLine, Section, Side, Size, SmoothOrder, Support};
-use super::{BlendNet, NetFit, SpanProof, Undecided};
+use super::{
+    BlendNet, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim, SpanProof, Undecided,
+};
 use crate::{Cylinder, Plane, Surface};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -206,11 +209,13 @@ fn the_bound_is_at_least_the_sampled_distance() {
     for (b, along) in cases {
         let n = net(&b, along, 1e-5);
         let mut memo = super::SectionMemo::new();
-        for (w, s) in n.knots.windows(2).zip(n.spans()) {
+        for s in n.spans() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+            let [lo, hi] = [s.along().min(), s.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo);
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
@@ -263,11 +268,14 @@ fn a_bound_holds_on_both_sides_of_a_spines_knot() {
             let b = square(1.0, section, knotted(m));
             let n = net(&b, run(0.0, 2.0), tol);
             let mut memo = super::SectionMemo::new();
-            for (w, s) in n.knots.windows(2).zip(n.spans()) {
+            for s in n.spans() {
                 let SpanProof::Certified { bound } = s.proof() else {
                     panic!("unproven {s:?} at multiplicity {m}");
                 };
-                let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+                let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                });
+                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo);
                 assert!(seen <= bound, "{seen} > {bound} at {m} on {:?}", s.along());
             }
         }
@@ -409,11 +417,13 @@ fn a_smooth_bound_is_at_least_the_sampled_distance() {
     for (b, along, tol) in cases {
         let n = net(&b, along, tol);
         let mut memo = super::SectionMemo::new();
-        for (w, s) in n.knots.windows(2).zip(n.spans()) {
+        for s in n.spans() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+            let [lo, hi] = [s.along().min(), s.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo);
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
@@ -437,12 +447,11 @@ fn an_edit_recertifies_only_the_touched_spans() {
     let b = square(1.0, Section::Circle, bent(1.0));
     let n = net(&b, run(1.2, 1.8), 1e-7);
     let spans = n.spans().len();
-    assert_eq!(n.recertified(), spans);
     let wider = n
         .edited(run(1.2, 1.9), &mut Budget::unlimited(), &Stop::new())
         .unwrap();
     let fresh = net(&b, run(1.8, 1.9), 1e-7);
-    assert_eq!(wider.recertified(), fresh.recertified());
+    assert_eq!(wider.spans().len(), spans + fresh.spans().len());
     assert_eq!(&wider.spans()[..spans], n.spans());
     assert!(wider.bound().is_some_and(|x| x <= 1e-7));
     // cutting inside one span recertifies just its kept part
@@ -451,7 +460,7 @@ fn an_edit_recertifies_only_the_touched_spans() {
     let shorter = n
         .edited(run(mid, 1.8), &mut Budget::unlimited(), &Stop::new())
         .unwrap();
-    assert!(shorter.recertified() >= 1 && shorter.recertified() <= 2);
+    assert!((spans..=spans + 1).contains(&shorter.spans().len()));
     assert_eq!(
         &shorter.spans()[shorter.spans().len() - (spans - 1)..],
         &n.spans()[1..]
@@ -497,7 +506,7 @@ fn undecided_spans_are_named() {
             &mut Budget::unlimited(),
             &stop
         ),
-        Err(super::NetError::Stopped)
+        Err(NetError::Stopped)
     );
     assert_eq!(
         b.to_nurbs(
@@ -507,7 +516,7 @@ fn undecided_spans_are_named() {
             &mut Budget::unlimited(),
             &Stop::new()
         ),
-        Err(super::NetError::Refused)
+        Err(NetError::Refused)
     );
 }
 
@@ -525,12 +534,7 @@ fn a_run_off_the_nets_end_knots_is_refused() {
             &Stop::new(),
         )
         .unwrap();
-    let done: Vec<_> = n
-        .knots
-        .windows(2)
-        .zip(&n.spans)
-        .map(|(w, s)| (w[0].clone(), w[1].clone(), s.proof))
-        .collect();
+    let done: Vec<_> = n.laid().collect();
     let made = |lo: f64, hi: f64, done: &[_]| {
         super::build(
             &n.blend,
@@ -539,7 +543,6 @@ fn a_run_off_the_nets_end_knots_is_refused() {
             n.fit,
             n.layout,
             done,
-            n.recertified,
             Vec::new(),
             n.how,
         )
@@ -548,14 +551,14 @@ fn a_run_off_the_nets_end_knots_is_refused() {
     let off = -1.743_152_798_421_049_5e-32;
     assert_eq!(
         made(off, 1.0, &done),
-        Err(super::NetError::Ends {
+        Err(NetError::Ends {
             run: off,
             knot: 0.0
         })
     );
     assert_eq!(
         made(0.0, 1.0_f64.next_down(), &done),
-        Err(super::NetError::Ends {
+        Err(NetError::Ends {
             run: 1.0_f64.next_down(),
             knot: 1.0
         })
@@ -719,7 +722,7 @@ fn a_fit_bound_below_the_tolerance_is_refused() {
                     &mut Budget::unlimited(),
                     &Stop::new()
                 ),
-                Err(super::NetError::Refused),
+                Err(NetError::Refused),
                 "{fit:?}"
             );
         }
@@ -745,7 +748,7 @@ fn a_smooth_face_with_reduce_or_taper_answers_by_name() {
                     &Stop::new(),
                 )
                 .unwrap_err();
-            assert_eq!(err, super::NetError::ContactNeedsExact { fit, order });
+            assert_eq!(err, NetError::ContactNeedsExact { fit, order });
             assert_eq!(err.name(), "blend_net_contact_needs_exact");
             assert_eq!(err.kind(), scx_num::error::ErrorKind::Refused);
         }
@@ -770,7 +773,7 @@ fn a_tapered_edit_holds_the_moved_allowance() {
         .unwrap();
     assert_eq!(wider.fit(), fit);
     within_stated_bound(&wider, r, tol, fit);
-    assert!(wider.recertified() >= 1);
+    assert!(wider.spans().iter().any(|s| !n.spans().contains(s)));
 }
 
 /// A blend's face is exactly its net (research 74 §89): as a procedural surface it takes
@@ -823,6 +826,267 @@ fn a_blend_face_answers_as_its_net() {
     let got = gap(&face).unwrap();
     assert_eq!(Ok(got), gap(&nurbs));
     assert!(got.upper() <= bound + 1e-7, "{got:?} against {bound:e}");
+}
+
+// ---- a stored net (row PF729) ----------------------------------------------------------------
+
+/// What a record stores of `n`.
+fn parts(n: &BlendNet) -> NetParts {
+    NetParts {
+        blend: n.blend().clone(),
+        tolerance: n.tolerance(),
+        fit: n.fit(),
+        joints: n.joints().to_vec(),
+        claims: n.spans().iter().map(|s| s.proof().into()).collect(),
+        net: n.net().clone(),
+    }
+}
+
+/// `n` as it reads back from a record.
+pub(in crate::blend) fn stored(n: &BlendNet) -> Result<BlendNet, NetError> {
+    BlendNet::from_parts(parts(n))
+}
+
+/// `n` as it reads back from a record that gives it `joints`.
+pub(in crate::blend) fn stored_with(
+    n: &BlendNet,
+    joints: Vec<NetJoint>,
+) -> Result<BlendNet, NetError> {
+    BlendNet::from_parts(NetParts { joints, ..parts(n) })
+}
+
+/// Every way a net comes to be reads back as that net, what it was decided by included, so an
+/// edit of the one read is the edit of the one written.
+#[test]
+fn a_stored_net_reads_back_the_same() {
+    let (b, stop) = (square(1.0, Section::Circle, bent(1.0)), Stop::new());
+    let along = run(1.2, 1.8);
+    let all = Budget::unlimited;
+    let exact = net(&b, along, 1e-7);
+    let sampled = b
+        .to_nurbs_sampled(along, &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .unwrap();
+    assert_ne!(exact.spans().len(), sampled.spans().len());
+    let spent = b
+        .to_nurbs(along, 1e-9, NetFit::Exact, &mut Budget::new(0), &stop)
+        .unwrap();
+    let smooth = net(&square(1.0, g(SmoothOrder::G3), bent(1.0)), along, 1e-6);
+    for n in [
+        &exact,
+        &sampled,
+        &spent,
+        &smooth,
+        &fitted(&b, along, 1e-7, NetFit::Reduce { bound: 1e-3 }),
+        &fitted(&b, along, 1e-7, NetFit::Taper { bound: 1e-3 }),
+        &net(&rim(), run(0.0, 1.2), 1e-6),
+        &exact.edited(run(1.2, 1.9), &mut all(), &stop).unwrap(),
+    ] {
+        let back = stored(n).unwrap();
+        assert_eq!(&back, n);
+        assert_eq!(format!("{back:?}"), format!("{n:?}"));
+    }
+}
+
+/// A net that is not one a build gives is refused, each fault by its name.
+#[test]
+fn a_net_that_is_not_a_blends_is_refused() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let n = net(&b, run(1.2, 1.8), 1e-7);
+    let refused = |change: &dyn Fn(&mut NetParts)| {
+        let mut p = parts(&n);
+        change(&mut p);
+        BlendNet::from_parts(p).unwrap_err()
+    };
+    let is = |cause, change: &dyn Fn(&mut NetParts)| {
+        assert_eq!(refused(change), NetError::Parts(cause));
+    };
+    let [inner, next] = [1, 2].map(|i| n.spans()[i].along().min());
+    is(PartsCause::ProofCount, &|p| {
+        p.claims.pop();
+    });
+    for claim in [
+        SpanClaim::Closing {
+            gap: -1.0,
+            sampled: 0.0,
+        },
+        // sampled among certified
+        SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        },
+    ] {
+        is(PartsCause::Proof, &|p| p.claims[1] = claim);
+    }
+    // the section's other way, and another section's form
+    is(PartsCause::Spans, &|p| p.net = p.net.swapped());
+    is(PartsCause::Section, &|p| {
+        p.blend = square(1.0, g(SmoothOrder::G2), bent(1.0));
+    });
+    is(PartsCause::Section, &|p| {
+        p.blend = square(1.0, Section::Chord, bent(1.0));
+    });
+    let joint = |t: f64, w: f64| {
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: 0.5,
+        };
+        let i = |a: f64, b: f64| scx_num::interval::Ivl { lo: a, hi: b };
+        NetJoint::new(t, line, true, i(t - w, t + w), [i(0.0, 1.0); 4]).unwrap()
+    };
+    // well formed, but the blend crosses no knot line there
+    assert!(matches!(
+        refused(&|p| p.joints = vec![joint(inner, 1e-9), joint(next, 1e-9)]),
+        NetError::NotProved { .. }
+    ));
+    for joints in [
+        vec![joint(0.5 * (inner + next), 1e-9)],
+        vec![joint(next, 1e-9), joint(inner, 1e-9)],
+        vec![joint(inner, 1.0)],
+        vec![joint(inner, 1e-9), joint(inner, 1e-9)],
+    ] {
+        is(PartsCause::Joint, &|p| p.joints.clone_from(&joints));
+    }
+    assert_eq!(refused(&|p| p.tolerance = 0.0), NetError::Refused);
+    let low = NetFit::Reduce { bound: 1e-9 };
+    assert_eq!(refused(&|p| p.fit = low), NetError::Refused);
+}
+
+/// A span is certified on reading by its own proof, never by the record's word: one with a
+/// control point moved, and a sampled net called certified, are refused or proved, and a
+/// bound given is that proof's.
+#[test]
+fn a_claim_of_a_certificate_is_proved() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let along = run(1.2, 1.8);
+    let n = net(&b, along, 1e-7);
+    let spans = n.spans().len();
+    let cols = n.net().points().rows().next().unwrap().len();
+    for row in 0..=3 * spans {
+        let mut p = parts(&n);
+        let mut pts = n.net().points().clone().into_points();
+        pts[row * cols + 1][2] += 1e-4;
+        let w = n.net().weights().unwrap().clone();
+        let net = |pts| Net::new(3 * spans + 1, cols, pts).unwrap();
+        let [ku, kv] = [ParamAxis::U, ParamAxis::V].map(|a| n.net().knot_vector(a).clone());
+        p.net = NurbsSurface::new(ku, kv, net(pts), Some(w)).unwrap();
+        // called unproven, the same net is taken as what it says
+        let mut q = p.clone();
+        q.claims.fill(SpanClaim::Unproven {
+            sampled: 1e-4,
+            why: Undecided::Sampled,
+        });
+        assert_eq!(BlendNet::from_parts(q).unwrap().bound(), None);
+        match BlendNet::from_parts(p) {
+            Err(NetError::NotProved { t: [a, b], bound }) => {
+                assert!(bound > 1e-7, "{row}: {bound:e}");
+                let k = n.spans().iter().position(|s| s.along().min() == a).unwrap();
+                assert_eq!(n.spans()[k].along().max(), b);
+                assert!((3 * k..=3 * k + 3).contains(&row), "{row} in span {k}");
+            }
+            r => panic!("{row}: {r:?}"),
+        }
+    }
+    // a net of the sampled fit, coarser than its tolerance proves
+    let coarse = b
+        .to_nurbs_sampled(
+            along,
+            &[],
+            1e-7,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let mut p = parts(&coarse);
+    p.claims.fill(SpanClaim::Certified);
+    assert!(matches!(
+        BlendNet::from_parts(p),
+        Err(NetError::NotProved { .. })
+    ));
+}
+
+/// A net across a spine's knot reads back the same, and one whose span below the knot holds
+/// the slope of the piece above, as nets were built before row `PF790`, is refused: that
+/// span's proof reads the spine's piece it lies on.
+#[test]
+fn a_stored_span_is_proved_on_its_side_of_a_spines_knot() {
+    let tol = 1e-5;
+    let b = square(1.0, Section::Circle, knotted(3));
+    let n = net(&b, run(0.0, 2.0), tol);
+    assert_eq!(stored(&n).as_ref(), Ok(&n));
+    let i = n
+        .spans()
+        .iter()
+        .position(|s| s.along().max() == 1.0)
+        .unwrap();
+    let a = n.spans()[i].along().min();
+    let mut memo = super::SectionMemo::new();
+    let k = super::knot(&b, n.layout, 1.0, &mut memo, super::How::Certified).unwrap();
+    let step = (1.0 - a) / 3.0;
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for (j, s) in n.laid().enumerate() {
+        let mut rows = s.rows;
+        if j == i {
+            for ((p, q), d) in rows[2].iter_mut().zip(&k.q).zip(&k.after.dq) {
+                *p = core::array::from_fn(|c| q[c] - step * d[c]);
+            }
+        }
+        let keep = if j + 1 == n.spans().len() { 4 } else { 3 };
+        for &[x, y, z, w] in rows.iter().take(keep).flatten() {
+            pts.push([x / w, y / w, z / w]);
+            ws.push(w);
+        }
+    }
+    let cols = k.q.len();
+    let rows = pts.len() / cols;
+    let [ku, kv] = [ParamAxis::U, ParamAxis::V].map(|x| n.net().knot_vector(x).clone());
+    let mut p = parts(&n);
+    p.net = NurbsSurface::new(
+        ku,
+        kv,
+        Net::new(rows, cols, pts).unwrap(),
+        Some(Net::new(rows, cols, ws).unwrap()),
+    )
+    .unwrap();
+    match BlendNet::from_parts(p) {
+        Err(NetError::NotProved { t, bound }) => {
+            assert_eq!(t, [a, 1.0]);
+            assert!(bound > tol, "{bound:e}");
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+/// However many maps moved a face, its net is the blend's mapped once by the placement they
+/// make: the face a record of the definition, the net and the placement reads back as.
+#[test]
+fn a_face_moved_again_is_the_face_placed_once() {
+    use crate::procedural::BlendSurface;
+    let n = net(
+        &square(1.0, Section::Circle, bent(1.0)),
+        run(1.2, 1.8),
+        1e-7,
+    );
+    let (s, c) = scx_num::fmath::sin_cos(0.01);
+    let turn = Affine::from_axes(
+        Vec3::new(c, s, 0.0),
+        Vec3::new(-s, c, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(0.1, -0.2, 0.3),
+    );
+    let mut f = BlendSurface::from(n.clone());
+    for i in 0..100 {
+        f = f.transformed(&turn).unwrap();
+        if i == 50 {
+            f = f.reversed(ParamAxis::U);
+        }
+    }
+    let once = BlendSurface::placed(n.clone(), f.place(), f.flip()).unwrap();
+    assert_eq!(once, f);
+    // one map's norm (Frobenius', sqrt 3 for a turn) and rounding, not a hundred's
+    let most = 1.7321 * n.bound().unwrap() + 1e-12;
+    assert!(f.bound() <= most, "{:e} over {most:e}", f.bound());
 }
 
 // ---- placement (row MR1z) --------------------------------------------------------------------

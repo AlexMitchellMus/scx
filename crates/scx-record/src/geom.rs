@@ -122,6 +122,7 @@ tags! {
         Nurbs = 5, "nurbs";
         Blend = 6, "blend";
         Sweep = 7, "sweep";
+        BlendNet = 8, "blend_net";
     }
 }
 
@@ -877,7 +878,7 @@ impl Record for Surface {
             }
             Self::Procedural(p) => match p.definition() {
                 Definition::Blend(b) => {
-                    w.tag(SurfaceKind::Blend);
+                    w.tag(SurfaceKind::BlendNet);
                     w.line();
                     crate::blend::put_face(w, b)
                 }
@@ -939,6 +940,10 @@ impl Record for Surface {
                 Ok(Self::Nurbs(Arc::new(NurbsSurface::take(r)?)))
             }
             SurfaceKind::Blend => {
+                r.line();
+                crate::blend::take_rebuilt(r, at)
+            }
+            SurfaceKind::BlendNet => {
                 r.line();
                 crate::blend::take_face(r, at)
             }
