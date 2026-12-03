@@ -120,3 +120,93 @@ pub fn interpolate_on<const N: usize>(
     point_row(tn, *qn, &mut band)?;
     Spline::solved(knots.clone(), band.solve()?)
 }
+
+/// The knot vector of [`interpolate_tangents`]: degree 2 or 3, clamped on `t[0]` and `t[k]`,
+/// with `2k + 2` control points for `k + 1` parameters (the pin's `knots_derivs`).
+///
+/// Degree 2 puts a knot at every interior parameter and one at the middle of every span;
+/// degree 3 puts two knots at the thirds of every interior span and one at the middle of
+/// each end span (none for two parameters, a Bezier segment).
+///
+/// Errors for fewer than two parameters, parameters that are not finite or not strictly
+/// increasing, and [`FitError::HermiteDegree`] for a degree other than 2 or 3.
+pub fn hermite_knots(t: &[f64], degree: usize) -> Result<KnotVector, FitError> {
+    check_increasing(t)?;
+    let (&first, &last) =
+        t.first()
+            .zip(t.last())
+            .filter(|_| t.len() >= 2)
+            .ok_or(FitError::TooFewPoints {
+                count: t.len(),
+                needed: 2,
+            })?;
+    let spans = t.windows(2).filter_map(|w| w.first().zip(w.get(1)));
+    let mut knots = vec![first; degree + 1];
+    match degree {
+        2 => {
+            for (i, (&a, &b)) in spans.enumerate() {
+                if i > 0 {
+                    knots.push(a);
+                }
+                knots.push(0.5 * (a + b));
+            }
+        }
+        3 => {
+            let last_span = t.len() - 2;
+            if last_span > 0 {
+                for (i, (&a, &b)) in spans.enumerate() {
+                    if i == 0 || i == last_span {
+                        knots.push(0.5 * (b + a));
+                    } else {
+                        knots.push(2.0 / 3.0 * a + 1.0 / 3.0 * b);
+                        knots.push(1.0 / 3.0 * a + 2.0 / 3.0 * b);
+                    }
+                }
+            }
+        }
+        _ => return Err(FitError::HermiteDegree { degree }),
+    }
+    knots.extend(core::iter::repeat_n(last, degree + 1));
+    Ok(KnotVector::new(degree, knots)?)
+}
+
+/// The curve of `degree` 2 or 3 through `data` at the parameters `t` with the first
+/// derivative `tangents[k]` at every `t[k]` (The NURBS Book §9.2.4; the pin's
+/// `interp_first_derivs_and_knots`), on [`hermite_knots`]: `2n + 2` control points for
+/// `n + 1` points, every point and derivative met to rounding by one banded solve.
+///
+/// Errors as [`interpolate_on`], plus [`FitError::ParameterCount`] when the tangents do not
+/// match the points and [`FitError::HermiteDegree`] for a degree other than 2 or 3.
+pub fn interpolate_tangents<const N: usize>(
+    data: &[[f64; N]],
+    tangents: &[[f64; N]],
+    t: &[f64],
+    degree: usize,
+) -> Result<Spline<N>, FitError> {
+    for count in [t.len(), tangents.len()] {
+        if count != data.len() {
+            return Err(FitError::ParameterCount {
+                count,
+                points: data.len(),
+            });
+        }
+    }
+    check_finite(data)?;
+    if tangents.iter().any(|d| !d.iter().all(|x| x.is_finite())) {
+        return Err(FitError::NotFinite { index: usize::MAX });
+    }
+    let knots = hermite_knots(t, degree)?;
+    let mut band = Band::<N>::new(knots.point_count(), degree + 1)?;
+    for ((&u, q), d) in t.iter().zip(data).zip(tangents) {
+        let rows = knots.basis_derivs::<2>(u, Approach::Above)?;
+        let derivative = rows.row(1).ok_or(FitError::Defect {
+            why: "a basis derivative row is missing",
+        })?;
+        let value = rows.row(0).ok_or(FitError::Defect {
+            why: "a basis row is missing",
+        })?;
+        band.push(rows.first(), value, *q)?;
+        band.push(rows.first(), derivative, *d)?;
+    }
+    Spline::solved(knots, band.solve()?)
+}

@@ -514,3 +514,81 @@ fn a_twenty_thousand_point_system_is_banded() {
         assert!(close(got, data[i], 1e-9), "at {i}");
     }
 }
+
+#[test]
+fn polynomials_with_a_derivative_at_every_point_come_back() {
+    let mut rng = Rng::new(0x4e72);
+    for degree in [2, 3] {
+        for count in [2, 3, 4, 7] {
+            let t = spaced(&mut rng, count);
+            let poly = Poly::<3>::random(&mut rng, degree);
+            let data: Vec<[f64; 3]> = t.iter().map(|&u| poly.at(u, 0)).collect();
+            let d: Vec<[f64; 3]> = t.iter().map(|&u| poly.at(u, 1)).collect();
+            let fit = interpolate_tangents(&data, &d, &t, degree).unwrap();
+            assert_eq!(fit.points().len(), 2 * count);
+            let curve = fit.into_curve().unwrap();
+            for i in 0..=20 {
+                let u = f64::from(i) / 20.0;
+                let at = curve.derivs::<2>(u, Approach::Above).unwrap();
+                assert!(close(at[0], poly.at(u, 0), 1e-11), "{degree} {count} {u}");
+                assert!(close(at[1], poly.at(u, 1), 1e-9), "{degree} {count} {u}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_derivative_at_every_point_is_met_on_any_data() {
+    let mut rng = Rng::new(0x4e73);
+    let t = spaced(&mut rng, 6);
+    let data = points(&mut rng, 6);
+    let d = points(&mut rng, 6);
+    for degree in [2, 3] {
+        let curve = interpolate_tangents(&data, &d, &t, degree)
+            .unwrap()
+            .into_curve()
+            .unwrap();
+        for ((&u, q), dq) in t.iter().zip(&data).zip(&d) {
+            let at = curve.derivs::<2>(u, Approach::Above).unwrap();
+            assert!(close(at[0], *q, 1e-11) && close(at[1], *dq, 1e-9));
+        }
+    }
+    assert_eq!(
+        interpolate_tangents(&data, &d, &t, 4).unwrap_err(),
+        FitError::HermiteDegree { degree: 4 }
+    );
+    assert!(matches!(
+        interpolate_tangents(&data, &d[..5], &t, 3),
+        Err(FitError::ParameterCount { count: 5, .. })
+    ));
+}
+
+#[test]
+fn hermite_knots_are_the_pins() {
+    let t = [0.0, 1.0, 3.0, 4.0];
+    let k2 = hermite_knots(&t, 2).unwrap();
+    assert_eq!(
+        k2.knots(),
+        &[0.0, 0.0, 0.0, 0.5, 1.0, 2.0, 3.0, 3.5, 4.0, 4.0, 4.0]
+    );
+    let k3 = hermite_knots(&t, 3).unwrap();
+    let want = [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.5,
+        5.0 / 3.0,
+        7.0 / 3.0,
+        3.5,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+    ];
+    assert_eq!(k3.knots().len(), want.len());
+    for (a, b) in k3.knots().iter().zip(want) {
+        assert!((a - b).abs() < 1e-15, "{a} {b}");
+    }
+    assert_eq!(hermite_knots(&[0.0, 1.0], 3).unwrap().knots().len(), 8);
+}
