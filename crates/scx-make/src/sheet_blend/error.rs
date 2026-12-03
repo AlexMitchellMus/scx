@@ -203,7 +203,7 @@ impl fmt::Display for SheetBlendRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoChain => f.write_str("no edge was given"),
-            Self::NotEdge(e) => write!(f, "{e:?} is not the body's"),
+            Self::NotEdge(_) => write!(f, "an edge of the chain is not the body's"),
             Self::NotChained { at } => {
                 write!(
                     f,
