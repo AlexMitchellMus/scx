@@ -930,9 +930,13 @@ fn spliced(
         // by its certified gap as imprint's are (BO24); the pin fits it as it fits any loop's
         // edge. Pieces of one operand face joined across its seam (a cut the other solid
         // only touches) keep the pcurves imprint wrote and certified for them, as given,
-        // moved by whole periods (PF46: two cylinders overlapping by the tolerance). What
-        // the fit does not prove is refused as before.
-        Err(PcurveWriteError::NeedsFit { .. }) => {
+        // moved by whole periods (PF46: two cylinders overlapping by the tolerance), on an
+        // analytic surface, whose seam and periods are exact. Pieces of one spline or
+        // procedural face stay refused (the coil's common part, `scx-make`'s
+        // `screw_boolean`). What the fit does not prove is refused as before.
+        Err(PcurveWriteError::NeedsFit { .. })
+            if !one_face || !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)) =>
+        {
             let mut given: Vec<scx_brep::Given> = Vec::new();
             for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
                 let view = m.draft.face(f).ok_or_else(defect)?;

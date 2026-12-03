@@ -1648,6 +1648,14 @@ impl Fitter<'_> {
         if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
             return Some(done.clone());
         }
+        // Exact forms only: a line or conic on an analytic surface. A spline curve, or a spline
+        // or procedural surface has none, and its chart's projection costs a fit's work
+        // before the fit (a fillet's spline rail on a cylinder).
+        let analytic = !matches!(curve, Curve::Nurbs(_))
+            && !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+        if !analytic {
+            return None;
+        }
         let sum = t.re + t.zone;
         let pc = pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?;
         let gap = certified_gap(
