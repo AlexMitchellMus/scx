@@ -462,3 +462,116 @@ fn a_circle_lying_in_a_rational_plane_patch_is_answered_by_the_stretch_inside_it
         "{got:?}"
     );
 }
+
+/// One patch of a helical channel's flank (booleans case 13462): rational quadratic along the
+/// helix, straight across it, so its end `u = 0` is the segment returned beside it.
+fn flank() -> (Surface, Extent2d, [[f64; 3]; 2]) {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let end = [
+        [16.08205195777746, -2.5654660462046173, 124.0],
+        [16.222606424802095, -3.0128127705345857, 124.0],
+    ];
+    let points = vec![
+        end[0],
+        end[1],
+        [15.53674531591502, -5.983811714948441, 123.0],
+        [15.582213301341731, -6.4610342135165295, 123.0],
+        [13.648216468041683, -8.884829680323556, 122.0],
+        [13.594667057998489, -9.350669900413402, 122.0],
+    ];
+    let w = 0.9781476007338057;
+    let weights = Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), Some(weights)).unwrap();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    (Surface::from(n), se, end)
+}
+
+/// A straight edge held as a one-span NURBS curve lying on the patch's straight end (N1d) is
+/// one overlap decided with no search, either way round and over a part of it; off the end by
+/// many tolerances it is none.
+#[test]
+fn a_nurbs_segment_on_a_patchs_straight_end_overlaps_it_with_no_search() {
+    let (s, se, [a, b]) = flank();
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let part = Extent1d::new(0.25, 0.75).unwrap();
+    for (c, ce) in [
+        (nurbs_segment(a, b, 1), whole),
+        (nurbs_segment(b, a, 1), whole),
+        (nurbs_segment(a, b, 1), part),
+    ] {
+        let mut budget = Budget::new(0);
+        let got = intersect_curve(&c, &ce, &s, &se, zone(), &mut budget, &Stop::new());
+        assert_eq!(got.unwrap(), vec![CurveSurfaceHit::Overlap { t: ce }]);
+        assert_eq!(budget.used(), 0);
+    }
+    // Lifted off the end, past the patch (the helix falls from it).
+    let up = |p: [f64; 3]| [p[0], p[1], p[2] + 100.0 * TOL];
+    let off = nurbs_segment(up(a), up(b), 1);
+    let got = hits(&off, &s, &se).unwrap();
+    assert!(
+        !got.iter()
+            .any(|h| matches!(h, CurveSurfaceHit::Overlap { .. })),
+        "{got:?}"
+    );
+}
+
+/// A segment beside the crown `x = 1` of the exact rational unit cylinder, as a NURBS curve and
+/// as a line. The gap decides: tangent (0, or half a tolerance either way) is one touch at the
+/// crown, missing by two tolerances is nothing, and crossing by `h` is the chord's two ends,
+/// `y = -+ sqrt(2 h - h^2)`.
+#[test]
+fn a_segment_grazing_a_curved_patch_touches_misses_or_crosses_it() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cyl: Surface = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = bounds(&cyl, 5.0);
+    let s = Surface::from(cyl.to_nurbs(&se).unwrap());
+    // About the angle 0.7, inside a patch: radial `gap`, along the tangent by `y`.
+    let (sn, cs) = scx_num::fmath::sin_cos(0.7);
+    let at = |gap: f64, y: f64| {
+        let r = 1.0 + gap;
+        [r * cs - y * sn, r * sn + y * cs, 0.3]
+    };
+    for gap in [0.0, 0.5 * TOL, -0.5 * TOL, 2.0 * TOL, -20.0 * TOL, -1e-3] {
+        let (a, b) = (at(gap, -0.9), at(gap, 1.1));
+        let as_line = Curve::from(
+            Line::new(
+                Point3::new(a[0], a[1], a[2]),
+                Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]),
+            )
+            .unwrap(),
+        );
+        let ce = Extent1d::new(0.0, 2.0).unwrap();
+        for (c, ce) in [
+            (nurbs_segment(a, b, 1), Extent1d::new(0.0, 1.0).unwrap()),
+            (as_line, ce),
+        ] {
+            let mut budget = Budget::unlimited();
+            let got = intersect_curve(&c, &ce, &s, &se, zone(), &mut budget, &Stop::new());
+            let got = points(&got.unwrap());
+            let along = |p: Point3| p.y * cs - p.x * sn;
+            if gap > TOL {
+                assert!(got.is_empty(), "{gap}: {got:?}");
+            } else if gap >= -TOL {
+                assert_eq!(got.len(), 1, "{gap}: {got:?}");
+                assert_eq!(got[0].2, Contact::Tangent, "{gap}");
+                // a touch's place along the line is good to sqrt(tol r)
+                assert!(along(got[0].1).abs() <= 4.0 * TOL.sqrt(), "{gap}: {got:?}");
+            } else {
+                assert_eq!(got.len(), 2, "{gap}: {got:?}");
+                let y = (-2.0 * gap - gap * gap).sqrt();
+                for ((_, p, contact), want) in got.iter().zip([-y, y]) {
+                    assert_eq!(*contact, Contact::Crossing, "{gap}");
+                    assert!((along(*p) - want).abs() < 1e-9, "{gap}: {p:?}, {want}");
+                }
+            }
+        }
+    }
+}
