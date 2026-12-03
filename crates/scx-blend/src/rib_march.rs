@@ -102,11 +102,12 @@ pub(crate) struct Marched {
     pub(crate) tangent_end: bool,
 }
 
-/// A point of both surfaces: its parameters on each and its place.
+/// A point of both surfaces: its parameters on each, its place, and the surfaces there.
 #[derive(Debug, Clone, Copy)]
 struct State {
     uv: [Point2; 2],
     p: Point3,
+    at: [Eval; 2],
 }
 
 /// One surface's point and first partials.
@@ -115,6 +116,26 @@ struct Eval {
     p: Point3,
     su: Vec3,
     sv: Vec3,
+}
+
+impl Eval {
+    /// The parameters' rates along `t` here (least squares).
+    fn rates(&self, t: Vec3) -> Option<Point2> {
+        let (g11, g12, g22) = (
+            self.su.dot(self.su),
+            self.su.dot(self.sv),
+            self.sv.dot(self.sv),
+        );
+        let det = g11 * g22 - g12 * g12;
+        if det.is_nan() || det.abs() <= 0.0 {
+            return None;
+        }
+        let (r1, r2) = (self.su.dot(t), self.sv.dot(t));
+        Some(Point2::new(
+            (g22 * r1 - g12 * r2) / det,
+            (g11 * r2 - g12 * r1) / det,
+        ))
+    }
 }
 
 /// The pair being marched.
@@ -154,6 +175,7 @@ impl Pair<'_> {
         Some(State {
             uv,
             p: a.p.midpoint(b.p),
+            at: [a, b],
         })
     }
 
@@ -180,7 +202,7 @@ impl Pair<'_> {
             if moved <= 1e-4 * self.tol && d.length() <= 1e-3 * self.tol {
                 let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
                 let st = self.state(uv)?;
-                let (a, b) = (self.eval(0, uv[0])?, self.eval(1, uv[1])?);
+                let [a, b] = st.at;
                 let ok = (a.p - b.p).length() <= 1e-2 * self.tol
                     && self.inside(0, uv[0])
                     && self.inside(1, uv[1]);
@@ -190,9 +212,10 @@ impl Pair<'_> {
         None
     }
 
-    /// The parameters on surface `k` of `q`, found by Gauss-Newton from `guess`; `None`
-    /// unless the point there is within the tolerance of `q` and inside the domain.
-    fn foot(&self, k: usize, guess: Point2, q: Point3) -> Option<Point2> {
+    /// The parameters on surface `k` of `q`, and the surface there, found by Gauss-Newton from
+    /// `guess`; `None` unless the point there is within the tolerance of `q` and inside the
+    /// domain.
+    fn foot(&self, k: usize, guess: Point2, q: Point3) -> Option<(Point2, Eval)> {
         let mut uv = guess;
         for _ in 0..24 {
             let e = self.eval(k, uv)?;
@@ -210,29 +233,14 @@ impl Pair<'_> {
                 break;
             }
         }
-        let ok = (self.eval(k, uv)?.p - q).length() <= self.tol && self.inside(k, uv);
-        ok.then_some(uv)
-    }
-
-    /// The parameters' rates along `t` on surface `k` at `uv` (least squares).
-    fn rates(&self, k: usize, uv: Point2, t: Vec3) -> Option<Point2> {
         let e = self.eval(k, uv)?;
-        let (g11, g12, g22) = (e.su.dot(e.su), e.su.dot(e.sv), e.sv.dot(e.sv));
-        let det = g11 * g22 - g12 * g12;
-        if det.is_nan() || det.abs() <= 0.0 {
-            return None;
-        }
-        let (r1, r2) = (e.su.dot(t), e.sv.dot(t));
-        Some(Point2::new(
-            (g22 * r1 - g12 * r2) / det,
-            (g11 * r2 - g12 * r1) / det,
-        ))
+        let ok = (e.p - q).length() <= self.tol && self.inside(k, uv);
+        ok.then_some((uv, e))
     }
 
     /// The unit tangent at `st`, along `along`'s side; `None` where the surfaces touch.
     fn tangent(&self, st: &State, along: Vec3) -> Option<Vec3> {
-        let a = self.eval(0, st.uv[0])?;
-        let b = self.eval(1, st.uv[1])?;
+        let [a, b] = st.at;
         let (na, nb) = (a.su.cross(a.sv), b.su.cross(b.sv));
         let (la, lb) = (na.length(), nb.length());
         if !(la > 0.0 && lb > 0.0) {
@@ -258,6 +266,9 @@ impl Pair<'_> {
         let across = if c.length() > 0.0 { c } else { t };
         let m = self.correct(guess, mid, across)?;
         let sag = (m.p - mid).length();
+        if sag.is_nan() || sag > self.tol {
+            return None;
+        }
         let mut gap = sag;
         for (k, ((a, b), on)) in s0.uv.iter().zip(&s1.uv).zip(&m.uv).enumerate() {
             let pole = middle_pole(*a, *on, *b);
@@ -273,7 +284,7 @@ impl Pair<'_> {
             let [before, half, after] = READ;
             gap = gap.max(largest([off(before)?, off(half)?, off(after)?]));
         }
-        (sag <= self.tol && gap <= self.tol).then_some(Chord { sag, gap, on: m.uv })
+        (gap <= self.tol).then_some(Chord { sag, gap, on: m.uv })
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
@@ -712,8 +723,7 @@ pub(crate) fn cubic<const N: usize>(data: &[[f64; N]], t: &[f64]) -> Option<Nurb
 /// The tangent end `st`, given as `p`: its feet on the two surfaces must be within the
 /// tolerance of each other and its place within `reach` of `p`, else declined.
 fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, Miss> {
-    let a = pair.eval(0, st.uv[0]).ok_or(Miss::Declined)?;
-    let b = pair.eval(1, st.uv[1]).ok_or(Miss::Declined)?;
+    let [a, b] = st.at;
     let ok = (a.p - b.p).length() <= pair.tol
         && (st.p - p).length() <= reach
         && pair.inside(0, st.uv[0])
@@ -733,12 +743,12 @@ fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, 
     if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(TURN) {
         return None;
     }
+    let (ua, a) = pair.foot(0, cur.uv[0], last.p)?;
+    let (ub, b) = pair.foot(1, cur.uv[1], last.p)?;
     let end = State {
-        uv: [
-            pair.foot(0, cur.uv[0], last.p)?,
-            pair.foot(1, cur.uv[1], last.p)?,
-        ],
+        uv: [ua, ub],
         p: last.p,
+        at: [a, b],
     };
     let mut gap: f64 = 0.0;
     for i in 0..=PARTS {
@@ -802,8 +812,8 @@ fn march(
             let tl = pair.tangent(&last, t).ok_or(Miss::Declined)?;
             let d = to_end.length();
             let landed = (|| {
-                let ra = pair.rates(0, cur.uv[0], t)?;
-                let rb = pair.rates(1, cur.uv[1], t)?;
+                let ra = cur.at[0].rates(t)?;
+                let rb = cur.at[1].rates(t)?;
                 let guess = [
                     Point2::new(cur.uv[0].x + ra.x * d, cur.uv[0].y + ra.y * d),
                     Point2::new(cur.uv[1].x + rb.x * d, cur.uv[1].y + rb.y * d),
@@ -820,8 +830,8 @@ fn march(
             }
         }
         let next = (|| {
-            let ra = pair.rates(0, cur.uv[0], t)?;
-            let rb = pair.rates(1, cur.uv[1], t)?;
+            let ra = cur.at[0].rates(t)?;
+            let rb = cur.at[1].rates(t)?;
             let guess = [
                 Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
                 Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
