@@ -12121,3 +12121,65 @@ Test binaries of scx-surface, scx-offset, scx-local, scx-deform, scx-plastic and
 |---|---|
 | PF810 | The accepted round of a certified fit. The dome's takes 5.8 boxes for each of its 7,700 cells, and its point checks are 33G of the 72G |
 | PF811 | The pin makes and proves the dome's net in 19G: it bounds the error's numerator as a Bernstein form in f64 with a running error bound. That form as the proof of the final net, the boxes left for the cells it does not settle |
+
+### PF677 as built (2026-12-03)
+
+**Was.** A rim round with a hole drilled across the side, through the round, did not follow its moved top: `delete_faces` refused the round (`MixedLoops`), as both of the hole's runs lie on curved faces or it has no run on either rail. The pin builds it (#23106).
+
+**The heal** (`scx_local::delete::mouths`). It reads the round's gap as a rail on the side, a rail on the top, and holes. A hole's wall runs on to the one of the two faces it comes out through, where the section of the two surfaces is its new mouth. The side's seam may cross a mouth, which is then cut there. What it proves is in the module's docs. It takes holes wholly in the round, one hole across the side's rail (on its seam), and either together with a hole across the top's rail, or several of them at once.
+
+**A wrong solid on main, now refused** (scx-blend, `room.rs` `swallowed`). A hole's mouth that lies wholly in the strip a round takes off its face meets no rail. The round was made, and the trimmed face kept the mouth's loop outside itself. The body passed its check with the wrong volume. It is now refused, `Consumed`. A cylinder of radius 20 and height 60, drilled and then rim-rounded by 2:
+
+| Hole | Main gave | Truth |
+|---|---|---|
+| radial, r 0.5 at z 59 | 75284.90977 | 75285.13970 |
+| radial, r 0.3 at z 59.2 | 75289.93525 | 75290.05151 |
+| radial, r 0.5 at z 58.5, touching the rail | 75284.90977 | 75284.97333 |
+| down the top, r 0.3, 19.2 out | 75289.93509 | 75290.04636 |
+
+**Refused.**
+- The pin builds these two: a hole down the round that stays clear of the top's rail, alone or with a radial one (77802.760109045 and 77794.907354691). The heal succeeds, and the new round then swallows the hole's mouth (`Consumed`). The blend would have to open the hole (PF809).
+- The pin refuses these too: a hole across the side's rail off its seam, two there, two that overlap there, an obround pocket.
+- A draft or a 0.5 degree lean of the side with a radial hole in the round, where the pin loses the hole: `bug:drafted-cylinder-loses-radial-hole`. scx answers `Reblend(AtSeam)`.
+
+**Turned in space.** The radial holes build exactly, turned. With a hole across the top's rail the turned body is refused (`Delete(PatchEnclosesFace)`), on main too for the one hole of PF646. The test is on boxes along the axes, so it is PF808's.
+
+**Tests.** `pin_move_pm1_5c.rs`: `radial_holes_into_a_rim_round_follow_the_top` (14 cases, each also turned, closed form at 1e-9) and `holes_into_a_rim_round_are_exact_or_refused`. scx-blend `consumed.rs`: `a_hole_in_the_strip_a_round_takes_is_not_lost` (10 cases).
+
+**Costs.** Instructions of the one op, best of 3, one core, in millions. Main refuses all of them, at 71 to 87.
+
+| Case | Now | Pin |
+|---|---|---|
+| one radial hole in the round | 1,006, built | 18,400 |
+| one across the side's rail | 853, built | 19,283 |
+| that, with one down the top's rail | 1,649, built | 29,091 |
+| two side by side | 1,064, built | 34,201 |
+| one down the top's rail (PF646) | 231, built (main 231) | 17,829 |
+| hole down the round | 86.5, refused (main 71.2) | 14,100, built |
+| hole down the round and a radial one | 393, refused (main 71.2) | built |
+
+The last two cost more than main because the heal now builds and the blend then refuses. No cheaper test is known that tells them apart.
+
+### PF676 as built (2026-12-03)
+
+**Was.** Two holes that overlap, across the round together: `MixedLoops`. The pin builds them. Separate holes it refuses, and they are not built here: the healed plane's bitten loop would be split into as many loops as there are holes.
+
+**The heal** (`mouths.rs`). A gap's cycle may run over the walls of two holes. Both walls run on, with the edge they meet in. A pair inside the round has two such edges, and each wall takes its section's arc between the corners they give (`pierce`). A pair across the top's rail has one, and the mouth's two edges run on along their own curves to the corner (`bite_top`). The two arcs must meet at the corners alone: every meeting of each with the other's wall is found and must be a crossing there (`only_corners`).
+
+**The round made again** (scx-blend `crease.rs`, `openings`). Its rail leaves the top over one wall and comes back from the other. The plan names the face the rail leaves onto, and the check on which faces a turned round's region cut refused the other one (`Blocked`). It now takes the walls of the loop that a whole circle's rail leaves through, where that is not the rounded edge's own loop. So a plain round over two or three overlapping holes builds too, where main refuses it.
+
+**Refused.** Three that overlap across the top's rail (the pin builds 77399.987601885; here `MixedLoops`). One of the two out through the side (`NeighbourCount`), and a pair with a separate hole (`MixedLoops`): the pin refuses both. A pair across the top's rail turned in space (PF808).
+
+**Tests.** `two_holes_that_overlap_in_a_rim_round_follow_the_top` (closed form, three cases), the two overlapping cases of the radial test, four more exact-or-refused cases, and scx-blend `a_rail_comes_back_from_another_wall_of_the_hole_it_leaves_over` (against drilling after the round).
+
+**Costs**, as above, in millions:
+
+| Case | Main | Now | Pin |
+|---|---|---|---|
+| two across the top's rail | 71.6, refused | 2,594, built | 26,424 |
+| the same on the rim's seam | 71.2, refused | 2,737, built | 36,524 |
+| one of them further in | 71.5, refused | 1,591, built | 21,977 |
+| with a radial hole | 71.6, refused | 3,041, built | 39,061 |
+| two radial, overlapping | 70.7, refused | 15,097, built | 54,058 |
+| three across the top's rail | 72.0, refused | 72.0, refused | built |
+| one out through the side | 73.2, refused | 73.2, refused | refused |
