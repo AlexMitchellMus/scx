@@ -216,7 +216,7 @@ fn bits(t: &Traced) -> Vec<u64> {
                 e(start) * 1000 + e(end)
             }
         });
-        out.push(b.certificate.to_intersection.mm().to_bits());
+        out.push(b.certificate.curve.to_surfaces().mm().to_bits());
     }
     for n in &t.nodes {
         out.extend([n.point.x, n.point.y, n.point.z].map(f64::to_bits));
@@ -256,7 +256,7 @@ fn every_branch_is_on_the_truth_and_covers_it() {
                     assert!(d <= bound.mm(), "{}: {d} {bound:?}", c.name);
                 }
             }
-            let claim = b.certificate.to_intersection.mm();
+            let claim = b.certificate.curve.to_surfaces().mm();
             let at_node = matches!(
                 b.ends,
                 Ends::Open { start: End::Node(i), .. } | Ends::Open { end: End::Node(i), .. }
@@ -554,7 +554,10 @@ fn the_answer_is_the_same_bits_every_run_under_any_budget_and_either_way_round()
                 "{}",
                 c.name
             );
-            assert_eq!(x.certificate.to_intersection, y.certificate.to_intersection);
+            assert_eq!(
+                x.certificate.curve.to_surfaces(),
+                y.certificate.curve.to_surfaces()
+            );
         }
         let pts = |t: &Traced| t.nodes.iter().map(|n| n.point).collect::<Vec<_>>();
         assert_eq!(pts(&rev), pts(&first), "{}", c.name);

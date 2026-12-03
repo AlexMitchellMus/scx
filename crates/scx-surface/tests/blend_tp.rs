@@ -132,7 +132,6 @@ fn a_certificates_work_is_the_same_at_every_unit() {
     for k in [0.125, 8.0, 1000.0] {
         let n = net(&square(k, r, bent(k, r)), 1.3, 1.9, 1e-6 * k);
         assert_eq!(n.spans().len(), spans, "scaled by {k}");
-        assert_eq!(n.recertified(), base.recertified(), "scaled by {k}");
         for (a, b) in bounds(&base).into_iter().zip(bounds(&n)) {
             // Both are over the same tolerance's worth: neither is far off the other's size.
             assert!(b <= 1e-6 * k * (1.0 + 1e-9) && a <= 1e-6, "{a} {b}");

@@ -194,6 +194,7 @@ pub fn gapped(seed: u64) -> Brep {
             &[u64::MAX, 0, 3, 4],
         )),
         Basis::Certified(cert(Claim::Outward, Method::Taylor, &[5])),
+        Basis::Certified(cert(Claim::CurveOnSurfaces, Method::Bernstein, &[6])),
     ];
     let edges: Vec<EdgeId> = d.edges().map(|e| e.id()).collect();
     let vertices: Vec<VertexId> = d.vertices().map(|v| v.id()).collect();

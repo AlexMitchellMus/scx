@@ -236,19 +236,12 @@ fn measured(mm: f64) -> Option<Arc<Recorded>> {
     })
 }
 
-/// A `Certified` record of `claim` by `method` within `mm` (reading the whole body), or
-/// `None` for a bound of zero.
-fn stated_record(claim: Claim, method: Method, mm: f64) -> Option<Arc<Recorded>> {
-    let bound = Length::from_mm(mm);
-    Accuracy::new(bound).map(|acc| {
+/// The `Certified` record of `cert`, or `None` for a bound of zero.
+fn stated_record(cert: Cert) -> Option<Arc<Recorded>> {
+    Accuracy::new(cert.bound).map(|acc| {
         Arc::new(Recorded {
             acc,
-            basis: Basis::Certified(Cert {
-                claim,
-                bound,
-                method,
-                reads: Reads::NONE,
-            }),
+            basis: Basis::Certified(cert),
         })
     })
 }
@@ -572,8 +565,8 @@ impl Build<'_> {
             let [Some(v0), Some(v1)] = ends else {
                 return Err(BooleanError::Defect(BooleanDefect::Draft));
             };
-            // A traced curve records what its certificate states (QK3c): its distance from
-            // the true intersection on the edge, and each side's pcurve's from the curve on
+            // A traced curve records what its certificate states (QK3c): on the edge, its
+            // distance from the true intersection, or from each surface where they touch; and each side's pcurve's from the curve on
             // its use, so that whatever reads the body (its mass, its checks) reads the
             // trim at its own accuracy. A curve taken by the pin's sampled span test (BO40)
             // records its Sampled deviation on the edge instead.
@@ -586,13 +579,9 @@ impl Build<'_> {
             );
             geom.accuracy = match &s.sampled {
                 Some(r) => Some(Arc::clone(r)),
-                None => s.stated.and_then(|st| {
-                    stated_record(
-                        Claim::CurveToIntersection,
-                        Method::Krawczyk,
-                        st.to_intersection,
-                    )
-                }),
+                None => s
+                    .stated
+                    .and_then(|st| stated_record(st.curve.cert(Reads::NONE))),
             };
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
@@ -626,11 +615,14 @@ impl Build<'_> {
                         .ops
                         .of(side)
                         .face(face)
-                        .and_then(|f| {
-                            scx_brep::chart_gap(f.surface(), Length::from_mm(st.to_intersection))
-                        })
+                        .and_then(|f| scx_brep::chart_gap(f.surface(), st.curve.to_surfaces()))
                         .map_or(0.0, Length::mm);
-                    stated_record(Claim::PcurveOnSurface, Method::Interval, on.max(chart))
+                    stated_record(Cert {
+                        claim: Claim::PcurveOnSurface,
+                        bound: Length::from_mm(on.max(chart)),
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    })
                 });
                 for sense in [Sense::Forward, Sense::Reversed] {
                     self.given.entry((side, face)).or_default().push(Given {

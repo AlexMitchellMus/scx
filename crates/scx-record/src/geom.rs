@@ -11,7 +11,9 @@
 //! its cause, framed ([`ReadCause::Frame`], [`ReadCause::Curve`], [`ReadCause::Surface`]).
 //!
 //! Every record is canonical: `encode(decode(x)) == x` for every `x` that decodes, and
-//! `decode(encode(v)) == v` to the bit for every value the constructors and edits build.
+//! `decode(encode(v)) == v` to the bit for every value the constructors and edits build, but
+//! for the certified bounds of a blend face's net beside a rail joint: they are proved on
+//! reading, not stored, and may grow once, on the first read (`crate::blend`).
 //! Two places need care for that:
 //!
 //! - A frame's axes are read back as they are ([`Frame::from_axes`]), not normalized again
@@ -122,6 +124,7 @@ tags! {
         Nurbs = 5, "nurbs";
         Blend = 6, "blend";
         Sweep = 7, "sweep";
+        BlendNet = 8, "blend_net";
     }
 }
 
@@ -877,7 +880,7 @@ impl Record for Surface {
             }
             Self::Procedural(p) => match p.definition() {
                 Definition::Blend(b) => {
-                    w.tag(SurfaceKind::Blend);
+                    w.tag(SurfaceKind::BlendNet);
                     w.line();
                     crate::blend::put_face(w, b)
                 }
@@ -939,6 +942,10 @@ impl Record for Surface {
                 Ok(Self::Nurbs(Arc::new(NurbsSurface::take(r)?)))
             }
             SurfaceKind::Blend => {
+                r.line();
+                crate::blend::take_rebuilt(r, at)
+            }
+            SurfaceKind::BlendNet => {
                 r.line();
                 crate::blend::take_face(r, at)
             }

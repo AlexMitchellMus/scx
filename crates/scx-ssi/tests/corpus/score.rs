@@ -221,7 +221,7 @@ fn branch_output(b: &Branch, case: &Case) -> (Vec<P3>, BranchCert) {
     }
     let cert = BranchCert {
         samples: samples.clone(),
-        to_intersection: b.certificate.to_intersection.mm(),
+        to_intersection: b.certificate.curve.to_surfaces().mm(),
         residual,
     };
     (samples, cert)

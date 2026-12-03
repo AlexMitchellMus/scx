@@ -609,11 +609,11 @@ fn the_sm0_truths_decide_spheres_and_parallel_cylinders() {
             let mut span = (f64::MAX, f64::MIN);
             for b in &t.branches {
                 assert_eq!(
-                    b.contact,
+                    b.contact(),
                     crate::analytic::Contact::Tangent,
                     "cylinders at {e}"
                 );
-                let claim = b.certificate.to_intersection.mm();
+                let claim = b.certificate.curve.to_surfaces().mm();
                 for &[x, y, z] in b.curve.points() {
                     let off = scx_num::fmath::hypot(x - 1.0, y);
                     assert!(off <= claim, "cylinders at {e}: {off} past {claim}");

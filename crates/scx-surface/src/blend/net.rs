@@ -81,7 +81,11 @@
 //!
 //! [`BlendNet::edited`] gives the net over another run of the same blend: every span inside
 //! the new run is kept with its certificate, and only the spans the new ends cut or add are
-//! certified ([`BlendNet::recertified`]).
+//! certified.
+//!
+//! The net is the only store of its spans: a kept span is its rows, and an end a new span
+//! needs is solved again from the blend. So a net read back from its parts
+//! ([`BlendNet::from_parts`]) edits as the one written does.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -100,7 +104,7 @@ use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::section::SectionMemo;
 use super::station::{self, Over, SizeAt};
@@ -207,6 +211,15 @@ pub struct SpanBound {
 }
 
 impl SpanBound {
+    /// The span `lo..hi`; `None` where it has no width.
+    fn new(lo: f64, hi: f64, proof: SpanProof) -> Option<Self> {
+        Some(Self {
+            along: Extent1d::new(lo, hi)?,
+            uv: Extent2d::from_bounds(lo, 0.0, hi, 1.0)?,
+            proof,
+        })
+    }
+
     /// The span's spine parameters.
     #[must_use]
     pub const fn along(&self) -> Extent1d {
@@ -293,6 +306,14 @@ pub enum NetError {
     Station(StationError),
     /// The section at a span end cannot be built ([`Blend::section_at`]).
     Section(SectionError),
+    /// A span read back as certified, or a joint beside one, is not proved against the blend
+    /// ([`BlendNet::from_parts`]).
+    NotProved {
+        /// The span's spine parameters (the joint's twice).
+        t: [f64; 2],
+        /// The bound reached, over the span's allowance; infinite where none was.
+        bound: f64,
+    },
     /// The net's control data overflow, or a weight is not positive.
     Net(NurbsSurfaceError),
     /// The blend's section is a Gⁿ one (n >= 2) and the fit is not exact: a bound proves a
@@ -309,6 +330,15 @@ pub enum NetError {
         /// The joint's spine parameter.
         t: f64,
     },
+    /// A net's parts, read back, are not a net's ([`BlendNet::from_parts`]).
+    Parts(PartsCause),
+    /// The net's first or last knot is not the end of the run it was built over.
+    Ends {
+        /// The run's end.
+        run: f64,
+        /// The net's knot there; NaN for a net of no spans.
+        knot: f64,
+    },
     /// The caller's stop flag was set.
     Stopped,
 }
@@ -318,9 +348,12 @@ impl NetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Refused | Self::ContactNeedsExact { .. } | Self::Joint { .. } => {
-                ErrorKind::Refused
-            }
+            Self::Refused
+            | Self::ContactNeedsExact { .. }
+            | Self::Joint { .. }
+            | Self::NotProved { .. }
+            | Self::Parts(_)
+            | Self::Ends { .. } => ErrorKind::Refused,
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -337,7 +370,10 @@ impl NetError {
             Self::Section(_) => "blend_net_section",
             Self::Net(_) => "blend_net_overflow",
             Self::ContactNeedsExact { .. } => "blend_net_contact_needs_exact",
+            Self::Parts(_) => "blend_net_parts",
             Self::Joint { .. } => "blend_net_joint",
+            Self::NotProved { .. } => "blend_net_not_proved",
+            Self::Ends { .. } => "blend_net_ends",
             Self::Stopped => "stopped",
         }
     }
@@ -357,6 +393,14 @@ impl fmt::Display for NetError {
             ),
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
+            }
+            Self::NotProved { t: [a, b], bound } => write!(
+                f,
+                "the stored net is not proved over t = [{a}, {b}]: the bound reached is {bound:e}"
+            ),
+            Self::Parts(c) => write!(f, "the stored net is not a blend's: {}", c.name()),
+            Self::Ends { run, knot } => {
+                write!(f, "the net's end knot {knot} is not its run's end {run}")
             }
             Self::Stopped => write!(f, "stopped"),
         }
@@ -1133,7 +1177,8 @@ fn fourth_over(
     })
 }
 
-/// The certificate of the span `a..b` holding the Bézier rows `stored` (module docs).
+/// The certificate of the span `a..b` holding the Bézier rows `stored` (module docs): those a
+/// net being built lays there ([`coefs`]), or those of a net read back ([`BlendNet::from_parts`]).
 fn certify(
     blend: &Blend,
     layout: Layout,
@@ -1434,9 +1479,7 @@ pub struct BlendNet {
     tolerance: f64,
     fit: NetFit,
     layout: Layout,
-    knots: Vec<Knot>,
     spans: Vec<SpanBound>,
-    recertified: usize,
     /// The rail joints the net crosses, in order ([`Blend::to_nurbs_across`]).
     joints: Vec<NetJoint>,
     /// Whether its spans were certified or sampled ([`Blend::to_nurbs_sampled`]).
@@ -1444,12 +1487,51 @@ pub struct BlendNet {
     net: NurbsSurface<3>,
 }
 
-/// A span to decide: its ends, its certificate where kept, and its bisections so far.
-struct Piece {
+/// A decided span as the net stores it: its run, its four rows of control points (the last
+/// the next span's first) and its certificate.
+struct Laid {
+    t: [f64; 2],
+    rows: [Vec<Hom<f64>>; 4],
+    proof: SpanProof,
+}
+
+impl Laid {
+    fn of(lo: &Knot, hi: &Knot, proof: SpanProof) -> Self {
+        Self {
+            t: [lo.t, hi.t],
+            rows: coefs(lo, hi),
+            proof,
+        }
+    }
+}
+
+/// A span of a net being built.
+enum Piece {
+    /// Kept as an earlier net stored it.
+    Kept(Laid),
+    /// To decide.
+    Open(Box<Open>),
+}
+
+/// A span to decide: its ends and its bisections so far.
+struct Open {
     lo: Knot,
     hi: Knot,
-    kept: Option<SpanProof>,
     depth: usize,
+}
+
+impl Open {
+    /// The spans between neighbouring `knots`, not yet cut.
+    fn between(knots: &[Knot]) -> impl Iterator<Item = Piece> + '_ {
+        knots.windows(2).filter_map(|w| match w {
+            [lo, hi] => Some(Piece::Open(Box::new(Self {
+                lo: lo.clone(),
+                hi: hi.clone(),
+                depth: 0,
+            }))),
+            _ => None,
+        })
+    }
 }
 
 impl Blend {
@@ -1523,18 +1605,7 @@ impl Blend {
             .iter()
             .map(|&t| knot(self, layout, t, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
-        let pieces = knots
-            .windows(2)
-            .filter_map(|w| match w {
-                [lo, hi] => Some(Piece {
-                    lo: lo.clone(),
-                    hi: hi.clone(),
-                    kept: None,
-                    depth: 0,
-                }),
-                _ => None,
-            })
-            .collect();
+        let pieces = Open::between(&knots).collect();
         finish(
             self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
         )
@@ -1596,6 +1667,87 @@ impl Blend {
         stop: &Stop,
         how: How,
     ) -> Result<BlendNet, NetError> {
+        let Some(at) = JointsAt::of(along, joints)? else {
+            return self.nurbs(along, tolerance, fit, budget, stop, how);
+        };
+        check(along, tolerance, fit)?;
+        if let Section::Smooth { order, .. } = self.section()
+            && fit != NetFit::Exact
+        {
+            return Err(NetError::ContactNeedsExact { fit, order });
+        }
+        let regions = at.regions(self, along)?;
+        let mut memo = SectionMemo::new();
+        let mut layout = self.layout();
+        if layout == Layout::Arc
+            && regions
+                .iter()
+                .any(|(b, r)| wide_angle(b, &cuts(b.spine(), *r)))
+        {
+            layout = Layout::TwoArcs;
+        }
+        // a sampled net proves nothing across a joint: its spans owe no spread
+        let owed = match how {
+            How::Certified => joints_owed(self, layout, at.all())?,
+            How::Sampled => Vec::new(),
+        };
+        let mut done: Vec<Laid> = Vec::new();
+        for (k, (b, run)) in regions.iter().enumerate() {
+            // a spine knot within a run end's joint (its crossing found within the joint's
+            // parameter range of the end) bounds no span of its own: the span from the end
+            // to it would be narrower than the crossing is known (research 80, `SE1h`). So
+            // at a joint inside the blend as at one on its ends: a spine whose knot is the
+            // support's (a section carried along an extrusion, PF543) is crossed there
+            let within_end = |t: f64| at.beside(k).any(|j| j.ts.lo <= t && t <= j.ts.hi);
+            let mut ts = cuts(b.spine(), *run);
+            let n_ts = ts.len();
+            let mut i = 0;
+            ts.retain(|&t| {
+                i += 1;
+                i == 1 || i == n_ts || !within_end(t)
+            });
+            let mut knots = ts
+                .iter()
+                .map(|&t| knot(b, layout, t, &mut memo, how))
+                .collect::<Result<Vec<_>, _>>()?;
+            // C0 at the joint: the row before it is this run's first
+            if let (
+                Some(first),
+                Some(Laid {
+                    rows: [.., last], ..
+                }),
+            ) = (knots.first_mut(), done.last())
+            {
+                first.q.clone_from(last);
+            }
+            let pieces = Open::between(&knots).collect();
+            let mut spans = decide(
+                b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
+            )?;
+            for span in &mut spans {
+                if let SpanProof::Certified { bound } = &mut span.proof {
+                    *bound = with_owed(*bound, span.t, at.beside(k), &owed);
+                }
+            }
+            done.extend(spans);
+        }
+        build(self, along, tolerance, fit, layout, &done, at.all(), how)
+    }
+}
+
+/// The rail joints a run meets, by where they lie on it.
+struct JointsAt {
+    /// At the run's start: the run lies above it.
+    start: Option<NetJoint>,
+    /// Inside the run, in order.
+    inside: Vec<NetJoint>,
+    /// At the run's end: the run lies below it.
+    end: Option<NetJoint>,
+}
+
+impl JointsAt {
+    /// Those of `joints` on the run `along`; `None` where none is.
+    fn of(along: Extent1d, joints: &[NetJoint]) -> Result<Option<Self>, NetError> {
         let (t0, t1) = (along.min(), along.max());
         let mut inside: Vec<NetJoint> = Vec::new();
         // a joint at the run's start or end (a closed rail starting on its support's
@@ -1631,161 +1783,132 @@ impl Blend {
             let t = at_ends.iter().flatten().map(|j| j.t).next().unwrap_or(t0);
             return Err(NetError::Joint { t });
         }
-        if inside.is_empty() && at_ends.iter().all(Option::is_none) {
-            return self.nurbs(along, tolerance, fit, budget, stop, how);
-        }
-        // the start's joint has the run above it, the end's below
-        let base = at_ends
-            .iter()
-            .zip([true, false])
-            .filter_map(|(j, after)| j.map(|j| (j, after)))
-            .try_fold(self.clone(), |b, (j, after)| {
-                let low = if after { !j.low_below } else { j.low_below };
-                side(&b, &j, low).ok_or(NetError::Joint { t: j.t })
-            })?;
-        check(along, tolerance, fit)?;
-        if let Section::Smooth { order, .. } = self.section()
-            && fit != NetFit::Exact
-        {
-            return Err(NetError::ContactNeedsExact { fit, order });
-        }
-        // region k is the blend cut below each later joint and above each earlier one
-        let regions = (0..=inside.len())
-            .map(|k| {
-                inside
-                    .iter()
-                    .enumerate()
-                    .try_fold(base.clone(), |b, (i, j)| {
-                        let low = if i < k { !j.low_below } else { j.low_below };
-                        side(&b, j, low).ok_or(NetError::Joint { t: j.t })
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let ends: Vec<f64> = core::iter::once(t0)
-            .chain(inside.iter().map(|j| j.t))
-            .chain(core::iter::once(t1))
-            .collect();
-        let mut memo = SectionMemo::new();
-        let runs = ends
-            .windows(2)
-            .map(|w| match w {
-                [a, b] => Extent1d::new(*a, *b).ok_or(NetError::Refused),
-                _ => Err(NetError::Refused),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut layout = self.layout();
-        if layout == Layout::Arc
-            && regions
-                .iter()
-                .zip(&runs)
-                .any(|(b, r)| wide_angle(b, &cuts(b.spine(), *r)))
-        {
-            layout = Layout::TwoArcs;
-        }
-        // a sampled net proves nothing across a joint: its spans owe no spread
-        let owe = |j: &NetJoint| match how {
-            How::Certified => crossing_owed(self, layout, j),
-            How::Sampled => Some(0.0),
-        };
-        let owed = inside
-            .iter()
-            .map(|j| owe(j).ok_or(NetError::Joint { t: j.t }))
-            .collect::<Result<Vec<_>, _>>()?;
-        let end_owed = at_ends
-            .iter()
-            .map(|j| {
-                j.map(|j| owe(&j).map(|o| (j, o)).ok_or(NetError::Joint { t: j.t }))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
-        let mut recertified = 0;
-        for (k, (b, run)) in regions.iter().zip(&runs).enumerate() {
-            // a spine knot within a run end's joint (its crossing found within the joint's
-            // parameter range of the end) bounds no span of its own: the span from the end
-            // to it would be narrower than the crossing is known (research 80, `SE1h`). So
-            // at a joint inside the blend as at one on its ends: a spine whose knot is the
-            // support's (a section carried along an extrusion, PF543) is crossed there
-            let below = match k.checked_sub(1) {
-                Some(i) => inside.get(i).copied(),
-                None => at_ends[0],
-            };
-            let above = if k == inside.len() {
-                at_ends[1]
-            } else {
-                inside.get(k).copied()
-            };
-            let within_end =
-                |t: f64| below.is_some_and(|j| t <= j.ts.hi) || above.is_some_and(|j| t >= j.ts.lo);
-            let mut ts = cuts(b.spine(), *run);
-            let n_ts = ts.len();
-            let mut i = 0;
-            ts.retain(|&t| {
-                i += 1;
-                i == 1 || i == n_ts || !within_end(t)
-            });
-            let mut knots = ts
-                .iter()
-                .map(|&t| knot(b, layout, t, &mut memo, how))
-                .collect::<Result<Vec<_>, _>>()?;
-            // C0 at the joint: the row before it is this run's first
-            if let (Some(first), Some((_, last, _))) = (knots.first_mut(), done.last()) {
-                first.q.clone_from(&last.q);
-            }
-            let pieces = knots
-                .windows(2)
-                .filter_map(|w| match w {
-                    [lo, hi] => Some(Piece {
-                        lo: lo.clone(),
-                        hi: hi.clone(),
-                        kept: None,
-                        depth: 0,
-                    }),
-                    _ => None,
-                })
-                .collect();
-            let (mut spans, n) = decide(
-                b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
-            )?;
-            recertified += n;
-            // the spans touching a joint's P.t owe its sections' spread
-            let joint_ends = [
-                k.checked_sub(1)
-                    .and_then(|i| inside.get(i).zip(owed.get(i))),
-                inside.get(k).zip(owed.get(k)),
-                end_owed
-                    .first()
-                    .and_then(Option::as_ref)
-                    .filter(|_| k == 0)
-                    .map(|(j, o)| (j, o)),
-                end_owed
-                    .get(1)
-                    .and_then(Option::as_ref)
-                    .filter(|_| k == inside.len())
-                    .map(|(j, o)| (j, o)),
-            ];
-            for (lo, hi, proof) in &mut spans {
-                for (j, o) in joint_ends.iter().flatten() {
-                    let meets = lo.t <= j.ts.hi && hi.t >= j.ts.lo;
-                    if let (true, SpanProof::Certified { bound }) = (meets, &mut *proof) {
-                        *bound = (Ivl::from(*bound) + Ivl::from(**o)).hi;
-                    }
-                }
-            }
-            done.extend(spans);
-        }
-        build(
-            self,
-            along,
-            tolerance,
-            fit,
-            layout,
-            &done,
-            recertified,
-            inside,
-            how,
+        let [start, end] = at_ends;
+        Ok(
+            (start.is_some() || end.is_some() || !inside.is_empty()).then_some(Self {
+                start,
+                inside,
+                end,
+            }),
         )
     }
+
+    /// Every joint, in order.
+    fn all(&self) -> Vec<NetJoint> {
+        self.start
+            .iter()
+            .chain(&self.inside)
+            .chain(&self.end)
+            .copied()
+            .collect()
+    }
+
+    /// The joints bounding region `k`: the one below it, then the one above.
+    fn beside(&self, k: usize) -> impl Iterator<Item = &NetJoint> {
+        let below = k
+            .checked_sub(1)
+            .map_or(self.start.as_ref(), |i| self.inside.get(i));
+        let above = if k == self.inside.len() {
+            self.end.as_ref()
+        } else {
+            self.inside.get(k)
+        };
+        below.into_iter().chain(above)
+    }
+
+    /// The run `along` cut at the joints inside it, each region with `blend` cut below each
+    /// later joint and above each earlier one, so none of its spans meets a joint's line.
+    fn regions(&self, blend: &Blend, along: Extent1d) -> Result<Vec<(Blend, Extent1d)>, NetError> {
+        let cut = |b: Blend, j: &NetJoint, above: bool| {
+            let low = if above { !j.low_below } else { j.low_below };
+            side(&b, j, low).ok_or(NetError::Joint { t: j.t })
+        };
+        let base = self
+            .start
+            .iter()
+            .map(|j| (j, true))
+            .chain(self.end.iter().map(|j| (j, false)))
+            .try_fold(blend.clone(), |b, (j, above)| cut(b, j, above))?;
+        let ends: Vec<f64> = core::iter::once(along.min())
+            .chain(self.inside.iter().map(|j| j.t))
+            .chain(core::iter::once(along.max()))
+            .collect();
+        ends.windows(2)
+            .enumerate()
+            .map(|(k, w)| {
+                let b = self
+                    .inside
+                    .iter()
+                    .enumerate()
+                    .try_fold(base.clone(), |b, (i, j)| cut(b, j, i < k))?;
+                match w {
+                    [lo, hi] => Ok((b, Extent1d::new(*lo, *hi).ok_or(NetError::Refused)?)),
+                    _ => Err(NetError::Refused),
+                }
+            })
+            .collect()
+    }
+}
+
+/// What a span within each of `joints`' `P.t` owes: the joint, and the spread of the sections
+/// across it ([`crossing_owed`]).
+fn joints_owed(
+    blend: &Blend,
+    layout: Layout,
+    joints: Vec<NetJoint>,
+) -> Result<Vec<(NetJoint, f64)>, NetError> {
+    joints
+        .into_iter()
+        .map(|j| {
+            crossing_owed(blend, layout, &j)
+                .map(|o| (j, o))
+                .ok_or(NetError::Joint { t: j.t })
+        })
+        .collect()
+}
+
+/// The certified `bound` of the span over `t` with what it owes the joints `beside` its
+/// region, rounded up.
+fn with_owed<'a>(
+    bound: f64,
+    [lo, hi]: [f64; 2],
+    beside: impl Iterator<Item = &'a NetJoint>,
+    owed: &[(NetJoint, f64)],
+) -> f64 {
+    beside
+        .filter_map(|b| owed.iter().find(|(j, _)| j.t == b.t))
+        .filter(|(j, _)| lo <= j.ts.hi && hi >= j.ts.lo)
+        .fold(bound, |b, (_, o)| (Ivl::from(b) + Ivl::from(*o)).hi)
+}
+
+/// `j` as a net's parts claim it, its box proved again ([`Blend::rail_joint`], from the box's
+/// middle) and grown to hold the one just proved. A box that holds the proof's is kept as it
+/// is.
+fn joint_proved(blend: &Blend, j: &NetJoint) -> Result<NetJoint, NetError> {
+    let [a, b, c, d] = j.x.map(Ivl::mid);
+    let seed = [Point2::new(a, b), Point2::new(c, d)];
+    let no = NetError::Joint { t: j.t };
+    let found = blend
+        .rail_joint(j.line, j.t, seed, 1.0)
+        .map_err(|_| no)?
+        .net;
+    // the same crossing, from the same side: the two boxes hold a common station
+    let meets = |p: Ivl, q: Ivl| p.lo <= q.hi && q.lo <= p.hi;
+    let same = found.low_below == j.low_below
+        && meets(found.ts, j.ts)
+        && found.x.into_iter().zip(j.x).all(|(p, q)| meets(p, q));
+    if !same {
+        return Err(no);
+    }
+    let mut x = j.x;
+    for (x, f) in x.iter_mut().zip(found.x) {
+        *x = x.hull(f);
+    }
+    Ok(NetJoint {
+        ts: j.ts.hull(found.ts),
+        x,
+        ..*j
+    })
 }
 
 /// `b` on the `low` side of `j`'s line ([`Blend::piece`]): `b` itself where its support
@@ -1900,26 +2023,13 @@ fn finish(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<BlendNet, NetError> {
-    let (done, recertified) = decide(
+    let done = decide(
         blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
     )?;
-    build(
-        blend,
-        along,
-        tolerance,
-        fit,
-        layout,
-        &done,
-        recertified,
-        Vec::new(),
-        how,
-    )
+    build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
 }
 
-/// The decided spans, in order, and how many were certified (or found unproven) here.
-type Decided = (Vec<(Knot, Knot, SpanProof)>, usize);
-
-/// Every piece decided, bisected where over the tolerance.
+/// Every piece decided, bisected where over the tolerance: the spans in order.
 #[allow(clippy::too_many_arguments)]
 fn decide(
     blend: &Blend,
@@ -1932,18 +2042,19 @@ fn decide(
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
-) -> Result<Decided, NetError> {
+) -> Result<Vec<Laid>, NetError> {
     let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
-    let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
-    let mut recertified = 0;
+    let mut done: Vec<Laid> = Vec::new();
     let mut out_of_budget = false;
     while let Some(p) = stack.pop() {
         stop.check()?;
-        if let Some(kept) = p.kept {
-            done.push((p.lo, p.hi, kept));
-            continue;
-        }
-        recertified += 1;
+        let p = match p {
+            Piece::Kept(span) => {
+                done.push(span);
+                continue;
+            }
+            Piece::Open(p) => p,
+        };
         let allow = fit.allowance(tolerance, along, p.lo.t, p.hi.t);
         if !out_of_budget && budget.charge(1).is_err() {
             out_of_budget = true;
@@ -1966,12 +2077,11 @@ fn decide(
                 )
                 .is_ok()
             {
-                recertified -= 1;
                 continue;
             }
-            done.push((
-                p.lo,
-                p.hi,
+            done.push(Laid::of(
+                &p.lo,
+                &p.hi,
                 SpanProof::Unproven {
                     sampled: s,
                     why: Undecided::Sampled,
@@ -2050,12 +2160,11 @@ fn decide(
         };
         // A NaN certified bound marks a piece bisected (its halves are on the stack).
         if matches!(proof, SpanProof::Certified { bound } if bound.is_nan()) {
-            recertified -= 1;
             continue;
         }
-        done.push((p.lo, p.hi, proof));
+        done.push(Laid::of(&p.lo, &p.hi, proof));
     }
-    Ok((done, recertified))
+    Ok(done)
 }
 
 /// The exponent the certified bound is taken to fall by with the span's length, in
@@ -2123,12 +2232,11 @@ fn divide(
     ends.push(hi.clone());
     for w in ends.windows(2).rev() {
         if let [a, b] = w {
-            stack.push(Piece {
+            stack.push(Piece::Open(Box::new(Open {
                 lo: a.clone(),
                 hi: b.clone(),
-                kept: None,
                 depth: deeper,
-            });
+            })));
         }
     }
     Some(())
@@ -2161,22 +2269,22 @@ fn bisect(
             why: Undecided::Floor,
         }));
     };
-    stack.push(Piece {
+    stack.push(Piece::Open(Box::new(Open {
         lo: m.clone(),
         hi,
-        kept: None,
         depth: depth + 1,
-    });
-    stack.push(Piece {
+    })));
+    stack.push(Piece::Open(Box::new(Open {
         lo,
         hi: m,
-        kept: None,
         depth: depth + 1,
-    });
+    })));
     Ok(())
 }
 
-/// The net of the decided spans, in order.
+/// The net of the decided spans, in order. Every net is made here, and its run is its
+/// first and last knots to the bit: a run they differ from in value is refused, the net
+/// then having a surface where its run has none or the other way round.
 #[allow(clippy::too_many_arguments)]
 fn build(
     blend: &Blend,
@@ -2184,8 +2292,7 @@ fn build(
     tolerance: f64,
     fit: NetFit,
     layout: Layout,
-    done: &[(Knot, Knot, SpanProof)],
-    recertified: usize,
+    done: &[Laid],
     joints: Vec<NetJoint>,
     how: How,
 ) -> Result<BlendNet, NetError> {
@@ -2193,12 +2300,11 @@ fn build(
     let mut ku = Vec::new();
     let mut weighted = Vec::new();
     let mut weights = Vec::new();
-    let mut knots: Vec<Knot> = Vec::new();
     let mut spans = Vec::new();
     let refuse = |e| NetError::Net(e);
-    for (i, (lo, hi, proof)) in done.iter().enumerate() {
-        let c = coefs(lo, hi);
-        if !coefs_valid(&c) || c.iter().any(|r| r.len() != cols) {
+    for (i, span) in done.iter().enumerate() {
+        let ([lo, hi], c) = (span.t, &span.rows);
+        if !coefs_valid(c) || c.iter().any(|r| r.len() != cols) {
             return Err(NetError::Net(NurbsSurfaceError::BadWeights(
                 scx_nurbs_surface::WeightCause::NotPositive {
                     row: 3 * i,
@@ -2208,10 +2314,9 @@ fn build(
             )));
         }
         if i == 0 {
-            ku.extend([lo.t; 4]);
-            knots.push(lo.clone());
+            ku.extend([lo; 4]);
         } else {
-            ku.extend([lo.t; 3]);
+            ku.extend([lo; 3]);
         }
         let skip = usize::from(i != 0);
         for row in c.iter().skip(skip) {
@@ -2220,26 +2325,29 @@ fn build(
                 weights.push(w);
             }
         }
-        knots.push(hi.clone());
-        spans.push(SpanBound {
-            along: Extent1d::new(lo.t, hi.t).ok_or(NetError::Refused)?,
-            uv: Extent2d::from_bounds(lo.t, 0.0, hi.t, 1.0).ok_or(NetError::Refused)?,
-            proof: *proof,
-        });
+        spans.push(SpanBound::new(lo, hi, span.proof).ok_or(NetError::Refused)?);
     }
-    let last = knots.last().map_or(f64::NAN, |k| k.t);
+    let first = done.first().map_or(f64::NAN, |s| s.t[0]);
+    let last = done.last().map_or(f64::NAN, |s| s.t[1]);
+    for (run, knot) in [(along.min(), first), (along.max(), last)] {
+        if run != knot {
+            return Err(NetError::Ends { run, knot });
+        }
+    }
+    // equal in value, so this settles only a zero's sign
+    let along = Extent1d::new(first, last).ok_or(NetError::Refused)?;
     ku.extend([last; 4]);
     let rows = weighted.len() / cols.max(1);
     let (pv, kv) = layout.knots();
     let ku = KnotVector::new(3, ku).map_err(|cause| {
         refuse(NurbsSurfaceError::BadKnots {
-            axis: scx_nurbs_surface::ParamAxis::U,
+            axis: ParamAxis::U,
             cause,
         })
     })?;
     let kv = KnotVector::new(pv, kv).map_err(|cause| {
         refuse(NurbsSurfaceError::BadKnots {
-            axis: scx_nurbs_surface::ParamAxis::V,
+            axis: ParamAxis::V,
             cause,
         })
     })?;
@@ -2256,16 +2364,329 @@ fn build(
         tolerance,
         fit,
         layout,
-        knots,
         spans,
-        recertified,
         joints,
         how,
         net,
     })
 }
 
+/// What a net's parts say of one span: its [`SpanProof`], without the bound of a certified
+/// one. [`BlendNet::from_parts`] proves that span again, so its bound is always the proof's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpanClaim {
+    /// Certified: to be proved.
+    Certified,
+    /// [`SpanProof::Unproven`], as it was found.
+    Unproven {
+        /// The largest distance found at the sampled points (not a bound).
+        sampled: f64,
+        /// Why it was not proved.
+        why: Undecided,
+    },
+    /// [`SpanProof::Closing`], as it was found.
+    Closing {
+        /// The bound on the offset points' distance.
+        gap: f64,
+        /// The largest distance found at the sampled points (not a bound).
+        sampled: f64,
+    },
+}
+
+impl From<SpanProof> for SpanClaim {
+    fn from(p: SpanProof) -> Self {
+        match p {
+            SpanProof::Certified { .. } => Self::Certified,
+            SpanProof::Unproven { sampled, why } => Self::Unproven { sampled, why },
+            SpanProof::Closing { gap, sampled } => Self::Closing { gap, sampled },
+        }
+    }
+}
+
+/// What a [`BlendNet`] is made of, as a record stores it. The run and the span ends are the
+/// net's `u` knots; whether the spans were certified or sampled is their claims'.
+#[derive(Debug, Clone)]
+pub struct NetParts {
+    /// The blend.
+    pub blend: Blend,
+    /// The tolerance asked.
+    pub tolerance: f64,
+    /// The fit the net was built with.
+    pub fit: NetFit,
+    /// The rail joints it meets, in order ([`BlendNet::joints`]).
+    pub joints: Vec<NetJoint>,
+    /// What is said of each span, in order.
+    pub claims: Vec<SpanClaim>,
+    /// The net.
+    pub net: NurbsSurface<3>,
+}
+
+/// Why [`BlendNet::from_parts`] refused a net's parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PartsCause {
+    /// The net's `u` is not cubic with one knot of multiplicity 3 between two spans, clamped.
+    Spans,
+    /// The net's `v` is not the form the blend's section takes, or the net has no weights.
+    Section,
+    /// Not one claim a span.
+    ProofCount,
+    /// A claim's number is negative or not a number, or a closing piece's gap is infinite; or
+    /// certified and sampled spans are mixed.
+    Proof,
+    /// The joints are out of order, overlap, lie off the run or are not at a span's end.
+    Joint,
+}
+
+impl PartsCause {
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Spans => "spans",
+            Self::Section => "section",
+            Self::ProofCount => "proof_count",
+            Self::Proof => "proof",
+            Self::Joint => "joint",
+        }
+    }
+}
+
+/// How the net was decided, read from its claims; `None` where one is not a claim a build
+/// gives, or none says.
+fn how_of(claims: &[SpanClaim]) -> Option<How> {
+    let mut how = None;
+    for c in claims {
+        let this = match *c {
+            SpanClaim::Certified => How::Certified,
+            // a sampled distance not reached is infinite
+            SpanClaim::Unproven { sampled, why } if sampled >= 0.0 => match why {
+                Undecided::Sampled => How::Sampled,
+                _ => How::Certified,
+            },
+            // a closing piece runs on from either
+            SpanClaim::Closing { gap, sampled }
+                if gap >= 0.0 && gap.is_finite() && sampled >= 0.0 =>
+            {
+                continue;
+            }
+            _ => return None,
+        };
+        if how.is_some_and(|h| h != this) {
+            return None;
+        }
+        how = Some(this);
+    }
+    how
+}
+
+/// The span ends of a net's `u` knots: each once, the multiplicities [`build`] gives.
+fn span_ends(ku: &[f64]) -> Option<Vec<f64>> {
+    let (first, inner) = ku.split_first()?;
+    let (last, inner) = inner.split_last()?;
+    let ends = inner
+        .chunks(3)
+        .map(|c| match c {
+            [a, b, c] if a == b && b == c => Some(*a),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (ends.len() >= 2
+        && ends.first() == Some(first)
+        && ends.last() == Some(last)
+        && ends.windows(2).all(|w| matches!(w, [a, b] if a < b)))
+    .then_some(ends)
+}
+
 impl BlendNet {
+    /// The net of `parts`, for a record's reader: the same net, to the bit, as the one the
+    /// parts were read from. Its form is checked in full, and every span claimed certified is
+    /// proved against the blend by the certificate that proved it when it was built, with the
+    /// same allowance; its bound is that proof's. A span claimed sampled or closing carries
+    /// no proof of the net and stays what it was.
+    ///
+    /// Only a bound beside a rail joint may differ from the one built: the joint's box is
+    /// proved again from its middle and the bound covers both boxes. The allowance limits a
+    /// span's own bound, before its joints' share is added, here as in the build, so that
+    /// growth never refuses a net; and the joints stay as stored, so it does not add up.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Refused`] and [`NetError::ContactNeedsExact`] as [`Blend::to_nurbs`];
+    /// [`NetError::Parts`] where the net is not one a build gives; [`NetError::NotProved`]
+    /// where a certified span, or a joint beside one, is not proved.
+    pub fn from_parts(parts: NetParts) -> Result<Self, NetError> {
+        let NetParts {
+            blend,
+            tolerance,
+            fit,
+            joints,
+            claims,
+            net,
+        } = parts;
+        let ku = net.knot_vector(ParamAxis::U);
+        let ends = span_ends(ku.knots())
+            .filter(|_| ku.degree() == 3)
+            .ok_or(NetError::Parts(PartsCause::Spans))?;
+        let (Some(&t0), Some(&t1)) = (ends.first(), ends.last()) else {
+            return Err(NetError::Parts(PartsCause::Spans));
+        };
+        let along = Extent1d::new(t0, t1).ok_or(NetError::Refused)?;
+        check(along, tolerance, fit)?;
+        if let Section::Smooth { order, .. } = blend.section()
+            && fit != NetFit::Exact
+        {
+            return Err(NetError::ContactNeedsExact { fit, order });
+        }
+        let kv = net.knot_vector(ParamAxis::V);
+        let is = |l: &Layout| {
+            let (degree, knots) = l.knots();
+            kv.degree() == degree && kv.knots() == knots
+        };
+        let layout = match blend.layout() {
+            Layout::Arc => [Layout::Arc, Layout::TwoArcs].into_iter().find(is),
+            l => Some(l).filter(is),
+        }
+        .filter(|_| net.is_rational())
+        .ok_or(NetError::Parts(PartsCause::Section))?;
+        if claims.len() + 1 != ends.len() {
+            return Err(NetError::Parts(PartsCause::ProofCount));
+        }
+        let how = how_of(&claims).ok_or(NetError::Parts(PartsCause::Proof))?;
+        // the proofs are the last part: until then a certified span's bound is not known
+        let spans = ends
+            .windows(2)
+            .zip(claims)
+            .map(|(w, claim)| {
+                let proof = match claim {
+                    SpanClaim::Certified => SpanProof::Certified {
+                        bound: f64::INFINITY,
+                    },
+                    SpanClaim::Unproven { sampled, why } => SpanProof::Unproven { sampled, why },
+                    SpanClaim::Closing { gap, sampled } => SpanProof::Closing { gap, sampled },
+                };
+                match w {
+                    [a, b] => SpanBound::new(*a, *b, proof).ok_or(NetError::Refused),
+                    _ => Err(NetError::Refused),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut n = Self {
+            blend,
+            along,
+            tolerance,
+            fit,
+            layout,
+            spans,
+            joints,
+            how,
+            net,
+        };
+        let open = n.open(along).ok_or(NetError::Parts(PartsCause::Proof))?;
+        let at = JointsAt::of(open, &n.joints).map_err(|_| NetError::Parts(PartsCause::Joint))?;
+        let kept = at.as_ref().map_or_else(Vec::new, JointsAt::all);
+        let placed = |j: &NetJoint| ends.contains(&j.t);
+        if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
+            return Err(NetError::Parts(PartsCause::Joint));
+        }
+        let bounds = n.proved(open, at.as_ref()).map_err(|e| match e {
+            // a joint with no crossing, cut support or enclosed sections to prove it by
+            NetError::Joint { t } => NetError::NotProved {
+                t: [t, t],
+                bound: f64::INFINITY,
+            },
+            e => e,
+        })?;
+        for (s, b) in n.spans.iter_mut().zip(bounds) {
+            if let (SpanProof::Certified { bound }, Some(b)) = (&mut s.proof, b) {
+                *bound = b;
+            }
+        }
+        Ok(n)
+    }
+
+    /// The bound of each certified span, proved from the net's stored rows as its build did:
+    /// region by region between the joints `at` of the run `open`, with the region's
+    /// allowance and what the span owes its joints, their boxes proved again too.
+    fn proved(&self, open: Extent1d, at: Option<&JointsAt>) -> Result<Vec<Option<f64>>, NetError> {
+        let claimed = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
+        let mut out = vec![None; self.spans.len()];
+        if !self.spans.iter().any(|s| claimed(s.proof)) {
+            return Ok(out);
+        }
+        let (regions, owed) = match at {
+            Some(a) => {
+                let joints = a
+                    .all()
+                    .iter()
+                    .map(|j| joint_proved(&self.blend, j))
+                    .collect::<Result<_, _>>()?;
+                (
+                    a.regions(&self.blend, open)?,
+                    joints_owed(&self.blend, self.layout, joints)?,
+                )
+            }
+            None => (vec![(self.blend.clone(), open)], Vec::new()),
+        };
+        let mut memo = SectionMemo::new();
+        // the region and the upper end of the span before, whose knot is the next one's lower
+        let mut last: Option<(usize, Knot)> = None;
+        for (slot, span) in out.iter_mut().zip(self.laid()) {
+            if !claimed(span.proof) {
+                continue;
+            }
+            let [a, b] = span.t;
+            let over = |bound: f64| NetError::NotProved { t: [a, b], bound };
+            let at_knot = |blend: &Blend, t: f64, memo: &mut SectionMemo| {
+                knot(blend, self.layout, t, memo, How::Certified).map_err(|_| over(f64::INFINITY))
+            };
+            let k = regions
+                .iter()
+                .position(|(_, run)| run.min() <= a && b <= run.max())
+                .ok_or(NetError::Parts(PartsCause::Joint))?;
+            let Some((blend, run)) = regions.get(k) else {
+                return Err(NetError::Parts(PartsCause::Joint));
+            };
+            let lo = match last.take() {
+                Some((r, n)) if r == k && n.t == a => n,
+                _ => at_knot(blend, a, &mut memo)?,
+            };
+            let hi = at_knot(blend, b, &mut memo)?;
+            let allow = self.fit.allowance(self.tolerance, *run, a, b);
+            let bound = match certify(blend, self.layout, &lo, &hi, &span.rows, allow, &mut memo) {
+                Cert::Within(bound) => bound,
+                Cert::Over(bound) => return Err(over(bound)),
+                Cert::Failed(_) => return Err(over(f64::INFINITY)),
+            };
+            let beside = at.into_iter().flat_map(|j| j.beside(k));
+            *slot = Some(with_owed(bound, span.t, beside, &owed));
+            last = Some((k, hi));
+        }
+        Ok(out)
+    }
+
+    /// The part of the run `along` its allowance is measured over: `along` less the closing
+    /// pieces an edit to it keeps at its ends. `None` where that is empty.
+    fn open(&self, along: Extent1d) -> Option<Extent1d> {
+        let (t0, t1) = (along.min(), along.max());
+        let is_open = |s: &&SpanBound| {
+            let (a, b) = (s.along.min(), s.along.max());
+            let kept = t0 <= a && b <= t1 && matches!(s.proof, SpanProof::Closing { .. });
+            a < t1 && t0 < b && !kept
+        };
+        let lo = if t0 < self.along.min() {
+            t0
+        } else {
+            self.spans.iter().find(is_open)?.along.min().max(t0)
+        };
+        let hi = if t1 > self.along.max() {
+            t1
+        } else {
+            self.spans.iter().rev().find(is_open)?.along.max().min(t1)
+        };
+        Extent1d::new(lo, hi)
+    }
+
     /// The blend.
     #[must_use]
     pub const fn blend(&self) -> &Blend {
@@ -2302,11 +2723,34 @@ impl BlendNet {
         &self.spans
     }
 
-    /// The spans certified (or found unproven) by the call that made this net; the rest
-    /// were kept from the net it edited.
+    /// The rail joints the net meets, in order, one at an end of its run included: each cuts
+    /// the support its spans beside it are read from ([`Blend::to_nurbs_across`]).
     #[must_use]
-    pub const fn recertified(&self) -> usize {
-        self.recertified
+    pub fn joints(&self) -> &[NetJoint] {
+        &self.joints
+    }
+
+    /// The spans in order as stored, read from the net's rows.
+    fn laid(&self) -> impl Iterator<Item = Laid> + '_ {
+        let cols = self.layout.controls();
+        // every net is built from its homogeneous points
+        let (wp, w) = match (self.net.weighted_points(), self.net.weights()) {
+            (Some(wp), Some(w)) => (wp.points(), w.points()),
+            _ => (&[][..], &[][..]),
+        };
+        let row = move |i: usize| -> Vec<Hom<f64>> {
+            wp.iter()
+                .zip(w)
+                .skip(i * cols)
+                .take(cols)
+                .map(|(&[x, y, z], &w)| [x, y, z, w])
+                .collect()
+        };
+        self.spans.iter().enumerate().map(move |(i, s)| Laid {
+            t: [s.along.min(), s.along.max()],
+            rows: core::array::from_fn(|k| row(3 * i + k)),
+            proof: s.proof,
+        })
     }
 
     /// The largest certified bound when every span is certified; `None` where one is not,
@@ -2424,22 +2868,16 @@ impl BlendNet {
     /// # Errors
     ///
     /// [`NetError::Refused`] where the net crosses rail joints, or a piece does not begin at
-    /// an end of the net or runs back over it; [`NetError::Station`] where a piece's feet have no section; those of the
+    /// an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
     /// net's build.
     pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
-        if !self.joints.is_empty() {
+        let (t0, t1) = (self.along.min(), self.along.max());
+        if self.joints.iter().any(|j| j.ts.lo > t0 && j.ts.hi < t1) {
             // a joined net's runs are each a cut blend (research 80 `BL45e`): not run on
             return Err(NetError::Refused);
         }
-        let mut done: Vec<(Knot, Knot, SpanProof)> = self
-            .knots
-            .windows(2)
-            .zip(&self.spans)
-            .filter_map(|(w, s)| match w {
-                [a, b] => Some((a.clone(), b.clone(), s.proof)),
-                _ => None,
-            })
-            .collect();
+        let mut done: Vec<Laid> = self.laid().collect();
+        let mut memo = SectionMemo::new();
         let mut along = self.along;
         for c in closes {
             let [t0, t1] = c.t();
@@ -2449,24 +2887,32 @@ impl BlendNet {
             if !(at_end || at_start) {
                 return Err(NetError::Refused);
             }
-            let from = if at_end {
-                done.last().map(|d| d.1.clone())
+            let mut from = knot(&self.blend, self.layout, t0, &mut memo, self.how)?;
+            // the piece starts on the row the net stores
+            let row = if at_end {
+                done.last().map(|s| &s.rows[3])
             } else {
-                done.first().map(|d| d.0.clone())
-            }
-            .ok_or(NetError::Refused)?;
+                done.first().map(|s| &s.rows[0])
+            };
+            from.q.clone_from(row.ok_or(NetError::Refused)?);
             let mut ks = vec![from];
+            let mut before = t0;
             for i in 1..=CLOSE_SPANS {
-                #[allow(clippy::cast_precision_loss)]
-                let s = i as f64 / CLOSE_SPANS as f64;
-                ks.push(closing_knot(
-                    &self.blend,
-                    self.layout,
-                    c,
-                    t0 + s * (t1 - t0),
-                )?);
+                // the last is the piece's own end, which the sum can round off
+                let t = if i == CLOSE_SPANS {
+                    t1
+                } else {
+                    #[allow(clippy::cast_precision_loss)]
+                    let s = i as f64 / CLOSE_SPANS as f64;
+                    t0 + s * (t1 - t0)
+                };
+                if !(if at_end { t > before } else { t < before }) {
+                    return Err(NetError::Refused);
+                }
+                before = t;
+                ks.push(closing_knot(&self.blend, self.layout, c, t)?);
             }
-            let mut spans: Vec<(Knot, Knot, SpanProof)> = ks
+            let mut spans: Vec<Laid> = ks
                 .windows(2)
                 .filter_map(|w| match w {
                     [a, b] => {
@@ -2476,9 +2922,9 @@ impl BlendNet {
                             sampled,
                         };
                         Some(if at_end {
-                            (a.clone(), b.clone(), proof)
+                            Laid::of(a, b, proof)
                         } else {
-                            (b.clone(), a.clone(), proof)
+                            Laid::of(b, a, proof)
                         })
                     }
                     _ => None,
@@ -2501,14 +2947,13 @@ impl BlendNet {
             self.fit,
             self.layout,
             &done,
-            self.recertified,
-            Vec::new(),
+            self.joints.clone(),
             self.how,
         )
     }
 
     /// The net of the same blend over `along`: the spans inside it kept with their
-    /// certificates, the spans its ends cut or add certified ([`BlendNet::recertified`]).
+    /// certificates, the spans its ends cut or add certified.
     /// A net across rail joints is built afresh over `along` ([`Blend::to_nurbs_across`]).
     ///
     /// # Errors
@@ -2533,12 +2978,12 @@ impl BlendNet {
             );
         }
         check(along, self.tolerance, self.fit)?;
+        let open = self.open(along).unwrap_or(along);
         let (t0, t1) = (along.min(), along.max());
         let blend = &self.blend;
         let mut memo = SectionMemo::new();
         let mut pieces = Vec::new();
-        let first = self.knots.first().map_or(f64::NAN, |k| k.t);
-        let last = self.knots.last().map_or(f64::NAN, |k| k.t);
+        let (first, last) = (self.along.min(), self.along.max());
         // new spans below the old run, cut at the spine's knots
         let fresh = |lo: f64, hi: f64, pieces: &mut Vec<Piece>, memo: &mut SectionMemo| {
             let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
@@ -2546,58 +2991,46 @@ impl BlendNet {
                 .into_iter()
                 .map(|t| knot(blend, self.layout, t, memo, self.how))
                 .collect::<Result<Vec<_>, _>>()?;
-            for w in ks.windows(2) {
-                if let [a, b] = w {
-                    pieces.push(Piece {
-                        lo: a.clone(),
-                        hi: b.clone(),
-                        kept: None,
-                        depth: 0,
-                    });
-                }
-            }
+            pieces.extend(Open::between(&ks));
             Ok::<(), NetError>(())
         };
         if t0 < first {
             fresh(t0, first.min(t1), &mut pieces, &mut memo)?;
         }
-        for (w, span) in self.knots.windows(2).zip(&self.spans) {
-            let [a, b] = w else { continue };
-            if b.t <= t0 || a.t >= t1 {
+        for span in self.laid() {
+            let [a, b] = span.t;
+            if b <= t0 || a >= t1 {
                 continue;
             }
-            let lo = if a.t < t0 {
-                knot(blend, self.layout, t0, &mut memo, self.how)?
-            } else {
-                a.clone()
-            };
-            let hi = if b.t > t1 {
-                knot(blend, self.layout, t1, &mut memo, self.how)?
-            } else {
-                b.clone()
-            };
             // a tapered allowance moves with the run, so a kept bound must still fit it
-            let kept = (lo.t == a.t && hi.t == b.t)
-                .then_some(span.proof)
-                .filter(|p| match *p {
-                    SpanProof::Certified { bound } => {
-                        bound <= self.fit.allowance(self.tolerance, along, a.t, b.t)
-                    }
-                    SpanProof::Unproven { .. } | SpanProof::Closing { .. } => true,
-                });
-            pieces.push(Piece {
-                lo,
-                hi,
-                kept,
-                depth: 0,
-            });
+            let holds = match span.proof {
+                SpanProof::Certified { bound } => {
+                    bound <= self.fit.allowance(self.tolerance, open, a, b)
+                }
+                SpanProof::Unproven { .. } | SpanProof::Closing { .. } => true,
+            };
+            if a >= t0 && b <= t1 && holds {
+                pieces.push(Piece::Kept(span));
+            } else {
+                let mut lo = knot(blend, self.layout, a.max(t0), &mut memo, self.how)?;
+                let mut hi = knot(blend, self.layout, b.min(t1), &mut memo, self.how)?;
+                // an end the net stores keeps its row, which the neighbour's certificate reads
+                let [first, .., last] = span.rows;
+                if a >= t0 {
+                    lo.q = first;
+                }
+                if b <= t1 {
+                    hi.q = last;
+                }
+                pieces.push(Piece::Open(Box::new(Open { lo, hi, depth: 0 })));
+            }
         }
         if t1 > last {
             fresh(last.max(t0), t1, &mut pieces, &mut memo)?;
         }
-        finish(
+        let done = decide(
             blend,
-            along,
+            open,
             self.tolerance,
             self.fit,
             self.layout,
@@ -2606,9 +3039,19 @@ impl BlendNet {
             stop,
             &mut memo,
             self.how,
+        )?;
+        build(
+            blend,
+            along,
+            self.tolerance,
+            self.fit,
+            self.layout,
+            &done,
+            Vec::new(),
+            self.how,
         )
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

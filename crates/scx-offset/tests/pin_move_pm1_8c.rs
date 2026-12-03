@@ -214,6 +214,8 @@ fn a_boss_stepped_by_two_zones_keeps_both_its_cavitys_tops() {
 /// unturned: its joined top stands off some of its corners by the step, and what leaks from
 /// the volume there depends on the turn (by up to 4e-5 at half a zone, `PF783`), the same for
 /// the solid and its shell.
+///
+/// The pin's cavity is too big here: `bug:thin-step-shell-cavity-too-big`.
 #[test]
 fn a_stepped_boss_shells_to_its_step_at_every_wall() {
     let zone = Document::default().resolution().zone().mm();

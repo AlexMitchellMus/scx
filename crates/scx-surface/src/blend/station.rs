@@ -17,7 +17,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
 use super::rail::{KnotCrossing, KnotLine};
-use super::{Blend, Measure, Size, Station, StationError};
+use super::{Blend, FeetNear, Measure, Size, Station, StationError};
 use crate::Surface;
 use crate::patch::{Jet, Patch};
 use crate::procedural::dual::D1;
@@ -222,27 +222,19 @@ pub(super) fn solve(blend: &Blend, t: f64) -> Result<Station, StationError> {
     solve_from(blend, t, [r1.x, r1.y, r2.x, r2.y])
 }
 
-/// The station of `blend` at `t`, Newton started at the feet's parameters `start`
-/// (`u1, v1, u2, v2`) in place of the rails' points: the trace seeds each station from the
-/// rail it is building (row BL6).
-pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Station, StationError> {
-    if !t.is_finite() {
-        return Err(StationError::ParamNotFinite { t });
-    }
+/// Newton's root of the station's system at `t`, started at the feet's parameters `start`;
+/// `c` and `d` are the spine's point and derivative there.
+fn root_near(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    c: Vec3,
+    d: Vec3,
+) -> Result<[f64; 4], StationError> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
-
-    // the spine at t: in f64 for Newton, enclosed for the proof
-    let sj = blend.spine().jet::<1>(t, Approach::Above);
-    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
-    let si = blend
-        .spine()
-        .jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
-    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
-    let di = pick1(&si.d);
-
     let mut no_foot = None;
     let Ok(root) = newton(start, |x| {
         let mut feet = [None, None];
@@ -268,9 +260,71 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
     if let Some(support) = no_foot {
         return Err(StationError::NoFoot { t, support });
     }
-    let Some(x) = root else {
-        return Err(StationError::Undecided { t, residual: None });
-    };
+    root.ok_or(StationError::Undecided { t, residual: None })
+}
+
+/// The feet, the ball's centre and the system's value at the feet's parameters `x`.
+fn value_at(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    c: Vec3,
+    d: Vec3,
+) -> Option<([Point3; 2], Point3, Value<f64>)> {
+    let [s1, s2] = blend.supports();
+    let [h1, h2] = uvs(x);
+    let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
+    let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
+    let v = system(&a, &b, size_at(blend.size(), t), c, d);
+    let [v1, v2] = v.centres;
+    let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
+    Some(([Point3::ORIGIN + a.p, Point3::ORIGIN + b.p], centre, v))
+}
+
+/// [`solve_from`] without its proof: the same root's feet and centre, and what is left of
+/// the system there.
+pub(super) fn feet_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<FeetNear, StationError> {
+    if !t.is_finite() {
+        return Err(StationError::ParamNotFinite { t });
+    }
+    let sj = blend.spine().jet::<1>(t, Approach::Above);
+    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
+    let x = root_near(blend, t, start, c, d)?;
+    let undecided = StationError::Undecided { t, residual: None };
+    let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
+    if !value_finite(&v) {
+        return Err(undecided);
+    }
+    Ok(FeetNear {
+        uv: uvs(x),
+        feet,
+        centre,
+        residual: v.f.iter().fold(0.0_f64, |m, f| m.max(f.abs())),
+    })
+}
+
+/// The station of `blend` at `t`, Newton started at the feet's parameters `start`
+/// (`u1, v1, u2, v2`) in place of the rails' points: the trace seeds each station from the
+/// rail it is building (row BL6).
+pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Station, StationError> {
+    if !t.is_finite() {
+        return Err(StationError::ParamNotFinite { t });
+    }
+    let [s1, s2] = blend.supports();
+    let surfaces = [s1.surface(), s2.surface()];
+    let signs = [s1.side().sign(), s2.side().sign()];
+    let size = blend.size();
+
+    // the spine at t: in f64 for Newton, enclosed for the proof
+    let sj = blend.spine().jet::<1>(t, Approach::Above);
+    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
+    let si = blend
+        .spine()
+        .jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
+    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
+    let di = pick1(&si.d);
+
+    let x = root_near(blend, t, start, c, d)?;
 
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
@@ -303,14 +357,9 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
     };
 
     // the value at Newton's root, and the bound over the proved box
-    let (Some(ja), Some(jb)) = (jet_at(surfaces[0], h1), jet_at(surfaces[1], h2)) else {
+    let Some((feet, centre, v)) = value_at(blend, t, x, c, d) else {
         return Err(undecided);
     };
-    let (a, b) = (foot(&ja, signs[0]), foot(&jb, signs[1]));
-    let v = system(&a, &b, size_at(size, t), c, d);
-    let [v1, v2] = v.centres;
-    let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
-    let feet = [Point3::ORIGIN + a.p, Point3::ORIGIN + b.p];
     let at_t = size_at(size, Ivl::from(t));
     let Some(boxed) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
         return Err(undecided);

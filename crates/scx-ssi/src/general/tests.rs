@@ -16,7 +16,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Certificate, OnSurface, Traced, intersect};
+use super::{Certificate, CurveBound, OnSurface, Traced, intersect};
 use crate::{Answer, SingularKind, SsiError};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
@@ -434,10 +434,10 @@ fn budget_and_stop_causes_convert_with_the_question_mark() {
 fn a_certificate_becomes_records_with_the_callers_keys() {
     let reads = Reads::new(&[1, 2, 3]).unwrap();
     let c = Certificate {
-        to_intersection: mm(1e-7),
+        curve: CurveBound::ToIntersection(mm(1e-7)),
         on_surface: [OnSurface::Exact, OnSurface::Within(mm(2e-7))],
     };
-    let curve = c.curve_cert(reads);
+    let curve = c.curve.cert(reads);
     assert_eq!(
         (curve.claim, curve.bound, curve.method, curve.reads),
         (
@@ -447,6 +447,16 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
             reads
         )
     );
+    // A contact claims the surfaces alone, and so does a curve joined from one of each.
+    let touch = CurveBound::ToSurfaces(mm(5e-8));
+    let on = touch.cert(reads);
+    assert_eq!(
+        (on.claim, on.bound, on.method, on.reads),
+        (Claim::CurveOnSurfaces, mm(5e-8), Method::Bernstein, reads)
+    );
+    assert_eq!(c.curve.join(touch), CurveBound::ToSurfaces(mm(1e-7)));
+    assert_eq!(touch.join(c.curve), CurveBound::ToSurfaces(mm(1e-7)));
+    assert_eq!(c.curve.join(c.curve), c.curve);
     // An exact pcurve carries no record; a fitted one its enclosure.
     assert_eq!(c.on_surface[0].cert(reads), None);
     let p = c.on_surface[1].cert(reads).unwrap();
