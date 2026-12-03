@@ -205,7 +205,7 @@ pub(crate) fn sample_edge_for(
     if let (Some(a), Some(b)) = (out.points.first(), out.points.last()) {
         let zone = spec.resolution().zone().mm();
         let (a, b) = (*a, *b);
-        let on = |v: Point3, p: Point3| (p - v).length() <= zone;
+        let on = |v: Point3, p: Point3| (p - v).dot(p - v) <= zone * zone;
         let (v, w) = (edge.start().point(), edge.end().point());
         if on(v, a) || on(w, b) {
             let head = out.points.iter().take_while(|&&p| on(v, p)).count();

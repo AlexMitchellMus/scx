@@ -452,13 +452,16 @@ const LEAST_SIDE: f64 = 1e-9;
 /// the triangle between their samples there has no width and no normal. A triangulation joins
 /// each point to its nearest, so no such pair is missed unless an edge runs between the two.
 fn distinct(mesh: &Mesh, from: usize, face: FaceId) -> Result<(), TessError> {
+    const LEAST: f64 = LEAST_SIDE * LEAST_SIDE;
     let lost = || TessError::Defect(TessDefect::Triangulation { face });
     for &[a, b, c] in mesh.triangles.get(from..).unwrap_or_default() {
         let at = |i: u32| mesh.positions.get(i as usize).copied().ok_or_else(lost);
         let (a, b, c) = (at(a)?, at(b)?, at(c)?);
         let (ab, bc, ca) = (b - a, c - b, a - c);
         let (ab, bc, ca) = (ab.dot(ab), bc.dot(bc), ca.dot(ca));
-        if ab.min(bc).min(ca) <= LEAST_SIDE * LEAST_SIDE * ab.max(bc).max(ca) {
+        // Beside a side that short the other two are as long as each other: each against its
+        // next is the shortest against the longest.
+        if ab <= LEAST * bc || bc <= LEAST * ca || ca <= LEAST * ab {
             return Err(TessError::Defect(TessDefect::Duplicate { face }));
         }
     }
@@ -636,10 +639,11 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, Tes
         sides.extend([(a, b), (b, c), (c, a)]);
     }
     sides.sort_unstable();
+    // 2 stands for any more.
     let count = |k: (u32, u32)| {
-        let lo = sides.partition_point(|s| *s < k);
-        let hi = sides.partition_point(|s| *s <= k);
-        hi - lo
+        let from = sides.partition_point(|s| *s < k);
+        let here = sides.iter().skip(from).take(2);
+        here.take_while(|s| **s == k).count()
     };
     for line in &mesh.edges {
         let Some(edge) = body.edge(line.edge) else {
