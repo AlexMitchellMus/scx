@@ -39,7 +39,9 @@
 //! are a pair it leaves undecided. So each face across a new face's edges is asked directly
 //! ([`swallowed`]): a loop the blend does not bound must start in the region the loops it
 //! bounds enclose ([`FaceRecord::contains_uv`], certified); one proved outside is refused
-//! as [`InsertError::Consumed`]. A face with one loop, or none but the blend's, is not read.
+//! as [`InsertError::Consumed`]. A loop a rail crosses is found so too where its first vertex
+//! is past the rail (a chamfer that reaches under a lip's corner: the rim face was left with
+//! two loops that cross, its volume right by their signs). A face with one loop, or none but the blend's, is not read.
 //!
 //! **Cost.** Each new face's box against the body's box tree ([`Brep::faces_meeting`]); a face
 //! that shares no vertex with the new face goes to `scx_check`'s certified crossing test

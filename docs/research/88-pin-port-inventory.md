@@ -12145,6 +12145,8 @@ Test binaries of scx-surface, scx-offset, scx-local, scx-deform, scx-plastic and
 | radial, r 0.5 at z 58.5, touching the rail | 75284.90977 | 75284.97333 |
 | down the top, r 0.3, 19.2 out | 75289.93509 | 75290.04636 |
 
+The check also refuses one fillets row main counted as built and true: `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3`. The chamfer reaches under the lip's corner, so its rail crosses the rim face's inner loop. Main left the rim face with two loops that cross: in the face's uv the chamfer's edge is on x + y = 165.774, and the inner loop's corner (75.887, 90.887) is past it, at 166.774. The volume, 22473, was right only because the crossed part counts negative. The pin builds a valid one, with a face more for the lip's underside. `fillets_count.txt` now says `unsupported`, and the build (the rim's loops joined, the underside made) is open.
+
 **Refused.**
 - The pin builds these two: a hole down the round that stays clear of the top's rail, alone or with a radial one (77802.760109045 and 77794.907354691). The heal succeeds, and the new round then swallows the hole's mouth (`Consumed`). The blend would have to open the hole (PF809).
 - The pin refuses these too: a hole across the side's rail off its seam, two there, two that overlap there, an obround pocket.
@@ -12166,7 +12168,7 @@ Test binaries of scx-surface, scx-offset, scx-local, scx-deform, scx-plastic and
 | hole down the round | 86.5, refused (main 71.2) | 14,100, built |
 | hole down the round and a radial one | 393, refused (main 71.2) | built |
 
-The last two cost more than main because the heal now builds and the blend then refuses. No cheaper test is known that tells them apart.
+The last two cost more than main because the heal now builds and the blend then refuses. No cheaper test is known that tells them apart. The same goes for the drafted side with a radial hole: `a_radial_hole_in_the_round_is_never_lost` takes 1,749 where main takes 418 (the whole test).
 
 ### PF676 as built (2026-12-03)
 
@@ -12191,6 +12193,10 @@ The last two cost more than main because the heal now builds and the blend then 
 | two radial, overlapping | 70.7, refused | 15,097, built | 54,058 |
 | three across the top's rail | 72.0, refused | 72.0, refused | built |
 | one out through the side | 73.2, refused | 73.2, refused | refused |
+
+**Checks**, both rows. fmt; clippy `-D warnings`; `cargo xtask lint`; `pin-ledger --check`; nextest on scx-check, scx-blend, scx-offset and scx-local (1162 passed, 36 skipped); `t_offset_replay`, `t_local`, `t_defeature_replay`, `t_blend_replay`, `t_fillets` (one row moved, above). Against main without the two rows, the five groups cost between -0.07% and +0.10%, and the tests both have in the touched crates' binaries at most +0.17%, but for `draft_rounded_rim` (+3.9%, the one test above).
+
+Sampled: none added. Solidcore bugs: `bug:drafted-cylinder-loses-radial-hole`, the 3 degree case added.
 
 ## PF821 as built (12-03)
 
