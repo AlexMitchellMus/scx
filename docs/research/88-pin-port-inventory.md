@@ -12262,3 +12262,118 @@ The one is `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k
 **Ledger.** The pin has no function that merges a net's spans before meshing, so no row changes.
 
 **Left.** Step C (a lattice with a side for each direction), and PF852 (meshing only the triangles round a fold again).
+## PF841 as built (12-03)
+
+Branch `pf841`. The march of a rib on a torus, a cylinder or a spline gave the rib's edge pcurves that left it by up to 2.3e-4, with a record of 5e-6. The march is PF791's (`rib_march.rs`, from its branch, landed here alone); PF841 adds the record's reading of each step's pcurves, its margin, the closing chord, and the tests.
+
+**Cause.** A marched rib was a degree 1 curve on chord length, its pcurves straight in (u, v) between the stations. A torus's parameters do not run evenly along the chord, so between two stations the pcurve slid off the curve. `chord_ok` read only the chord's sag from the cut, so the record said nothing of it. With each rib read at 129 places a step:
+
+| | Ribs | Over their record on main | Over 1e-5 on main | Worst on main | Over their record now | Worst now |
+|---|---|---|---|---|---|---|
+| fillets (31 rows) | 52 | 40 | 14 rows | 2.32e-4 | 0 | 4.85e-6 |
+| blend_replay | 9 | not counted | 1 | 4.3e-5 | 0 | under 4.85e-6 |
+
+"Over" leaves out rounding, 1e-12. No allowance was raised: the march still works to the bound it had.
+
+**Built.**
+- *The pcurves* are parabolas a step, through the feet at the step's two ends and its middle (PF791).
+- *The record* covers the pcurve against the curve and the curve against the cut. In a step the difference of two of them is a vector polynomial, zero at both ends when the surfaces are smooth there. Three readings fix the quartic `(1-y²)(a+by+cy²)`, its largest value is read at 32 parts, and 1/32 is added. A step over the bound is halved.
+- *The margin* is for what lies between the 32 parts. A search over polynomials that vanish at both ends found the reading at most 0.93% low up to degree 4 and 2.1% low up to degree 5; 1/32 is 3.1%. Three readings alone can be 14% low. The search is not a proof, and does not cover a surface's knot inside a step or a higher order. The record is a sampled figure and the docs of `Owed::RibTrace` and `Owed::RibTangentEnd` say so. It was checked on 129 divisions a step, which share no inner place with the readings.
+- *A tangent end.* `from_tangent_end`'s spans are read the same way and doubled while over. The closing chord's distance from the cut is still owed, under `RibTangentEnd`: the surfaces' normals agree there and no box holds.
+- *One evaluation a state.* A state of the march keeps its surfaces' values, and the feet, the correction and the tangent use them.
+
+**The 14 rows whose edges were over 1e-5 on main.** The pin builds all of them, and main built them all as finished bodies with a wrong record (`PcurveOffEdge`). All are built still, with the same counts.
+
+| Row | Outcome | Owed | Main | Now |
+|---|---|---|---|---|
+| `2708-fillet-curvature-continuous-angled-ends#3` | built sampled | `RibTrace` | 2.32e-4 | 4.84e-6 |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | built sampled | `RibTrace` | 1.74e-4 | 4.84e-6 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | built MISSED | `RibTrace` | 1.55e-4 | 4.84e-6 |
+| `851-fillet-arc-and-upright#3` | built sampled | `RibTangentEnd` | 2.01e-5 | 3.67e-6 |
+| `851-fillet-top-front-and-arc#3` | built sampled | `RibTangentEnd` | 2.01e-5 | 3.06e-6 |
+| `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3` | built sampled | `RibTangentEnd` | 1.86e-5 | 1.47e-6 |
+| `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12` | built sampled | `RibTangentEnd` | 1.81e-5 | 4.20e-6 |
+| `report-fillet-concave-arc-bar-top-into-cylinder#3` | built sampled | `RibTangentEnd` | 1.68e-5 | 1.68e-6 |
+| `report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3` | built sampled | `RibTangentEnd` | 1.68e-5 | 1.68e-6 |
+| `report-peg-front-and-concave-rounds-together-r2#5` | built sampled | `RibTangentEnd` | 1.68e-5 | 1.68e-6 |
+| `report-peg-step-front-and-concave-rounds-together-r2#5` | built sampled | `RibTangentEnd` | 1.68e-5 | 1.68e-6 |
+| `12060-round-circular-shoulder-between-tangent-walls#0` | built sampled | `RibTangentEnd` | 1.66e-5 | 1.35e-6 |
+| `12060-round-closed-shoulder-at-tangent-seam#0` | built sampled | `RibTangentEnd` | 1.66e-5 | 1.35e-6 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | built sampled | `RibTangentEnd` | 1.31e-5 | 3.29e-6 |
+
+**What moved.** No fillets count (342 calls). Six rows of blend_replay, all better, all `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.*`. The truth is the closed form of the pin's test, which allows 1e-6; the full check is clean on all six.
+
+| Row | Main | Now |
+|---|---|---|
+| `.1`, `.11` | refused `blend_too_large` | built sampled (`RibTrace`), volumes 75507.9903930393 and 75511.6791863146, off 1.5e-11 and -4.4e-11 |
+| `.2`, `.3`, `.5` | differs, 1.4e-6 to 2.0e-6 off | built sampled (`CrestMarch`), volumes 75544.8782891163, 75581.7660947101 and 75655.5413748517, off 7e-11 to 4.9e-10 |
+| `.05` | differs, 7.06e-5 off | differs, 7.8e-6 off |
+
+**Cost** (`instructions:u`, one core, main 365ed9321 against the branch fb5e323a7).
+
+| | Main | Now | Change |
+|---|---|---|---|
+| fillets, 332 cases | 2306.63G | 2310.54G | +0.17% |
+| blend_replay, 295 cases | 934.60G | 739.87G | -20.8% |
+| booleans, 353 cases | 6761.96G | 6761.93G | 0.0% |
+| scx-blend, 79 test binaries, the same tests | 5046.20G | 3987.56G | -21.0% |
+
+Both falls are in the checker, not in the op. `scx_check`'s gap check runs its costly curve to surface measure only where a pcurve is past its edge's reach, and the pcurves no longer are: `bulge48` goes from 149.2G to 71.9G, its `.1` and `.11` from 91.4G and 44.4G to 11.8G and 4.1G, and the test binary `pin_move_pm1_8c` from 1230.3G to 162.9G. Without that binary scx-blend rises by 0.23%: `arc_upright_turn` +7.3% (124.0G to 133.1G), the library's unit tests +0.6%; `closed_cliff` falls 4.6% and `cliff_joins` 2.2%; the rest are within 0.6%.
+
+The op itself costs more wherever a rib is marched. The rows with one, each with the contract's check and volume as the pin's figure has them:
+
+| Row | Main | Now | Change | Pin | Main / pin | Now / pin |
+|---|---|---|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 116.893G | 116.899G | +0.0% | 7.349G | 15.91 | 15.91 |
+| `report-drafted-peg-front-round-r2#3` | 4.452G | 4.459G | +0.2% | 0.487G | 9.14 | 9.16 |
+| `2708-fillet-curvature-continuous-angled-ends#3` | 139.260G | 140.024G | +0.5% | 19.056G | 7.31 | 7.35 |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | 42.172G | 42.289G | +0.3% | 11.132G | 3.79 | 3.80 |
+| `report-round-inside-corner-ending-on-coves#13` | 18.554G | 18.589G | +0.2% | 5.774G | 3.21 | 3.22 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 24.212G | 24.227G | +0.1% | 7.823G | 3.10 | 3.10 |
+| `report-fillet-bar-top-edge-running-tangent-into-cylinder#3` | 1.045G | 1.125G | +7.6% | 0.407G | 2.57 | 2.76 |
+| `12060-round-closed-shoulder-at-tangent-seam#0` | 2.108G | 2.237G | +6.1% | 0.879G | 2.40 | 2.55 |
+| `report-peg-step-front-round-r2#3` | 1.044G | 1.123G | +7.6% | 0.529G | 1.97 | 2.12 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 105.853G | 106.089G | +0.2% | 63.497G | 1.67 | 1.67 |
+| `every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3` | 1.045G | 1.123G | +7.5% | 0.754G | 1.39 | 1.49 |
+| `every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3` | 0.454G | 0.482G | +6.0% | 0.331G | 1.37 | 1.46 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | 8.267G | 8.269G | +0.0% | 5.973G | 1.38 | 1.38 |
+| `1207-fillet-straight-edge-ending-on-boss#3` | 0.513G | 0.543G | +5.9% | 0.439G | 1.17 | 1.24 |
+| `12060-round-circular-shoulder-between-tangent-walls#0` | 4.120G | 4.636G | +12.5% | 3.761G | 1.10 | 1.23 |
+| `report-peg-front-and-concave-rounds-together-r2#5` | 15.054G | 15.117G | +0.4% | 12.549G | 1.20 | 1.20 |
+| `report-peg-step-front-and-concave-rounds-together-r2#5` | 15.055G | 15.115G | +0.4% | 12.691G | 1.19 | 1.19 |
+| `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` | 9.191G | 9.234G | +0.5% | 7.903G | 1.16 | 1.17 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 16.300G | 16.400G | +0.6% | 14.966G | 1.09 | 1.10 |
+| `851-fillet-arc-and-upright#3` | 2.658G | 2.812G | +5.8% | 2.993G | 0.89 | 0.94 |
+| `report-fillet-concave-arc-bar-top-into-cylinder#3` | 6.255G | 6.506G | +4.0% | 9.62G | 0.65 | 0.68 |
+| `report-peg-front-curvature-round-r2#3` | 7.050G | 7.066G | +0.2% | 10.889G | 0.65 | 0.65 |
+| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12` | 3.511G | 3.554G | +1.2% | 6.07G | 0.58 | 0.59 |
+| `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | 11.447G | 11.537G | +0.8% | 24.318G | 0.47 | 0.47 |
+| `22821-round-concave-edge-ends-on-split-cove#2` | 0.839G | 0.867G | +3.2% | 1.903G | 0.44 | 0.46 |
+| `report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3` | 3.323G | 3.448G | +3.8% | 9.6G | 0.35 | 0.36 |
+| `16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12` | 1.776G | 1.874G | +5.5% | 6.08G | 0.29 | 0.31 |
+| `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3` | 2.957G | 3.082G | +4.2% | 13.234G | 0.22 | 0.23 |
+| `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12` | 3.311G | 3.430G | +3.6% | 16.6G | 0.20 | 0.21 |
+| `851-fillet-top-front-and-arc#3` | 1.477G | 1.537G | +4.0% | 11.291G | 0.13 | 0.14 |
+| `4369-fillet-boss-base-arc-running-out-at-outer-wall#3` | 2.269G | 2.369G | +4.4% | 28.034G | 0.08 | 0.08 |
+
+Ten rows cost more than 1.5 times the pin. All ten did on main, and no row crosses that line by this change. The added cost is the readings in the march (a step evaluates its surfaces about 20 times, main's 22) and, more, the pcurves of degree 2 in the later pass: their boxes (`scx_curve::hull`) and their coefficients in the volume.
+
+Four rows refused on both sides cost more: `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` 1.010G to 1.052G (+4.2%), and `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base (`-solver-residues#5`) 3.242G to 3.300G (+1.8%), 1.944G to 1.983G (+2.0%) and 3.558G to 3.603G (+1.3%). Their ribs are marched before the refusal. PF791's branch reports that it refuses the last three sooner; not measured here.
+
+**Sampled.** No new site and no new kind. `Owed::RibTrace` (marched ribs, insert continuations, marched mitres) and `Owed::RibTangentEnd` are as listed in `05-status.md`, which gains the rows above. Proof owed: a bound of the pcurves against the cut over each whole step. Pin methods: `srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs`) and `tangent_end_rib_with` (`tangent_end_rib.rs`), both sampled.
+
+**Tests.** The pin has no PR here, so none is ported. Added:
+- scx-blend `rails_cross` `the_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow`: the peg's concave arc alone at r2 and r3, the full import check clean, every rib within its record at 129 places a step, and the same for a turned, a mirrored and a scaled copy. It fails on main, 1.51e-5 past the record.
+- scx-blend `rib_march`: `a_marched_ribs_pcurves_follow_it` and `a_steps_largest_difference_is_read_between_its_readings`.
+
+None removed.
+
+**Checks.** fmt; clippy `-D warnings` on scx-num and scx-blend, every target; `cargo xtask lint`; `sampled-ledger --check`; nextest on scx-blend: 474 passed; the fillets and blend_replay groups, whole.
+
+**Not explained by this.** `report-peg-front-curvature-round-r2#3` is 1.7e-4 off in volume (PF888). Its one sampled rib comes from `from_tangent_end` with the same record (9.96e-7) and gap (6.20e-7) as on main, so this change neither causes nor removes that.
+
+**Follow-up row.**
+
+| Row | What is left |
+|---|---|
+| PF857 | `from_tangent_end` turns away an exact torus's rib: it asks that the rib's ends lie on the domain's two sides, and the torus's box reaches it padded (0.1875 to 0.5625 for rails at 0.25 and 0.5), so the rib is marched. The pin's test is the same but on the surface's own domain: `tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs:705`), its `across` on `natural_uv_domain_with_nurb`, else `ENDS_NOT_ON_RAILS` |
