@@ -6,7 +6,9 @@ use core::convert::Infallible;
 use scx_algo::krawczyk::{
     Invert, contraction, krawczyk_region, newton, plus_c_times, start_minus_y,
 };
+use scx_curve::Curve;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
@@ -381,11 +383,11 @@ pub(super) struct Over {
 
 /// The station's system over `ts` (an interval of spine parameters) about `x`, the feet's
 /// parameters at a point of `ts` (a station's): Krawczyk's test with the spine enclosed
-/// over `ts`, each support's patch homed at `x`. `None` where the test fails, or where a
-/// NURBS support's knot line meets the box (the home piece's polynomial would be read past
-/// its end).
-pub(super) fn over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
-    over_met(blend, ts, x).ok()
+/// over `ts`, at a point that of the piece on `side` ([`spine_over`]), each support's patch
+/// homed at `x`. `None` where the test fails, or where a NURBS support's knot line meets the
+/// box (the home piece's polynomial would be read past its end).
+pub(super) fn over(blend: &Blend, ts: Ivl, side: Approach, x: [f64; 4]) -> Option<Over> {
+    over_met(blend, ts, side, x).ok()
 }
 
 /// Why [`over_met`] or [`over_box_met`] found no box: the cause a refusal names (research
@@ -401,8 +403,8 @@ pub(super) enum Miss {
 /// [`over`], naming why it failed: [`Miss::KnotLine`] where a box the test tried met a
 /// NURBS support's interior knot line (the test ends there, as on any box its system has
 /// no enclosure for).
-pub(super) fn over_met(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Result<Over, Miss> {
-    let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
+pub(super) fn over_met(blend: &Blend, ts: Ivl, side: Approach, x: [f64; 4]) -> Result<Over, Miss> {
+    let value = system_over(blend, ts, side, x).ok_or(Miss::NoBox)?;
     let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
@@ -462,14 +464,34 @@ fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
 /// box left a support's home piece.
 type Tried = Result<Option<Value<Ivl>>, Miss>;
 
+/// The spine's point and first `N` derivatives over `ts`: over an interval, those of every
+/// piece it meets; at a point, the piece's on `side` (a NURBS spine's derivatives may jump at
+/// a knot).
+pub(super) fn spine_over<const N: usize>(
+    spine: &Curve,
+    ts: Ivl,
+    side: Approach,
+) -> CurveJet<N, Ivl> {
+    if ts.lo == ts.hi {
+        spine.jet_over::<Ivl, N>(ts, side)
+    } else {
+        spine.enclose_derivs_over::<N>(ts)
+    }
+}
+
 /// The station's system over `ts` about `x`, each support's patch homed at `x`: the
 /// function [`over`] proves on, for [`over_box`] and [`contraction_over`].
-fn system_over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
+fn system_over(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    x: [f64; 4],
+) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
-    let si = blend.spine().enclose_derivs_over::<1>(ts);
+    let si = spine_over::<1>(blend.spine(), ts, side);
     let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
     let di = pick1(&si.d);
     let [h1, h2] = uvs(x);
@@ -511,7 +533,7 @@ pub(super) fn gap_along(
     d: [Ivl; 4],
     steps: Ivl,
 ) -> Result<f64, Miss> {
-    let value = system_over(blend, ts, home).ok_or(Miss::NoBox)?;
+    let value = system_over(blend, ts, Approach::Above, home).ok_or(Miss::NoBox)?;
     let [c1, c2] = value(mid)?.ok_or(Miss::NoBox)?.centres;
     let columns = value(y)?.ok_or(Miss::NoBox)?.columns;
     let zero = Ivl::from(0.0);
@@ -570,7 +592,7 @@ pub(super) fn over_box_met(
     x: [f64; 4],
     radius: [f64; 4],
 ) -> Result<Over, Miss> {
-    let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
+    let value = system_over(blend, ts, Approach::Above, x).ok_or(Miss::NoBox)?;
     let at_x = value(x.map(Ivl::from))?.ok_or(Miss::NoBox)?;
     let c_inv = point_columns(Some(&at_x))
         .and_then(|c| c.inverse_of_columns())
@@ -632,7 +654,9 @@ fn centred_start(
     let mid = x.map(Ivl::from);
     let wide = start_minus_y(mid, c_inv, &wide);
     let tm = ts.mid();
-    let at_mid = system_over(blend, Ivl::from(tm), x)?(mid).ok()??.f;
+    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x)?(mid)
+        .ok()??
+        .f;
     let slope = super::net::system_slope(blend, ts, x)?;
     let dt = ts - Ivl::from(tm);
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
@@ -660,7 +684,7 @@ pub(super) fn contraction_over(
     x: [f64; 4],
     radius: [f64; 4],
 ) -> Result<[f64; 2], Miss> {
-    let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
+    let value = system_over(blend, ts, Approach::Above, x).ok_or(Miss::NoBox)?;
     let at_x = value(x.map(Ivl::from))?;
     let scales = at_x.as_ref().and_then(|v| foot_scales(&v.columns));
     let c_inv = point_columns(at_x.as_ref())

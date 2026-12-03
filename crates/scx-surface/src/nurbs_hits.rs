@@ -14,6 +14,10 @@
 //!   answers it by the stretches of the curve that lie on the surface
 //!   ([`Search::coincident_ranges`]: the pin's `coincident_drop`, sampled, owing
 //!   [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange); 80 `BO23m`).
+//! - **In a flat patch.** A line in the plane of a patch whose net is flat within `tol` is
+//!   answered by the places it passes the patch's sides in that plane ([`flat::along_flat_patch`]),
+//!   before any search: the boxes below would follow it down to the floor where it crosses a
+//!   side and end undecided there (research 88 `N1a`).
 //! - **Cull.** Each patch's certified hull ([`Surface::hulls`]) grown by `tol` is a box; the
 //!   patches form a balanced tree of them, and a node the curve's slab (a line's `t` range
 //!   through the box, a conic's interval box over its range, a NURBS curve's Bézier pieces'
@@ -30,8 +34,10 @@
 //!   meets the surface transversally there, and Krawczyk's test on `F` over the box grown by
 //!   an eighth (as `scx-ssi`'s general solve) drops it, proves one crossing in it (refined by
 //!   Newton and a tight Krawczyk box), or leaves it open.
-//! - **Grazing.** Where `g` holds 0 the box is tested for the foot of the curve point on the
-//!   patch, before the box's size is checked against the floor: `G = ((S - C) . S_u,
+//! - **Grazing.** Where `g` holds 0 the box is dropped when `F` along the patch's normal at its
+//!   middle is farther than `tol` from 0 ([`Search::clear_of`]: a curve beside a bent patch).
+//!   Any other is tested for the foot of the curve point on the patch, before the box's size is
+//!   checked against the floor: `G = ((S - C) . S_u,
 //!   (S - C) . S_v) = 0` by Krawczyk over `Y` for every `t` in `T` at once, where `Y` is
 //!   first a box about the Newton foot of the curve's middle point (hulled with the box's
 //!   `U x V`) and then `U x V` grown by an eighth, and the proved box is re-proved over its own
@@ -103,6 +109,8 @@ use crate::hull::Hulls;
 use crate::intersect::{Contact, CurveSurfaceHit};
 use crate::nurbs_invert;
 use crate::surface::{Surface, nurbs_normal};
+
+mod flat;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
@@ -272,6 +280,9 @@ fn intersect_core(
     };
     if along_linear_boundary(c, ce, n, &clip, tol) {
         return Ok((vec![CurveSurfaceHit::Overlap { t: *ce }], false));
+    }
+    if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
+        return Ok((hits, false));
     }
     let Some(hulls) = s.hulls() else {
         return Err(SurfaceError::Undecided { t: ce.mid() });
@@ -1075,6 +1086,32 @@ impl<'a> Search<'a> {
         })
     }
 
+    /// Whether the curve is proved farther than `tol` from the patch over `x`, `e` the system
+    /// there: `F . m` by its mean-value form, `m` the patch's normal at the middle, is past
+    /// `tol |m|`. The patch moves across `m` only to second order, so a curve that runs beside
+    /// a bent patch is clear in boxes far wider than `F` shows along the axes.
+    /// The middle is evaluated only where `F`'s enclosure, already in `e`, says it can be.
+    fn clear_of(&self, job: &Job, x: &[Ivl; 3], e: &Enclosed) -> bool {
+        let mid = x.map(Ivl::mid);
+        let [su, sv, _] = e.columns;
+        let m = cross(su.map(|c| c.mid().into()), sv.map(|c| c.mid().into()))
+            .map(|c| Ivl::from(c.mid()));
+        let moves = e
+            .columns
+            .iter()
+            .zip(x.iter().zip(mid))
+            .fold(Ivl::from(0.0), |sum, (&c, (&x, mid))| {
+                sum + dot(c, m) * (x - Ivl::from(mid))
+            });
+        let far = (Ivl::from(self.tol) * dot(m, m).sqrt()).hi;
+        // The enclosure's middle is `F` at the box's only to second order, hence the half.
+        if dot(e.f.map(|f| f.mid().into()), m).mag() <= 0.5 * moves.mag() + far {
+            return false;
+        }
+        self.system(job, &mid.map(Ivl::from))
+            .is_some_and(|at| (dot(at.f, m) + moves).mig() > far)
+    }
+
     /// Krawczyk's test on `F` over `x`, refined to a tight box where it proves a root.
     fn test_f(&self, job: &Job, x: &[Ivl; 3]) -> Test<3> {
         let m = x.map(Ivl::mid);
@@ -1351,6 +1388,8 @@ impl<'a> Search<'a> {
                     }
                     Test::Open => {}
                 }
+            } else if self.clear_of(job, &x, &e) {
+                continue;
             } else {
                 let found = self
                     .foot_boxes(job, &x)

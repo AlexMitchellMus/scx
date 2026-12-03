@@ -348,3 +348,184 @@ fn nodes_are_refused_where_they_lie() {
         }
     }
 }
+
+/// A wall tangent to the cylinder r 10 about z along the line x = 10, y = 0 inside its
+/// patch, moved along x by `dx`: the parabola `x = 10 + bend y^2` extruded along z, over
+/// `y = -3 + width u - 1.3 v` and `z = 20 v`, so the line is slanted in uv and on no square's
+/// edge. Three pieces along v, the middle one touching no rim. The control points are the
+/// polar form of `y^2`.
+fn wall(bend: f64, width: f64, dx: f64) -> Nb {
+    wall_by(bend, width, |_| dx)
+}
+
+/// [`wall`] moved along x by a quadratic in v, `dx` its polar form.
+fn wall_by(bend: f64, width: f64, dx: impl Fn([f64; 2]) -> f64) -> Nb {
+    let y = |u: f64, v: f64| -3.0 + width * u - 1.3 * v;
+    let (s, t) = (1.0 / 3.0, 2.0 / 3.0);
+    let knots = |inner: &[f64]| {
+        let k = [&[0.0; 3][..], inner, &[1.0; 3][..]].concat();
+        scx_nurbs::KnotVector::new(2, k).unwrap()
+    };
+    let along = [[0.0, 0.0], [0.0, s], [s, t], [t, 1.0], [1.0, 1.0]];
+    let points = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+        .iter()
+        .flat_map(|&[a, b]| {
+            along.map(|[c, d]| {
+                let square = 0.5 * (y(a, c) * y(b, d) + y(a, d) * y(b, c));
+                let (u, v) = (0.5 * (a + b), 0.5 * (c + d));
+                [10.0 + dx([c, d]) + bend * square, y(u, v), 20.0 * v]
+            })
+        })
+        .collect();
+    let net = scx_nurbs_surface::Net::new(3, 5, points).unwrap();
+    let n = scx_nurbs_surface::NurbsSurface::new(knots(&[]), knots(&[s, t]), net, None).unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// The wall outside the cylinder (`bend`, `width`).
+const OUTSIDE: (f64, f64) = (0.1, 7.1);
+
+/// The wall inside it.
+const INSIDE: (f64, f64) = (-0.1, 7.1);
+
+/// The wall inside it, wide enough to cross the whole cylinder again at y = 10, outside the
+/// window of [`bar`].
+const INSIDE_WIDE: (f64, f64) = (-0.1, 15.0);
+
+/// A flat wall.
+const FLAT: (f64, f64) = (0.0, 7.1);
+
+/// The cylinder the walls touch, one radian to each side of the line.
+fn bar() -> Side {
+    cylinder(
+        common::world(),
+        10.0,
+        Sense::Forward,
+        [-1.0, 1.0],
+        [-1.0, 21.0],
+    )
+}
+
+/// The branches of a wall and [`bar`], and the units they took.
+fn walled(name: &'static str, w: &Nb) -> (Result<Vec<Branch>, SsiError>, u64) {
+    let c = bar();
+    let (r, used) = ask(&(name, (&w.0, w.1), (&c.surface, c.extent)));
+    let r = r.map(|a| match a {
+        Answer::Traced(t) => {
+            assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+            t.branches
+        }
+        other @ Answer::Closed(_) => panic!("{name}: {other:?}"),
+    });
+    (r, used)
+}
+
+/// The one branch is a tangency on the line x = 10, y = 0.
+fn on_the_line(name: &str, r: &Result<Vec<Branch>, SsiError>) {
+    let Ok([b]) = r.as_deref() else {
+        panic!("{name}: {r:?}")
+    };
+    on_truth(name, b, |q: Point3| hypot(q.x - 10.0, q.y));
+    assert!((length(b) - 20.0).abs() <= 1e-6, "{name}: {}", length(b));
+}
+
+/// Two crossings along z, `y` to each side of the line.
+fn crosses_at(name: &str, r: &Result<Vec<Branch>, SsiError>, y: f64) {
+    let Ok([a, b]) = r.as_deref() else {
+        panic!("{name}: {r:?}")
+    };
+    let mut sides = [a, b].map(|b| {
+        assert_eq!(b.contact, Contact::Transversal, "{name}");
+        assert!((length(b) - 20.0).abs() <= 1e-4, "{name}: {}", length(b));
+        let vs = verts(b);
+        for q in &vs {
+            let d = (q.y.abs() - y).abs();
+            assert!(d <= 2.0 * TOL, "{name}: a vertex {d} from its line");
+        }
+        vs[0].y.signum()
+    });
+    sides.sort_by(f64::total_cmp);
+    assert_eq!(sides, [-1.0, 1.0], "{name}");
+}
+
+/// Walls touching a cylinder along a line inside their patches (row PF692): one tangent
+/// branch, on the line.
+#[test]
+fn a_wall_touches_a_cylinder_along_a_line() {
+    for (name, (bend, width)) in [("outside", OUTSIDE), ("inside", INSIDE), ("flat", FLAT)] {
+        on_the_line(name, &walled(name, &wall(bend, width, 0.0)).0);
+    }
+    // Row PF815: a net piece of the wide wall also crosses the whole cylinder, outside the
+    // cylinder's window, and the piece is refused for it. The truth is the same line.
+    let (r, _) = walled("wide", &wall(INSIDE_WIDE.0, INSIDE_WIDE.1, 0.0));
+    assert!(matches!(r, Err(SsiError::Unresolved { .. })), "{r:?}");
+}
+
+/// The wall moved five tolerances: clear of the cylinder it does not meet it, and pushed in
+/// it crosses it in two lines, neither a tangency.
+#[test]
+fn a_wall_moved_off_its_tangency_is_clear_or_crosses_twice() {
+    let out = 5.0 * TOL;
+    let (clear, _) = walled("clear", &wall(INSIDE_WIDE.0, INSIDE_WIDE.1, -out));
+    assert!(matches!(clear.as_deref(), Ok([])), "{clear:?}");
+    let (deep, _) = walled("deep", &wall(INSIDE_WIDE.0, INSIDE_WIDE.1, out));
+    // (10 + out - y^2 / 10)^2 + y^2 = 100, by the quadratic in y^2.
+    let (b, k) = (0.2 * (10.0 + out) - 1.0, out * (out + 20.0));
+    let y = (2.0 * k / (b + (b * b - 0.04 * k).sqrt())).sqrt();
+    crosses_at("deep", &deep, y);
+}
+
+/// A flat wall dipping into the cylinder by one depth: a contact just under the tolerance,
+/// and just over it two crossings 9.4e-3 apart, never a contact.
+#[test]
+fn a_dip_is_a_contact_only_within_the_tolerance() {
+    let dip = |k: f64| walled("dip", &wall(FLAT.0, FLAT.1, -k * TOL)).0;
+    on_the_line("under", &dip(0.99));
+    let just = dip(1.01);
+    assert!(
+        just.iter().flatten().all(|b| b.contact != Contact::Tangent),
+        "{just:?}"
+    );
+    let d = 1.1 * TOL;
+    crosses_at("over", &dip(1.1), (d * (20.0 - d)).sqrt());
+}
+
+/// A flat wall whose dip grows from nothing at both ends of the line, so its two crossings
+/// close there (row PF692): the trace follows them a long way and is refused at the ends,
+/// after 26,000 to 103,000 units. Within the tolerance the floors answer it early; past it
+/// they never do.
+#[test]
+fn a_dip_closing_at_its_ends_is_a_contact_found_early() {
+    // `4 v (1 - v)`, deepest 1 at the middle.
+    let dip = |k: f64| {
+        let bow = |[c, d]: [f64; 2]| -k * TOL * (2.0 * (c + d) - 4.0 * c * d);
+        walled("bow", &wall_by(FLAT.0, FLAT.1, bow))
+    };
+    for k in [0.01, 0.5, 0.99] {
+        let (r, used) = dip(k);
+        let Ok([b]) = r.as_deref() else {
+            panic!("{k}: {r:?}")
+        };
+        assert_eq!(b.contact, Contact::Tangent, "{k}");
+        assert!((length(b) - 20.0).abs() <= 1e-6, "{k}: {}", length(b));
+        // On both surfaces within the tolerance, and no further from the line than the
+        // crossings are at the deepest point.
+        let band = (20.0 * k * TOL).sqrt();
+        for q in verts(b) {
+            let v = q.z / 20.0;
+            let on_wall = (q.x - (10.0 - k * TOL * 4.0 * v * (1.0 - v))).abs();
+            let on_bar = (hypot(q.x, q.y) - 10.0).abs();
+            assert!(on_wall.max(on_bar) <= 1.01 * TOL, "{k}: {on_wall} {on_bar}");
+            assert!(q.y.abs() <= band, "{k}: {} from the line", q.y);
+        }
+        assert!(used <= 15_000, "{k}: {used} units");
+    }
+    for k in [1.01, 1.1, 2.0] {
+        let (r, _) = dip(k);
+        assert!(
+            r.iter().flatten().all(|b| b.contact != Contact::Tangent),
+            "{k}: {r:?}"
+        );
+    }
+}
