@@ -101,6 +101,7 @@ use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, corner_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
+use crate::touch::TouchError;
 use crate::trace::Kept;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
@@ -278,6 +279,18 @@ pub enum InsertError {
         vertex: VertexId,
         /// The two blended edges.
         edges: [EdgeId; 2],
+    },
+    /// The blends of two edges overlap on a face they share: their rails cross there, so each
+    /// takes a part of the face the other keeps (row `PF711`, the pin's
+    /// `NoRoomReason::BandsOverlap`). Blends whose rails only touch are built. Where the sizes
+    /// scale and smaller ones build, the answer is [`InsertError::TooLarge`] instead.
+    BandsCross {
+        /// The two blended edges.
+        edges: [EdgeId; 2],
+        /// The face they share.
+        face: FaceId,
+        /// A point the rails cross at.
+        at: Point3,
     },
     /// The pin's Mixed corner of rounds at `vertex` (row `PT15f`, pin #22151): a convex and
     /// a concave blend leave the vertex along one tangent on a common plane face that
@@ -497,6 +510,7 @@ impl InsertError {
         match self {
             Self::OtherDocument
             | Self::BreaksThrough(_)
+            | Self::BandsCross { .. }
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. } => ErrorKind::Refused,
@@ -550,6 +564,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
+            Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
@@ -643,6 +658,12 @@ impl fmt::Display for InsertError {
                 "the blends of two edges leave the vertex along one tangent, one convex \
                  and one concave: their rails cross before the corner, which is not built \
                  (research 80, BL35j)"
+            ),
+            Self::BandsCross { at, .. } => write!(
+                f,
+                "the blends of two edges overlap on the face they share: their rails cross at \
+                 ({}, {}, {}) mm",
+                at.x, at.y, at.z
             ),
             Self::MixedRounds { .. } => write!(
                 f,
@@ -1346,6 +1367,9 @@ fn blend_turned(
                 Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
                 None => Err(refit(body, asks, opts, cx, &choice.clone().given(), e)),
             }
+        }
+        Err(e @ InsertError::BandsCross { .. }) => {
+            Err(refit(body, asks, opts, cx, &choice.clone().given(), e))
         }
         done => done,
     }
@@ -3667,7 +3691,26 @@ impl Insert<'_> {
         all: &[Vec<BlendFace>],
         budget: &mut Budget,
     ) -> Result<Vec<Knot>, InsertError> {
-        let meetings = crate::touch::meetings(all, self.reach, budget)?;
+        let surface = |f| self.draft.face(f).map(|x| &x.record().surface);
+        let meetings =
+            crate::touch::meetings(all, surface, self.reach, budget).map_err(|e| match e {
+                TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                TouchError::Cross(x) => {
+                    let edge = |(chain, face): (usize, usize)| {
+                        all.get(chain)
+                            .and_then(|got| got.get(face))
+                            .map(BlendFace::edge)
+                    };
+                    match x.faces.map(edge) {
+                        [Some(a), Some(b)] => InsertError::BandsCross {
+                            edges: [a, b],
+                            face: x.support,
+                            at: x.point,
+                        },
+                        _ => InsertError::Full,
+                    }
+                }
+            })?;
         let mut knots = Vec::with_capacity(2 * meetings.len());
         for m in meetings {
             let rail = |at: &crate::touch::RailAt| {
