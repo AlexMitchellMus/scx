@@ -1,8 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! [`TessSpec`]: what a tessellation is asked to hold.
 
+use std::sync::Arc;
+
 use scx_num::fmath::cos;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::Point3;
 
 use crate::error::{TessError, TessRefusal};
 
@@ -29,9 +32,14 @@ use crate::error::{TessError, TessRefusal};
 ///   An aim, not a bound: a corner of the boundary sharper than the angle keeps it, and a
 ///   face that rounds leave short is named in [`crate::PlanStats::unshaped`]. With it,
 ///   planar faces are triangulated with inner points too. Without it nothing is shaped.
+/// - **Size field** ([`SizeField`], the pin's `size_at`). The longest side a segment or
+///   triangle may have at a point; where it asks for less than the edge length (or the edge
+///   length is not set), it is the longest side there, read at the middle of each edge
+///   segment and each triangle side. Never below the resolution's zone. Where it asks for
+///   nothing (`None`) nothing changes.
 ///
 /// There is no default: an invalid chord is refused, never replaced (the pin's 0.05 mm).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TessSpec {
     chord: Length,
     resolution: Resolution,
@@ -39,6 +47,7 @@ pub struct TessSpec {
     angle_floor: Option<Length>,
     edge_length: Option<Length>,
     min_angle: Option<f64>,
+    size_field: Option<SizeField>,
 }
 
 /// The smallest angle a shaped mesh aims for unless asked otherwise: 25°, in radians (the
@@ -66,6 +75,7 @@ impl TessSpec {
                 angle_floor: None,
                 edge_length: None,
                 min_angle: None,
+                size_field: None,
             })
         } else {
             Err(TessError::Refused(TessRefusal::Chord { value: chord.mm() }))
@@ -142,6 +152,29 @@ impl TessSpec {
         }
     }
 
+    /// The same, with the size field `field` (see the type's docs).
+    #[must_use]
+    pub fn with_size_field(self, field: SizeField) -> Self {
+        Self {
+            size_field: Some(field),
+            ..self
+        }
+    }
+
+    /// The size field, if one is set.
+    #[must_use]
+    pub const fn size_field(&self) -> Option<&SizeField> {
+        self.size_field.as_ref()
+    }
+
+    /// The size field with the zone it is read against.
+    pub(crate) fn ask(&self) -> Ask {
+        Ask {
+            field: self.size_field.clone(),
+            zone: self.resolution.zone().mm(),
+        }
+    }
+
     /// The smallest angle shaped to, in radians.
     #[must_use]
     pub const fn min_angle(&self) -> Option<f64> {
@@ -194,6 +227,77 @@ impl TessSpec {
                 body: body.zone().mm(),
             }))
         }
+    }
+}
+
+/// A spec's size field with its resolution's zone, as a face's rules read it.
+#[derive(Clone, Debug)]
+pub(crate) struct Ask {
+    field: Option<SizeField>,
+    zone: f64,
+}
+
+impl Ask {
+    /// The side asked at `p`, in mm; `None` for no field or no ask there.
+    pub(crate) fn at(&self, p: Point3) -> Option<f64> {
+        self.field.as_ref().and_then(|f| f.at(p, self.zone))
+    }
+
+    /// Whether `a` and `b`, a triangle side or segment, are longer than the field asks at
+    /// their middle (within `slack`, a relative room).
+    pub(crate) fn exceeded_by(&self, a: Point3, b: Point3, slack: f64) -> bool {
+        let d = b - a;
+        self.at(a + d * 0.5)
+            .is_some_and(|ask| d.length() > ask * (1.0 + slack))
+    }
+
+    /// Whether a side of the triangle `t` is longer than the field asks at its middle.
+    pub(crate) fn long_corners(&self, t: [Point3; 3], slack: f64) -> bool {
+        let [a, b, c] = t;
+        [(a, b), (b, c), (c, a)]
+            .iter()
+            .any(|&(p, q)| self.exceeded_by(p, q, slack))
+    }
+
+    /// Whether a field is set.
+    pub(crate) const fn is_set(&self) -> bool {
+        self.field.is_some()
+    }
+}
+
+/// A size function: the longest side asked at a point of space, in mm, or `None` where it
+/// asks for nothing (the pin's `size_at`, whose non-finite or non-positive value meant the
+/// same). Held by [`TessSpec::with_size_field`]; two fields are equal when they are the same
+/// function.
+#[derive(Clone)]
+pub struct SizeField(Arc<dyn Fn(Point3) -> Option<Length> + Send + Sync>);
+
+impl SizeField {
+    /// The field `f`, read from many threads.
+    #[must_use]
+    pub fn new(f: impl Fn(Point3) -> Option<Length> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    /// The side asked at `p`, in mm, at least `zone`; `None` for no ask (or one that is not
+    /// finite and above zero).
+    pub(crate) fn at(&self, p: Point3, zone: f64) -> Option<f64> {
+        (self.0)(p)
+            .map(Length::mm)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(|s| s.max(zone))
+    }
+}
+
+impl core::fmt::Debug for SizeField {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SizeField(..)")
+    }
+}
+
+impl PartialEq for SizeField {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 

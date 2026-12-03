@@ -8439,3 +8439,38 @@ Docs only. Rule R10 marked 197 open rows of `solidcore-tess` `not-ported -> PTnn
 | PT42a | Display levels of detail: one run of `scx_mesh::reduce` per descending target count, skipping a level not at least a fifth smaller, each level's error monotone and certified by `mesh_hausdorff` (or the cheaper `vertex_distances` for display), with the facet-order weld of `levels_from_indexed_facets` and the 50 million triangle cap | about 150 / 150 to 250 | 3: `make_levels`, `levels_from_indexed_facets`, `Collapser::level` | The viewport calls `simplify::levels`. Thin driver over existing code; the pin's optimal vertex placement is not part of it |
 
 **Not a port row.** The pin's structured-grid and Coons meshing for four-sided faces, the sag flips, and the pin's lenient fill of an unmeshable face are replaced or refused in scx's design; a Coons speed row would be opened only from a profile.
+
+
+## PT5d as built (12-03)
+
+**Scope.** The pin's mesh size function (`mesher/size.rs` `local`, read by `edges::sample_edge_sized` and `bisect_at`, by the seed lattice, the refinement bound and `shape`): five ledger rows, about 150 pin lines. In the pin it is a closure `size_at(p)` given to `mesh`, a value that is not finite and positive asking for nothing.
+
+**Built.**
+- `scx_tess::SizeField`, one typed field of `TessSpec`, set by `with_size_field` (no setters; `size_field()` reads it). It holds `Fn(Point3) -> Option<Length> + Send + Sync`: `None` is no ask, never a sentinel. A value that is not finite and above zero is no ask, and one below the resolution's zone is the zone (it cannot be asked finer than the document tells apart). Two fields are equal when they are the same function, so `TessSpec` is `Clone`, not `Copy`.
+- Edge sampling reads it at the middle of each segment: after the closed-form or enclosed counts, `edge::grade` halves, at the middle parameter, each segment longer than the field asks at its chord's middle (the pin's `bisect_at` from the counts, with the chord, angle and edge-length bounds the counts proved kept, since it only adds samples).
+- Faces read it as a bound on the triangles: a triangle with a side longer than the field asks at the side's middle fails its bound and takes a point at its centroid, with the chord bound unchanged. That is the pin's `LONG` rule of its refinement and shaping, and it runs before and after every shaping round (`curved::refine`). Cylinders, cones, spheres and tori (`curved::Rules::bound`), NURBS faces (`Grid::bound`) and planes (a planar face with a field set is triangulated with inner points as under `with_min_angle`; one with no field is as before).
+- The lattice reads it too: a NURBS face cuts a cell finer where the field asks less at its middle (`Grid::of`), and a round or ruled surface's row of seed points takes its angle step from the field at eight sampled points of the row (`Rules::narrowed`).
+- `with_edge_length` stays the constant case: both bounds apply, the smaller wins.
+
+**Left.** The seed rows' spacing across (in `v`) is the spec's, not the field's, and a planar face's seeds are only the bound's centroids: a field asking much less than the spec is met by the refinement rounds (at most 32 a face, then `Refinement`) rather than laid at once. PF565 tracks laying them at once (the pin's `mesh_seeds` gap per point). Sizes below the zone are the zone.
+
+**Tests.** New `scx-tess/tests/size_field.rs`, six tests with truths by hand: a 20 mm line asked at most 3, 2.5, 7 and 25 has 8, 8, 4 and 1 segments (halving 20, 10, 5, 2.5), and 1 unasked; a field that asks nothing, or only where no face is, gives the same mesh bit for bit as no field; the pin's `a_size_function_gives_shorter_sides_where_it_asks` (box 20 x 10 x 5, edge length 2, a ball of radius 3 on the top face asking 1: more triangles inside radius 2.5 than without, no side whose middle is inside the ball longer than 1, the mesh closed per the T13 oracle), shaped to 25 degrees as the pin's and unshaped; a cylinder (r 5, h 20) asked 4 and 2 has no triangle side longer, and a rim of at least 31.4 / ask segments; and the bumped NURBS block asked half its longest side has none longer and more triangles.
+
+**Cost.** `cpu_core/instructions/u`, one pinned core, best of 3, main `abb16372` against the tip. Meshes with no field (the check is one test of a flag per face, not per triangle; the faces' bound closure is the one main has):
+
+| Binary | main | tip |
+|---|---|---|
+| scx-tess lib tests | 309,946,687 | 309,951,427 |
+| `wire` | 58,119,823 | 58,136,008 |
+| `shape` | 6,508,697,608 | 6,511,786,261 |
+| `curved` | 44,969,322,764 | 44,977,008,641 |
+| `nurbs` | 72,998,331,234 | 72,970,517,257 |
+| `face` | 492,608,599 | 491,699,012 |
+| `truth` | 13,826,598,176 | 13,831,203,392 |
+| `plan` | 1,996,000,040 | 1,996,541,108 |
+| difftest `t_mesh` | 109,366,617,448 | 109,366,106,735 |
+| difftest `t_slice` | 202,445,247,819 | 202,457,476,042 |
+
+No cell is more than +0.11% (the one-million-instruction `tp_src_e`) or less than -0.19%. A first version tested the flag inside each bound and row and cost +0.2% to +0.8% on `curved`, `truth` and `shape`; choosing the closure once per face removed it.
+
+A mesh with a field, against the pin's `a_size_function_gives_shorter_sides_where_it_asks` (the same box, plain mesh and sized mesh, both shaped to 25 degrees): the pin's test 369.0M, scx's 37.4M (the pin's own test alone, `solidcore-tess` lib tests built beside it).

@@ -171,7 +171,7 @@ fn the_angle_floor_drops_only_facets_that_sag_below_it() {
     let d = Document::default();
     let angled = |c: f64, floor: Option<f64>| {
         let s = spec(c).with_angle(DISPLAY_ANGLE).unwrap();
-        floor.map_or(s, |f| s.with_angle_floor(mm(f)).unwrap())
+        floor.map_or_else(|| s.clone(), |f| s.clone().with_angle_floor(mm(f)).unwrap())
     };
     // A thin pin: its turn of 20 degrees sags 0.05 * (1 - cos 10) = 7.6e-4 mm.
     for (name, body) in [
