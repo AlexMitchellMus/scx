@@ -9209,7 +9209,7 @@ Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #2382
 | #22458 golden `boolean_distance_1.99e-05` | not ported; line in the test-gaps list |
 | #24029 `a_vertex_near_an_edge_end_inside_the_end_vertex_tolerance_unions` | ported; it accepts the typed `Unsupported(Pcurve)` refusal (PF606), else validates |
 
-The shelf test checks d = 0, 4.9e-6, 5e-6, 7e-6 and 9.9e-6 within the coincidence. It checks 1.000001e-5, 1.01e-5, 1.1e-5, 1.3169768e-5, 1.9e-5 and 2.01e-5 apart. Every case must be one proved solid, with its volume within 1e-9.
+The shelf test checks d = 0, 4.9e-6, 5e-6, 7e-6 and 9.9e-6 within the coincidence. It checks 1.000001e-5, 1.01e-5, 1.1e-5, 1.3169768e-5, 1.9e-5, 1.99e-5, 2e-5 and 2.01e-5 apart. Every case must be one proved solid, with its volume within 1e-9.
 
 **Cost** (`instructions:u`, release, one pinned core, best of 3). The op cost is the op run less the build-only run. The pin's op is measured the same way, with make_box and boolean at the pin.
 

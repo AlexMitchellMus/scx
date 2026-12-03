@@ -282,6 +282,8 @@ fn a_coplanar_pocket_with_a_narrow_gap_cuts_across_a_record_round_trip() {
 /// pocket: 15 faces, 3968 - 36 d). Past the resolution the shelf's top edge keeps a stub
 /// `d` long outside the pocket, which the face-face stage once took as running along the
 /// wall's rim (its samples stop short of the stub's far end) up to 8/7 of the resolution.
+/// The pin still mates the shelf at every `d` probed from 1.01e-5 to 2e-5 (volume 3968) and
+/// keeps the gap at 2.01e-5; the exact volume over all of it is `3968 - 36 d`, held here.
 /// `d = 1e-5` itself, the overhang a rounding past the resolution, is left out (PF605).
 #[test]
 fn a_shifted_shelf_joins_across_the_coincidence_window() {
@@ -298,6 +300,8 @@ fn a_shifted_shelf_joins_across_the_coincidence_window() {
         1.1e-5,
         1.316_976_8e-5,
         1.9e-5,
+        1.99e-5,
+        2.0e-5,
         2.01e-5,
     ];
     for (d, one) in within
