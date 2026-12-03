@@ -720,6 +720,11 @@ struct InverseSource<'a> {
     domain: [Extent1d; 2],
     /// The directions in which the face's uv closes on itself (its seam).
     closed: [bool; 2],
+    /// The surface's period in each direction it was proved closed in
+    /// ([`NurbsSurface::with_period`](scx_nurbs_surface::NurbsSurface::with_period)): there
+    /// each foot is taken into the domain to start from and moved by whole periods to the
+    /// copy nearest the walk's, so the uv runs on across the seam.
+    period: [Option<f64>; 2],
     over: Extent1d,
     breaks: Vec<f64>,
     /// The dense walk, every step under [`JUMP`].
@@ -742,7 +747,10 @@ impl<'a> InverseSource<'a> {
         stop: &'a Stop,
     ) -> Result<Self, PcurveFitError> {
         let domain = [domain.x_interval(), domain.y_interval()];
-        let closed = [0, 1].map(|k| closes(surface, domain, k, tol));
+        let d = surface.domain();
+        let period = [d.u.period(), d.v.period()];
+        let closed = [(0, period[0]), (1, period[1])]
+            .map(|(k, p)| p.is_some() || closes(surface, domain, k, tol));
         let breaks = match curve {
             Curve::Nurbs(n) => {
                 let (lo, hi) = (over.min(), over.max());
@@ -759,6 +767,7 @@ impl<'a> InverseSource<'a> {
             surface,
             domain,
             closed,
+            period,
             over,
             breaks,
             walk: Vec::new(),
@@ -787,13 +796,14 @@ impl<'a> InverseSource<'a> {
             return Err(PcurveFitError::ProceduralFace);
         };
         let budget = &mut lock(&self.budget);
-        let local = match near {
+        let start = near.map(|m| self.home(m));
+        let local = match start {
             Some(start) => local_foot(n, q, start, budget, self.stop)?,
             None => None,
         };
         let uv = match local {
             Some((uv, d)) if d <= self.tol => uv,
-            _ => invert(n, q, near, None, budget, self.stop)?.into_foot().at,
+            _ => invert(n, q, start, None, budget, self.stop)?.into_foot().at,
         };
         if !(uv.x.is_finite() && uv.y.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
@@ -801,8 +811,21 @@ impl<'a> InverseSource<'a> {
         Ok(near.map_or(uv, |near| self.seam_nearest(uv, near)))
     }
 
-    /// `uv` with each coordinate on a closed direction's seam moved to the seam's copy
-    /// nearest `near`.
+    /// `uv` taken by whole periods into the domain in each direction with a period.
+    fn home(&self, uv: Point2) -> Point2 {
+        let mut c = [uv.x, uv.y];
+        for ((x, d), p) in c.iter_mut().zip(&self.domain).zip(self.period) {
+            if let Some(p) = p
+                && !(d.min() <= *x && *x <= d.max())
+            {
+                *x = (d.min() + (*x - d.min()).rem_euclid(p)).clamp(d.min(), d.max());
+            }
+        }
+        Point2::new(c[0], c[1])
+    }
+
+    /// `uv` with each coordinate moved to its copy nearest `near`'s: by whole periods in a
+    /// direction with a period, and on a closed direction's seam to the seam's copy.
     fn seam_nearest(&self, uv: Point2, near: Point2) -> Point2 {
         let mut c = [uv.x, uv.y];
         let n = [near.x, near.y];
@@ -812,6 +835,10 @@ impl<'a> InverseSource<'a> {
             else {
                 continue;
             };
+            if let Some(Some(p)) = self.period.get(k) {
+                *x = nearest(*x, m, *p);
+                continue;
+            }
             let (a, b) = (d.min(), d.max());
             if closed && (*x == a || *x == b) {
                 *x = if (m - a).abs() <= (b - m).abs() { a } else { b };

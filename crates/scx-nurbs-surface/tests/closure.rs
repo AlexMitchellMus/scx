@@ -352,3 +352,69 @@ fn joins_of_curve_ends() {
     // The same end twice: C2.
     assert_eq!(join(&a, &a, JOIN_ANGLE_DEG), Some(Join::TOP));
 }
+
+// The proved period (88 `PT700c`): a cylinder's u ends are one circle, so it takes the
+// domain's length as its period there and evaluates past either end on the other copy; its
+// v ends are two circles, so it is refused there.
+
+#[test]
+fn a_cylinder_takes_its_period_round_its_axis_only() {
+    use scx_num::domain::ParamDomain;
+    use scx_nurbs_surface::NurbsSurfaceError;
+    let c = cylinder(2.0);
+    assert_eq!(c.period(ParamAxis::U), None);
+    let p = c.clone().with_period(ParamAxis::U).unwrap();
+    assert_eq!(p.period(ParamAxis::U), Some(1.0));
+    assert_eq!(
+        p.param_domain(ParamAxis::U),
+        ParamDomain::periodic(1.0, 0.0).unwrap()
+    );
+    assert!(matches!(
+        c.clone().with_period(ParamAxis::V),
+        Err(NurbsSurfaceError::NotClosed { axis: ParamAxis::V })
+    ));
+    let both = c.clone().with_periods();
+    assert_eq!(both.period(ParamAxis::U), Some(1.0));
+    assert_eq!(both.period(ParamAxis::V), None);
+    let open = plane(0.0, 1.0).with_periods();
+    assert_eq!(open.period(ParamAxis::U), None);
+    assert_eq!(open.period(ParamAxis::V), None);
+}
+
+#[test]
+fn past_an_end_the_periodic_cylinder_is_the_other_copy() {
+    use scx_nurbs::Approach::{Above, Below};
+    let p = cylinder(2.0).with_period(ParamAxis::U).unwrap();
+    let at = |u: f64, s| p.point([u, 0.5], [s, Above]).unwrap();
+    // Whole periods of a dyadic parameter are exact: the same bits as the base copy.
+    for (past, base) in [(1.25, 0.25), (-0.25, 0.75), (3.125, 0.125), (-1.875, 0.125)] {
+        assert_eq!(at(past, Above), at(base, Above), "{past}");
+    }
+    // An end approached from outside is read at the other end.
+    assert_eq!(at(0.0, Below), at(1.0, Below));
+    assert_eq!(at(1.0, Above), at(0.0, Above));
+    // On the circle of radius 2 everywhere (closed form).
+    for u in [-0.4, 1.1, 2.7] {
+        let q = at(u, Above);
+        assert!(
+            ((q[0] * q[0] + q[1] * q[1]).sqrt() - 2.0).abs() < 1e-14,
+            "{u}"
+        );
+    }
+}
+
+#[test]
+fn an_enclosure_across_the_cut_holds_both_sides() {
+    use scx_num::interval::Ivl;
+    use scx_nurbs::Approach::Above;
+    let p = cylinder(2.0).with_period(ParamAxis::U).unwrap();
+    let b = p.point_over([Ivl::new(0.9, 1.1), Ivl::from(0.5)], [Above, Above]);
+    for u in [0.9, 0.95, 1.0, 0.0, 0.05, 0.1] {
+        let q = p.point([u, 0.5], [Above, Above]).unwrap();
+        for k in 0..3 {
+            assert!(b[k].lo <= q[k] && q[k] <= b[k].hi, "{u} {k}");
+        }
+    }
+    // Both sides of angle 0: y of both signs.
+    assert!(b[1].lo < 0.0 && b[1].hi > 0.0, "{b:?}");
+}
