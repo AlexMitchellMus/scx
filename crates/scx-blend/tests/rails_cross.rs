@@ -24,17 +24,18 @@
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+use scx_testkit::relations::{Map, agree, maps, measure, moved};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -269,6 +270,71 @@ fn the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_o
         if d == 2.0 {
             let got = vol(&a);
             assert!((got - 9374.142833).abs() <= 4e-5, "volume {got}");
+        }
+    }
+}
+
+/// The body's largest distance between an edge's curve and one of its pcurves on its
+/// surface, at one parameter, less the edge's record (row `PF841`): at 4097 stations an edge,
+/// and how many sampled edges it read.
+fn past_record(b: &Brep) -> (f64, usize) {
+    let (mut worst, mut sampled) = (f64::NEG_INFINITY, 0);
+    for e in b.edges() {
+        let Some(Recorded {
+            basis: Basis::Sampled { .. },
+            acc,
+        }) = e.accuracy()
+        else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        sampled += 1;
+        for u in e.uses() {
+            let UseGeom::Pcurve { curve: on, .. } = u.geom() else {
+                continue;
+            };
+            for i in 0..=4096 {
+                let t = interval.min() + f64::from(i) / 4096.0 * interval.length();
+                let off = (curve.point(t) - u.face().surface().point(on.point(t))).length();
+                worst = worst.max(off - acc.length().mm());
+            }
+        }
+    }
+    (worst, sampled)
+}
+
+/// The concave arc rounded alone (row `PF841`; the fix is row `PF791`'s): the round fades out
+/// at the cusp on each side of the bar, so it ends in two ribs marched from a tangent end
+/// across its torus. A rib's curve runs evenly along its chords and the torus's parameters
+/// do not, so pcurves straight between the stations lay up to 2.1e-5 mm off the curve, past
+/// the edge's record and the checker's 1e-5. The bodies pass the check, in place and turned,
+/// mirrored and scaled, and no pcurve is further from its curve than the edge records.
+#[test]
+fn the_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
+    let body = peg();
+    let arc = edge_at(&body, Point3::new(32.0, 8.0, 10.0));
+    for r in [2.0, 3.0] {
+        let round = |x: &Brep, map: &Map| {
+            let ask = BlendAsk {
+                edges: vec![arc],
+                size: Size::Radius(mm(map.length(r))),
+                section: Section::Circle,
+            };
+            run(x, &[ask])
+                .map(|o| o.done.body)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let out = round(&body, &Map::IDENTITY).unwrap();
+        let (past, sampled) = past_record(&out);
+        assert!(sampled == 2 && past <= 1e-12, "r{r}: {past:e} of {sampled}");
+        let here = measure(&out).unwrap_or_else(|e| panic!("r{r}: {e}"));
+        for map in maps() {
+            let there = round(&moved(&body, &map).unwrap(), &map)
+                .and_then(|b| measure(&b))
+                .and_then(|m| agree(&here.mapped(&map), &m, map.rounding(&here), true));
+            assert_eq!(there, Ok(()), "r{r} {}", map.name);
         }
     }
 }

@@ -6,7 +6,10 @@
 //! point to its end point (its two-point surface intersection). This is that march in
 //! scx's terms: a predictor along `n_A x n_B`, a Newton corrector onto both surfaces in the
 //! plane across the step, and the step halved until the chord's middle stays within the
-//! tolerance of both surfaces and the tangent turns by less than [`TURN`]. It answers only
+//! tolerance of both surfaces and the tangent turns by less than [`TURN`]. The rib is the
+//! polyline through the states. Its pcurves are read at the polyline's own parameter, along
+//! which neither surface's parameters run evenly, so each step's is a parabola from the
+//! feet at the step's ends and its middle ([`middle_pole`]), held to the tolerance. It answers only
 //! where the certified cut (closed form, then [`scx_ssi::general::intersect`]) does not,
 //! and its rib is sampled, not proved: the caller records it as owed its certificate (the
 //! march's enclosure of each span, the step that lands on this path).
@@ -38,14 +41,26 @@ const LONG: f64 = 8.0;
 /// The most steps one march takes.
 const STEPS: u64 = 20_000;
 
-/// How many equal parts a closing chord onto a tangent end is checked at.
-const CLOSE: usize = 16;
+/// How many equal parts a step or a span is read at: a closing chord onto a tangent end, a
+/// span of a rib solved from one ([`from_tangent_end`]), and the quartic of a marched step
+/// ([`Pair::chord`]).
+const PARTS: u32 = 32;
+
+/// The room a reading at [`PARTS`] parts is given, since the largest distance is between the
+/// places read. Of the vectors of polynomials up to degree 5 that vanish at both ends, the
+/// worst found in a search reads 2.1 % low (0.9 % up to degree 4). It is no bound: a surface's
+/// own knot inside the span, or a difference of higher order, is not covered.
+const ROOM: f64 = 1.0 + 1.0 / 32.0;
 
 /// The share of the tolerance a chord toward a tangent end may sag. The face the rib
 /// bounds thins to nothing at that end, so the area it loses is the sag along the whole
 /// rib, not a band at the tolerance; at the full tolerance a closed shoulder's volume
 /// (`12060-round-closed-shoulder-at-tangent-seam`, truth to 1e-5 mm^3) missed by 3.3e-5.
 const TANGENT_SAG: f64 = 0.1;
+
+/// Where along a step its pcurves are read, as `y` in `[-1, 1]`: halfway, and where a parabola
+/// through a cubic's ends and middle is furthest from it (`y^2 = 1/3`).
+const READ: [f64; 3] = [-0.577_350_269_189_625_8, 0.0, 0.577_350_269_189_625_8];
 
 /// Why a march gave no rib.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +92,11 @@ pub(crate) struct Marched {
     pub(crate) curve: Curve,
     pub(crate) over: Extent1d,
     pub(crate) on: [Curve2; 2],
-    /// The largest sampled distance of the polyline from either surface, in mm.
+    /// The largest sampled distance of the curve from either pcurve on its surface at the same
+    /// parameter, and so from both surfaces, and of the curve from the cut, in mm. A chord
+    /// closing on a tangent end is read against the surfaces alone: beside that end points on
+    /// both to the tolerance are far from where they cross (what
+    /// [`RibTangentEnd`](scx_num::cert::Owed::RibTangentEnd) owes there).
     pub(crate) gap: f64,
     /// Whether one end is a tangent end, closed by a chord (row `BL7s`).
     pub(crate) tangent_end: bool,
@@ -229,16 +248,115 @@ impl Pair<'_> {
         Some(if d.dot(along) < 0.0 { d * -1.0 } else { d })
     }
 
-    /// Whether the chord from `s0` to `s1` stays within the tolerance of both surfaces at
-    /// its middle, returning that distance.
-    fn chord_ok(&self, s0: &State, s1: &State, t: Vec3) -> Option<f64> {
+    /// The chord from `s0` to `s1` with its pcurves' middles on the cut there. `None` where
+    /// the chord's sag from the cut at its middle, or a pcurve's distance from the chord, on
+    /// its surface, is over the tolerance ([`largest`], from three readings).
+    fn chord(&self, s0: &State, s1: &State, t: Vec3) -> Option<Chord> {
         let mid = s0.p.midpoint(s1.p);
         let guess = [s0.uv[0].midpoint(s1.uv[0]), s0.uv[1].midpoint(s1.uv[1])];
         let c = s1.p - s0.p;
         let across = if c.length() > 0.0 { c } else { t };
         let m = self.correct(guess, mid, across)?;
-        let dev = (m.p - mid).length();
-        (dev <= self.tol).then_some(dev)
+        let sag = (m.p - mid).length();
+        let mut gap = sag;
+        for (k, ((a, b), on)) in s0.uv.iter().zip(&s1.uv).zip(&m.uv).enumerate() {
+            let pole = middle_pole(*a, *on, *b);
+            let off = |y: f64| {
+                let f = 0.5 * (1.0 + y);
+                let (wa, wm, wb) = ((1.0 - f) * (1.0 - f), 2.0 * f * (1.0 - f), f * f);
+                let uv = Point2::new(
+                    wa * a.x + wm * pole.x + wb * b.x,
+                    wa * a.y + wm * pole.y + wb * b.y,
+                );
+                Some(self.eval(k, uv)?.p - s0.p.lerp(s1.p, f))
+            };
+            let [before, half, after] = READ;
+            gap = gap.max(largest([off(before)?, off(half)?, off(after)?]));
+        }
+        (sag <= self.tol && gap <= self.tol).then_some(Chord { sag, gap, on: m.uv })
+    }
+
+    /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
+    /// the same parameter: the largest of the readings at its [`PARTS`] parts, with [`ROOM`].
+    /// `None` where a curve or a surface has no value there.
+    fn apart(
+        &self,
+        curve: &NurbsCurve<3>,
+        on: [&NurbsCurve<2>; 2],
+        over: (f64, f64),
+    ) -> Option<f64> {
+        let mut gap: f64 = 0.0;
+        for i in 1..PARTS {
+            let t = over.0 + (over.1 - over.0) * (f64::from(i) / f64::from(PARTS));
+            let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+            for (k, c) in on.iter().enumerate() {
+                let [u, v] = c.point(t, Approach::Above).ok()?;
+                let off = self.eval(k, Point2::new(u, v))?.p - Point3::new(x, y, z);
+                gap = gap.max(off.length());
+            }
+        }
+        Some(gap * ROOM)
+    }
+}
+
+/// The largest length over a step of the difference that is nothing at its ends and `d` at
+/// [`READ`]: of the one quartic through those five, `(1 - y^2) (a + b y + c y^2)`, read at
+/// [`PARTS`] parts with [`ROOM`]. The readings alone are no such figure: where a step's sag and
+/// its cubic error lie along one line, the largest is 14 % over the largest of the three.
+fn largest(d: [Vec3; 3]) -> f64 {
+    let [before, half, after] = d;
+    let (before, after) = (before * 1.5, after * 1.5);
+    let b = (after - before) * (0.5 * 3.0_f64.sqrt());
+    let c = ((after + before) * 0.5 - half) * 3.0;
+    let mut most: f64 = 0.0;
+    for i in 1..PARTS {
+        let y = 2.0 * f64::from(i) / f64::from(PARTS) - 1.0;
+        let v = (half + (b + c * y) * y) * (1.0 - y * y);
+        most = most.max(v.dot(v));
+    }
+    most.sqrt() * ROOM
+}
+
+/// The middle control point of a step's parabola from `a` to `b`: through `m` halfway, held to
+/// the box of the three feet. So the pcurve runs no further than they do: a rib that comes
+/// in along its rail (a curvature-continuous round's) would else pass the end face's side.
+fn middle_pole(a: Point2, m: Point2, b: Point2) -> Point2 {
+    let held =
+        |a: f64, m: f64, b: f64| (2.0 * m - 0.5 * (a + b)).clamp(a.min(m).min(b), a.max(m).max(b));
+    Point2::new(held(a.x, m.x, b.x), held(a.y, m.y, b.y))
+}
+
+/// One step's chord ([`Pair::chord`]).
+#[derive(Debug, Clone, Copy)]
+struct Chord {
+    /// The space chord's distance from the cut at its middle.
+    sag: f64,
+    /// The largest of that and of the pcurves' distances from the chord.
+    gap: f64,
+    /// The feet at its middle.
+    on: [Point2; 2],
+}
+
+/// A march's answer: the states in order, each step's feet at its middle, and the largest
+/// sampled distance between the rib's curves and from the cut.
+struct Rib {
+    states: Vec<State>,
+    middles: Vec<[Point2; 2]>,
+    gap: f64,
+}
+
+impl Rib {
+    fn push(&mut self, to: State, middle: [Point2; 2], gap: f64) {
+        self.states.push(to);
+        self.middles.push(middle);
+        self.gap = self.gap.max(gap);
+    }
+
+    /// The same rib from its other end.
+    fn reversed(mut self) -> Self {
+        self.states.reverse();
+        self.middles.reverse();
+        self
     }
 }
 
@@ -284,8 +402,8 @@ pub(crate) fn between(
             if !((first.p - p0).length() <= reach && (last.p - p1).length() <= reach) {
                 return Err(Miss::Declined);
             }
-            let (states, gap) = march(&pair, first, last, false, len, budget, stop)?;
-            polyline(&states, gap, false).ok_or(Miss::Declined)
+            let rib = march(&pair, first, last, false, len, budget, stop)?;
+            polyline(&rib, false).ok_or(Miss::Declined)
         }
         (Some(t0), None) => {
             let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
@@ -293,8 +411,8 @@ pub(crate) fn between(
             if (first.p - p0).length() > reach {
                 return Err(Miss::Declined);
             }
-            let (states, gap) = march(&pair, first, last, true, len, budget, stop)?;
-            polyline(&states, gap, true).ok_or(Miss::Declined)
+            let rib = march(&pair, first, last, true, len, budget, stop)?;
+            polyline(&rib, true).ok_or(Miss::Declined)
         }
         (None, Some(t1)) => {
             let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
@@ -302,9 +420,8 @@ pub(crate) fn between(
             if (last.p - p1).length() > reach {
                 return Err(Miss::Declined);
             }
-            let (mut states, gap) = march(&pair, last, first, true, len, budget, stop)?;
-            states.reverse();
-            polyline(&states, gap, true).ok_or(Miss::Declined)
+            let rib = march(&pair, last, first, true, len, budget, stop)?;
+            polyline(&rib.reversed(), true).ok_or(Miss::Declined)
         }
         (None, None) => Err(Miss::Declined),
     }
@@ -326,8 +443,8 @@ const SECTION_STEPS: usize = 40;
 /// exact (`section_point`, Newton on the along parameter and `b`'s uv). The three curves
 /// (on `t` in `[0, 1]`: in space, on `a`, on `b`) interpolate the stations' points by
 /// cubics, the spans doubled from 8 to [`MAX_SPANS`] until each span's middle on each
-/// curve is within `tol` of the exact point there. The rib is sampled: those middles are
-/// its gap, not a proof.
+/// curve is within `tol` of the exact point there, and either pcurve at [`PARTS`] parts of the
+/// span of the one in space. The rib is sampled: those readings are its gap, not a proof.
 ///
 /// # Errors
 ///
@@ -493,7 +610,8 @@ pub(crate) fn from_tangent_end(
             ) else {
                 return Err(Miss::Declined);
             };
-            let d = (Point3::new(q3[0], q3[1], q3[2]) - exact)
+            let q3 = Point3::new(q3[0], q3[1], q3[2]);
+            let d = (q3 - exact)
                 .length()
                 .max((on_a.p - exact).length())
                 .max((on_b.p - exact).length());
@@ -501,6 +619,20 @@ pub(crate) fn from_tangent_end(
                 off = true;
                 break;
             }
+            gap = gap.max(d);
+        }
+        // and the pcurves against the curve in space all along
+        for w in ts.windows(2) {
+            if off {
+                break;
+            }
+            let [t0, t1] = w else {
+                return Err(Miss::Declined);
+            };
+            let d = pair
+                .apart(&c3, [&cf, &ce], (*t0, *t1))
+                .ok_or(Miss::Declined)?;
+            off = d.is_nan() || d > tol;
             gap = gap.max(d);
         }
         if off {
@@ -589,8 +721,8 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
 
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
 /// from `cur`'s parameters (so a periodic parameter does not wrap between them), both
-/// pcurves' straight runs must map within the tolerance of the chord at [`CLOSE`]
-/// stations, and the chord must leave `cur` within [`TURN`] of the march's tangent `t`.
+/// pcurves' straight runs must map within the tolerance of the chord at [`PARTS`]
+/// parts, with [`ROOM`], and the chord must leave `cur` within [`TURN`] of the march's tangent `t`.
 /// Returns the end with those feet and the largest distance.
 fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, f64)> {
     let c = last.p - cur.p;
@@ -606,13 +738,13 @@ fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, 
         p: last.p,
     };
     let mut gap: f64 = 0.0;
-    for i in 1..CLOSE {
-        let f = i as f64 / CLOSE as f64;
+    for i in 1..PARTS {
+        let f = f64::from(i) / f64::from(PARTS);
         let q = cur.p + c * f;
         for k in 0..2 {
             let (u0, u1) = (cur.uv.get(k)?, end.uv.get(k)?);
             let uv = Point2::new(u0.x + (u1.x - u0.x) * f, u0.y + (u1.y - u0.y) * f);
-            let off = (pair.eval(k, uv)?.p - q).length();
+            let off = (pair.eval(k, uv)?.p - q).length() * ROOM;
             if off.is_nan() || off > pair.tol {
                 return None;
             }
@@ -622,10 +754,9 @@ fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, 
     Some((end, gap))
 }
 
-/// The march from `first` to `last`, the rib's states in order and the largest sampled
-/// gap. With `tangent`, `last` is a tangent end: the march closes on it by a chord
-/// ([`close`]) where a step fails or comes within reach of it, rather than landing by the
-/// tangent there, which does not exist.
+/// The march from `first` to `last`. With `tangent`, `last` is a tangent end: the march
+/// closes on it by a chord ([`close`]) where a step fails or comes within reach of it, rather
+/// than landing by the tangent there, which does not exist.
 fn march(
     pair: &Pair<'_>,
     first: State,
@@ -634,27 +765,29 @@ fn march(
     len: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<State>, f64), Miss> {
+) -> Result<Rib, Miss> {
     let tol = pair.tol;
     let chord = last.p - first.p;
     let hmax = len / 8.0;
     let mut h = len / 32.0;
     let mut cur = first;
     let mut t = pair.tangent(&cur, chord).ok_or(Miss::Declined)?;
-    let mut states = vec![cur];
-    let mut gap: f64 = 0.0;
+    let mut rib = Rib {
+        states: vec![cur],
+        middles: Vec::new(),
+        gap: 0.0,
+    };
     let mut run = 0.0;
     loop {
         budget.charge(1)?;
         stop.check()?;
-        if states.len() as u64 > STEPS || run > LONG * len {
+        if rib.states.len() as u64 > STEPS || run > LONG * len {
             return Err(Miss::Declined);
         }
         let to_end = last.p - cur.p;
         if tangent && to_end.length() <= 1.5 * h {
             if let Some((end, dev)) = close(pair, &cur, &last, t) {
-                gap = gap.max(dev);
-                states.push(end);
+                rib.push(end, straight(&cur, &end), dev);
                 break;
             }
             // a tangent end is often where two branches of the cut cross: step short of
@@ -677,10 +810,9 @@ fn march(
             })();
             if t.dot(tl) > fmath::cos(TURN)
                 && let Some(end) = landed
-                && let Some(dev) = pair.chord_ok(&cur, &end, t)
+                && let Some(c) = pair.chord(&cur, &end, t)
             {
-                gap = gap.max(dev);
-                states.push(end);
+                rib.push(end, c.on, c.gap);
                 break;
             }
         }
@@ -697,16 +829,15 @@ fn march(
             if !(t.dot(tn) > fmath::cos(TURN) && step <= 2.0 * h && step > 0.25 * h) {
                 return None;
             }
-            let dev = pair.chord_ok(&cur, &st, t)?;
-            if tangent && dev > TANGENT_SAG * tol {
+            let c = pair.chord(&cur, &st, t)?;
+            if tangent && c.sag > TANGENT_SAG * tol {
                 return None;
             }
-            Some((st, tn, dev))
+            Some((st, tn, c))
         })();
-        if let Some((st, tn, dev)) = next {
-            gap = gap.max(dev);
+        if let Some((st, tn, c)) = next {
             run += (st.p - cur.p).length();
-            states.push(st);
+            rib.push(st, c.on, c.gap);
             cur = st;
             t = tn;
             h = (h * 1.5).min(hmax);
@@ -717,8 +848,7 @@ fn march(
                 && to_end.length() <= hmax
                 && let Some((end, dev)) = close(pair, &cur, &last, t)
             {
-                gap = gap.max(dev);
-                states.push(end);
+                rib.push(end, straight(&cur, &end), dev);
                 break;
             }
             h *= 0.5;
@@ -727,11 +857,18 @@ fn march(
             }
         }
     }
-    Ok((states, gap))
+    Ok(rib)
 }
 
-/// The degree-1 curve through the states' points, on chord length, and its pcurves.
-fn polyline(states: &[State], gap: f64, tangent_end: bool) -> Option<Marched> {
+/// The middles of a step whose pcurves run straight ([`close`]).
+fn straight(a: &State, b: &State) -> [Point2; 2] {
+    [a.uv[0].midpoint(b.uv[0]), a.uv[1].midpoint(b.uv[1])]
+}
+
+/// The degree-1 curve through the states' points, on chord length, and its pcurves, a
+/// parabola each step.
+fn polyline(rib: &Rib, tangent_end: bool) -> Option<Marched> {
+    let states = &rib.states;
     let mut s = Vec::with_capacity(states.len());
     let mut acc = 0.0;
     let mut prev: Option<Point3> = None;
@@ -748,20 +885,31 @@ fn polyline(states: &[State], gap: f64, tangent_end: bool) -> Option<Marched> {
     knots.push(*s.last()?);
     let k = KnotVector::new(1, knots).ok()?;
     let p3: Vec<[f64; 3]> = states.iter().map(|st| [st.p.x, st.p.y, st.p.z]).collect();
+    let (first, last) = (*s.first()?, *s.last()?);
+    let mut twice = vec![first];
+    twice.extend(s.iter().flat_map(|&x| [x, x]));
+    twice.push(last);
+    let k2 = KnotVector::new(2, twice).ok()?;
     let on = |i: usize| -> Option<Curve2> {
-        let pts: Vec<[f64; 2]> = states
-            .iter()
-            .map(|st| st.uv.get(i).map(|uv| [uv.x, uv.y]))
-            .collect::<Option<_>>()?;
-        let c = NurbsCurve::new(k.clone(), pts, None).ok()?;
+        let mut pts: Vec<[f64; 2]> = Vec::with_capacity(2 * states.len());
+        let (start, rest) = states.split_first()?;
+        let mut a = *start.uv.get(i)?;
+        pts.push([a.x, a.y]);
+        for (st, m) in rest.iter().zip(&rib.middles) {
+            let b = *st.uv.get(i)?;
+            let pole = middle_pole(a, *m.get(i)?, b);
+            pts.extend([[pole.x, pole.y], [b.x, b.y]]);
+            a = b;
+        }
+        let c = NurbsCurve::new(k2.clone(), pts, None).ok()?;
         Some(Curve2::Nurbs(Arc::new(c)))
     };
-    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(k.clone(), p3, None).ok()?));
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(k, p3, None).ok()?));
     Some(Marched {
         curve,
-        over: Extent1d::new(*s.first()?, *s.last()?)?,
+        over: Extent1d::new(first, last)?,
         on: [on(0)?, on(1)?],
-        gap,
+        gap: rib.gap,
         tangent_end,
     })
 }
@@ -820,7 +968,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_surface::{Cylinder, Plane};
+    use scx_surface::{Cylinder, Plane, Torus};
 
     const TOL: f64 = 5e-7;
 
@@ -898,14 +1046,89 @@ mod tests {
         assert!((Point3::new(first[0], first[1], first[2]) - at(-60.0)).length() <= 1e-9);
         assert!((Point3::new(last[0], last[1], last[2]) - at(60.0)).length() <= 1e-9);
         assert!(m.gap <= TOL);
-        // The pcurve on the cylinder reads the curve's own points.
+        // The pcurve on the cylinder, a parabola each step, reads the curve's own vertices.
         let Curve2::Nurbs(pa) = &m.on[0] else {
-            panic!("a polyline")
+            panic!("a spline")
         };
-        for (uv, p) in pa.points().iter().zip(pts) {
+        assert_eq!(pa.points().len(), 2 * pts.len() - 1);
+        for (uv, p) in pa.points().iter().step_by(2).zip(pts) {
             let q = a.point(Point2::new(uv[0], uv[1]));
             assert!((q - Point3::new(p[0], p[1], p[2])).length() <= 1e-9);
         }
+    }
+
+    /// Quartics that are nothing at both ends, read at [`READ`]: the figure is at least the
+    /// largest length over the step and at most [`ROOM`] times it, where the largest of the
+    /// three readings is up to 14 % under (row `PF841`).
+    #[test]
+    fn a_steps_largest_difference_is_read_between_its_readings() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.3, 0.8, -0.5));
+        let mut short: f64 = 0.0;
+        for k in [-2.0, -0.9, -0.35, 0.0, 0.35, 1.0, 4.0] {
+            for (b, c) in [(x * k, x * 0.0), (y * k, x * 0.2), (x * 0.4, y * k)] {
+                let at = |t: f64| (x + (b + c * t) * t) * (1.0 - t * t);
+                let most = (0..=20_000)
+                    .map(|i| at(f64::from(i) / 10_000.0 - 1.0).length())
+                    .fold(0.0, f64::max);
+                let read = largest(READ.map(at));
+                assert!(
+                    read >= most * (1.0 - 1e-12) && read <= most * ROOM * (1.0 + 1e-12),
+                    "{k}: {read} of {most}"
+                );
+                let three = READ.map(|t| at(t).length()).into_iter().fold(0.0, f64::max);
+                short = short.max(most / three);
+            }
+        }
+        assert!(short > 1.1, "{short}");
+    }
+
+    /// The plane `y = 2.5` cuts the torus of radii 3 and 1 in a spiric arc along which
+    /// neither angle runs evenly: a pcurve straight over a step leaves the space chord by
+    /// more than the chord leaves the cut. Read at one parameter, the edge's three curves stay
+    /// within the tolerance of each other, and within the recorded gap (row `PF791`).
+    #[test]
+    fn a_marched_ribs_pcurves_follow_it() {
+        let a = Surface::Torus(
+            Torus::new(
+                Frame::WORLD,
+                Length::from_mm(3.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let b = plane(Point3::new(0.0, 2.5, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let at = |v: f64| {
+            let rho = 3.0 + fmath::cos(v);
+            Point3::new((rho * rho - 6.25).sqrt(), 2.5, fmath::sin(v))
+        };
+        let ends = [feet(&a, &b, at(0.2)), feet(&a, &b, at(1.5))];
+        let m = between(
+            &a,
+            &b,
+            [None, None],
+            ends,
+            TOL,
+            1e-6,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let Curve::Nurbs(c) = &m.curve else {
+            panic!("a polyline")
+        };
+        let knots = c.knots();
+        let mut far: f64 = 0.0;
+        for w in knots.windows(2) {
+            for i in 0..=128 {
+                let t = w[0] + f64::from(i) / 128.0 * (w[1] - w[0]);
+                let p = m.curve.point(t);
+                for (s, on) in [&a, &b].into_iter().zip(&m.on) {
+                    far = far.max((s.point(on.point(t)) - p).length());
+                }
+            }
+        }
+        assert!(far <= m.gap + 1e-14 && m.gap <= TOL, "{far:e} {:e}", m.gap);
     }
 
     /// A cylinder of radius 1 across the y axis touching `x^2 + y^2 = 4` at `T = (2, 0, 0)`,

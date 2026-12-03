@@ -180,9 +180,13 @@ impl Basis {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owed {
     /// A rib (a cross-section curve between rails) marched between its two ends by the pin's
-    /// two-point surface intersection, each chord checked at its middle (row `BL7r`). Owed: a
-    /// certified bound of the traced rib from the exact intersection of the two surfaces (a
-    /// Krawczyk box per station and a span bound between them).
+    /// two-point surface intersection (`srf_srf_intersection_with_context`), each chord checked
+    /// at its middle (row `BL7r`) and its pcurves read against it at three places a step (row
+    /// `PF791`): the record is the largest of the quartic through those readings, with a
+    /// margin, a sampled figure and no bound. Owed: a certified bound of the traced rib from the
+    /// exact intersection of the two surfaces (a Krawczyk box per station and a span bound
+    /// between them), and over each whole step a bound of each pcurve, on its surface, from the
+    /// rib's curve at the same parameter.
     RibTrace,
     /// A round run over a wall whose overflow rim is not a line (the pin's
     /// `fillet_overflow`). Owed: a certified rim curve on the wall and its pcurve bound.
@@ -216,10 +220,12 @@ pub enum Owed {
     /// pin uses (`blend::fillet_section::certificate`) closes as it does in place.
     FarNetSpan,
     /// A rib traced by the pin's sampled stations up to a tangent end, where the round and
-    /// its end face touch (the pin's `tangent_end_rib`), and closed onto that end by a
-    /// chord (row `BL7s`). Owed: what [`Owed::RibTrace`] owes away from the end, and a
-    /// bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box
-    /// exists (the surfaces' normals agree there).
+    /// its end face touch (the pin's `tangent_end_rib_with`), and closed onto that end by a
+    /// chord (row `BL7s`) or solved outward from it. Its pcurves are read against its curve at
+    /// places along each step, with a margin (row `PF841`): no bound between them. Owed: what
+    /// [`Owed::RibTrace`] owes away from the end, the pcurves' bound over each whole step or
+    /// span included, and a bound of the closing piece `[0, t*]` next to the end, where no
+    /// Krawczyk box exists (the surfaces' normals agree there).
     RibTangentEnd,
     /// A point placed on a curved NURBS edge (degree 2 or more: a traced intersection, a
     /// lofted or swept rim) through its certified foot within coincidence (row `BO23k`): the
