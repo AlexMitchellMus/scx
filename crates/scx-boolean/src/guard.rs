@@ -37,7 +37,7 @@ use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, face_foot};
+use crate::geom::{Operands, Side, surface_foot};
 use scx_ssi::analytic::Contact;
 
 /// Units in the last place of a foot's coordinates that the offset between two feet may
@@ -206,15 +206,16 @@ fn lost_sliver(
     let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
         return Err(defect());
     };
-    let foot_a = face_foot(face_a, Side::A, at, budget, stop)?;
-    let foot_b = face_foot(face_b, Side::B, at, budget, stop)?;
+    // The surfaces' feet only: where they lie against their faces is not read.
+    let (uv_a, at_a, _) = surface_foot(face_a, Side::A, at, budget, stop)?;
+    let (uv_b, at_b, _) = surface_foot(face_b, Side::B, at, budget, stop)?;
     let normal = |face: scx_brep::Face<'_>, uv| {
         face.surface()
             .normal(uv, [Approach::Above; 2])
             .map(scx_num::math::UnitVec3::as_vec)
     };
     // No normal (a cone's apex): nothing to read, as stage 4 read nothing.
-    let (Some(na), Some(nb)) = (normal(face_a, foot_a.uv), normal(face_b, foot_b.uv)) else {
+    let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
         return Ok(false);
     };
     if let Asked::Lying(tangent) = asked {
@@ -228,14 +229,14 @@ fn lost_sliver(
                 .normal_curvature(uv, [Approach::Above; 2], tangent)
                 .map(|b| b.largest)
         };
-        let (Some(ka), Some(kb)) = (bend(face_a, foot_a.uv), bend(face_b, foot_b.uv)) else {
+        let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
             return Ok(false);
         };
         if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
             return Ok(false);
         }
     }
-    let s = (foot_b.point - foot_a.point).dot(na);
+    let s = (at_b - at_a).dot(na);
     // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
     // units in the last place of the coordinates the feet are written in. Not relative to
     // the distance from the origin, which read a lens 1e-6 thick a million out as rounding

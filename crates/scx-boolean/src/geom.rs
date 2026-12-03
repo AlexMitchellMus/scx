@@ -99,6 +99,24 @@ pub(crate) fn face_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFoot, BooleanError> {
+    let (uv, point, distance) = surface_foot(face, side, p, budget, stop)?;
+    Ok(FaceFoot {
+        uv,
+        point,
+        distance,
+        side: face.contains_uv(uv),
+    })
+}
+
+/// [`face_foot`] without where the uv lies against the face (its uv, point and distance),
+/// for a caller that reads only the surface there: the face's boundary is not read.
+pub(crate) fn surface_foot(
+    face: Face<'_>,
+    side: Side,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Point2, Point3, f64), BooleanError> {
     budget.charge(1)?;
     let operand = side.operand();
     let uv_box = face.uv_box().ok_or_else(|| {
@@ -112,12 +130,7 @@ pub(crate) fn face_foot(
         .invert(p, None, Some(&uv_box), budget, stop)
         .map_err(|e| BooleanError::of_surface(e, operand, face.id()))?
         .into_foot();
-    Ok(FaceFoot {
-        uv: foot.at,
-        point: foot.point,
-        distance: foot.distance,
-        side: face.contains_uv(foot.at),
-    })
+    Ok((foot.at, foot.point, foot.distance))
 }
 
 /// A point's foot on an edge, inside its interval ([`edge_foot`]).
