@@ -9578,25 +9578,30 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 
 **Reached.** blend_replay: `a_window_rim_round_runs_through_its_near_tangent_joins` (the pin's own tool, walls as scx's extrude makes them) is registered for all six `d`: `#d0` built truth, `#d0.002` to `#d0.2` built sampled `owed=MitreNet`. `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins` now runs all six `d` (was `#d0.02` only, `unsupported plan_trace_trace_undecided`): `#d0` built truth, the rest built sampled `owed=MitreNet`. No other blend_replay row moved.
 
-**Tests.** `extruded::tests`: `a_plane_across_the_sweep_cuts_the_generator_carried_along_it`, `the_plane_first_runs_the_cut_the_other_way`, `a_plane_past_the_sweep_meets_nothing_and_one_through_its_end_stays_general`, `a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion`. Pin tests: `nurb_of_an_extrusion_is_recognised` is covered by the ruled-net test; the pin has no unit test of the projection branch (goldens only, not portable: a recorded oracle harness), logged in test-gaps; the pin's parallel/coplanar tests cover branches not ported here (scx's `in_plane` and the general path).
+**Tests.** `extruded::tests`: `a_plane_across_the_sweep_cuts_the_generator_carried_along_it`, `the_plane_first_runs_the_cut_the_other_way`, `a_plane_past_the_sweep_meets_nothing_and_one_through_its_end_stays_general`, `a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion`; scx-blend `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused`. Pin tests: `nurb_of_an_extrusion_is_recognised` is covered by the ruled-net test; the pin has no unit test of the projection branch (goldens only, not portable: a recorded oracle harness), logged in test-gaps; the pin's parallel/coplanar tests cover branches not ported here (scx's `in_plane` and the general path).
 
-**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new. The cost of the built cases is open.
+**The march's steps.** Four faults, the first two of cost, the last two of answers:
+- *Units.* `RailKnot::rate`, which caps the march's step, came from an unweighted row-sum norm of the station system's contraction, so it depended on the supports' parameter units and steps were about 100 times too short. The norm is now scaled by each unknown's own speed (`contraction_over`, `feet_series`). A certified step over the tolerance is cut by the bound's own rate (a power of the aim over the bound), not halved.
+- *Repeated work.* A net's De Boor ratios are worked once per axis (`net/deboor.rs`), and the gap of a fitted pcurve on a plane is closed form (`fitted_pcurve_gap`).
+- *A failed long step read as the rail's end.* `march` took any failure to certify a span past the edge's end as the rail running out. A step longer than `CONTRACTION / rate` is now only a try: it is shortened down to that limit, and the last step, at the limit, is the one whose answer the march reads. Found by two 1207 calls.
+- *The body check's domain rule* (pf543d, its own branch): an overshoot past a surface's domain was measured by the larger speed. Each direction is now measured by its own, and the distance itself is tested (`near_domain` in scx-brep `check/geometry.rs`).
 
-**Cost** (`instructions:u`, one pinned core, best of 3, the run with the op minus the run that skips it on each side, checks off; scx at the merge of main fc0691ab2, pin at 08ddd4cd09 through `solidcore-ops`). **Over the bar.** The pin's window is 4.4 to 4.9 times the pin turned and 21.9 times at `d = 0`; the bar is 1.5.
+**Where the rail is bounded.** `Blend::span_by` (`blend/rail.rs`) runs Krawczyk's test over the whole span, checks that both end stations lie in the proved region, and bounds the deviation by the enclosed fourth coefficient plus the Hermite gap. The step's length is only its input, so a longer step cannot widen what is accepted as certified. Sampled spans (`rail_span_sampled`) enclose nothing, as before, and report `Sampled`.
+
+**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new. `d = 0` is over the cost bar: PF755.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, the run with the op minus the run that skips it on each side, checks off; scx at the merge of main 633a421e5, pin at 08ddd4cd09 through `solidcore-ops`). The bar is 1.5 times the pin.
 
 | `d` | Pin op | scx, the pin's window | | scx, two cubics (scx's own form, no pin counterpart) |
 |---|---|---|---|---|
-| 0 | 14.37G | 314.52G | 21.9x | 131.74G |
-| 0.002 | 14.98G | 73.62G | 4.9x | 35.12G |
-| 0.02 | 14.99G | 73.62G | 4.9x | 35.11G |
-| 0.05 | 15.99G | 73.60G | 4.6x | 35.14G |
-| 0.1 | 15.65G | 73.65G | 4.7x | 35.13G |
-| 0.2 | 16.62G | 73.65G | 4.4x | 35.11G |
+| 0 | 14.37G | 61.58G | 4.28x, over | 45.64G |
+| 0.002 | 14.98G | 6.12G | 0.41x | 4.85G |
+| 0.02 | 14.99G | 6.13G | 0.41x | 4.84G |
+| 0.05 | 15.99G | 6.35G | 0.40x | 4.83G |
+| 0.1 | 15.64G | 6.20G | 0.40x | 4.85G |
+| 0.2 | 16.62G | 6.34G | 0.38x | 4.84G |
 
-At `d = 0` a sampled profile (taken before the merge of fc0691ab2) puts 43% in `geom::within` (the certified pcurve gap, `gap::pcurve_edge_gap`) and 41% under `blend::net::system_series` (power series of the NURBS wall). Turned, about 65% is `system_series`, called from the trace's march and knots and the net.
-
-Against main fc0691ab2, the fillets, blend_replay and booleans corpora (957 cases): no case that keeps its status costs more than 0.5% over main. `two_cubics#d0.02` goes from unsupported at 22.68G to built at 41.56G (1.83x). `010-part-bezier-window` falls from 0.306G to 0.073G, `1195-text-cut-into-plate` from 3.353G to 0.913G, `391-deboss-text-on-flange` from 0.507G to 0.280G.
-
+Main refused `d = 0` of the pin's window after 48.3G, and all six two-cubics cases after about 21.5G each.
 
 ## LP1-NG11 as built (12-03)
 
