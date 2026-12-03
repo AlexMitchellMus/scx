@@ -155,10 +155,10 @@ empty or the owner accepts the named kinds.
 | `SurfaceClosure` | `scx-nurbs-surface/src/closure.rs:39` | none |
 | `SurfaceCover` | `scx-surface/src/cover/tests.rs:60`, `scx-surface/src/cover.rs:158` | none |
 | `SurfaceHealth` | `scx-surface/src/health/procedural.rs:49`, `scx-surface/src/health/tests.rs:63`, `scx-surface/src/health.rs:185` | none |
-| `TangentContact` | `scx-ssi/src/general/sampled.rs:79`, `scx-ssi/src/general/sampled.rs:544` | none |
+| `TangentContact` | `scx-ssi/src/general/sampled.rs:79`, `scx-ssi/src/general/sampled.rs:549` | none |
 | `ThreeTwoRib` | `scx-blend/src/mixed/three_two.rs:621` | 1: fillets_count: 1207-fillet-bar-top-edge-and-boss-arc-together#3 |
 | `TraceAtSeam` | `scx-blend/src/geom.rs:2863` | 7: fillets_count: 1213-round-end-circle-of-bent-tube#3, fillets_count: 15858-chamfer-spline-loft-larger-end-rim#4, fillets_count: 15858-round-circle-loft-larger-end-rim#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4, fillets_count: 15858-round-spline-loft-equal-sections-rim#4, fillets_count: 15858-round-spline-loft-larger-end-rim#4 |
 | `TraceContraction` | `scx-blend/src/geom.rs:2860` | 1: fillets_count: 14755-round-between-cone-and-plane-chamfers#0 |
-| `TracedSpan` | `scx-local/src/replace.rs:639`, `scx-ssi/src/general/sampled.rs:549` | 1: offset_replay_count: cone-side-broken-by-a-hole-shell-in-2-open-bottom |
+| `TracedSpan` | `scx-local/src/replace.rs:639`, `scx-ssi/src/general/sampled.rs:554` | 1: offset_replay_count: cone-side-broken-by-a-hole-shell-in-2-open-bottom |
 | `VertexGapCap` | `scx-local/src/replace/cap.rs:361` | 3: offset_replay_count: frustum-on-ledge-shell-in-0.5-open-end-and-lid, offset_replay_count: frustum-on-ledge-shell-in-1-open-end-and-lid, offset_replay_count: frustum-on-ledge-shell-in-2-open-end-and-lid |
 <!-- sampled-ledger:end -->
