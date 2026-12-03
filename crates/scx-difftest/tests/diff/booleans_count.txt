@@ -353,7 +353,7 @@ sweeps/96-sweep-rectangle-round-a-mitred-corner#2 built unchecked pin=unsupporte
 sweeps/96-sweep-rectangle-round-a-mitred-corner#5 built unchecked pin=unsupported
 sweeps/96-sweep-rectangle-round-a-mitred-corner#6 built truth pin=unsupported
 sweeps/968-loft-hollow-elbow-60deg-5sections#6 built truth+pin pin=built
-sweeps/968-loft-hollow-elbow-90deg-10sections#6 unsupported nurbs pin=built
+sweeps/968-loft-hollow-elbow-90deg-10sections#6 built truth+pin pin=built
 sweeps/cov-rib-in-plane-gusset-in-a-corner#6 built truth+pin pin=built
 sweeps/cov-web-normal-two-walls-reach-the-block#9 built truth+pin pin=built
 sweeps/cov-web-two-gussets-in-a-channel#9 built truth+pin pin=built
@@ -389,5 +389,5 @@ threads/3914-sketch-on-top-face-of-threaded-rounded-block#6 built truth+pin pin=
 threads/3952-modelled-thread-in-blind-hole-of-revolved-ring#6 built truth+pin pin=built
 threads/4149-internal-thread-below-counterbore-filleted-rim#6 built truth+pin pin=built
 threads/4191-box-joined-over-modelled-thread#6 built truth+pin pin=built
-threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 unsupported nurbs pin=built
+threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 built truth+pin pin=built
 threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6 built sampled owed=NurbsEdgeFoot pin=built
