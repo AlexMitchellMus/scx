@@ -79,6 +79,16 @@ pub enum Collapse {
     Apex,
 }
 
+impl fmt::Display for Collapse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Radius => "radius",
+            Self::Tube => "tube radius",
+            Self::Apex => "cone radius at its start",
+        })
+    }
+}
+
 /// Why a surface has no offset by a distance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -146,7 +156,7 @@ impl fmt::Display for OffsetError {
             Self::NotFinite { value } => write!(f, "offset distance {value} is not finite"),
             Self::Collapses { part, radius, at } => write!(
                 f,
-                "the offset's {part:?} would be {radius} (zero at a distance of {at})"
+                "the offset's {part} would be {radius} (zero at a distance of {at})"
             ),
             Self::Spindle { major, minor } => write!(
                 f,

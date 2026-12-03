@@ -536,15 +536,15 @@ impl PatchError {
 impl fmt::Display for PatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(r) => write!(f, "patch: refused: {r:?}"),
-            Self::Unsupported(u) => write!(f, "patch: unsupported: {u:?}"),
+            Self::Refused(_) => write!(f, "patch: refused: {}", self.name()),
+            Self::Unsupported(_) => write!(f, "patch: unsupported: {}", self.name()),
             Self::Compatible(e) => write!(f, "patch: the sides cannot be made compatible: {e}"),
             Self::Surface(e) => write!(f, "patch: the net is not a surface: {e}"),
             Self::Fit(e) => write!(f, "patch: a fit through the crossings failed: {e}"),
             Self::Certificate(e) => write!(f, "patch: certificate: {e}"),
             Self::Exhausted(e) => write!(f, "patch: {e}"),
             Self::Stopped => write!(f, "patch: stopped"),
-            Self::Make(e) => write!(f, "patch: {e:?}"),
+            Self::Make(e) => write!(f, "patch: {e}"),
             Self::Defect { why } => write!(f, "patch: internal defect: {why}"),
         }
     }

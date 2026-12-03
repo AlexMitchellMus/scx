@@ -343,7 +343,7 @@ impl fmt::Display for NetError {
             Self::Net(e) => write!(f, "the blend's net cannot be built: {e}"),
             Self::ContactNeedsExact { fit, order } => write!(
                 f,
-                "a {order:?} section holds its contact only with fit exact, not {}",
+                "a {order} section holds its contact only with fit exact, not {}",
                 fit.name()
             ),
             Self::Joint { t } => {

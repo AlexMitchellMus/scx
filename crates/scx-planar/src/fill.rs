@@ -147,6 +147,66 @@ pub enum FillSide {
     Second,
 }
 
+impl fmt::Display for FillInvalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EmptyWall => "a wall has no segment",
+            Self::NotLineOrArc => "a wall segment is not a line or an arc",
+            Self::NotFinite => {
+                "a wall segment, a point or an arc's radius, start or sweep is not usable"
+            }
+            Self::WallNotJoined => "a wall's segments do not join",
+            Self::BadDepthNormal => "the depth normal is not finite and non-zero",
+            Self::BadContour => "a contour height, overlap or depth is not finite and positive",
+            Self::BadDepth => "the depth is not finite and positive",
+            Self::ToesCoincide => "the two toes are at one point",
+            Self::WallTowardFace => "a wall does not run away from the face",
+            Self::NormalIntoChannel => "the depth normal points into the channel",
+            Self::NoDepth => "the channel has no depth below the deeper toe",
+            Self::DepthCutsOneWall => "the depth cuts one wall only",
+            Self::DepthAboveToe => "the depth lies above a toe",
+            Self::NoArea => "the section has no area",
+        })
+    }
+}
+
+impl fmt::Display for FillSide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Face => "the face",
+            Self::Second => "the second face",
+        })
+    }
+}
+
+impl fmt::Display for FillFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConcaveFaceCrossesWall { side, depth } => write!(
+                f,
+                "{side}, concave and {depth} deep, reaches the section's other sides"
+            ),
+            Self::ConcaveFaceTooDeep { side, depth } => {
+                write!(
+                    f,
+                    "{side}, concave and {depth} deep, dips past half a circle"
+                )
+            }
+            Self::FaceTooShallow { side, size } => write!(
+                f,
+                "{side}, {size} high or deep, is shallower than the smallest arc built on its chord"
+            ),
+            Self::ConvexFaceTooHigh { side, height } => {
+                write!(f, "{side}, convex and {height} high, is past half a circle")
+            }
+            Self::BlendedToesOffChord { side } => write!(
+                f,
+                "{side}: the sides beyond blended toes do not run along the chord between them"
+            ),
+        }
+    }
+}
+
 /// Why a fill cannot be built as asked. Where a smaller one builds, the error's fit names it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -269,8 +329,17 @@ impl FillError {
 impl fmt::Display for FillError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(why) => write!(f, "invalid channel fill: {why:?}"),
-            Self::Refused { why, fit } => write!(f, "channel fill refused: {why:?} (fit {fit:?})"),
+            Self::Invalid(why) => write!(f, "invalid channel fill: {why}"),
+            Self::Refused { why, fit: None } => write!(f, "channel fill refused: {why}"),
+            Self::Refused {
+                why,
+                fit: Some(fit),
+            } => {
+                write!(
+                    f,
+                    "channel fill refused: {why} (the nearest size that builds is {fit})"
+                )
+            }
             Self::Section(e) => write!(f, "the filled section is no region: {e}"),
         }
     }

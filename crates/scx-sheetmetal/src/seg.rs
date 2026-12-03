@@ -101,6 +101,18 @@ pub enum SegFault {
     Degree,
 }
 
+impl core::fmt::Display for SegFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotFinite => "a coordinate or the weight is not finite",
+            Self::Degenerate => "the segment has no length",
+            Self::ArcRadius => "an arc's end is not on its start's circle",
+            Self::Weight => "a conic's weight is not above 0",
+            Self::Degree => "a Bezier has too few or too many points",
+        })
+    }
+}
+
 /// A measured quantity and a proved bound on how far it lies from the true one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measure {

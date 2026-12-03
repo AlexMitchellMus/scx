@@ -8784,6 +8784,16 @@ Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (e
 
 **Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).
 
+## PF519 as built (12-03)
+
+NodeCraft N5 (research 90): no error `Display` text carries Debug output, and each message is worded at the level of the operation.
+
+- **Rule.** A `Display` body holds no `{:?}`, `{x:?}`, `{x:#?}` or `Debug::fmt`. Entity ids (edges, faces, vertices, loops, sites) stay as typed fields on the error and are not formatted in; the app words what its user sees. A message names the entity kind ("the edge is not in the body"), and where two of one kind appear it tells them apart ("the boundary edge", "the other edge"). A pattern whose fields are no longer printed binds `..`; no variant or field changed.
+- **Causes.** A nested cause prints with `{cause}`. Where the inner type had only Debug it gained a `Display` (about 60 new impls or arms, operation-level wording, no Debug), among them `frames::Stop` and the nurbs fit's `Ended`. A fieldless enum that was printed as a label gets a `name()` or words.
+- **Size.** 338 Debug placeholders inside `Display` bodies, across 26 crates (scx-blend alone about 140), removed in one commit per crate. Tests that asserted the old text were updated.
+- **Lint.** `cargo xtask lint` runs `display_lint::check`: it scans every `.rs` file under `crates/` and `xtask/` for a Debug placeholder or `Debug::fmt` inside an `impl ... Display for` body. It is textual, so a helper called from `fmt` that formats with Debug is not seen; a `Display` that reaches Debug through a helper is still a defect. Three unit tests cover it.
+- **Cost.** `Display` is off every hot path and no op changed, so there is no pin op and no refused case to cost; test-binary counts are unchanged in kind (only `Display` bodies moved).
+- **Deferrals.** None.
 ## PF7/PF9 as built (12-03)
 
 Builder PF7/PF9, branch `pf0709`. Rows PF7 (#23020) and PF9 (#22743, #19065) from research 80 `PM1-2c as built`; all three live in scx-blend or are already right, so scx-offset's code is untouched.

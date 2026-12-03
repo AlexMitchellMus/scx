@@ -103,6 +103,16 @@ pub enum TurnKind {
     Swept,
 }
 
+impl fmt::Display for TurnKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Mitre => "a mitre turn",
+            Self::Apart => "a turn of rounds ending apart",
+            Self::Swept => "a swept turn",
+        })
+    }
+}
+
 /// How a turn of two rounds is asked to be built (the pin's `TurnChoice`, row `PT8b`).
 ///
 /// The default is [`TurnChoice::Auto`] (row `PF505`), the rolling ball's corner: where the
@@ -173,6 +183,22 @@ pub enum CornerEvent {
     Bridge,
 }
 
+impl fmt::Display for CornerEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::End(end) => write!(f, "{end}"),
+            Self::Join(join) => write!(f, "{join}"),
+            Self::Turn(turn) => write!(f, "{turn}"),
+            Self::Ball => f.write_str("a ball corner of equal rounds"),
+            Self::Mixed => f.write_str("a meeting of a convex and a concave round"),
+            Self::Facet => f.write_str("a facet corner of chords or chamfers"),
+            Self::Apex => f.write_str("an apex corner of chords or chamfers"),
+            Self::Setback => f.write_str("a corner no closed form takes"),
+            Self::Bridge => f.write_str("a round bridged over a tighter corner cylinder"),
+        }
+    }
+}
+
 /// Why a corner goes to the vertex blend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -201,6 +227,22 @@ pub enum SetbackWhy {
     /// the small ball sweeps about the large round's axis would be a spindle torus, whose
     /// tube crosses the axis (row `BL13`).
     SpindleTorus,
+}
+
+impl fmt::Display for SetbackWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnequalSizes => "the rounds are of different sizes",
+            Self::NotPlanar => "a round is not between two planes along a line",
+            Self::Crowded => "the vertex has more edges than the closed form takes",
+            Self::AskedSetback => "a setback was asked at the corner",
+            Self::MixedConvexity => "rounds of both convexities meet",
+            Self::CapNeedsFill => "the end face does not cut both rails",
+            Self::SizeNotRadius => "a round's size is not one radius",
+            Self::Section => "a round's section is not a circle",
+            Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
+        })
+    }
 }
 
 /// What the vertex blend falls back on where it refuses a corner.
@@ -2255,32 +2297,32 @@ impl SetbackError {
 impl fmt::Display for SetbackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotLine { edge } => write!(f, "edge {edge:?} is not a line between two faces"),
-            Self::NotPlanar { face } => write!(f, "face {face:?} at the corner is not a plane"),
-            Self::FaceCorner { face } => {
-                write!(f, "face {face:?} has no convex corner at the vertex")
+            Self::NotLine { .. } => write!(f, "the edge is not a line between two faces"),
+            Self::NotPlanar { .. } => write!(f, "the face at the corner is not a plane"),
+            Self::FaceCorner { .. } => {
+                write!(f, "the face has no convex corner at the vertex")
             }
-            Self::NoVertex { vertex } => write!(f, "vertex {vertex:?} is not in the body"),
-            Self::NoSize { edge } => write!(f, "edge {edge:?} has no planned size"),
-            Self::TooShort { edge, least } => write!(
+            Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
+            Self::NoSize { .. } => write!(f, "the edge has no planned size"),
+            Self::TooShort { least, .. } => write!(
                 f,
-                "the setback asked along edge {edge:?} is under the least, {} mm",
+                "the setback asked along the edge is under the least, {} mm",
                 least.mm()
             ),
-            Self::TooLong { edge, largest } => write!(
+            Self::TooLong { largest, .. } => write!(
                 f,
-                "the setback asked along edge {edge:?} reaches past its room: at most {} mm fits",
+                "the setback asked along the edge reaches past its room: at most {} mm fits",
                 largest.mm()
             ),
-            Self::Size { edge, cause } => {
-                write!(f, "the size along edge {edge:?} gives no rail: {cause}")
+            Self::Size { cause, .. } => {
+                write!(f, "the size along the edge gives no rail: {cause}")
             }
-            Self::LawNotLinear { edge } => {
-                write!(f, "the law along edge {edge:?} is not linear")
+            Self::LawNotLinear { .. } => {
+                write!(f, "the law along the edge is not linear")
             }
-            Self::NeverClears { edge, beside } => write!(
+            Self::NeverClears { .. } => write!(
                 f,
-                "the round along edge {edge:?} never clears the rail of edge {beside:?}"
+                "the round along the edge never clears the rail of the neighbouring edge"
             ),
         }
     }
@@ -2729,11 +2771,11 @@ pub enum CornerError {
 impl fmt::Display for CornerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotCylinder { edge } => write!(f, "the round of edge {edge:?} is not a cylinder"),
-            Self::NotPlane { edge } => write!(f, "the chamfer of edge {edge:?} is not a plane"),
+            Self::NotCylinder { .. } => write!(f, "the round of the edge is not a cylinder"),
+            Self::NotPlane { .. } => write!(f, "the chamfer of the edge is not a plane"),
             Self::Faces => write!(f, "the faces at the corner are not its route's"),
             Self::AxesApart { gap } => write!(f, "the rounds' axes pass {gap} mm apart"),
-            Self::Trim { edge } => write!(f, "a rail of edge {edge:?} does not cross the corner"),
+            Self::Trim { .. } => write!(f, "a rail of the edge does not cross the corner"),
             Self::NearStraight { sine, drift } => write!(
                 f,
                 "the rounds turn by a sine of {sine:e}: their meet may drift {drift:e} mm along them"
@@ -2741,8 +2783,8 @@ impl fmt::Display for CornerError {
             Self::Apart { gap } => write!(f, "two rail ends are {gap} mm apart"),
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
-            Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c:?}"),
-            Self::NotNet { edge } => write!(f, "the face of edge {edge:?} is not a net"),
+            Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
+            Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
             Self::Fit { bound } => write!(
                 f,
