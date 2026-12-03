@@ -8743,3 +8743,33 @@ Builder R10K2, branch `r10k23`. Projection of control splines and arcs between s
 Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (every edge-on extent went through `extent_over`). Tests, main `965cd0ab5` / branch (G): difftest `sketch_replay` 19.4813 / 19.4813; every other scx-planar binary within 0.0003; `sketch_projection` 0.0009 / 0.0017 (8 new tests); `control_spline` new, 0.1843. No refused case costs more than main (the refusals are new paths).
 
 **Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).
+
+## PF44 as built (12-03)
+
+Builder PF44, branch `pf44`. The shell rows of research 80 PM1-5-c and PM1-5-e1: the pin's #23785, #23953, #23976 and #23690. Tests in `scx-offset/tests/pin_fix_pf44.rs` (8: 4 pass, 4 ignored Open), each against its closed form.
+
+**#23953 built** (`scx-offset` `thin.rs`, the pin's `consumed.rs` `hull`/`within_width` and `thin_features.rs` `thin_on_a_planar_foot`). The thin-feature certificate now takes NURBS faces. A face on a NURBS surface with positive weights lies in the hull of its control net restricted to the face's uv box (`NurbsSurface::restrict`), and in the union of the pieces' hulls when the box is cut 2, 4 or 8 ways along each parameter. Its edges lie on it, so an edge of a kind not read directly is covered by the face. The box is cut finer until a direction shows the feature no wider than twice the wall plus the resolution. The footprint's edge chords, laid in the base plane, and the direction square to each, join the slab directions (at most 64). Before any cut, the feature's own edge ends bound its width from below: where they are wider than the wall along every direction, it is refused at once (the flaring neck), so a wide feature costs no more than on main. Exact: every point of the feature lies in the hulls, and nothing is sampled. The pin's world-axis directions are not added; the base frame's axes, the plane normals and the chords cover both pin cases. Tests: the thin lofted neck (4 x 4 square to a circle r 2, 16 high) on a cylinder r 20 and on a block, shelled 2.4, both stay solid to 1e-9 of `64 pi (2 + sqrt2) / 3` plus the body less its void. The neck flaring out to a 12 x 12 square (one loft through three sections; scx-boolean refuses the union of two lofts with `Unsupported(Nurbs)`) is refused.
+
+**#23785.** The SSI half was already in scx: the cylinder just inside the ball at its seam is cut from it (two offsets, 1e-4 and 2e-4 inside, to their closed forms). Only the test was ported. The shell of the cut ball with that hole refuses `TopologyChanges` on its sphere face: this is the known Not built case "topology changes on curved faces (the pin's cut ball)". Open, PF611.
+
+**#23976.** The pin's second class (the notch wall's seam beside the wall's end) already builds in scx at every angle tested (seam 0.6131: 0, 90, 135, 150, 280; seam 0: 120, 240). The first class (the outer seam 6.9 to 11.9 degrees from the notch's middle: seam 0.6131 at 25 and 45, seam 0 at 10 and 350) refuses `Local(Defect(Pcurves(Winds)))`. The pin's retry turns the seams clear of the rim's features. In scx that is a `Region::Band` of the face's edges that neither are its seam nor reach its seam's vertices: `seam_room` places it, half a turn round. But `scx_brep::seam::turn_seam` refuses to turn a seam whose rim is several edges (`SeamShape`, research 80 SE1a Open). The retry was drafted, could never turn a notched face, and was taken out so that it adds no cost. Open, PF610: it needs `turn_seam` to split the rim at the new seam, then the retry in `seams.rs`/`shell.rs`.
+
+**#23690.** A boss r 2.4 over a block's edge by any amount above zero (1e-8 up; tangent or inside builds) refuses `TopologyChanges`: the cavity's top loops cross on the side face. The pin reads the overhang as a touch within its contact tolerance. No tolerance is raised here. Open, PF612.
+
+**Idiom.** No new error type, setter or out-param. `scx-nurbs-surface` moves from a dev-dependency to a dependency of `scx-offset` (already under `scx-surface`). No Owed tag: nothing is Sampled.
+
+**Cost.** `instructions:u`, one pinned core, best of 3. Main `3e917f11a` against the branch. Built case: the whole pin test (debug) against the whole scx test (debug).
+
+| Case | Before | After | Ratio |
+|---|---|---|---|
+| neck on cylinder and block (built; pin / scx) | 298264958611 | 1363668402 | 0.005 |
+| flaring neck (refused) | 252713294 | 252765163 | 1.0002 |
+| cut ball shell (refused, Open) | 16812152 | 16813727 | 1.0001 |
+| notch beside seam (refused, Open) | 37997289 | 37996754 | 1.0000 |
+| boss over the edge (refused, Open) | 154620662 | 155116973 | 1.0032 |
+| scx-offset test binaries (sum; the new neck test now builds its shell) | 2670793448521 | 2671952522198 | 1.0004 |
+| difftest `t_offset_replay` (release) | 57187347132 | 57188474299 | 1.0000 |
+
+**Pin tests.** #23785: both ported (the ball cut passes; the cut-ball shell is ignored Open). #23953: both ported, both pass. #23976: ported and split in two (the angles that build pass; the four first-class angles are ignored Open). #23690: the issue_460 boss test is ported (ignored Open). The `passes_through` unit tests (`a_curve_dipping_by_the_tolerance_touches_a_surface` and the domain argument added to the touch tests) are not portable: they test the pin's contact-tolerance touch in `proto_topology`, which has no scx counterpart. Gaps are in the coordinator's test-gaps list.
+
+**Checks.** fmt; clippy `-p scx-offset --all-targets -D warnings`; nextest scx-offset 259 pass (24 skipped); difftest `t_offset_replay` 1 pass; xtask lint passed. Ledger: `consumed::hull`, `within_width`, `thin_features::foot` and `thin_on_a_planar_foot` are ported. The #23976 retry functions (`shell_with_rim_clearance`, `cleared_source`, `shell_of_cleared`, `join_seam_splits`, `seam_split`, `join_on_copy`, `placement_with`) stay unmapped, noted Open PF610.

@@ -24,10 +24,18 @@
 //! twice the wall. From any point `p` of it the line through `p` along `u` runs parallel to
 //! the base, so it leaves the feature through the feature's own faces (the body's boundary),
 //! on both sides, at most that width apart: one of the two is at most the wall away. The
-//! directions read are the base's axes, the normals of the feature's planes, and for each
-//! cylinder or cone the direction across its axis in the base plane (and square to that);
-//! a line's extent is its ends', a circle's or ellipse's that of the whole curve (never
-//! less than the arc's). Any other face or edge kind is not certified.
+//! directions read are the base's axes, the normals of the feature's planes, for each
+//! cylinder or cone the direction across its axis in the base plane (and square to that),
+//! and each footprint edge's chord laid in the base (and square to that; at most 64 in
+//! all); a line's extent is its ends', a circle's or ellipse's that of the whole curve
+//! (never less than the arc's).
+//!
+//! **NURBS faces** (the pin's #23953, `consumed.rs` `hull`): a face on a NURBS surface with
+//! positive weights lies in the hull of its control net restricted to the face's uv box,
+//! and in the union of the pieces' hulls when that box is cut into 2, 4 or 8 pieces along
+//! each parameter; its edges lie on it, so they are read through it. The box is cut finer
+//! until a direction shows the feature thin (a lofted neck whose net bulges past the
+//! surface). Any other face or edge kind is not certified.
 //!
 //! This covers the cylinder pins of `OF8` (width `2r`), the convex prism bosses of `OF9`
 //! (two opposite sides), and (`OF13`) bosses of planes that are not convex, cones and
@@ -46,7 +54,8 @@
 //! collapses; the radius is that collapse, certified.
 //!
 //! Not built (research 80 `OF13 as built`): features on curved bases or on an open face,
-//! faces of other kinds (a dome of several faces, a torus), outward shells (an outward wall
+//! faces of other kinds (a dome of several faces, a torus, a procedural surface), outward
+//! shells (an outward wall
 //! never fills a convex feature).
 
 use std::collections::BTreeSet;
@@ -134,19 +143,24 @@ fn feature(
         }
     }
     let thin = if whole {
-        thin_feature(body, base, &found, on, t)
+        let chords: Vec<Vec3> = footprint
+            .uses()
+            .map(|u| u.end().point() - u.start().point())
+            .collect();
+        thin_feature(body, base, &found, &chords, on, t)
     } else {
         None
     };
     (found, thin)
 }
 
-/// The faces `found`, a feature standing on `base` (module docs), when it is thin for the
-/// wall `t`.
+/// The faces `found`, a feature standing on `base` over a footprint whose edges run along
+/// `chords` (module docs), when it is thin for the wall `t`.
 fn thin_feature(
     body: &Brep,
     base: FaceId,
     found: &BTreeSet<FaceId>,
+    chords: &[Vec3],
     (o, n): (Point3, Vec3),
     t: Length,
 ) -> Option<Vec<FaceId>> {
@@ -161,13 +175,23 @@ fn thin_feature(
         let w = v - n * n.dot(v);
         if let Some(u) = w.normalized() {
             let u = u.as_vec();
-            if w.length() > PARALLEL {
+            if w.length() > PARALLEL && dirs.len() < MAX_DIRECTIONS {
                 dirs.push(u);
                 dirs.push(n.cross(u));
             }
         }
     };
+    // The footprint's chords laid in the base (the pin's #23953): a neck lofted from a turned
+    // section is thinnest across its own edges, not the base's axes.
+    for &c in chords {
+        across(c);
+    }
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+    // The NURBS faces, read by their control nets (module docs).
+    let mut nets: Vec<(
+        &scx_nurbs_surface::NurbsSurface<3>,
+        scx_num::extent2d::Extent2d,
+    )> = Vec::new();
     // A dome's radius: the feature one sphere face holding its material inside, its centre
     // on the base's inner side.
     let mut dome: Option<f64> = None;
@@ -183,6 +207,16 @@ fn thin_feature(
                     return None;
                 }
                 dome = Some(s.radius().mm());
+            }
+            Surface::Nurbs(s) => {
+                let positive = s
+                    .weights()
+                    .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
+                let uv = face.uv_box()?.intersect(s.domain())?;
+                if !positive {
+                    return None;
+                }
+                nets.push((s, uv));
             }
             _ => return None,
         }
@@ -207,8 +241,12 @@ fn thin_feature(
         }
         low = low.min(n.dot(c - o) - reach(n));
     };
+    // Points on the feature (its edges' ends): their spread along a direction is a lower
+    // bound on its width there.
+    let mut on: Vec<Point3> = Vec::new();
     for e in edges {
         let edge = body.edge(e)?;
+        on.extend([edge.start().point(), edge.end().point()]);
         match edge.shape() {
             EdgeShape::Collapsed => take(edge.start().point(), &|_| 0.0),
             EdgeShape::Curve { curve, .. } => match curve {
@@ -229,16 +267,100 @@ fn thin_feature(
                         scx_num::fmath::hypot(a * fx.dot(u), b * fy.dot(u))
                     });
                 }
+                // An edge of a NURBS face lies in that face's net hull, read below.
+                _ if edge
+                    .fins()
+                    .any(|x| found.contains(&x.face) && on_net(body, x.face)) => {}
                 _ => return None,
             },
         }
     }
-    if low < -tol {
+    let wall = 2.0 * -t.mm() + tol;
+    if nets.is_empty() {
+        let thin = low >= -tol && lo.iter().zip(&hi).any(|(l, h)| h - l <= wall);
+        return thin.then(|| found.iter().copied().collect());
+    }
+    // No cut can show it thin where its own points are already wider along every direction.
+    let spread = |u: Vec3| {
+        let (l, h) = on
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| {
+                let m = u.dot(p.to_vec());
+                (l.min(m), h.max(m))
+            });
+        h - l
+    };
+    if dirs.iter().all(|&u| spread(u) > wall) {
         return None;
     }
-    let wall = 2.0 * -t.mm() + tol;
-    let thin = lo.iter().zip(&hi).any(|(l, h)| h - l <= wall);
-    thin.then(|| found.iter().copied().collect())
+    // Each NURBS face lies in the hull of its net over its uv box (positive weights), and
+    // in the union of its pieces' hulls when the box is cut: cut finer until a direction
+    // shows the feature thin (the pin's 1, 2, 4, 8 pieces).
+    let mut pieces = 1_u32;
+    while pieces <= MAX_PIECES {
+        let (mut lo, mut hi, mut low) = (lo.clone(), hi.clone(), low);
+        for (s, uv) in &nets {
+            for p in net_hull(s, *uv, pieces)? {
+                for (i, &u) in dirs.iter().enumerate() {
+                    let m = u.dot(p.to_vec());
+                    if let (Some(l), Some(h)) = (lo.get_mut(i), hi.get_mut(i)) {
+                        *l = l.min(m);
+                        *h = h.max(m);
+                    }
+                }
+                low = low.min(n.dot(p - o));
+            }
+        }
+        if low >= -tol && lo.iter().zip(&hi).any(|(l, h)| h - l <= wall) {
+            return Some(found.iter().copied().collect());
+        }
+        pieces *= 2;
+    }
+    None
+}
+
+/// The most pieces a NURBS face's uv box is cut into along each parameter.
+const MAX_PIECES: u32 = 8;
+
+/// The most directions read across a feature.
+const MAX_DIRECTIONS: usize = 64;
+
+/// Whether the face `f` of `body` lies on a NURBS surface.
+fn on_net(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+}
+
+/// The control points of `s` over the box `uv` cut into `pieces` by `pieces` boxes, or
+/// `None` when a piece cannot be cut out.
+fn net_hull(
+    s: &scx_nurbs_surface::NurbsSurface<3>,
+    uv: scx_num::extent2d::Extent2d,
+    pieces: u32,
+) -> Option<Vec<Point3>> {
+    let k = f64::from(pieces);
+    let at = |a: f64, b: f64, i: u32| a + (b - a) * f64::from(i) / k;
+    let (u0, u1, v0, v1) = (uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max());
+    let mut out = Vec::new();
+    for i in 0..pieces {
+        for j in 0..pieces {
+            let b = scx_num::extent2d::Extent2d::from_bounds(
+                at(u0, u1, i),
+                at(v0, v1, j),
+                at(u0, u1, i + 1),
+                at(v0, v1, j + 1),
+            )?;
+            let piece = s.restrict(&b).ok()?;
+            out.extend(
+                piece
+                    .points()
+                    .points()
+                    .iter()
+                    .map(|&[x, y, z]| Point3::new(x, y, z)),
+            );
+        }
+    }
+    Some(out)
 }
 
 /// The inward shell of `body` by the wall `thickness` with `opened` open, its thin pins
