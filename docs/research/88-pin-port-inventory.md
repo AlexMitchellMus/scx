@@ -9895,4 +9895,4 @@ The search for a normal that is not finite was rewritten as one `find_map`: the 
 | `difftest t_slice` | 202992.202M | 202981.124M | -0.005% |
 | `difftest t_ssi` | 148419.196M | 148427.823M | +0.006% |
 
-**Checks.** With main 46dd54d71 merged in: fmt; clippy `-D warnings` on every target of scx-mesh, scx-algo, scx-paths, scx-step and scx-difftest; nextest on scx-mesh, scx-algo and scx-paths (426 passed, 1 skipped); difftest `t_btree`, `t_mesh`, `t_slice`, `t_ssi` and `t_sheet` (all pass; on 19c80c9a9 `t_slice` failed with and without this change on a work count that main has since fixed); `xtask lint`; the pin-ledger check.
+**Checks.** With main a5e6474d2 merged in: fmt; clippy `-D warnings` on every target of scx-mesh, scx-algo, scx-paths, scx-step and scx-difftest; nextest on scx-mesh, scx-algo and scx-paths (426 passed, 1 skipped); difftest `t_btree`, `t_mesh`, `t_slice`, `t_ssi` and `t_sheet` (all pass; on 19c80c9a9 `t_slice` failed with and without this change on a work count that main has since fixed); `xtask lint`; the pin-ledger check.
