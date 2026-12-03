@@ -7558,7 +7558,7 @@ The replaced rows are the pin's solver and join plumbing (`set_bridge_join_verti
 
 ## PF37 as built (12-02)
 
-Builder PF37, branch `pf37` (on main 06aae1d8, pin 5e7018e9bd). Scope: the pin's #24197, case `7770` call 8. A disc r 50 x 10 has a through hole r 5 about (35, 0), whose top rim is chamfered 6 (out to r 11, reaching x = 46). The disc's top rim is then chamfered 6 (in to r 44), so the two chamfer cones cross. The pin builds it; scx refused it `blend_crease` (`Crease { chain: 0, cause: Boolean(Defect(Build)) }`).
+Builder PF37, branch `pf37` (from main 06aae1d8, pin 5e7018e9bd; merged main 773a94f6, 09ba07a0 and 10d4ac2e). Scope: the pin's #24197, case `7770` call 8. A disc r 50 x 10 has a through hole r 5 about (35, 0), whose top rim is chamfered 6 (out to r 11, reaching x = 46). The disc's top rim is then chamfered 6 (in to r 44), so the two chamfer cones cross. The pin builds it; scx refused it `blend_crease` (`Crease { chain: 0, cause: Boolean(Defect(Build)) }`).
 
 **Cause.** The crease trim (BL36e, turned) takes away the chamfer's region: the triangle (50, 10), (44, 10), (50, 4) turned a whole turn about the z axis. Its cone, r 54 - z about the z axis, crosses the hole chamfer's cone, r 1 + z about x = 35. Their axes are parallel and their walls slope alike, at 45 degrees either way. `analytic::intersect` answered `General` for the pair, and the general method returned no branch, so the Boolean missed the crossing. The holed disc without the hole chamfer was already built.
 
@@ -7578,10 +7578,29 @@ Builder PF37, branch `pf37` (on main 06aae1d8, pin 5e7018e9bd). Scope: the pin's
   - `cones_sloping_alike_past_the_tolerance_are_general`: resloped by 1e-4 rad, the answer is `General`.
 - Difftest `t_fillets`: `7770-hole-rim-chamfer-meets-disc-rim-chamfer#8` goes from `failed - pin=built blend_crease` to `built - pin=built -`. No other line moved. The blessed file also re-printed the `851-fillet-arc-then-top-front#3` input line, with a `period` field newer than the file; that drift is main's, so it is left out.
 
-COSTS_HERE
+**Cost.** These are `instructions:u` counts on one pinned P-core, release, single thread. The branch is 04a5cc53 and main is 09ba07a0. The later merge of main 10d4ac2e adds nothing to PF37's code.
+
+| guard | main | branch | change |
+|---|---|---|---|
+| built: case `7770` call 8, op only | pin 837.5M | scx 29.4M | 0.035x the pin |
+| `t_fillets` group (refused cases included) | 2,924,306M | 2,924,161M | -0.005% |
+| `t_blend_replay` group | 188,733.4M | 188,733.4M | 0.000% |
+| `t_booleans` group | 6,690,013M | 6,690,083M | +0.001% |
+| 37 `scx-ssi` and `scx-blend` test binaries | | | -0.17% to +0.035% |
+
+The binaries' extremes are `plane_sections` (-0.173%), `tangent` (+0.035%) and `mixed_wrap` (-0.017%). Every other binary is within 0.01%.
+
+The pin's op-only cost comes from a probe at pin 5e7018e9bd. It reads record b13 of the case and calls `blend_ordered` with chamfer 6, filled corners and a mitre turn. The op run's count less the skip run's count is 845.9M - 8.4M.
+
+No refused case got dearer: the fillets group, which holds the refused cases, fell by 0.005%.
 
 **Checks.**
-CHECKS_HERE
+On the tip, merged with main 10d4ac2e:
+- fmt and clippy (`-p scx-ssi -p scx-blend --all-targets -D warnings`) are clean, and `cargo xtask lint` passes.
+- nextest on `scx-ssi`, `scx-blend` and `scx-difftest`: 1146 tests run, 1144 passed, 14 skipped.
+  - The two failures are `t_slice7` and `t_slice`, which report work rises in `boolean_all`/`boolean_api` cube cases.
+  - Main 10d4ac2e fails both identically, so they are main's.
+- `fillets_count.txt` is unchanged by the run.
 
 **Ledger.** `88-data/pin_fn_ledger.tsv`: `Cone::intersect_with_cone_on_into` now has the target `scx_ssi::analytic::section::section + scx_ssi::analytic::quadric::equal_slopes`. Its note records the PF37 closed form (still ported, JUDGED).
 
