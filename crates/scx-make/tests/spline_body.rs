@@ -139,6 +139,7 @@ impl Patches {
                 curve: spline_line([p.x, p.y, p.z], [q.x, q.y, q.z]),
                 interval: unit(),
                 ends: [key.0, key.1],
+                accuracy: None,
             });
         }
         (
@@ -303,16 +304,19 @@ fn spline_cylinder_from(r: f64, h: f64, start: f64, seam: Curve) -> SplineBody {
                 curve: rim(0.0),
                 interval: whole,
                 ends: [0, 0],
+                accuracy: None,
             },
             SplineEdge {
                 curve: rim(h),
                 interval: whole,
                 ends: [1, 1],
+                accuracy: None,
             },
             SplineEdge {
                 curve: seam,
                 interval: unit(),
                 ends: [0, 1],
+                accuracy: None,
             },
         ],
         faces: vec![

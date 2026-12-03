@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The bead along one straight edge between two planes.
+//! The bead along one edge: a line between two planes swept here, any other joint by toes
+//! along it ([`crate::foot`]).
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
@@ -26,7 +27,7 @@ pub enum NoItems {}
 /// along.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Joint {
-    /// The edge, a line between two planes in an inside corner.
+    /// The edge in an inside corner.
     pub edge: EdgeId,
     /// The legs.
     pub legs: Legs,
@@ -36,14 +37,15 @@ pub struct Joint {
 }
 
 /// The faces of a bead body by role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeadFaces {
-    /// The crown, a plane or a cylinder through both toe lines.
-    pub crown: FaceId,
-    /// The faces lying on the joint's first and second face.
-    pub sides: [FaceId; 2],
-    /// The ends at the edge's start and at its end.
-    pub ends: [FaceId; 2],
+    /// The crown, through both toes' curves: one plane or cylinder on a straight joint
+    /// between planes, else a net per segment along the joint.
+    pub crowns: Vec<FaceId>,
+    /// The faces lying on the joint's first and second face, one per segment.
+    pub sides: [Vec<FaceId>; 2],
+    /// The ends at the edge's start and at its end; `None` for a closed joint, a ring.
+    pub ends: Option<[FaceId; 2]>,
 }
 
 /// A bead body, its faces and its section.
@@ -53,8 +55,9 @@ pub struct Bead {
     pub done: Done<NoItems>,
     /// Its faces.
     pub faces: BeadFaces,
-    /// Its section.
-    pub section: Section,
+    /// Its section, the same all along a straight joint between planes; `None` along any
+    /// other joint, where the toes' chord changes.
+    pub section: Option<Section>,
 }
 
 /// One of the joint's faces as the bead reads it.
@@ -76,8 +79,12 @@ struct Side {
 ///   [`BeadRefusal::NotTwoFaces`], [`BeadRefusal::AlongNotOnEdge`],
 ///   [`BeadRefusal::NotInsideCorner`], and those of [`Section::new`]; then
 ///   [`BeadRefusal::LegPastFace`] naming the room on the face.
-/// - Unsupported: [`BeadUnsupported::CurvedJoint`], [`BeadUnsupported::ObtuseToe`],
-///   [`BeadUnsupported::TrimKind`].
+/// - Unsupported: [`BeadUnsupported::ObtuseToe`], [`BeadUnsupported::TrimKind`].
+/// - Along any other joint, those of the toes' path ([`crate::foot`]): refused
+///   [`BeadRefusal::NoToe`], [`BeadRefusal::ToeOffFace`], [`BeadRefusal::BeadCutsFace`];
+///   unsupported [`BeadUnsupported::CurvedJoint`] (legs not two distances),
+///   [`BeadUnsupported::ArcOnSupport`], [`BeadUnsupported::FootNotConverged`],
+///   [`BeadUnsupported::NetPastCap`].
 /// - [`BeadError::Exhausted`] (a unit per trim read) and [`BeadError::Stopped`].
 /// - A defect when the checked section is not built.
 pub fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead, BeadError> {
@@ -96,8 +103,12 @@ pub fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
     };
-    let Curve::Line(line) = curve else {
-        return Err(curved);
+    let straight = matches!(curve, Curve::Line(_))
+        && edge
+            .uses()
+            .all(|u| matches!(u.face().surface(), Surface::Plane(_)));
+    let (Curve::Line(line), true) = (curve, straight) else {
+        return crate::foot::bead_along(body, joint, crown, cx);
     };
     let start = line.point(interval.min());
     let (len, along) = (line.point(interval.max()) - start)
@@ -254,13 +265,13 @@ fn build(
         return Err(defect(BeadDefect::Frame));
     };
     let faces = BeadFaces {
-        crown: cr,
-        sides: [s1, s2],
-        ends: [made.faces.start, made.faces.end],
+        crowns: vec![cr],
+        sides: [vec![s1], vec![s2]],
+        ends: Some([made.faces.start, made.faces.end]),
     };
     Ok(Bead {
         done: Done::new(made.body, Changes::default(), Report::empty(budget.used())),
         faces,
-        section: *section,
+        section: Some(*section),
     })
 }

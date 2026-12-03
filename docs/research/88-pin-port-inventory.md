@@ -7735,3 +7735,147 @@ The replaced rows are the pin's solver and join plumbing (`set_bridge_join_verti
 - PF521: a hole 0.5 off the axis chamfered 0.8 fails at every seam (`Trace Stalled` or `Rail Order` on edge 21, t about 6.17): not seam-related.
 
 **Cost.** No library change, so built and refused cases are as on main (fillets and blend_replay difftests run on the merged tip). New test binary `seam_band`: 426G instructions:u, 15 s wall in the dev profile, six blends. Each blend of the opening costs about 4.3 s, most of it interval-series work on the round over the cylinder-cylinder rail (`scx_num::interval` multiply, `scx_nurbs::eval_over`, `blend::net::ser`); the full check and contract (about 3.5 s and 2.2 s each) are left out of the tests for that reason.
+
+
+## LP1a as built (2026-12-03)
+
+Builder LP1a, branch `lp1a`, off main `87dbfce4` (LP1-map). The pin's foot blend (#15129, FB-a) with FB-b's Newton feet, in `scx-weld` `foot.rs`. PF110's foot blend part (#25235) is folded in here.
+
+**What.** `bead` keeps its exact sweep for a line between two planes (the pin's `straight_between_planes`). Any other joint goes to `foot::bead_along`, the pin's general foot blend in scx's idiom:
+- the joint is read as it is (`scx_curve::Curve`), with no B-spline leader;
+- each support's toe is a Newton foot (`newton`, `Joint::foot`) in the plane square to the joint at the station, seeded from the last toe;
+- the corner is checked inside at 9 inner stations (`inside_corner`), and every toe is checked on its face's trim (`toe_off_face`);
+- the sagitta is checked at 32 or more stations against the pin's `station_bound` (concave: the sagitta bound with `arc_unproved`'s gate; overhang: the pin's `overhang_bound`). It is refused `BeadCutsFace` with the fit, as on the straight path;
+- the section rows are fitted by doubling the stations, up to 9 rounds, until the net is within FIT (0.01 mm) at the midpoints. `net_through_rows` is the pin's homogeneous cubic columns: v degree 1 for the chord, two rational quadratic pieces for an arc (`BeadArc`);
+- a closed joint is cut into 4 segments;
+- the rungs between segments are exact on a plane and chord-length cubics through the toes on a curved face;
+- one solid is made by `scx_make::spline_body`.
+
+**Sampled.** The net, the toes' curves and the rungs on a curved face are pin math within FIT at samples, not proved. Their edges carry `Recorded { FIT, Sampled { owed: FootNet } }` (Owed 50, `foot::built`, the only FootNet site). `SplineEdge` gained `accuracy`, so `spline_body` writes a fitted edge's pcurve within that accuracy, not the zone. Without it, the toe cubic on the rod (6.4e-4 off the cylinder) was refused `OffSurface`. The pin's proofs (`prove_feet`, Krawczyk boxes in `piece_foot`, `proved_station`, `sagitta_within`) are what FootNet owes.
+
+**PF110 #25235.** It has two parts:
+- One face construction for strips and loops: the pin moved `strip_face` onto `face_over_uv_loop`. scx's strip faces on the supports are `spline_body`'s fitted loops, the one face construction for every bead face, so there is no second construction. Ledger: `strip_face` is replaced by `scx_make::spline_body`. `face_over_uv_loop`'s cliff-overflow use stays partial under PF110.
+- A sagitta fit named only where the spans hold their shaped ends (`ends_fit`): scx has square ends only, so `ends_fit` is `Ok` and the fit is named over the whole joint, as the pin does for square ends. `ends_fit` comes with spans and shaped ends (FB-c).
+
+**Refusals.** All are typed:
+- `NoToe` and `ToeOffFace` (refused);
+- `ArcOnSupport`, `FootNotConverged`, `NetPastCap` (unsupported), and `CurvedJoint`, now only for legs that are not two distances;
+- `Station` and `Net` (defects).
+
+**Tests and truths.** In `scx-weld` `tests/bead.rs`, a rod (r 10) standing on a plate, the bead along the circle where they meet, legs 3 on the plate and 4 up the rod:
+- `rod_bead_is_the_section_turned_about_the_axis`: flat, convex 0.5 and concave 0.5. The truth is Pappus on the section (triangle plus or minus the circular segment, its centroid's turn). Misses are 1.3e-4, 1.1e-4 and 1.7e-4 relative, held at 5e-4. The body is a valid solid: 4 crown faces, plane and cylinder sides, no ends. The pin builds the same three to 8.7e-6, 4.5e-7 and 7.1e-7 of the truth. Its chord and arc nets are certified from the proved feet's series (`chord_net`, `arc_net`), while scx's net is the sampled `net_through_rows` within FIT. The gap is what FootNet owes, inside the recorded accuracy (FIT, 0.01 mm).
+- `rod_bead_sagitta_past_its_bound_names_the_fit`: convex and concave past the bound 2.5/3 = (c/2) tan(atan(3/4)/2) are refused `BeadCutsFace` with that fit.
+- `rod_bead_takes_two_distances`: an angle leg is `CurvedJoint`; a leg of 25 up the rod is `NoToe` or `ToeOffFace`.
+- `curved_joint_is_unsupported` (it proved a circle edge was refused `CurvedJoint`) is renamed `outside_curved_joint_is_refused` on purpose. The half disc's rim is an outside corner, now refused `NotInsideCorner`, as the pin refuses it.
+
+**Ledger.** About 39 `foot_blend` rows were set ported, replaced or partial, with targets in `scx_weld::foot` and rule LP1a:
+- `piece_foot`, `proved_station` and `whole_segment` are partial: their Newton foot is ported, their proofs are not;
+- `overhang_bound` (judged dead code) is ported: the pin's `station_bound` calls it.
+
+**Not ported.** These remain for the coordinator:
+- the proofs (FB-b's Krawczyk part, owed by FootNet);
+- spans, shaped ends, ramps and `ends_fit` (FB-c);
+- two parts and two bodies (#15130);
+- the pin's `toes_held` strips on curved faces beyond the rungs.
+
+**Cost.** `instructions:u`, release, one pinned core, best of 3. Main is `87dbfce4`. The pin is `08ddd4cd09`, run through `solidcore_ops::foot_blend_body` (its `finish` check included). The scx op is `scx_weld::bead`. Op only means the run with the op minus the same run with the op skipped. The body set-up is in both runs; no volume or check is in either.
+
+| Case | Main | Pin op | Branch op | |
+|---|---|---|---|---|
+| rod on plate, flat | refused (`CurvedJoint`, ~0) | 16.170G | 0.336G built | 0.02x pin |
+| rod on plate, convex 0.5 | refused (~0) | 11.081G | 2.065G built | 0.19x pin |
+| rod on plate, concave 0.5 | refused (~0) | 11.096G | 2.088G built | 0.19x pin |
+| rod, distance and angle | ~0 refused | n/a | ~0 refused (`CurvedJoint`) | main's cost |
+| half disc rim (outside) | ~0 refused (`CurvedJoint`) | 36.3k refused | 3.8k refused (`NotInsideCorner`) | 0.10x pin; +0.3% of the run |
+
+The rim now refuses for its true reason after `inside_corner` reads 9 stations. That is 3.8k instructions over main, a tenth of the pin's refusal.
+
+Test binaries and the difftest group, main to branch:
+- `scx-weld`: `beads`, `symbol` and the lib are within +0.15%. `bead` is 82.6M on main and 81.7M on the branch without its new rod tests. The rod tests add 11.6G: three built bodies with their check and volume at 1e-10.
+- `scx-make`: `spline_body` and the lib are within +0.005%.
+- `scx-gears`: `shaft_spline`, `toothed` and the lib are within 0.001%.
+- difftest `t_step_replay`: 562.573G to 562.573G (+0.00003%).
+
+
+## PF34 as built (12-03)
+
+Task PF34 (origin: 80 PF21, the modelled M100 thread). The union took 21.9 s and the import check 17.0 s at 16 turns, and both grew faster than the turns.
+
+**Case.** A pitch-6 trapezoid (0.8 to 5 mm across, from r 47 to r 50) swept `turns` turns about z by `sweep_helix`, united with a Ø95 shaft (`scx_make::cylinder`), then `scx_check::check` at `Scope::Import`. Every size is a valid Solid with 8 faces, before and after.
+
+**Causes** (perf, frame-pointer build, `instructions:u`):
+- The check: the screw wall's intersection edges run along a row of the wall's net. That row is a rational arc row on the shaft's cylinder, or a reversed row of the thread wall's padded procedural net. `pcurve_edge_gap`'s first pass took only polynomial curves on a chart (`self_gap`) and forward boundary rows (`row_gap`). So each such edge fell to the search, which grows with the edge's spans. That cost 93,596 check units at 16 turns.
+- The union: `join_edges` joins one edge pair at a time. Each `apply_join` rewrote every use of the faces it touched (`exact_loops` over all their loops), which is O(E²) in the edges per face. Each use's `nurbs_iso` also bounded the iso against the whole helix curve (`deviation::distance`), not the use's range, which is O(N) per use.
+
+**Fixes** (no tolerance changed; results bit-identical where both decide):
+- `scx-surface` `gap/chart.rs`: `self_gap` takes rational curves (positive weights). It reads their homogeneous points: `|rho - r| = |rhõ² - r² w²| / (w² (rho + r))`, taken coefficient by coefficient before the hull, so an exact arc of radius `r` bounds to rounding.
+- `scx-surface` `gap/nurbs.rs`: `iso_row_gap` bounds an interior row, or a reversed one (knots negated and reversed), including through a procedural surface's padded net. `gap.rs`'s first pass tries `row_gap`, then `iso_row_gap`.
+- `scx-nurbs` `deviation::distance_within(a, b, [from, to])`: the largest bound over the common spans that meet `[from, to]`. Over the whole domain it equals `distance` bit for bit. `scx-surface` `pcurve::nurbs_iso` uses it over the use's range.
+- `scx-brep` `Draft::exact_loops_kept` with `KeptUses`: a face keeps its uses' exact items from its last write. `scx-boolean` `join_edges` forgets only the joined edge's uses per join (and all of a face's cache for that edge on an `Unsupported` revert). It is the same sequential join with the same results. A batched join was tried first and fell back on every face: a loop-level `NeedsFit` from shifting an `OnChart` pcurve.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; op = the stage less the stage before it; pin `ca720fa791` op by the same differencing):
+
+| Measure | Main | Pin op | Branch |
+|---|---|---|---|
+| M100 union, 16 turns | 73.6G op | 8.37G | 9.31G op (1.11x pin) |
+| M100 union, 8 turns | 14.8G op | 3.82G | 4.02G op (1.05x pin) |
+| M100 import check, 16 turns | 330.6G op (93,596 units) | 4.59G | 0.87G op (0.19x pin; 18,296 units) |
+| M100 import check, 8 turns | 158.0G op | 2.33G | 0.29G op (0.12x pin) |
+| `case-cost.sh` fillets, booleans, blend_replay (953 cases) | 9980.1G | | 9855.1G (0.987); no case over 1.20; the 128 refused, unsupported, setback and input cases are within 0.0% (max ratio 1.000), with no status change |
+| booleans thread cases | | | `2822-modelled-thread-in-filleted-cube` 0.885x, `002-external-m10x1-fine` 0.904x, `2552-thread-groove-...` 0.911x, `1395-long-external-m6-thread-24-turns` 0.915x |
+| touched crates' test binaries (126 of 145 so far) | 2836.43G | | 2835.89G (0.9998); none over +0.25% except `scx-nurbs` `curve_tp` (+18k on 2.0M, the process start) |
+
+Main for M100 is `09ba07a09` (before the merge); the rest is main `47a0c7f02` against the branch tip. Wall times at the tip (release, 16 turns): union 0.78 s, check 0.064 s (were 21.9 s and 17.0 s in 80 PF21).
+
+**Tests.** New `scx-paths` `tests/thread_union.rs`: a 2-turn thread on its shaft is one clean Solid (8 faces, no findings) with the check's work held at ≤ 3000 units (2512; main 11922). A 16-turn variant is in the slow tier (`#[ignore]`, ≤ 21000 units; 18296; main 93596). New unit tests: `deviation` `within_a_range_the_bound_is_the_largest_of_the_spans_meeting_it_bit_for_bit`; `gap` `an_interior_row_of_its_net_is_bounded_by_the_row_there`, `a_rational_arc_on_its_cylinder_is_decided_by_the_first_pass`, `a_bowed_rational_arc_is_bounded_from_above_and_closely` and `a_rational_arc_on_a_plane_bounds_the_height`. No test removed.
+
+**Ledger.** No pin fn is ported here (scx-side cost only); no ledger row changes.
+
+**Open.** The check still leaves about 6 enclosures a turn undecided (`RadialOrder`; 100 at 16 turns). They are cheap but not proved clean, which is a candidate PF row.
+
+## LP2-A4 as built (12-03)
+
+Builder LP2-A4, branch `lp2a4`, on the main of LP2-A2. The Whitworth and pipe thread families of `scx-threads` (PF97, #23155): `whitworth` (British Standard Whitworth BSW, Fine BSF and British Association BA) and `pipe` (the ISO threads G, R, Rc and Rp, and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI, with `pipe::iso` and `pipe::american`). Hose, tap drills, the catalogue and the custom thread (A5, A6) are not touched.
+
+**Idiom.** One `ThreadError`; `error.rs` grew only typed variants (`Quantity` 5, `Sought` 22, `Broken` 5), no text.
+- Units are typed, not a tag over bare numbers. Whitworth: `Basic<Inches>` for BSW and BSF, `BaBasic` (`Basic<Length>` and the kept cell) for BA, `ThreadBasic` names which. Pipe: `ClassLimits<D>` with `ThreadLimits::{Iso(Length), American(Inches)}`, `Taper::{Iso, American}` and `Basic::{Iso, American}` as in the pin, every length a `Length` or `Inches`. `Unit`, `Series::unit` and `Thread::unit` have no counterpart.
+- The printed value is stored beside its text. The pin's `KeptBaCell` (text only) is `types::KeptAsPrinted` (printed `"0.09"`, value 0.09, construction 0.089); the table 149 misprint stores `printed`/`printed_value` and `given`/`given_value`; a test reads every text back to its value. No parse can fail.
+- No failing defaults. `iso::tpi`, `ALLOWANCE_QUARTER_TURNS`, `T1`/`T2` and the NPT threads-per-inch steps were `unwrap_or(28)` and `step()` over a list whose first entry is size 0; they are `pipe::Steps { base, later }` with a total `at`. `Thread::designation` and `spellings` used `tpi_halves(...).map_or_else(String::new, ...)`; the thread holds its threads per inch. `Size::ratio` was `unwrap_or(ZERO)`; it is a chain that carries the failure. `straight_rule`'s `pitch_only` swallowed an error with `.ok()` and a `checked` helper caught the empty result; it builds both limits with `?` and the helper is gone.
+- No setters, no out-params. The pin's `ClassLimits.side` and `unit` fields are gone (the side is `class.side()`, the unit is the type).
+- `Fit::factor` (a tuple matched against literals) is the `match` in `whitworth::tolerance`; a test checks it against `CLASS_FACTORS`.
+- `Decimal` is not used: the whitworth rounding is on `Ratio::coefficient` (the number rounded to a whole number of units of the last place), `Decimal::exact(x, 12).quantize(4)` is `py_round(x, 12)`, read exactly, rounded half even; the BA pitch is `9^n / 10^n` rounded half up as a `Ratio`.
+
+**The exact fraction.** `ratio.rs` (crate-private): `Ratio`, `Tie`, and `Q`, the carrier of an overflow through a chain of operations so a rule reads as its formula (`q(5, 100) * d + q(11, 10)`) and `get()` is applied once. It is the pin's `num/ratio.rs`; LP2-A5 (hose) builds on it and `american::Basic`'s exact fields (`e1_exact`), which are `pub(crate)`. `Ratio::from_f64_repr` reads the shortest text with A2's `num::repr_text` (made `pub(crate)`; the one change to `num.rs`), and `two_figures` is A2's. `Ratio::coefficient` is new (the whitworth helper above). `int`, `numerator`, `denominator` and `is_negative` are test helpers, under `cfg(test)`.
+
+**Tests** (52 new, 275 in the crate, all pass). Data copies added to `tests/data/threads/all/` and `DATA_FILES` (size and hash): `limits-whitworth.csv`, `limits-pipe-g.csv`, `limits-pipe-r.csv`, `limits-pipe-npt.csv`, `limits-pipe-straight.csv`.
+- Every row and every column: whitworth 328 rows x 20 cells (BSW and BSF, 41 sizes, 8 classes), G 72 x 12, R, Rc and Rp 45 x 25, NPT and NPTF 72 x 31, straight 93 x 19. The oracle modules (`whitworth/oracle.rs`, `pipe/oracle.rs`, test-only) write the database's rows with A1's `Row` and `Cell`.
+- Cross-checks against files already copied: the 41 crest rows of `tables-all.csv` (41 x 8 cells), the 25 x 11 Whitworth predictions and the 16 straight-thread predictions beyond the tables of `rule-predictions.csv`.
+- By name: the printed pitch tolerances of tables 149 and 150 (123 values read by eye), the printed class 1 screw maxima (40 of 41 are the rule's, the 41st is the misprint), the ties (7/32 and 9/32 BSF, E0 of 3 in and 4 in NPT, the ISO half-up allowance 6.35 to 6.4, the NPSL 0.50725), every kept cell (23 BA, ISO 228-1 TD2 0,217, NPTF 0.05500, the three NPSF), the sample pages' cells of ISO 228-1 and ISO 7-1, the designations round trip in every spelling, the handbook's spelling without a space.
+- The standards' own values (`the_standards_worked_values`, both families): BS 84 basic diameters (1/4 and 1 in BSW, 1/2 in BSF), BS 93's 0, 2, 4, 6 and 10 BA, and ISO 7-1 and ISO 228-1 for 1/2 (pitch 1,814, diameters 20,955 / 19,793 / 18,631, gauge length 8,2 mm), NPT E0 and E1 of table VII.2 for 1/16, 1/8, 1/2 and 1 in and L2 0.5337 of 1/2 in.
+- Hostile input and sweeps for every public function, the pin's reviews' findings (the nut minor reaching its pitch diameter above 135 threads per inch, the truncated screw's smallest major diameter), and the pin's unit tests of `Ratio`.
+
+Not ported from the pin's tests, by A1's rule: the catalogue tests (the BSW, BSF, BA, NPT, NPTF, NPSM, NPSL, BSPP and BSPT rows of `catalogue/threads.csv`, their grades and the catalogue's pitch precision) and `catalogue_dimensions`, `catalogue_pitch_places` of the oracles, which belong to LP2-A6.
+
+**Cost** (`instructions:u`, test profile, one pinned core, best of 3; main `245580402`).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | 65.148 G | 65.866 G (+0.72 G, +1.1%: the 52 new tests, the limits files and their sweeps) |
+
+No crate depends on `scx-threads`, so no other crate's tests and no difftest group change; no kernel op or case is touched (the thread cases of the kernel use metric threads only), so there is no refused case and no built case of an op. The op against the pin (the same test of the pin built at opt-level 2, one pinned core, best of 3):
+
+| Test (the same name in both) | Pin | scx | Ratio |
+|---|---|---|---|
+| `whitworth::limits_file_every_row` | 29.34 M | 25.49 M | 0.87 |
+| `pipe::limits_g_every_row` | 6.86 M | 4.72 M | 0.69 |
+| `pipe::limits_r_every_row` | 6.52 M | 4.44 M | 0.68 |
+| `pipe::limits_npt_every_row` | 12.69 M | 10.29 M | 0.81 |
+| `pipe::limits_straight_every_row` | 9.77 M | 7.50 M | 0.77 |
+
+Each is the whole test: it reads the data file, makes every row of the limits file (the op) and compares it cell by cell, in both trees; the pin is the comparison pin 08ddd4cd09, built at opt-level 2.
+
+**Ledger.** 183 rows: 172 `ported` to `scx_threads::{whitworth,pipe,ratio}::...` (rule R8; the two `arith` rows of pipe name the shared `pipe::arith`, `iso::step` names `Steps::at`), 2 `replaced` (`whitworth::Fit::factor`, `whitworth::crest_segment_over`), 9 `not-needed` (the three `unit` accessors, `american::checked`, `Exact::decimal`, four test helpers of `Ratio`).
+
+**For the merge.** `ratio.rs` is new; A5 should use it as it stands. `num::repr_text` is `pub(crate)` now.
+
+**Open.** The catalogue rows of the families (A6).
