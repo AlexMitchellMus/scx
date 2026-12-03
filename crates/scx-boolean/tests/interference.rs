@@ -5,7 +5,7 @@
 //! touching bodies name their contacts: a box on a box and a frustum in a countersink by
 //! their flush patch (its area against the closed form), a sphere on a box by the nearest
 //! points. Operands with no solid region or of another document are refused. The pin has
-//! no such entry, so nothing is ported.
+//! no such entry; its #24064 (a screw seated off its hole) is judged here by closed forms.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,18 +17,19 @@ use core::f64::consts::PI;
 
 use scx_bodyq::Chart;
 use scx_boolean::{
-    BooleanError, BooleanRefusal, Contact, Interference, InterferenceRefusal, interference,
+    BooleanError, BooleanOp, BooleanRefusal, Contact, Interference, InterferenceRefusal, boolean,
+    interference,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, Operand};
 use scx_curve::{Curve, Line};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Bracket;
-use scx_testkit::bodies::made::{block, cone, countersink, sphere, wire};
+use scx_testkit::bodies::made::{block, cone, countersink, cylinder, sphere, wire};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -257,4 +258,86 @@ fn operands_with_no_solid_or_of_another_document_are_refused() {
         ),
         "{err:?}"
     );
+}
+
+/// The bodies of a screw of shank radius [`SHANK`] seated `d` off its hole in a plate 3 thick
+/// (the pin's #24064): the plate, the plain shank through it, and the shank under a head flush
+/// on the plate.
+fn seated(d: f64) -> (Brep, [Brep; 2]) {
+    let rod = |z: f64, r: f64, h: f64, off: f64| {
+        let b = cylinder(&at(0.0, -off, z), mm(r), mm(h), &Document::default());
+        b.unwrap().body
+    };
+    let box_ = cuboid([-10.0, -10.0, -3.0], [10.0, 10.0, 0.0]);
+    let plate = built(&box_, &rod(-4.0, SHANK, 5.0, 0.0), BooleanOp::Subtract);
+    let shank = rod(-5.0, SHANK, 6.0, d);
+    let screw = built(&rod(0.0, HEAD, 2.0, 0.0), &shank, BooleanOp::Union);
+    (plate, [shank, screw])
+}
+
+const SHANK: f64 = 1.5;
+const HEAD: f64 = 2.75;
+
+/// The Boolean's result, its whole contract proved.
+fn built(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(a, b, op, &mut cx).unwrap().body;
+    scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused).unwrap();
+    body
+}
+
+fn volume(b: &Brep) -> f64 {
+    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    scx_mass::volume(b, acc, &mut Scratch::new(), &mut budget, &stop)
+        .unwrap()
+        .value
+}
+
+/// A screw seated flush on a plate overlaps it where its shank stands off its hole, and only
+/// touches it where the shank fills the hole (the pin's #24064). The common part is the
+/// shank's crescent outside the hole, through the plate: the closed form of two equal circles
+/// `d` apart. At 3.92e-4 the walls cross at 2.6e-4 rad, so the shank's seam and the hole's lie
+/// within coincidence of the other wall beside the crossing; at 6e-3 and 8.5e-3 (#18475's
+/// nearly aligned holes) they do not.
+#[test]
+fn a_screw_seated_flush_on_a_plate_interferes_where_it_overlaps() {
+    let (plate, [shank, screw]) = seated(0.0);
+    for tool in [&shank, &screw] {
+        match run(&plate, tool) {
+            Interference::Touch { at } => assert!(!at.is_empty()),
+            other => panic!("flush: {other:?}"),
+        }
+    }
+    for d in [3.92e-4, 1e-3, 4e-3, 5e-3, 6e-3, 8.5e-3] {
+        let (plate, tools) = seated(d);
+        let (r, h) = (SHANK, d / 2.0);
+        // the two circles' lens, and the crescent of one outside the other
+        let lens = 2.0 * r * r * (h / r).acos() - d * (r * r - h * h).sqrt();
+        let want = 3.0 * (PI * r * r - lens);
+        for (tool, x) in tools.iter().zip([0, 1]) {
+            assert!(
+                matches!(run(&plate, tool), Interference::Overlap { .. }),
+                "{d} {x}"
+            );
+            let [vp, vt] = [volume(&plate), volume(tool)];
+            // the body may stand a coincidence (1e-5) off over the strips beside the two
+            // seams, each under 3e-3 wide and 3 long
+            let near = |got: f64, want: f64, what: &str| {
+                assert!((got - want).abs() <= 1e-7, "{d} {x} {what}: {got}, {want}");
+            };
+            let common = volume(&built(&plate, tool, BooleanOp::Intersect));
+            near(common, want, "common");
+            for (a, b, va) in [(&plate, tool, vp), (tool, &plate, vt)] {
+                near(volume(&built(a, b, BooleanOp::Subtract)), va - want, "rest");
+                near(
+                    volume(&built(a, b, BooleanOp::Union)),
+                    vp + vt - want,
+                    "union",
+                );
+            }
+        }
+    }
 }
