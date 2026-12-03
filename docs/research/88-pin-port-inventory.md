@@ -8208,3 +8208,20 @@ Difftest groups that read inversion (debug build), main to branch: `t_curve_quer
 - Certify ColumnRise: a bound on the column's top from the patch hulls and the trim.
 - No scx caller yet. In the pin, the feature holes' entry reads it; it comes with that port.
 - The block's NURBS twin costs 3.6x the pin's plane op. The pin was not run on a NURBS block, so the ratio is not like for like.
+
+## LP1-NG11 as built (12-03)
+
+**Scope.** The seven NG11 ledger rows, four pin fixes: #23831 (a round against a drafted wall; a chamfer corner on a cove), #18204 (a round a hair larger than the chamfer beside it), #24996 (rounds either side of a notch built in turns only where they fail together) and WR-24294 (the edges of a pocket sealed inside a part round as when it is open).
+
+**Found and fixed: #18204.** A round of r over the 0.8 chamfer beside it was a wrong body on main: the round's lower rail runs on under the chamfer's foot, and `line_cap` sent every circular round with a rail running on to `crease_end` (PT7b), which capped it on the plane through the chamfer's top edge, square to the edge, at x = 32.2. The removed volume jumped from 32.379 section-lengths at r = 0.8 to exactly 32.2 above it. The truth runs the round on to the box's end x = 33, the chamfer trimming it above: `(33 - c) A + int_0^r min(v, c) w(v) dv` (closed form in `tests/pin_fixes_ng11.rs`). `crease_end` is the pin's End at a smooth vertex (#15437, `end_smooth::end_cap`); the pin reaches it only where the blended edge runs on into an edge of one of its faces within its 10 degree fillet tangency (`EndAtSmoothVertex`). `crease::smooth` now asks exactly that, with `corner::PIN_TANGENCY_SIN`; elsewhere a circular round runs on (`run_on`) and the Boolean trims it, as chords already did. 15437's 3 degree crease keeps its cap (PT7b test and fillets case at truth).
+
+**Replaced by scx's design.**
+- #24996 `run_ons_along_rails`: scx inserts every round on its own rails in one draft, with no merge that relates a cut twice; the notch rounds (gaps 4.8 and 8, one and both) build to the pin's closed form on main already.
+- WR-24294 `opening_region`: scx edits the draft's edge uses in place and maps no fillet body's infinite region; `24294-round-corners-of-closed-over-pocket#5` is built truth.
+- #23831 `balance_segment_weights` and `uv_on_face`: scx's round sections are closed form and rail pcurves are computed on the support itself; both boss rounds (`23831-round-boss-meets-vertical-pocket-wall#7`, `...-1-deg-drafted-pocket-wall#7`) are built truth.
+
+**Deferred.**
+- PF527: a round 1e-5 to about 4e-3 over the chamfer (the pin's own 1.3e-5 to 2.5e-5) refuses `Crease { cause: Boolean(Defect(Build)) }`: the box's corner at the chamfer's foot lies on the round's cylinder within tolerance (`g^2 / 2r`). It was a wrong body on main; the test accepts a refusal there but never a wrong body.
+- PF528: #23831's chamfer corner on the cove (`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, refused `BL9: blend_corner Turn`): `split_end_rail` and `curved_split_end_support` (a bevel end split on a curved support, else `SplitEndSupportNotPlanar`) come with that Turn corner.
+
+**Tests.** New `scx-blend/tests/pin_fixes_ng11.rs`: `a_round_a_hair_larger_than_the_chamfer_beside_it_builds` (r 0.7, 0.8, 0.81, 0.9, 1.3, 1.8 to the closed form at rel 1e-9; the pin's hair radii built to it or refused) and `rounds_either_side_of_a_notch_in_one_chamfered_edge_build`.

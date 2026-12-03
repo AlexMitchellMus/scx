@@ -602,8 +602,9 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
 }
 
 /// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),
-/// which its Mixed corner reads ([`mixed_rounds`]).
-const PIN_TANGENCY_SIN: f64 = 0.173_648_177_666_930_35;
+/// which its Mixed corner ([`mixed_rounds`]) and its End at a smooth vertex (the crease trim's
+/// `smooth`) read.
+pub(crate) const PIN_TANGENCY_SIN: f64 = 0.173_648_177_666_930_35;
 
 /// The two blended edges of `corner` where it is the pin's Mixed corner of rounds (row
 /// `PT15f`; the pin's `blend::blend_corner::mixed::classify_mixed` and its session refusal,
