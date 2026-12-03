@@ -19,7 +19,10 @@
 //!   the rounding, and for a sweep the certified gap of its net (research 75 §13.27, §13.29;
 //!   77 `PK3b`), a path sweep's possibly past its aim ([`NetProof`]).
 //! - [`frames`]: `MK7a`'s stations of a path of lines, arcs and helices, the rotation-minimising
-//!   frame in closed form (research 75 `MK7a`), read by the path sweep and by `scx-make`.
+//!   frame in closed form (research 75 `MK7a`), read by the path sweep and by `scx-make`;
+//!   along a NURBS trajectory the carried frame, its rate and the cross tangent (R10K6).
+//! - [`spine_skin`]: profiles placed on a spine's frames and skinned, with the spine's
+//!   derivatives at the ends or every profile (R10K5).
 //! - Inversion: each analytic kind's `closest` (a [`Closest`]: one foot or a set) and
 //!   `invert` against a uv domain ([`Inversion`] of a [`Foot`]) are closed forms and the
 //!   global nearest; [`Surface::invert`] adds a NURBS surface's, a certified search over its
@@ -130,6 +133,7 @@ mod recognize;
 mod revolution;
 pub mod ruled_strip;
 mod sphere;
+pub mod spine_skin;
 mod surface;
 mod tangent_field;
 mod to_nurbs;

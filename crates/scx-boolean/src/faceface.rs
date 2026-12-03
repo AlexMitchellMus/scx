@@ -588,6 +588,18 @@ fn judge(
                 .iter()
                 .min_by(|p, q| p.1.total_cmp(&q.1))
                 .map_or(first, |&(e, _)| e);
+            // The samples stop short of the piece's ends: a piece from a point beyond
+            // coincidence of the edge to one on it (a stub the merge kept apart from the
+            // edge) has every sample within it. Such a piece does not run along the edge;
+            // its far end, placed against the faces, decides it (no cut lies inside it).
+            for end in [t.min(), t.max()] {
+                let p = curve.point(end);
+                if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)?
+                    && let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)?
+                {
+                    return Ok(v);
+                }
+            }
             Ok(Verdict::Along(side, nearest))
         }
         (Some(of), _) => Err(undecided(of)),
@@ -595,6 +607,63 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
+fn on_rim(
+    ops: Operands<'_>,
+    ix: &Index,
+    side: Side,
+    e: EdgeId,
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(ed) = ops.of(side).edge(e) else {
+        return Ok(false);
+    };
+    let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+    // At either end of the edge (the foot there is outside its interval, the vertex's
+    // own coincidence).
+    if let EdgeShape::Curve { curve, interval } = ed.shape()
+        && [interval.min(), interval.max()]
+            .into_iter()
+            .any(|t| (curve.point(t) - p).length() <= reach)
+    {
+        return Ok(true);
+    }
+    let Some(f) = edge_foot(ed, side, p, reach, budget, stop)? else {
+        return Ok(false);
+    };
+    if f.owed.is_some() {
+        ix.feet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((side, e));
+    }
+    Ok(f.distance <= reach)
+}
+
+/// The verdict `p` alone gives against `faces`: `Keep` inside every face, `Drop` outside
+/// one; `None` on or near a boundary.
+fn settled(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Verdict>, BooleanError> {
+    for of in faces {
+        match place(ops, ix, *of, p, acc, Want::First, budget, stop)? {
+            Place::Inside => {}
+            Place::Outside => return Ok(Some(Verdict::Drop)),
+            Place::Boundary(_) | Place::Near => return Ok(None),
+        }
+    }
+    Ok(Some(Verdict::Keep))
 }
 
 /// The defect of a sub-span no sample decides against `of`.

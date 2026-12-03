@@ -197,6 +197,8 @@ tags! {
         CrestMarch = 52, "crest_march";
         FacesJoint = 54, "faces_joint";
         TrimShape = 56, "trim_shape";
+        SpineFrame = 60, "spine_frame";
+        FootRamp = 62, "foot_ramp";
     }
 }
 
@@ -393,6 +395,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::CrestMarch => OwedKind::CrestMarch,
                 Owed::FacesJoint => OwedKind::FacesJoint,
                 Owed::TrimShape => OwedKind::TrimShape,
+                Owed::SpineFrame => OwedKind::SpineFrame,
+                Owed::FootRamp => OwedKind::FootRamp,
             });
         }
     }
@@ -647,6 +651,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::CrestMarch => Owed::CrestMarch,
                 OwedKind::FacesJoint => Owed::FacesJoint,
                 OwedKind::TrimShape => Owed::TrimShape,
+                OwedKind::SpineFrame => Owed::SpineFrame,
+                OwedKind::FootRamp => Owed::FootRamp,
             },
         },
     };

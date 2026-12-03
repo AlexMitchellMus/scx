@@ -31,6 +31,7 @@
 //! | closure by `curves_are_coincident(.., MODEL_TOL)` and the `cld` flag | [`Skin::Closed`] with the caller's coincidence; refused with the gap if apart |
 //! | closed: C1 with the seam tangent estimated from a shifted interpolation | `C^(q-1)` by exact seam conditions |
 //! | `create_skin_srf_boundary_derivs`, `_continuity` (homogeneous derivative strips) | [`Skin::Open`] with [`Edge::Held`] (derivative polygons, on the row's weights when rational) or [`Edge::Homogeneous`] (the pin's homogeneous meaning) |
+//! | `create_skin_spine` with derivatives at every section (`knots_derivs`, `interp_first_derivs_and_knots` per column) | [`skin_tangents`] |
 //! | weights clamped to `[1e-3, 100]` | a weight not positive is refused (`NurbsSurface` checks) |
 //!
 //! # Closed skins
@@ -52,7 +53,7 @@ use scx_nurbs::deviation::{self, DeviationError};
 use scx_nurbs::fit::{self, End, FitError, MAX_END_ORDER};
 use scx_nurbs::{Approach, BasisDerivs, CompatibleCurves, KnotVector, NurbsCurve};
 
-use crate::fit::{Edge, SurfaceFitError, interpolate_rows};
+use crate::fit::{Edge, SurfaceFitError, interpolate_rows, interpolate_rows_tangents};
 use crate::{Net, NurbsSurface, ParamAxis};
 
 /// The highest degree along `v` a [`Skin::Closed`] takes: its seam holds `ceil((q - 1) / 2)`
@@ -251,6 +252,29 @@ pub fn skin<const D: usize>(
         }
         Skin::Closed { coincidence } => closed(sections, params, degree, *coincidence),
     }
+}
+
+/// The surface of degree 2 or 3 along `v` through `sections` at `params` with the derivative
+/// along `v` of every section's control points held at its parameter (the pin's
+/// `create_skin_spine` with derivatives at every section;
+/// [`crate::fit::interpolate_rows_tangents`], whose layout `tangents` and `weight_tangents`
+/// follow), and the certified bound of how far it misses the sections, as [`skin`].
+///
+/// # Errors
+///
+/// [`SkinError::Fit`] with the fit's cause; [`SkinError::Through`] and
+/// [`SkinError::WeightsLost`] when the bound cannot be formed.
+pub fn skin_tangents<const D: usize>(
+    sections: &CompatibleCurves<D>,
+    params: &[f64],
+    degree: usize,
+    tangents: &[[f64; D]],
+    weight_tangents: Option<&[f64]>,
+) -> Result<Skinned<D>> {
+    let surface = interpolate_rows_tangents(sections, params, degree, tangents, weight_tangents)
+        .map_err(SkinError::Fit)?;
+    let through = through(&surface, sections, params)?;
+    Ok(Skinned { surface, through })
 }
 
 fn closed<const D: usize>(
