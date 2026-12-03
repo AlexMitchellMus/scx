@@ -82,6 +82,10 @@ const MAX_DEPTH: u32 = 14;
 /// The most chords a valley square's floor is cut into before the square is split.
 const MAX_CHORDS: usize = 256;
 
+/// The bisection steps of a column's least point in [`likely`]: its value there is off by the
+/// square of the step.
+const LIKELY_STEPS: usize = 24;
+
 /// The bisection steps of a floor vertex.
 const ROOT_STEPS: usize = 64;
 
@@ -246,6 +250,32 @@ pub(super) fn piece(
     // with no floor of its own and none beside it (a near miss, the surfaces within the
     // coincidence but apart) stays refused.
     Ok((!floors.is_empty() || shoulders).then_some(floors))
+}
+
+/// Whether the piece with field `g` (weights `wk`) may hold one floor from side to side:
+/// the least value of three of its columns (the two ends and the middle), or rows, within
+/// the coincidence. It only says whether [`piece`] is worth trying before the trace is done;
+/// it proves nothing.
+pub(super) fn likely(g: &Bounded, wk: &Bounded, coincident: f64) -> bool {
+    let cw = coincident * range(wk).lo;
+    let across = |g: &Bounded| {
+        let h = g.deriv_v();
+        [0.0, 0.5, 1.0].iter().all(|&u| {
+            let (c, hc) = (at_first(&g.f, u), at_first(&h.f, u));
+            let rising = eval1(&hc, 1.0) > eval1(&hc, 0.0);
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for _ in 0..LIKELY_STEPS {
+                let mid = 0.5 * (lo + hi);
+                if (eval1(&hc, mid) < 0.0) == rising {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            eval1(&c, 0.5 * (lo + hi)).abs() < cw
+        })
+    };
+    across(g) || transpose(g).is_some_and(|g| across(&g))
 }
 
 /// The square's extent in the net side's uv.
