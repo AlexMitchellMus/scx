@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A trim that runs along a break line of its surface lands a few roundings to either side of
-//! it (PF765). The volume and the area hold their closed forms there, the enclosure encloses
-//! it, and the work is that of the trim on the line.
+//! it (PF765). The volume, the area and the first moments hold their closed forms there, the
+//! enclosure encloses the volume, and the work is that of the trim on the line.
 
 #![allow(
     missing_docs,
@@ -17,7 +17,7 @@ use scx_brep::op::Scratch;
 use scx_brep::record::UseGeom;
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{AngleAxis, AngleLine2, Curve2};
-use scx_mass::{RelAccuracy, enclose_volume, face_area, volume};
+use scx_mass::{MassSpec, RelAccuracy, enclose_volume, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -75,6 +75,22 @@ fn measured(ulps: f64, drift: f64) -> [u64; 3] {
     let v = volume(&b, acc, &mut Scratch::new(), &mut on_volume, &stop).unwrap();
     assert!((v.value - want).abs() <= v.error, "{what}: {v:?} {want}");
     assert!(v.error <= 1e-9 * want, "{what}: {v:?}");
+
+    let spec = MassSpec::new(acc);
+    let mut free = Budget::unlimited();
+    let m = mass(&b, &spec, &mut Scratch::new(), &mut free, &stop).unwrap();
+    assert!((m.volume - want).abs() <= m.error.volume, "{what}: {m:?}");
+    // Half an annulus about the tube's centre, turned about the axis; below the plane.
+    // Moments are from `about`.
+    let down = -4.0 / 3.0 * PI * BIG * (OUTER.powi(3) - INNER.powi(3));
+    for (got, want, error) in [
+        (m.first.x, -m.about.x * want, m.error.first.x),
+        (m.first.y, -m.about.y * want, m.error.first.y),
+        (m.first.z, down - m.about.z * want, m.error.first.z),
+    ] {
+        assert!((got - want).abs() <= error, "{what}: {m:?} {want}");
+        assert!(error <= 1e-8 * down.abs(), "{what}: {m:?}");
+    }
 
     let mut on_area = Budget::unlimited();
     let face = b.faces().find(|f| f.id() == id).unwrap();
