@@ -775,6 +775,10 @@ impl SurfaceFn<3> for Source<'_> {
         net_of(self.def.base)?;
         Some(BoxJet::partials(&self.def.jet::<5, 6, 5>(u, v)))
     }
+
+    fn deep_is_costly(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

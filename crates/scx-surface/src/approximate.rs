@@ -89,6 +89,10 @@
 //! little, the first try fails and the descendants pay nothing more. A box farther past what
 //! is needed is halved whatever they give.
 //!
+//! Where they cost several boxes of the cheaper ([`SurfaceFn::deep_is_costly`]; an offset's
+//! do), a cell's first boxes do not take them, since most small fits close without, and a half
+//! takes them only within [`COSTLY_REACH`] of what is needed (88 "PF655 as built").
+//!
 //! What a box takes of the source, these and the cheaper ones, does not depend on the fit and
 //! is kept, so a box the next round meets again (its cell's knots unchanged) takes it with the
 //! new fit without asking the source again. Near the aim few cells change from one round to
@@ -213,6 +217,13 @@ pub trait SurfaceFn<const D: usize> {
     fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; D], 4>> {
         let _ = (u, v);
         None
+    }
+
+    /// Whether [`partials_over_deep`](Self::partials_over_deep) costs several times
+    /// [`partials_over`](Self::partials_over), so the search asks for it later (module docs).
+    /// The same for every box. False by default.
+    fn deep_is_costly(&self) -> bool {
+        false
     }
 }
 
@@ -981,7 +992,12 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         };
         let mut out = bound_of(&SurfaceJet::from_fn(|i, j| diff(f.get(i, j), s.get(i, j))));
         let mut tight = tight;
-        if out.0 > need && tight != Tight::Failed && (need == 0.0 || out.0 <= REACH * need) {
+        let in_reach = if source.deep_is_costly() {
+            out.0 <= COSTLY_REACH * need
+        } else {
+            need == 0.0 || out.0 <= REACH * need
+        };
+        if out.0 > need && tight != Tight::Failed && in_reach {
             if taken.deep.is_none() {
                 taken.deep = source.partials_over_deep(u, v).map(|over| {
                     Box::new(Deep {
@@ -1041,6 +1057,10 @@ const TIGHTEN: f64 = 0.5;
 /// needs does not take [`SurfaceFn::partials_over_deep`] (the first boxes, which need 0, always
 /// do): it will be halved whatever they give (research 75 §13.79b).
 const REACH: f64 = 64.0;
+
+/// [`REACH`] where the deep enclosures are costly ([`SurfaceFn::deep_is_costly`]): the largest
+/// tried at which no fit that closed without them costs more (88 "PF655 as built").
+const COSTLY_REACH: f64 = 8.0;
 
 /// What a box took from the source, which a box met again after a refit takes again with the
 /// new fit's: [`SurfaceFn::partials_over`] over it, [`SurfaceFn::partials_at`] its centre and,
