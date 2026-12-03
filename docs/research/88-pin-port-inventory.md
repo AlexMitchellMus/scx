@@ -9405,6 +9405,35 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 
 **Cost.** Test binaries of the 21 touched crates (294 binaries), `instructions:u`, one P-core each, main vs branch: total 14965.43G vs 14965.53G (+0.001%); every crate within 0.01%, including scx-make 1254.27G vs 1254.24G and scx-taper `general` 1150.72G vs 1150.75G. Refused cases cost the same (a stop poll is one atomic load). No difftest group calls these makers differently. Checks: fmt; clippy --workspace and with scx-difftest, `-D warnings`, clean; nextest 2435 on the touched crates (one failure, the G2 work count, fixed by the metering above, then scx-blend/repair/paths/surfacing/make 1114 passed); `xtask lint` passes.
 
+
+## LP1-NG11 as built (12-03)
+
+**Scope.** The seven NG11 ledger rows, four pin fixes: #23831 (a round against a drafted wall; a chamfer corner on a cove), #18204 (a round a hair larger than the chamfer beside it), #24996 (rounds either side of a notch built in turns only where they fail together) and WR-24294 (the edges of a pocket sealed inside a part round as when it is open).
+
+**Found and fixed: #18204.** A round of r over the 0.8 chamfer beside it was a wrong body on main: the round's lower rail runs on under the chamfer's foot, and `line_cap` sent every circular round with a rail running on to `crease_end` (PT7b), which capped it on the plane through the chamfer's top edge, square to the edge, at x = 32.2. The removed volume jumped from 32.379 section-lengths at r = 0.8 to exactly 32.2 above it. The truth runs the round on to the box's end x = 33, the chamfer trimming it above: `(33 - c) A + int_0^r min(v, c) w(v) dv` (closed form in `tests/pin_fixes_ng11.rs`). `crease_end` is the pin's End at a smooth vertex (#15437, `end_smooth::end_cap`); the pin reaches it only where the blended edge runs on into an edge of one of its faces within its 10 degree fillet tangency (`EndAtSmoothVertex`). `crease::smooth` now asks exactly that, with `corner::PIN_TANGENCY_SIN`; elsewhere a circular round runs on (`run_on`) and the Boolean trims it, as chords already did. 15437's 3 degree crease keeps its cap (PT7b test and fillets case at truth).
+
+**Replaced by scx's design.**
+- #24996 `run_ons_along_rails`: scx inserts every round on its own rails in one draft, with no merge that relates a cut twice; the notch rounds (gaps 4.8 and 8, one and both) build to the pin's closed form on main already.
+- WR-24294 `opening_region`: scx edits the draft's edge uses in place and maps no fillet body's infinite region; `24294-round-corners-of-closed-over-pocket#5` is built truth.
+- #23831 `balance_segment_weights` and `uv_on_face`: scx's round sections are closed form and rail pcurves are computed on the support itself; both boss rounds (`23831-round-boss-meets-vertical-pocket-wall#7`, `...-1-deg-drafted-pocket-wall#7`) are built truth.
+
+**Deferred.**
+- PF527: a round 1e-5 to about 4e-3 over the chamfer (the pin's own 1.3e-5 to 2.5e-5) refuses `Crease { cause: Boolean(Defect(Build)) }`: the box's corner at the chamfer's foot lies on the round's cylinder within tolerance (`g^2 / 2r`). It was a wrong body on main; the test accepts a refusal there but never a wrong body.
+- PF528: #23831's chamfer corner on the cove (`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, refused `BL9: blend_corner Turn`): `split_end_rail` and `curved_split_end_support` (a bevel end split on a curved support, else `SplitEndSupportNotPlanar`) come with that Turn corner.
+
+**Tests.** New `scx-blend/tests/pin_fixes_ng11.rs`: `a_round_a_hair_larger_than_the_chamfer_beside_it_builds` (r 0.7, 0.8, 0.81, 0.9, 1.3, 1.8 to the closed form at rel 1e-9; the pin's hair radii built to it or refused), `rounds_either_side_of_a_notch_in_one_chamfered_edge_build` and `rounds_on_the_upright_edges_of_a_sealed_cavity_fill_its_corners` (WR-24294, the pin's own test: volume and counts, one round and four). The pin's #23831 tests are case files, replayed by the fillets difftest group.
+
+**Cost** (instructions:u, one pinned core, best of 3; an op is the run less the same run without it; measured at the merge with main fc0691ab2).
+
+| What | Pin or main | Branch |
+|---|---|---|
+| r 0.81, built: pin op, scx op | 228.9 M | 14.05 M (0.06x) |
+| r 1.3, built: pin op, scx op | 91.6 M | 14.04 M (0.15x) |
+| r 0.800013: main builds a wrong body, the branch refuses (PF527) | main 13.78 M (pin builds: 425.4 M) | 12.31 M (-10.7%) |
+| `overflow` test binary | 1597.553 M | 1597.555 M (+0.0001%) |
+| fillets difftest group | 2675.791 G | 2675.833 G (+0.002%) |
+| blend replay difftest group | 203.830 G | 203.831 G (+0.0005%) |
+| `pin_fixes_ng11` test binary | new | 1655.0 M |
 ## PF515 as built (12-03)
 
 Builder PF515, branch `pf515`. NodeCraft N2 (research 90): the three tessellator refusals left by PT-tess2. Beyond the pin: the pin samples these cases and relaxes its angle, so it has no proved equivalent; truth decides.
