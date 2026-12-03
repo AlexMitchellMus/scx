@@ -104,49 +104,74 @@ pub(crate) fn meetings(
     reach: f64,
     budget: &mut Budget,
 ) -> Result<Vec<Meeting>, Exhausted> {
-    let mut rails: Vec<(scx_brep::FaceId, Sampled<'_>)> = Vec::new();
+    // the rails, unsampled: most blends have no two faces' rails on one support, and those
+    // pay nothing past this list
+    let mut found = Vec::new();
     for (chain, got) in all.iter().enumerate() {
         for (face, f) in got.iter().enumerate() {
             for (rail, r) in f.rails().iter().enumerate() {
-                if r.is_pole() {
-                    continue;
+                if !r.is_pole() {
+                    found.push((r.face(), chain, face, rail, r));
                 }
-                let over = r.over();
-                let points: Vec<Point3> = (0..SAMPLES)
-                    .map(|k| r.curve().point(param(over, k)))
-                    .collect();
-                let spacing = points
-                    .windows(2)
-                    .map(|w| match w {
-                        [p, q] => (*q - *p).length(),
-                        _ => 0.0,
-                    })
-                    .fold(0.0, f64::max);
-                rails.push((
-                    r.face(),
-                    Sampled {
-                        chain,
-                        face,
-                        rail,
-                        curve: r.curve(),
-                        over,
-                        points,
-                        spacing,
-                    },
-                ));
             }
         }
     }
-    let mut out = Vec::new();
-    for (i, (fa, a)) in rails.iter().enumerate() {
-        for (fb, b) in rails.iter().skip(i + 1) {
-            if fa != fb || (a.chain, a.face) == (b.chain, b.face) {
+    let pairs: Vec<(usize, usize)> = found
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| {
+            found
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .filter(move |(_, b)| a.0 == b.0 && (a.1, a.2) != (b.1, b.2))
+                .map(move |(j, _)| (i, j))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sampled: Vec<Option<Sampled<'_>>> = Vec::new();
+    sampled.resize_with(found.len(), || None);
+    for &(i, j) in &pairs {
+        for k in [i, j] {
+            let (Some(slot), Some(&(_, chain, face, rail, r))) = (sampled.get_mut(k), found.get(k))
+            else {
+                continue;
+            };
+            if slot.is_some() {
                 continue;
             }
-            budget.charge(1)?;
-            if let Some(m) = meet(a, b, reach) {
-                out.push(m);
-            }
+            let over = r.over();
+            let points: Vec<Point3> = (0..SAMPLES)
+                .map(|k| r.curve().point(param(over, k)))
+                .collect();
+            let spacing = points
+                .windows(2)
+                .map(|w| match w {
+                    [p, q] => (*q - *p).length(),
+                    _ => 0.0,
+                })
+                .fold(0.0, f64::max);
+            *slot = Some(Sampled {
+                chain,
+                face,
+                rail,
+                curve: r.curve(),
+                over,
+                points,
+                spacing,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for (i, j) in pairs {
+        let (Some(Some(a)), Some(Some(b))) = (sampled.get(i), sampled.get(j)) else {
+            continue;
+        };
+        budget.charge(1)?;
+        if let Some(m) = meet(a, b, reach) {
+            out.push(m);
         }
     }
     Ok(out)
