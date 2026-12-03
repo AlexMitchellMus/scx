@@ -100,9 +100,8 @@ pub(crate) fn thin_at_contacts(
             }
             scx_brep::EdgeShape::Collapsed => None,
         });
-        let beside: BTreeSet<FaceId> = edge
-            .map(|e| e.fins().map(|f| f.face).collect())
-            .unwrap_or_default();
+        let beside: BTreeSet<FaceId> =
+            edge.map_or_else(BTreeSet::new, |e| e.fins().map(|f| f.face).collect());
         beside.into_iter().filter_map(move |own| {
             let (at, tangent) = line?;
             let faces = match l.side {
