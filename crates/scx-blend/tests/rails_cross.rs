@@ -1,16 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! Blends of both convexities whose rails cross before their corner (research 80
-//! "`BL35j` as built"): rounds refused by that cause, chamfers built as the pin's Mixed
-//! corner (research 80 "`BL65` as built").
+//! "`BL35j` as built"): rounds rolled over at the cusp (row `PF22`), chamfers built as the
+//! pin's Mixed corner (research 80 "`BL65` as built").
 //!
 //! The tangent peg: a bar 40 × 16 × 10 joined with a cylinder `R = 8` about `(40, 8)`,
 //! 20 high, so the bar's front face `y = 0` runs tangent into the cylinder along `x = 40`.
 //! The front top edge (convex) and the concave arc where the bar's top meets the cylinder
 //! both leave `V = (40, 0, 10)` along `-x`: the top closes to a cusp at `V`, and blends of
 //! size `d` on the two edges have rails on the top, `y = d` and the circle of radius `8 + d`,
-//! that cross at `X = (40 - sqrt(32 d), d, 10)`, before `V`. For rounds that corner is
-//! refused as [`InsertError::RailsCross`] naming both edges. For chamfers by two distances
-//! it is built (row `BL65`): two Coons faces on the corner's closed-form vertices, Sampled
+//! that cross at `X = (40 - sqrt(32 d), d, 10)`, before `V`. For rounds the cusp rolls over
+//! (row `PF22`, the pin's #23442) in two passes. For chamfers by two distances it is built
+//! (row `BL65`): two Coons faces on the corner's closed-form vertices, Sampled
 //! (`Owed::MixedCorner`). One equal chamfer of both is built in turns (pin #24186), the
 //! convex edge first.
 
@@ -29,7 +29,6 @@ use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -106,31 +105,38 @@ fn asks_of(body: &Brep, size: &Size, section: Section) -> [BlendAsk; 1] {
     }]
 }
 
-#[test]
-fn the_peg_s_front_edge_and_concave_arc_rounded_together_are_refused_as_crossing_rails() {
+/// The cusp rolls over (row `PF22`, the pin's #23442): the front edge rounded first, then
+/// the arc's concave remnant with the front round's end arc. The pin's volumes for the same
+/// part and asks are its records of the cases `report-peg-front-and-concave-rounds-together-r2`
+/// and `-r5`. The second pass's rib at the vanishing end arc is the rib machinery's own
+/// Sampled tangent end; the Roll-over adds no Sampled step of its own.
+fn rolls_over_at_the_cusp(r: f64, pin: f64) {
     let body = peg();
-    let front = edge_at(&body, Point3::new(20.0, 0.0, 10.0));
-    let arc = edge_at(&body, Point3::new(32.0, 8.0, 10.0));
-    let asks = |size: Size, section: Section| {
-        [BlendAsk {
-            edges: vec![front, arc],
-            size,
-            section,
-        }]
-    };
-    for (size, section) in [
-        (Size::Radius(mm(2.0)), Section::Circle),
-        (Size::Radius(mm(5.0)), Section::Circle),
-    ] {
-        let err = run(&body, &asks(size, section)).unwrap_err();
-        let InsertError::RailsCross { edges, .. } = err.clone() else {
-            panic!("{section:?}: {err:?}");
-        };
-        assert!(edges == [front, arc] || edges == [arc, front], "{edges:?}");
-        assert_eq!(err.name(), "blend_rails_cross");
-        assert_eq!(err.kind(), ErrorKind::Unsupported);
-        assert_eq!(err.row(), None);
-    }
+    let asks = asks_of(&body, &Size::Radius(mm(r)), Section::Circle);
+    let out = run(&body, &asks).unwrap();
+    let v = vol(&out.done.body);
+    assert!((v - pin).abs() < 1e-3, "r{r}: {v}");
+    let owed: Vec<_> = sampled_warnings(&out.done.body)
+        .into_iter()
+        .map(|w| w.kind)
+        .collect();
+    assert!(
+        owed.iter().all(|k| *k
+            == WarningKind::Sampled {
+                owed: Owed::RibTangentEnd
+            }),
+        "r{r}: {owed:?}"
+    );
+}
+
+#[test]
+fn the_peg_s_front_edge_and_concave_arc_rounded_together_at_r2_roll_over_at_the_cusp() {
+    rolls_over_at_the_cusp(2.0, 9399.383181);
+}
+
+#[test]
+fn the_peg_s_front_edge_and_concave_arc_rounded_together_at_r5_roll_over_at_the_cusp() {
+    rolls_over_at_the_cusp(5.0, 9305.429136);
 }
 
 fn vol(b: &Brep) -> f64 {

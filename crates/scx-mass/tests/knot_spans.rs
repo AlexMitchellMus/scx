@@ -40,22 +40,31 @@ const CU: [f64; 4] = [0.0, 1.0, 0.6, 0.0];
 const V: [f64; 8] = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
 const CV: [f64; 5] = [0.0, 1.0, 0.3, 0.8, 0.0];
 
-/// The degree-2 Greville abscissae of `knots`, each basis function's integral, over the
+/// The degree-`p` Greville abscissae of `knots`, each basis function's integral, over the
 /// face's `[lo, hi]` (the knots are on `[0, 1]`).
-fn greville(knots: &[f64], lo: f64, hi: f64) -> (Vec<f64>, Vec<f64>) {
+fn greville(p: usize, knots: &[f64], lo: f64, hi: f64) -> (Vec<f64>, Vec<f64>) {
     let s = |t: f64| lo + t * (hi - lo);
-    let n = knots.len() - 3;
+    let n = knots.len() - p - 1;
     let xi = (0..n)
-        .map(|i| s(0.5 * (knots[i + 1] + knots[i + 2])))
+        .map(|i| s(knots[i + 1..=i + p].iter().sum::<f64>() / p as f64))
         .collect();
     let int = (0..n)
-        .map(|i| (knots[i + 3] - knots[i]) * (hi - lo) / 3.0)
+        .map(|i| (knots[i + p + 1] - knots[i]) * (hi - lo) / (p + 1) as f64)
         .collect();
     (xi, int)
 }
 
 /// The seed-0 block with its top face bumped; the signed volume the bump adds.
 fn bumped() -> (Brep, FaceId, f64) {
+    bumped_on((2, &U, &CU), (2, &V, &CV))
+}
+
+/// The seed-0 block with its top face bumped by `H` times the products of the coefficients
+/// on a net of the given degrees and unit knots; the signed volume the bump adds.
+fn bumped_on(
+    (pu, u_knots, cu): (usize, &[f64], &[f64]),
+    (pv, v_knots, cv): (usize, &[f64], &[f64]),
+) -> (Brep, FaceId, f64) {
     let doc = Document::default();
     // The same seed twice: one finished to find the top face, the other bumped.
     let found = generate(Kind::Block, 0, 1).unwrap().draft;
@@ -80,23 +89,23 @@ fn bumped() -> (Brep, FaceId, f64) {
         .normalized()
         .unwrap();
     let n: Vec3 = normal.into();
-    let (xu, iu) = greville(&U, uv.x_min(), uv.x_max());
-    let (xv, iv) = greville(&V, uv.y_min(), uv.y_max());
+    let (xu, iu) = greville(pu, u_knots, uv.x_min(), uv.x_max());
+    let (xv, iv) = greville(pv, v_knots, uv.y_min(), uv.y_max());
     let mut pts = Vec::new();
     for (i, &u) in xu.iter().enumerate() {
         for (j, &v) in xv.iter().enumerate() {
-            let p = at(u, v) + n * (H * CU[i] * CV[j]);
+            let p = at(u, v) + n * (H * cu[i] * cv[j]);
             pts.push([p.x, p.y, p.z]);
         }
     }
     let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
-    let ku = KnotVector::new(2, scale(&U, uv.x_min(), uv.x_max())).unwrap();
-    let kv = KnotVector::new(2, scale(&V, uv.y_min(), uv.y_max())).unwrap();
+    let ku = KnotVector::new(pu, scale(u_knots, uv.x_min(), uv.x_max())).unwrap();
+    let kv = KnotVector::new(pv, scale(v_knots, uv.y_min(), uv.y_max())).unwrap();
     let net = Net::new(xu.len(), xv.len(), pts).unwrap();
     rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
     let added: f64 = H
-        * iu.iter().zip(CU).map(|(a, c)| a * c).sum::<f64>()
-        * iv.iter().zip(CV).map(|(a, c)| a * c).sum::<f64>();
+        * iu.iter().zip(cu).map(|(a, c)| a * c).sum::<f64>()
+        * iv.iter().zip(cv).map(|(a, c)| a * c).sum::<f64>();
     let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
     let sign = if outward { 1.0 } else { -1.0 };
     (b, id, sign * added)
@@ -280,4 +289,37 @@ fn an_enclosure_across_a_c0_knot_holds_its_closed_form() {
         &Stop::new(),
     )
     .unwrap();
+}
+
+/// A net ending in a span far shorter than the rest (88 `PF99`: a blend's net whose last
+/// station falls 1.6e-7 short of its run, SD1b's fillets case 1): there its partials are
+/// sums of control points over the gap, which round at the polygon's size over it, far
+/// above their own, and the inner rules differ by that however they cut. Degree 3 along
+/// `u` with knots `0.5` and `1 - 1e-9` inside, the bump zero over the last two control
+/// points; the volume holds `1 + added` from 1e-9 to 1e-12 within its stated error.
+#[test]
+fn a_net_ending_in_a_short_span_holds_its_accuracy() {
+    let u = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0 - 1e-9, 1.0, 1.0, 1.0, 1.0];
+    let cu = [0.0, 1.0, 0.6, 0.3, 0.0, 0.0];
+    let (b, _, added) = bumped_on((3, &u, &cu), (2, &V, &CV));
+    let want = 1.0 + added;
+    assert!(added.abs() > 0.01, "the bump moves the volume: {added}");
+    for e in 9..=12 {
+        let acc = fmath::powi(10.0, -e);
+        let v = volume(
+            &b,
+            RelAccuracy::new(acc).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|f| panic!("1e-{e}: {f:?}"));
+        let miss = (v.value - want).abs();
+        assert!(miss <= acc * want, "1e-{e}: {} against {want}", v.value);
+        assert!(
+            miss <= v.error && v.error <= acc * want,
+            "1e-{e}: miss {miss:e}, stated {:e}",
+            v.error
+        );
+    }
 }

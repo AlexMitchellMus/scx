@@ -23,6 +23,11 @@
 //! case the file lacks, or a case whose input hash differs fails with the command that
 //! regenerates it ([`regen`]). The recorder adds only the missing or changed cases by
 //! default, and rewrites every row when the header changed or with `--all`.
+//!
+//! **Retired records.** The restructure (#25327) moved some of the pin's code out of
+//! solidcore into the app (the cell-grid planner, sheet-metal development). Its answers were
+//! last recorded at [`RETIRED_AT`]; those records are kept as they are and read with
+//! [`Pins::retired`]. They are never recorded again: the driver went with the code.
 
 #![allow(clippy::panic, clippy::expect_used)]
 
@@ -30,6 +35,9 @@ use std::collections::BTreeMap;
 
 /// The pin commit the records must come from (`build.rs` checks the checkout is at it).
 pub const PIN: &str = env!("SCX_PIN_COMMIT");
+
+/// The last pin commit that had the code a retired record answers for ([`Pins::retired`]).
+pub const RETIRED_AT: &str = "ca720fa791dbd50fbadcda6916574ae11872b529";
 
 /// The directory of the test sources and record files, from either package.
 pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../scx-difftest/tests/diff/");
@@ -86,6 +94,8 @@ pub struct Pins {
     name: String,
     path: String,
     header: String,
+    /// Whether it is a retired record ([`Pins::retired`]), which cannot be regenerated.
+    retired: bool,
     /// The file's rows; when recording in full, none.
     rows: BTreeMap<String, String>,
     /// The answers recorded by this run (recorder only).
@@ -116,6 +126,7 @@ impl Pins {
             name: name.to_owned(),
             path,
             header,
+            retired: false,
             rows,
             #[cfg(scx_pin_recorder)]
             added: std::sync::Mutex::new(BTreeMap::new()),
@@ -153,6 +164,29 @@ impl Pins {
         }
     }
 
+    /// Opens the retired record `file` of the former recorder `name`: answers of code the pin
+    /// no longer has, recorded at [`RETIRED_AT`]. Fails unless the file names that commit.
+    pub fn retired(name: &str, file: &str) -> Self {
+        let path = format!("{DIR}{file}");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("the retired pin record {path}: {e}"));
+        let (head, rows) = parse(&text);
+        let head = head.unwrap_or("(none)").to_owned();
+        assert!(
+            head.starts_with(&format!("# pin {RETIRED_AT} ")),
+            "the retired pin record {path} must come from {RETIRED_AT} (`{head}`)"
+        );
+        Self {
+            name: name.to_owned(),
+            path,
+            header: head,
+            retired: true,
+            rows,
+            #[cfg(scx_pin_recorder)]
+            added: std::sync::Mutex::new(BTreeMap::new()),
+        }
+    }
+
     /// Whether the record holds case `name` (with any inputs).
     pub fn has(&self, name: &str) -> bool {
         self.rows.contains_key(&esc(name))
@@ -168,7 +202,13 @@ impl Pins {
         dec: impl FnOnce(&mut Dec<'_>) -> Result<T, String>,
     ) -> T {
         let path = &self.path;
-        let redo = format!("regenerate it with `{}`", regen(&self.name));
+        let redo = if self.retired {
+            format!(
+                "it is retired at {RETIRED_AT} and cannot be regenerated; keep the case's inputs"
+            )
+        } else {
+            format!("regenerate it with `{}`", regen(&self.name))
+        };
         let Some(row) = self.rows.get(&esc(name)) else {
             panic!("case {name} is not in the pin record {path}: {redo}");
         };
