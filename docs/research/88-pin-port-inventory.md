@@ -9062,3 +9062,21 @@ Builder PF43/PF45, branch `pf4345`. Rows PF45 (#23956) and PF43 (#23920, #23106)
 Test binaries: the new `pin_move_pm1_5c` (scx-offset) runs 1.2005G, main has none; no other binary changes.
 
 **Checks.** fmt; clippy `-p scx-offset --all-targets -D warnings`; nextest scx-offset; xtask lint. No difftest group is affected (tests only).
+
+## PF543 as built (12-03)
+
+**Scope.** The gap LP1-NG5 left: the pin's window outline (#23151, two 9-point clamped cubic B-splines extruded along y, the front rim rounded r = 1 for `d` 0 to 0.2) stalled (`trace_stalled`, about 550 G instructions a case) or was undecided (`plan_trace_trace_undecided`) in scx's plan trace.
+
+**Cause.** Not the trace's handling of span joins. scx's boolean cut the plane against the NURBS wall by the general marcher and fitted the rim as about 5600 short spans. The trace then ran past a fitted span's end onto a span with a huge bound, its reach grew to 7e7, and the mitre rib collapsed. The pin never fits that rim: its `SurfOfExtrusion::IntersectWithPlane` projects the generator along the extrusion when the plane crosses the sweep (the `Perpendicular`/`Independent` branch), and `IsNurbSurfaceSurfOfExtrusion` takes a B-spline wall that is an extrusion as one.
+
+**Built.**
+- `scx-ssi` `analytic/extruded.rs` `across`: a plane across a procedural extrusion of a NURBS generator. The section is `P(G)`, `P(x) = x + E (n . (p0 - x)) / (n . E)`, a NURBS curve with the generator's knots and weights, exact up to `P`'s rounding. It is certified on the control points (their `v` inside the sweep's extent, their plane uv inside the plane's, rounding plus `off` within the tolerance). A plane past the sweep by more than the tolerance is `Empty`; one through an end stays `Closed::General`. The curve runs along `n_s x n_plane` (reversed by negated knots where needed).
+- `ruled`: scx's own extrude of a NURBS generator, a net of degree 1 and two rows along the sweep whose rows differ by one vector within `off`, is cut as that extrusion (the pin's `IsNurbSurfaceSurfOfExtrusion`, limited to the net scx makes).
+- `section.rs` tries both after the in-plane case.
+- `scx-surface` `blend/net.rs`: a spine knot within the joint at either end of a run is dropped (SE1h), now for joints inside the blend as well as on its ends. The exact rim's knots are the wall's knots, so each wall-knot joint had a spine knot a few ulps from its crossing; the net span between them was too thin for any mass cell to enclose (`SignUndecided`).
+
+**Reached.** blend_replay: `a_window_rim_round_runs_through_its_near_tangent_joins` (the pin's own tool, walls as scx's extrude makes them) is registered for all six `d`: `#d0` built truth, `#d0.002` to `#d0.2` built sampled `owed=MitreNet`. `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins` now runs all six `d` (was `#d0.02` only, `unsupported plan_trace_trace_undecided`): `#d0` built truth, the rest built sampled `owed=MitreNet`. No other blend_replay row moved.
+
+**Tests.** `extruded::tests`: `a_plane_across_the_sweep_cuts_the_generator_carried_along_it`, `the_plane_first_runs_the_cut_the_other_way`, `a_plane_past_the_sweep_meets_nothing_and_one_through_its_end_stays_general`, `a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion`. Pin tests: `nurb_of_an_extrusion_is_recognised` is covered by the ruled-net test; the pin has no unit test of the projection branch (goldens only, not portable: a recorded oracle harness), logged in test-gaps; the pin's parallel/coplanar tests cover branches not ported here (scx's `in_plane` and the general path).
+
+**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new. Cost table pending (see hand-back).

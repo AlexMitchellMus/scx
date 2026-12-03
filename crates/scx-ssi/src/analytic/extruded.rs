@@ -184,6 +184,10 @@ pub(super) fn across(
     carried(&sweep, plane, pe, tol, order)
 }
 
+/// A ruled net's pair of control points along the sweep at one generator index, with
+/// their weights when rational.
+type Rung = ([f64; 3], [f64; 3], Option<[f64; 2]>);
+
 /// The section of a NURBS surface that is an extrusion, by `plane` (row `PF543`): the pin's
 /// `IsNurbSurfaceSurfOfExtrusion` recognises a B-spline surface of degree one and two rows
 /// in one direction whose rows differ by one vector, and intersects it as the extrusion. Here
@@ -213,7 +217,7 @@ pub(super) fn ruled(
     if !(sk.len() == 4 && lo < hi) {
         return None;
     }
-    let pair = |i: usize| -> Option<([f64; 3], [f64; 3], Option<[f64; 2]>)> {
+    let pair = |i: usize| -> Option<Rung> {
         let ((a, b), w) = if swapped {
             (
                 (*n.points().get(0, i)?, *n.points().get(1, i)?),

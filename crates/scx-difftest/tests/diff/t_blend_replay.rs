@@ -3276,8 +3276,8 @@ fn window_tool(d: f64) -> Brep {
     };
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_make::spline_body(&body, &mut cx).unwrap().body
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_make::spline_body(&body, &cx).unwrap().body
 }
 
 /// The window's point and velocity on span `c` at `t`.
