@@ -10262,3 +10262,7 @@ Same branch. The pin's #25360 (#25310): the boss is clear of the round, and only
 **Cost, ledger, open.** In the PF111 section.
 
 **Checks (both rows).** nextest of scx-offset and scx-local, clippy with warnings denied, fmt, xtask lint, `pin-ledger --check`, difftest `offset_replay` and `t_local`. All on main a5e6474d2 merged; the 548 drafts read the same there as on main 633a421e5.
+
+**Merged with PF645 (main 2447f4ae1).** In `follow`, blends on the same supports are still checked alike and the later ones skipped first; then every edge `made_between` a round's supports goes into its chain's ask, and one piece in a chain puts all of them there. The tables above are from before this merge. Counted again (M, the op alone; before the merge / main / merged): boss at rho 17, 254.078 / 44.056 wrong / 253.861; block with four rounds, 12.564 / refused 1.207 / 13.597; #23106's notched rim, top up 2, refused 79.639 / 1178.557 / 1178.547; with two notches, refused 86.265 / 2189.043 / 2188.876. The four rounds' +1.03M is the touching-rails search `scx_blend::touch` (LP1-NG7) that every blend ask now runs (by symbol, 0.65M in it and most of the rest in the curve points it reads), not `follow`.
+
+**Checks on the merge.** nextest of scx-offset and scx-local (513 passed, 21 skipped), clippy on both, fmt, xtask lint, `pin-ledger --check`, difftest `offset_replay`, `t_local` and `t_local_controls`.
