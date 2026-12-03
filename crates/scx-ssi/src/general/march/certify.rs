@@ -7,6 +7,7 @@
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
+use super::super::traced::CurveBound;
 use super::{
     Approach, Arc, Certificate, Corr, Fix, Hermite, Ivl, Length, March, OnSurface, Point2, Point3,
     SsiError, Vec2, Vec3, Vert, coord, frame, gamma, set_coord, solve4, span_length, up,
@@ -355,7 +356,7 @@ impl March<'_, '_> {
         Ok((
             vs,
             Certificate {
-                to_intersection: Length::from_mm(up(dist + round)),
+                curve: CurveBound::ToIntersection(Length::from_mm(up(dist + round))),
                 on_surface: [
                     OnSurface::Within(Length::from_mm(up(oa + round))),
                     OnSurface::Within(Length::from_mm(up(ob + round))),

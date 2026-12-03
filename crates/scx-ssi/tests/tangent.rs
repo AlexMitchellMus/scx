@@ -117,8 +117,8 @@ fn verts(b: &Branch) -> Vec<Point3> {
 /// A tangent branch's vertices lie within its claim of the truth curve `off` (a distance),
 /// and its claim is within the tolerance and its own rounding.
 fn on_truth(name: &str, b: &Branch, off: impl Fn(Point3) -> f64) {
-    assert_eq!(b.contact, Contact::Tangent, "{name}");
-    let claim = b.certificate.to_intersection.mm();
+    assert_eq!(b.contact(), Contact::Tangent, "{name}");
+    let claim = b.certificate.curve.to_surfaces().mm();
     assert!(claim <= 2.0 * TOL, "{name}: claim {claim}");
     let worst = verts(b).iter().map(|q| off(*q)).fold(0.0_f64, f64::max);
     assert!(
@@ -436,7 +436,7 @@ fn crosses_at(name: &str, r: &Result<Vec<Branch>, SsiError>, y: f64) {
         panic!("{name}: {r:?}")
     };
     let mut sides = [a, b].map(|b| {
-        assert_eq!(b.contact, Contact::Transversal, "{name}");
+        assert_eq!(b.contact(), Contact::Transversal, "{name}");
         assert!((length(b) - 20.0).abs() <= 1e-4, "{name}: {}", length(b));
         let vs = verts(b);
         for q in &vs {
@@ -484,7 +484,9 @@ fn a_dip_is_a_contact_only_within_the_tolerance() {
     on_the_line("under", &dip(0.99));
     let just = dip(1.01);
     assert!(
-        just.iter().flatten().all(|b| b.contact != Contact::Tangent),
+        just.iter()
+            .flatten()
+            .all(|b| b.contact() != Contact::Tangent),
         "{just:?}"
     );
     let d = 1.1 * TOL;
@@ -507,7 +509,7 @@ fn a_dip_closing_at_its_ends_is_a_contact_found_early() {
         let Ok([b]) = r.as_deref() else {
             panic!("{k}: {r:?}")
         };
-        assert_eq!(b.contact, Contact::Tangent, "{k}");
+        assert_eq!(b.contact(), Contact::Tangent, "{k}");
         assert!((length(b) - 20.0).abs() <= 1e-6, "{k}: {}", length(b));
         // On both surfaces within the tolerance, and no further from the line than the
         // crossings are at the deepest point.
@@ -524,7 +526,7 @@ fn a_dip_closing_at_its_ends_is_a_contact_found_early() {
     for k in [1.01, 1.1, 2.0] {
         let (r, _) = dip(k);
         assert!(
-            r.iter().flatten().all(|b| b.contact != Contact::Tangent),
+            r.iter().flatten().all(|b| b.contact() != Contact::Tangent),
             "{k}: {r:?}"
         );
     }
