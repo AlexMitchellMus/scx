@@ -177,6 +177,12 @@ pub enum TessDefect {
         /// One of the two faces.
         face: FaceId,
     },
+    /// Two of a face's triangles still fold back on each other after the most rounds of
+    /// mending: a strip of the face far thinner than its bend between its points.
+    Folded {
+        /// The face.
+        face: FaceId,
+    },
 }
 
 impl TessError {
@@ -228,6 +234,7 @@ impl TessError {
             Self::Defect(TessDefect::Refinement { .. }) => "refinement",
             Self::Defect(TessDefect::Crack { .. }) => "crack",
             Self::Defect(TessDefect::Doubled { .. }) => "doubled",
+            Self::Defect(TessDefect::Folded { .. }) => "folded",
         }
     }
 }
@@ -317,6 +324,9 @@ impl fmt::Display for TessError {
             }
             Self::Defect(TessDefect::Doubled { face }) => {
                 write!(f, "{face}: a chord of its triangles is another face's too")
+            }
+            Self::Defect(TessDefect::Folded { face }) => {
+                write!(f, "{face}: its triangles fold back on each other")
             }
         }
     }

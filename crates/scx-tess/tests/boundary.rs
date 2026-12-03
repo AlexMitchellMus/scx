@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Boundaries whose samples make a bad mesh out of sound faces: a sample on its own edge's end
-//! vertex, a corner both its faces cut off, and two edges that touch with no vertex for both.
+//! vertex, a corner both its faces cut off, two edges that touch with no vertex for both, and faces far
+//! thinner than their bend between two samples.
 //! Each body is a blend's result (`tests/data`), meshed at a chord of 0.5% of its size.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -125,4 +126,26 @@ fn edges_touching_with_no_vertex_for_both_are_refused() {
     // Shaped, the plane goes another way to the same refusal.
     let shaped = spec(&b).with_min_angle(0.2).unwrap();
     touched(&mesh(&b, &shaped).unwrap_err());
+}
+
+/// Meshes `b` with no fold and every triangle within the chord.
+fn unfolded(b: &Brep, spec: &TessSpec) {
+    let m = mesh(b, spec).unwrap();
+    assert_eq!(violations(&m), vec![]);
+    for (face, bound) in &m.chord_bound {
+        assert!(bound.mm() <= spec.chord().mm() * 1.01, "{face}: {bound:?}");
+    }
+}
+
+#[test]
+fn an_inner_point_out_of_step_with_a_strips_sides_is_left_out() {
+    let b = body(include_str!("data/strip_at_a_near_straight_corner.txt"));
+    unfolded(&b, &spec(&b));
+}
+
+#[test]
+fn a_strip_whose_two_sides_samples_do_not_match_gets_points_between() {
+    let b = body(include_str!("data/strips_rounds_leave_between.txt"));
+    unfolded(&b, &spec(&b));
+    unfolded(&b, &spec(&b).with_min_angle(0.2).unwrap());
 }

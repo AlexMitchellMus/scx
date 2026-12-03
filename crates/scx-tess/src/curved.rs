@@ -36,7 +36,7 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-use scx_brep::{EdgeShape, Face, FaceId, FaceSide, UseGeom};
+use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{acos, cos, ln, powf, sin, tan};
@@ -254,14 +254,19 @@ impl Rules {
 
     /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a
     /// test and needs a point inside.
-    fn bound(&self, surface: &Surface, t: &Corners) -> Option<f64> {
+    fn bound(&self, surface: &Surface, t: &Corners) -> Option<Held> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
         let ns = surface.normal(g, [Approach::Above; 2])?.as_vec();
-        if n.dot(ns) <= 0.0 {
+        let up = n.dot(ns);
+        if up <= 0.0 {
             return None;
         }
+        let held = |sag| Held {
+            sag,
+            leans: leans(up, n),
+        };
         let sides = [
             (b - a).length_squared(),
             (c - b).length_squared(),
@@ -333,7 +338,7 @@ impl Rules {
                     // A horn torus: no one radius of curvature bounds it.
                     let r2 = enclosing_squared(sides, n.length_squared());
                     let sag = pinched_sag(self, t, [centre, tube, rho], v, r2)?;
-                    return (sag <= self.chord * (1.0 + SLACK)).then_some(sag);
+                    return (sag <= self.chord * (1.0 + SLACK)).then(|| held(sag));
                 }
                 let r2 = enclosing_squared(sides, n.length_squared());
                 if r2.is_nan() || r2 >= rho * rho {
@@ -342,9 +347,46 @@ impl Rules {
                 r2 / (rho + sqrt(rho * rho - r2))
             }
         };
-        (sag <= self.chord * (1.0 + SLACK)).then_some(sag)
+        (sag <= self.chord * (1.0 + SLACK)).then(|| held(sag))
     }
 }
+
+/// A triangle within its bounds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Held {
+    /// Its bound on the distance from the surface.
+    pub(crate) sag: f64,
+    /// It [`leans`] off the surface.
+    pub(crate) leans: bool,
+}
+
+impl Held {
+    /// A plane's triangle.
+    pub(crate) const FLAT: Self = Self {
+        sag: 0.0,
+        leans: false,
+    };
+}
+
+/// Whether the triangle of normal `n` (any length), `up` along the surface's, leans more than
+/// 30 degrees off the surface: its corners run along a strip far thinner than its bend between
+/// them. Only there can two neighbours fold back on each other ([`folds`]) where their surfaces
+/// do not: two of one face's both lean over 81 degrees, and across an edge where neither leans
+/// the two faces themselves meet at a knife edge.
+#[inline]
+pub(crate) fn leans(up: f64, n: Vec3) -> bool {
+    up * up <= 0.75 * n.length_squared()
+}
+
+/// Whether two neighbours of these normals (any length) fold back on each other: over 171.9
+/// degrees apart.
+pub(crate) fn folds(n: Vec3, m: Vec3) -> bool {
+    const LEAST: f64 = -0.99;
+    n.dot(m) < LEAST * n.length() * m.length()
+}
+
+/// The most times [`refine`] mends a face's folds before it gives up.
+const UNFOLDS: usize = 16;
 
 /// A horn torus triangle's bound on its distance from the surface, or `None` when it has none.
 ///
@@ -468,6 +510,15 @@ pub(crate) struct Corners {
     pub(crate) pole: [bool; 3],
 }
 
+/// A side, its lower mesh index first, of a triangle that [`leans`], with the triangle's
+/// normal (of any length) in the mesh.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Beside {
+    pub(crate) side: [u32; 2],
+    pub(crate) normal: Vec3,
+    pub(crate) face: FaceId,
+}
+
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
@@ -498,6 +549,11 @@ pub(crate) struct Points {
     /// Chords to split at their middle, as mesh index pairs, the lower first: sides of this
     /// face's triangles that another face's are too. Set for one face meshed again.
     pub(crate) apart: Vec<[u32; 2]>,
+    /// The leaning triangles' sides between two edge samples, of every face meshed.
+    pub(crate) beside: Vec<Beside>,
+    /// Sides of this face's triangles, each with the normal across it of the neighbour one
+    /// folds back on, seen the way round the face is. Set for one face meshed again.
+    pub(crate) across: Vec<([u32; 2], Vec3)>,
     /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
     pub(crate) unshaped: Option<f64>,
 }
@@ -542,6 +598,28 @@ impl Points {
         self.at.pop();
         self.mesh.pop();
         self.pole.pop();
+    }
+
+    /// Takes out the points marked in `gone`, none of them a segment's end.
+    fn drop(&mut self, gone: &[bool]) -> Option<()> {
+        let mut at = Vec::with_capacity(gone.len());
+        let mut kept = 0u32;
+        for &g in gone {
+            at.push(kept);
+            kept += u32::from(!g);
+        }
+        for i in self.segments.iter_mut().flatten() {
+            *i = *at.get(*i as usize)?;
+        }
+        fn keep<T>(v: &mut Vec<T>, gone: &[bool]) {
+            let mut g = gone.iter();
+            v.retain(|_| !g.next().copied().unwrap_or(false));
+        }
+        keep(&mut self.uv, gone);
+        keep(&mut self.at, gone);
+        keep(&mut self.mesh, gone);
+        keep(&mut self.pole, gone);
+        Some(())
     }
 
     /// Whether point `i` repeats point `j`: the same mesh index at the same `uv`.
@@ -616,7 +694,7 @@ pub(crate) fn curved_face(
             rules.bound(surface, c)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Option<f64> = if rules.ask.is_set() { &sized } else { &plain };
+    let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
     refine(
         mesh, face, s, scale, chord, bound, rules.zone, fallback, budget, stop,
     )
@@ -755,7 +833,7 @@ pub(crate) fn refine(
     s: &mut Points,
     scale: (f64, f64),
     chord: Length,
-    bound: &dyn Fn(&Corners) -> Option<f64>,
+    bound: &dyn Fn(&Corners) -> Option<Held>,
     zone: f64,
     fallback: Option<&dyn Fn(&mut Points)>,
     budget: &mut Budget,
@@ -770,6 +848,8 @@ pub(crate) fn refine(
     let mut worst: f64;
     let mut round = 0;
     let mut shaped = 0;
+    let mut unfolds = 0;
+    let mut leaning: Vec<[u32; 3]> = Vec::new();
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
     // chord again, until a round adds none.
     loop {
@@ -800,6 +880,7 @@ pub(crate) fn refine(
             })?;
             let mut added = Vec::new();
             worst = 0.0;
+            leaning.clear();
             tris.retain(|t| !pole_pair(s, *t));
             for t in &tris {
                 let c = corners(s, *t).ok_or_else(lost)?;
@@ -816,11 +897,28 @@ pub(crate) fn refine(
                     continue;
                 }
                 match bound(&c) {
-                    Some(b) => worst = worst.max(b),
+                    Some(h) => {
+                        worst = worst.max(h.sag);
+                        if h.leans {
+                            leaning.push(*t);
+                        }
+                    }
                     None => added.push(centroid(c.uv)),
                 }
             }
             if added.is_empty() {
+                if !leaning.is_empty() {
+                    match unfold(s, &leaning, unfolds == 0, surface).ok_or_else(lost)? {
+                        Unfold::None => {}
+                        Unfold::Moved if unfolds < UNFOLDS => {
+                            unfolds += 1;
+                            continue;
+                        }
+                        Unfold::Moved | Unfold::Stuck => {
+                            return Err(defect(TessDefect::Folded { face: id }));
+                        }
+                    }
+                }
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
                     break;
                 }
@@ -859,8 +957,10 @@ pub(crate) fn refine(
     if let Some(min) = s.shape {
         unshaped(s, &tris, min, zone).ok_or_else(lost)?;
     }
-    let solid = |side| face.shell(side).region().is_solid();
-    let flip = solid(FaceSide::Front) && !solid(FaceSide::Back);
+    let flip = crate::face::flipped(face);
+    if !leaning.is_empty() {
+        beside(s, &leaning, flip, id).ok_or_else(lost)?;
+    }
     mesh.triangles.reserve(tris.len());
     for t in tris {
         let mut ids = [0u32; 3];
@@ -928,6 +1028,153 @@ pub(crate) fn refine(
     Ok(())
 }
 
+/// The normal of `t`'s triangle, the way round it is, of any length.
+fn normal_of(s: &Points, t: [u32; 3]) -> Option<Vec3> {
+    let [a, b, c] = corners(s, t)?.at;
+    Some((b - a).cross(c - a))
+}
+
+/// The sides of `t`.
+fn sides([a, b, c]: [u32; 3]) -> [[u32; 2]; 3] {
+    [[a, b], [b, c], [c, a]]
+}
+
+/// What [`unfold`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unfold {
+    /// No triangle folds back on another.
+    None,
+    /// Some did, and the face's points are others now: to triangulate and bound again.
+    Moved,
+    /// Some do, with every side the boundary's and no point to take out.
+    Stuck,
+}
+
+/// Mends the folds among a face's `leaning` triangles and over `s.across`. Two of one face
+/// fold where a strip of it is thin against its bend between their corners (a cell between two
+/// close creases, a sliver between two edges) and a point inside is out of step with the
+/// points beside it. The first time, the folded triangles' inner points are taken out; what is
+/// folded with none gets a point of the surface at the middle of its longest side that is no
+/// boundary's. `None` for an index out of range.
+#[cold]
+#[inline(never)]
+fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) -> Option<Unfold> {
+    // A seam's or a pole's points are two in `uv` and one in the mesh.
+    let key = |i: u32| {
+        let m = s.mesh.get(i as usize).copied().flatten();
+        m.map_or((1, i), |m| (0, m))
+    };
+    let mut beside = Vec::with_capacity(3 * leaning.len());
+    let mut folded = Vec::new();
+    for (k, t) in leaning.iter().enumerate() {
+        for [p, q] in sides(*t) {
+            let (p, q) = (key(p), key(q));
+            beside.push(((p.min(q), p.max(q)), k));
+            if let ((0, p), (0, q)) = (p, q) {
+                let side = [p.min(q), p.max(q)];
+                for (_, m) in s.across.iter().filter(|a| a.0 == side) {
+                    if folds(normal_of(s, *t)?, *m) {
+                        folded.push(k);
+                    }
+                }
+            }
+        }
+    }
+    beside.sort_unstable();
+    for w in beside.windows(2) {
+        if let [(p, i), (q, j)] = *w
+            && p == q
+            && folds(
+                normal_of(s, *leaning.get(i)?)?,
+                normal_of(s, *leaning.get(j)?)?,
+            )
+        {
+            folded.extend([i, j]);
+        }
+    }
+    if folded.is_empty() {
+        return Some(Unfold::None);
+    }
+    folded.sort_unstable();
+    folded.dedup();
+    if first && drop_inner(s, leaning, &folded)? {
+        return Some(Unfold::Moved);
+    }
+    // A boundary segment is given once, a crease's twice.
+    let mut segments: Vec<[u32; 2]> = s
+        .segments
+        .iter()
+        .map(|&[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    segments.sort_unstable();
+    let mut cut = Vec::with_capacity(folded.len());
+    for k in folded {
+        let mut longest = (0.0, None);
+        for [p, q] in sides(*leaning.get(k)?) {
+            let side = [p.min(q), p.max(q)];
+            let from = segments.partition_point(|g| *g < side);
+            if segments
+                .iter()
+                .skip(from)
+                .take_while(|g| **g == side)
+                .count()
+                == 1
+            {
+                continue;
+            }
+            let long = (*s.at.get(p as usize)? - *s.at.get(q as usize)?).length_squared();
+            if long > longest.0 {
+                longest = (long, Some(side));
+            }
+        }
+        cut.extend(longest.1);
+    }
+    cut.sort_unstable();
+    cut.dedup();
+    if cut.is_empty() {
+        return Some(Unfold::Stuck);
+    }
+    split(s, &cut, surface)?;
+    Some(Unfold::Moved)
+}
+
+/// Takes the corners of the `folded` of `leaning` that are on no segment out of `s`. Returns
+/// whether there were any; `None` for an index out of range.
+fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<bool> {
+    let mut gone = vec![false; s.uv.len()];
+    for &k in folded {
+        for i in *leaning.get(k)? {
+            *gone.get_mut(i as usize)? = true;
+        }
+    }
+    for &i in s.segments.iter().flatten() {
+        *gone.get_mut(i as usize)? = false;
+    }
+    if !gone.contains(&true) {
+        return Some(false);
+    }
+    s.drop(&gone)?;
+    Some(true)
+}
+
+/// Keeps in `s.beside` the sides of `leaning` between two of the boundary's points, before any
+/// inner point has a mesh index. `None` for an index out of range.
+#[cold]
+#[inline(never)]
+fn beside(s: &mut Points, leaning: &[[u32; 3]], flip: bool, face: FaceId) -> Option<()> {
+    for &t in leaning {
+        let n = normal_of(s, t)?;
+        let normal = if flip { -n } else { n };
+        for [p, q] in sides(t) {
+            if let (Some(p), Some(q)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?) {
+                let side = [p.min(q), p.max(q)];
+                s.beside.push(Beside { side, normal, face });
+            }
+        }
+    }
+    Some(())
+}
+
 /// Adds to `s` the surface's point at the `uv` middle of every side of `tris` that is one of
 /// `s.apart`'s chords, cutting a crease's segment on it there. Returns whether it added any;
 /// `None` for an index out of range.
@@ -946,7 +1193,14 @@ fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<b
     }
     sides.sort_unstable();
     sides.dedup();
-    for &[p, q] in &sides {
+    split(s, &sides, surface)?;
+    Some(!sides.is_empty())
+}
+
+/// Adds to `s` the surface's point at the `uv` middle of each of `sides`, cutting a crease's
+/// segment on it there. `None` for an index out of range.
+fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
+    for &[p, q] in sides {
         let (a, b) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
         let uv = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
         let m = u32::try_from(s.uv.len()).ok()?;
@@ -961,7 +1215,7 @@ fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<b
             }
         }
     }
-    Some(!sides.is_empty())
+    Some(())
 }
 
 /// One shaping round of [`refine`]: adds to `s` the points [`crate::shape::points`] takes,
@@ -1293,4 +1547,59 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
         .0
         .iter()
         .any(|&[a, b]| a + clear <= x && x <= b - clear)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cylinder;
+
+    use super::*;
+
+    /// A sliver of a cylinder, on three points or four, whose neighbour across side 0-1 lies
+    /// back on it.
+    fn sliver(inner: bool) -> (Points, Surface) {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let mut s = Points::default();
+        let mut uv = vec![[0.0, 0.0], [0.4, 0.0], [0.2, 1e-4]];
+        uv.extend(inner.then_some([0.2, 5e-5]));
+        for (i, [u, v]) in (0u32..).zip(uv) {
+            let uv = Point2::new(u, v);
+            s.push(uv, surface.point(uv), (i < 3).then_some(i), false);
+        }
+        s.segments = vec![[0, 1], [1, 2], [2, 0]];
+        (s, surface)
+    }
+
+    #[test]
+    fn a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one() {
+        let (mut s, surface) = sliver(true);
+        let tris = [[0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        assert_eq!(unfold(&mut s, &tris, true, &surface), Some(Unfold::None));
+        let back = |s: &Points, t| -normal_of(s, t).unwrap();
+        s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
+        let (points, _) = sliver(true);
+        assert_eq!(unfold(&mut s, &tris, true, &surface), Some(Unfold::Moved));
+        assert_eq!(s.uv, points.uv.get(..3).unwrap());
+        assert_eq!(s.segments, points.segments);
+
+        // Its inner point kept, its longest side inside is split on the surface.
+        let (mut s, _) = sliver(true);
+        s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
+        assert_eq!(unfold(&mut s, &tris, false, &surface), Some(Unfold::Moved));
+        assert_eq!(s.uv.len(), 5);
+
+        // Three boundary sides and no inner point: nothing to mend it with.
+        let (mut s, _) = sliver(false);
+        s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
+        assert_eq!(
+            unfold(&mut s, &[[0, 1, 2]], true, &surface),
+            Some(Unfold::Stuck)
+        );
+        assert_eq!(s.uv.len(), 3);
+    }
 }
