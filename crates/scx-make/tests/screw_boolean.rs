@@ -17,7 +17,7 @@ use scx_brep::op::PlainCx;
 
 use scx_bodyq::{PointClass, classify_point, pick};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
 use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, block, cylinder, extrude, revolve, screw};
@@ -536,4 +536,27 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
     .value;
     let want = 4_019.180_497_004_964_3;
     assert!((a - want).abs() <= 1e-6 * want, "area {a}, want {want}");
+}
+
+/// The thread with a block grown from its start face (PF660, the shape of the pin's "extrude
+/// the start face of a coil"). The outer helices are tangent to the block's wall `x = 6` at
+/// the corners the two bodies share. The two vertices place each corner, so nothing in the
+/// union rests on a foot on a helix and nothing is Sampled: `V = turns 11 pi + 1`. The block
+/// first is refused as `Pcurve` (PF661, open).
+#[test]
+fn a_block_grown_from_the_start_face_owes_no_edge_foot() {
+    for turns in [0.5, 0.75] {
+        let at = frame([5.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let grown = block(
+            &at,
+            [1.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let got = run(&thread(Walls::Pieces, turns), &grown, BooleanOp::Union);
+        assert_cut(&format!("turns {turns}"), &got, turns * 11.0 * PI + 1.0);
+        let owed = sampled_warnings(&got);
+        assert!(owed.is_empty(), "turns {turns}: {owed:?}");
+    }
 }

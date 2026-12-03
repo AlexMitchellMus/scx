@@ -9475,3 +9475,23 @@ No refused case costs more: a speedless or uncrossable case is refused where it 
 **Deferred.** PF630: a procedural face's near-pole side (7 display `face_kind` in t_fillets: a degree (3,2) net, its `u` row 5.3e-15 across), the net's `delta` already nonzero there, so snapping needs the procedural net's own bound. PF631: the 10 procedural display faces refused at `MAX_CELLS` (`cells`).
 
 **Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest scx-tess 99 pass; difftest `t_mesh` 1 pass, `t_slice` 2 pass; xtask lint; pin-ledger `--check` (the 7 `mesher::poles` rows now also name `snap_poles`).
+
+## PF660 as built (12-03)
+
+Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-start-face-of-a-coil#6` landed `built sampled owed=NurbsEdgeFoot` where the count file records `built truth+pin`.
+
+**Cause.** PF46 (e0a67be9d), by the case's line in `booleans_outcomes.txt`: 0e91c80fa `built truth+pin`, d4367bc2f (PF46) `built sampled`. PF46 made a tangent edge hit near a face's vertex a contact with that vertex, and carried the curved NURBS edge's debt onto it. On the coil the edge is a helix that ends at that vertex, so the vertex pair already places the point. The result was the same body (V 6111.857894892), recorded as owing a proof it does not need. The build host plays no part: at a821a297d two dev builds made on two hosts give the same answer on both hosts.
+
+**Why a filtered run hid it.** `booleans_corpus_progress` skipped its comparison with the count file when `SCX_BOOLEANS_ONLY` was set, so a filtered run passed whatever the case landed. The skip is removed: a filtered run now compares the rows it ran. `t_fillets.rs` already did.
+
+**Fix** (`scx-boolean` `contact.rs`, `ef`). Where the touching edge ends at a vertex that coincides with the face's vertex (the `vv` test), the contact owes nothing. The contact and its tangency stay, so PF46's touch is unchanged. `points::normalise` already replaces or drops an edge member whose end is in the group, so no position on the edge is read there. A touch inside a curved NURBS edge owes `NurbsEdgeFoot` as before. No tolerance changed and no count row re-recorded.
+
+**Test.** `scx-make` `screw_boolean`, `a_block_grown_from_the_start_face_owes_no_edge_foot`: a thread of 0.5 and 0.75 turns united with a block on its start face has its closed form's volume and no Sampled record. Without the fix four edges are Sampled. No test is removed.
+
+**Cost.** The case in the dev test binary, user instructions on one core less a run that matches no case, best of 3: 1.411G at a821a297d, 1.178G with the fix. The base is older than this branch's main, so the drop is not all shown to be the fix's; what it adds is one `vv` test per end of a touching curved NURBS edge at a vertex.
+
+**4829.** The row `booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6` is re-recorded from `unsupported ssi_pair` to `built sampled owed=NurbsEdgeFoot`. An earlier change on main moved it, not this one: it lands the same at a821a297d. Its volume and area (9699.977756921, 3789.594777967) match the pin's. The test fails only a row that lands worse, so the old line had stayed. No other row changes.
+
+**Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
+
+**Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
