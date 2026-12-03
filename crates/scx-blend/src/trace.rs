@@ -83,6 +83,14 @@ const TURN: f64 = 0.125;
 /// tolerance before it keeps the span ([`Tracer::knot_at`]).
 const SAMPLED_HALVINGS: u32 = 24;
 
+/// How often a certified march shortens a step whose span's bound passes the tolerance
+/// before it keeps the span ([`Tracer::knot_at`]).
+const CERTIFIED_CUTS: u32 = 4;
+
+/// The power of the aim over the bound such a step is shortened by: the bound falls as the
+/// step's eighth power or so while its series is wide (the net's `SPLIT_RATE`).
+const CUT_RATE: f64 = 0.125;
+
 /// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
 const CONTRACTION: f64 = 0.15;
 
@@ -2700,13 +2708,27 @@ impl Tracer<'_> {
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         let mut t1 = t1;
         // a sampled trace halves a span whose measured deviation passes the tolerance, as
-        // the pin's does (research 80 `SE1j`); a certified one aims its step instead
-        for _ in 0..SAMPLED_HALVINGS {
+        // the pin's does (research 80 `SE1j`); a certified one aims its step, and where the
+        // span's series is wider than the aim took it for, shortens it by its bound. Toward
+        // a vanishing end the march tries the closing piece instead
+        let aimed = !self.sampled() && self.vanishes((t1 - cur.t()).signum()).is_none();
+        let tries = match (self.sampled(), aimed) {
+            (true, _) => SAMPLED_HALVINGS,
+            (_, true) => CERTIFIED_CUTS,
+            _ => 0,
+        };
+        for _ in 0..tries {
             let (knot, span) = self.knot_at_once(cur, t1, budget)?;
-            if !self.sampled() || worst(&span) <= self.tol {
+            let bound = worst(&span);
+            if bound <= self.tol {
                 return Ok((knot, span));
             }
-            t1 = 0.5 * (cur.t() + t1);
+            let part = if aimed {
+                fmath::powf(AIM * self.tol / bound, CUT_RATE).clamp(0.0625, 0.5)
+            } else {
+                0.5
+            };
+            t1 = cur.t() + part * (t1 - cur.t());
         }
         self.knot_at_once(cur, t1, budget)
     }

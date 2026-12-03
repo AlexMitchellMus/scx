@@ -763,7 +763,12 @@ fn feet_series(
                 .hi
         })
         .fold(0.0_f64, f64::max);
-    if !(norm < 1.0) {
+    // the same with each unknown measured as the distance it moves its foot: the rows' sums
+    // alone depend on the units the supports' parameters are in
+    let scaled = station::foot_scales(&ov.columns)
+        .map(|d| (d, station::scaled_norm(&e, d)))
+        .filter(|&(_, n)| n < 1.0);
+    if !(norm < 1.0) && scaled.is_none() {
         return None;
     }
     let order = order.clamp(1, K);
@@ -774,11 +779,30 @@ fn feet_series(
         let (f, _) = system_series(blend, homes, &held, spine)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
-        let top = yc.iter().fold(0.0_f64, |m, v| m.max(v.mag()));
-        let rho = (Ivl::from(top) / (Ivl::from(1.0) - Ivl::from(norm))).hi;
-        let ball = Ivl::new(-rho, rho);
+        // `|x_k| <= max_i d_i |yc_i| / (1 - norm) / d_j`, in each norm that contracts
+        let radius = |d: [f64; 4], norm: f64| -> [f64; 4] {
+            let top = yc.iter().zip(d).fold(0.0_f64, |m, (v, di)| {
+                m.max((Ivl::from(v.mag()) * Ivl::from(di)).hi)
+            });
+            let rho = Ivl::from(top) / (Ivl::from(1.0) - Ivl::from(norm));
+            d.map(|dj| (rho / Ivl::from(dj)).hi)
+        };
+        let mut reach = if norm < 1.0 {
+            radius([1.0; 4], norm)
+        } else {
+            [f64::INFINITY; 4]
+        };
+        if let Some((d, n)) = scaled {
+            for (r, s) in reach.iter_mut().zip(radius(d, n)) {
+                *r = r.min(s);
+            }
+        }
+        let ball = reach.map(|r| Ivl::new(-r, r));
         for ((xi, yci), er) in x.iter_mut().zip(yc).zip(&e) {
-            let spread = er.iter().fold(Ivl::from(0.0), |s, &eik| s + eik * ball);
+            let spread = er
+                .iter()
+                .zip(ball)
+                .fold(Ivl::from(0.0), |s, (&eik, b)| s + eik * b);
             let v = -yci + spread;
             if !v.is_finite() {
                 return None;

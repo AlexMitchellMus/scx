@@ -646,10 +646,13 @@ fn centred_start(
     }))
 }
 
-/// Krawczyk's contraction `||I - C F'||` (rows' sums) for the system over `ts` on the box
-/// about `x` of radii `radius`, `C` the inverse of `F'` at `x`: below 1 where the test on
-/// that box can pass. The trace sizes its steps by its growth. [`Miss::KnotLine`] where the
-/// box met a NURBS support's interior knot line (research 80, `BL45`).
+/// Krawczyk's contraction `||I - C F'||` for the system over `ts` on the box about `x` of
+/// radii `radius`, `C` the inverse of `F'` at `x`: below 1 where the test on that box can
+/// pass. The lesser of the rows' sums and the rows' sums with each unknown measured as the
+/// distance it moves its foot ([`foot_scales`]): the rows' sums alone depend on the units
+/// the supports' parameters are in. The trace sizes its steps by its growth.
+/// [`Miss::KnotLine`] where the box met a NURBS support's interior knot line (research 80,
+/// `BL45`).
 pub(super) fn contraction_over(
     blend: &Blend,
     ts: Ivl,
@@ -657,16 +660,48 @@ pub(super) fn contraction_over(
     radius: [f64; 4],
 ) -> Result<f64, Miss> {
     let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
-    let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
+    let at_x = value(x.map(Ivl::from))?;
+    let scales = at_x.as_ref().and_then(|v| foot_scales(&v.columns));
+    let c_inv = point_columns(at_x.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
     let rows = rows_of(&value(boxed(x, radius))?.ok_or(Miss::NoBox)?.columns);
-    let (_, q) = contraction(&c_inv, &rows);
+    let (cm, q) = contraction(&c_inv, &rows);
+    let q = scales.map_or(q, |d| q.min(scaled_norm(&cm, d)));
     if q.is_finite() {
         Ok(q)
     } else {
         Err(Miss::NoBox)
     }
+}
+
+/// How far each unknown moves its support's offset point per unit, from the system's
+/// Jacobian by columns (its first three rows are the two offset points' difference): the
+/// weights of a norm that does not depend on the supports' parameters' units. `None` where
+/// one is not positive and finite.
+pub(super) fn foot_scales(columns: &[[Ivl; 4]; 4]) -> Option<[f64; 4]> {
+    let d = columns.map(|[x, y, z, _]| {
+        let [x, y, z] = [x.mid(), y.mid(), z.mid()];
+        Vec3::new(x, y, z).length()
+    });
+    d.iter().all(|&v| v > 0.0 && v.is_finite()).then_some(d)
+}
+
+/// An upper bound on the norm of `e` over vectors measured by `max_i d_i |x_i|`: the
+/// greatest over the rows of `d_i sum_j |e_ij| / d_j`.
+pub(super) fn scaled_norm(e: &[[Ivl; 4]; 4], d: [f64; 4]) -> f64 {
+    e.iter()
+        .zip(d)
+        .map(|(row, di)| {
+            let sum = row.iter().zip(d).fold(Ivl::from(0.0), |s, (x, dj)| {
+                s + Ivl::from(x.mag()) / Ivl::from(dj)
+            });
+            (sum * Ivl::from(di)).hi
+        })
+        .fold(
+            0.0,
+            |m: f64, v| if v.is_nan() { f64::INFINITY } else { m.max(v) },
+        )
 }
 
 /// The steps [`over_box`] widens for, as `krawczyk_region`'s.
