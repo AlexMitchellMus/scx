@@ -2,7 +2,8 @@
 //! Two rounds whose rails touch at a point on the support they share (row `LP1-NG7`; the
 //! pin's `a_boss_round_touching_the_pocket_floor_round_builds_on_every_side`,
 //! tangency-labs/solidcraft#23835): each rail is split at the touch, and the support's
-//! boundary there is one loop through the touch vertex, met by both rounds.
+//! boundary there is one loop through the touch vertex, met by both rounds. Also the pin's
+//! `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds`.
 
 #![allow(
     clippy::unwrap_used,
@@ -196,6 +197,95 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
                     assert!((v - e).abs() / e < 1e-9, "{case}: {v} vs {e}");
                 }
             }
+        }
+    }
+}
+
+/// `p` turned a quarter about z, `q` times.
+fn turn(q: usize, p: [f64; 3]) -> [f64; 3] {
+    let (mut x, mut y) = (p[0], p[1]);
+    for _ in 0..q {
+        (x, y) = (-y, x);
+    }
+    [x, y, p[2]]
+}
+
+/// `p` turned back a quarter about z, `q` times.
+fn unturn(q: usize, p: Point3) -> Point3 {
+    let r = turn((4 - q % 4) % 4, [p.x, p.y, p.z]);
+    Point3::new(r[0], r[1], r[2])
+}
+
+/// The box from `lo` to `hi` turned `q` quarters about z.
+fn turned_box(q: usize, lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let (a, b) = (turn(q, lo), turn(q, hi));
+    boxed(
+        [a[0].min(b[0]), a[1].min(b[1]), lo[2]],
+        [(a[0] - b[0]).abs(), (a[1] - b[1]).abs(), hi[2] - lo[2]],
+    )
+}
+
+/// The pin's third round: a wall 1 thick with both top edges rounded 0.5 (a full round),
+/// a plate on its end, and a radius 0.2 boss on the plate whose foot round's rail (radius
+/// `0.2 + rb`) touches the full round's rail at a point for `rb` 0.1, and misses it by
+/// 1e-4 for 0.0999. Every quarter turn about z moves the faces' seams; each builds, valid,
+/// to the closed form.
+#[test]
+fn a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds() {
+    let doc = Document::default();
+    let (rho, a) = (0.2, 1.0 - PI / 4.0);
+    for q in 0..4 {
+        for rb in [0.1, 0.0999] {
+            let case = format!("turn {q}, boss round {rb}");
+            let wall = turned_box(q, [9.0, -50.0, -20.0], [10.0, 0.0, 0.0]);
+            let plate = turned_box(q, [0.0, 0.0, -20.0], [10.0, 1.0, 0.0]);
+            let c = turn(q, [9.2, 0.5, 0.0]);
+            let frame = Frame::new(
+                Point3::new(c[0], c[1], -0.5),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let boss = cylinder(&frame, mm(rho), mm(1.5), &doc).unwrap().body;
+            let body = with_cx(|cx| {
+                let b = boolean(&wall, &plate, BooleanOp::Union, cx).unwrap().body;
+                boolean(&b, &boss, BooleanOp::Union, cx).unwrap().body
+            });
+            let at = |q: usize, pick: fn(Point3) -> bool| {
+                let got = edges_where(&body, |p| pick(unturn(q, p)));
+                assert_eq!(got.len(), 1, "{case}: {got:?}");
+                got
+            };
+            let outer = at(q, |p| (p.x - 10.0).abs() < 1e-9 && p.z.abs() < 1e-9);
+            let inner = at(q, |p| {
+                (p.x - 9.0).abs() < 1e-9 && p.z.abs() < 1e-9 && p.y < 1e-9
+            });
+            let foot = at(q, |p| {
+                p.z.abs() < 1e-9 && (fmath::hypot(p.x - 9.2, p.y - 0.5) - 0.2).abs() < 1e-9
+            });
+            let round = |edges, r: f64| BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let b = with_cx(|cx| {
+                blend_with(
+                    &body,
+                    &[round(outer, 0.5), round(inner, 0.5), round(foot, rb)],
+                    &BlendOptions::default(),
+                    cx,
+                )
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .done
+                .body
+            });
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert!(report.list.is_empty(), "{case}: {report:?}");
+            with_cx(|cx| scx_check::contract(&b, cx, Contacts::Refused)).unwrap();
+            let want = 1200.0 + PI * rho * rho - a * 0.25 * 101.0
+                + 2.0 * PI * (rho * a * rb * rb + rb * rb * rb * (5.0 / 6.0 - PI / 4.0));
+            let got = vol(&b);
+            assert!((got - want).abs() <= 1e-9 * want, "{case}: {got} vs {want}");
         }
     }
 }
