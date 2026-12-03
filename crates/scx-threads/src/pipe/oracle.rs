@@ -1,0 +1,457 @@
+//! What exists only to reproduce the database's files: the rows of `all/limits-pipe-g.csv`,
+//! `all/limits-pipe-r.csv`, `all/limits-pipe-npt.csv` and `all/limits-pipe-straight.csv`, the database's
+//! spellings and ids, its free-text columns and the order its files list the threads in. (The pipe rows of
+//! `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+
+use scx_num::units::Length;
+
+use super::american::{self, AngleOn, GaugePlane};
+use super::iso;
+use super::{Class, Series, Size, Spelling, Thread, arith, float};
+use crate::num::mm_as_written;
+use crate::oracle::{Cell, Row};
+use crate::ratio::Ratio;
+use crate::types::{Inches, Side};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Spellings, ids and order
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The designation as the database spells it, which follows how each series entered the database: `1/16 NPT`
+/// (no threads per inch), `1-11.5 NPTF`, `1-11.5 NPSC`, `1-11.5 NPSI` (threads per inch as a decimal),
+/// `1-11 1/2 NPSM`, `1-11 1/2 NPSL`, `1-11 1/2 NPSF` (as a mixed number), `G 1 1/4`, `R 1 1/4`. Rc and Rp rows name
+/// their size by the R designation in the column `designation` and by their own in `thread`.
+pub fn designation(t: Thread) -> String {
+    let nom = t.size().label(Spelling::Hyphenated);
+    let halves = (t.tpi() * 2.0) as u32;
+    let decimal = if halves % 2 == 1 {
+        format!("{}.5", halves / 2)
+    } else {
+        (halves / 2).to_string()
+    };
+    match t.series() {
+        Series::G | Series::R | Series::Rc | Series::Rp => t.designation(),
+        Series::Npt => format!("{nom} NPT"),
+        Series::Nptf | Series::Npsc | Series::Npsi => {
+            format!("{nom}-{decimal} {}", t.series().name())
+        }
+        Series::Npsm | Series::Npsl | Series::Npsf => {
+            format!(
+                "{nom}-{} {}",
+                american::tpi_label(halves),
+                t.series().name()
+            )
+        }
+    }
+}
+
+/// The database's `family_id` and `series` of a thread.
+pub fn ids(series: Series) -> (&'static str, &'static str) {
+    match series {
+        Series::G => ("pipe_g", "parallel"),
+        Series::R | Series::Rc | Series::Rp => ("pipe_r", "taper_r"),
+        Series::Npt => ("pipe_npt", "pipe_taper"),
+        Series::Nptf => ("pipe_us_other", "nptf"),
+        Series::Npsm => ("pipe_us_other", "npsm"),
+        Series::Npsl => ("pipe_us_other", "npsl"),
+        Series::Npsc => ("pipe_us_other", "npsc"),
+        Series::Npsf => ("pipe_us_other", "npsf"),
+        Series::Npsi => ("pipe_us_other", "npsi"),
+    }
+}
+
+/// The order of the NPTF sizes in the database's list (`threads-master.json`), which the limits file follows:
+/// 1/8 to 3 in as collected, then 1/16, added from the handbook (sixteenths). The collected 4-8 NPTF row is not in
+/// the handbook's table and has no limits.
+pub const NPTF_MASTER_ORDER: [u32; 12] = [2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, 1];
+
+/// The order of the NPSI sizes in the database's list: 1/16 and 1/4 to 3/4 from the scan's text, then 1/8 and 1,
+/// which the page image added (sixteenths).
+pub const NPSI_MASTER_ORDER: [u32; 7] = [1, 4, 6, 8, 12, 2, 16];
+
+/// The order of the straight series in `limits-pipe-straight.csv` (the order of `threads-master.json`).
+pub const STRAIGHT_SERIES_ORDER: [Series; 5] = [
+    Series::Npsf,
+    Series::Npsi,
+    Series::Npsm,
+    Series::Npsc,
+    Series::Npsl,
+];
+
+fn ordered(series: Series, order: &[u32]) -> Vec<Thread> {
+    order
+        .iter()
+        .filter_map(|&n| Thread::new(series, Size::sixteenths(n)))
+        .collect()
+}
+
+fn in_master_order(series: Series) -> Vec<Thread> {
+    match series {
+        Series::Nptf => ordered(series, &NPTF_MASTER_ORDER),
+        Series::Npsi => ordered(series, &NPSI_MASTER_ORDER),
+        _ => series.threads(),
+    }
+}
+
+fn num(x: f64) -> Cell {
+    Cell::Number(x)
+}
+
+fn opt(x: Option<f64>) -> Cell {
+    Cell::number(x)
+}
+
+fn ex(x: Option<Ratio>) -> crate::Result<Cell> {
+    float(x).map(Cell::Number)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// limits-pipe-g.csv
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The note of an internal G row.
+pub const G_INTERNAL_NOTE: &str =
+    "the internal thread has one class; its major diameter has no upper limit in the table";
+/// The note of an external G row.
+pub const G_EXTERNAL_NOTE: &str =
+    "the minor diameter of the external thread has no lower limit in the table";
+
+/// Every row of `all/limits-pipe-g.csv` (`build_limits.pipe_g_rows`): per size the internal thread, then classes A
+/// and B. Key: designation, class, side.
+pub fn limits_g_rows() -> crate::Result<Vec<Row>> {
+    let mut out = Vec::new();
+    for t in Series::G.threads() {
+        for class in [Class::Internal, Class::A, Class::B] {
+            let l = iso::g_limits(t.size(), class)?;
+            let cls = if class == Class::Internal {
+                ""
+            } else {
+                class.name()
+            };
+            let side = class.side().as_csv();
+            let mut r = Row::new(format!("{}|{cls}|{side}", t.designation()));
+            r.push("family_id", Cell::text("pipe_g"));
+            r.push("series", Cell::text("parallel"));
+            r.push("designation", Cell::text(t.designation()));
+            r.push("class", Cell::text(cls));
+            r.push("side", Cell::text(side));
+            for (stem, v) in l.limits.named() {
+                r.push(mm_column(stem), opt(v.map(Length::mm)));
+            }
+            r.push(
+                "note",
+                Cell::text(if class == Class::Internal {
+                    G_INTERNAL_NOTE
+                } else {
+                    G_EXTERNAL_NOTE
+                }),
+            );
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+fn mm_column(stem: &str) -> &'static str {
+    match stem {
+        "major_max" => "major_max_mm",
+        "major_min" => "major_min_mm",
+        "pitch_max" => "pitch_max_mm",
+        "pitch_min" => "pitch_min_mm",
+        "minor_max" => "minor_max_mm",
+        _ => "minor_min_mm",
+    }
+}
+
+fn in_column(stem: &str) -> &'static str {
+    match stem {
+        "major_max" => "major_max_in",
+        "major_min" => "major_min_in",
+        "pitch_max" => "pitch_max_in",
+        "pitch_min" => "pitch_min_in",
+        "minor_max" => "minor_max_in",
+        _ => "minor_min_in",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// limits-pipe-r.csv
+// ---------------------------------------------------------------------------------------------------------------
+
+const TURNS_FIRST: &str =
+    "the turns of thread are the standard's mandatory figure, the millimetres informative";
+
+/// The note of an R row.
+pub fn r_note() -> String {
+    format!(
+        "the tolerance is on the gauge length, the distance of the gauge plane from the small end; {TURNS_FIRST}"
+    )
+}
+
+/// The note of an Rc row.
+pub fn rc_note() -> String {
+    format!(
+        "the gauge plane lies half a pitch behind the face of the internally threaded part; the tolerance is on that position; {TURNS_FIRST}"
+    )
+}
+
+/// The note of an Rp row.
+pub const RP_NOTE: &str = "the diametral tolerance is the turns named times the pitch over 16, either way from the gauge diameters; the standard's table gives no limits for the major diameter";
+
+const R_COLUMNS: [&str; 18] = [
+    "gauge_length_mm",
+    "gauge_length_max_mm",
+    "gauge_length_min_mm",
+    "tolerance_turns",
+    "tolerance_mm",
+    "useful_thread_min_mm",
+    "useful_thread_min_at_longest_gauge_length_mm",
+    "useful_thread_min_at_shortest_gauge_length_mm",
+    "fitting_allowance_turns",
+    "fitting_allowance_mm",
+    "diametral_tolerance_mm",
+    "pitch_max_mm",
+    "pitch_min_mm",
+    "minor_max_mm",
+    "minor_min_mm",
+    "form",
+    "side",
+    "note",
+];
+
+/// Every row of `all/limits-pipe-r.csv` (`build_limits.pipe_r_rows`): per size the rows R, Rc and Rp, each named
+/// in the column `thread`; the column `designation` names the size's R row. Key: designation, thread.
+pub fn limits_r_rows() -> crate::Result<Vec<Row>> {
+    let mut out = Vec::new();
+    for size in Series::R.sizes() {
+        let r = iso::iso7(size)?;
+        let b = r.basic;
+        let name = |s: Series| {
+            Thread::new(s, size)
+                .map(Thread::designation)
+                .ok_or_else(arith)
+        };
+        let des = name(Series::R)?;
+        for series in [Series::R, Series::Rc, Series::Rp] {
+            let thread = name(series)?;
+            let mut row = Row::new(format!("{des}|{thread}"));
+            row.push("family_id", Cell::text("pipe_r"));
+            row.push("series", Cell::text("taper_r"));
+            row.push("designation", Cell::text(des.clone()));
+            row.push("thread", Cell::text(thread));
+            row.push("major_gauge_mm", ex(Some(b.major))?);
+            row.push("pitch_gauge_mm", ex(Some(b.pitch_diameter))?);
+            row.push("minor_gauge_mm", ex(Some(b.minor))?);
+            let mut cells: Vec<(&'static str, Cell)> = Vec::new();
+            match series {
+                Series::R => {
+                    cells.push(("side", Cell::text("external")));
+                    cells.push(("form", Cell::text("taper 1:16")));
+                    cells.push(("gauge_length_mm", ex(Some(r.gauge))?));
+                    cells.push(("gauge_length_max_mm", ex(Some(r.gauge_max))?));
+                    cells.push(("gauge_length_min_mm", ex(Some(r.gauge_min))?));
+                    cells.push(("tolerance_turns", Cell::text(r.t1.label())));
+                    cells.push(("tolerance_mm", ex(Some(r.t1_mm))?));
+                    cells.push(("useful_thread_min_mm", ex(Some(r.useful))?));
+                    cells.push((
+                        "useful_thread_min_at_longest_gauge_length_mm",
+                        ex(Some(r.useful_max))?,
+                    ));
+                    cells.push((
+                        "useful_thread_min_at_shortest_gauge_length_mm",
+                        ex(Some(r.useful_min))?,
+                    ));
+                    cells.push(("fitting_allowance_turns", Cell::text(r.allowance.label())));
+                    cells.push(("fitting_allowance_mm", ex(Some(r.allowance_mm))?));
+                    cells.push(("note", Cell::text(r_note())));
+                }
+                Series::Rc => {
+                    cells.push(("side", Cell::text("internal")));
+                    cells.push(("form", Cell::text("taper 1:16")));
+                    cells.push(("tolerance_turns", Cell::text(r.t2.label())));
+                    cells.push(("tolerance_mm", ex(Some(r.t2_mm))?));
+                    cells.push(("note", Cell::text(rc_note())));
+                }
+                _ => {
+                    let l = iso::rp_limits(size)?;
+                    cells.push(("side", Cell::text("internal")));
+                    cells.push(("form", Cell::text("parallel")));
+                    cells.push(("tolerance_turns", Cell::text(r.t2.label())));
+                    cells.push((
+                        "diametral_tolerance_mm",
+                        opt(l.diametral_tolerance.map(Length::mm)),
+                    ));
+                    cells.push(("pitch_max_mm", opt(l.limits.pitch_max.map(Length::mm))));
+                    cells.push(("pitch_min_mm", opt(l.limits.pitch_min.map(Length::mm))));
+                    cells.push(("minor_max_mm", opt(l.limits.minor_max.map(Length::mm))));
+                    cells.push(("minor_min_mm", opt(l.limits.minor_min.map(Length::mm))));
+                    cells.push(("note", Cell::text(RP_NOTE)));
+                }
+            }
+            for c in R_COLUMNS {
+                let cell = cells
+                    .iter()
+                    .find(|(k, _)| *k == c)
+                    .map_or(Cell::Empty, |(_, v)| v.clone());
+                row.push(c, cell);
+            }
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// limits-pipe-npt.csv
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The text of the column `gauged_at`.
+pub fn gauged_at(g: GaugePlane) -> &'static str {
+    match g {
+        GaugePlane::EndOfPipe => {
+            "the end of the pipe (basic pitch diameter E0): the face of the ring gauge is flush with it at basic size"
+        }
+        GaugePlane::EndOfFitting => {
+            "the end of the fitting, or the bottom of its chamfer (basic pitch diameter E1): the notch of the plug gauge is flush with it at basic size"
+        }
+    }
+}
+
+/// The text of the column `pitch_limits_are`.
+pub const PITCH_LIMITS_ARE: &str = "one turn of the working gauge either way, as a diameter, for a thread of basic taper (not limits of size the handbook prints)";
+
+/// The text of the column `angle_tolerance_on`.
+pub fn angle_on(a: AngleOn) -> &'static str {
+    match a {
+        AngleOn::Angle60 => "the 60 degree angle of the thread",
+        AngleOn::HalfAngle30 => "the 30 degree half angle of the thread",
+    }
+}
+
+/// The note of a row of `limits-pipe-npt.csv`: the lead notes of tables VII.3 and VIII.1 and the note to the 8
+/// threads per inch flats of table VIII.2, by series and threads per inch (half threads).
+pub fn npt_note(series: Series, tpi_halves: u32) -> &'static str {
+    match (series, tpi_halves) {
+        (Series::Npt, h) if h <= 28 => {
+            "where the effective thread is longer than 1 in the lead tolerance is 0.003 in per inch"
+        }
+        (Series::Nptf, 23) => {
+            "a thread of special length greater than 1 in takes the lead tolerance of the 2 1/2 in size (0.0040, and not more than 0.003 in in any inch)"
+        }
+        (Series::Nptf, 16) => {
+            "the lead shall not be out by more than 0.003 in in any inch of thread length; the handbook doubts that the flat widths of 8 threads per inch are practicable in hard materials"
+        }
+        _ => "",
+    }
+}
+
+/// Every row of `all/limits-pipe-npt.csv` (`build_limits.taper_npt_rows`): NPT in size order, then NPTF in the
+/// database's order ([`NPTF_MASTER_ORDER`]), each size external then internal. Key: series, designation, side.
+pub fn limits_npt_rows() -> crate::Result<Vec<Row>> {
+    let mut out = Vec::new();
+    for series in [Series::Npt, Series::Nptf] {
+        let (fid, sid) = ids(series);
+        for t in in_master_order(series) {
+            let halves = american::tpi_halves(t.size()).ok_or_else(arith)?;
+            let des = designation(t);
+            for side in [Side::External, Side::Internal] {
+                let tol = american::taper(series, t.size(), side)?;
+                let f = tol.form;
+                let mut r = Row::new(format!("{sid}|{des}|{}", side.as_csv()));
+                r.push("family_id", Cell::text(fid));
+                r.push("series", Cell::text(sid));
+                r.push("designation", Cell::text(des.clone()));
+                r.push("class", Cell::text(""));
+                r.push("side", Cell::text(side.as_csv()));
+                r.push("gauged_at", Cell::text(gauged_at(tol.gauged_at)));
+                r.push("tolerance_turns", num(f64::from(tol.tolerance_turns)));
+                r.push("pitch_limits_are", Cell::text(PITCH_LIMITS_ARE));
+                r.push("pitch_basic_in", num(tol.pitch_basic.inches()));
+                r.push("pitch_max_in", num(tol.pitch_max.inches()));
+                r.push("pitch_min_in", num(tol.pitch_min.inches()));
+                r.push(
+                    "pitch_basic_mm",
+                    opt(mm_as_written(tol.pitch_basic.inches())),
+                );
+                r.push("pitch_max_mm", opt(mm_as_written(tol.pitch_max.inches())));
+                r.push("pitch_min_mm", opt(mm_as_written(tol.pitch_min.inches())));
+                r.push("taper_basic_in_per_ft", num(tol.taper_basic_in_per_ft));
+                r.push("taper_max_in_per_ft", num(f.taper_max));
+                r.push("taper_min_in_per_ft", num(f.taper_min));
+                r.push("thread_height_max_in", num(f.thread_height_max.inches()));
+                r.push("thread_height_min_in", num(f.thread_height_min.inches()));
+                r.push(
+                    "crest_truncation_min_in",
+                    num(f.crest_truncation_min.inches()),
+                );
+                r.push(
+                    "crest_truncation_max_in",
+                    num(f.crest_truncation_max.inches()),
+                );
+                r.push(
+                    "root_truncation_min_in",
+                    num(f.root_truncation_min.inches()),
+                );
+                r.push(
+                    "root_truncation_max_in",
+                    num(f.root_truncation_max.inches()),
+                );
+                r.push("crest_flat_min_in", num(f.crest_flat_min.inches()));
+                r.push("crest_flat_max_in", num(f.crest_flat_max.inches()));
+                r.push("root_flat_min_in", num(f.root_flat_min.inches()));
+                r.push("root_flat_max_in", num(f.root_flat_max.inches()));
+                r.push("lead_tolerance_in", num(f.lead_tolerance.inches()));
+                r.push("angle_tolerance_deg", num(f.angle_tolerance_deg));
+                r.push("angle_tolerance_on", Cell::text(angle_on(f.angle_on)));
+                r.push("note", Cell::text(npt_note(series, halves)));
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// limits-pipe-straight.csv
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Every row of `all/limits-pipe-straight.csv` (`build_limits.pipe_straight_rows`): NPSF, NPSI, NPSM, NPSC, NPSL
+/// in the database's order, NPSM 2A and 2B, NPSL external and internal, the others internal only. The millimetres
+/// are the inch values as the database writes them (`round(v * 25.4, 4)`; the allowance has none). Key: series,
+/// designation, side.
+pub fn limits_straight_rows() -> crate::Result<Vec<Row>> {
+    let mut out = Vec::new();
+    for series in STRAIGHT_SERIES_ORDER {
+        let (fid, sid) = ids(series);
+        for t in in_master_order(series) {
+            let des = designation(t);
+            for class in t.classes() {
+                let l = american::straight_limits(t.series(), t.size(), class)?;
+                let cls = match class {
+                    Class::A2 | Class::B2 => class.name(),
+                    _ => "",
+                };
+                let side = class.side().as_csv();
+                let mut r = Row::new(format!("{sid}|{des}|{side}"));
+                r.push("family_id", Cell::text(fid));
+                r.push("series", Cell::text(sid));
+                r.push("designation", Cell::text(des.clone()));
+                r.push("class", Cell::text(cls));
+                r.push("side", Cell::text(side));
+                r.push("allowance_in", opt(l.allowance.map(Inches::inches)));
+                for (stem, v) in l.limits.named() {
+                    r.push(in_column(stem), opt(v.map(Inches::inches)));
+                }
+                for (stem, v) in l.limits.named() {
+                    r.push(
+                        mm_column(stem),
+                        opt(v.and_then(|x| mm_as_written(x.inches()))),
+                    );
+                }
+                r.push("length_of_engagement_basis", Cell::Empty);
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
