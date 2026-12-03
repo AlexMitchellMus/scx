@@ -102,7 +102,8 @@ pub use sheet_blend::{
 };
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
-    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, spline_body,
+    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, SplinePcurve,
+    spline_body,
 };
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,

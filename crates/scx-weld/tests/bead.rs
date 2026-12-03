@@ -47,7 +47,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_weld::{Bead, BeadError, BeadRefusal, BeadUnsupported, Crown, Joint, Legs, bead};
+use scx_weld::{
+    Bead, BeadEnd, BeadError, BeadRefusal, BeadRun, BeadUnsupported, Crown, Joint, Legs, bead,
+};
 
 const LENGTH: f64 = 30.0;
 const REACH: f64 = 40.0;
@@ -133,12 +135,16 @@ fn corner(alpha: f64) -> Corner {
 }
 
 fn run(body: &Brep, joint: Joint, crown: Crown) -> Result<Bead, BeadError> {
+    run_along(body, joint, crown, &BeadRun::whole())
+}
+
+fn run_along(body: &Brep, joint: Joint, crown: Crown, along: &BeadRun) -> Result<Bead, BeadError> {
     let doc = Document::default();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    bead(body, joint, crown, &mut cx)
+    bead(body, joint, crown, along, &mut cx)
 }
 
 fn joint(c: &Corner, legs: Legs) -> Joint {
@@ -219,16 +225,8 @@ fn square_flat_bead_is_the_right_triangle() {
         on_plane(&b.done.body, b.faces.sides[0][0], Point3::new(5.0, 0.0, z));
         on_plane(&b.done.body, b.faces.sides[1][0], Point3::new(0.0, 5.0, z));
     }
-    on_plane(
-        &b.done.body,
-        b.faces.ends.unwrap()[0],
-        Point3::new(1.0, 1.0, 0.0),
-    );
-    on_plane(
-        &b.done.body,
-        b.faces.ends.unwrap()[1],
-        Point3::new(1.0, 1.0, LENGTH),
-    );
+    on_plane(&b.done.body, b.faces.ends[0], Point3::new(1.0, 1.0, 0.0));
+    on_plane(&b.done.body, b.faces.ends[1], Point3::new(1.0, 1.0, LENGTH));
     assert!(b.done.report.work > 0);
 }
 
@@ -615,7 +613,7 @@ fn rod_bead_is_the_section_turned_about_the_axis() {
         close(volume(&b.done.body), turned_volume(sagitta), 5e-4);
         assert_eq!(b.faces.crowns.len(), 4, "a ring in four segments");
         assert_eq!(b.faces.sides[0].len(), 4);
-        assert!(b.faces.ends.is_none());
+        assert!(b.faces.ends.is_empty());
         assert!(b.section.is_none());
         for &f in &b.faces.sides[0] {
             assert!(matches!(
@@ -676,4 +674,213 @@ fn rod_bead_takes_two_distances() {
         ),
         "{err:?}"
     );
+}
+
+// ---- FB-c: spans and shaped ends -------------------------------------------------------
+
+/// The square corner's bead with legs 5 along `spans`, each end `ends`.
+fn along(crown: Crown, spans: &[(f64, f64)], ends: [BeadEnd; 2]) -> Result<Bead, BeadError> {
+    let c = corner(FRAC_PI_2);
+    let run = BeadRun::new(spans, ends)?;
+    run_along(&c.body, joint(&c, legs(5.0, 5.0)), crown, &run)
+}
+
+/// The area of a circular segment of sagitta `h` over the square corner's chord, `sqrt(50)`.
+fn segment_area(h: f64) -> f64 {
+    let (r, turn) = arc(f64::sqrt(50.0), h);
+    0.5 * r * r * (turn - fmath::sin(turn))
+}
+
+#[test]
+fn a_run_refuses_bad_spans() {
+    let refusal = |spans: &[(f64, f64)]| match BeadRun::new(spans, [BeadEnd::Square; 2]) {
+        Err(BeadError::Refused(r)) => r,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refusal(&[]), BeadRefusal::NoSpan);
+    for (from, to) in [
+        (0.5, 0.5),
+        (0.6, 0.5),
+        (-0.1, 0.5),
+        (0.5, 1.1),
+        (f64::NAN, 1.0),
+    ] {
+        assert!(matches!(refusal(&[(from, to)]), BeadRefusal::Span { .. }));
+    }
+    assert_eq!(
+        refusal(&[(0.0, 0.5), (0.4, 0.8)]),
+        BeadRefusal::SpansOverlap { at: 1 }
+    );
+    // spans that meet are one
+    let run = BeadRun::new(
+        &[(0.0, 0.25), (0.25, 0.5), (0.75, 1.0)],
+        [BeadEnd::Taper; 2],
+    )
+    .unwrap();
+    assert_eq!(run.spans().len(), 2);
+    assert_eq!((run.spans()[0].from(), run.spans()[0].to()), (0.0, 0.5));
+    assert!(BeadRun::whole().is_whole());
+    assert!(
+        !BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Taper; 2])
+            .unwrap()
+            .is_whole()
+    );
+}
+
+#[test]
+fn square_spans_are_the_prism_over_their_lengths() {
+    let b = along(
+        Crown::Flat,
+        &[(0.0, 0.2), (0.3, 0.5), (0.9, 1.0)],
+        [BeadEnd::Square; 2],
+    )
+    .unwrap();
+    assert_solid(&b.done.body);
+    close(volume(&b.done.body), 12.5 * LENGTH * 0.5, 1e-9);
+    assert_eq!(b.faces.ends.len(), 6);
+    assert_eq!(b.faces.crowns.len(), 3);
+}
+
+#[test]
+fn tapered_ends_take_a_third_of_their_zone() {
+    // over a zone of the bead's height H the section is the whole one shrunk by s / H, its
+    // area by (s / H)^2: each zone holds A H / 3, so the span (0.1, 0.6) holds A (15 - 4H / 3)
+    let half = f64::sqrt(50.0) / 2.0;
+    for (crown, area, height) in [
+        (Crown::Flat, 12.5, half),
+        (Crown::Convex(mm(1.0)), 12.5 + segment_area(1.0), half + 1.0),
+        (Crown::Concave(mm(1.0)), 12.5 - segment_area(1.0), half),
+    ] {
+        let b = along(crown, &[(0.1, 0.6)], [BeadEnd::Taper; 2]).unwrap();
+        assert_solid(&b.done.body);
+        close(
+            volume(&b.done.body),
+            area * (15.0 - 4.0 * height / 3.0),
+            1e-5,
+        );
+        assert!(b.faces.ends.is_empty(), "no caps at shaped ends");
+    }
+}
+
+#[test]
+fn rounded_ends_take_two_thirds_of_their_zone() {
+    // over a zone of the reach R = 5 the legs shrink as sqrt(x (2 - x)), x = s / R, the area
+    // as x (2 - x): each zone holds 2 A R / 3, so the span (0.1, 0.6) holds A (15 - 2R / 3)
+    let b = along(Crown::Flat, &[(0.1, 0.6)], [BeadEnd::Round; 2]).unwrap();
+    assert_solid(&b.done.body);
+    // the zones' nets hold to 0.01 mm at samples (FootRamp, sampled): the volume misses by
+    // 0.027 mm^3, 1.9e-4 of this short bead (the pin's miss on its longer one is as large)
+    close(volume(&b.done.body), 12.5 * (15.0 - 10.0 / 3.0), 3e-4);
+}
+
+#[test]
+fn mixed_ends_cap_only_the_square_one() {
+    let b = along(
+        Crown::Flat,
+        &[(0.1, 0.6)],
+        [BeadEnd::Square, BeadEnd::Taper],
+    )
+    .unwrap();
+    assert_solid(&b.done.body);
+    let half = f64::sqrt(50.0) / 2.0;
+    close(volume(&b.done.body), 12.5 * (15.0 - 2.0 * half / 3.0), 1e-5);
+    assert_eq!(b.faces.ends.len(), 1);
+}
+
+#[test]
+fn a_span_shorter_than_its_ends_is_refused() {
+    let err = along(Crown::Flat, &[(0.5, 0.52)], [BeadEnd::Taper; 2]).unwrap_err();
+    let BeadError::Refused(BeadRefusal::SpanShort { length, needs }) = err else {
+        panic!("{err:?}")
+    };
+    close(length.mm(), 0.6, 1e-9);
+    close(needs.mm(), f64::sqrt(50.0), 1e-9);
+}
+
+#[test]
+fn a_sagitta_too_high_for_the_span_names_the_fit() {
+    // the convex bound is (c / 2) tan(67.5°) = 8.54; at 9 the zones (each about the section's
+    // height, 3.54 + 9) outrun the span (0.4, 0.55), 4.5 long
+    let half = f64::sqrt(50.0) / 2.0;
+    let bound = half * fmath::tan(3.0 * PI / 8.0);
+    let err = along(Crown::Convex(mm(9.0)), &[(0.4, 0.55)], [BeadEnd::Taper; 2]).unwrap_err();
+    assert!(
+        matches!(err, BeadError::Refused(BeadRefusal::SpanShort { .. })),
+        "{err:?}"
+    );
+    // over (0.05, 0.95) the ends fit: the sagitta past the bound names a fit that builds
+    let spans = [(0.05, 0.95)];
+    let err = along(Crown::Convex(mm(9.0)), &spans, [BeadEnd::Taper; 2]).unwrap_err();
+    let BeadError::Refused(BeadRefusal::BeadCutsFace { asked, fit }) = err else {
+        panic!("{err:?}")
+    };
+    close(asked.mm(), 9.0, 1e-15);
+    assert!(fit.mm() <= bound + 1e-9, "{fit:?}");
+    let b = along(Crown::Convex(fit), &spans, [BeadEnd::Taper; 2]).unwrap();
+    assert_solid(&b.done.body);
+}
+
+#[test]
+fn rod_spans_across_the_seam_are_one_piece() {
+    let (body, edge, plate) = rod_on_plate();
+    let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+    let run = BeadRun::new(&[(0.0, 0.3), (0.7, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    let b = run_along(&body, j, Crown::Flat, &run).unwrap();
+    assert_solid(&b.done.body);
+    close(volume(&b.done.body), 0.6 * turned_volume(0.0), 5e-4);
+    assert_eq!(b.faces.ends.len(), 2, "one piece, capped at its two ends");
+}
+
+#[test]
+fn rod_shaped_spans_take_less_than_square() {
+    let (body, edge, plate) = rod_on_plate();
+    let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+    let square = 0.4 * turned_volume(0.0);
+    for ends in [[BeadEnd::Taper; 2], [BeadEnd::Round; 2]] {
+        let run = BeadRun::new(&[(0.2, 0.6)], ends).unwrap();
+        let b = run_along(&body, j, Crown::Flat, &run).unwrap();
+        assert_solid(&b.done.body);
+        let v = volume(&b.done.body);
+        assert!(v < square && v > 0.5 * square, "{v} vs {square}");
+    }
+}
+
+#[test]
+fn a_tapered_end_s_toes_are_checked_under_its_leg_law() {
+    // the floor cut back to x = 8 over the last 5 mm of the joint (z from 25): with square
+    // ends the toe at leg 10 lies in the cut; tapered, the zone is the bead's height
+    // 10 / sqrt(2) long and the toe at z is 10 (30 - z) / 7.07, below 7.08 in the cut
+    let c = corner(FRAC_PI_2);
+    let doc = Document::default();
+    let r = [p(8.0, -12.0), p(45.0, -12.0), p(45.0, 1.0), p(8.0, 1.0)];
+    let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let cut = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(25.0), mm(31.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&c.body, &cut, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let j = Joint {
+        edge: edge_at(&body, 0.0, 0.0),
+        legs: legs(10.0, 10.0),
+        along: None,
+    };
+    let err = run(&body, j, Crown::Flat).unwrap_err();
+    let BeadError::Refused(BeadRefusal::LegPastFace { room, .. }) = err else {
+        panic!("{err:?}")
+    };
+    close(room.mm(), 8.0, 1e-9);
+    let tapered = BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Taper; 2]).unwrap();
+    let b = run_along(&body, j, Crown::Flat, &tapered).unwrap();
+    assert_solid(&b.done.body);
 }

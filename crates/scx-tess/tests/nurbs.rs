@@ -328,7 +328,9 @@ fn an_angle_bound_holds_on_both_sides_of_a_crease() {
 
 /// The seed-0 sphere of two lunes, each face its sphere's exact NURBS form in the same `uv`
 /// (rational, its two poles a row of one control point each); and its centre.
-fn nurbs_sphere() -> (Brep, scx_num::vector3d::Point3) {
+/// With `spread` above 0 each pole's row is spread by it ([`spread_poles`]), as a fillet's
+/// collapsed end comes from its maker (the corpus's are 4e-15 to 7e-15 across).
+fn nurbs_sphere(spread: f64) -> (Brep, scx_num::vector3d::Point3) {
     let doc = Document::default();
     let found = generate(Kind::Sphere, 0, 2).unwrap().draft;
     let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
@@ -341,7 +343,13 @@ fn nurbs_sphere() -> (Brep, scx_num::vector3d::Point3) {
             panic!("the sphere's faces are spherical");
         };
         centre = Some(sphere.frame().origin());
-        rec.surface = Surface::Nurbs(Arc::new(sphere.to_nurbs(&uv).unwrap()));
+        let net = sphere.to_nurbs(&uv).unwrap();
+        let net = if spread > 0.0 {
+            spread_poles(&net, spread)
+        } else {
+            net
+        };
+        rec.surface = Surface::Nurbs(Arc::new(net));
     }
     (
         d.finish(&doc).map_err(|u| u.cause).unwrap().0,
@@ -349,9 +357,45 @@ fn nurbs_sphere() -> (Brep, scx_num::vector3d::Point3) {
     )
 }
 
+/// `net` with each row or column of one point spread: its `k`th point moved `spread` along
+/// an axis that turns with `k`.
+fn spread_poles(net: &NurbsSurface<3>, spread: f64) -> NurbsSurface<3> {
+    let old = net.points();
+    let (rows, cols) = (old.nrows(), old.ncols());
+    let mut pts = old.points().to_vec();
+    let sides: [Vec<usize>; 4] = [
+        (0..cols).collect(),
+        (0..cols).map(|j| (rows - 1) * cols + j).collect(),
+        (0..rows).map(|i| i * cols).collect(),
+        (0..rows).map(|i| i * cols + cols - 1).collect(),
+    ];
+    let mut spread_any = false;
+    for side in sides {
+        if side
+            .iter()
+            .all(|&i| old.points()[i] == old.points()[side[0]])
+        {
+            spread_any = true;
+            for (k, &i) in side.iter().enumerate().skip(1) {
+                pts[i][k % 3] += spread;
+            }
+        }
+    }
+    assert!(spread_any, "the sphere's net has a pole");
+    net.with_points(Net::new(rows, cols, pts).unwrap()).unwrap()
+}
+
 #[test]
 fn an_angle_bound_holds_at_the_poles_of_a_nurbs_sphere() {
-    let (body, o) = nurbs_sphere();
+    // Exact poles, and poles spread within the zone as the corpus's fillets have them:
+    // those are made poles, their bound held for the surface within the zone of the face.
+    for spread in [0.0, 5e-15] {
+        angle_bound_at_sphere_poles(spread);
+    }
+}
+
+fn angle_bound_at_sphere_poles(spread: f64) {
+    let (body, o) = nurbs_sphere(spread);
     let true_normal = |p: scx_num::vector3d::Point3| (p - o).normalized().unwrap().as_vec();
     // One angle: the poles' rate is the same proof at any angle, and a finer one only costs.
     for a in [0.3] {
