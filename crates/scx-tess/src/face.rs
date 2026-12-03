@@ -62,7 +62,7 @@ pub fn tessellate(
 /// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross (two edges closer than their chords allow); [`TessDefect::Duplicate`]
-/// when two of a face's points coincide (in `uv`, or on a plane to rounding);
+/// when two of a face's points coincide in `uv`, or a plane's triangle is flat to rounding;
 /// [`TessDefect::Refinement`] when a curved
 /// face still has a triangle outside its bound after the most rounds;
 /// [`TessDefect::Folded`] when two triangles still fold back on each other after the most rounds

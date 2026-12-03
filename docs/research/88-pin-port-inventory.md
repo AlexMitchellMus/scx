@@ -10057,11 +10057,11 @@ PT2u counted 26 and the row 27: two more (`1213-round-end-circle-of-bent-tube#3`
 
 **D, a corner both faces cut off** (`face.rs` `meet`, `mend`, `replace`; `curved.rs` `split_apart`). Two curved faces each triangulated the same three boundary points at a corner of the edge between them, so the chord across is a side of four triangles. `cracks` already sorts the sides and now returns such chords; one of the two faces, a curved one, is meshed again with a point of its surface at the chord's middle. Once only: a chord still shared is `TessDefect::Doubled`, refused. No body ends there.
 
-**S2, two edges that touch with no vertex for both** (`face.rs` `distinct`). `23835-two-boss-rounds-touch-at-a-seam#9`: a wrong body, not a wrong mesh. The right round's floor rail, a closed circle, passes through the left rail's seam vertex, and has no vertex there. The pin splits the rail at the touch (`split_touching_rails`); branch `lp1ng7` ports that and is not merged. Until then the planar face's triangle between the two samples is refused as `Duplicate`: a planar triangle whose shortest side is under 1e-9 of its longest. A check by the resolution's zone refused a body main meshes well (`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12`) and was dropped. PF726: mesh that case again once `lp1ng7` is merged.
+**S2, two edges that touch with no vertex for both** (`face.rs` `distinct`). `23835-two-boss-rounds-touch-at-a-seam#9`: a wrong body, not a wrong mesh. The right round's floor rail, a closed circle, passes through the left rail's seam vertex, and has no vertex there. The pin splits the rail at the touch (`split_touching_rails`); `lp1ng7` ports that and is merged. In this body as it was, the planar face's triangle between the two samples is refused as `Duplicate`: a planar triangle whose shortest side is under 1e-9 of its longest. A check by the resolution's zone refused a body main meshes well (`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12`) and was dropped. PF726, checked: part 2 below.
 
 **Wrong mesh to ok (11).** S1: `12060-chamfer-closed-shoulder-at-tangent-seam#0`, `16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12`, `324-fillet-over-hole-cut-by-overlong-cylinder#3`. D: `a_rim_round_runs_through_a_near_tangent_corner` r1.5 and r3, `23835-cylinder-boss-round-touches-floor-round#7`, `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits` #13 and #25, `-0-4#13`, `round-slot-back-wall-across-a-rounded-groove-r0-9#13`. K (the checker, mesh unchanged): `851-fillet-top-front-and-arc#3`. Wrong mesh to refused (1): S2's.
 
-**Refused to ok (10), all by S1.** From "Findings for PF560": group A `12060-chamfer-circular-shoulder-between-tangent-walls#0`, `3779-fillet-all-spline-spans#3`, `cov-fillet-g2-oblique-three-edge-corner#3`; B `1113-chamfer-arc-top-edge-full-wall-height#3`, `every-block-cylinder-crease-concave-arc-r2#3`; C `1207-fillet-concave-arc-at-boss#3`; D `851-chamfer-arc-top-edge-9-5#3`; E `3779-chamfer-all-spline-spans#3`; F `1207-fillet-bar-top-edge-and-boss-arc-together#3`; and `report-peg-front-and-concave-chamfers-together-d2#3`. The fourth A case, `cov-junction-tee-equal-round#3`, meshed in process, gets past its `Duplicate` and then stops at `Refinement`: still refused. So the end sample was behind cases in every group, not A alone. What is left of PF560 is that one and 8 others: `Crack` for `1080-fillet-notched-block-top-outline-r7#3`, `23835-boss-round-touches-floor-round-at-its-rail-middle#7` (perhaps PF726's fault too, not traced) and `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0 and p1_rev1; `Crossing` for `851-fillet-arc-and-upright#3`, `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3`, `report-chamfer-slanted-side-into-upright-corner#17` and `a_round_past_an_inside_round_is_refused_as_breaking_through#r25`.
+**Refused to ok (10), all by S1.** From "Findings for PF560": group A `12060-chamfer-circular-shoulder-between-tangent-walls#0`, `3779-fillet-all-spline-spans#3`, `cov-fillet-g2-oblique-three-edge-corner#3`; B `1113-chamfer-arc-top-edge-full-wall-height#3`, `every-block-cylinder-crease-concave-arc-r2#3`; C `1207-fillet-concave-arc-at-boss#3`; D `851-chamfer-arc-top-edge-9-5#3`; E `3779-chamfer-all-spline-spans#3`; F `1207-fillet-bar-top-edge-and-boss-arc-together#3`; and `report-peg-front-and-concave-chamfers-together-d2#3`. The fourth A case, `cov-junction-tee-equal-round#3`, meshed in process, gets past its `Duplicate` and then stops at `Refinement`: still refused. So the end sample was behind cases in every group, not A alone. What is left of PF560 is that one and 8 others: `Crack` for `1080-fillet-notched-block-top-outline-r7#3`, `23835-boss-round-touches-floor-round-at-its-rail-middle#7` (PF726's fault too, right since `lp1ng7`: 8 are left) and `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0 and p1_rev1; `Crossing` for `851-fillet-arc-and-upright#3`, `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3`, `report-chamfer-slanted-side-into-upright-corner#17` and `a_round_past_an_inside_round_is_refused_as_breaking_through#r25`.
 
 **Good bodies whose mesh changed (5), all by S1, all still ok.**
 
@@ -10075,7 +10075,7 @@ PT2u counted 26 and the row 27: two more (`1213-round-end-circle-of-bent-tube#3`
 
 Every other good body has the same positions and triangles, bit for bit. S1 also takes 4 triangles from two bodies that stay wrong (`every-block-cylinder-crease-top-edge-after-arc-round-r1#3`, `report-drafted-peg-front-round-r2#3`).
 
-**Left for part 2 (17 wrong meshes, unchanged).** An inner lattice point in a thin cell between creases, or a thin strip whose boundary samples do not match, leaves a triangle standing on its surface. Closed and within the chord bound.
+**Left for part 2 (17 wrong meshes, mended there).** An inner lattice point in a thin cell between creases, or a thin strip whose boundary samples do not match, leaves a triangle standing on its surface. Closed and within the chord bound.
 
 **Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_is_split_in_one_of_them` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_are_refused` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
 
@@ -10118,7 +10118,83 @@ Every other good body has the same positions and triangles, bit for bit. S1 also
 
 Groups measured before the crack-scan change, which only lowers them. Test binaries of `scx-tess` and `scx-testkit`: 353.43e9 to 353.49e9 over the 31 both have. Over 0.5%: `scx-tess` `face`, 487,627,703 to 490,732,749 (+0.64%, planar faces, the new check on each triangle), and testkit `mesh`, 6,395,396 to 7,019,060, which has three new tests. New: `boundary`, 26,145,535.
 
-**Follow-ups.** PF726 above. PF728: scx's mesh of bodies with spline or blend faces costs up to 139 times the pin's, with up to 77 times the triangles. PF729: nine bodies written as records and read back mesh 3 to 30 times finer than in process (`15858-round-circle-loft-larger-end-rim#4` 11,194 triangles, 337,834 read back), and two of them wrongly; main does the same. Not traced. PF727 is kept for what part 2 leaves.
+**Follow-ups.** PF726 above. PF728: scx's mesh of bodies with spline or blend faces costs up to 139 times the pin's, with up to 77 times the triangles. PF729: nine bodies written as records and read back mesh 3 to 30 times finer than in process (`15858-round-circle-loft-larger-end-rim#4` 11,194 triangles, 337,834 read back), and two of them wrongly; main does the same. Not traced here. PF727: part 2.
+### Part 2: the folds (branch `pf725t`)
+
+**Cause.** Every one of the 17 is a triangle standing on its surface: its three corners run along a strip of the face that is far thinner than its bend between them. It lies within the chord bound, so the refinement kept it, and its neighbour lies the other way round. It comes from three places.
+
+- T1, an inner point of a lattice in a thin cell between two close creases, out of step with the points of the cell's sides.
+- T2, a strip between two edges whose samples do not match, with no point inside.
+- T3, the same strip folded on the next face's triangle across their edge (`report-drafted-peg-front-round-r2#3`).
+
+**Finding one.** `Rules::bound` and `Grid::bound` have the triangle's normal and the surface's; they now also say whether the two are over 30 degrees apart (`leans`). Two triangles of one face that fold back on each other (a cosine under -0.99, `folds`) both lean over 81 degrees, so only leaning ones are looked at. Across an edge, if neither leans, the two faces themselves meet at a knife edge and the mesh is right. `unfold` first compares the leaning normals' least and greatest components (`opposed`): most faces with a leaning triangle end there. Across faces, `refine` keeps a leaning triangle's sides that can be an edge's segment (`Points::beside`), and `face.rs` `folded` looks for them once over the finished mesh, after the crack check.
+
+**Mending one.** Folds are looked for only when the face's mesh is otherwise done, the chord held and the shaping rounds over, so a face without one has the mesh it had.
+
+- The first time, the folded triangles' inner points are taken out (`drop_inner`).
+- A folded triangle with none, and any later time, gets the surface's point at the middle of its longest side that is no boundary segment.
+- A fold across an edge: the leaning face is meshed again, told the normal it folds on (`Points::across`), and that face alone.
+
+**It ends.** `drop_inner` runs at most once a face (`unfolds == 0`) and only removes points, never a boundary's. After it every pass adds at least one point or is `Stuck`, and there are at most 16 passes (`UNFOLDS`). Between passes the chord rounds and the shaping rounds count on from where they were, under their own limits (`ROUNDS`, `shape::ROUNDS`): they do not start again. `meet` meshes a face again at most once for shared chords and once for folds, then looks once more and refuses what is left.
+
+**The sag is proved again.** A dropped or added point sends the face back to the top of `refine`: all of it is triangulated again and every triangle goes through `bound` again. No triangle, and no sag, is kept from before the change, and `chord_bound` is the last round's worst. There is no step that flips a side of a finished mesh.
+
+**How `TessDefect::Folded` is reached.** A folded triangle all of whose sides are the boundary's (`Stuck`); folds after 16 passes; a fold across an edge still there after its face was meshed again. Of every mesh below, one ends there: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` at chord 0.02 with a least angle of 0.2. Main's mesh of it there, given longer than the sweep's limit, is wrong (87,074 triangles). At 0.005 with 0.35 the same body is refused as `Duplicate`, where main's mesh is wrong too (146,786 triangles, 3,339 folds). The cause is not the folds: the shaping cuts a 10.5 mm circle into 4,202 segments, down to 1e-4 mm, beside a sliver corner. PF727. Unshaped the body meshes right and is unchanged.
+
+**A flat triangle on a plane.** A planar triangle whose height is under 1e-9 of its longest side (the testkit oracle's limit) is now refused as `TessDefect::Duplicate` in a shaped mesh too. Before, only two corners at one point were. The case is `23835-cylinder-boss-round-touches-floor-round#7` as recorded before `lp1ng7`: a round's closed rail touches a straight edge at (-19, 0, 3), where no vertex is. Shaped at 0.005 with a least angle of 0.1 to 0.5, main returned a mesh with one triangle 8e-14 high on a side of 3.4e-4. Only the finished mesh is judged, since a shaping round can have such a triangle and the next be rid of it: the same body at 0.02 with 0.2 does, and meshes right. Two corners at one point are refused at once, as before, because no cut takes them apart. The body as built now has a vertex at the touch and meshes right. Unshaped, `1080-fillet-notched-block-top-outline-r7#3` is refused as `Duplicate` and no longer as `Crack`, which is found later.
+
+**Every body at three chords** (513 bodies; the chord in shares of the box diagonal; `1213-round-end-circle-of-bent-tube#3` apart, for its length; checked with the testkit's oracle. The recorded chord was run again after the last merge of main, with the same result line for line). Every change is a wrong mesh that is now right.
+
+| Chord | Same mesh, or refused on both | Wrong on main | Wrong on the branch | Refused, both | `Folded` |
+|---|---|---|---|---|---|
+| 0.005 (recorded) | 499 | 14 | 0 | 14 | 0 |
+| 0.02 (coarser) | 485 | 28 | 0 | 21 | 0 |
+| 0.002 (finer) | 499 | 14 | 0 | 12 | 0 |
+
+The refusals are the same but for `1080-...-r7#3`'s name, above. They count the five bodies whose records do not read back. Three of the 17 are right on main now, with the mesh they have on the branch: `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3`, `1213-round-end-circle-of-bent-tube#3` and `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3`. PF543 changed the nets their blends are read back with (PF729). On the main before it (98e3570b2) all three were wrong, and the branch mended them.
+
+**With a least angle set** (513 bodies, 120 s each, main and branch):
+
+| Chord, angle | Same | Wrong on main | Wrong on the branch | `Folded` | Out of time, main / branch |
+|---|---|---|---|---|---|
+| 0.005, 0.35 | 509 | 2 | 0 | 0 | 46 / 44 |
+| 0.02, 0.2 | 502 | 9 | 0 | 1 | 25 / 25 |
+
+No body right on main changed. Of the 11 wrong ones, 8 are right now within the time, and two are refused: `23835-cylinder-boss-...#7` (the flat triangle) and 16654 at 0.02 (`Folded`). The last, `1207-fillet-bar-top-edge-after-boss-arc-round#3` at 0.02 with 0.2, ran out of time. Given longer it meshes right with 70,266 triangles, in 880 s of processor time against 72 s for main's wrong 43,416: the mend's passes on a mesh far too fine, as above, and shaped again after each. The bodies out of time on both sides were not compared. These two sweeps ran before the last change to the flat-triangle check, which only saves it work; the three plain ones were the same line for line before and after it.
+
+**Costs.** One mesh, instructions in user code, best of 3, one thread, main and branch built with one profile. The bodies over 3e8 were counted pinned to a core.
+
+- Unchanged good bodies (486): none over +0.5%. Median -1.4%, +0.02% together; the worst is +0.49% (`2672-chamfer-one-pick-large-plate#3`, about 8,200 instructions). The crack check pays for the new ones: it sorts a side as one 64-bit number, not a pair.
+- Refused on both (9): -1.5% to +0.18% for 8 of them; `1080-fillet-notched-block-top-outline-r7#3`, refused sooner, is -97%.
+- The 14 mended, with the pin's cost of the same body at the same chord:
+
+| Body | Triangles, main / branch / pin | Main | Branch | Branch over main | Branch over pin |
+|---|---|---|---|---|---|
+| the 8 concave rounds at a near straight corner | 36 / 34 / 118 | 536,434 to 649,796 | 578,119 to 692,076 | +6.5% to +8.1% | 0.07 to 0.09 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 8,168 / 8,054 / 270 | 1,931,355,216 | 2,140,468,567 | +11% | 89.61 |
+| `14755-round-between-cone-and-plane-chamfers#0` | 10,112 / 9,320 / 162 | 21,791,249,380 | 59,238,661,124 | +172% | 4,586.89 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 142 / 238 / 204 | 2,011,909 | 4,509,406 | +124% | 0.25 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 34,026 / 28,374 / 266 | 13,469,754,484 | 15,690,857,484 | +16% | 844.13 |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 39,950 / 35,518 / 150 | 8,618,445,853 | 10,178,434,911 | +18% | 844.47 |
+| `report-drafted-peg-front-round-r2#3` | 5,180 / 5,404 / 210 | 616,076,538 | 2,493,818,098 | +305% | 182.76 |
+
+9 cost under 1.5 times the pin's (0.25 at most). 5 are over it, by 90 to 4,587 times. Main's wrong meshes of those five already cost 45 to 1,687 times the pin's, at 25 to 266 times its triangles: that part is PF728's. The rest is the mend's own, and it is not small for `14755-...#0` (2.7 times main) and `report-drafted-peg-front-round-r2#3` (4.0 times): each pass triangulates and bounds the whole face again, so it costs in proportion to a mesh that is too fine to begin with. The two `every-...` bodies are +16% and +18%. `1213-round-end-circle-of-bent-tube#3`, right on both with one mesh, is 10,188,241,701 on main and 10,207,215,792 here (+0.19%).
+
+**Difftest groups** (branch against main 70e3eaa12, instructions, best of 3, each passing in all three runs):
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| `t_mesh` | 101,934,348,726 | 101,932,734,626 | -0.002% |
+| `t_slice` | 180,346,216,251 | 180,179,927,730 | -0.092% |
+| `t_blend_replay` | 659,926,432,101 | 659,869,689,200 | -0.009% |
+| `t_fillets` | 1,839,359,047,198 | 1,839,357,591,108 | 0.000% |
+
+**Tests.** `scx-tess/tests/boundary.rs`: `an_inner_point_out_of_step_with_a_strips_sides_is_left_out` (T1, the concave round of a corner 0.005 degrees off straight), `a_strip_whose_two_sides_samples_do_not_match_gets_points_between` (T2, `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit`, plain and shaped). `a_triangle_flat_on_an_edge_another_touches_is_refused` (the flat triangle above, plain, shaped and refused). Unit: `a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one`, `a_fold_across_an_edge_is_found_against_the_other_face_alone`. No pin fix PR belongs to this row, so no pin test was ported. Gap: no small body folds across two faces (T3), so `meet`'s mend of one is run by the sweeps alone.
+
+**PF726, checked.** With `lp1ng7` merged, `23835-two-boss-rounds-touch-at-a-seam#9` has the shared vertex at (0, 0, 3), an end of 5 edges, and meshes right (630 triangles). `23835-boss-round-touches-floor-round-at-its-rail-middle#7` has a vertex at the touch, an end of 4 edges, and meshes right (356). It leaves PF560. The sweeps' bodies were recorded before that merge, so they still count both as refused.
+
+**Left.** PF727, above. The cost of the meshes themselves is PF728's.
+
 ## PF656 as built (12-03)
 
 Builder PF656, branch `pf656`. The pin's #24205, `sweep_meeting_turns`: a coil whose neighbouring turns touch or overlap is the union of its turns. Main refused every such coil as `ScrewFault::Coils`.
