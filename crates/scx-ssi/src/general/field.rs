@@ -135,6 +135,7 @@ use scx_algo::bernstein::Bounded;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -833,7 +834,10 @@ impl Out<'_> {
             .fs
             .invert(p, None, Some(self.fe), budget, stop)
             .map_err(|_| unresolved_at(p, 0.0))?;
-        let inside = matches!(inv, Inversion::Inside(_));
+        // A cone's implicit form has the other nappe too. The foot of a point there is the
+        // apex, which the cone's extent may end at, so it reads as inside; it is not on the
+        // surface (#24728).
+        let inside = matches!(inv, Inversion::Inside(_)) && !past_apex(self.fs, p, self.bar);
         let foot = inv.into_foot();
         Ok(Placed {
             uv,
@@ -886,6 +890,20 @@ impl Out<'_> {
         let reach = a.p.max_dimension().max(b.p.max_dimension());
         best.err = up(a.err.max(b.err) + up(off + gamma(16) * reach)).min(err);
         Ok(best)
+    }
+}
+
+/// Whether `p` lies past the apex of the cone `fs`, on its other nappe's side, by more than
+/// `bar`. Never for another surface.
+fn past_apex(fs: &Surface, p: Point3, bar: f64) -> bool {
+    let Surface::Cone(c) = fs else {
+        return false;
+    };
+    let h = (p - c.pole().point).dot(c.frame().z().as_vec());
+    match fs.domain().v {
+        ParamDomain::AtLeast { .. } => h < -bar,
+        ParamDomain::AtMost { .. } => h > bar,
+        _ => false,
     }
 }
 
