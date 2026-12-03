@@ -68,10 +68,11 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report, sampled_warnings};
+use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
@@ -122,6 +123,20 @@ pub struct Blended {
     pub made: Vec<MadeFace>,
     /// The setback corners filled (row `BL14d`), in plan order.
     pub fills: Vec<MadeFill>,
+}
+
+impl Outcome for Blended {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// A setback corner the blend filled (row `BL14d`): the faces of its N-sided fill and the

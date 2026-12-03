@@ -20,10 +20,11 @@
 //! vertex or edge of one body is identified with another (that is [`stitch`](crate::stitch)
 //! and [`sew`](crate::sew), which the caller may run after).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report, Warning, WarningKind};
-use scx_brep::{Brep, Document, Entity, Operand, VertexId};
+use scx_brep::op::{Cx, Done, Outcome, Report, Warning, WarningKind};
+use scx_brep::{Brep, Changes, Document, Entity, Operand, VertexId};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length, Resolution};
 
@@ -45,6 +46,20 @@ pub struct Rebased {
     pub done: Done<NoItems>,
     /// What the new resolution made of the body's accuracies.
     pub report: RebaseReport,
+}
+
+impl Outcome for Rebased {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// What a rebase says about the body's accuracies.

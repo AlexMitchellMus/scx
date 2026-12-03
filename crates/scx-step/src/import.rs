@@ -3,8 +3,10 @@
 //! body is not built.
 
 use core::fmt;
+use scx_brep::op::Outcome;
+use std::borrow::Cow;
 
-use scx_brep::{Brep, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull, VertexId};
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
 use scx_mass::MassError;
@@ -400,6 +402,21 @@ pub struct Built {
     /// the stitch merged the copies (the survivor is listed for each file entity it took
     /// in) or cut one (every piece is listed).
     pub stitch: Option<StitchReport>,
+}
+
+impl Outcome for Built {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// A body read but not built.

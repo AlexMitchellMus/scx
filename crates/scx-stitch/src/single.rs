@@ -10,12 +10,13 @@
 //! three or more faces it came with among them, stay as they are: only open edges are
 //! proved, joined or cut.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
-    Brep, Draft, EdgeId, EdgeShape, Entity, EntityKind, FaceId, RegionId, ShellId, ShellRecord,
-    VertexId,
+    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, EntityKind, FaceId, RegionId, ShellId,
+    ShellRecord, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -77,6 +78,20 @@ pub struct Sewn {
     /// Each curve edge of the result the stitch cut or joined, and the input body's edge it
     /// is (a piece of): a joined edge names the input edge it kept.
     pub inputs: BTreeMap<EdgeId, EdgeId>,
+}
+
+impl Outcome for Sewn {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// A body's open edges stitched, by [`stitch`](crate::stitch)'s rules (74 §4.3 step 7).
