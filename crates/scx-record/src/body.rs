@@ -441,15 +441,17 @@ fn take_body<R: Source>(
     doc: Document,
     limits: Limits,
 ) -> Result<Brep, ReadError> {
-    // Every version `header` accepts (1 to FORMAT_VERSION = 2) is this layout: version 2
-    // only adds a surface kind's tag. A version whose layout differs gets its own arm here,
+    // Every version `header` accepts (1 to FORMAT_VERSION = 3) is this layout: versions 2
+    // and 3 each only add a surface kind's tag. A version whose layout differs gets its own arm here,
     // at the record boundary (63 §7.2).
     let _version = r.header(BODY)?;
-    let regions = r.slots(limits.slots.saturating_sub(1), Source::bool)?;
-    let shells = r.slots(limits.slots, take_shell)?;
-    let faces = r.slots(limits.slots, take_face)?;
-    let edges = r.slots(limits.slots, take_edge)?;
-    let vertices = r.slots(limits.slots, take_vertex)?;
+    let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
+    let shells = r.slots(limits.slots, |r, _| take_shell(r))?;
+    let faces = r.slots(limits.slots, |r, id| {
+        take_face(r).map_err(|e| e.in_face(FaceId::from_raw(id)))
+    })?;
+    let edges = r.slots(limits.slots, |r, _| take_edge(r))?;
+    let vertices = r.slots(limits.slots, |r, _| take_vertex(r))?;
     r.finish()?;
 
     let full = |_: TableFull| {

@@ -147,8 +147,9 @@ pub enum TessDefect {
         /// The face.
         face: FaceId,
     },
-    /// Two of a face's boundary points coincide: in its `uv`, or on a planar face to rounding
-    /// (two edges that touch where the body has no vertex for both).
+    /// Two of a face's boundary points coincide in its `uv`, or on a planar face three on one
+    /// triangle are on a line to rounding: two edges that touch where the body has no vertex
+    /// for both.
     Duplicate {
         /// The face.
         face: FaceId,
@@ -175,6 +176,12 @@ pub enum TessDefect {
     /// them was meshed again with a point on it: the mesh would not be a manifold.
     Doubled {
         /// One of the two faces.
+        face: FaceId,
+    },
+    /// Two of a face's triangles still fold back on each other after the most rounds of
+    /// mending: a strip of the face far thinner than its bend between its points.
+    Folded {
+        /// The face.
         face: FaceId,
     },
 }
@@ -228,6 +235,7 @@ impl TessError {
             Self::Defect(TessDefect::Refinement { .. }) => "refinement",
             Self::Defect(TessDefect::Crack { .. }) => "crack",
             Self::Defect(TessDefect::Doubled { .. }) => "doubled",
+            Self::Defect(TessDefect::Folded { .. }) => "folded",
         }
     }
 }
@@ -317,6 +325,9 @@ impl fmt::Display for TessError {
             }
             Self::Defect(TessDefect::Doubled { face }) => {
                 write!(f, "{face}: a chord of its triangles is another face's too")
+            }
+            Self::Defect(TessDefect::Folded { face }) => {
+                write!(f, "{face}: its triangles fold back on each other")
             }
         }
     }
