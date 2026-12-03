@@ -74,6 +74,39 @@ impl Seg {
         }
     }
 
+    /// The distance from the stretch `x = 0, lo <= y <= hi` of the axis to a line segment
+    /// (infinite for an arc or circle, which touch the axis only at a line's vertex here).
+    fn dist_to_axis_span(&self, lo: f64, hi: f64) -> f64 {
+        let Self::Line(a, b) = *self else {
+            return f64::INFINITY;
+        };
+        // The segment reaches the axis inside the span, or the nearest pair is an end.
+        let at_axis = if (a[0] <= 0.0) != (b[0] <= 0.0) || a[0] == 0.0 || b[0] == 0.0 {
+            if a[0] == b[0] {
+                // On the axis: the gap between the two stretches of it.
+                let (s0, s1) = (a[1].min(b[1]), a[1].max(b[1]));
+                return (s0 - hi).max(lo - s1).max(0.0);
+            }
+            let y = a[1] + (b[1] - a[1]) * (0.0 - a[0]) / (b[0] - a[0]);
+            if (lo..=hi).contains(&y) {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        } else {
+            f64::INFINITY
+        };
+        let ends = [a, b]
+            .iter()
+            .map(|p| fmath::hypot(p[0], p[1] - p[1].clamp(lo, hi)))
+            .fold(f64::INFINITY, f64::min);
+        let span = [lo, hi]
+            .iter()
+            .map(|&y| self.dist(0.0, y))
+            .fold(f64::INFINITY, f64::min);
+        at_axis.min(ends).min(span)
+    }
+
     /// The distance from `(x, y)` to the segment (an arc's whole circle).
     fn dist(&self, x: f64, y: f64) -> f64 {
         match *self {
@@ -299,6 +332,16 @@ fn assert_on_screw(
         let z = w.dot(k);
         let (x, y) = (w.dot(e), w.dot(n));
         let rho = fmath::hypot(x, y);
+        if rho <= tol {
+            // On the axis the angle is any: the point is on the surface when the profile
+            // reaches the axis somewhere along the heights the turn lowers it through.
+            let (h0, h1) = (z, z - pitch * turns);
+            return profile
+                .iter()
+                .map(|s| s.dist_to_axis_span(h0.min(h1), h0.max(h1)))
+                .fold(f64::INFINITY, f64::min)
+                + rho;
+        }
         let phi = fmath::atan2(y, x).rem_euclid(TAU);
         let mut best = f64::INFINITY;
         let mut m = -1.0;
@@ -611,9 +654,11 @@ fn refusals() {
         refusal(&sq, &m(2.0, 1.0, &[(0.0, 0.0), (1.0, -5.0)])),
         ScrewFault::Axis { .. }
     ));
+    // On the axis where a law moves it off: the law would sweep the edge a wall of its own
+    // only part of the turn.
     let touching = [polygon(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])];
     assert!(matches!(
-        refusal(&touching, &m(2.0, 1.0, &[])),
+        refusal(&touching, &m(2.0, 1.0, &[(0.0, 0.0), (1.0, 1.0)])),
         ScrewFault::Axis { .. }
     ));
     let across = [polygon(&[[-1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-1.0, 1.0]])];
@@ -687,4 +732,125 @@ fn a_thread_reads_back_with_its_screw_walls() {
             assert_volume(&back, &frame, 4.0 * PI * 5.5, "read thread");
         }
     }
+}
+
+/// solidcore #24205 (its tests `a_section_with_an_edge_on_the_axis_builds_its_coil` and the
+/// kernel's `a_coil_with_an_edge_on_the_axis_builds`): a section touching the axis is a valid
+/// coil, its walls meeting along the axis. Truth: Pappus, `V = 2 pi turns A c`.
+/// - A 4 x 2 rectangle from the axis out (area 8, centroid 2), pitch 8 either hand, 3 turns:
+///   `96 pi`; on the far side of the axis the same.
+/// - Half of it cut off along a diagonal (area 4, centroid 4/3): `32 pi`.
+/// - A triangle touching the axis at a corner only (area 4, centroid 8/3): `64 pi`.
+/// - An eighth of a turn, which rises 1, less than the edge, so the caps meet along the axis:
+///   `4 pi`; a part turn, 2.6 turns: `2.6 x 32 pi`.
+/// - The rectangle moved 0.5 off the axis by a held law: its edge sweeps a cylinder again,
+///   centroid 2.5, `120 pi`.
+/// - An edge 5e-4 off the axis sweeps its own thin cylinder: `6 pi (16 - a^2)`.
+/// - About an axis given apart from the plane's frame (the region moved into the meridian
+///   frame): `96 pi`.
+#[test]
+fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
+    // a section, its side, pitch, turns, radial law and expected volume
+    type Case<'a> = (Vec<Seg>, f64, f64, &'a [(f64, f64)], f64, f64);
+    let rectangle = polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]]);
+    let far = polygon(&[[0.0, -1.0], [0.0, 1.0], [-4.0, 1.0], [-4.0, -1.0]]);
+    let half = polygon(&[[0.0, -1.0], [4.0, -1.0], [0.0, 1.0]]);
+    let corner = polygon(&[[0.0, 0.0], [4.0, -1.0], [4.0, 1.0]]);
+    let a = 5e-4;
+    let near = polygon(&[[a, -1.0], [4.0, -1.0], [4.0, 1.0], [a, 1.0]]);
+    let held: &[(f64, f64)] = &[(0.0, 0.5), (3.0, 0.5)];
+    let mut cases: Vec<Case<'_>> = Vec::new();
+    for (section, side, want) in [
+        (rectangle.clone(), 1.0, 96.0 * PI),
+        (far, -1.0, 96.0 * PI),
+        (half, 1.0, 32.0 * PI),
+        (corner, 1.0, 64.0 * PI),
+    ] {
+        for pitch in [8.0, -8.0] {
+            cases.push((section.clone(), side, pitch, &[], 3.0, want));
+        }
+    }
+    cases.push((rectangle.clone(), 1.0, 8.0, &[], 0.125, 4.0 * PI));
+    cases.push((rectangle.clone(), 1.0, 8.0, &[], 2.6, 2.6 * 32.0 * PI));
+    cases.push((rectangle.clone(), 1.0, 8.0, held, 3.0, 120.0 * PI));
+    cases.push((near, 1.0, 8.0, &[], 3.0, 6.0 * PI * (16.0 - a * a)));
+    for (section, side, pitch, law, turns, want) in cases {
+        for walls in [Walls::Pieces, Walls::Joined] {
+            let what = format!("{pitch} x {turns} {law:?} {walls:?}");
+            let b = make(
+                core::slice::from_ref(&section),
+                &plain(),
+                &motion(pitch, turns, law, walls),
+            );
+            assert_volume(&b, &plain(), want, &what);
+            assert_on_screw(&b, &plain(), side, pitch, turns, law, &section, approx());
+        }
+    }
+    // The line on the axis has no faces; the cylinder at x = 4 and the two helicoids do.
+    let m = screw(
+        &region(core::slice::from_ref(&rectangle)),
+        &plain(),
+        ScrewAxis::of(&plain()),
+        &motion(8.0, 3.0, &[], Walls::Joined),
+        &Document::default(),
+    )
+    .unwrap();
+    let pieces: Vec<usize> = m.faces.walls[0].iter().map(Vec::len).collect();
+    assert_eq!(pieces[3], 0, "{pieces:?}");
+    assert!(pieces[..3].iter().all(|&n| n > 0), "{pieces:?}");
+    // The axis given apart from the frame: the same coil.
+    let axis = ScrewAxis {
+        origin: Point3::new(0.0, 5.0, 0.0),
+        direction: Vec3::new(0.0, 2.0, 0.0),
+    };
+    let b = screw(
+        &region(&[rectangle]),
+        &plain(),
+        axis,
+        &motion(8.0, 3.0, &[], Walls::Pieces),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let bad = violations(
+        &b.edit(),
+        Tolerance {
+            space: approx(),
+            ..Tolerance::default()
+        },
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_volume(&b, &plain(), 96.0 * PI, "axis apart");
+}
+
+/// solidcore #24205's coils that touch the axis where scx refuses: turns that meet (the
+/// rectangle at pitch 1.5, which the pin builds as a union of its coils) are
+/// [`ScrewFault::Coils`] for every section in scx; two runs on the axis and an arc or circle
+/// reaching it inside are [`ScrewFault::Axis`].
+#[test]
+fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
+    let m = |pitch| motion(pitch, 3.0, &[], Walls::Pieces);
+    let rectangle = [polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]])];
+    assert!(matches!(
+        refusal(&rectangle, &m(1.5)),
+        ScrewFault::Coils { .. }
+    ));
+    let twice = [polygon(&[
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 3.0],
+        [0.0, 3.0],
+        [1.0, 1.5],
+    ])];
+    assert!(matches!(refusal(&twice, &m(8.0)), ScrewFault::Axis { .. }));
+    let circle = [vec![Seg::Circle([1.0, 0.0], 1.0, true)]];
+    assert!(matches!(refusal(&circle, &m(8.0)), ScrewFault::Axis { .. }));
+    // An arc bulging to the axis between ends off it.
+    let bulge = [vec![
+        Seg::Line([2.0, 1.0], [1.0, 1.0]),
+        Seg::Arc([1.0, 0.0], [1.0, 1.0], [1.0, -1.0], true),
+        Seg::Line([1.0, -1.0], [2.0, -1.0]),
+        Seg::Line([2.0, -1.0], [2.0, 1.0]),
+    ]];
+    assert!(matches!(refusal(&bulge, &m(8.0)), ScrewFault::Axis { .. }));
 }

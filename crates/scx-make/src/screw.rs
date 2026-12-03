@@ -28,6 +28,13 @@
 //! - **Caps** are the region placed at each end of the turn, in the meridian planes there.
 //! - **The fronts face away from the solid.** A hole sweeps an inner wall of the same
 //!   shell, which the caps join to the outer walls.
+//! - **On the axis (the pin's #24205).** With no law offset nothing moves the profile off
+//!   the axis, so it may touch it: at a vertex, or along a line on it (an end within the
+//!   resolution of the axis is placed on it). A vertex on the axis rises along it, and a
+//!   line on it sweeps only a stretch of it, no face. The walls and caps beside meet on the
+//!   axis, which is cut into one run of edges at every height a path or a cap's edge ends
+//!   there. The profile touches the axis in one run of vertices joined by lines on it; a
+//!   second run, or an arc or circle reaching the axis inside it, is [`ScrewFault::Axis`].
 //!
 //! **Any axis** ([`ScrewAxis`], research 88 `PT41b`; the pin's `helix::sweep_helix`, whose
 //! screw sweep takes a profile in any plane). An axis in the region's plane is the case
@@ -132,7 +139,9 @@ pub enum ScrewFault {
         index: usize,
     },
     /// The profile, moved by the law, comes within the resolution of the axis or crosses
-    /// it, at the segment `at`.
+    /// it, at the segment `at`. With no law offset it may touch the axis in one run of
+    /// vertices joined by lines on it (module docs); a second run, or an arc or circle
+    /// reaching the axis inside it, is refused here.
     Axis {
         /// The segment.
         at: SegmentRef,
@@ -238,7 +247,7 @@ pub struct ScrewFaces {
     /// The faces of each segment's wall along the turn, `[loop][segment][piece]`. Loop 0 is
     /// the outer loop and loop `1 + k` is hole `k`. Each segment is at its index as given
     /// to [`Region::new`], whichever way the region turned the loop, and its pieces run in
-    /// the order of the turn.
+    /// the order of the turn. A line on the axis has no faces.
     pub walls: Vec<Vec<Vec<FaceId>>>,
     /// `Some(Basis::Sampled { owed: Owed::HelixTilt })` for an axis out of the region's
     /// plane, whose checks are read at sample points (the module docs); `None` otherwise.
@@ -442,7 +451,10 @@ fn build(
         vertices: BTreeMap::new(),
         profiles: BTreeMap::new(),
         paths: BTreeMap::new(),
+        axis: Vec::new(),
+        axis_edges: BTreeMap::new(),
     };
+    build.axis_points()?;
     let walls = build.walls()?;
     let start = build.cap(false)?;
     let end = build.cap(true)?;
@@ -494,6 +506,10 @@ struct WallPlan {
     start: Point3,
     /// For a line along the axis, the cylinder's radius and sense.
     axial: Option<(f64, Sense)>,
+    /// Whether the start is on the axis: its path is a stretch of the axis.
+    start_on_axis: bool,
+    /// Whether the wall is a line on the axis, which sweeps no face.
+    on_axis: bool,
 }
 
 /// The screw decided before anything is built.
@@ -517,6 +533,8 @@ struct Plan {
     all_breaks: Vec<usize>,
     /// For an axis out of the region's plane, the cap's plane at angle zero.
     cap: Option<TiltCap>,
+    /// The resolution's zone (mm): heights on the axis this near are one.
+    zone: f64,
 }
 
 /// The start cap of a screw across the helix: the region's plane, its normal facing back
@@ -717,6 +735,50 @@ fn reach(s: &Segment, dir: usize) -> Option<(f64, f64)> {
     }
 }
 
+/// The least distance from the axis (`x = 0`) that segment `s`, on the side `side` of it,
+/// reaches strictly inside it, where that is nearer than both its ends: an arc's or circle's
+/// nearest point. Infinite for a line, whose nearest point is an end.
+fn inner_clearance(s: &Segment, side: f64) -> f64 {
+    match *s {
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let (first, last) = match sense {
+                Sense::Forward => (start, end),
+                Sense::Reversed => (end, start),
+            };
+            let r = 0.5 * (dist(first, centre) + dist(last, centre));
+            let a0 = fmath::atan2(first.y - centre.y, first.x - centre.x);
+            let sweep = ccw_sweep(first - centre, last - centre);
+            let toward = if side > 0.0 { PI } else { 0.0 };
+            if within(toward, a0, sweep) {
+                side * centre.x - r
+            } else {
+                f64::INFINITY
+            }
+        }
+        Segment::Circle { centre, radius, .. } => side * centre.x - radius,
+        _ => f64::INFINITY,
+    }
+}
+
+/// `s` with its ends moved by `snap` (an arc keeps its centre).
+fn snapped(s: &Segment, snap: impl Fn(Point2) -> Point2) -> Segment {
+    match *s {
+        Segment::Line { start, end } => Segment::line(snap(start), snap(end)),
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => Segment::arc(centre, snap(start), snap(end), sense),
+        other => other,
+    }
+}
+
 fn dist(p: Point2, q: Point2) -> f64 {
     fmath::hypot(p.x - q.x, p.y - q.y)
 }
@@ -805,6 +867,9 @@ impl Plan {
         };
         let total = TAU * turns;
         let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
+        // With no law offset the profile may touch the axis (module docs): an end within the
+        // resolution of it is placed on it.
+        let still = tilt.is_none() && law.iter().all(|p| p.offset == 0.0);
         let (origin, axis, radial, along, cap) = if let Some(t) = tilt {
             if !law.is_empty() {
                 return Err(refused(ScrewFault::LawAcross));
@@ -824,15 +889,19 @@ impl Plan {
                     let y = reach(s, 1).ok_or(unsupported)?;
                     h_lo = h_lo.min(y.0);
                     h_hi = h_hi.max(y.1);
-                    reaches.push((at, x));
+                    reaches.push((at, x, s));
                 }
             }
-            let far = reaches.iter().fold(f64::MIN, |m, (_, (_, hi))| m.max(*hi));
+            let far = reaches
+                .iter()
+                .fold(f64::MIN, |m, (_, (_, hi), _)| m.max(*hi));
             let side = if far > zone { 1.0 } else { -1.0 };
             let mut rho_max = 0.0_f64;
-            for &(at, (lo, hi)) in &reaches {
+            for &(at, (lo, hi), s) in &reaches {
                 let (near, out) = if side > 0.0 { (lo, hi) } else { (-hi, -lo) };
-                if near + least <= zone {
+                // Touching the axis at an end, never inside an arc or circle nor across it.
+                let touches = still && near >= -zone && inner_clearance(s, side) > zone;
+                if near + least <= zone && !touches {
                     return Err(refused(ScrewFault::Axis { at }));
                 }
                 rho_max = rho_max.max(out);
@@ -855,6 +924,14 @@ impl Plan {
         // A line's wall is a cylinder where the line runs along the axis: in a meridian plane,
         // its ends at one radius; across the helix, its direction along the axis.
         let side = if along { 1.0 } else { -1.0 };
+        let snap = |p: Point2| {
+            if still && p.x.abs() <= zone {
+                Point2::new(0.0, p.y)
+            } else {
+                p
+            }
+        };
+        let on = |p: Point2| still && p.x == 0.0;
         let axial = |p: Point2, q: Point2| -> Option<(f64, Sense)> {
             let sense = |up: bool| if up { Sense::Forward } else { Sense::Reversed };
             if tilt.is_none() {
@@ -903,11 +980,38 @@ impl Plan {
                     .segments()
                     .get(i)
                     .ok_or(MakeError::Defect(Defect::Interval))?;
-                out.push(wall(s, at, along, frame, &lift, &axial)?);
+                out.push(wall(
+                    &snapped(s, snap),
+                    at,
+                    along,
+                    frame,
+                    &lift,
+                    &axial,
+                    &on,
+                )?);
                 idx.push(at.segment);
             }
             plans.push(out);
             given.push(idx);
+        }
+        // One run of vertices on the axis, joined by lines on it: a second would sweep a
+        // stretch of the axis that four faces meet along.
+        let mut runs = 0;
+        for (l, lp) in plans.iter().enumerate() {
+            let before = lp.iter().cycle().skip(lp.len().saturating_sub(1));
+            for (w, (wall, prev)) in lp.iter().zip(before).enumerate() {
+                if wall.start_on_axis && !prev.on_axis {
+                    runs += 1;
+                    if runs > 1 {
+                        let i = given.get(l).and_then(|g| g.get(w)).copied().unwrap_or(0);
+                        let at = SegmentRef {
+                            in_loop: ids.get(l).copied().unwrap_or(LoopId::Outer),
+                            segment: i,
+                        };
+                        return Err(refused(ScrewFault::Axis { at }));
+                    }
+                }
+            }
         }
 
         // The breaks: the turn's ends and the law's angles inside it, which are stations;
@@ -957,6 +1061,7 @@ impl Plan {
             law_breaks: law_set.into_iter().collect(),
             all_breaks: all_set.into_iter().collect(),
             cap,
+            zone,
         })
     }
 
@@ -1055,7 +1160,8 @@ impl Plan {
 }
 
 /// Segment `s`'s wall, its generator run along the loop (`along`, the `+x` side of a meridian
-/// plane) or against it; `axial` gives a line's cylinder from its ends as the generator runs.
+/// plane) or against it; `axial` gives a line's cylinder from its ends as the generator runs,
+/// and `on` whether a point is on the axis.
 fn wall(
     s: &Segment,
     at: SegmentRef,
@@ -1063,19 +1169,22 @@ fn wall(
     frame: &Frame,
     lift: &impl Fn(Point2) -> Point3,
     axial: &impl Fn(Point2, Point2) -> Option<(f64, Sense)>,
+    on: &impl Fn(Point2) -> bool,
 ) -> Result<WallPlan, MakeError> {
     let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
     match *s {
         Segment::Line { start, end } => {
             let (p, q) = if along { (start, end) } else { (end, start) };
             let (a, b) = (lift(p), lift(q));
-            let axial = axial(p, q);
+            let on_axis = on(p) && on(q);
             Ok(WallPlan {
                 generator: Curve::Line(Line::new(a, b - a)?),
                 range: unit,
                 form: Form::Line { a, b },
                 start: a,
-                axial,
+                axial: if on_axis { None } else { axial(p, q) },
+                start_on_axis: on(p),
+                on_axis,
             })
         }
         Segment::Arc {
@@ -1096,6 +1205,8 @@ fn wall(
                 form: Form::Nurbs(arc),
                 start: lift(p),
                 axial: None,
+                start_on_axis: on(p),
+                on_axis: false,
             })
         }
         Segment::Circle {
@@ -1117,6 +1228,8 @@ fn wall(
                 form: Form::Nurbs(circle_nurbs(o, a, b)?),
                 start: o + a,
                 axial: None,
+                start_on_axis: false,
+                on_axis: false,
             })
         }
         _ => Err(MakeError::Unsupported(Unsupported::Segment(at))),
@@ -1210,12 +1323,149 @@ struct Build<'p, 'd> {
     /// By `(loop, wall)`: the path of the wall's first vertex, its edges by the station
     /// each starts at, with the station it ends at.
     paths: BTreeMap<(usize, usize), BTreeMap<usize, (EdgeId, usize)>>,
+    /// The vertices on the axis by height, rising: wherever a path along it or a cap's edge
+    /// on it ends.
+    axis: Vec<(f64, VertexId)>,
+    /// By the index of its lower end in `axis`: the edge on the axis up to the next.
+    axis_edges: BTreeMap<usize, EdgeId>,
+}
+
+/// One edge of a vertex's path, used as the turn runs: its sense that way, its interval,
+/// and its parameter's `u` on the wall's surface, `u0 + du s`.
+#[derive(Debug, Clone, Copy)]
+struct PathUse {
+    edge: EdgeId,
+    sense: Sense,
+    interval: Extent1d,
+    u0: f64,
+    du: f64,
+}
+
+impl PathUse {
+    /// The use on a wall's surface along `v` (0 the bottom, 1 the top), run with the turn
+    /// or against it.
+    fn on_wall(self, v: f64, with: bool) -> Result<EdgeUse, MakeError> {
+        let curve = Line2::new(Point2::new(self.u0, v), Vec2::new(self.du, 0.0))?;
+        let sense = if with {
+            self.sense
+        } else {
+            self.sense.reversed()
+        };
+        Ok(EdgeUse::new(
+            self.edge,
+            sense,
+            UseGeom::Pcurve {
+                curve: Curve2::Line(curve),
+                interval: self.interval,
+            },
+        ))
+    }
 }
 
 impl Build<'_, '_> {
+    /// The height along the axis that the start of wall `w` reaches at station `i`, when it
+    /// is on the axis.
+    fn axis_height(&self, l: usize, w: usize, i: usize) -> Result<Option<f64>, MakeError> {
+        let plan = self.plan;
+        let wall = plan.wall(l, w % plan.count(l).max(1))?;
+        if !wall.start_on_axis {
+            return Ok(None);
+        }
+        let z = (wall.start - plan.origin).dot(plan.axis);
+        Ok(Some(z + plan.lambda * plan.station(i)?))
+    }
+
+    /// The vertices on the axis: every height a path along it breaks at, those within the
+    /// zone of one another made one.
+    fn axis_points(&mut self) -> Result<(), MakeError> {
+        let plan = self.plan;
+        let mut heights = Vec::new();
+        for l in 0..plan.loops.len() {
+            for w in 0..plan.count(l) {
+                if !plan.wall(l, w)?.start_on_axis {
+                    continue;
+                }
+                for i in plan.vertex_breaks(l, w)? {
+                    if let Some(h) = self.axis_height(l, w, i)? {
+                        heights.push(h);
+                    }
+                }
+            }
+        }
+        heights.sort_by(f64::total_cmp);
+        let mut last = f64::NEG_INFINITY;
+        for h in heights {
+            if h - last > plan.zone {
+                let v = self.asm.vertex(plan.origin + plan.axis * h)?;
+                self.axis.push((h, v));
+                last = h;
+            }
+        }
+        Ok(())
+    }
+
+    /// The index in `axis` of the height `h`.
+    fn axis_index(&self, h: f64) -> Result<usize, MakeError> {
+        let i = self.axis.partition_point(|&(a, _)| a < h);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|j| self.axis.get(j).map(|&(a, _)| (j, (a - h).abs())))
+            .filter(|&(_, d)| d <= self.plan.zone)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(j, _)| j)
+            .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    /// The edges on the axis from height `from` to height `to`, in order, each with its
+    /// sense that way and its interval.
+    fn axis_run(
+        &mut self,
+        from: f64,
+        to: f64,
+    ) -> Result<Vec<(EdgeId, Sense, Extent1d)>, MakeError> {
+        let (a, b) = (self.axis_index(from)?, self.axis_index(to)?);
+        let sense = if a < b {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let mut out = Vec::with_capacity(a.abs_diff(b));
+        for j in a.min(b)..a.max(b) {
+            let (&(h0, v0), &(h1, v1)) = self
+                .axis
+                .get(j)
+                .zip(self.axis.get(j + 1))
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let interval = Extent1d::new(h0, h1).ok_or(MakeError::Defect(Defect::Interval))?;
+            let e = if let Some(&e) = self.axis_edges.get(&j) {
+                e
+            } else {
+                let line = Line::new(self.plan.origin, self.plan.axis)?;
+                let e = self.asm.edge(Curve::Line(line), interval, [v0, v1])?;
+                self.axis_edges.insert(j, e);
+                e
+            };
+            out.push((e, sense, interval));
+        }
+        if a > b {
+            out.reverse();
+        }
+        Ok(out)
+    }
+
     fn vertex(&mut self, l: usize, w: usize, i: usize) -> Result<VertexId, MakeError> {
         let w = w % self.plan.count(l).max(1);
         if let Some(&v) = self.vertices.get(&(l, w, i)) {
+            return Ok(v);
+        }
+        if let Some(h) = self.axis_height(l, w, i)? {
+            let j = self.axis_index(h)?;
+            let &(_, v) = self
+                .axis
+                .get(j)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            self.vertices.insert((l, w, i), v);
             return Ok(v);
         }
         let t = self.plan.station(i)?;
@@ -1259,16 +1509,27 @@ impl Build<'_, '_> {
         Ok(e)
     }
 
-    /// The path edges of vertex `w` from station `a` to station `b`, in order, with their
-    /// intervals.
-    fn path(
-        &mut self,
-        l: usize,
-        w: usize,
-        a: usize,
-        b: usize,
-    ) -> Result<Vec<(EdgeId, Extent1d)>, MakeError> {
+    /// The path edges of vertex `w` from station `a` to station `b`, in order. A vertex on
+    /// the axis rises along it: its edges are the axis's, their parameter its height.
+    fn path(&mut self, l: usize, w: usize, a: usize, b: usize) -> Result<Vec<PathUse>, MakeError> {
         let w = w % self.plan.count(l).max(1);
+        if let (Some(ha), Some(hb)) = (self.axis_height(l, w, a)?, self.axis_height(l, w, b)?) {
+            // `u = (h - z) / lambda`; on the axis the motion has no law and rises.
+            let plan = self.plan;
+            let z = (plan.wall(l, w)?.start - plan.origin).dot(plan.axis);
+            let du = 1.0 / plan.lambda;
+            return Ok(self
+                .axis_run(ha, hb)?
+                .into_iter()
+                .map(|(edge, sense, interval)| PathUse {
+                    edge,
+                    sense,
+                    interval,
+                    u0: -z * du,
+                    du,
+                })
+                .collect());
+        }
         if !self.paths.contains_key(&(l, w)) {
             let plan = self.plan;
             let row = plan
@@ -1298,7 +1559,13 @@ impl Build<'_, '_> {
             let &(e, next) = edges.get(&at).ok_or(MakeError::Defect(Defect::Interval))?;
             let interval = Extent1d::new(self.plan.station(at)?, self.plan.station(next)?)
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            out.push((e, interval));
+            out.push(PathUse {
+                edge: e,
+                sense: Sense::Forward,
+                interval,
+                u0: 0.0,
+                du: 1.0,
+            });
             at = next;
         }
         Ok(out)
@@ -1332,6 +1599,9 @@ impl Build<'_, '_> {
     fn wall_faces(&mut self, l: usize, w: usize) -> Result<Vec<FaceId>, MakeError> {
         let plan = self.plan;
         let wall = plan.wall(l, w)?;
+        if wall.on_axis {
+            return Ok(Vec::new());
+        }
         let breaks = plan.breaks(l, w)?.to_vec();
         let mut sweep: Option<Surface> = None;
         let mut out = Vec::with_capacity(breaks.len().saturating_sub(1));
@@ -1344,9 +1614,9 @@ impl Build<'_, '_> {
             let left = self.profile(l, w, a)?;
             if let Some(cyl) = plan.cylinder(wall, ta, tb)? {
                 let mut uses: Vec<(EdgeId, Sense)> =
-                    bottom.iter().map(|&(e, _)| (e, Sense::Forward)).collect();
+                    bottom.iter().map(|p| (p.edge, p.sense)).collect();
                 uses.push((right, Sense::Forward));
-                uses.extend(top.iter().rev().map(|&(e, _)| (e, Sense::Reversed)));
+                uses.extend(top.iter().rev().map(|p| (p.edge, p.sense.reversed())));
                 uses.push((left, Sense::Reversed));
                 out.push(self.asm.face(cyl, &[uses])?);
                 continue;
@@ -1362,7 +1632,6 @@ impl Build<'_, '_> {
                 s
             };
             // The rectangle `[ta, tb] x [0, 1]` counter-clockwise in uv.
-            let along_u = |v: f64| Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0));
             let along_v = |u: f64| Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0));
             let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
             let pc = |curve: Line2, interval: Extent1d| UseGeom::Pcurve {
@@ -1370,12 +1639,12 @@ impl Build<'_, '_> {
                 interval,
             };
             let mut uses = Vec::with_capacity(bottom.len() + top.len() + 2);
-            for &(e, iv) in &bottom {
-                uses.push(EdgeUse::new(e, Sense::Forward, pc(along_u(0.0)?, iv)));
+            for p in &bottom {
+                uses.push(p.on_wall(0.0, true)?);
             }
             uses.push(EdgeUse::new(right, Sense::Forward, pc(along_v(tb)?, unit)));
-            for &(e, iv) in top.iter().rev() {
-                uses.push(EdgeUse::new(e, Sense::Reversed, pc(along_u(1.0)?, iv)));
+            for p in top.iter().rev() {
+                uses.push(p.on_wall(1.0, false)?);
             }
             uses.push(EdgeUse::new(left, Sense::Reversed, pc(along_v(ta)?, unit)));
             out.push(
@@ -1418,6 +1687,16 @@ impl Build<'_, '_> {
         for l in 0..plan.loops.len() {
             let mut uses = Vec::with_capacity(plan.count(l));
             for w in 0..plan.count(l) {
+                if plan.wall(l, w)?.on_axis {
+                    // A line on the axis: the stretch of it between its ends there.
+                    let (Some(from), Some(to)) =
+                        (self.axis_height(l, w, i)?, self.axis_height(l, w + 1, i)?)
+                    else {
+                        return Err(MakeError::Defect(Defect::Interval));
+                    };
+                    uses.extend(self.axis_run(from, to)?.into_iter().map(|(e, s, _)| (e, s)));
+                    continue;
+                }
                 uses.push((self.profile(l, w, i)?, Sense::Forward));
             }
             if end {
