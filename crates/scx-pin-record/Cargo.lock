@@ -281,6 +281,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-interchange"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
@@ -376,6 +384,7 @@ dependencies = [
  "scx-make",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
  "scx-stitch",
  "scx-surface",
@@ -438,6 +447,7 @@ dependencies = [
  "scx-algo",
  "scx-curve",
  "scx-num",
+ "scx-nurbs",
 ]
 
 [[package]]
@@ -569,6 +579,7 @@ version = "0.1.0"
 dependencies = [
  "scx-brep",
  "scx-curve",
+ "scx-interchange",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
