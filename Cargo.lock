@@ -882,6 +882,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-threads"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+]
+
+[[package]]
 name = "scx-weld"
 version = "0.1.0"
 dependencies = [

@@ -40,6 +40,7 @@ scx-cadir
 # Feature families (07 "Feature crates", research 89): each on core crates only.
 scx-prismatic
 scx-gears
+scx-threads
 scx-plastic
 scx-surfacing
 scx-paths
@@ -54,6 +55,7 @@ scx-sheetmetal
 scx-frames
 scx-prismatic
 scx-gears
+scx-threads
 scx-plastic
 scx-surfacing
 scx-paths
