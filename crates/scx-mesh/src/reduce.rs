@@ -163,19 +163,16 @@ fn check_normals(mesh: &TriMesh, normals: &[[Vec3; 3]]) -> Result<(), MeshError>
             normals: normals.len(),
         }));
     }
-    for (t, corners) in (0_u32..).zip(normals) {
-        for (c, n) in (0_u8..).zip(corners) {
-            if !n.is_finite() {
-                return Err(MeshError::Refused(MeshRefusal::NormalNotFinite {
-                    at: Corner {
-                        triangle: TriangleId(t),
-                        corner: c,
-                    },
-                }));
-            }
-        }
-    }
-    Ok(())
+    let bad = (0_u32..).zip(normals).find_map(|(t, corners)| {
+        let (c, _) = (0_u8..).zip(corners).find(|(_, n)| !n.is_finite())?;
+        Some(Corner {
+            triangle: TriangleId(t),
+            corner: c,
+        })
+    });
+    bad.map_or(Ok(()), |at| {
+        Err(MeshError::Refused(MeshRefusal::NormalNotFinite { at }))
+    })
 }
 
 /// Where a vertex is in the queue.
