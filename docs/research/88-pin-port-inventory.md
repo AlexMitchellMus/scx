@@ -8075,3 +8075,56 @@ The pin's `edge_support.rs` unit tests on the pipe (circle and line pipes over t
 | strip | 0.747e9 (refused, test ignored) | 0.031e9 | 0.04 |
 
 The fillets corpus count file is unchanged; blend_replay gains the three cases above as `built truth`.
+
+## FB-b as built (12-03)
+
+Builder FB-b, branch `fbb`, off main `0e91c80f`. The pin's foot-blend proofs (#15129), the Krawczyk part, extend LP1a's `scx-weld` `foot.rs` in a new module `foot/proof.rs`. There is no second foot implementation.
+
+**What.** `Joint::build` proves every segment before it builds it (`Joint::prove_segment`, the pin's `prove_law` with whole legs):
+- each side's toes are solved at `proof_stations` (the segment's breaks, spread to at least four);
+- the piece between two stations is proved by `prove_piece`: Krawczyk (`scx_algo::krawczyk`) on the foot equations G1 = w·e′ and G2 = |w|² − z², where w = S(x(t)) − e(t), over the whole t-piece, about the path through the two feet. It uses scx's native enclosures (`Surface::jet1_over`, `box_over`, `Curve::enclose_derivs_over`), in place of the pin's NURBS `ProofSupport`;
+- a piece that is not proved is halved, up to `PROOF_HALVINGS` (4) times, within `MAX_PIECES`;
+- the corner's rise is proved of one sign (`prove_rise`, with `root_box` and `root_normal_over`).
+
+A station on a proved segment solves each foot from its piece (`piece_foot`: Newton from the held box's middle, checked to stay in the box). A foot that leaves its piece is the defect `FootOffProof`, never a toe.
+
+**Refusals.** A side left unproved is `BeadUnsupported::NotCertified { halvings, stations }`; a graze, where the foot's equations are near singular at a piece's end, is `NoToe` (`graze`, `side_refusal`). A rise proved of two signs is `NotInsideCorner`, and an undecided rise is `NotCertified`. Refusals made before build (inside corner, check, legs) do not run the proof, so they cost what they cost on main.
+
+**Not ported.** These are left for the coordinator:
+- `prove_chain` and `prove_box`, the pin's root-to-toe branch for pieces that do not prove on their own;
+- `krawczyk_about`;
+- the Taylor-model series and the certified nets built from them: `feet_series`, `foot_series_over`, `chord_net`, `arc_net`, `arc_rows_*`, `cells`, `foot_on_cell`, the `*_bound` family, `sagitta_within`, `prove_section`, and `ft_*`.
+
+The nets therefore stay sampled under Owed 50 (FootNet), as LP1a left them. What is now proved is that the feet the nets pass through lie on proved pieces.
+
+**Tests.** In `foot/proof.rs`, `a_foot_on_the_other_branch_is_not_proved` is the pin test's port:
+- the pieces of a square corner prove;
+- with the last foot moved onto the other branch, they are `Unproved`;
+- a station's feet match the closed form within 1e-9;
+- with the pieces moved off, the foot is `NotProved`.
+
+`the_rise_of_a_square_corner_is_proved` is new. LP1a's rod tests are unchanged and pass.
+
+**Ledger.** 23 `foot_blend` rows now have rule FB-b, with targets in `scx_weld::foot::proof`:
+- `piece_foot`, `proved_station`, the `prove_*` functions, `side_*`, `graze`, `root_*`, `ivl_gap` and `ProofSupport::partials` are ported or partial;
+- `idot`, `icross` and `ProofSupport::place` are duplicates.
+
+The rest of the FB-b rows stay not-ported, with a note naming what they need.
+
+**Cost** (instructions:u, one pinned core, best of 3; op = op run minus the none run). The pin's op figures are LP1a's (same pin).
+| case | pin op | main op | FB-b op | FB-b/pin |
+|---|---|---|---|---|
+| rod flat | 16.170G | 0.336G | 0.435G | 0.03× |
+| rod convex 0.5 | 11.081G | 2.063G | 2.131G | 0.19× |
+| rod concave 0.5 | 11.096G | 2.085G | 2.156G | 0.19× |
+| angle leg (refused CurvedJoint), whole run | | 5.142872M | 5.143237M | +0.007% |
+| half-disc rim (refused NotInsideCorner), whole run | | 1.227820M | 1.228058M | +0.02% |
+
+| binary / group (main vs FB-b, whole run) | main | FB-b | change |
+|---|---|---|---|
+| scx-weld `bead` tests | 10.440G | 10.545G | +1.0% (the rod builds now prove their feet) |
+| scx-weld `beads` tests | 171.36M | 171.34M | 0.0% |
+| scx-weld `symbol` tests | 1.047M | 1.047M | 0.0% |
+| scx-weld lib tests | 1.71M | 5.16M | the two new proof tests |
+| difftest `t_blend_replay` | 199.889G | 199.889G | 0.0% (pass) |
+| difftest `t_fillets` | 3034.18G | 3033.95G | −0.01% (pass) |
