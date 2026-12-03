@@ -1073,7 +1073,7 @@ Task: the wrong answers and the timeout scx gives on brep-bench (the bench's scx
 
 **Open.**
 
-- **2. `fillet/l-prism-convex-edges` (volume 177.3827, truth 177.4239).** Cause found: at the two ends of the unrounded concave edge, scx's `TurnKind::Mitre` meets the two convex top (and bottom) rounds on their bisector plane; the rolling-ball truth is a quarter horn torus (major = minor = r) swept about the concave edge, its tube centre circle at z = r and z = h − r. The difference is exactly `2(1 − π/4)(5/3 − π/2)r³ = 0.04120` per the two ends. The pin's default is also Mitre (`TurnChoice::Mitre`); its `classify_swept` (`blend/blend_corner/swept.rs`, `fillet_corner/topology/swept_turn.rs`) builds the torus only under `TurnChoice::Swept`/`Auto`, and only where the side edge's convexity differs from the rounds'. Port: a `TurnKind::Swept` routed in `corner::classify` for that case, each round ended on its section plane through the concave edge (a circle rib), and a `CornerFace` on `Torus::horn` about the edge (as `suitcase_ball` builds), its contact arc on the shared support, the sharp edge trimmed to the horn apex at the side rails' meeting point. The insert has no corner face that also ends a sharp edge at its apex; that topology is the work. Whether the default should change from Mitre is a coordinator decision (the pin's default is Mitre; truth is the swept form).
+- **2. `fillet/l-prism-convex-edges` (volume 177.3827, truth 177.4239).** Fixed by PF505 (12-03; see "PF505 as built"): the default turn is now Auto, and the corner is the torus. Cause found: at the two ends of the unrounded concave edge, scx's `TurnKind::Mitre` meets the two convex top (and bottom) rounds on their bisector plane; the rolling-ball truth is a quarter horn torus (major = minor = r) swept about the concave edge, its tube centre circle at z = r and z = h − r. The difference is exactly `2(1 − π/4)(5/3 − π/2)r³ = 0.04120` per the two ends. The pin's default is also Mitre (`TurnChoice::Mitre`); its `classify_swept` (`blend/blend_corner/swept.rs`, `fillet_corner/topology/swept_turn.rs`) builds the torus only under `TurnChoice::Swept`/`Auto`, and only where the side edge's convexity differs from the rounds'. Port: a `TurnKind::Swept` routed in `corner::classify` for that case, each round ended on its section plane through the concave edge (a circle rib), and a `CornerFace` on `Torus::horn` about the edge (as `suitcase_ball` builds), its contact arc on the shared support, the sharp edge trimmed to the horn apex at the side rails' meeting point. The insert has no corner face that also ends a sharp edge at its apex; that topology is the work. Whether the default should change from Mitre is a coordinator decision (the pin's default is Mitre; truth is the swept form).
 - **4. `fillet/vane-on-a-spherical-crown` (over 60 s).** Measured with uncommitted local timers: the first `blend_once` fails with `InsertError::Rib { vertex: VertexId(6) }` after 49.3 s, then `refit` tries scale 0.5 (37.3 s), 0.25 (30.8 s) and 0.125, each failing the same way: 160 to 195 s in all. perf puts the time in interval-series net certification (`scx_surface::blend::net::ser` `Ser::mul`, `scx_num` `Ivl::mul`). Ending in seconds needs the first attempt's net certification bounded (the pin builds the case in 1.6 s, 14 faces) and `refit` skipped for a rib that ends at no rail's end where the failure is not one of size. Neither was started in this box.
 - Bore: write each pair of an edge's uses (paired across the material sector in radial order) as its own `EDGE_CURVE`, so a solid touching itself along a line writes as the pin's file does.
 ## PT29 as built (12-02)
@@ -6095,7 +6095,7 @@ By area, not ported: `record` 88 fns / 1,423 LOC (PT302, the `.smb` database rea
 
 1. PT2000 (tier 3): the footprint of a path in a sketch plane, 5 fns, 122 LOC; corpus cases 0, app use unknown. The other not-ported rows belong to PT302 (2,906 LOC, 38 pin tests) and PT2 (existing).
 
-**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built"). PM1-8b (12-02) moved it through the restructure to 5ef0aba802, keyed by facade path (the kernel's split crates key as `solidcore::...`): 32,333 fns, 34,201 rows, 1,868 stale, the feature maths that left for the app (80 "PM1-8b as built").
+**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built"). PM1-8b (12-02) moved it through the restructure to 5ef0aba802, keyed by facade path (the kernel's split crates key as `solidcore::...`): 32,333 fns, 34,201 rows, 1,868 stale, the feature maths that left for the app (80 "PM1-8b as built"). PM1-8c (12-03) moved it to 67f842e559 (#25652): 32,530 fns, 34,401 rows, 1,871 stale; 5 carried, 200 added `unmapped`, 36 ported rows back to `partial` naming PF117-PF121 (80 "PM1-8c as built"). PM1-8d (12-03) moved it through #25258 to 08ddd4cd09: 33,431 fns, 35,084 rows, 1,653 stale; 304 carried from `solidcore_ssi_core` to `solidcore_ssi::patches`, 23 stale rows carried to the modules moved back, 199 stale rows present again, 632 `unmapped` for the smlib adapter (`solidcore_ops::isolated`, never ledgered before) and 51 for new functions (80 "PM1-8d as built").
 
 ## PT400 as built (12-02)
 
@@ -7321,6 +7321,179 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 
 **Open.** `t_fillets`'s KNOWN list (MR2a/MR1t "OnChart trim … mass StepControl", a slow ignored tier) was not rerun here. Some of its entries may now integrate.
 
+
+## PF22 as built (12-02)
+
+Builder PF22, branch `pf22`. The parity port of #23442 (PM1-4-b), the cusp Roll-over, in `scx-blend` `rollover/cusp.rs` (research 80 "PF22 work in progress" has the first state).
+
+**What.** A corner routed `RailsCross` or `Built(Mixed)` where `corner::mixed_rounds` finds the pin's Mixed ring with one unblended edge is a cusp (convex `B1`, concave `B2`). The first pass blends every asked edge but `B2`; `B2`'s still-concave pieces grow into the pin's `concave_chain` (concave edges on the first pass's faces, G1 within the angle tolerance, the pin's `test_g1_continuity` at `ang_tol_deg`); the second pass blends that chain at `B2`'s size and section. Where a pass refuses, the first call's refusal stands.
+
+**Trace changes** (`trace.rs`). A span whose certified bound exceeds the tolerance toward a vanishing end closes early along the tangent (the BL52d close, now reached from `march`); the first station of a link is reseeded at the link's own wedge where the chain's wedge (BL54a) differs. These fixed peg r5 (`Loop` on face 5) and peg / peg-step r2 (station `Undecided` on `B1`'s end arc).
+
+**Gates before pass 1** (typed, by forms alone): the corner's refusal with exactly one other edge, and `B2`'s two faces planes or cylinders. Where `B2`'s other face is a cone (drafted peg, `22151`) the first pass's round there is a net, which the second pass's trace does not read as a support (`TraceError::Procedural`, research 75 §13.27), so both are refused before either pass at main's cost. A gate that turned the concave-arc bodies away by placement (convex edge and cylinder axis along coordinate axes, `cusp::closed_end_arc`) was built and removed on the coordinator's ruling of 12-03: a test on where the body sits is not invariant under a rigid motion. A refused case's cost is judged against the pin's own cost on it.
+
+**Moved** (`fillets_count.txt`, all `built sampled pin=built owed=RibTangentEnd`): peg r2 and peg-step r2 (volume 9399.383266, pin 9399.383181), peg r5 (9305.429630, pin 9305.429136); relative differences under 1e-7. Only `RibTangentEnd` is Sampled, so Owed 46 is not taken. Still refused: concave-arc r5, r7 and solver; `22151` r2; drafted peg r2.
+
+**Cost** (`instructions:u`, release, one pinned core. Main: `case-cost.sh` at `5d64fcb4`. Pin op: `pin-cost.sh`, pin `5e7018e9bd`, the recorder run less the run with the answer recorded. Branch: `pin-cost.sh`'s scx op at `5ab0549b7`, an upper bound that includes the contract check and volume):
+
+| Case | Main | Pin op (pin builds) | Branch | |
+|---|---|---|---|---|
+| peg r2 | 1.647G refused | 12.383G | 37.902G built | 3.06x pin (PF22-e) |
+| peg r5 | 0.150G refused | 14.760G | 39.561G built | 2.68x pin (PF22-e) |
+| peg-step r2 | 1.646G refused | 12.526G | 37.800G built | 3.02x pin (PF22-e) |
+| concave-arc r5 | 0.157G | 15.840G | 5.329G refused | below the pin |
+| concave-arc r7 | 0.158G | 17.122G | 2.857G refused | below the pin |
+| concave-arc solver | 1.667G | 13.513G | 5.467G refused | below the pin |
+| drafted peg r2 | 24.700G | 5.680G | 24.692G refused | cone gate, main's cost |
+| `22151` r2 | 117.402G | 10.106G | 117.378G refused | cone gate, main's cost |
+
+The pin builds every case here. The concave-arc refusals cost less than the pin's build, so the extra over main is accepted. Drafted peg and `22151` refuse at main's cost (the cone gate is on face forms, before either pass); that cost, 4.3x and 11.6x the pin's build, was there on main already (PF22-d).
+
+**Tests** (`tests/rails_cross.rs`). `the_peg_s_front_edge_and_concave_arc_rounded_together_are_refused_as_crossing_rails` (which proved the scx-built peg refused as crossing rails at r2 and r5) is removed on purpose: both sizes now build. `rolls_over_at_the_cusp(r, pin)` checks the volume within 1e-3 and that every Sampled warning is `RibTangentEnd`, at r2 (9399.383181) and r5 (9305.429136).
+
+**Ledger.** `solidcore::blend::blend_corner::rollover::concave_chain` ported (`scx_blend::rollover::cusp::concave_chain`, JUDGED, PF22).
+
+**Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
+
+
+## PF506 as built (12-02)
+
+Builder PF506, branch `pf506` (on main 09ba07a0). A wrong answer: brep-bench `tangent/bore-a-micron-from-the-wall`, the tube of radius 5 and height 10 less a bore of radius 4 on the axis `x = 1 - 1e-6`, came back Ok with a seam edge of four fins. Its wall is 1e-6 thick along `x = 5, y = 0`, under the 1e-5 resolution.
+
+**Cause.** The two cylinders' seams both lie on the touch line, so `faceface` records the contact as an edge lying on the other side's face (`ff.lying`), not as a tangent section. The sliver guard (`guard::thin_at_contacts`, CO8, MR1q) asked only touches, tangent sections and coincident pairs, so nothing asked the wall, and the build closed it into a four-fin edge (D5, BO31). The exact solid is a manifold tube. The pin builds it at its own finer tolerance; no body of a 1e-5 resolution holds it. scx-check's `check` already reported the edge as `Undecided::RadialOrder { why: Tangent }`, and `Contacts::Refused` rejected it, so the Boolean returned a body its own contract refuses.
+
+**Fix** (`scx-boolean` `guard.rs`). Each asked point now carries what it stands for (`Asked`: a point, a tangent section's middle, or a lying edge's middle with its tangent). A lying edge is asked at its middle, once for each distinct face beside it, against the face it lies on. It counts as a tangent contact only where the faces' normals at the feet agree within what the feet's distance along the line (at most the zone) turns them by: each surface's largest normal curvature along the edge times the zone, plus 1e-9 for rounding. Elsewhere the faces cross at an angle and stand as no sliver. At a tangent section or tangent lying edge, a wall between two voids is refused even where its kind of solid is kept elsewhere (`kept` answers only for points): the result would pinch it to an edge. The refusal is `BooleanRefusal::ThinnerThanResolution { faces }`, whose doc and message now say "meet within the resolution", covering faces that cross and faces that stand apart. The guard's feet are surface feet only (`geom::surface_foot`): the guard never read where they lie against their faces, and the face test built each face's boundary tree, which cost more than the new asks.
+
+**Truth.** At a 1e-7 resolution the same subtraction builds the manifold tube of volume `π(R² − r²)H` (BB1 wedge precedent: refuse what the document cannot hold, a finer document builds it). The bore exactly tangent (wall 0) is a solid touching itself along the line: still the D5 four-fin edge, with the exact volume. A wall of 1e-4 builds a manifold tube.
+
+**Other paths with more than two fins** (a probe over tube/bore, two cylinders apart, a cylinder on and under a box top; walls and gaps of 0 and ±1e-6; union, subtract, intersect, both orders). Changed, all now refused as `ThinnerThanResolution`:
+- the target, `int g=1e-6 Subtract` (four fins before);
+- a cylinder 1e-6 under a box top, Subtract (two four-fin edges before);
+- two cylinders overlapping by 1e-6, Intersect: built EMPTY before, which is wrong because a lens exists;
+- the bore less the tube across a 1e-6 overlap: built as two discs before, losing the lens that joins them (a gap CO8's doc already named).
+- `ops_cases` `parallel_holes_a_hair_less_than_tangent_cut_as_touching`: holes standing 1e-9 apart cut in turn from a plate now refuse the second cut, where they built a four-fin edge before (the test now expects the refusal, on purpose). The overlapping and 1e-8+ cases build as before.
+
+Unchanged, by the guard's policy: a union across a sub-resolution void gap or overlap neck still builds a four-fin edge (solid either side of a void, D5); exact tangency builds four fins in every op.
+
+**Tests.** `scx-boolean/tests/bore_wall.rs` rewritten: `a_bore_a_micron_from_the_wall_is_refused_as_thinner_than_the_resolution` (the micron wall at 1e-5 refused; at 1e-7 a manifold tube of the closed form; exactly tangent one four-fin edge of the closed form; 1e-4 manifold of the closed form). The old `bore_wall` test, which proved the micron wall built with a four-fin edge `manifold()` names, is replaced on purpose. `ops_cases` holes case as above. Difftests `t_booleans`, `t_line_touch`, `t_step_replay` pass unchanged (no re-bless).
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; main 09ba07a0 vs tip; per op from a 10-op loop less an empty run, operands built outside the loop):
+
+Cost guard, instructions:u, best of 3, single thread. Per-op cost is a 10-op loop less an empty run. Tip 236555399 vs main 09ba07a0.
+
+| Cell | Main | Branch | Note |
+|---|---|---|---|
+| refused: bore a micron from the wall | 2.787M | 2.114M | below main |
+| refused: cylinder 1e-6 under a box top | 3.967M | 1.257M | below main |
+| refused: intersection lens | 0.833M | 0.803M | below main |
+| refused: bore minus tube | 3.393M | 2.256M | below main |
+| refused: holes 1e-9 apart | 5.051M | 3.003M | below main |
+| built: exact tangent (4 fins by design) | 2.888M | 2.899M | +0.4% |
+| built: 1e-4 wall | 2.3218M | 2.3219M | flat |
+| built: pin op vs scx op | n/a | n/a | no new built cases |
+| binary scx_boolean | 28.778G | 28.778G | flat |
+| binary bore_wall | 50.85M | 78.77M | the test now covers more cases |
+| binary ops_cases | 623.98G | 623.82G | flat |
+| binary thin_lens | 1.9574G | 1.9555G | flat |
+| binary thin_wall | 1.3629G | 1.3633G | flat |
+| binary tangent_tee | 1.05332G | 1.05317G | flat |
+| binary tangent_under | 39.0194M | 39.0205M | flat |
+| difftest t_booleans (at 94b87a772) | 6626467396016 | 6628243462506 | +0.03% |
+| difftest t_line_touch (at 94b87a772) | 109444380487 | 109444702118 | flat |
+| difftest t_step_replay (at 94b87a772) | 562407419161 | 562416255777 | flat |
+
+The difftest totals are from 94b87a772. The last commit only makes the guard cheaper.
+
+**Ledger.** No pin function ported.
+
+**Open.** (1) Union across a sub-resolution void gap or overlap neck still gives four fins (policy, D5). (2) A touch point that pinches at a vertex is not asked as a section. (3) Wrappers (frames, sweeps, mesh unions) that pass through four-fin bodies are not checked here. (4) The bench case was not rerun through the bench runner (no cache on either host); the unit test is the same recipe.
+
+## LP2-A1 as built (12-03)
+
+Builder LP2-A1, branch `lp2a1`. The first of A1 to A6, which port the pin's thread-standards maths (PF97, #23155). A1 makes the feature-family crate `scx-threads` with the shared types and the metric (ISO 261 / ISO 965, MJ) threads.
+
+**Crate.** `crates/scx-threads` is set up like `scx-gears`: a member and default member, in `layers.txt` (order list and `[family]`), workspace lints, and only `scx-num` as a dependency. No other crate depends on it. The record magic `SCXT` is reserved for the thread catalogue, but it is not declared here. `scx-record` pulls in the surface and B-rep stack, which a numbers crate has no use for, so A6 declares `SCXT` together with the record it heads.
+
+**Idiom.**
+- Every function is total: an answer, or a `ThreadError` (`NotFinite`, `OutOfRange`, `NotAThread{why: Broken}`, `NotFound{what: Sought}`, `Arithmetic`). The enums are `#[non_exhaustive]` and carry typed fields, never text; `Display` keeps the pin's words, and `kind()` maps to `scx_num::error::ErrorKind`.
+- Diameters and pitches are `scx_num::Length`, and deviations and tolerances are `Microns`.
+- `types::Limits<D>` (default `Length`) holds `Option` limits. The family states which limits it gives, and `checked_as_thread` is the one rule every result passes.
+- `Inches` and `Limits<Inches>::to_mm_as_written` are ready for the inch families.
+- `Provenance`, `RestsOn` and `Standing` record where each value rests.
+- The `num` helpers are the pin's exact decimal rounding: `py_round`, `mm_as_written`, `hundredths`, the R40 series and `decimal_exponent`. Their pin unit tests are ported. `R40Tie::Smaller` is unused until the trapezoidal family (A2 to A5) takes it.
+
+**Tests** (64, all pass). The tests are truth tests against the pin's database copies (`tests/data/threads/all/`):
+- `limits-metric.csv`: every row of 9298, every column;
+- `tables-all.csv`: every cell of ISO 965-1 tables 1 to 5;
+- `rule-exceptions.csv`: every exception.
+
+They also check the cited standards:
+- FED-STD-H28/21B MJ6.5x1 4h6h/4H5H, examples 1 and 2;
+- ISO 965-2 M10 6H/6g;
+- M48 6g;
+- the 18 external classes of ISO 965-3.
+
+The harness checks each data copy's size and hash. The remaining tests cover hostile input and sweeps.
+
+Two pin tests are not ported:
+- The catalogue tests in the pin's `tests/metric.rs` are deferred to A6, which builds the catalogue. They are replaced here by `series_counts` (40 coarse, 312 fine, 48 + 31 MJ).
+- `every_prediction_is_checked` is dropped on purpose. It cross-checked the pin's coverage-out file across every family, which scx has no counterpart for. Every row of each data file is compared exactly here instead.
+
+**Cost** (`instructions:u`, test profile, one pinned core, best of 3).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | no such crate | 59.394G |
+
+Of the branch total, 45.8G is `standing_of_the_rows` and 4.6G is `limits_file_every_row`. The diff touches only the new crate, the root `Cargo.toml`, `layers.txt`, `Cargo.lock` (the new package) and docs. No crate depends on `scx-threads`, so no other crate's tests or difftest group change.
+
+**Ledger.** 107 rows are `ported` to `scx_threads::...`: all of `threads/types.rs` (14), `threads/metric.rs` (44) and `threads/metric/iso965.rs` (35), plus 14 `threads/num.rs` helpers. The rest of `num.rs` (`Decimal`, half-up, `format_g`, fractions, inch labels) stays not-ported for the families that use it.
+
+**For A2 to A6.**
+- Reuse `error.rs`: extend `Quantity`, `Sought` and `Broken`; don't add a second error type.
+- Reuse `types::{Limits<D>, Inches, Microns, Provenance, RestsOn, Standing}`, the `num` helpers, the test-only `crate::oracle::{Row, Cell}`, and `tests/common` (`read_csv`, `compare`, `HOSTILE_*`).
+- Add each new data copy to `tests/harness.rs` `DATA_FILES`.
+
+**Open.**
+- The `SCXT` record layout and declaration (A6).
+- The link from the thread form to `scx_make::screw`.
+- The catalogue tests (A6).
+
+## PF505 as built (12-03)
+
+Builder PF505, branch `pf505`. A wrong answer: `fillet/l-prism-convex-edges` built valid but 0.0412 short of its closed form.
+
+**Cause.** At each end of the L prism's sharp concave upright edge, the top (bottom) rounds on y = 3 and x = 3 met on their bisector plane x = y (`TurnKind::Mitre`): an ellipse, which gouges past the rolling ball by `(1 − π/4)(5/3 − π/2) r³` per corner (dA +0.030386 each). The ball's corner is a quarter horn torus (R = r = 1) about the concave edge's line, which the swept turn (row PT8b, `corner/swept.rs`) already builds, but only when asked: `TurnChoice` defaulted to `Mitre`, as the pin's does (`FilletSession::set_turns`; the pin's `classify_swept` runs only under `Swept`/`Auto`).
+
+**Fix.** `TurnChoice::default()` is `Auto`: the swept turn where `swept::classify` passes (two equal constant ball rounds on one plane, square to a straight sharp side edge of the other convexity), else the mitre. This departs from the pin's default on purpose (truth over pin). Two cost guards:
+- Auto's whole-blend mitre retry (on a `Defect`) runs only where a turn was routed swept (`Choice::swept`, set from the routes). A blend with no swept turn fails once, as on main.
+- A turn so near straight that the torus's arc across it, `r sin(turn)`, is within the section tolerance (`xsect`, 2e-5 at the default resolution) is refused for the torus in `classify` (`SweptRefusal::NearStraight`, new). Its two meridians are one rib there (`InsertError::Rib`), so the build failed only after the whole blend, and the retry cost 4.47x on the near-straight concave replays. Measured boundary: the torus fails at 1.14e-3 degrees (arc 1.990e-5) and builds at 1.15e-3 (2.007e-5). Below it the mitre stands from the ball's corner by `m turn³ / 12`.
+
+**Corners of the same kind** (two convex rounds across a concave sharp edge, or two concave rounds about a convex one), all on this one path, now the torus by default:
+- `fillet/l-prism-convex-edges` (brep-bench): exact at 1e-9 (V 177.42388661871328, A 198.60735976900787; was 177.3827387166889 / 198.66813185602746).
+- fillets `every-pocket-rim-edges-r2` and `every-pocket-floor-and-rim-edges-r2`: the pocket's four corners, V +0.658367 = 4 · 8 · (1 − π/4)(5/3 − π/2) over the pin's mitre (20911.749781 vs 20911.091414; 20994.522665 vs 20993.864298). The recorded hand truth is the mitre's, so these still pass against the pin within the corpus tolerance.
+- blend_replay shallow concave-round plates (`blends_turn_round_a_corner_*`, concave round): the torus from 1.15e-3 degrees; the replay's truth for a concave round is now Pappus, `a turn x̄` (`x̄ = (10 − 3π)/(3(4 − π))`, the section's centroid), not the mitre's `2 m tan(turn/2)`.
+- `separate_ends` post foot (concave foot rounds about the post's convex edge): `13000 + 20 A + (π/4)(5/3 − π/2)`.
+
+**Tests.** New `tests/l_prism_turn.rs`: the default holds the L prism to the closed form at 1e-9 with two (1, 1) tori; the mitre asked gouges by exactly `2(1 − π/4)(5/3 − π/2)`. New `separate_ends::foot_rounds_swing_on_the_ball_round_the_post_by_default` and `near_straight::rounds_swing_on_the_ball_at_near_straight_concave_turns_by_default` (turns 1e-5, 1e-3, 1.14e-3, 1.15e-3 and 1e-2 degrees: volume to the torus's at 1e-11, torus present exactly where its arc exceeds 2e-5). Tests that port the pin's mitre truth now ask `TurnChoice::Mitre` explicitly: `foot_blends_keep_the_mitre_without_an_opening`, `rounds_and_chamfers_mitre_at_near_straight_turns`, the `#boss_mitre` replay, the difftest fillets with no `turn` key map to the default. Where the torus meets a round along their tangent seam, the face check may leave the pair undecided (`SsiRefused`); `separate_ends` now accepts that only for faces that share an edge, as `near_straight` already did. No test removed.
+
+**Cost** (`instructions:u`, release, one pinned core; main `09ba07a09`, branch `4375a2080`; `case-cost.sh` over fillets, booleans and blend_replay, 953 cases: total ratio 1.000):
+
+| Case | Main | Pin op | Branch | |
+|---|---|---|---|---|
+| `fillet/l-prism-convex-edges` (brep-bench) | wrong (mitre) | 4.813G (mitre) | 0.048G op, exact | 0.01x pin |
+| fillets `every-pocket-rim-edges-r2` | 0.030G | 0.313G | 0.049G (op 0.045G) | 0.14x pin; 1.62x main |
+| fillets `every-pocket-floor-and-rim-edges-r2` | 0.048G | 0.614G | 0.067G (op 0.063G) | 0.10x pin; 1.39x main |
+| blend_replay near-straight concave rounds (k 1e-5, 5e-5) | 0.114G | (replay) | 0.114G | main's cost (was 4.47x before `NearStraight`) |
+| every other case of the three corpora | | | within 0.5% of main | no refused case rose |
+
+The L prism's op is measured with `bbench` (pin `5ef0aba802`), side-channel only: the run with volume and area skipped, less the run that also skips the blend, on each side. The pocket cases' pin op is `pin-cost.sh` at pin `4b559ca428` (the recorder with the row removed, less the run with it recorded); their scx op there is an upper bound that includes the contract check and volume. The two pocket cases rise over main because they now build four tori; both stay far under the pin's op.
+
+`scx-blend` test binaries (release, one pinned core, main vs branch): 64 of 66 within 0.25% of main; `separate_ends` 4.558G to 4.829G (1.06x, the new post-foot torus test); `near_straight` 60.850G to about 90.5G (1.49x: the new default-turn test, 29.6G over five turns, each checked for crossing faces); `l_prism_turn` new, 5.868G. No existing test's cost rose.
+
+**Ledger.** `classify_swept` and `FilletSession::set_turns` notes: scx's default is Auto (the pin's Mitre).
+
+**Open.** (1) `every-pocket-rim-edges-r5-as-deep-as-pocket` keeps the mitre (V 20415.560239, cost unchanged): its rim rounds reach the pocket floor, so the turn does not take the torus; the torus would add about 4 · 125 · (1 − π/4)(5/3 − π/2) = 10.29. Not yet found why. (2) The fillets corpus's hand truths for the pocket r2 cases are the mitre's; they should be re-derived with the torus.
 ## PF102 as built (12-02)
 
 Builder PF102 (PF67b), branch `pf102` (on main d3f938df3, pin 5e7018e9bd). Scope: the pin's #17346 `TightCorner` bridge (`blend_corner/tight_corner.rs`), the corner left open by PF67's #24283. A round of radius `R` runs along a chain whose middle is the arc of a corner cylinder `Cr` of radius `r < R`, between two plane walls square to a plane base. The ball cannot turn about `Cr`. The pin bridges the arc with one exact rational patch.

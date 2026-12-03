@@ -975,17 +975,22 @@ fn blend_asks(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    match blend_turned(body, asks, opts, cx) {
+    let mut choice = Choice::default();
+    match blend_turned(body, asks, opts, cx, &mut choice) {
         // Auto (row PT8b): a turn the swept construction does not finish is mitred, as the
         // pin's Auto gives the mitred body there (its notched-loop case, a swept turn whose
         // short neighbour round's rail is trimmed past its section); a defect only, so a
-        // refusal by name stands, and the mitre's own failure is the answer
-        Err(e) if opts.turn == TurnChoice::Auto && e.kind() == ErrorKind::Defect => {
+        // refusal by name stands, and the mitre's own failure is the answer. Only where a
+        // turn was swept (row PF505): with none, the mitre's routes are the same, and so is
+        // its answer
+        Err(e)
+            if opts.turn == TurnChoice::Auto && e.kind() == ErrorKind::Defect && choice.swept =>
+        {
             let mitre = BlendOptions {
                 turn: TurnChoice::Mitre,
                 ..opts.clone()
             };
-            blend_turned(body, asks, &mitre, cx)
+            blend_turned(body, asks, &mitre, cx, &mut Choice::default())
         }
         done => done,
     }
@@ -997,9 +1002,9 @@ fn blend_turned(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
+    choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
-    let mut choice = Choice::default();
-    match blend_once(body, asks, opts, cx, &mut choice) {
+    match blend_once(body, asks, opts, cx, choice) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
             // and fail to stitch fails at that crossing, not at its size: the crossing is
@@ -1010,7 +1015,7 @@ fn blend_turned(
                 .find_map(|&x| crate::trace::seam_of_edge(body, x))
             {
                 Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
-                None => Err(refit(body, asks, opts, cx, &choice.given(), e)),
+                None => Err(refit(body, asks, opts, cx, &choice.clone().given(), e)),
             }
         }
         done => done,
@@ -1323,6 +1328,9 @@ fn across_seams(
 struct Choice {
     given: bool,
     edges: BTreeSet<EdgeId>,
+    /// Whether a turn was routed swept ([`TurnKind::Swept`]), which [`TurnChoice::Auto`]
+    /// mitres again where its blend fails.
+    swept: bool,
 }
 
 impl Choice {
@@ -1332,6 +1340,13 @@ impl Choice {
             given: true,
             ..self
         }
+    }
+
+    /// Notes whether `routes` sweep a turn.
+    fn note_routes(&mut self, routes: &[(VertexId, CornerRoute)]) {
+        self.swept |= routes
+            .iter()
+            .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)));
     }
 
     /// What the trace is told: nothing while choosing, the noted runs once given.
@@ -1373,6 +1388,7 @@ fn blend_once(
     let plan = across_seams(body, asks, plan, tolerance, choice, &mut budget, cx.stop)?;
     choice.note(&plan);
     let routes = route(body, &plan, asks, opts);
+    choice.note_routes(&routes);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
@@ -1413,6 +1429,24 @@ fn blend_once(
             }
         }
     }
+    // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
+    // routed path refuses, built in two passes, the convex round first; where it does not
+    // build, the refusal stands
+    let cusps = crate::rollover::cusp::cusps(
+        body,
+        &plan,
+        asks,
+        &routes,
+        tolerance.mm(),
+        &mut budget,
+        cx.stop,
+    )?;
+    if !cusps.is_empty()
+        && let Some(rolled) =
+            crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)?
+    {
+        return Ok(rolled);
+    }
     if !routes
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -1433,6 +1467,7 @@ fn blend_once(
                 .map_err(InsertError::Plan)?;
                 choice.note(&plan);
                 let routes = route(body, &plan, asks, opts);
+                choice.note_routes(&routes);
                 if routes
                     .iter()
                     .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -1530,6 +1565,7 @@ fn blend_once(
         }
         choice.note(&p);
         let r = route(&at, &p, &part, opts);
+        choice.note_routes(&r);
         if let Some((vertex, _)) = r
             .iter()
             .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -1586,7 +1622,7 @@ fn blend_once(
 
 /// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
 /// (04 §1, 12-01), naming its owed proof and so the pin method it was built by.
-fn reported(body: &Brep, work: u64) -> Report<NoItems> {
+pub(crate) fn reported(body: &Brep, work: u64) -> Report<NoItems> {
     Report::new(sampled_warnings(body), Vec::new(), Vec::new(), work)
 }
 

@@ -17252,6 +17252,13 @@ PM1-4-f (DXF, sheet metal, welds):
 **Corpus.** The copy takes the #23442 inputs (`22151`, the `report-peg`, `report-peg-step`, `report-drafted-peg` and three `report-fillet-concave-arc` cases), #18648's `1390` input, `fillets/19684` (#23429), `fillets/23648` (#23799) and four `sweeps/23057` cases (#23481).
 
 **Open.** PM1-4-b, PM1-4-c, PM1-4-d, PM1-4-f, PM1-4-e (measure), the (b) port rows. The #23442 parity port carries the eight flipped cases.
+
+## PF22 work in progress (12-02)
+
+**What.** The parity port of #23442 (PM1-4-b), the cusp Roll-over. `scx-blend` `rollover/cusp.rs` ports the pin's ops `roll_over` for `RollOverKind::Cusp`: a corner routed `RailsCross` or `Built(Mixed)` where `corner::mixed_rounds` finds the pin's Mixed ring is a cusp (convex `B1`, concave `B2`). The first pass blends every asked edge but `B2`. `B2`'s pieces that are still concave (by the first pass's `Changes` lineage, for the pin's `Picked` tags) grow into the pin's `concave_chain`: concave edges on the first pass's faces, tangent by `chain::touch` (now the pin's G1 at the angle tolerance). The second pass blends that chain at `B2`'s one size and section. Where a pass refuses, the first call's refusal stands. `insert.rs` calls it before the routed path refuses, and `reported` is now `pub(crate)`. In `corner.rs`, `bend_of` is now `pub(crate)`.
+
+**State (12-02, superseded).** Built and closed out in research 88 "PF22 as built (12-02)": peg r2, peg-step r2 and peg r5 build to the pin's volume; `22151` r2 and drafted peg r2 are refused before either pass (cone gate); concave-arc r5, r7 and solver still refuse after both passes, at added cost (88 has the table and the open rows).
+
 ## PF8/PF10 as built (12-02)
 
 **What.** Two `scx-local` delete closures the pin has and scx refused, each held by an existing truth test now un-ignored.
@@ -17837,3 +17844,131 @@ PM1-8b-b (deferred):
 | #25360 | 36b0b7e3de | Draft: sides under a rounded top edge draft when leaning in brings the round under a boss on the top (#25310) | `solidcore-kernel/src/offset/offset_faces.rs`, `solidcore-ops/src/offset.rs` | `scx-taper` | sides under a rounded top edge draft when the lean brings the round under a boss, valid |
 
 **Open.** PF115, PF116. PM1-8c: 5ef0aba802 to solidcore's current main.
+
+## PM1-8c as built (12-03)
+
+**What.** The third step of PM1-8: the comparison pin moves from solidcore 5ef0aba802 to 67f842e559 (#25652). solidcore's main (08ddd4cd09 at the time) has 68 first-parent commits touching solidcore past 5ef0aba802: 42 merges of fixes and interface entries, then 26 direct commits of another restructure (#25258). The range splits there: PM1-8c takes the 42 merges, to 67f842e559, the last merge before the restructure; **PM1-8d starts at 6887f372e1** (feature crates named `feature-*`, `smlib` moved into `solidcore-ops` as its isolated module, `solidcore-ssi-core` merged into `solidcore-ssi` as its `patches` module, the dome, mesh reconstruction and the leg-defined blend body back in the kernel) and runs to solidcore's main.
+
+**What moved in scx.** The pin edits are PM1-8b's (the recorder's and bench's `PIN`/`PIN_TREE`, the difftest's `PIN`, the CI pin script and its mirror commit d3d42a4df1 with tree f03b50ce68, `NOTICE`). No path moved: the copied kernel sources, `tetra_disk.stp` and the case directories are where PM1-8b read them. `sync-pin-cases --pin` copied no new case; one case file changed, fillets `23831-round-boss-meets-vertical-pocket-wall` (its analytic volume now states a 0.01 mm3 tolerance).
+
+**Ledger.** `pin_fn_ledger.tsv` moves from 5ef0aba802 to 67f842e559 by PM1-8b's recipe:
+- 32,325 keys are unchanged; 5 are carried to a new key by the same body hash and name: four of `offset::shell_seams` to `topology::brep::seam_turn` (#23930 moves the seam turn into the kernel for both the shell and the fillet), and `sweep::loft_sections::runs::smooth` to `sweep::skin_ends::smooth` (#25349). Every listed row's crate, file, line and loc are refreshed.
+- 200 rows are added `unmapped` (rule `PI-ledger`, note "new at pin 67f842e559 (PM1-8c)"), area by the file's, directory's or crate's rows.
+- 36 `ported` rows whose body a deferred fix below changed go back to `partial` (recipe step 4), with the note "changed at pin 67f842e559 (PM1-8c): port of the old behaviour, PF1nn" naming the fix row: the seam turn, the chamfer wedge bound and two-offset chamfers, run-out, the extended offset, the skin and loft section matching, the blend record's support placement, the STEP spline offset. A body changed only by a typed-error, speed or cancel change keeps its state.
+- 1,871 rows are stale and kept (3 more than at 5ef0aba802: functions the fixes removed).
+- `cargo xtask pin-ledger --check` at 67f842e559: 32,530 pin functions, 34,401 rows, all present, 1,871 stale.
+
+**What the pin's answers did.** Every recorder re-ran at 67f842e559 (`scx-pin-record --example record -- --all`). Every file's header moves to the new pin; one answer moved: slice7 `prism-annulus` volume by one ulp (`4022d97c7f3321d3` to `...d2`), area unchanged. No answer changed verdict, no case was retired, and none of the 42 fixes reaches a recorded case: the fixes' cases live in the pin's own tests and goldens, not in scx's recorded answers. That is why each deferred row names its own truth case.
+
+**Gate.** `cargo xtask diff` at the re-recorded tip: 579 run, 579 passed, 2 skipped, with no bless (the 23831 case's new tolerance and the one-ulp slice7 answer move no verdict). `pin-ledger --check` and `sampled-ledger --check` are clean.
+
+**Upstream fixes in this range and what scx does.** 42 merges: 9 needing no port, 2 test-only, 27 deferred correctness fixes (PF117-PF121), 4 speed items (PF122), 3 features and interface entries (PF123), listed with their place.
+- No port:
+  - #25478 (338bfc8650, kernel interface: the foot blend as a body of its own, set by its legs, chord or sagitta arc, square caps, the body only read): scx has it for the joint it supports, `scx_weld::bead` (a `Joint`'s legs and `Crown`, the bead a solid of its own beside a read-only body); the general foot blend over any two faces is PF110's (#25235).
+  - #25508 (fb62106b19, kernel interface: queries on one body in one session, a size's tolerance, surface and curve evaluation): scx's queries all read a `&Brep` with no session, `scx_bodyq` (`rays`, `classify::classify_point`, `reads::outward_normal`, `on`), evaluation in `scx-surface` and `scx-curve`.
+  - #25665 (9f1895bcdd, kernel interface: closest points of two lines, a line's plane crossing): `scx_algo::geom::line` (`line_line_closest_point`, `line_plane_intersect`).
+  - #25453, #25460, #25472, #25461 (aac1d88e60, f7dbdf3a33, 6122375ad8, eb96290b1c, typed errors 2d: the Newton solver, eight surface branches, a vertex sector and face corner, the offset routines read a failure's cause, not its status number): scx's typed errors decide by the cause by construction (04 typed errors, #21871). No scx change.
+  - #17137 (c62db89543, Delete Face: one round, not only a chain of two or more, is taken off by the fillet removal): the pin lifted a selection guard in its application entry; `scx_local::blend` identifies the chain of rounds through one face and removes it, so a single round is already a chain of one.
+  - #25515 (e5d4043146, a deleted fillet edge's edge uses leave every geometry's use lists): the pin's geometry objects keep back-lists of their edge uses; scx's `Brep` tables keep no such list (a use is found from the topology), so there is nothing to leave.
+- Test-only: #25516 (42644045e4, the closed-mitre test measures to the round), #25567 (c9d599b07c, goldens: `sphere_diff_3cylinders` e2 r0.5 rim refused, not left open).
+- Deferred. Pin files are under `solidcore/crates/` (tests left out). The scx place is where the builder starts.
+
+PM1-8c-b (fillet rounds and corners, PF117):
+
+| fix | pin commit | what | pin files | scx place | truth case |
+|---|---|---|---|---|---|
+| #25385 | 7dac3572b8 | Fillet: a ledge rounded with a split corner of three picks rolls over instead of being refused | `solidcore-kernel/src/error.rs`, `.../error/blend.rs`, `.../topology/edge.rs`, `solidcore-ops/src/blend.rs` | `scx-blend` `rollover.rs`, `corner.rs` | a ledge rounded with a split corner of three picked edges builds by roll-over, valid |
+| #25477 | 0b0ac97dbc | Fillet: a plate's edges rounded at half its thickness make a full round, built in two turns (#23551) | `solidcore-ops/src/blend.rs`, `solidcore-ops/src/blend/exact_round.rs` | `scx-blend` `insert.rs` (`turned_over_in_turns`), closed-form rounds | a plate's two edges rounded at exactly half its thickness give a full round; volume and area by closed form |
+| #23930 | 071ec46452 | Fillet: a pocket floor round past a boss's cylinder seam builds like its mirror image (#23833); the seam turn moves into the kernel for the shell and the fillet | `solidcore-blend/src/blend/seam_pieces.rs`, `solidcore-kernel/src/topology/brep/seam_turn.rs`, `solidcore-offset/src/offset/shell_seams.rs`, `solidcore-ops/src/blend.rs` | `scx-blend` seam pieces; `scx-offset` `seams.rs` | a pocket floor round past a boss's cylinder seam builds, and its mirror image gives the same volume |
+| #25373 | 7e2b6617d1 | Fillet: a G2 round of a notch in a cylinder builds at every radius (#21178; the sector retry trusts a side only beyond the intersection tolerance) | `solidcore-kernel/src/query/face/p3.rs` | `scx-blend` G2 rounds; `scx-bodyq` point-in-face side | a G2 round of a notch in a cylinder builds valid at each radius of a sweep |
+| #25498 | 41f22dd0ab | Fillet: a smooth-end rib is split across a step wall; adjacent four-edge step corners are refused cleanly (#25410) | `solidcore-blend/src/blend/fillet_corner/p3.rs`, `.../fillet_corner/topology/end_smooth.rs`, `.../fillet_executive/session.rs`, `.../fillet_geom/p5.rs` | `scx-blend` `corner/`, `rib_march.rs` | a round ending smoothly across a step wall builds; two adjacent four-edge step corners refuse with a named cause, no open body |
+| #25646 | b29d969e9e | Fillet: a slot end arc on a leaning loft names the wall's tip radius, not a size just below the one asked (#12030) | `solidcore-blend/src/blend/fillet_executive/p3.rs` | `scx-blend` `size.rs` (the named size) | a round too large for a slot end on a leaning loft refuses naming the wall's least radius, and that radius builds |
+| #25520 | 3fd432d26b | Fillet: `geometry_bands_clear_other_rails` reach bound outward-rounded and tightened (sqrt 2 w, not 2 w), certified piece subdivision for straight rails beside curved ones | `solidcore-blend/src/blend/fillet_executive/session.rs` | `scx-blend` `room.rs` (band clearance) | a band beside another rail at 1.5 w is proved clear; the bound encloses the true distance under a 1e6 shift |
+
+PM1-8c-c (chamfer, blend records, foot blend, PF118):
+
+| fix | pin commit | what | pin files | scx place | truth case |
+|---|---|---|---|---|---|
+| #25594 | c0997bcf02 | Chamfer: collinear edges either side of a groove run out together | `solidcore-blend/src/blend/run_out.rs`, `solidcore-ops/src/blend.rs` | `scx-blend` `runout.rs` | two collinear edges either side of a groove chamfered together run out as one, valid, volume by closed form |
+| #25652 | 67f842e559 | Blend: a closed chamfer chain is measured where its wedge is narrowest, not at its edges' middles | `solidcore-blend/src/blend/chamfer_side.rs`, `.../fillet_executive/session/two_offsets.rs`, `solidcore-kernel/src/surface/procedural_blend/chamfer.rs` | `scx-blend` `wedge.rs`, `closed.rs` | a closed chamfer chain too wide at its narrowest wedge refuses there; one that fits at the narrowest builds |
+| #24818 | ac3bf3a95d | Fillet: a wide planar support's built placement is kept in blend records (#24772) | `solidcore-convert/src/blend.rs`, `solidcore-kernel/src/surface/implicit.rs`, `.../procedural_blend/convert.rs`, `.../procedural_blend/record.rs`, `solidcore-record/src/brep/blend.rs` | `scx-record` blend definitions; `scx-surface` blend | a round on a wide planar support written and read back evaluates the same surface |
+| #25238 | 65a01f9809 | Weld beads: corners across several parts; the corner cases the bead body still refuses | `solidcore-kernel/src/blend/foot_blend.rs` | `scx-weld` `beads.rs` | beads meeting at a corner across two parts build; the refused corner kinds name their cause |
+| #25586 | 2519c71569 | Foot blend: a foot solve that does not converge is "no toe at the leg" where the face's section is proved not to reach the leg (#23874) | `solidcore-kernel/src/blend/foot_blend.rs` | `scx-weld` (with PF110's general foot blend) | a leg longer than the face's reach refuses as no toe, proved, not as a solver failure |
+
+PM1-8c-d (offset, shell, local, PF119):
+
+| fix | pin commit | what | pin files | scx place | truth case |
+|---|---|---|---|---|---|
+| #25306 | f1f1327f1b | Offset Face: a spline or extruded wall moves along its normal instead of being refused (#9347) | `solidcore-offset/src/offset/offset_faces.rs`, `solidcore-offset/src/topology/brep/local_operation.rs` | `scx-local` `replace.rs`, `motion.rs`; `scx-offset` `surface.rs` | a B-spline wall and an extruded wall each offset by d build valid; volume change d times the face area to first order |
+| #25417 | 9c4561e0bf | Offset Face: a face moves past two pins that touch exactly instead of being refused (follows PF111's #25285) | `solidcore-offset/src/offset/offset_executive/p2.rs`, `.../offset_executive/reach.rs` | `scx-local` `motion.rs`, `reach.rs` | a face moves past two pins touching exactly, valid |
+| #25205 | 7087f7582a | Shell: a turned square pad stays solid at a wall of exactly half its width, wherever it stands (follows PF111's #25159, #25230) | `solidcore-offset/src/offset/offset_executive/extinct_branches.rs`, `.../extinct_branches/cell.rs` | `scx-offset` `shell.rs` (vanishing faces) | a square pad turned on a slab shells solid at a wall of exactly half its width, at several placements |
+| #25243 | 738704adee | Shell: a slab with a turned pad overhanging its edge shells to a valid body, split or not | `solidcore-kernel/src/topology/brep/p4.rs`, `.../brep/p5.rs`, `solidcore-offset/src/offset/offset_executive/consumed.rs` | `scx-offset` `shell.rs` | a slab with a turned pad overhanging its edge shells valid, with and without the pad's faces split |
+| #25614 | 050aad503e | Shell: a plate with one rounded end shells when the arc's wall no longer reaches the open face (PM1-8a's known-failing #25245 case) | `solidcore-offset/src/offset/offset_executive/p2.rs`, `.../offset_geometry_creation.rs` | `scx-offset` `shell.rs`, `round.rs` | a plate with one rounded end, the end face open, shells valid at a wall past the arc's reach; volume by closed form |
+
+PM1-8c-e (sweep, loft, topology, sheet metal, PF120):
+
+| fix | pin commit | what | pin files | scx place | truth case |
+|---|---|---|---|---|---|
+| #25232 | 219a88398c | Sweep: an upright sweep whose profile reaches past a path corner's centre is refused, not built overlapping (#23824) | `solidcore-ops/src/sweep.rs`, `solidcore-sweep/src/sweep/segments.rs` | `scx-make` `sweep/`, `sweep_turn.rs` | an upright sweep whose profile reaches past a corner's centre refuses with that cause; one that stays inside builds valid |
+| #25336 | 3ce120a1a9 | Boundary: a loft whose curves end in one point stores that point once (#24714) | `solidcore-kernel/src/nurbs/network.rs`, `solidcore-kernel/src/offset/construction/sheets.rs` | `scx-make` `loft/`; `scx-surfacing` | a boundary surface whose curves meet in one point has one vertex there and checks valid |
+| #25491 | 236f6d6d08 | Topology: a face's internal point passes over its pole row (#19189) | `solidcore-kernel/src/topology/face/p2.rs` | `scx-bodyq` interior point (`tight.rs`, `contact.rs`) | a sphere face with a vertex at its pole gets an internal point inside the face |
+| #24491 | aff088a300 | Recognize Sheet Metal: a wall widened by a pad 0.2 µm off its faces recognizes, the pad kept in the flat | `solidcore-kernel/src/prism/read.rs`, `solidcore-kernel/src/prism/sheet.rs` | `scx-sheetmetal` recognition; `scx-prismatic` read | a wall with a pad 0.2 µm proud of its faces recognizes as sheet metal and the flat keeps the pad |
+
+PM1-8c-f (STEP import and heal, PF121):
+
+| fix | pin commit | what | pin files | scx place | truth case |
+|---|---|---|---|---|---|
+| #25462 | 7b815a459d | STEP import: an `OFFSET_SURFACE` of a B-spline surface is read (its certified bicubic offset over the spline's own uv) instead of left out (#15527) | `solidcore-step/src/topology/swept.rs` | `scx-step` `geom.rs` (`offset`, today `Waits::OffsetSurface`) | a STEP face on an offset of a B-spline surface imports, its points within the file's tolerance of the exact offset |
+| #25372 | d4a384331f | STEP import: a cylinder wall whose windows together cover every angle gets a seam through them, not left out (#25089) | `solidcore-step/src/assembly/seams.rs` | `scx-step` seams | a cylinder wall with windows covering every angle imports whole, checks valid |
+| #25454 | dc1964592c | STEP import: a healed body's raised tolerance needs every vertex ball clear at the tolerance the heal gives it (follows PF112's #24024) | `solidcore-kernel/src/geom/tol.rs`, `solidcore-kernel/src/heal/heal_data/p2.rs` | `scx-repair` tolerances | a healed body whose raised tolerance would make two vertex balls meet is not raised; the check passes |
+
+PM1-8c-g (speed and features, listed with their place):
+
+- #25392 (55d02dd4d4): (speed, PF122) a variable round's skin check solves each span's middle section once (#15482): `scx-blend` variable rounds.
+- #25394 (24596de45c): (speed, PF122) a STEP solid with many voids keeps the certified enclosing-shell-first order instead of proving it again: `scx-step` skeleton.
+- #25573 (b5d4af9798): (speed, PF122) copies of an imported solid moved one by one prove their trims once, not per copy: `scx-brep` trims under a rigid motion.
+- #25630 (f240c3d272): (speed and interface, PF122) Project: a large face with many pockets matches its edge ends through a tolerance grid instead of hitting a work limit: the boundary walk of `scx-planar`/`scx-bodyq::project`.
+- #25349 (7257d7e62d): (feature, PF123) Loft: how the sections align and how the surface leaves each one, set by handles (end frames, open sections, point correspondence): `scx-make` loft.
+- #25377 (a46be088b0): (feature, PF123) STEP import: Cancel stops the shell orientation check: `scx-step` with `scx_num::budget::Stop`.
+- #25657 (9ea25a9062): (interface, PF123) a planar region's certified reach along a direction: `scx-planar`.
+
+**Open.** PF117-PF123. PM1-8d: 6887f372e1 (#25258's restructure) to solidcore's main.
+
+## PM1-8d as built (12-03)
+
+**What.** The last step of PM1-8: the comparison pin moves from solidcore 67f842e559 to 08ddd4cd09, solidcore's main, through #25258's restructure. The range has 26 first-parent commits touching solidcore, all direct commits of that restructure:
+- feature crates named `feature-*`;
+- SolidCraft's smlib adapter moved into `solidcore-ops` as its `isolated` module;
+- `solidcore-ssi-core` merged into `solidcore-ssi` as its `patches` module;
+- the dome, mesh reconstruction, the developable maths and the leg-defined blend body (the weld bead) moved back into the kernel from the app's feature crates;
+- the commits that rebase that branch on main.
+
+None of the 26 commits is a fix: no function the pin already had changes its body (the per-function body hash is the same at both pins for every key in both).
+
+**What moved in scx.** The pin edits are PM1-8b's: the recorder's and bench's `PIN`/`PIN_TREE`, the difftest's `PIN`, the CI pin script with its mirror commit 81ab9174fa (tree 2e6f07c3fb), and `NOTICE`. No copied kernel source moved: `krawczyk.rs`, `tangent_edge.rs` and `spatial.rs` are where they were and unchanged. `sync-pin-cases --pin` changed no case. `pin-ledger` drops `solidcore-ssi-core` from its crate list, since that crate is now a module of `solidcore-ssi`.
+
+**Ledger.** `pin_fn_ledger.tsv` moves from 67f842e559 to 08ddd4cd09, re-keyed through the moves:
+- 304 rows of `solidcore_ssi_core::*` are carried to `solidcore_ssi::patches::*`, by path. Five of them have a different body hash (`Field::foot`, `Patch::nurbs`, `trace_local`, `Emit::placed`, `Emit::ray_point`): the only change is `crate::` paths becoming `crate::patches::` plus the formatting that follows, so their states stay.
+- 199 stale rows are present again at their own keys: mesh reconstruction 93, the develop module 38, blend 34 (the weld bead), topology 29 (the dome), ops 5. They are compared with their last listing in a pin, at ca720fa791 (PM1-8a's pin, before the restructure took them out):
+  - 190 have the same body;
+  - 9 differ: 6 `unmapped` rows of the weld bead, plus `develop::chart::Flatten::region`, `weld_bead::toe_on_face` and `toes_on_faces`, which are `ported`. In those three the changes are an error type's rename (`PanelRefusal` to `FlattenRefusal`), a `Site` filled field by field from outside the kernel, and line layout. They stay `ported`.
+- 23 stale rows are carried to the module they moved back under, by the same item path below it: `geom::entry_rise` to `query::face_rise` (10), `develop::layout` to `develop::chart` (3), the ops `develop::hermite` to the ops `developable` (9), and the ops `develop::region_extent_along` to the ops `prism` (1). No candidate was ambiguous: each carry is the only stale row under the old module with that item path.
+- 683 rows are added `unmapped` (rule `PI-ledger`):
+  - 632 are SolidCraft's smlib adapter, now `solidcore_ops::isolated::*` (the pin's types behind a safe wrapper for the app's kernel crate: import, export, history, sweeps, the adapter's geometry checks). The ledger never listed them, since they lived outside `solidcore/`. They are noted "moved in at pin 08ddd4cd09 with SolidCraft's smlib adapter (#25258), not ledgered before (PM1-8d)". They are not kernel logic scx ports one for one; their states are left for a ruling (Open).
+  - 51 rows are functions new to the pin. They are in the weld bead body (`blend::weld_bead`: `bead_body`, corner beads, the bead joint), `query::face_rise` (a face's rise inside a cylinder, material re-entry along a ray), `prism::section` (a body's plane section as regions), and the ops `spline` (planar B-splines: evaluation, split, Bezier pieces, degree reduction, banded solve), `region_bound` (a region's certified inward bound), `developable` (flat maps) and `prism` (region extent, overlap, plane-section regions). scx places to start from: `scx_weld::bead`, `scx_bodyq`, `scx_planar`, `scx_sheetmetal::develop`, `scx-nurbs`.
+- `dome::cross`, back with the dome, was a `duplicate` of `nurbs_grid_mesh::trim::cross3`, which is no longer in the pin. It now names that clone's port (`scx_surface::volume_map::curve::cross`).
+- No row goes back to `partial`: no ported body changed beyond paths and layout.
+- 1,653 rows are stale (218 fewer than at 67f842e559).
+- `cargo xtask pin-ledger --check` at 08ddd4cd09: 33,431 pin functions, 35,084 rows, all present, 1,653 stale.
+
+**What the pin's answers did.** Re-recorded with `--all` at 08ddd4cd09: 43 answer files take the new pin line, and one answer moves. `slice7` `prism-annulus` (radii 2 and 1, height 1) gives a volume of `4022d97c7f3321d3`, one unit in the last place above `4022d97c7f3321d2`. The old value is the correctly rounded 3 pi (3.7e-16 below it); the new one is 1.4e-15 above it. The area and every other answer are unchanged. Both pins are re-recorded on one host, and each gives its own value every run (3 runs at 08ddd4cd09). So the move is the pin's own and is deterministic. The source on its path has the same text at both pins: `extrude_planar_regions`, `Body::volume`, `brep_volume`, and the prism and mass modules, which only gained modules and tests. The move therefore comes from the build of the larger kernel (the adapter and the moved-back modules compiled in), not from a change in logic. The case's truth (3 pi within the gate's tolerance) holds for both values, and scx's answer is unchanged. The recorder's lock picks up `log`, a new dependency of `solidcore-ops`.
+
+**Gate.** `cargo xtask diff`: 579 run, 579 passed, 2 skipped. Nothing blessed. `cargo xtask pin-ledger --check` (as above); `cargo xtask sampled-ledger --check` is current (42 sites, 79 cases); clippy `-D warnings` on the changed crates; `cargo fmt --check`.
+
+**Upstream fixes in this range.** None. The restructure's commits move and rewire code; the main fixes it was rebased over (#25478, #25657, #25665 and the PF117-PF123 merges) were triaged in PM1-8c. No PF row is added.
+
+**Open.**
+- A ruling on the 632 `solidcore_ops::isolated` rows. They are the app's wrapper over the pin; most are likely `not-needed` (adapter glue scx replaces by its own API) or `replaced`, with their geometry checks mapped where scx holds them.
+- The 51 new kernel functions are `unmapped` for the PI scan.
+- `prism-annulus` volume's ulp move at the same source text (above): not chased further. If a later pin move shifts it again, look for an order that depends on layout (an address or a hash) in the mass integrator's walk.
+- PM1-8 is complete: the pin is solidcore's main at 08ddd4cd09.

@@ -102,16 +102,24 @@ pub enum TurnKind {
 }
 
 /// How a turn of two rounds is asked to be built (the pin's `TurnChoice`, row `PT8b`).
+///
+/// The default is [`TurnChoice::Auto`] (row `PF505`), the rolling ball's corner: where the
+/// side edge and the rounds differ in convexity (a convex top's rounds across an L prism's
+/// concave upright edge, a boss base's concave rounds about its convex upright edge) the ball
+/// swings round the edge and the corner is the swept turn's horn torus, which the mitre on
+/// the bisector plane misses (gouging past the ball, or filling short of it). Where they
+/// agree no ball passes the edge and the mitre is the corner. The pin's default is the
+/// mitre everywhere.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TurnChoice {
     /// The mitre, or whatever closed form or fill the turn routes to without the choice.
-    #[default]
     Mitre,
     /// The swept turn ([`TurnKind::Swept`]); a turn it does not build is refused by why
     /// ([`SweptRefusal`]).
     Swept,
-    /// The swept turn where it is built, else as [`TurnChoice::Mitre`].
+    /// The swept turn where it is built, else as [`TurnChoice::Mitre`] (the default).
+    #[default]
     Auto,
 }
 
@@ -1440,7 +1448,7 @@ pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
         .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
 }
 
-fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
+pub(crate) fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
     planned_of(plan, e).map(crate::Planned::bend)
 }
 
