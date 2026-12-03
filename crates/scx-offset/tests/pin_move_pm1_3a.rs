@@ -292,26 +292,116 @@ fn thickened_closed_loft() -> Brep {
         .body
 }
 
+/// The volume [`thickened_closed_loft`] has if it is exact: the loft `S` swept 3 along its
+/// outward normal `N`. The prism over `du dv` is the integral over its height `s` of
+/// `(S_u + s N_u) x (S_v + s N_v) . N`, integrated by five Gauss points each way on every
+/// piece of the spline cut in `cuts`.
+fn closed_loft_truth(cuts: i32) -> f64 {
+    let (a, b) = (bezier_ring(&WIDE), bezier_ring(&NARROW));
+    let (near, far) = (
+        (5.0 - 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
+        (5.0 + 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
+    );
+    let r = 13.0 * 70.0_f64.sqrt();
+    let rule = [
+        (0.0, 128.0 / 225.0),
+        (near, (322.0 + r) / 900.0),
+        (-near, (322.0 + r) / 900.0),
+        (far, (322.0 - r) / 900.0),
+        (-far, (322.0 - r) / 900.0),
+    ];
+    // a section's point and first two derivatives on a piece, in (x, z)
+    let bezier = |p: &[[f64; 2]], u: f64| {
+        let w = 1.0 - u;
+        let at = |k: usize| {
+            let d = |i: usize| p[i + 1][k] - p[i][k];
+            [
+                w * w * w * p[0][k]
+                    + 3.0 * w * w * u * p[1][k]
+                    + 3.0 * w * u * u * p[2][k]
+                    + u * u * u * p[3][k],
+                3.0 * (w * w * d(0) + 2.0 * w * u * d(1) + u * u * d(2)),
+                6.0 * (w * (d(1) - d(0)) + u * (d(2) - d(1))),
+            ]
+        };
+        (at(0), at(1))
+    };
+    let mut total = 0.0;
+    for piece in 0..16 {
+        for cut in 0..cuts {
+            for (x, wx) in rule {
+                let u = (f64::from(cut) + f64::midpoint(x, 1.0)) / f64::from(cuts);
+                let ((ax, az), (bx, bz)) = (bezier(&a[3 * piece..], u), bezier(&b[3 * piece..], u));
+                for (y, wy) in rule {
+                    let v = f64::midpoint(y, 1.0);
+                    let mix = |i: usize| {
+                        Vec3::new(
+                            ax[i] + v * (bx[i] - ax[i]),
+                            0.0,
+                            az[i] + v * (bz[i] - az[i]),
+                        )
+                    };
+                    let (su, suu) = (mix(1), mix(2));
+                    let sv = Vec3::new(bx[0] - ax[0], 60.0, bz[0] - az[0]);
+                    let suv = Vec3::new(bx[1] - ax[1], 0.0, bz[1] - az[1]);
+                    let m = su.cross(sv);
+                    let len = m.length();
+                    // outwards: away from the y axis
+                    let out = if m.dot(mix(0)) > 0.0 { 1.0 } else { -1.0 };
+                    let n = m * (out / len);
+                    // the normal's derivatives but for their part along it, which drops out
+                    let nu = (suu.cross(sv) + su.cross(suv)) * (out / len);
+                    let nv = suv.cross(sv) * (out / len);
+                    let first = (su.cross(nv) + nu.cross(sv)).dot(n) * out;
+                    let second = nu.cross(nv).dot(n) * out;
+                    let prism = 3.0 * len + 4.5 * first + 9.0 * second;
+                    total += prism * wx * wy / (4.0 * f64::from(cuts));
+                }
+            }
+        }
+    }
+    total
+}
+
 /// #23084: a box across the seams at y = 30, and the half-spaces x >= 38 and z >= 25 (each
 /// a box beyond the wall), cut from and kept of the thickened loft: every part a sound
-/// solid, each pair adding up to the wall's volume. Open: scx's thicken builds a wall only on
-/// a rim edge that is a line or a circle; the loft's rims are splines
-/// (`OffsetUnsupported::Sheet(Edge)`).
+/// solid, each pair adding up to the wall's volume.
 #[test]
-#[ignore = "Open: thicken refuses a spline rim edge (Unsupported Sheet Edge), research 80 PM1-3ac"]
 fn cuts_across_the_seams_of_a_thickened_closed_loft_are_sound() {
     let wall = thickened_closed_loft();
     assert_eq!(class(&wall), Class::Solid);
+    // the sheet, its offset and the two ruled walls; the pin's count
+    assert_eq!(wall.faces().len(), 4);
     let whole = vol(&wall);
-    for (name, tool) in [
-        ("the notch", block([15.0, 30.0, 0.0], [30.0, 40.0, 60.0])),
-        ("x >= 38", block([38.0, -10.0, -60.0], [40.0, 80.0, 120.0])),
-        ("z >= 25", block([-80.0, -10.0, 25.0], [160.0, 80.0, 40.0])),
+    let truth = closed_loft_truth(2);
+    close("the quadrature", closed_loft_truth(1), truth, 1e-9);
+    // the net is within half the zone of the offset: 5e-7 over 3 thick
+    close("the wall", whole, truth, 2e-7);
+    for (name, tool, faces) in [
+        (
+            "the notch",
+            block([15.0, 30.0, 0.0], [30.0, 40.0, 60.0]),
+            Some(7),
+        ),
+        (
+            "x >= 38",
+            block([38.0, -10.0, -60.0], [40.0, 80.0, 120.0]),
+            None,
+        ),
+        (
+            "z >= 25",
+            block([-80.0, -10.0, 25.0], [160.0, 80.0, 40.0]),
+            None,
+        ),
     ] {
         let cut = op(&wall, &tool, BooleanOp::Subtract);
         let kept = op(&wall, &tool, BooleanOp::Intersect);
         assert_eq!(class(&cut), Class::Solid, "{name}: the cut");
         assert_eq!(class(&kept), Class::Solid, "{name}: the part kept");
+        // the notch's three planes, the pin's count
+        if let Some(faces) = faces {
+            assert_eq!(cut.faces().len(), faces, "{name}");
+        }
         close(name, vol(&cut) + vol(&kept), whole, 2e-8);
     }
 }

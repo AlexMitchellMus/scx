@@ -7328,7 +7328,7 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 
 **Not built here.**
 - `offset/elliptic-cylinder-grown`, `-shrunk`, `flat-elliptic-cylinder-grown`: beyond the pin (it refuses all three, `OffsetRefused`).  The extrude gives four NURBS quarter faces; `offset_faces` refuses with `Local(Unsupported(Replace(Section { cause: Untraced })))` at the tangent seam between two quarters: the two offset surfaces are tangent along it, so the general trace cannot follow the section. The fix is in `scx-local` replace: a smooth edge between two faces moved by the same distance is the edge moved along the common normal, not a traced section.
-- `thicken/parabolic-trough`: three gaps. `Read::of` takes a rim edge only as a line or circle; `certified_image` has no image of a NURBS edge on the offset surface (the offset curve: a fit, `fit_within` against `C + h·σ·k×Ĉ'`, Sampled under a new Owed (tag 50) for the normal lying in the rim's plane); `wall` has no planar-wall rule for a planar rim curve whose normals lie in its plane. And the recipe's `Toward` point (0, 5, −1.5) is on the convex side, 1.5 below the vertex at z = 0 (its comment takes the middle control point's z = −2 for the vertex): the pin's runner takes the first sign's solid when neither holds the point, so the pin grades built, but scx's `Thicken::Toward` would honestly build the convex side and grade wrong. The point should be (0, 5, 0.5); that is a recipe change, left to the bench's owner.
+- `thicken/parabolic-trough`: built by PF509 (see "PF655 as built"). The case's `Toward` point (0, 5, −1.5) is on the convex side, 1.5 below the vertex at z = 0 (its comment takes the middle control point's z = −2 for the vertex). The pin's runner takes the first sign's solid when neither holds the point, so the pin grades built, but scx's `Thicken::Toward` builds the convex side and grades wrong. The point should be (0, 5, 0.5); that is a recipe change, left to the bench's owner.
 - `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin is wrong on the first (dV 1.0e-2) and refuses the second, so both are beyond the pin.
 
 **Ledger.** `p2::collapsed_face_radius` and both `edgeuse_across_collapsed_face` rows move from `replaced` to `partial`, target `scx_offset::thick_section::revolved`.
@@ -9062,7 +9062,7 @@ Difftest corpora (release, `case-cost.sh`, 957 cases each side): booleans 6488.0
 
 **Ledger.** `sweep::screw::on_axis` ported.
 
-**PF5 (#23084, thicken on spline rims) not built.** Deferred as PF655. `sheets::certified_image` refuses a NURBS rim and a ruling line on a `Route::Defined` offset. Building it needs an edge on an iso line of a Defined offset imaged as that offset net's iso curve (the pin's `seams_onto_iso_curves`), and ruled walls on spline rims. No PF5 code or test moved.
+**PF5 (#23084, thicken on spline rims).** Not built here; built later as PF655 (see "PF655 as built").
 
 ## PF518 as built (12-03)
 
@@ -10626,6 +10626,101 @@ The merged vertex is up to half the zone from where a wall or a cap's profile pu
 | `LastTurn`, the rectangle's half | 0.16105M | 0.16123M | +0.112% |
 
 **Open.** PF707 as before.
+
+## PF655 as built (12-03)
+
+Branch `pf655`. `thicken` of a sheet on one spline surface (NURBS, or procedural with an exact net) whose rim, seams and split edges run on iso lines of the face: the pin's #23084 (PF655, the closed ruled loft of two spline sections) and the bench's parabolic trough (PF509). One mechanism does both. No new Owed tag: the offset net is certified within the resolution's approximation tolerance, and the proof below is exact.
+
+**Built** (scx-offset).
+- *The face and its edges* (`spline_rim.rs`). The face goes onto its offset's certified net, on its own uv. An edge on an iso line takes the net's iso curve there as its image, at the edge's own parameter, so every pcurve carries over unchanged. This is the pin's `seams_onto_iso_curves`, for rims as well as seams.
+- *The wall* is a plane where the rim and its normals lie in one (the trough's four sides), else ruled between the rim's two images.
+- *The proof that the solid does not meet itself* (`sweep.rs`). The solid is the image of the uv box and the heights under `S + s N`. The proof shows that map one to one, over pairs of uv cells, by separation or a regular interval derivative. It replaces the search for crossings of every pair of faces, which has to follow edges shared at a small angle from end to end. It holds up to the least radius of curvature: the trough (least radius 4) builds at 3.9 and is refused at 4.1.
+- *Early refusals.* Before the cells, Newton's method looks for a second point with the same image (an open loop whose ends meet). The half with the less room to the fold is searched first.
+- *New refusals:* `SheetWhy::Net` and `SheetWhy::Mixed`.
+
+**Built** (scx-surface, the offset's fitted net). These change the net of every offset of a NURBS base, not only `thicken`'s.
+- *Joints.* At a knot of the base where the offset is not known to be C2, the net's knot has multiplicity p − 1, and a span is cut at the joint nearest its middle (`SurfaceFn::joints`). With a simple knot there, the spans were halved towards the joint down to the aim's size.
+- *Order-4 partials.* The offset of a net gives the certificate its partials to order 4 (`partials_over_deep`), as the in-volume image does. Before, near the aim, nearly every cell took the limit of 64 boxes. They cost several of the cheaper ones, so a cell's first box does not ask for them and a half asks only within 8 times what is needed (`deep_is_costly`). Asked from the first box and within 64, as the in-volume image's are, they cost fits that close without them 1% to 13% more than main (`offset_faces`, `offset_sheets`, `blend_offset`); at 10 one such fit is still 1.6% above, and at 8 none is.
+- *Kept enclosures.* What a box takes of the source is kept for the next round of the fit. It does not depend on the fit, so no bound moves. One round's boxes are kept.
+
+The dome, whole run: 595G instructions with the joints alone, about 160G with all three.
+
+**Departures from the pin.**
+- The pin fits a seam or wall and checks pairs of faces; scx proves the sweep one to one.
+- #23139's dome is cut by imprinting the two iso curves. The pin cuts it with `split_faces` by a plane, which scx's does not do on a NURBS face.
+
+**Volumes against truth.** The trough: the closed form `h (t L ∓ t² θ / 2)`, 83.96950434 at 1 towards the focus, and at 3.9 and 20. The saddle, the closed loft and the dome: the Steiner integral of the sheet itself (its area, mean and Gauss curvature), by quadrature; the loft's and the dome's are checked against the same rule on coarser cells. The dome agrees within 1e-6, relative, the cut dome with the uncut within 2e-8, the loft within 2e-7.
+
+**Cost** (`instructions:u`, one pinned core, release, op alone: the run less the run without the op). Main refused every built case.
+
+| Built case | pin, M | scx, M | scx / pin |
+|---|---|---|---|
+| trough, 1 towards the focus | 2,306 | 223 | 0.10 |
+| trough, 3.9 (least radius 4) | 2,846 | 780 | 0.27 |
+| saddle, 2 | 18,467 | 9,018 | 0.49 |
+| open loop, 1.5 | 8,622 | 3,758 | 0.44 |
+| closed loft, 3 | 17,945 | 11,089 | 0.62 |
+| dome | 69,723 | 155,768 | 2.23 |
+| dome cut in three | 117,147 | 153,350 | 1.31 |
+
+The dome is 2.23 times the pin, above the 1.5 asked for. Nearly all of it is the certified fit (a net of 262 by 41 control points, certified to 5e-6). The profile is flat: interval products and the fit's own pieces. Open, PF719. The cut dome is 1.31 times the pin.
+
+| Refused case | main | branch | branch / main |
+|---|---|---|---|
+| trough at 4.1, past its radius | 107,758 | 267,449 | 2.48 |
+| open loop at 1.55 | 128,740 | 668,153 | 5.19 |
+| open loop at 3 | 128,737 | 710,846 | 5.52 |
+| twisted rim, unequal end weights | 101,855 | 140,724 | 1.38 |
+| mixed kinds | 111,599 | 9,508 | 0.09 |
+
+The first four cost more than main, 1.4 to 5.5 times, which is above the limit for refused cases (no more than main). Main stopped at the first spline rim because the kind was not supported; these are now refused for their geometry (the solid would meet itself, or the rim has no wall), which has to be found out. Each is under 1M instructions.
+
+Test binaries, main against the branch (test profile; 95 entries: the binaries of scx-surface, scx-offset, scx-deform and scx-plastic, and difftest's `t_offset`, `t_offset_replay`, `t_local`, `t_taper`, `t_ssi`; `thicken_spline`, which is new, is left out). The total falls from 5,615G to 5,499G. Changes over 0.3%:
+
+| Binary | main, M | branch, M | branch / main |
+|---|---|---|---|
+| scx-offset `pin_move_pm1_3b` | 817,531 | 830,341 | 1.016 |
+| scx-surface `geodesic_offset` | 402 | 399 | 0.991 |
+| scx-offset `pin_move_pm1_8c_d` | 168,687 | 166,629 | 0.988 |
+| scx-plastic `emboss_wrap` | 20,034 | 19,705 | 0.984 |
+| scx-deform `wrap` | 73,139 | 71,334 | 0.975 |
+| scx-surface `offset_nurbs_b3` | 119 | 113 | 0.952 |
+| scx-offset `offset_sheets` | 413 | 389 | 0.940 |
+| scx-offset `offset_faces` | 59,656 | 55,750 | 0.935 |
+| scx-offset `offset_nurbs` | 48,410 | 45,222 | 0.934 |
+| scx-surface `approximate_exact` | 1,406 | 1,286 | 0.915 |
+| scx-surface unit tests | 559,862 | 498,049 | 0.890 |
+| scx-offset `ec3_matrix` | 209,823 | 153,881 | 0.733 |
+
+The one rise is one test, `a_shelled_spline_prisms_top_offset_moves_by_its_area` (817.1G to 830.0G). No reach from 0 to 16 changes it. Order-4 partials from a cell's first box bring that binary to 810.6G, but put 9% to 11% on `offset_sheets` and the NURBS face test of `offset_faces`, so they are not taken there. The cause of the rise was not found.
+
+The costs are of the branch before its last merge of main (branch point d303911af, also the main measured).
+
+**Pin tests.**
+
+| Pin test | Here |
+|---|---|
+| #23084 `a_box_cut_across_the_seam_of_a_thickened_closed_loft_passes_the_full_check` | ported: `pin_move_pm1_3a.rs` `cuts_across_the_seams_of_a_thickened_closed_loft_are_sound`, no longer ignored |
+| #23084 `splits_across_the_seam_of_a_thickened_closed_loft_pass_the_full_check` | ported: the same test |
+| #23139 `a_closed_loft_cut_along_its_sections_joints_thickens_as_the_uncut_one` | ported: `thicken_spline.rs` `a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one` (the cut as above) |
+
+Added in `thicken_spline.rs`: the trough's closed form; the saddle; the trough up to its radius; the open loop; the twisted rim of unequal end weights. In scx-surface: `a_net_is_cut_at_the_joints_of_its_base`, and the order-4 partials in `a_nets_offset_is_read_by_its_centred_form`. None removed.
+
+**The bench case** `thicken/parabolic-trough` still grades wrong until its owner moves the `Toward` point from (0, 5, −1.5) to (0, 5, 0.5) (BB5 as built).
+
+**Checks.** On the branch merged with main 3a3bcc8d0: fmt; clippy `--all-targets -D warnings` on scx-surface and scx-offset; xtask lint; pin-ledger `--check`; nextest of scx-surface, scx-offset, scx-deform and scx-plastic (1102 passed, 27 ignored); difftest `t_offset`, `t_offset_replay`, `t_local`, `t_taper`, `t_ssi`, `t_ssi_coaxial` (9 passed).
+
+**Ledger.** `seams_onto_iso_curves` and `seam_iso_curve` ported; `build_side_wall_of_edgeuse_with` and `replace_implicit_offsets` partial.
+
+**Follow-up rows.**
+
+| Row | What is left |
+|---|---|
+| PF715 | `thicken` of a sheet of spline faces on more than one surface, or of a spline face joined to another kind (`SheetWhy::Mixed`). The one-to-one proof is of one surface; it needs a chart across the joins |
+| PF716 | `thicken` of a sheet on a procedural surface with no exact net, such as an offset (`SheetWhy::Net`) |
+| PF717 | Stitching three pieces of the dome fails with `Defect(Pcurve { LoopOpen { gap: 16 } })` at the closed NURBS seam. Likely a pcurve on the seam's other side; not looked into |
+| PF718 | `thicken` of a spline face trimmed off its iso lines (`SheetWhy::Edge`): the edge's image is then a curve lifted from the offset net |
+| PF719 | The certified offset fit's cost on a large net: the dome is 2.23 times the pin |
 ## PF761 as built (12-03)
 
 Builder PF761, branch `pf761`, on main a9e0d75c7. A slow-down found by PF611: a NURBS curve against a plane, cylinder or sphere (`scx-surface` `intersect/nurbs_curve.rs`) proves each span whose equation is zero within its bound (a *flat* span) to be within `tol` of the surface with the certified gap, which halves the span until an interval is under `tol` wide. On a large radius that is very many pieces: about 17 s for each of two Booleans of a ball r 1200.
