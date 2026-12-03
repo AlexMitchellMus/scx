@@ -9923,7 +9923,7 @@ Every other good body has the same positions and triangles, bit for bit. S1 also
 | `t_mesh` | 100,789,977,429 | 100,789,155,023 |
 | `t_slice` | 173,331,554,337 | 173,332,732,913 |
 | `t_blend_replay` | 364,805,824,459 | 364,805,826,500 |
-| `t_fillets` | pending | pending |
+| `t_fillets` | 2,569,551,410,176 | 2,569,699,599,747 |
 
 Groups measured before the crack-scan change, which only lowers them. Test binaries of `scx-tess` and `scx-testkit`: 353.43e9 to 353.49e9 over the 31 both have. Over 0.5%: `scx-tess` `face`, 487,627,703 to 490,732,749 (+0.64%, planar faces, the new check on each triangle), and testkit `mesh`, 6,395,396 to 7,019,060, which has three new tests. New: `boundary`, 26,145,535.
 
