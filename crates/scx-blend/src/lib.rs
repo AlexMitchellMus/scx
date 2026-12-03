@@ -99,6 +99,7 @@ mod rib_march;
 mod rollover;
 mod room;
 mod runout;
+mod seam_pieces;
 mod setback;
 mod size;
 mod tight;

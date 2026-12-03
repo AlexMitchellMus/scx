@@ -828,6 +828,28 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a chain that splits a closed face's seam is blended with the seam turned off it and
+    // the chain's pieces joined (pin #24554)
+    let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) else {
+        return blend_placed(body, asks, opts, cx);
+    };
+    let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
+    let changes = off.changes.then(done.changes, &done.body, |o| o);
+    let report = reported(&done.body, done.report.work);
+    Ok(Blended {
+        done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
+}
+
+/// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
+fn blend_placed(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a law of several pieces is blended on its edge cut at its breaks (row PT200)
     let Some(cut) = crate::law_split::cut(body, asks, cx)? else {
         return blend_uncut(body, asks, opts, cx);
