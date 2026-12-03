@@ -9635,6 +9635,38 @@ No refused case costs more: a speedless or uncrossable case is refused where it 
 
 **Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest scx-tess 99 pass; difftest `t_mesh` 1 pass, `t_slice` 2 pass; xtask lint; pin-ledger `--check` (the 7 `mesher::poles` rows now also name `snap_poles`).
 
+## PF645/PF646 as built (12-03)
+
+Branch `pf645`. Pin PR #23106 (a blend alone, cut by a notch or a hole, follows its moved neighbour). The pin takes the blend off through FeatureExecutive with a group of one; scx does it in `scx_local::delete_faces`' collapse/extend design, so deleting such a round directly builds as well.
+
+**Built.** `delete_faces` heals a rim round bitten by a notch (PF645: the seam vertex on the rail is carried up its line) or by a hole (PF646, `ring_bitten`: two runs, the hole's wall rising to its own closed mouth; a countersink's cone too). The mouth is decided (`mouth_crosses`) before any run is built. A heal whose box meets another face is certified apart from it (`clears`, on planes) only where the gate would otherwise refuse, so nothing that was refused before pays for the certificate. `scx_offset::blends::follow` asks one blend for all the edges the removal made between the same two supports (the pin's rule). An edge that was already sharp, or came from one, stays sharp (`made_between`); blends there of different size, section or route are refused `NoEdge`.
+
+**Cases moved.** Refused to built: `notch`, `hole`, `small` (the pin's three), `notch90`, `sinktop` (countersunk rim, top moved 2) and `sink2` (its round deleted). Changed refusal: `twonotches`, `Junction` to `PatchIntersectsFace`. No recorded difftest row moved.
+
+**Pin tests** (#23106, three, all ported and no longer ignored, `scx-offset/tests/pin_move_pm1_5c.rs`): `a_rim_round_a_notch_cuts_follows_the_top`, `a_rim_round_a_hole_cuts_follows_the_top`, `a_small_hole_into_the_rim_round_follows_the_top_up`. Added there: `a_sharp_piece_of_a_parted_edge_stays_sharp`, `a_rim_round_two_notches_cut_follows_the_top` (closed-form volumes). Added in `scx-local/tests/delete.rs`, four: a rim round bitten by a hole; by a notch; a block in the round's missing corner is never healed over; a countersink wider than the sharp rim is refused.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op run minus skip run; main is 853affd54; pin at 08ddd4cd09).
+
+| Case | Pin op | main | branch | |
+|---|---|---|---|---|
+| notch, top moved | 22.450G | refused 79.54M | built 1153.60M | 0.05x pin |
+| hole | 11.655G | refused 71.41M | built 217.20M | 0.02x pin |
+| small hole | 8.451G | refused 71.42M | built 169.36M | 0.02x pin |
+| notch90 | 22.203G | refused 86.12M | built 2146.28M | 0.10x pin |
+| sinktop | 22.890G | refused 71.41M | built 944.81M | 0.04x pin |
+| sink2 (the delete alone) | inside sinktop | refused 14.2K | built 1.12M | below sinktop's pin op |
+| twoholes | not run | refused 71.339M | refused 71.338M | -0.00% |
+| twonotches | not run | refused 142.24M | refused 71.20M | -49.9% |
+| sink35 (countersink past the sharp rim) | not run | refused 14.26K | refused 14.20K | -0.4% |
+| block0 to block4 (a block in the healed corner) | not run | refused 59.1K to 65.3K | refused 55.1K to 61.5K | -6.8% to -2.5% |
+
+Volumes agree with the pin's: notch 77619.0787, hole 77655.3982, small 11.8435122, notch90 77432.1208, sinktop 77745.9469.
+
+Test binaries, main vs branch, best of 3: scx-local and scx-offset (54) 4558.19G to 4558.10G (-0.002%); difftest `offset_replay` 139.035G to 139.032G, `defeature_replay_count` 4.0254G to 4.0247G, `t_local` +0.11%; the worst single binary or replay case is +0.21%. The tests this branch adds or un-ignores are left out of that comparison; with them `pin_move_pm1_5c` runs 34.63G and `delete` 4.85G.
+
+**Limits** (refused, rows filed). PF675: two opposite notches with coplanar walls; by reading, not debugged, the second notch's wall touches the plane of the first one's inside the heal's box. PF676: several holes on one rim. PF677: a bite whose rim run is not on a plane, or with both runs on planes, or with a mouth that is neither one closed curve nor arcs of equal curves. PF678: two blend sizes between the same two supports.
+
+**Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest scx-local, scx-offset, scx-blend 927 pass; difftest `t_offset_replay`, `t_defeature_replay`, `t_local`; xtask lint; pin-ledger `--check`.
 ## PF660 as built (12-03)
 
 Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-start-face-of-a-coil#6` landed `built sampled owed=NurbsEdgeFoot` where the count file records `built truth+pin`.
