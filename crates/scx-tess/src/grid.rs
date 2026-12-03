@@ -893,8 +893,9 @@ impl Grid {
     /// face cut at the cells' lines and the lattice side, its pieces given as segments twice
     /// (a slit: the region's parity does not see it). Marks the face's normals sided.
     ///
-    /// Errors when a crease crosses a boundary segment between its points away from a pole:
-    /// the edge was not sampled there.
+    /// Errors when a crease crosses a boundary segment between its points away from a pole,
+    /// and neither of the two is the crossing to the resolution ([`Grid::onto`]): the edge was
+    /// not sampled there.
     pub(crate) fn constrain(&self, surface: &Surface, s: &mut Points) -> Result<(), ()> {
         if self.creases.is_empty() {
             return Ok(());
@@ -920,11 +921,13 @@ impl Grid {
                 let (x, y) = (c.across(p) - c.at, c.across(q) - c.at);
                 if (x < 0.0 && y > 0.0) || (x > 0.0 && y < 0.0) {
                     let pole = |i: u32| s.pole.get(i as usize).copied().unwrap_or(false);
-                    if !(pole(a) && pole(b)) {
-                        return Err(());
-                    }
                     let f = x / (x - y);
                     let along = c.along(p) + (c.along(q) - c.along(p)) * f;
+                    if !(pole(a) && pole(b)) {
+                        self.onto(surface, c.point(along), [a, b], s)?;
+                        k += 1;
+                        continue;
+                    }
                     let n = s.uv.len() as u32;
                     let at = *s.at.get(a as usize).ok_or(())?;
                     let mesh = *s.mesh.get(a as usize).ok_or(())?;
@@ -1038,6 +1041,33 @@ impl Grid {
         s.segments.extend(slits);
         s.sided = true;
         Ok(())
+    }
+
+    /// Moves the end of a boundary segment that crosses a crease at `uv` onto it: the end
+    /// that is there to the resolution (an edge's end vertex, whose sample on the crease the
+    /// sampler dropped as the vertex itself). Within two zones: the sample was within one of
+    /// the vertex, the segment's own crossing within another of the sample.
+    ///
+    /// # Errors
+    ///
+    /// When neither end is: the crease is crossed away from any sample.
+    #[cold]
+    fn onto(
+        &self,
+        surface: &Surface,
+        uv: Point2,
+        ends: [u32; 2],
+        s: &mut Points,
+    ) -> Result<(), ()> {
+        let at = surface.point(uv);
+        for i in ends.map(|i| i as usize) {
+            let p = s.at.get(i).ok_or(())?;
+            if (*p - at).length() <= 2.0 * self.zone {
+                *s.uv.get_mut(i).ok_or(())? = uv;
+                return Ok(());
+            }
+        }
+        Err(())
     }
 
     /// Whether the point of crease `c` at `along` lies inside the face: an odd count of the
@@ -1369,12 +1399,8 @@ mod tests {
         assert_eq!(found(&along).unwrap(), Vec::<f64>::new());
     }
 
-    #[test]
-    fn a_cut_a_rounding_from_a_creases_end_is_that_end() {
-        // The unit square, its top vertex on the crease `u = 0.5` one rounding above the
-        // cells' last cut `v = 1`: a point there would be a twin of the vertex, and the
-        // triangles on the two would have one centroid.
-        let top = 1.0 + f64::EPSILON;
+    /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.
+    fn creased() -> (Surface, Grid) {
         let net = Net::new(
             2,
             2,
@@ -1413,7 +1439,53 @@ mod tests {
             vs: vec![0.0, 0.5, 1.0],
             m: vec![Bend::ZERO; 2],
         };
+        (surface, grid)
+    }
+
+    /// The polygon `ring` in `surface`'s `uv`, its points and its segments in turn.
+    fn polygon(surface: &Surface, ring: &[(f64, f64)]) -> Points {
         let mut s = Points::default();
+        let n = ring.len() as u32;
+        for (i, &(x, y)) in (0u32..).zip(ring) {
+            let uv = Point2::new(x, y);
+            s.push(uv, surface.point(uv), Some(i), false);
+            s.segments.push([i, (i + 1) % n]);
+        }
+        s
+    }
+
+    #[test]
+    fn a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones() {
+        // The bottom edge's vertex is `off` past the crease and its sample on the crease is
+        // gone, so the edge crosses it between two points.
+        let (surface, grid) = creased();
+        for (off, meets) in [(1.5e-6, true), (2.5e-6, false)] {
+            let ring = [
+                (0.0, 0.0),
+                (0.5 + off, 0.0),
+                (1.0, 0.0),
+                (1.0, 1.0),
+                (0.5, 1.0),
+                (0.0, 1.0),
+            ];
+            let mut s = polygon(&surface, &ring);
+            let at = s.at[1];
+            assert_eq!(grid.constrain(&surface, &mut s).is_ok(), meets, "{off}");
+            if meets {
+                // Moved in `uv` alone: its point is the body's vertex.
+                assert_eq!((s.uv[1].x, s.at[1]), (0.5, at));
+                assert_eq!(s.uv.get(6..), Some(&[Point2::new(0.5, 0.5)][..]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_a_rounding_from_a_creases_end_is_that_end() {
+        // The square's top vertex is on the crease one rounding above the cells' last cut
+        // `v = 1`: a point there would be a twin of the vertex, and the triangles on the two
+        // would have one centroid.
+        let top = 1.0 + f64::EPSILON;
+        let (surface, grid) = creased();
         let ring = [
             (0.0, 0.0),
             (0.5, 0.0),
@@ -1422,11 +1494,7 @@ mod tests {
             (0.5, top),
             (0.0, 1.0),
         ];
-        for (i, (x, y)) in (0u32..).zip(ring) {
-            let uv = Point2::new(x, y);
-            s.push(uv, surface.point(uv), Some(i), false);
-            s.segments.push([i, (i + 1) % 6]);
-        }
+        let mut s = polygon(&surface, &ring);
         grid.constrain(&surface, &mut s).unwrap();
         // The crease's one inner point is the cut at `v = 0.5`.
         assert_eq!(s.uv.get(6..), Some(&[Point2::new(0.5, 0.5)][..]));

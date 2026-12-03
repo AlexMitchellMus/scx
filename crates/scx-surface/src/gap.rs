@@ -57,7 +57,7 @@ use core::fmt;
 use std::collections::BinaryHeap;
 
 use scx_curve::arcs::Arcs;
-use scx_curve::{AngleAxis, Curve, Curve2};
+use scx_curve::{AngleAxis, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -68,7 +68,8 @@ use scx_num::ring::Ring;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::span_tree::{SpanBox, span_box};
+use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::common::Axes;
 use crate::surface::Surface;
@@ -410,21 +411,23 @@ fn search<F: Field>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), GapError> {
-    search_from(field, cuts, None, aim, budget, stop)
+    search_from(field, &[cuts], None, aim, budget, stop)
 }
 
-/// As [`search`], with `given`, a point already evaluated (its parameter and bracket),
-/// counted among the points but not cut at: its lower end can end the search early, and
-/// the pieces are the cuts' alone.
-fn search_from<F: Field>(
+/// As [`search`], over the pieces of several `runs` of cuts (none between two runs), with
+/// `given`, a point already evaluated (its parameter and bracket), counted among the points
+/// but not cut at: its lower end can end the search early, and the pieces are the cuts'
+/// alone.
+fn search_from<F: Field, C: AsRef<[f64]>>(
     field: &F,
-    cuts: &[f64],
+    runs: &[C],
     given: Option<(f64, Bracket)>,
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), GapError> {
-    let mut lower = (f64::NEG_INFINITY, cuts.first().copied().unwrap_or(0.0));
+    let first = runs.first().and_then(|r| r.as_ref().first().copied());
+    let mut lower = (f64::NEG_INFINITY, first.unwrap_or(0.0));
     let mut upper_pts = f64::NEG_INFINITY;
     if let Some((t, b)) = given {
         lower = (b.lower, t);
@@ -432,29 +435,32 @@ fn search_from<F: Field>(
     }
     let mut stuck = f64::NEG_INFINITY;
     let mut heap = BinaryHeap::new();
-    let mut marks = Vec::with_capacity(cuts.len());
-    for &t in cuts {
-        let (b, m) = field
-            .at(t, budget, stop)
-            .map_err(|why| GapError::Undecided {
-                reached: Bracket {
-                    lower: lower.0,
-                    upper: f64::INFINITY,
-                },
-                why,
-            })?;
-        if b.lower > lower.0 {
-            lower = (b.lower, t);
+    for cuts in runs {
+        let cuts = cuts.as_ref();
+        let mut marks = Vec::with_capacity(cuts.len());
+        for &t in cuts {
+            let (b, m) = field
+                .at(t, budget, stop)
+                .map_err(|why| GapError::Undecided {
+                    reached: Bracket {
+                        lower: lower.0,
+                        upper: f64::INFINITY,
+                    },
+                    why,
+                })?;
+            if b.lower > lower.0 {
+                lower = (b.lower, t);
+            }
+            upper_pts = upper_pts.max(b.upper);
+            marks.push((t, m));
         }
-        upper_pts = upper_pts.max(b.upper);
-        marks.push((t, m));
-    }
-    for (&a, &b) in marks.iter().zip(marks.iter().skip(1)) {
-        heap.push(Piece {
-            upper: field.over(a, b),
-            a,
-            b,
-        });
+        for (&a, &b) in marks.iter().zip(marks.iter().skip(1)) {
+            heap.push(Piece {
+                upper: field.over(a, b),
+                a,
+                b,
+            });
+        }
     }
     loop {
         let top = heap
@@ -546,7 +552,8 @@ fn cuts_at_breaks(lo: f64, hi: f64, breaks: &[f64], curve: &Curve, reach: f64) -
     })
 }
 
-/// Parts of a range from which [`cuts_at_breaks`] starts its chord parts as one piece.
+/// Parts of a range from which [`cuts_at_breaks`] starts its chord parts as one piece, and
+/// spans of a curve from which [`nearest`] drops the far ones.
 const MANY: usize = 16;
 
 /// The share of the aim's reach within which a part of an edge is read as a chord
@@ -1761,6 +1768,11 @@ fn nearest(
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
     let field = Nearest { p, curve };
+    if let Curve::Nurbs(n) = curve
+        && n.span_tree().spans().len() >= MANY
+    {
+        return nearest_of_many(&field, n, (lo, hi), width, budget, stop);
+    }
     let cuts = cuts_of(lo, hi, &knots3(curve));
     // A guess at the nearest parameter is one more point, not a cut: a point near the
     // nearest at once gives the bracket its lower end, which is what the search otherwise
@@ -1769,11 +1781,25 @@ fn nearest(
         Some(s) => Some((s, field.at(s, budget, stop)?.0)),
         None => None,
     };
+    nearest_from(&field, &[cuts], given, lo, width, budget, stop)
+}
+
+/// [`nearest`]'s search over `runs` of cuts; `lo` is the parameter given where floating
+/// point cannot finish it.
+fn nearest_from<C: AsRef<[f64]>>(
+    field: &Nearest<'_>,
+    runs: &[C],
+    given: Option<(f64, Bracket)>,
+    lo: f64,
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Bracket, f64), Short> {
     let flip = |b: Bracket| Bracket {
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
     };
-    match search_from(&field, &cuts, given, Aim::Width(width), budget, stop) {
+    match search_from(field, runs, given, Aim::Width(width), budget, stop) {
         Ok((b, t)) => Ok((flip(b), t)),
         Err(GapError::Undecided {
             reached,
@@ -1782,6 +1808,101 @@ fn nearest(
         Err(GapError::Undecided { why, .. }) => Err(why),
         Err(_) => Err(Short::Precision),
     }
+}
+
+/// [`nearest`] on a curve of [`MANY`] spans or more (a traced curve has up to 10^5). The
+/// distance at the foot [`Curve::invert_within`] finds is an upper bound on the nearest, so a span
+/// whose control points' box is farther than that holds no nearer point: the search runs
+/// over the other spans alone, found by walking the curve's span tree. The foot is only a
+/// point of the search, so a poor one keeps more spans and changes no bound.
+fn nearest_of_many(
+    field: &Nearest<'_>,
+    n: &NurbsCurve<3>,
+    (lo, hi): (f64, f64),
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Bracket, f64), Short> {
+    let [x, y, z] = field.p.map(Ivl::mid);
+    let over = Extent1d::new(lo, hi);
+    let foot = match field
+        .curve
+        .invert_within(Point3::new(x, y, z), over.as_ref(), budget, stop)
+    {
+        Ok(f) => f.into_foot().at,
+        Err(CurveError::Exhausted(e)) => return Err(Short::Exhausted(e)),
+        Err(CurveError::Stopped) => return Err(Short::Stopped),
+        Err(_) => lo,
+    };
+    let at = if foot.is_finite() {
+        foot.clamp(lo, hi)
+    } else {
+        lo
+    };
+    let (known, ()) = field.at(at, budget, stop)?;
+    let reached = -known.lower;
+    if reached <= width {
+        // The nearest is in `[0, reached]`, which is as narrow as was asked.
+        let b = Bracket {
+            lower: 0.0,
+            upper: reached,
+        };
+        return Ok((b, at));
+    }
+    let rational = n.weights().is_some();
+    let tree = n.span_tree();
+    let (knots, spans, nodes) = (n.knots(), tree.spans(), tree.nodes());
+    // The run's part of the range, when it has one.
+    let part = |first: usize, last: usize| {
+        let (&a, &b) = (knots.get(first)?, knots.get(last + 1)?);
+        let (a, b) = (a.max(lo), b.min(hi));
+        (a < b).then_some((a, b))
+    };
+    let mut runs: Vec<Vec<f64>> = Vec::new();
+    // In pre-order, the left half first, so the spans kept come in order.
+    let mut stack = vec![0_usize];
+    while let Some(node) = stack.pop().and_then(|i| nodes.get(i)) {
+        let Some(held) = spans.get(node.run.clone()) else {
+            continue;
+        };
+        let (Some(&first), Some(&last)) = (held.first(), held.last()) else {
+            continue;
+        };
+        if part(first, last).is_none() || box_below(&field.p, &node.bbox, rational) > reached {
+            continue;
+        }
+        if let Some([l, r]) = node.halves {
+            stack.extend([r, l]);
+            continue;
+        }
+        for &s in held {
+            let Some((a, b)) = part(s, s) else { continue };
+            if box_below(&field.p, &span_box(n, s), rational) > reached {
+                continue;
+            }
+            match runs.last_mut() {
+                Some(run) if run.last() == Some(&a) => run.push(b),
+                _ => runs.push(vec![a, b]),
+            }
+        }
+    }
+    nearest_from(field, &runs, Some((at, known)), at, width, budget, stop)
+}
+
+/// A lower bound on the distance from the points of `p` to the piece of a curve whose
+/// control points' box is `b`. A `rational` curve is evaluated from its stored `w P`, each
+/// rounded, so its points are in the box only to an ulp or so: the box is widened by four.
+fn box_below(p: &[Ivl; 3], b: &SpanBox<3>, rational: bool) -> f64 {
+    let ulps = if rational { 4.0 * f64::EPSILON } else { 0.0 };
+    let mut sum = 0.0;
+    for ((c, &l), &h) in p.iter().zip(&b.lo).zip(&b.hi) {
+        let pad = ulps * l.abs().max(h.abs());
+        let g = round_down(round_down(l - c.hi) - pad)
+            .max(round_down(round_down(c.lo - h) - pad))
+            .max(0.0);
+        sum = round_down(sum + round_down(g * g));
+    }
+    round_down(sum.max(0.0).sqrt()).max(0.0)
 }
 
 /// The distance from `point` to `curve` over `over`: the nearest, bracketed to `aim`, one
@@ -1838,6 +1959,12 @@ struct CurveCurve<'a> {
 }
 
 impl CurveCurve<'_> {
+    /// Whether `b` has a knot strictly between `s0` and `s1` (knots ascend).
+    fn knot_between(&self, s0: f64, s1: f64) -> bool {
+        let next = self.b_knots.partition_point(|&k| k <= s0);
+        self.b_knots.get(next).is_some_and(|&k| k < s1)
+    }
+
     fn gap(&self, t: f64, s: f64) -> Ivl {
         norm(sub3(
             ivl3(self.a.point_over(Ivl::from(t))),
@@ -1887,7 +2014,7 @@ impl Field for CurveCurve<'_> {
         let mut best =
             held(sa, (ends.0, self.gap(tb, sa))).min(held(sb, (self.gap(ta, sb), ends.1)));
         let (s0, s1) = (sa.min(sb), sa.max(sb));
-        if !self.b_knots.iter().any(|&k| k > s0 && k < s1) {
+        if !self.knot_between(s0, s1) {
             let bj = self.b.jet_over::<Ivl, 2>(Ivl::new(s0, s1), Approach::Above);
             let k = (Ivl::from(sb) - Ivl::from(sa)) / (Ivl::from(tb) - Ivl::from(ta));
             let k2 = sq(k);
@@ -1961,7 +2088,7 @@ impl CurveCurve<'_> {
         if !(f.is_finite() && d1.is_finite() && d2.is_finite())
             || f.lo < self.b_range.0
             || f.hi > self.b_range.1
-            || self.b_knots.iter().any(|&k| k > f.lo && k < f.hi)
+            || self.knot_between(f.lo, f.hi)
         {
             return None;
         }

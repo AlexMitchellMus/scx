@@ -147,7 +147,8 @@ pub enum TessDefect {
         /// The face.
         face: FaceId,
     },
-    /// Two of a face's boundary points coincide in its `uv`.
+    /// Two of a face's boundary points coincide: in its `uv`, or on a planar face to rounding
+    /// (two edges that touch where the body has no vertex for both).
     Duplicate {
         /// The face.
         face: FaceId,
@@ -169,6 +170,12 @@ pub enum TessDefect {
     Crack {
         /// The edge.
         edge: EdgeId,
+    },
+    /// A chord off every edge is a side of two faces' triangles, four in all, after one of
+    /// them was meshed again with a point on it: the mesh would not be a manifold.
+    Doubled {
+        /// One of the two faces.
+        face: FaceId,
     },
 }
 
@@ -220,6 +227,7 @@ impl TessError {
             Self::Defect(TessDefect::Triangulation { .. }) => "triangulation",
             Self::Defect(TessDefect::Refinement { .. }) => "refinement",
             Self::Defect(TessDefect::Crack { .. }) => "crack",
+            Self::Defect(TessDefect::Doubled { .. }) => "doubled",
         }
     }
 }
@@ -293,7 +301,7 @@ impl fmt::Display for TessError {
                 write!(f, "{face}: two boundary segments cross in uv")
             }
             Self::Defect(TessDefect::Duplicate { face }) => {
-                write!(f, "{face}: two boundary points coincide in uv")
+                write!(f, "{face}: two boundary points coincide")
             }
             Self::Defect(TessDefect::Triangulation { face }) => {
                 write!(f, "{face}: the triangulation failed")
@@ -306,6 +314,9 @@ impl fmt::Display for TessError {
             }
             Self::Defect(TessDefect::Crack { edge }) => {
                 write!(f, "{edge}: its faces' triangles do not meet along it")
+            }
+            Self::Defect(TessDefect::Doubled { face }) => {
+                write!(f, "{face}: a chord of its triangles is another face's too")
             }
         }
     }

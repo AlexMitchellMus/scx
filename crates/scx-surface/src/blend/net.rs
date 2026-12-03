@@ -443,6 +443,9 @@ struct Feet<T> {
     /// The unit normals towards the ball at the feet: the radii are `-r m`, which a series
     /// over a span holds without the span's own travel (`f - c` would double it).
     m: [Vec3<T>; 2],
+    /// Whether the radius runs to zero at an end of the blend's law: the section is then
+    /// read by the normals `m`, which the ball of no radius keeps ([`apex_by_normals`]).
+    vanishes: bool,
 }
 
 fn lifted<T: Ring>(v: Vec3) -> Vec3<T> {
@@ -461,6 +464,14 @@ fn apex<T: Field>(c: Vec3<T>, a: Vec3<T>, b: Vec3<T>, r: T) -> (Vec3<T>, T) {
     (c + m * (T::lift(2.0) * r * r / mm), half)
 }
 
+/// [`apex`] with its radii `a = -r m`, `b = -r n` by the unit normals `m` and `n`: the
+/// radius divides nothing, so it may be zero, where the three control points are one.
+fn apex_by_normals<T: Field>(c: Vec3<T>, m: Vec3<T>, n: Vec3<T>, r: T) -> (Vec3<T>, T) {
+    let s = m + n;
+    let ss = s.dot(s);
+    (c - s * (T::lift(2.0) * r / ss), ss.root() / T::lift(2.0))
+}
+
 /// The control points of `layout` at the feet `feet`, about the origin `o`; `None` for a
 /// Gⁿ section (read from [`Blend::section_at`]).
 fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom<T>>> {
@@ -470,21 +481,36 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
     let (c, r) = (feet.c, feet.r);
     let (a, b) = (f1 - c, f2 - c);
     let (f1, f2, c) = (f1 - o, f2 - o, c - o);
+    let [m1, m2] = feet.m;
+    let tip = |a, b, m, n| {
+        if feet.vanishes {
+            apex_by_normals(c, m, n, r)
+        } else {
+            apex(c, a, b, r)
+        }
+    };
     Some(match layout {
         Layout::Chord => vec![hom(f1, one), hom(f2, one)],
         Layout::Arc => {
-            let (p, h) = apex(c, a, b, r);
+            let (p, h) = tip(a, b, m1, m2);
             vec![hom(f1, one), hom(p, h), hom(f2, one)]
         }
         Layout::Conic(k) => {
-            let (p, _) = apex(c, a, b, r);
+            let (p, _) = tip(a, b, m1, m2);
             vec![hom(f1, one), hom(p, T::lift(k)), hom(f2, one)]
         }
         Layout::TwoArcs => {
-            let m = a + b;
-            let mid = m * (r / m.dot(m).root());
-            let (p1, h1) = apex(c, a, mid, r);
-            let (p2, h2) = apex(c, mid, b, r);
+            // the middle radius, and the unit normal it is `-r` times
+            let (mid, n) = if feet.vanishes {
+                let s = m1 + m2;
+                let n = s * (one / s.dot(s).root());
+                (n * -r, n)
+            } else {
+                let m = a + b;
+                (m * (r / m.dot(m).root()), m1)
+            };
+            let (p1, h1) = tip(a, mid, m1, n);
+            let (p2, h2) = tip(mid, b, n, m2);
             vec![
                 hom(f1, one),
                 hom(p1, h1),
@@ -497,7 +523,9 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
     })
 }
 
-fn station_feet(s: &Station) -> Feet<f64> {
+/// The feet of the station `s` of `blend`; the normals are its radii's, or where the
+/// radius runs to zero the supports' own there.
+fn station_feet(blend: &Blend, s: &Station) -> Feet<f64> {
     let [f1, f2] = s.feet();
     let (f, c, [r1, r2]) = (
         [f1 - Point3::ORIGIN, f2 - Point3::ORIGIN],
@@ -505,11 +533,19 @@ fn station_feet(s: &Station) -> Feet<f64> {
         s.offsets(),
     );
     let [p1, p2] = f;
+    let vanishes = blend.vanishes();
+    let own = vanishes
+        .then(|| station::feet_at(blend, s.t(), s.uv()))
+        .flatten();
     Feet {
         f,
         c,
         r: r1,
-        m: [(c - p1) * (1.0 / r1), (c - p2) * (1.0 / r2)],
+        m: own.map_or_else(
+            || [(c - p1) * (1.0 / r1), (c - p2) * (1.0 / r2)],
+            |own| own.m,
+        ),
+        vanishes,
     }
 }
 
@@ -520,7 +556,7 @@ fn section_controls(
     s: &Station,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<f64>>, NetError> {
-    if let Some(c) = controls(layout, &station_feet(s), Vec3::new(0.0, 0.0, 0.0)) {
+    if let Some(c) = controls(layout, &station_feet(blend, s), Vec3::new(0.0, 0.0, 0.0)) {
         return Ok(c);
     }
     let curve = blend.section_at(s, memo).map_err(NetError::Section)?;
@@ -650,6 +686,7 @@ fn system_series(
         c: (o1 + o2) * Ser::lift(0.5),
         r,
         m: [m1, m2],
+        vanishes: blend.vanishes(),
     };
     f.iter().all(Ser::is_finite).then_some((f, feet))
 }
@@ -1254,6 +1291,7 @@ fn closing_controls(
         c: (c1 + c2) * 0.5,
         r: r1,
         m: f.m,
+        vanishes: blend.vanishes(),
     };
     controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)).ok_or(no)
 }
@@ -1716,6 +1754,7 @@ fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
         c: cf.c,
         r: cf.r,
         m: cf.m,
+        vanishes: blend.vanishes(),
     };
     let o = Vec3::new(cf.f[0].x.mid(), cf.f[0].y.mid(), cf.f[0].z.mid());
     let ctrl = controls(layout, &feet, o)?;
@@ -1774,7 +1813,11 @@ fn wide_angle(blend: &Blend, cuts: &[f64]) -> bool {
     });
     cuts.iter().copied().chain(mids).any(|t| {
         station::solve(blend, t).is_ok_and(|s| {
-            let f = station_feet(&s);
+            let f = station_feet(blend, &s);
+            if f.vanishes {
+                let [m1, m2] = f.m;
+                return (m1 + m2).length() / 2.0 < 0.55;
+            }
             let [f1, f2] = f.f;
             let m = (f1 - f.c) + (f2 - f.c);
             sqrt(m.dot(m)) / (2.0 * f.r) < 0.55

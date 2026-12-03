@@ -771,9 +771,6 @@ fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
     out
 }
 
-/// A law's certified range over the spine parameters `run`, refused unless above zero there
-/// ([`SizeError::LawNotPositive`]); its top as the largest offset and setback across a
-/// wedge of angle `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
 /// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
 /// circular round of radius `r`, or an equal chamfer `d` cut along the chord of the ball of radius
 /// `d` that fits there (the cusp has no wedge to measure a setback along), its feet
@@ -796,6 +793,10 @@ fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate::size::AtWe
     })
 }
 
+/// A law's certified range over the spine parameters `run`, refused unless above zero there
+/// ([`SizeError::LawNotPositive`]) or zero only at an end of the run that is the law's own
+/// ([`Law::zero_at`]); its top as the largest offset and setback across a wedge of angle
+/// `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
 fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
     let range = law.range(run[0], run[1]).ok_or(TraceError::Size {
         edge: e,
@@ -804,7 +805,8 @@ fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], T
             low: f64::NAN,
         },
     })?;
-    if !(range.lo > 0.0) {
+    let zero_end = run.iter().any(|&t| law.zero_at(t));
+    if !(range.lo > 0.0 || zero_end) {
         return Err(TraceError::Size {
             edge: e,
             cause: SizeError::LawNotPositive {
@@ -887,6 +889,9 @@ struct Tracer<'a> {
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
     unrolled: [Option<(ParamAxis, f64)>; 2],
+    /// At the run's start and end, where its law runs to zero at the edge's own end: the
+    /// vertex there. The rails march to it and meet there.
+    zeros: [Option<VertexId>; 2],
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
     /// Whether an earlier attempt traced this run by the pin's sampled trace ([`Kept`]);
@@ -1071,6 +1076,7 @@ fn run(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
+        zeros: [None, None],
         sampled: unrolled
             .iter()
             .any(Option::is_some)
@@ -1097,7 +1103,26 @@ fn run(
             *l = if (o - most) * dir > 0.0 { most } else { o };
         }
     }
+    let mut zeros = [None, None];
     if let Some(l) = law {
+        let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
+        zeros = [(ta, ends[0]), (tb, ends[1])].map(|(t, v)| l.zero_at(t).then_some(v));
+    }
+    if let Some(l) = law
+        && zeros.iter().any(Option::is_some)
+    {
+        // the law runs to zero at an end: the march ends there, and the other end's limit is
+        // held above half the law's least value from the first station to that end
+        for (((lim, t), zero), join) in lims.iter_mut().zip([ta, tb]).zip(zeros).zip(joins) {
+            *lim = match zero {
+                Some(_) if join.is_some() => {
+                    return Err(size_err(SizeError::LawNotPositive { edge: e, low: 0.0 }));
+                }
+                Some(_) => t,
+                None => law_held(l, t, *lim, 0.5 * law_low(l, e, [tm, t])?),
+            };
+        }
+    } else if let Some(l) = law {
         // past an open end the polynomial runs on and may fall to zero within the reach: each
         // limit is drawn in to where the law stays, certified, above half its least value
         // over the edge
@@ -1149,6 +1174,7 @@ fn run(
     // system turns singular there, and the run closes on the vertex (Tracer::close)
     let tracer = Tracer {
         vanish: vanishing(body, e, [ta, tb], joins, budget, stop)?,
+        zeros,
         ..tracer
     };
     // the march along the edge's own spine; where its stations' planes fold (row BL44) round
@@ -1406,6 +1432,11 @@ fn march_run(
         match leg.exits.get(j).copied().flatten() {
             Some(bracket) => (bracket[1], TraceEnd::Boundary { bracket }),
             None if let Some((t, vertex)) = vanish(leg, i) => (t, TraceEnd::Vanishes { vertex }),
+            None if let (Some(vertex), false) =
+                (tracer.zeros.get(i).copied().flatten(), leg.out) =>
+            {
+                (leg.reached, TraceEnd::Vanishes { vertex })
+            }
             None => match (join, leg.out) {
                 (Some(vertex), false) => (leg.reached, TraceEnd::Join { vertex }),
                 _ => (leg.reached, TraceEnd::RunsOut { t: leg.reached }),
@@ -2857,6 +2888,36 @@ impl Tracer<'_> {
             return Ok(None);
         }
         let (a, b) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
+        // toward the vertex where the law runs to zero, the rail and the face's corner narrow
+        // together: the span is read by halves of what is left, until the foot is at the
+        // vertex to the tolerance
+        let end = self
+            .edge_t
+            .into_iter()
+            .zip(self.zeros)
+            .find_map(|(t, v)| v.filter(|_| t == knot.t()))
+            .and_then(|v| self.body.vertex(v));
+        if let Some(v) = end {
+            let mut from = *cur.station();
+            for _ in 0..64 {
+                let near = from
+                    .feet()
+                    .get(j)
+                    .is_none_or(|f| f.distance(v.point()) <= self.tol);
+                let m = 0.5 * (from.t() + knot.t());
+                if near || m == from.t() || m == knot.t() {
+                    break;
+                }
+                let to = self.station_at(a, b, m, budget)?;
+                let (t0, t1) = (from.t(), m);
+                let x = self.first_exit(j, a, b, t0, t1, to, CELL_DEPTH, budget, stop)?;
+                if x.is_some() {
+                    return Ok(x);
+                }
+                from = to;
+            }
+            return Ok(None);
+        }
         self.first_exit(
             j,
             a,
@@ -3148,6 +3209,7 @@ mod tests {
                 vanish: [None; 2],
                 past: [false; 2],
                 unrolled: [None; 2],
+                zeros: [None; 2],
                 sampled: None,
                 kept: None,
             }

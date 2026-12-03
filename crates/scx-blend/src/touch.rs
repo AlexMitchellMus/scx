@@ -20,10 +20,13 @@
 //! **Search.** Two straight rails one of which stays clear of the other's line, or on it, are
 //! dropped unsampled. Each other pair of rails on one support, of different faces, is sampled at
 //! [`SAMPLES`] points each; a pair whose nearest samples lie further apart than the two
-//! sample spacings cannot meet. Otherwise the nearest pair is refined by golden-section
+//! sample spacings cannot meet, and one whose nearest samples are an end of both within the
+//! reach (neighbours on a chain, a corner's rails) meets there and is not searched. Otherwise
+//! the nearest pair is refined by golden-section
 //! search, the distance to the other rail itself a golden-section minimum around its sample:
 //! a meeting is a point where the two lie within the reach. One meeting per pair is taken
-//! (rails that cross twice overlap, and the room check refuses that).
+//! (rails that cross twice overlap, and the room check refuses that), so a touch inside two
+//! rails that also share an end is not found.
 
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
@@ -234,6 +237,11 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
     }
     let (d0, k, l) = best;
     if d0 > a.spacing + b.spacing + reach {
+        return None;
+    }
+    // an end of both: a meeting there splits neither
+    let at_end = |k: usize| k == 0 || k == SAMPLES - 1;
+    if d0 <= reach && at_end(k) && at_end(l) {
         return None;
     }
     let bracket = |s: &Sampled<'_>, k: usize| {

@@ -5,10 +5,14 @@
     missing_docs,
     clippy::pedantic,
     clippy::indexing_slicing,
+    clippy::unwrap_used,
     clippy::float_cmp
 )]
 
-use scx_testkit::mesh::{Limits, Mesh, Violation, chord_bound, violations, volume_gap};
+use scx_num::fmath;
+use scx_testkit::mesh::{
+    Limits, Mesh, Surfaces, Violation, body_violations, chord_bound, violations, volume_gap,
+};
 
 fn tetra() -> Mesh {
     // Right-hand windings outward; volume 1/6.
@@ -237,6 +241,82 @@ fn a_folded_pair_is_found() {
         x,
         Violation::Fold { .. }
     )));
+}
+
+/// A wedge of 1 by 1 whose two large faces meet at 2.9 degrees along the edge 0-1: a knife
+/// edge, with each triangle's face and plane normal.
+fn wedge() -> (Mesh, Surfaces) {
+    let m = Mesh {
+        vertices: vec![
+            [0., 0., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [1., 0., 0.05],
+            [1., 1., 0.05],
+        ],
+        triangles: vec![
+            [0, 1, 3],
+            [0, 3, 2], // the bottom, face 0
+            [0, 4, 5],
+            [0, 5, 1], // the slope, face 1
+            [2, 3, 5],
+            [2, 5, 4], // the back, face 2
+            [0, 2, 4], // face 3
+            [1, 5, 3], // face 4
+        ],
+    };
+    let normals = (0..m.triangles.len()).map(|t| {
+        let n = m.normal(t).unwrap();
+        let l = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+        [n.map(|x| x / l); 3]
+    });
+    let on = Surfaces {
+        normals: normals.collect(),
+        face: vec![0, 0, 1, 1, 2, 2, 3, 4],
+    };
+    (m, on)
+}
+
+#[test]
+fn a_knife_edge_of_the_body_is_no_fold() {
+    let (m, on) = wedge();
+    let fold = vec![Violation::Fold { a: 0, b: 3 }];
+    // The plain check cannot tell it from a fold.
+    assert_eq!(violations(&m, Limits::default()), fold);
+    assert_eq!(body_violations(&m, &on, Limits::default()), vec![]);
+}
+
+#[test]
+fn a_fold_within_one_face_is_found_beside_its_surfaces() {
+    let (m, mut on) = wedge();
+    on.face[3] = 0;
+    let fold = vec![Violation::Fold { a: 0, b: 3 }];
+    assert_eq!(body_violations(&m, &on, Limits::default()), fold);
+}
+
+#[test]
+fn a_fold_beside_a_triangle_off_its_surface_is_found() {
+    let fold = vec![Violation::Fold { a: 0, b: 3 }];
+    // One corner's normal is enough: 31 degrees off is over the angle, 29 within it.
+    for (t, corner) in [(0, 0), (0, 2), (3, 1)] {
+        for (degrees, want) in [(31.0_f64, &fold), (29.0, &vec![]), (90.0, &fold)] {
+            let (m, mut on) = wedge();
+            let [x, y, z] = on.normals[t][corner];
+            // Turned about the knife edge, the y axis, which its normal is square to.
+            let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+            on.normals[t][corner] = [x * cos + z * sin, y, z * cos - x * sin];
+            let got = body_violations(&m, &on, Limits::default());
+            assert_eq!(&got, want, "triangle {t} corner {corner} {degrees}");
+        }
+    }
+    // No surfaces given for the triangles: nothing is excused.
+    let (m, _) = wedge();
+    let none = Surfaces {
+        face: vec![],
+        normals: vec![],
+    };
+    assert_eq!(body_violations(&m, &none, Limits::default()), fold);
 }
 
 #[test]
