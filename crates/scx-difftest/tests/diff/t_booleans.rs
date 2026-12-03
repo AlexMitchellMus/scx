@@ -1074,9 +1074,6 @@ fn booleans_corpus_progress() {
     }
     let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
     for r in &rows {
-        if std::env::var_os("SCX_BOOLEANS_ONLY").is_some() {
-            break;
-        }
         let Some(was) = blessed.get(r.key.as_str()) else {
             fails.push(format!("{}: not in {COUNT_FILE:?}: bless the file", r.key));
             continue;

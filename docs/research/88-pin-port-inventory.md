@@ -9179,3 +9179,17 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 | refuse_angle | 4366 | 62 | 0.01 |
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
+
+## PF660 as built (12-03)
+
+Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-start-face-of-a-coil#6` landed `built sampled owed=NurbsEdgeFoot` where the count file records `built truth+pin`.
+
+**Cause.** PF46 (e0a67be9d), by the case's line in `booleans_outcomes.txt`: 0e91c80fa `built truth+pin`, d4367bc2f (PF46) `built sampled`. PF46 made a tangent edge hit near a face's vertex a contact with that vertex, and carried the curved NURBS edge's debt onto it. On the coil the edge is a helix that ends at that vertex, so the vertex pair already places the point. The result was the same body (V 6111.857894892), recorded as owing a proof it does not need. The build host plays no part: at a821a297d two dev builds made on two hosts give the same answer on both hosts.
+
+**Why a filtered run hid it.** `booleans_corpus_progress` skipped its comparison with the count file when `SCX_BOOLEANS_ONLY` was set, so a filtered run passed whatever the case landed. The skip is removed: a filtered run now compares the rows it ran. `t_fillets.rs` already did.
+
+**Fix** (`scx-boolean` `contact.rs`, `ef`). Where the touching edge ends at a vertex that coincides with the face's vertex (the `vv` test), the contact owes nothing. The contact and its tangency stay, so PF46's touch is unchanged. `points::normalise` already replaces or drops an edge member whose end is in the group, so no position on the edge is read there. A touch inside a curved NURBS edge owes `NurbsEdgeFoot` as before. No tolerance changed and no count row re-recorded.
+
+**Test.** `scx-make` `screw_boolean`, `a_block_grown_from_the_start_face_owes_no_edge_foot`: a thread of 0.5 and 0.75 turns united with a block on its start face has its closed form's volume and no Sampled record. Without the fix four edges are Sampled. No test is removed.
+
+**Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
