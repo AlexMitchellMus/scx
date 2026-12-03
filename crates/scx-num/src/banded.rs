@@ -249,6 +249,30 @@ mod tests {
         }
     }
 
+    /// The pin's test: `[[2,-1,0],[-1,2,-1],[0,-1,2]] x = [1,0,1]` has `x = [1,1,1]`; a singular
+    /// matrix and rows of the wrong length are refused.
+    #[test]
+    fn a_banded_solve_with_a_known_solution() {
+        let rows = [0.0, 2.0, -1.0, -1.0, 2.0, -1.0, -1.0, 2.0, 0.0];
+        let x = solve_banded(3, 1, &rows, &[1.0, 0.0, 1.0], 1e-14).unwrap();
+        for v in &x {
+            assert!((v - 1.0).abs() < 1e-12, "{x:?}");
+        }
+        let flat = [0.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+        assert_eq!(
+            solve_banded(2, 1, &flat, &[1.0, 1.0], 1e-14)
+                .unwrap_err()
+                .name(),
+            "banded_not_definite"
+        );
+        assert_eq!(
+            solve_banded(3, 1, &rows[..8], &[1.0, 0.0, 1.0], 1e-14)
+                .unwrap_err()
+                .name(),
+            "banded_shape"
+        );
+    }
+
     #[test]
     fn a_matrix_that_is_not_positive_definite_is_refused_by_name() {
         let name = |r: Result<Vec<f64>, BandedError>| r.unwrap_err().name();

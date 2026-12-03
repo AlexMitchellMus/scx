@@ -497,6 +497,28 @@ fn a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law() {
         v0,
     );
     assert_eq!(pinched.unwrap_err().name(), "size_law_pinched");
+    // the pin's `laws_are_checked_as_their_data` cases of `law_pinches`: a zero control that
+    // is not a zero of the law builds, a zero at a doubled interior knot is a pinch
+    let quad = |knots: &[f64], radii: &[f64]| {
+        EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::CrossSection,
+            2,
+            knots,
+            &v(radii),
+            v0,
+        )
+    };
+    assert!(quad(&[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], &[1.0, 0.0, 1.0, 1.0]).is_ok());
+    assert_eq!(
+        quad(
+            &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            &[1.0, 1.0, 0.0, 1.0, 1.0]
+        )
+        .unwrap_err()
+        .name(),
+        "size_law_pinched"
+    );
     let flat = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &v(&[0.0, 0.0]), v0);
     assert_eq!(flat.unwrap_err().name(), "size_law");
 }
