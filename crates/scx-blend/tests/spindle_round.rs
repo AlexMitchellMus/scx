@@ -17,7 +17,7 @@
 //! `M(r) = r^3 (5/6 - pi/4)` the corner's first moment about its side on the cylinder.
 //! The block after the first round is `24000 - 40 A(3)`.
 //!
-//! Each size up to 3 builds this volume; 3.5 is refused naming the fit 3.
+//! Each size up to 3 builds this volume; past 3 the corner is bridged (#17346).
 
 #![allow(
     clippy::unwrap_used,
@@ -28,7 +28,7 @@
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -140,16 +140,23 @@ fn rounds_past_half_the_earlier_radius() {
     }
 }
 
+/// Past the earlier radius the ball no longer turns about the r3 cylinder: the round's two
+/// flanks end on a plane cut and a rational biquadratic patch with a pole bridges the corner
+/// (#17346, the pin's tight corner). Removed: the corner `A(R)` along the straight lengths
+/// `17 + 27` less the `R - 3` each flank gives up to the patch, and the patch's
+/// `(R / 3) (R^2 - A(3))` (the 17346 convex closed form, continuous with the spindle at 3).
 #[test]
-fn past_the_earlier_radius_is_refused() {
+fn past_the_earlier_radius_bridges_the_corner() {
     let (b, chain) = rounded();
-    let err = round(&b, &chain, 3.5).unwrap_err();
-    let InsertError::Plan(PlanError::Trace {
-        cause: TraceError::TooTight { fits, .. },
-        ..
-    }) = err
-    else {
-        panic!("{err:?}");
-    };
-    assert!((fits - 3.0).abs() <= 1e-9, "{fits}");
+    let before = 24_000.0 - 40.0 * corner(3.0);
+    for big in [3.5, 5.0] {
+        let built = round(&b, &chain, big).unwrap_or_else(|e| panic!("R {big}: {e:?}"));
+        let removed = (50.0 - 2.0 * big) * corner(big) + big / 3.0 * (big * big - corner(3.0));
+        let want = before - removed;
+        let got = vol(&built);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "R {big}: {got} want {want}"
+        );
+    }
 }

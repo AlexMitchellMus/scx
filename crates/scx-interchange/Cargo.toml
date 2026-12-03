@@ -1,0 +1,18 @@
+# Written for solidcorex.
+[package]
+name = "scx-interchange"
+description = "Geometry services for interchange (IFC) source facets and profile sweeps: placements, decoded curves and sections, straight sweeps, planar faces recovered from facets, ear-clip triangulation"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# scx-num's points, vectors, extents, affine maps, the circle through three points and the
+# platform-independent transcendentals; scx-algo's segment distance and polygon area.
+scx-algo = { path = "../scx-algo" }
+scx-num = { path = "../scx-num" }
+
+[lints]
+workspace = true

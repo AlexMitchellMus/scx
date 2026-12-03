@@ -569,6 +569,174 @@ impl PcurveOnNurbs<'_> {
     }
 }
 
+/// [`row_gap`] for a row anywhere in the net, and through a procedural surface's net: the
+/// pcurve is the line `p(t) = (t, at)` (or `(at, t)`) and the edge's curve is on the net's
+/// knots along it (a screw wall's row through a profile point, `PF34`); or `p(t) = (-t, at)`
+/// and the curve is the row reversed, on its knots negated (the other wall's). The net's row at
+/// `at` has the homogeneous points `Q_i = sum_j N_j(at) W_ij`, enclosed from the net's
+/// points `W_ij = (w P, w)` and the basis at `at` (Cox-de Boor in [`Ivl`]), and
+/// `S(p(t)) = sum B_i Q_i / sum B_i q_i` (`q_i` their weights) on the same basis `B` as
+/// `C(t) = sum B_i P~_i / sum B_i w_i`. With `B` not negative and summing to one, so that
+/// `|C| <= max |P_i|` (positive weights), their difference is at most
+/// `(max |Q_i - P~_i| + max |P_i| max |q_i - w_i|) / min q_i`. Through a procedural
+/// surface's net, `pad`'s bound is added where the line lies in its box ([`NetPad`]), and
+/// the row is not taken where it leaves it. `None` where the shapes differ: the search
+/// decides those.
+pub(super) fn iso_row_gap(
+    n: &NurbsSurface<3>,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+    pad: Option<NetPad>,
+) -> Option<f64> {
+    let (Curve2::Line(line), Curve::Nurbs(c)) = (pcurve, curve) else {
+        return None;
+    };
+    let (o, d) = (line.origin(), line.direction());
+    // `p(t) = o + t d` is `(±t, o.y)` or `(o.x, ±t)` exactly: the held parameter's axis,
+    // and whether the curve runs the row backwards (`C(t)` the row at `-t`).
+    let unit = |x: f64| x == 1.0 || x == -1.0;
+    let (axis, at, back) = if unit(d.x) && d.y == 0.0 && o.x == 0.0 {
+        (ParamAxis::V, o.y, d.x < 0.0)
+    } else if d.x == 0.0 && unit(d.y) && o.y == 0.0 {
+        (ParamAxis::U, o.x, d.y < 0.0)
+    } else {
+        return None;
+    };
+    let along = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let kv = n.knot_vector(axis);
+    let (a, b) = kv.ends();
+    let dom = c.domain();
+    if !(a <= at && at <= b && dom.min() <= lo && hi <= dom.max() && lo <= hi) {
+        return None;
+    }
+    let row = n.knot_vector(along);
+    let same = if back {
+        // The row's knots negated and reversed: `C(t)` is the row at `-t`.
+        row.degree() == c.degree()
+            && row.knots().len() == c.knots().len()
+            && row
+                .knots()
+                .iter()
+                .rev()
+                .zip(c.knots())
+                .all(|(r, k)| -*r == *k)
+    } else {
+        row == c.knot_vector()
+    };
+    if !same {
+        return None;
+    }
+    if let Some(pad) = pad {
+        let t = if back {
+            Ivl::new(-hi, -lo)
+        } else {
+            Ivl::new(lo, hi)
+        };
+        let h = Ivl::from(at);
+        let (u, v) = match axis {
+            ParamAxis::V => (t, h),
+            ParamAxis::U => (h, t),
+        };
+        if !pad.holds(u, v) {
+            return None;
+        }
+    }
+    let (k, basis) = basis_at(kv, at)?;
+    let q = kv.degree();
+    let first = k.checked_sub(q)?;
+    let net = n.points();
+    let (wnet, weights) = (n.weighted_points(), n.weights());
+    let count = c.points().len();
+    // The net's homogeneous point `(i, first + l)` along the curve's index `i` (the row's
+    // `count - 1 - i` where the curve runs it backwards).
+    let at_net = |i: usize, l: usize| -> Option<([f64; 3], f64)> {
+        let i = if back { count.checked_sub(1 + i)? } else { i };
+        let (r, col) = match axis {
+            ParamAxis::V => (i, first + l),
+            ParamAxis::U => (first + l, i),
+        };
+        match (wnet, weights) {
+            (Some(wp), Some(w)) => Some((*wp.get(r, col)?, *w.get(r, col)?)),
+            _ => Some((*net.get(r, col)?, 1.0)),
+        }
+    };
+    let curve_w = |i: usize| -> Option<([f64; 3], f64)> {
+        match (c.weighted_points(), c.weights()) {
+            (Some(wp), Some(w)) => Some((*wp.get(i)?, *w.get(i)?)),
+            _ => Some((*c.points().get(i)?, 1.0)),
+        }
+    };
+    let mut gap = Ivl::from(0.0);
+    let mut off = Ivl::from(0.0);
+    let mut least = f64::INFINITY;
+    for i in 0..count {
+        let mut qi = [Ivl::from(0.0); 3];
+        let mut wi = Ivl::from(0.0);
+        for (l, nl) in basis.iter().enumerate() {
+            let (p, w) = at_net(i, l)?;
+            qi = [
+                qi[0] + *nl * Ivl::from(p[0]),
+                qi[1] + *nl * Ivl::from(p[1]),
+                qi[2] + *nl * Ivl::from(p[2]),
+            ];
+            wi = wi + *nl * Ivl::from(w);
+        }
+        let (p, w) = curve_w(i)?;
+        let g = norm(sub3(qi, p.map(Ivl::from)));
+        gap = Ivl::from(gap.hi.max(g.hi));
+        off = Ivl::from(off.hi.max((wi - Ivl::from(w)).mag()));
+        least = least.min(wi.lo);
+    }
+    if !least.is_finite() || least <= 0.0 {
+        return None;
+    }
+    let size = c
+        .points()
+        .iter()
+        .map(|p| norm(p.map(Ivl::from)).hi)
+        .fold(0.0, f64::max);
+    let upper = (gap + Ivl::from(size) * off) / Ivl::from(least);
+    let upper = match pad {
+        Some(pad) => upper + Ivl::from(pad.bound),
+        None => upper,
+    };
+    upper.hi.is_finite().then_some(upper.hi)
+}
+
+/// The span `k` holding `t` and the nonzero basis values `N_{k-q..=k}(t)` there, enclosed
+/// (Piegl-Tiller A2.2 in [`Ivl`]); `None` past the domain.
+fn basis_at(kv: &KnotVector, t: f64) -> Option<(usize, Vec<Ivl>)> {
+    let k = kv.span(t, Approach::Above).ok()?;
+    let q = kv.degree();
+    let knots = kv.knots();
+    let of = Ivl::from;
+    let mut out = vec![of(0.0); q + 1];
+    let mut left = vec![of(0.0); q + 1];
+    let mut right = vec![of(0.0); q + 1];
+    *out.first_mut()? = of(1.0);
+    for j in 1..=q {
+        *left.get_mut(j)? = of(t) - of(*knots.get(k + 1 - j)?);
+        *right.get_mut(j)? = of(*knots.get(k + j)?) - of(t);
+        let mut saved = of(0.0);
+        for r in 0..j {
+            let (rr, lr) = (*right.get(r + 1)?, *left.get(j - r)?);
+            let den = rr + lr;
+            if !den.is_positive() {
+                return None;
+            }
+            let temp = *out.get(r)? / den;
+            *out.get_mut(r)? = saved + rr * temp;
+            saved = lr * temp;
+        }
+        *out.get_mut(j)? = saved;
+    }
+    Some((k, out))
+}
+
 /// `sup |S(p(t)) - C(t)|` over `[lo, hi]` from the control points alone, where the pcurve
 /// runs along a clamped end of the net and the edge's curve is that end's row on the same
 /// knots and weights (a blend's rails are: the curve is the row, copied): `S(p(t))` and

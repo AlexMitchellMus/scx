@@ -173,9 +173,9 @@ blend_hollow.rs::an_inside_round_holds_the_wall_an_outer_round_runs_over#r13.8_r
 blend_hollow.rs::an_inside_round_holds_the_wall_an_outer_round_runs_over#r7_r7 built truth -
 blend_hollow.rs::an_inside_round_meeting_another_round_is_no_fill built truth -
 boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet built sampled owed=SideFaceTurn
-fillets/17346-convex-box-top-round-r5-over-r2-corners refused plan_trace_trace_too_tight
-fillets/17346-pocket-floor-round-r4-over-r2-corners refused plan_trace_trace_too_tight
-fillets/17346-pocket-floor-round-r5-over-r2-corners refused plan_trace_trace_too_tight
+fillets/17346-convex-box-top-round-r5-over-r2-corners built truth -
+fillets/17346-pocket-floor-round-r4-over-r2-corners built truth -
+fillets/17346-pocket-floor-round-r5-over-r2-corners built truth -
 issue_2656_blend_regressions.rs::ladder_012_variable_round_runs_on_into_the_upright_round built truth -
 issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round unsupported plan_trace_trace_folds
 issue_2656_blend_regressions.rs::rig_1207_round_runs_on_past_the_end_arc built truth -
@@ -237,6 +237,9 @@ tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss
 tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#r30 built truth -
 tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#r38_refused unsupported BL16:_blend_unrolled_Concave
 tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#r40_refused unsupported BL16:_blend_unrolled_Concave
+tangent_rollover.rs::a_round_wider_than_a_counterbore_floor_rolls_on_the_hole_s_sharp_rim built truth -
+tangent_rollover.rs::a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim built truth -
+tangent_rollover.rs::a_round_wider_than_a_strip_rolls_on_the_strip_s_sharp_rim built truth -
 tangent_rollover.rs::controls_build_exactly#3_0_2 built truth -
 tangent_rollover.rs::controls_build_exactly#3_2_0.5 built truth -
 tangent_rollover.rs::controls_build_exactly#3_2_1 built truth -

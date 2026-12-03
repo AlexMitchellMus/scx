@@ -39,6 +39,7 @@
 //!   nearest the first loop's.
 
 use core::fmt;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
@@ -296,6 +297,43 @@ impl Draft {
             .enumerate()
             .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[])))
             .collect::<Result<Vec<_>, _>>()?;
+        placed(surface, out)
+    }
+
+    /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
+    /// keeping those it resolves: the same records. A caller rewriting one face after each
+    /// change to a few of its edges calls [`KeptUses::forget`] on each edge it changed (its
+    /// curve, its interval or its ends) and resolves those again, where `exact_loops`
+    /// resolves every use of the face each time (PF34: a helix wall's joins, each written
+    /// over the whole face, made the union quadratic in the turns). `kept` serves one face
+    /// and one document.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::exact_loops`].
+    pub fn exact_loops_kept(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        doc: &Document,
+        kept: &mut KeptUses,
+    ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+        let res = doc.resolution();
+        let mut out = Vec::with_capacity(loops.len());
+        for (lp, uses) in loops.iter().enumerate() {
+            let mut items = Vec::with_capacity(uses.len());
+            for &(edge, sense) in uses {
+                let key = (edge, sense == Sense::Forward);
+                if let Some(i) = kept.items.get(&key) {
+                    items.push(i.clone());
+                } else {
+                    let i = self.item(surface, edge, sense, res, &mut Mode::Exact(&[]))?;
+                    kept.items.insert(key, i.clone());
+                    items.push(i);
+                }
+            }
+            out.push(place_items(surface, lp, &items, res)?);
+        }
         placed(surface, out)
     }
 
@@ -560,142 +598,11 @@ impl Draft {
         res: Resolution,
         mode: &mut Mode<'_>,
     ) -> Result<ExactLoop, PcurveWriteError> {
-        let zone = res.zone().mm();
-        let domain = surface.domain();
-        let periods = [domain.u.period(), domain.v.period()];
         let mut items = Vec::with_capacity(uses.len());
         for &(edge, sense) in uses {
             items.push(self.item(surface, edge, sense, res, mode)?);
         }
-        let n = items.len();
-        let first = items
-            .iter()
-            .position(|i| matches!(i.kind, Kind::Curve { .. }))
-            .ok_or(PcurveWriteError::NoCurveUse { lp })?;
-        let mut placed: Vec<Option<(UseGeom, [Point2; 2])>> = vec![None; n];
-        // Where the loop stands, the budget of the end that stands there, and the `v` of
-        // the last pcurve's middle (which side of a pole the face lies on).
-        let mut at: Option<(Point2, f64)> = None;
-        let mut side_v = 0.0;
-        for j in 0..n {
-            let k = (first + j) % n;
-            let Some(item) = items.get(k) else { continue };
-            let geom = match &item.kind {
-                Kind::Curve { pc, interval, .. } => {
-                    let mut pc = pc.clone();
-                    let [start, _] = use_ends(&pc, *interval, item.sense);
-                    if let Some((end, budget)) = at {
-                        let m = whole(end - start, periods);
-                        if m != [0.0, 0.0] {
-                            pc = shifted(&pc, m, periods)
-                                .ok_or(PcurveWriteError::NeedsFit { edge: item.edge })?;
-                        }
-                        let [start, _] = use_ends(&pc, *interval, item.sense);
-                        joint(surface, end, start, budget + item.start_budget, lp, k)?;
-                    }
-                    let ends = use_ends(&pc, *interval, item.sense);
-                    side_v = pc.point(0.5 * (interval.min() + interval.max())).y;
-                    at = Some((ends[1], item.end_budget));
-                    (
-                        UseGeom::Pcurve {
-                            curve: pc,
-                            interval: *interval,
-                        },
-                        ends,
-                    )
-                }
-                Kind::Collapsed { pole } => {
-                    let Some((start, _)) = at else {
-                        return Err(PcurveWriteError::NoCurveUse { lp });
-                    };
-                    // A run of collapsed uses (a pole met twice, as where a face's seam
-                    // crosses its pole) shares the turn to the next placed or curve use
-                    // evenly: each use of the run its part, the last ending at the target.
-                    let mut run = 1_u32;
-                    let mut next = (k + 1) % n;
-                    let target = loop {
-                        match (items.get(next).map(|i| &i.kind), placed.get(next)) {
-                            (_, Some(Some((_, [s, _])))) => break *s,
-                            (Some(Kind::Curve { pc, interval, .. }), _) => {
-                                let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
-                                break use_ends(pc, *interval, nx)[0];
-                            }
-                            (Some(Kind::Collapsed { .. }), _) if (run as usize) < n => {
-                                run += 1;
-                                next = (next + 1) % n;
-                            }
-                            _ => return Err(PcurveWriteError::CollapsedRun { lp, at: next }),
-                        }
-                    };
-                    // The loop then stands at this use's end, with its budget, as `finish`
-                    // measures the next joint.
-                    if let (Some(_), Some(period)) = (pole, periods[0]) {
-                        // Which side of the pole's line the face is on, against the `v` the
-                        // loop arrives at: the pole's own, or a period from it where `v` is
-                        // periodic (a horn torus's).
-                        let sign = if side_v < start.y { -1.0 } else { 1.0 };
-                        let du = toward(target.x - start.x, period, sign) / f64::from(run);
-                        let end = start + Vec2::new(du, 0.0);
-                        at = Some((end, item.end_budget));
-                        (
-                            pole_segment(start, end, item.sense, item.edge)?,
-                            [start, end],
-                        )
-                    } else {
-                        at = Some((start, item.end_budget));
-                        (UseGeom::Point(start), [start, start])
-                    }
-                }
-            };
-            if let Some(slot) = placed.get_mut(k) {
-                *slot = Some(geom);
-            }
-        }
-        // The loop closes: the last end back at the first start, within no whole period.
-        let first_start = placed
-            .get(first)
-            .and_then(|p| p.as_ref())
-            .map(|(_, [s, _])| *s);
-        if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
-            let w = whole(end - start, periods);
-            if w != [0.0, 0.0] {
-                end = unturned(&items, &mut placed, first, w, periods)
-                    .ok_or(PcurveWriteError::Winds { lp })??;
-            }
-            let b = items.get(first).map_or(zone, |i| i.start_budget);
-            joint(surface, end, start, budget + b, lp, first)?;
-        }
-        let mut sum = Vec2::ZERO;
-        let mut out = Vec::with_capacity(n);
-        let mut projected = Vec::with_capacity(n);
-        let mut proofs = Vec::with_capacity(n);
-        for (item, p) in items.iter().zip(placed) {
-            let Some((geom, [s, _])) = p else { continue };
-            sum += Vec2::new(s.x, s.y);
-            let mut u = EdgeUse::new(item.edge, item.sense, geom);
-            if let Kind::Curve { bound, .. } = &item.kind {
-                u.bound.clone_from(bound);
-            }
-            out.push(u);
-            projected.push(matches!(
-                item.kind,
-                Kind::Curve {
-                    projected: true,
-                    ..
-                }
-            ));
-            proofs.push(match item.kind {
-                Kind::Curve { proof, .. } => proof,
-                Kind::Collapsed { .. } => None,
-            });
-        }
-        let centre = Point2::new(sum.x / n as f64, sum.y / n as f64);
-        Ok(ExactLoop {
-            record: LoopRecord::new(out),
-            centre,
-            projected,
-            proofs,
-        })
+        place_items(surface, lp, &items, res)
     }
 
     /// One use's edge, resolved: its raw pcurve or its pole, and its ends' budgets.
@@ -848,7 +755,169 @@ impl Draft {
     }
 }
 
+/// [`Draft::loop_uses`]' placing: the uses `items` of loop `lp` placed in uv, each pcurve
+/// shifted by whole periods to start where the one before ends.
+fn place_items(
+    surface: &Surface,
+    lp: usize,
+    items: &[Item],
+    res: Resolution,
+) -> Result<ExactLoop, PcurveWriteError> {
+    let zone = res.zone().mm();
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let n = items.len();
+    let first = items
+        .iter()
+        .position(|i| matches!(i.kind, Kind::Curve { .. }))
+        .ok_or(PcurveWriteError::NoCurveUse { lp })?;
+    let mut placed: Vec<Option<(UseGeom, [Point2; 2])>> = vec![None; n];
+    // Where the loop stands, the budget of the end that stands there, and the `v` of
+    // the last pcurve's middle (which side of a pole the face lies on).
+    let mut at: Option<(Point2, f64)> = None;
+    let mut side_v = 0.0;
+    for j in 0..n {
+        let k = (first + j) % n;
+        let Some(item) = items.get(k) else { continue };
+        let geom = match &item.kind {
+            Kind::Curve { pc, interval, .. } => {
+                let mut pc = pc.clone();
+                let [start, _] = use_ends(&pc, *interval, item.sense);
+                if let Some((end, budget)) = at {
+                    let m = whole(end - start, periods);
+                    if m != [0.0, 0.0] {
+                        pc = shifted(&pc, m, periods)
+                            .ok_or(PcurveWriteError::NeedsFit { edge: item.edge })?;
+                    }
+                    let [start, _] = use_ends(&pc, *interval, item.sense);
+                    joint(surface, end, start, budget + item.start_budget, lp, k)?;
+                }
+                let ends = use_ends(&pc, *interval, item.sense);
+                side_v = pc.point(0.5 * (interval.min() + interval.max())).y;
+                at = Some((ends[1], item.end_budget));
+                (
+                    UseGeom::Pcurve {
+                        curve: pc,
+                        interval: *interval,
+                    },
+                    ends,
+                )
+            }
+            Kind::Collapsed { pole } => {
+                let Some((start, _)) = at else {
+                    return Err(PcurveWriteError::NoCurveUse { lp });
+                };
+                // A run of collapsed uses (a pole met twice, as where a face's seam
+                // crosses its pole) shares the turn to the next placed or curve use
+                // evenly: each use of the run its part, the last ending at the target.
+                let mut run = 1_u32;
+                let mut next = (k + 1) % n;
+                let target = loop {
+                    match (items.get(next).map(|i| &i.kind), placed.get(next)) {
+                        (_, Some(Some((_, [s, _])))) => break *s,
+                        (Some(Kind::Curve { pc, interval, .. }), _) => {
+                            let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
+                            break use_ends(pc, *interval, nx)[0];
+                        }
+                        (Some(Kind::Collapsed { .. }), _) if (run as usize) < n => {
+                            run += 1;
+                            next = (next + 1) % n;
+                        }
+                        _ => return Err(PcurveWriteError::CollapsedRun { lp, at: next }),
+                    }
+                };
+                // The loop then stands at this use's end, with its budget, as `finish`
+                // measures the next joint.
+                if let (Some(_), Some(period)) = (pole, periods[0]) {
+                    // Which side of the pole's line the face is on, against the `v` the
+                    // loop arrives at: the pole's own, or a period from it where `v` is
+                    // periodic (a horn torus's).
+                    let sign = if side_v < start.y { -1.0 } else { 1.0 };
+                    let du = toward(target.x - start.x, period, sign) / f64::from(run);
+                    let end = start + Vec2::new(du, 0.0);
+                    at = Some((end, item.end_budget));
+                    (
+                        pole_segment(start, end, item.sense, item.edge)?,
+                        [start, end],
+                    )
+                } else {
+                    at = Some((start, item.end_budget));
+                    (UseGeom::Point(start), [start, start])
+                }
+            }
+        };
+        if let Some(slot) = placed.get_mut(k) {
+            *slot = Some(geom);
+        }
+    }
+    // The loop closes: the last end back at the first start, within no whole period.
+    let first_start = placed
+        .get(first)
+        .and_then(|p| p.as_ref())
+        .map(|(_, [s, _])| *s);
+    if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
+        let w = whole(end - start, periods);
+        if w != [0.0, 0.0] {
+            end = unturned(items, &mut placed, first, w, periods)
+                .ok_or(PcurveWriteError::Winds { lp })??;
+        }
+        let b = items.get(first).map_or(zone, |i| i.start_budget);
+        joint(surface, end, start, budget + b, lp, first)?;
+    }
+    let mut sum = Vec2::ZERO;
+    let mut out = Vec::with_capacity(n);
+    let mut projected = Vec::with_capacity(n);
+    let mut proofs = Vec::with_capacity(n);
+    for (item, p) in items.iter().zip(placed) {
+        let Some((geom, [s, _])) = p else { continue };
+        sum += Vec2::new(s.x, s.y);
+        let mut u = EdgeUse::new(item.edge, item.sense, geom);
+        if let Kind::Curve { bound, .. } = &item.kind {
+            u.bound.clone_from(bound);
+        }
+        out.push(u);
+        projected.push(matches!(
+            item.kind,
+            Kind::Curve {
+                projected: true,
+                ..
+            }
+        ));
+        proofs.push(match item.kind {
+            Kind::Curve { proof, .. } => proof,
+            Kind::Collapsed { .. } => None,
+        });
+    }
+    let centre = Point2::new(sum.x / n as f64, sum.y / n as f64);
+    Ok(ExactLoop {
+        record: LoopRecord::new(out),
+        centre,
+        projected,
+        proofs,
+    })
+}
+
+/// The uses [`Draft::exact_loops_kept`] resolved on one face, by edge and whether forward.
+#[derive(Debug, Default)]
+pub struct KeptUses {
+    items: BTreeMap<(EdgeId, bool), Item>,
+}
+
+impl KeptUses {
+    /// None kept.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drops what was kept of `edge`'s uses: its curve, interval or ends changed.
+    pub fn forget(&mut self, edge: EdgeId) {
+        self.items.retain(|&(e, _), _| e != edge);
+    }
+}
+
 /// A use as the writer resolved it.
+#[derive(Debug, Clone)]
 struct Item {
     edge: EdgeId,
     sense: Sense,
@@ -859,6 +928,7 @@ struct Item {
     end_budget: f64,
 }
 
+#[derive(Debug, Clone)]
 enum Kind {
     /// An edge with a curve: its pcurve as `pcurve_of` gives it, in the base window, or
     /// (`projected`) as `pcurve_of_projection` does, or as the fitting writer fitted it,

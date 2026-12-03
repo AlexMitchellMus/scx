@@ -1513,6 +1513,7 @@ fn edge(curve: Curve, interval: Extent1d, ends: [usize; 2]) -> SplineEdge {
         curve,
         interval,
         ends,
+        accuracy: None,
     }
 }
 
