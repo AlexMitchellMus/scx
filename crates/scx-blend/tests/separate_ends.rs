@@ -22,11 +22,11 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, TurnChoice};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::Contacts;
+use scx_check::{Contacts, Undecided};
 use scx_curve::Line;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -141,14 +141,40 @@ fn foot_edges(b: &Brep) -> [EdgeId; 2] {
 
 /// The body built, checked against the contract and for crossing faces, or the refusal.
 fn run(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    run_turn(b, asks, TurnChoice::default())
+}
+
+/// The blend with the turn asked, checked against the contract and for crossing faces; the
+/// intersector may leave undecided only two faces that meet along an edge (a round and the
+/// ball's torus at their tangent seam): the pairs the room check skips as meeting by
+/// construction.
+fn run_turn(b: &Brep, asks: &[BlendAsk], turn: TurnChoice) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let settings = Settings::new().with_budget(1_000_000_000);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let out = scx_blend::blend(b, asks, &mut cx)?.done.body;
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    let out = scx_blend::blend_with(b, asks, &opts, &mut cx)?.done.body;
     scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
     let f = scx_check::faces_cross(&out, &mut cx).unwrap();
-    assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    assert!(f.list.is_empty(), "{f:?}");
+    for u in &f.undecided {
+        let Undecided::SsiRefused { a, b, .. } = u else {
+            panic!("{u:?}")
+        };
+        let edges = |x| {
+            out.face(x)
+                .unwrap()
+                .uses()
+                .map(|u| u.edge().id())
+                .collect::<Vec<_>>()
+        };
+        let (ea, eb) = (edges(*a), edges(*b));
+        assert!(ea.iter().any(|e| eb.contains(e)), "{u:?}");
+    }
     Ok(out)
 }
 
@@ -303,21 +329,36 @@ fn foot_blends_stop_at_two_corners_in_one_call() {
 
 #[test]
 fn foot_blends_keep_the_mitre_without_an_opening() {
-    // size 1: the arms add 20 sections; the mitre adds the integral over z in [0, 1] of the
-    // section's width squared, (1 - z)² for the chamfer and (1 - sqrt(1 - (1 - z)²))² for the
-    // round
+    // size 1, the mitre asked (the pin's default turn): the arms add 20 sections; the mitre
+    // adds the integral over z in [0, 1] of the section's width squared, (1 - z)² for the
+    // chamfer and (1 - sqrt(1 - (1 - z)²))² for the round
     for (kind, mitre) in [
         (Kind::Chamfer, 1.0 / 3.0),
         (Kind::Round, 5.0 / 3.0 - std::f64::consts::FRAC_PI_2),
     ] {
         let b = post_foot(false);
-        let built = run(&b, &[kind.ask(&foot_edges(&b), 1.0)]).unwrap();
+        let built = run_turn(&b, &[kind.ask(&foot_edges(&b), 1.0)], TurnChoice::Mitre).unwrap();
         assert_vol(
             &built,
             13_000.0 + 20.0 * kind.area(1.0) + mitre,
             &format!("{kind:?}"),
         );
     }
+}
+
+#[test]
+fn foot_rounds_swing_on_the_ball_round_the_post_by_default() {
+    // the foot's rounds about the post's convex upright edge (row PF505): the ball swings round
+    // it on a quarter horn torus, which adds pi / 4 of the mitre's (5/3 - pi/2) (Pappus); the
+    // chamfer keeps the mitre
+    let b = post_foot(false);
+    let built = run(&b, &[Kind::Round.ask(&foot_edges(&b), 1.0)]).unwrap();
+    let torus = std::f64::consts::FRAC_PI_4 * (5.0 / 3.0 - std::f64::consts::FRAC_PI_2);
+    assert_vol(
+        &built,
+        13_000.0 + 20.0 * Kind::Round.area(1.0) + torus,
+        "Round",
+    );
 }
 
 fn cx_run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
