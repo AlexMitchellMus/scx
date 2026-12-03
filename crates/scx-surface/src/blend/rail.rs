@@ -38,7 +38,7 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
 use super::net::{FOURTH, feet_coefficients};
@@ -65,8 +65,7 @@ const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
 
 /// The side a sampled span reads the supports' partials from.
-const SAMPLED_SIDE: [scx_nurbs::Approach; 2] =
-    [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above];
+const SAMPLED_SIDE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// A span's box radius for a component whose feet reach `reach` from the box's middle `m`:
 /// twice the reach, and a rounding more. The centred first sum spans about the reach, so
@@ -646,7 +645,7 @@ impl Blend {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
-        let ov = station::over_met(self, ts, x).map_err(|miss| match miss {
+        let ov = station::over_met(self, ts, Approach::Above, x).map_err(|miss| match miss {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;
