@@ -262,6 +262,10 @@ pub fn checked_basic_in_order(
     }
 }
 
+/// The longest text a designation reader takes, bytes: a longer text is refused unread (the catalogue's and the custom
+/// thread's reader).
+pub(crate) const MAX_DESIGNATION_BYTES: usize = 64;
+
 /// `x` when it is finite and `above < x <= up_to`.
 ///
 /// # Errors

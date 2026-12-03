@@ -8260,3 +8260,67 @@ Difftest groups that read inversion (debug build), main to branch: `t_curve_quer
 **Left.** Seam 99.5938: the turn and joins hold (valid), the round then fails `Rail NoSeries` on the joined edge near t 3.19 (proposed PF note). Shell, offset and local callers of `seam_room`/`turn_seam` with `Region::Loops` now carry split seams they refused before.
 
 **Cost** (instructions:u, unscaled, before at 7f75479e / after). fillets_corpus_progress 3233.3G / 3233.4G; blend_replay_progress 218.8G / 218.9G; seam_band's twin tests unchanged to 0.01G (round 129.42G, chamfer 172.20G, centred 124.59G): a blend whose asks split no seam pays one look at each asked edge's faces. The new tests: seam_band 60.001 109.35G and 60.0001 109.28G (the twin about 65G of each, the turned blend the rest; both failed before), seam_turn's split-seam test 95.49G (three bodies built, turned, checked and agreed).
+
+## LP2-A6 as built (12-03)
+
+Builder LP2-A6, branch `lp2a6`, on the main of LP2-A5. The last of A1 to A6 (PF97, #23155): the thread catalogue and the rest of the pin's thread code in `scx-threads`. Ported: `catalogue` (the one door over every family, with its groove, designation reading and tapped-hole drills), `tap_drills`, `custom`, and `pg` and `square`, which the catalogue lists and no earlier row took. The catalogue's rows, the tap drills' columns and the hose part of the pin's cross-family sweep are tested.
+
+**Modules.**
+- `catalogue.rs`: `Item`, `Group`, `Family`, `FamilyThread`, `Thread`, `Class`, `ClassLimits`, `Dimensions`, `TapDrill`, `Standing`, `find`/`all`/`read`. `catalogue/groove.rs`: `Groove`, the basic and modelled grooves, the drill range and the sections. `catalogue/read.rs`: `Special` (a size off the lists), `read`, `find`, `read_as_written`, `Reading`, `Misread` and every `*_spelled` helper.
+- `tap_drills.rs` (ISO 2306 tables 1 to 6, handbook H28 appendix A3), `custom.rs`, `pg.rs`, `square.rs`.
+
+**Idiom.**
+- One `ThreadError`. New typed causes only: `Quantity` (catalogue, Pg, tap drill figures), `Sought` (the catalogue's lookups, tap drill and Pg/square/custom designations) and `Broken` (custom form, groove, class and drill refusals). The pin's free-text `Invalid { why }` and `NotFound { what }` strings are `Broken` and `Sought` variants; `Misread::Refused` holds a `ThreadError`.
+- Units are typed. The catalogue's dimensions are `Dimensions<D>` with `D` `Inches` or `Length`, and `Measured` says which; `Thread::dimensions` gives the standard's unit and `dimensions_mm` the same times 25.4 unrounded. `ClassLimits.limits` is `MeasuredLimits` (the family's own `Limits<Inches>` or `Limits<Length>`), `limits_mm` the limits files' millimetres. Drill diameters, groove widths and sizes are `Length`; `Distance` and `Pitch` give `Item::find` its numbers in either unit. Flank angles stay `f64` degrees.
+- No failing defaults: `Special` holds the family's exact numbers as whole nanometres or hundredths, as the pin's does; the pin's `Class` enums of the families with no classes (knuckle, Pg, square) are not ported, as in A3.
+- Printed text beside its value: tap drill cells kept as printed are `KeptCell`s with the rule's value beside them; the probable hole is one `Hole`.
+- One implementation: the Pg tap drill is the Pg family's own `basic().tap_drill`, the Acme included angle is `acme::INCLUDED_ANGLE_DEGREES` (the catalogue's constant is an alias), and `types::MAX_DESIGNATION_BYTES` is the one 64.
+
+**Tests** (398 in the crate, 106 new, all pass). Data copies in `tests/data/threads/`: `catalogue/threads.csv` (2176 rows x 29 columns, 600046 bytes), `all/tap-drills-iso.csv` (198 rows) and `all/tap-drills-unified.csv` (719 rows), in `DATA_FILES`; the harness scans the new `catalogue` directory.
+- Catalogue, row by row: `catalogue_every_row_every_column` chains the families' catalogue rows (`<family>::oracle::catalogue_rows`, test-only, new for every family) in the file's order and compares in six parts that cover each of the 63,104 cells once (57,947 compared, 5,157 named with their reason); 11 `catalogue_rows` tests and 9 `catalogue_rows2` tests check each family's rows and the tap drill columns alone (Pg, square, collected drills, none left out).
+- The public view against the file (`public_view_against_the_file`: the largest difference of every column pinned), the grade A threads exactly those with class limits, every limits file through the catalogue (14,662 classes, 87 taper), conversions and find by numbers, forms and angles against the families' depth constants, items' facts, ISO 7-1 sides, sizes by numbers, a size off the lists read back, the size a cylinder takes, a face's fit, nominal and spelling, hostile input and the bounds of `find`.
+- Reading: one reading per catalogue designation, the tools' designations, read as written, an inch buttress size with no basic dimensions, hostile text (and the 64-byte bound).
+- Grooves and drills: the basic groove of each profile, every thread, the modelled 6g, 6h and unified 2A/2B at the middle of their class, no class, a refused class, every class, a groove's geometry, a hole's section, a tapped hole's drills and its taper classes, the default tap drill.
+- Tap drills: both files every row and column, the handbook's lines, ISO's rule and its ties, the inch and pipe drills, kept cells, the hole columns, the accepted ranges, absurd input, predictions beyond the tables, three property sweeps. Pg and square: the sizes by name, the depth-factor interval, `threads-all.csv` and `tables-all.csv`; custom: a V of any angle on ISO 68-1, the other profiles at a size no standard lists, designations read back, refusals with their cause.
+- Hose: `sweep_calls_every_public_function`, the pin's `hostile::hose`: every public function of `hose.rs` and its oracle called with hostile numbers, integers and text under `catch_unwind`; no answer not finite, limits pass `checked_as_thread` unchanged, basic diameters in order, every public function of the two files called (the `*_rows` generators excepted).
+
+Not ported, on purpose:
+- The pin's `hostile` sweep of the other families and of the catalogue as one cross-family harness: each family's own hostile test covers its public functions, and the harness's source scan of the pin's file layout has no scx twin; the hose sweep above is the one A5 left to this row.
+- `catalogue::oracle::readings_of` is `catalogue::readings` (test-only).
+- `Class` for Pg, square and knuckle (empty enums) and their `Class::name`/`side`/`Thread::limits`; the 12 ledger rows are `not-needed`.
+
+**Cost** (`instructions:u`, test profile, `cpu_core`, one pinned core, `--test-threads=1`, best of 3; main is the base `0e91c80f`, the crate unchanged on it since).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | 67.839 G | 143.900 G (+76.1 G: 106 new tests, 75.4 G, ten of them 3.6 to 10.8 G each, the pin's own sweeps of every thread and class) |
+
+No crate depends on `scx-threads`, so no other crate's tests and no difftest group change; no kernel op or case is touched, so there is no refused case and no built case of an op. Each new test against its pin twin (the same test of the pin's kernel test binary built at opt-level 2; the pin's empty run is 2.77 M, scx's 0.86 M); the heaviest, then the ratio of the rest:
+
+| Test | Pin | scx | Ratio |
+|---|---|---|---|
+| `catalogue_groove::every_class_makes_a_modelled_groove` | 10672 M | 10762 M | 1.01 |
+| `catalogue::every_offered_class_gives_its_limits` | 8621 M | 8664 M | 1.00 |
+| `catalogue::every_limits_file_through_the_catalogue` | 8329 M | 8028 M | 0.96 |
+| `catalogue_read::designations_are_read_one_way` | 9175 M | 7862 M | 0.86 |
+| `catalogue::grade_a_is_exactly_the_threads_with_class_limits` | 6012 M | 5603 M | 0.93 |
+| `catalogue::the_size_a_cylinder_takes` | 5040 M | 5067 M | 1.01 |
+| `catalogue::catalogue_every_row_every_column` (+ 11 `catalogue_rows` parts, 0.85 G) | 5154 M | 4467 M (+845 M) | 0.87 (1.03 with the parts) |
+| `catalogue::hostile_input` (+ `catalogue_read::hostile_text_is_never_read_long` 354 M) | 4948 M | 4184 M | 0.85 |
+| `properties::tap_drill_free_functions` | 3617 M | 3728 M | 1.03 |
+| `catalogue::an_items_facts_are_its_threads` | 3601 M | 3611 M | 1.00 |
+| `catalogue_read::designations_are_read_as_written` | 2752 M | 2801 M | 1.02 |
+| `catalogue::public_view_against_the_file` | 2372 M | 2161 M | 0.91 |
+| `catalogue::tap_drills_against_the_file` | 2402 M | 2024 M | 0.84 |
+| `catalogue::conversions_and_find_by_numbers` | 1859 M | 1816 M | 0.98 |
+| `catalogue::a_face_takes_a_thread_its_series_fits_to_it` | 707 M | 709 M | 1.00 |
+| `hose::sweep_calls_every_public_function` | 49.9 M | 49.7 M | 1.00 |
+
+Every other new test (86) is at or below 1.00x its twin; the catalogue's grooves and tapped-hole tests are 0.64x to 0.92x, the Pg, square and custom tests 0.01x to 0.37x (the pin's go through the catalogue). Four tests have no pin twin: `custom::a_v60_is_the_iso_metric_basic_profile`, `custom::the_flanks`, `pg::threads_all_has_the_ten_sizes`, `square::threads_all_has_the_22_sizes` (0.9 M, 0.9 M, 118 M and 118 M, each reading `threads-all.csv`). `catalogue_groove::the_default_tap_drill`: pin 39.7 M, scx 35.2 M (0.89x). The branch binary was measured again at the final tip (143.900 G); the library is unchanged since the table was taken.
+
+**Ledger.** 252 rows `ported` (156 of `threads/catalogue.rs`, 27 of `custom.rs`, 21 of `pg.rs`, 17 of `square.rs`, 42 of `tap_drills.rs`), 12 `not-needed` (Pg and square `Class`, `classes`, `limits`), each target one existing scx function as a bare path (rule R8). Where the pin's one function became typed pieces, the note says which: `Special::major_value` is `major_length` (`major_inches` for an inch item), `Special::pitch_value` is `pitch_length`, `custom_dimensions` is an arm of `Thread::dimensions`.
+
+**Open.**
+- The `SCXT` record: its layout and declaration (a thread spec as a record); `scx-threads` stays free of `scx-record`.
+- The link from a thread's groove to `scx_make::screw` (the catalogue gives the polygon; the screw sweep takes it).
+- The pin's cross-family `hostile` harness, if a shared one is wanted (each family's own hostile test stands in).

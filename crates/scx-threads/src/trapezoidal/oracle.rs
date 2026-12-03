@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! The trapezoidal family's rows of the database's file `all/limits-trapezoidal.csv`, for the oracle tests. (The Tr
-//! rows of `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! The trapezoidal family's rows of the database's file `all/limits-trapezoidal.csv`, for the oracle tests.
 //!
 //! Compiled for the tests only: what is here exists only because of how the database wrote its file (in what order it
 //! lists the threads, its ids, its note). A program that uses the library has no need of it.
 
-use super::{Class, ClassLimits, Pitch, Series, Source, Thread};
-use crate::error::{Sought, ThreadError};
-use crate::oracle::{Cell, Row};
+use super::{Class, ClassLimits, Pitch, Series, Source, Thread, crest_clearance_um};
+use crate::error::{Quantity, Sought, ThreadError};
+use crate::num::py_round;
+use crate::oracle::{Cell, Row, fill_catalogue_row};
 use crate::types::Side;
 
 /// The database's family id.
@@ -107,4 +107,90 @@ fn mm_column(name: &str) -> &'static str {
         "minor_max" => "minor_max_mm",
         _ => "minor_min_mm",
     }
+}
+
+/// The catalogue's group for the trapezoidal threads.
+pub const CATALOGUE_GROUP: &str = "3. Power transmission and motion threads";
+/// The catalogue's item for the trapezoidal threads.
+pub const CATALOGUE_ITEM: &str = "Trapezoidal (Tr)";
+
+/// The dimensions the catalogue gives a trapezoidal thread, millimetres, exactly as it writes them (each
+/// `round(value, 4)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)] // each field is named after the catalogue's column
+pub struct CatalogueDimensions {
+    /// `major_diameter_mm`: `round(d, 4)`.
+    pub major_diameter_mm: f64,
+    /// `pitch_mm`: `round(p, 5)`.
+    pub pitch_mm: f64,
+    /// `pitch_diameter_mm`: `round(d - 0.5 * p, 4)`.
+    pub pitch_diameter_mm: f64,
+    /// `minor_diameter_internal_mm`: `round(d - p, 4)`.
+    pub minor_diameter_internal_mm: f64,
+    /// `root_diameter_external_mm`: `round(d - p - 2 * ac, 4)`.
+    pub root_diameter_external_mm: f64,
+    /// `major_diameter_internal_mm`: `round(d + 2 * ac, 4)`.
+    pub major_diameter_internal_mm: f64,
+    /// `crest_clearance_mm`: `round(ac, 4)`.
+    pub crest_clearance_mm: f64,
+}
+
+/// The catalogue's dimensions of a thread, in the script's float steps: d and p the floats of the collection, ac
+/// the float `0.15`, `0.25`, `0.5` or `1.0`.
+pub fn catalogue_dimensions(t: Thread) -> crate::Result<CatalogueDimensions> {
+    let fail = || ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    };
+    let d = f64::from(t.diameter_mm());
+    let p = t.pitch().mm();
+    let ac = f64::from(crest_clearance_um(t.pitch())) / 1000.0;
+    let r4 = |x: f64| py_round(x, 4).ok_or_else(fail);
+    Ok(CatalogueDimensions {
+        major_diameter_mm: r4(d)?,
+        pitch_mm: py_round(p, 5).ok_or_else(fail)?,
+        pitch_diameter_mm: r4(d - 0.5 * p)?,
+        minor_diameter_internal_mm: r4(d - p)?,
+        root_diameter_external_mm: r4(d - p - 2.0 * ac)?,
+        major_diameter_internal_mm: r4(d + 2.0 * ac)?,
+        crest_clearance_mm: r4(ac)?,
+    })
+}
+
+/// The Tr rows of `catalogue/threads.csv`, in its order (by major diameter, then by pitch from the coarsest): the
+/// threads of ISO 2902's plan. Key: `item|designation`. Only the columns the rules give are filled; the evidence
+/// columns are the collection's.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for t in Series::Tr.threads() {
+        let c = catalogue_dimensions(t)?;
+        let designation = t.designation();
+        let mut r = Row::new(format!("{CATALOGUE_ITEM}|{designation}"));
+        r.push("group", Cell::text(CATALOGUE_GROUP));
+        r.push("item", Cell::text(CATALOGUE_ITEM));
+        r.push("designation", Cell::text(designation));
+        r.push("nominal", Cell::text(format!("{}", t.diameter_mm())));
+        r.push("major_diameter_mm", Cell::Number(c.major_diameter_mm));
+        r.push("pitch_mm", Cell::Number(c.pitch_mm));
+        r.push("pitch_diameter_mm", Cell::Number(c.pitch_diameter_mm));
+        r.push(
+            "minor_diameter_internal_mm",
+            Cell::Number(c.minor_diameter_internal_mm),
+        );
+        r.push(
+            "root_diameter_external_mm",
+            Cell::Number(c.root_diameter_external_mm),
+        );
+        r.push(
+            "major_diameter_internal_mm",
+            Cell::Number(c.major_diameter_internal_mm),
+        );
+        r.push("crest_clearance_mm", Cell::Number(c.crest_clearance_mm));
+        r.push("dimensions_from", Cell::text("formula"));
+        r.push("class_limits_in", Cell::text("limits-trapezoidal.csv"));
+        r.push("source_family", Cell::text(FAMILY_ID));
+        r.push("series", Cell::text(series_id(Series::Tr)));
+        fill_catalogue_row(&mut r, &[]);
+        rows.push(r);
+    }
+    Ok(rows)
 }
