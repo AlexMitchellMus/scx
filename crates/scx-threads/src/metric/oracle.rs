@@ -1,7 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The metric family's rows of the database's file `all/limits-metric.csv`, for the oracle
-//! tests. (The ISO metric and MJ rows of `catalogue/threads.csv` come with the catalogue, row
-//! `LP2-A6`.)
+//! tests. (Its rows of `catalogue/threads.csv` are here too.)
 //!
 //! Compiled for the tests only: what is here exists only because of how the database wrote its files (the
 //! order its collection holds the sizes in, its spelling of an MJ designation, its ids, the order it lists the
@@ -10,8 +9,13 @@
 use scx_num::units::Length;
 
 use super::iso965::{self, Position, Tolerance};
-use super::{Class, ClassLimits, ISO_COARSE_MAX, Profile, Series, Thread, class, mm_text};
-use crate::oracle::{Cell, Row};
+use super::{
+    Class, ClassLimits, ISO_COARSE_MAX, K_MINOR_EXTERNAL, K_MINOR_INTERNAL, K_MJ_MINOR_INTERNAL,
+    K_MJ_ROOT, K_PITCH, MJ_ROOT_RADIUS, Profile, Series, Thread, class, mm_text,
+};
+use crate::error::{Quantity, ThreadError};
+use crate::num::py_round;
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
 use crate::types::Side;
 
 /// The database's family id: `controlled_root` for MJ, `iso_metric_large` for M threads from 68 mm, else
@@ -308,4 +312,85 @@ pub fn limits_file_rows() -> Vec<Row> {
 /// The tolerance kinds of a table row as `all/tables-all.csv` writes their columns: `TD2 grade 4`, `Td grade 6`.
 pub fn column(t: Tolerance, grade: u8) -> String {
     format!("{} grade {grade}", t.symbol())
+}
+
+/// The catalogue's column `nominal`: the diameter, with a decimal comma for MJ.
+pub fn nominal(t: Thread) -> String {
+    match t.profile() {
+        Profile::M => mm_text(t.diameter_hundredths()),
+        Profile::Mj => comma(t.diameter_hundredths()),
+    }
+}
+
+/// The catalogue's group for the metric threads.
+pub const CATALOGUE_GROUP: &str = "1. Metric and unified fastener threads";
+
+/// The catalogue's items for the metric threads and the series each holds.
+pub const CATALOGUE_ITEMS: [(&str, &[Series]); 3] = [
+    ("ISO metric coarse (M)", &[Series::Coarse]),
+    ("ISO metric fine (M)", &[Series::Fine]),
+    ("MJ", &[Series::MjFastener, Series::MjScrew]),
+];
+
+fn r4(x: f64) -> crate::Result<f64> {
+    py_round(x, 4).ok_or(ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    })
+}
+
+/// The ISO metric and MJ rows of `catalogue/threads.csv`, in its order (item by item, each by major diameter and
+/// then from the coarsest pitch). Key: `item|designation`. The diameters are `round(D - k P, 4)`.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (item, series) in CATALOGUE_ITEMS {
+        let mut threads: Vec<Thread> = series.iter().flat_map(|s| s.threads()).collect();
+        threads.sort_by(|a, b| {
+            a.diameter_hundredths()
+                .cmp(&b.diameter_hundredths())
+                .then(b.pitch_hundredths().cmp(&a.pitch_hundredths()))
+        });
+        for t in threads {
+            let (d, p) = (t.diameter().mm(), t.pitch().mm());
+            let mj = t.profile() == Profile::Mj;
+            let (k_internal, k_root) = if mj {
+                (K_MJ_MINOR_INTERNAL, K_MJ_ROOT)
+            } else {
+                (K_MINOR_INTERNAL, K_MINOR_EXTERNAL)
+            };
+            let mut r = Row::new(format!("{item}|{}", designation(t)));
+            r.push("group", Cell::text(CATALOGUE_GROUP));
+            r.push("item", Cell::text(item));
+            r.push("designation", Cell::text(designation(t)));
+            r.push("nominal", Cell::text(nominal(t)));
+            r.push("major_diameter_mm", Cell::Number(d));
+            r.push("pitch_mm", Cell::Number(p));
+            r.push("tpi", Cell::Empty);
+            r.push("pitch_diameter_mm", Cell::Number(r4(d - K_PITCH * p)?));
+            r.push(
+                "minor_diameter_internal_mm",
+                Cell::Number(r4(d - k_internal * p)?),
+            );
+            r.push(
+                "root_diameter_external_mm",
+                Cell::Number(r4(d - k_root * p)?),
+            );
+            let (rmin, rmax) = if mj {
+                (
+                    Cell::Number(r4(MJ_ROOT_RADIUS.0 * p)?),
+                    Cell::Number(r4(MJ_ROOT_RADIUS.1 * p)?),
+                )
+            } else {
+                (Cell::Empty, Cell::Empty)
+            };
+            r.push("root_radius_external_min_mm", rmin);
+            r.push("root_radius_external_max_mm", rmax);
+            r.push("dimensions_from", Cell::text("formula"));
+            r.push("class_limits_in", Cell::text("limits-metric.csv"));
+            r.push("source_family", Cell::text(family_id(t)));
+            r.push("series", Cell::text(series_id(t.series())));
+            fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
+            rows.push(r);
+        }
+    }
+    Ok(rows)
 }

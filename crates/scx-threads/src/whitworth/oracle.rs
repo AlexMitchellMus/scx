@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! The Whitworth family's rows of the database's file `all/limits-whitworth.csv`, for the oracle tests. (The BSW,
-//! BSF and BA rows of `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! The Whitworth family's rows of the database's file `all/limits-whitworth.csv`, for the oracle tests.
 //!
 //! Built for the tests only: what is here exists only because of how the database wrote its files (its ids, the
 //! words of its notes). A program that uses the library has no need of it.
 
-use super::{ClassLimits, Misprint, Series, Thread};
-use crate::oracle::{Cell, Row};
+use super::{BA_RULE, ClassLimits, DEPTH_FACTOR, Misprint, Series, Thread, ThreadBasic};
+use crate::error::{Quantity, ThreadError};
+use crate::num::py_round;
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
 use crate::types::{Inches, Limits, Side};
 
 /// The database's family id (`family_id`, `source_family`): `whitworth` for BSW and BSF, `british_association`
@@ -137,4 +138,130 @@ fn mm_columns(l: &Limits) -> [(&'static str, Option<f64>); 6] {
         ("minor_max_mm", e),
         ("minor_min_mm", f),
     ]
+}
+
+/// The dimensions the catalogue gives a Whitworth or BA thread, in millimetres, exactly as it writes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogueDimensions {
+    /// `major_diameter_mm`.
+    pub major_diameter_mm: f64,
+    /// `pitch_mm`.
+    pub pitch_mm: f64,
+    /// `tpi` (BSW and BSF only).
+    pub tpi: Option<f64>,
+    /// `pitch_diameter_mm`.
+    pub pitch_diameter_mm: f64,
+    /// `minor_diameter_mm`.
+    pub minor_diameter_mm: f64,
+    /// `thread_depth_mm`.
+    pub thread_depth_mm: f64,
+}
+
+/// The catalogue's dimensions.
+///
+/// BSW and BSF: from the collection's major diameter `round(D * 25.4, 4)` and its pitch, which the collection
+/// stored as `round(25.4 / n, 6)`: h = 0.640327 p, `round(D - h, 4)`, `round(D - 2 * h, 4)`, `round(h, 4)`, and the
+/// pitch written `round(p, 5)`. These are the unrounded formula in millimetres, not the handbook's four-place inch
+/// values. BA: the library's two-figure pitch and diameter, `round(D - 0.6 * p, 4)`, `round(D - 1.2 * p, 4)`,
+/// `round(0.6 * p, 4)`.
+pub fn catalogue_dimensions(t: Thread) -> crate::Result<CatalogueDimensions> {
+    let fail = || ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    };
+    let r = |x: f64, n: u32| py_round(x, n).ok_or_else(fail);
+    if let (Some(d_in), Some(n)) = (t.diameter(), t.tpi()) {
+        let d = r(d_in.inches() * 25.4, 4)?;
+        let p = r(25.4 / n, 6)?;
+        let h = DEPTH_FACTOR * p;
+        Ok(CatalogueDimensions {
+            major_diameter_mm: r(d, 4)?,
+            pitch_mm: r(p, 5)?,
+            tpi: Some(n),
+            pitch_diameter_mm: r(d - h, 4)?,
+            minor_diameter_mm: r(d - 2.0 * h, 4)?,
+            thread_depth_mm: r(h, 4)?,
+        })
+    } else {
+        let ThreadBasic::Ba(ba) = t.basic()? else {
+            return Err(fail());
+        };
+        let (d, p) = (ba.basic.major.mm(), ba.basic.pitch.mm());
+        let k = BA_RULE.depth_factor;
+        Ok(CatalogueDimensions {
+            major_diameter_mm: r(d, 4)?,
+            pitch_mm: r(p, 5)?,
+            tpi: None,
+            pitch_diameter_mm: r(d - k * p, 4)?,
+            minor_diameter_mm: r(d - 1.2 * p, 4)?,
+            thread_depth_mm: r(k * p, 4)?,
+        })
+    }
+}
+
+/// The catalogue's group for the family.
+pub const CATALOGUE_GROUP: &str = "4. Speciality and legacy threads";
+
+/// The catalogue's items for the family and the series each holds.
+pub const CATALOGUE_ITEMS: [(&str, Series); 3] = [
+    ("Whitworth BSW", Series::Bsw),
+    ("Whitworth BSF", Series::Bsf),
+    ("BA", Series::Ba),
+];
+
+/// The catalogue's nominal size: `1-1/8 in` for BSW and BSF, the number for BA.
+pub fn nominal(t: Thread) -> String {
+    match t.series() {
+        Series::Ba => t.nominal(),
+        _ => format!("{} in", t.nominal()),
+    }
+}
+
+/// The catalogue's designation: `1-1/8 BSW`, `2BA` (the library's own).
+pub fn designation(t: Thread) -> String {
+    t.designation()
+}
+
+/// The BSW, BSF and BA rows of `catalogue/threads.csv`, in its order (item by item, each by major diameter and
+/// then by pitch from the coarsest). Key: `item|designation`.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (item, series) in CATALOGUE_ITEMS {
+        let mut threads: Vec<(Thread, CatalogueDimensions)> = Vec::new();
+        for t in series.threads() {
+            threads.push((t, catalogue_dimensions(t)?));
+        }
+        threads.sort_by(|a, b| {
+            a.1.major_diameter_mm
+                .total_cmp(&b.1.major_diameter_mm)
+                .then(b.1.pitch_mm.total_cmp(&a.1.pitch_mm))
+        });
+        for (t, c) in threads {
+            let designation = designation(t);
+            let mut r = Row::new(format!("{item}|{designation}"));
+            r.push("group", Cell::text(CATALOGUE_GROUP));
+            r.push("item", Cell::text(item));
+            r.push("designation", Cell::text(designation));
+            r.push("nominal", Cell::text(nominal(t)));
+            r.push("major_diameter_mm", Cell::Number(c.major_diameter_mm));
+            r.push("pitch_mm", Cell::Number(c.pitch_mm));
+            r.push("tpi", Cell::number(c.tpi));
+            r.push("pitch_diameter_mm", Cell::Number(c.pitch_diameter_mm));
+            r.push("minor_diameter_mm", Cell::Number(c.minor_diameter_mm));
+            r.push("thread_depth_mm", Cell::Number(c.thread_depth_mm));
+            r.push("dimensions_from", Cell::text("formula"));
+            r.push(
+                "class_limits_in",
+                Cell::text(if t.in_handbook_tables() {
+                    "limits-whitworth.csv"
+                } else {
+                    ""
+                }),
+            );
+            r.push("source_family", Cell::text(family_id(series)));
+            r.push("series", Cell::text(series_id(series)));
+            fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
+            rows.push(r);
+        }
+    }
+    Ok(rows)
 }

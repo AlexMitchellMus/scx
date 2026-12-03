@@ -266,7 +266,7 @@ fn producing_nothing_fails() {
 /// database (locked). A change to a copy fails here; a new copy of the database's files after its owner changes them
 /// updates this list in the same change. Only the files a test reads are copied; a family that reads another
 /// file adds its copy and its line here.
-const DATA_FILES: [(&str, usize, u64); 17] = [
+const DATA_FILES: [(&str, usize, u64); 20] = [
     ("all/limits-pipe-g.csv", 10789, 0x6ced4264e258cd34),
     ("all/limits-pipe-npt.csv", 39906, 0xc3700fe63451180a),
     ("all/limits-pipe-r.csv", 13528, 0xce2f03c44677cad1),
@@ -283,7 +283,10 @@ const DATA_FILES: [(&str, usize, u64); 17] = [
     ("all/rule-exceptions.csv", 134827, 0x469ee4eac7cd7990),
     ("all/rule-predictions.csv", 167752, 0x085733c1472520f9),
     ("all/tables-all.csv", 1019750, 0x2e7539ae62ad7b74),
+    ("all/tap-drills-iso.csv", 12628, 0x5bc90a4524e67b19),
+    ("all/tap-drills-unified.csv", 106381, 0x8e23036c7e7507ef),
     ("all/threads-all.csv", 1262556, 0xaee46ffbd6304423),
+    ("catalogue/threads.csv", 600046, 0xd1ad0210f2b9615b),
 ];
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -315,7 +318,7 @@ fn data_copies_are_unchanged() {
             Err(e) => bad.push(format!("{file}: cannot read: {e}")),
         }
     }
-    for sub in ["all"] {
+    for sub in ["all", "catalogue"] {
         for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
             let name = format!("{sub}/{}", entry.unwrap().file_name().to_string_lossy());
             if !DATA_FILES.iter().any(|(f, _, _)| *f == name) {

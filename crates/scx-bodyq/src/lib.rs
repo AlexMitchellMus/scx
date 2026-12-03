@@ -91,6 +91,10 @@
 //! **Hole spacing** (#23124). [`spacing`] reads round items' centres across their shared axis
 //! as a row or a bolt circle and gives the order, the gaps, the span, the pitch and the odd
 //! gaps; the app picks the items.
+//!
+//! **Rise in a column** (row `LP3-B`). [`face_rise`] reads how far a face rises along an axis
+//! inside a cylinder about it, and [`material_reentry`] where material comes back above a
+//! point after air: the pin's `face_rise`, Sampled.
 
 mod along;
 mod betti;
@@ -122,6 +126,7 @@ mod rays;
 mod reach;
 mod reads;
 mod recognize;
+mod rise;
 mod round_face;
 mod sheet_seam;
 mod shell_side;
@@ -184,6 +189,7 @@ pub use recognize::{
     Recognition, Slot, Stack, Stacks, Why, bores, hole_stacks, prism_equivalent, prism_section,
     prism_section_charged, stack_bores,
 };
+pub use rise::{Rise, face_rise, material_reentry};
 pub use round_face::{
     BESIDE, Band, End, Extent, GrowBlock, Inward, Met, Probe, RIDGE, SAME_SIZE, SLOPE_TIE,
     SeatFrame, beside_clear, extent, extent_in, far_end, grow_block, into_seat, past_end,

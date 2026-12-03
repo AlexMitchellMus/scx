@@ -1,13 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! The buttress family's rows of the database's file `all/limits-buttress.csv`, for the oracle tests. (The buttress
-//! rows of `catalogue/threads.csv` come with the catalogue, row `LP2-A6`.)
+//! The buttress family's rows of the database's file `all/limits-buttress.csv`, for the oracle tests. (Its rows of `catalogue/threads.csv` are here too.)
 //!
 //! Built for the tests only: what is here exists only because of how the database wrote its files (its ids, the
 //! words of its notes, a publisher's list it collected, the precision the collection stored a pitch with). A
 //! program that uses the library has no need of it.
 
-use super::{Class, ClassLimits, Series, TableValue, Thread, Tpi};
-use crate::oracle::{Cell, Row};
+use super::{
+    Class, ClassLimits, ENGAGEMENT_HEIGHT, EXTERNAL_MINOR_FACTOR, INTERNAL_MAJOR_FACTOR,
+    METRIC_INTERNAL_MINOR_FACTOR, METRIC_PITCH_DIAMETER_FACTOR, METRIC_ROOT_DEPTH, Series,
+    TableValue, Thread, Tpi,
+};
+use crate::error::{Quantity, ThreadError};
+use crate::num::py_round;
+use crate::oracle::{CATALOGUE_TAP_DRILL_COLUMNS, Cell, Row, fill_catalogue_row};
 use crate::types::{Inches, Limits, Side};
 
 /// The database's family id.
@@ -17,6 +22,8 @@ pub const FAMILY_ID: &str = "buttress";
 pub const PREFERRED_SERIES_ID: &str = "ansi_b1_9_preferred";
 /// The database's series id of the inch pairs it collected from a publisher's calculator ([`COLLECTED_INCH`]).
 pub const COLLECTED_SERIES_ID: &str = "ansi_b1_9_inch";
+/// The database's series id of the metric threads.
+pub const METRIC_SERIES_ID: &str = "din513_s";
 
 /// The inch pairs the collection took from one publisher's calculator ("Buttress thread calculator (ANSI
 /// B1.9-1973)", Amesweb, source 303 of the family; `add_gap_families.BUTT`), as (sixteenths of an inch, threads per
@@ -190,4 +197,124 @@ fn mm_columns(l: &Limits) -> [(&'static str, Option<f64>); 6] {
         ("minor_max_mm", e),
         ("minor_min_mm", f),
     ]
+}
+
+/// The number of decimals the collection stored the pitch in millimetres with (`fixlib.row`: `round(25.4 / tpi,
+/// 5)`; the metric pitches are whole or half millimetres). The catalogue's diameters are computed from that stored
+/// pitch.
+pub const CATALOGUE_PITCH_PLACES: u32 = 5;
+
+/// The dimensions the catalogue gives a buttress thread, in millimetres, exactly as it writes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogueDimensions {
+    /// `major_diameter_mm`: `round(D * 25.4, 4)`, or the metric diameter.
+    pub major_diameter_mm: f64,
+    /// `pitch_mm`: the stored pitch.
+    pub pitch_mm: f64,
+    /// `tpi` (inch threads only).
+    pub tpi: Option<f64>,
+    /// `pitch_diameter_mm`: `round(d - 0.6 p, 4)` (inch), `round(d - 0.75 P, 4)` (metric).
+    pub pitch_diameter_mm: f64,
+    /// `minor_diameter_internal_mm`: `round(d - 1.2 p, 4)`, `round(d - 1.5 P, 4)`.
+    pub minor_diameter_internal_mm: f64,
+    /// `root_diameter_external_mm`: `round(d - 1.32542 p, 4)`, `round(d - 2 * 0.86777 * P, 4)`.
+    pub root_diameter_external_mm: f64,
+    /// `major_diameter_internal_mm`: `round(d + 0.12542 p, 4)` (inch threads only).
+    pub major_diameter_internal_mm: Option<f64>,
+}
+
+/// The catalogue's dimensions of a buttress thread, worked in millimetres from the stored diameter and pitch, in
+/// the scripts' order.
+pub fn catalogue_dimensions(t: Thread) -> crate::Result<CatalogueDimensions> {
+    let fail = || ThreadError::Arithmetic {
+        what: Quantity::CatalogueDimension,
+    };
+    let r = |x: f64, n: u32| py_round(x, n).ok_or_else(fail);
+    if let (Some(tpi), Some(inch)) = (t.tpi(), t.inch_diameter()) {
+        let n = tpi.value();
+        let d = r(inch.inches() * 25.4, 4)?;
+        let p = r(25.4 / n, CATALOGUE_PITCH_PLACES)?;
+        Ok(CatalogueDimensions {
+            major_diameter_mm: d,
+            pitch_mm: p,
+            tpi: Some(n),
+            pitch_diameter_mm: r(d - ENGAGEMENT_HEIGHT * p, 4)?,
+            minor_diameter_internal_mm: r(d - 1.2 * p, 4)?,
+            root_diameter_external_mm: r(d - EXTERNAL_MINOR_FACTOR * p, 4)?,
+            major_diameter_internal_mm: Some(r(d + INTERNAL_MAJOR_FACTOR * p, 4)?),
+        })
+    } else {
+        let d = t.metric_diameter().ok_or_else(fail)?.mm();
+        let p = t.metric_pitch().ok_or_else(fail)?.mm();
+        Ok(CatalogueDimensions {
+            major_diameter_mm: d,
+            pitch_mm: p,
+            tpi: None,
+            pitch_diameter_mm: r(d - METRIC_PITCH_DIAMETER_FACTOR * p, 4)?,
+            minor_diameter_internal_mm: r(d - METRIC_INTERNAL_MINOR_FACTOR * p, 4)?,
+            root_diameter_external_mm: r(d - 2.0 * METRIC_ROOT_DEPTH * p, 4)?,
+            major_diameter_internal_mm: None,
+        })
+    }
+}
+
+/// The catalogue's group for the buttress threads.
+pub const CATALOGUE_GROUP: &str = "3. Power transmission and motion threads";
+
+/// The catalogue's items, in its order, with the series each holds.
+pub const CATALOGUE_ITEMS: [(&str, Series); 2] = [
+    ("Buttress, metric (DIN 513)", Series::Metric),
+    ("Buttress, inch (ANSI B1.9)", Series::Inch),
+];
+
+/// The buttress rows of `catalogue/threads.csv`, in its order (by item, each by major diameter and then by pitch
+/// from the coarsest). Key: `item|designation`.
+pub fn catalogue_rows() -> crate::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (item, series) in CATALOGUE_ITEMS {
+        let mut threads: Vec<(Thread, CatalogueDimensions)> = Vec::new();
+        for t in series.threads() {
+            threads.push((t, catalogue_dimensions(t)?));
+        }
+        threads.sort_by(|a, b| {
+            a.1.major_diameter_mm
+                .total_cmp(&b.1.major_diameter_mm)
+                .then(b.1.pitch_mm.total_cmp(&a.1.pitch_mm))
+        });
+        let (series_id, limits_file) = match series {
+            Series::Inch => (PREFERRED_SERIES_ID, Cell::text("limits-buttress.csv")),
+            Series::Metric => (METRIC_SERIES_ID, Cell::Empty),
+        };
+        for (t, c) in threads {
+            let designation = t.designation();
+            let mut r = Row::new(format!("{item}|{designation}"));
+            r.push("group", Cell::text(CATALOGUE_GROUP));
+            r.push("item", Cell::text(item));
+            r.push("designation", Cell::text(designation));
+            r.push("nominal", Cell::text(t.nominal()));
+            r.push("major_diameter_mm", Cell::Number(c.major_diameter_mm));
+            r.push("pitch_mm", Cell::Number(c.pitch_mm));
+            r.push("tpi", Cell::number(c.tpi));
+            r.push("pitch_diameter_mm", Cell::Number(c.pitch_diameter_mm));
+            r.push(
+                "minor_diameter_internal_mm",
+                Cell::Number(c.minor_diameter_internal_mm),
+            );
+            r.push(
+                "root_diameter_external_mm",
+                Cell::Number(c.root_diameter_external_mm),
+            );
+            r.push(
+                "major_diameter_internal_mm",
+                Cell::number(c.major_diameter_internal_mm),
+            );
+            r.push("dimensions_from", Cell::text("formula"));
+            r.push("class_limits_in", limits_file.clone());
+            r.push("source_family", Cell::text(FAMILY_ID));
+            r.push("series", Cell::text(series_id));
+            fill_catalogue_row(&mut r, &CATALOGUE_TAP_DRILL_COLUMNS);
+            rows.push(r);
+        }
+    }
+    Ok(rows)
 }

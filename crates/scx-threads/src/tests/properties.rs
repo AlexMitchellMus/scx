@@ -7,12 +7,14 @@
 //! look only at what the rows do not reach.
 
 use scx_num::fmath;
+use scx_num::units::Length;
 
 use std::collections::BTreeSet;
 
 use crate::hose;
 use crate::pipe;
 use crate::sti;
+use crate::tap_drills;
 use crate::types::{Inches, Limits, Side};
 use crate::unified;
 use crate::unj;
@@ -461,4 +463,251 @@ fn hose_beyond_the_tables() {
     }
     assert!(refused > 0);
     r.finish("hose beyond the tables");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tap drills
+// ---------------------------------------------------------------------------------------------------------------
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+#[test]
+fn tap_drills_every_thread_and_class() {
+    let mut r = Report::default();
+    let mut drills = 0;
+    for s in tap_drills::Series::ALL {
+        for t in s.threads() {
+            let ctx = format!("{} {}", s.name(), t.designation());
+            let numbers = match t.of() {
+                tap_drills::Of::Metric(m) => tap_drills::Numbers::Metric {
+                    diameter: m.diameter(),
+                    pitch: m.pitch(),
+                },
+                tap_drills::Of::Unified(u) => tap_drills::Numbers::Inch {
+                    nominal: u.diameter(),
+                    tpi: u.tpi(),
+                },
+                tap_drills::Of::Pipe(p) => tap_drills::Numbers::Inch {
+                    nominal: p.size().inches(),
+                    tpi: p.tpi(),
+                },
+            };
+            r.check(tap_drills::find(s, numbers) == Ok(t), || {
+                format!("{ctx}: find")
+            });
+            r.check(tap_drills::Thread::new(s, t.of()) == Some(t), || {
+                format!("{ctx}: new")
+            });
+            let b = t.basic().unwrap();
+            for c in t.classes() {
+                let ds = t.drills(c).unwrap();
+                r.check(!ds.is_empty(), || format!("{ctx} {c}: no drill"));
+                for w in ds.windows(2) {
+                    r.check(w[0].diameter.value() < w[1].diameter.value(), || {
+                        format!("{ctx} {c}: drills not smallest first")
+                    });
+                }
+                for d in &ds {
+                    drills += 1;
+                    let dia = d.diameter.value();
+                    let cc = format!("{ctx} {c} drill {dia}");
+                    // A tap drill is smaller than the thread's major diameter and leaves some thread.
+                    r.check(dia > 0.0 && dia < b.major.value(), || {
+                        format!("{cc}: not below the major {}", b.major.value())
+                    });
+                    if let Some(pc) = d.percent_of_thread {
+                        r.check(pc > 0 && pc <= 100, || {
+                            format!("{cc}: percent of thread {pc}")
+                        });
+                    }
+                    if let Some(h) = d.probable {
+                        r.check(h.oversize.inches() > 0.0 && h.hole.inches() > dia, || {
+                            format!("{cc}: oversize {:?} hole {:?}", h.oversize, h.hole)
+                        });
+                        // The hole in millimetres and in inches agree within half a unit of the fourth place.
+                        r.check(
+                            (h.hole_mm.mm() - h.hole.inches() * 25.4).abs() <= 5e-5 + 1e-12,
+                            || {
+                                format!(
+                                    "{cc}: hole {} mm vs {} in",
+                                    h.hole_mm.mm(),
+                                    h.hole.inches()
+                                )
+                            },
+                        );
+                    }
+                    // Millimetres and inches of one value agree within half a unit of the fourth place.
+                    let in_mm = match d.diameter {
+                        tap_drills::Measured::Inches(i) => i.inches() * 25.4,
+                        tap_drills::Measured::Millimetres(l) => l.mm(),
+                    };
+                    r.check((d.diameter_mm.mm() - in_mm).abs() <= 5e-5 + 1e-12, || {
+                        format!("{cc}: {} mm vs {in_mm}", d.diameter_mm.mm())
+                    });
+                }
+            }
+        }
+    }
+    eprintln!("tap drills: {drills} drills, {} checks", r.checked);
+    r.finish("tap drills");
+}
+
+#[test]
+fn tap_drill_free_functions() {
+    let mut r = Report::default();
+    let mut points = 0;
+    // iso_metric_drill: D - P', P' the pitch, rounded to 0.1 mm from 0.5 mm up (ISO 2306 clause 3): the drill
+    // is below the diameter, within 0.05 mm of D - P, and moves with the diameter one for one.
+    for ph in (20..=800).step_by(5) {
+        let p = f64::from(ph) / 100.0;
+        let mut last: Option<(f64, f64)> = None;
+        for dh in (100..=60000).step_by(7) {
+            let d = f64::from(dh) / 100.0;
+            let Ok(x) = tap_drills::iso_metric_drill(mm(d), mm(p)) else {
+                continue;
+            };
+            let x = x.mm();
+            points += 1;
+            let ctx = format!("iso_metric_drill({d}, {p})");
+            r.check(x > 0.0 && x < d, || format!("{ctx} = {x}"));
+            r.check((x - (d - p)).abs() <= 0.05 + 1e-9, || {
+                format!("{ctx} = {x}, not within 0.05 of D - P")
+            });
+            if let Some((d0, x0)) = last {
+                r.check(((x - x0) - (d - d0)).abs() < 1e-9, || {
+                    format!("{ctx}: {x0} at {d0} -> {x}")
+                });
+            }
+            last = Some((d, x));
+        }
+    }
+    // percent_of_thread: (D - hole) / (1.299038 P), so it falls as the hole grows and is 100 at D - 1.299038 P.
+    for &p in &[0.0125, 0.05, 0.1, 0.25, 1.0, 2.5] {
+        for &major in &[0.1, 0.5, 2.0, 10.0, 100.0] {
+            let full = major - tap_drills::FULL_THREAD * p;
+            if full > 0.0 {
+                let v = tap_drills::percent_of_thread(mm(major), mm(full), mm(p)).unwrap();
+                r.check((v - 100.0).abs() < 1e-6, || {
+                    format!("percent_of_thread({major}, {full}, {p}) = {v}")
+                });
+            }
+            let mut last = f64::INFINITY;
+            for i in 1..200 {
+                let hole = major * f64::from(i) / 200.0;
+                let Ok(v) = tap_drills::percent_of_thread(mm(major), mm(hole), mm(p)) else {
+                    continue;
+                };
+                points += 1;
+                r.check(
+                    v.is_finite() && v > 0.0 && v <= 100.0 + 1e-9 && v < last,
+                    || format!("percent_of_thread({major}, {hole}, {p}) = {v} after {last}"),
+                );
+                last = v;
+            }
+        }
+    }
+    // probable_oversize and probable_hole: a larger drill never has a smaller oversize (the handbook's table of
+    // oversizes rises with the drill), and the hole is the drill plus the oversize.
+    let mut last: Option<(f64, f64)> = None;
+    for i in 1..=12000 {
+        let drill = f64::from(i) / 10000.0;
+        let o = tap_drills::probable_oversize(inch(drill)).unwrap();
+        let h = tap_drills::probable_hole(inch(drill)).unwrap();
+        points += 1;
+        match (o, h) {
+            (Some(o), Some(h)) => {
+                let (o, h) = (o.inches(), h.inches());
+                r.check(o > 0.0 && (h - (drill + o)).abs() <= 5e-5 + 1e-12, || {
+                    format!("probable_hole({drill}) = {h}, oversize {o}")
+                });
+                if let Some((d0, o0)) = last {
+                    r.check(o >= o0, || {
+                        format!("probable_oversize: {o0} at {d0} > {o} at {drill}")
+                    });
+                }
+                last = Some((drill, o));
+            }
+            // None above the table's last step and below the smallest drill of the handbook's tables (L2).
+            (None, None) => r.check(drill > 1.0625 || drill < 0.0465, || {
+                format!("probable_oversize({drill}) is None")
+            }),
+            _ => r.check(false, || {
+                format!("probable_hole and probable_oversize disagree at {drill}")
+            }),
+        }
+    }
+    r.check(
+        tap_drills::probable_oversize(inch(0.0465))
+            .unwrap()
+            .is_some(),
+        || "probable_oversize(0.0465) is None".to_string(),
+    );
+    // The review's calls (L1, L2): a pitch below a hundredth is no pitch of 0, and absurd magnitudes are refused.
+    for p in [1e-10, 5e-10] {
+        let got = tap_drills::iso_metric_drill(mm(10.0), mm(p));
+        r.check(got.is_err(), || {
+            format!("iso_metric_drill(10, {p}) is {got:?}")
+        });
+    }
+    for (major, hole, p) in [(10.0, 1e-9, 1.5), (10.0, 9.0, 1e-9), (1e-12, 5e-13, 1e-6)] {
+        let got = tap_drills::percent_of_thread(mm(major), mm(hole), mm(p));
+        r.check(got.is_err(), || {
+            format!("percent_of_thread({major}, {hole}, {p}) is {got:?}")
+        });
+    }
+    r.check(
+        tap_drills::probable_oversize(inch(1e-9)) == Ok(None),
+        || "probable_oversize(1e-9) is not None".to_string(),
+    );
+    eprintln!("tap drill free function points: {points}");
+    r.finish("tap drill free functions");
+}
+
+/// Every ISO 2306 drill is the rule's drill for its thread, and every handbook drill's percentage is the
+/// percentage of thread its diameter leaves (to a whole number, half up) unless the cell is kept as printed.
+#[test]
+fn tap_drills_follow_their_rules() {
+    let mut r = Report::default();
+    for s in tap_drills::Series::ALL {
+        for t in s.threads() {
+            let b = t.basic().unwrap();
+            for c in t.classes() {
+                for d in t.drills(c).unwrap() {
+                    let ctx = format!(
+                        "{} {} {c} drill {}",
+                        s.name(),
+                        t.designation(),
+                        d.diameter.value()
+                    );
+                    if let tap_drills::Of::Metric(m) = t.of() {
+                        let rule = tap_drills::iso_metric_drill(m.diameter(), m.pitch()).unwrap();
+                        r.check(
+                            d.diameter_mm == rule || !d.kept_as_printed.is_empty(),
+                            || format!("{ctx}: rule gives {rule:?}"),
+                        );
+                    }
+                    if let (Some(pc), tap_drills::Measured::Inches(drill)) =
+                        (d.percent_of_thread, d.diameter)
+                    {
+                        let v = tap_drills::percent_of_thread(
+                            Inches::new(b.major.value()),
+                            drill,
+                            Inches::new(b.pitch.value()),
+                        )
+                        .unwrap();
+                        let kept = d
+                            .kept_as_printed
+                            .iter()
+                            .any(|k| k.quantity() == tap_drills::Quantity::PercentOfThread);
+                        r.check(kept || (v + 0.5).floor() as i64 == pc, || {
+                            format!("{ctx}: percent {pc}, rule {v}")
+                        });
+                    }
+                }
+            }
+        }
+    }
+    r.finish("tap drill rules");
 }
