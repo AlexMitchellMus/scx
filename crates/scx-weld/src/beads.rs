@@ -203,8 +203,8 @@ impl core::fmt::Display for BeadsError {
             Self::NoPart { joint, part } => {
                 write!(f, "joint {joint} names part {part}, which is not given")
             }
-            Self::TwiceListed { part, edge } => {
-                write!(f, "{edge:?} of part {part} is picked twice")
+            Self::TwiceListed { part, .. } => {
+                write!(f, "an edge of part {part} is picked twice")
             }
             Self::Joints(all) => {
                 write!(f, "{} joint(s) have no bead:", all.len())?;
@@ -215,8 +215,11 @@ impl core::fmt::Display for BeadsError {
             }
             Self::Corner { at, joints } => write!(
                 f,
-                "beads on joints {joints:?} meet at ({}, {}, {}); their corner is not built",
-                at.x, at.y, at.z
+                "{} beads meet at ({}, {}, {}); their corner is not built",
+                joints.len(),
+                at.x,
+                at.y,
+                at.z
             ),
             Self::Stopped => write!(f, "stopped"),
         }

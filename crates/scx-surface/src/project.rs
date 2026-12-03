@@ -137,7 +137,7 @@ impl fmt::Display for ProjectError {
         match self {
             Self::NeedsFitter { curve, surface } => write!(
                 f,
-                "projecting a {curve:?} curve onto a {surface:?} surface has no closed form; \
+                "projecting a {curve} onto a {surface} has no closed form; \
                  it needs the fitter"
             ),
             Self::Along => f.write_str("the projection direction runs along the surface"),

@@ -200,36 +200,46 @@ const fn stitch_kind(e: &StitchError) -> ErrorKind {
     }
 }
 
+impl fmt::Display for DefectCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Finish(c) => write!(f, "a sheet's draft did not finish: {c}"),
+            Self::Full => f.write_str("a table ran out of ids"),
+            Self::Absent => f.write_str("a source record is missing an entity it names"),
+            Self::FaceLost { .. } => f.write_str("a result face of the stitch is lost for a sheet"),
+        }
+    }
+}
+
 impl fmt::Display for OffsetSheetsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoFaces => f.write_str("no face to offset"),
             Self::NotAim { aim } => write!(f, "the aim {aim} is not finite and above zero"),
             Self::Faces(_) => f.write_str("a face has no offset surface"),
-            Self::NeedsEdgeCurves { face, route } => write!(
+            Self::NeedsEdgeCurves { route, .. } => write!(
                 f,
-                "face {face:?}: its offset is a {route:?} surface, whose edges need a curve on \
-                 the surface"
+                "a face's offset is a {} surface, whose edges need a curve on the surface",
+                route.name()
             ),
-            Self::Edge { face, edge, why } => match why {
-                EdgeImage::Kind { kind } => write!(
-                    f,
-                    "face {face:?}, edge {edge:?}: a {kind} has no closed-form image"
-                ),
+            Self::Edge { why, .. } => match why {
+                EdgeImage::Kind { kind } => {
+                    write!(f, "an edge of a face: a {kind} has no closed-form image")
+                }
                 EdgeImage::Off { surface, curve } => write!(
                     f,
-                    "face {face:?}, edge {edge:?}: the offset of a {curve} on a {surface} is not \
+                    "an edge of a face: the offset of a {curve} on a {surface} is not \
                      a line or circle"
                 ),
                 EdgeImage::NoPcurve => {
-                    write!(f, "face {face:?}, edge {edge:?}: no pcurve to carry")
+                    write!(f, "an edge of a face: no pcurve to carry")
                 }
             },
-            Self::Pcurves { face, .. } => {
-                write!(f, "face {face:?}: no exact pcurves on the offset surface")
+            Self::Pcurves { .. } => {
+                write!(f, "a face has no exact pcurves on the offset surface")
             }
             Self::Stitch(_) => f.write_str("the offset faces could not be stitched"),
-            Self::Defect(c) => write!(f, "offset_sheets defect: {c:?}"),
+            Self::Defect(c) => write!(f, "offset_sheets defect: {c}"),
         }
     }
 }

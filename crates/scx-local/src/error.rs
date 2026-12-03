@@ -320,18 +320,15 @@ impl fmt::Display for LocalError {
                 )
             }
             Self::Refused(LocalRefusal::Dome(r)) => write!(f, "dome refused: {r}"),
-            Self::Refused(LocalRefusal::Replace(r)) => write!(f, "replace refused: {r:?}"),
-            Self::Refused(LocalRefusal::Delete(r)) => write!(f, "delete refused: {r:?}"),
-            Self::Refused(LocalRefusal::Extend(r)) => write!(f, "extend refused: {r:?}"),
-            Self::Refused(LocalRefusal::Draft(r)) => write!(f, "draft refused: {r:?}"),
-            Self::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend { faces })) => {
-                write!(
-                    f,
-                    "the move would tear faces tangent to the curved faces {faces:?}: remove the \
-                     fillets first, or move with reblend"
-                )
-            }
-            Self::Refused(LocalRefusal::Move(r)) => write!(f, "move refused: {r:?}"),
+            Self::Refused(LocalRefusal::Replace(r)) => write!(f, "replace refused: {r}"),
+            Self::Refused(LocalRefusal::Delete(r)) => write!(f, "delete refused: {r}"),
+            Self::Refused(LocalRefusal::Extend(r)) => write!(f, "extend refused: {r}"),
+            Self::Refused(LocalRefusal::Draft(r)) => write!(f, "draft refused: {r}"),
+            Self::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend { .. })) => f.write_str(
+                "the move would tear faces tangent to the curved faces: remove the \
+                     fillets first, or move with reblend",
+            ),
+            Self::Refused(LocalRefusal::Move(r)) => write!(f, "move refused: {r}"),
             Self::Refused(LocalRefusal::Net(NetRefusal::Edit(e))) => {
                 write!(f, "net edit refused: {e}")
             }
@@ -341,19 +338,290 @@ impl fmt::Display for LocalError {
                     "the outline's star shape was not decided on edge {edge} within {limit} subdivisions"
                 )
             }
-            Self::Unsupported(LocalCause::Dome(u)) => write!(f, "dome not supported: {u:?}"),
+            Self::Unsupported(LocalCause::Dome(u)) => write!(f, "dome not supported: {u}"),
             Self::Unsupported(LocalCause::Replace(u)) => {
-                write!(f, "replace not supported: {u:?}")
+                write!(f, "replace not supported: {u}")
             }
-            Self::Unsupported(LocalCause::Move(u)) => write!(f, "move not supported: {u:?}"),
+            Self::Unsupported(LocalCause::Move(u)) => write!(f, "move not supported: {u}"),
             Self::Unsupported(LocalCause::Net(u)) => write!(f, "net edit not supported: {u}"),
-            Self::Unsupported(LocalCause::Draft(u)) => write!(f, "draft not supported: {u:?}"),
-            Self::Unsupported(LocalCause::Delete(u)) => write!(f, "delete not supported: {u:?}"),
-            Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u:?}"),
-            Self::Defect(d) => write!(f, "defect: {d:?}"),
+            Self::Unsupported(LocalCause::Draft(u)) => write!(f, "draft not supported: {u}"),
+            Self::Unsupported(LocalCause::Delete(u)) => write!(f, "delete not supported: {u}"),
+            Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u}"),
+            Self::Defect(d) => write!(f, "defect: {d}"),
             Self::Stopped => f.write_str("stopped"),
         }
     }
 }
 
 impl core::error::Error for LocalError {}
+
+impl fmt::Display for LocalDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full(e) => write!(f, "{e}"),
+            Self::Absent(e) => write!(f, "{e}"),
+            Self::Make(e) => write!(f, "the natural boundary could not be made: {e}"),
+            Self::Boundary => f.write_str("the made boundary is not one face of one loop"),
+            Self::Finish(c) => write!(f, "the result did not finish: {c}"),
+            Self::Curve(e) => write!(f, "a curve was refused: {e}"),
+            Self::Surface(e) => write!(f, "a surface query was refused: {e}"),
+            Self::Pcurves(e) => write!(f, "a face's pcurves could not be written: {e}"),
+            Self::NoBox => f.write_str("the body has no box"),
+            Self::Dome(d) => write!(f, "a part of the dome failed: {d}"),
+            Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
+            Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
+            Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
+        }
+    }
+}
+
+impl fmt::Display for DomeUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Inward => f.write_str("a dome cut into the body is not made"),
+            Self::EdgeCurve { .. } => {
+                f.write_str("an outline edge's curve has no exact NURBS form here")
+            }
+            Self::Unproven { limit, .. } => write!(
+                f,
+                "the outline's star shape was not decided on an edge within {limit} subdivisions"
+            ),
+        }
+    }
+}
+
+impl fmt::Display for DomeDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => f.write_str("an entity the dome just read or made is not in the draft"),
+            Self::Nurbs(e) => write!(f, "the dome's curve failed: {e}"),
+            Self::Surface(e) => write!(f, "the dome's surface failed: {e}"),
+            Self::Lineage(e) => write!(f, "the dome's lineage was refused: {e}"),
+            Self::Orientation => f.write_str("the outline runs clockwise about the outward normal"),
+        }
+    }
+}
+
+impl fmt::Display for MoveRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFinite => f.write_str("the motion is not finite"),
+            Self::NoMaterialSide { .. } => f.write_str("a face has solid on both sides or neither"),
+            Self::OffsetCollapses { at, .. } => {
+                write!(f, "a face's offset collapses at a distance of {at}")
+            }
+            Self::OffsetFolds { radius, .. } => {
+                write!(f, "a face's offset folds at a radius of {radius}")
+            }
+            Self::OffsetOverflow { .. } => f.write_str("a face's offset overflows"),
+            Self::TouchesBlend { .. } => {
+                f.write_str("the move would tear faces tangent to a blend")
+            }
+        }
+    }
+}
+
+impl fmt::Display for MoveUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NurbsOffset { .. } => {
+                "a procedural face, or a NURBS face with no bounded box, has no offset here"
+            }
+            Self::OffsetFit { .. } => "a NURBS face's offset could not be fitted",
+            Self::OffsetUnproven { .. } => {
+                "a NURBS face's offset is not proved within the tolerance"
+            }
+            Self::SpindleOffset { .. } => "a face's offset would be a spindle torus",
+            Self::TangencyUndecided { .. } => {
+                "the budget ran out before a tangent edge was decided"
+            }
+        })
+    }
+}
+
+impl fmt::Display for DeleteRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PatchIntersectsFace { .. } => {
+                "a retained face meets the surface the heal extends"
+            }
+            Self::PatchEnclosesFace { .. } => {
+                "a retained face lies inside the material the heal adds"
+            }
+            Self::GapDoesNotClose { .. } => "the faces' gap does not close by its neighbours alone",
+            Self::NoNeighbours => "the faces share an edge with no face left",
+            Self::RepeatedFace { .. } => "a face is named twice",
+            Self::IncompleteChain { .. } => {
+                "the faces are rounds of a tangent chain that runs on into a round left in the body"
+            }
+            Self::InsufficientReach { .. } => {
+                "the reach given a ring's supports does not close its gap"
+            }
+            Self::BadReach { .. } => "a reach is not a length of zero or more",
+        })
+    }
+}
+
+impl fmt::Display for DeleteUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeighbourCount { count, .. } => {
+                write!(
+                    f,
+                    "the gap runs over {count} neighbours, which this build does not heal"
+                )
+            }
+            Self::MixedLoops { .. } => {
+                f.write_str("a piece has several cycles and not all are whole hole loops")
+            }
+            Self::RepeatedNeighbour { .. } => {
+                f.write_str("a neighbour comes twice round one cycle")
+            }
+            Self::Junction { .. } => {
+                f.write_str("a junction of the gap has other than one spoke between its runs")
+            }
+            Self::Pinched { .. } => {
+                f.write_str("two gap uses start at one vertex, or a chain does not close")
+            }
+            Self::Surface { .. } => {
+                f.write_str("a collapsing neighbour is not on a plane, cylinder or cone")
+            }
+            Self::LoopSense { .. } => f.write_str("a hole loop's sense does not show"),
+            Self::MeetsOtherFaces { .. } => {
+                f.write_str("faces outside the gap meet the closing patch's box")
+            }
+            Self::Ambiguous { .. } => {
+                f.write_str("both pairs of opposite neighbours close the gap")
+            }
+            Self::Interacting { .. } => {
+                f.write_str("two pieces share a junction, a spoke or a loop")
+            }
+            Self::TangentMeet { .. } => f.write_str("the new edge's surfaces meet tangent"),
+            Self::NonManifold { .. } => {
+                f.write_str("an edge has a number of fins this build does not handle")
+            }
+            Self::Reach { .. } => {
+                f.write_str("a reach is given a face whose growth this closure does not measure")
+            }
+        }
+    }
+}
+
+impl fmt::Display for DraftRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AngleOutOfRange => "the draft angle is not finite or not under a quarter turn",
+            Self::NoMaterialSide { .. } => "a face has solid on both sides or neither",
+            Self::NotPlaneOrCone { .. } => "a face is not a plane, cylinder or cone",
+            Self::PlaneAcrossPull { .. } => "a planar face does not hold the pull",
+            Self::PullInNeutralPlane { .. } => "the pull direction lies in the neutral plane",
+            Self::PlaneParallelToNeutral { .. } => {
+                "a planar face is parallel to the neutral plane, or its hinge is not proved"
+            }
+            Self::HingeAlongPull { .. } => {
+                "the hinge lies along the pull, so the face leans to neither side"
+            }
+            Self::AngleTooSteep { .. } => "the draft angle is steeper than a face's hinge allows",
+            Self::AxisNotAlongPull { .. } => "an axis is not along the pull",
+            Self::AxisInNeutralPlane { .. } => "an axis lies in the neutral plane",
+            Self::NeutralPlanePastApex { .. } => {
+                "the neutral plane meets a cone's axis at or past its apex"
+            }
+            Self::ConeCloses { .. } => "a drafted cone's half-angle reaches a quarter turn",
+            Self::BreaksThrough { .. } => {
+                "a drafted face's new surface meets another face it shares no vertex with"
+            }
+        })
+    }
+}
+
+impl fmt::Display for DraftUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAnalytic { .. } => {
+                f.write_str("a drafted face is not analytic, or a face it may cross is procedural")
+            }
+            Self::Section { cause, .. } => {
+                write!(f, "the section with a NURBS face is not made: {cause}")
+            }
+            Self::EdgeCut { .. } => f.write_str(
+                "the section across an edge is a NURBS curve on a NURBS surface both ways",
+            ),
+            Self::NoClosedForm { .. } => f.write_str(
+                "the intersection of a drafted face and another has no closed form here",
+            ),
+            Self::Coincident { .. } => f.write_str(
+                "a drafted face's new surface is the other face's surface where their boxes meet",
+            ),
+            Self::Roof { .. } => {
+                f.write_str("the roof the drafted sides of a prism make failed its check")
+            }
+        }
+    }
+}
+
+impl fmt::Display for ExtendRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoEdges => "no edge was named",
+            Self::NoEdge(_) => "the body has no such edge",
+            Self::Repeated(_) => "an edge is named twice",
+            Self::NotBoundary(_) => "an edge is not a boundary edge of the sheet",
+            Self::NotPositive => "the distance is not positive",
+            Self::BelowResolution => "the distance is below the resolution",
+            Self::PastCentre(_) => "an arc would shrink to its centre or past it",
+            Self::Wraps(_) => "the face would wrap round its surface onto itself",
+            Self::NeverMeets(_) => {
+                "a neighbour never meets the moved edge's wall within the work box"
+            }
+            Self::WallsDisagree(_) => {
+                "the walls the picked edges move to do not meet on the seam at a vertex"
+            }
+            Self::Flips(_) => "an edge's moved ends meet or cross",
+            Self::Crosses(_) => "a face's grown loops cross or touch",
+        })
+    }
+}
+
+impl fmt::Display for ExtendUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Surface(_) => "a NURBS or procedural face has no distance across it in closed form",
+            Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
+            Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
+            Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
+            Self::Unchecked(_) => "a planar face has an edge other than a line or an arc, so its loops are not checked",
+        })
+    }
+}
+
+impl fmt::Display for ReplaceRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Repeated { .. } => "a face is named twice",
+            Self::ConePastApex { .. } => "a vertex of a face would lie at or past its new cone's apex",
+            Self::SeamOpens { .. } => "a face has a seam and its new surface does not close around it",
+            Self::ClosesBand { .. } => "a closed edge between two faces would shrink to a point",
+            Self::GapDoesNotClose { .. } => "the new surfaces do not meet the faces' neighbours where the edges and vertices can follow",
+            Self::LoopsCross { .. } => "two loops of a face cross or touch on the new surface",
+            Self::LoopCrossesItself { .. } => "a loop of a face crosses or touches itself on the new surface",
+            Self::LoopsUnchecked { .. } => "a curved face's loops could not be told apart within the check's budget",
+        })
+    }
+}
+
+impl fmt::Display for ReplaceUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Procedural { .. } => f.write_str("a replaced face, its new surface or a neighbour is procedural"),
+            Self::TangentMeet { .. } => f.write_str("the new edge's surfaces meet tangent"),
+            Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
+            Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
+            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
+            Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
+            Self::NonManifold { .. } => f.write_str("an edge has a number of fins this build does not handle"),
+            Self::Seam { .. } => f.write_str("a seam or lone vertex on a new surface has no iso-line rule"),
+            Self::Orientation { .. } => f.write_str("the new surface stands square to the old one at the face's vertices"),
+        }
+    }
+}

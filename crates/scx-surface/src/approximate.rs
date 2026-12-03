@@ -276,6 +276,17 @@ pub enum Ended {
     NoRoom,
 }
 
+impl fmt::Display for Ended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Within => "every cell is within the aim",
+            Self::Cap => "the next fit would need more control points than the cap",
+            Self::Floor => "no fit can be proved within the aim",
+            Self::NoRoom => "a middle had no floating-point room inside its span",
+        })
+    }
+}
+
 /// An approximation and its bounds ([`approximate`], [`approximate_sampled`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Approximation<const D: usize> {

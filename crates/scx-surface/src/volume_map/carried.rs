@@ -66,7 +66,7 @@ impl std::fmt::Display for InVolumeError {
             Self::NotFinite => f.write_str("the image is not finite"),
             Self::Crossing { axis, knot } => write!(
                 f,
-                "the curve may cross the lattice's knot {knot} along {axis:?} where no closed form finds it"
+                "the curve may cross the lattice's knot {knot} along {axis} where no closed form finds it"
             ),
             Self::OnCut => f.write_str("the curve may meet the unbend's cut"),
         }

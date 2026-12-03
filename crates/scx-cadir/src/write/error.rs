@@ -73,27 +73,49 @@ impl WriteError {
     }
 }
 
+/// The entity's kind as words, with its article.
+const fn word(at: Entity) -> &'static str {
+    match at {
+        Entity::Region(_) => "the region",
+        Entity::Shell(_) => "the shell",
+        Entity::Face(_) => "the face",
+        Entity::Edge(_) => "the edge",
+        Entity::Vertex(_) => "the vertex",
+    }
+}
+
 impl core::fmt::Display for WriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Curve { at } => {
-                write!(f, "{at:?} has a curve of a kind the model has no form for")
+                write!(
+                    f,
+                    "{} has a curve of a kind the model has no form for",
+                    word(*at)
+                )
             }
             Self::Surface { at } => {
                 write!(
                     f,
-                    "{at:?} has a surface of a kind the model has no form for"
+                    "{} has a surface of a kind the model has no form for",
+                    word(*at)
                 )
             }
-            Self::Unbounded { face } => write!(
+            Self::Unbounded { .. } => write!(
                 f,
-                "{face:?} lies on a procedural surface whose net has no finite certified bound"
+                "a face lies on a procedural surface whose net has no finite certified bound"
             ),
             Self::NoOuterShell { at } => {
-                write!(f, "{at:?} has no single shell bounding it from outside")
+                write!(
+                    f,
+                    "{} has no single shell bounding it from outside",
+                    word(*at)
+                )
             }
             Self::Sign(_) => f.write_str("the volume sign of a shell is not decided"),
-            Self::Dangling { at } => write!(f, "{at:?} names an entity the body does not hold"),
+            Self::Dangling { at } => {
+                write!(f, "{} names an entity the body does not hold", word(*at))
+            }
         }
     }
 }

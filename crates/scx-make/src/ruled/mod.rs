@@ -165,11 +165,11 @@ impl RuledError {
 impl fmt::Display for RuledError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(r) => write!(f, "ruled: refused: {r:?}"),
-            Self::Unsupported(u) => write!(f, "ruled: unsupported: {u:?}"),
+            Self::Refused(_) => write!(f, "ruled: refused: {}", self.name()),
+            Self::Unsupported(_) => write!(f, "ruled: unsupported: {}", self.name()),
             Self::Compatible(e) => write!(f, "ruled: the sides cannot be made compatible: {e}"),
             Self::Surface(e) => write!(f, "ruled: the net is not a surface: {e}"),
-            Self::Make(e) => write!(f, "ruled: {e:?}"),
+            Self::Make(e) => write!(f, "ruled: {e}"),
             Self::Defect { why } => write!(f, "ruled: internal defect: {why}"),
         }
     }
