@@ -1,0 +1,408 @@
+// Written for solidcorex. Apache-2.0.
+//! What stands on the flat a round runs into (the pin's #25136 and #25360, rows `PF111` and
+//! `PF116`): a boss on the top of a part whose top edge is rounded, the sides drafted.
+//!
+//! **Why it comes off.** The round is the round of the side and the top, and follows the side
+//! alone ([`crate::blends`]). A boss that reaches over it has its underside on the top's plane
+//! past the round's contact, so the round is no longer read as one, and a draft that extends
+//! it as an ordinary face leaves the old round beside the new side: a closed solid that is not
+//! the part. A boss clear of the round has its foot on the top where the round's deletion
+//! extends the top, and the deletion refuses it. Either way the part is the one drafted
+//! without its boss, the boss then put back where it stood: it stands on the top, which a
+//! draft of the sides leaves in its plane.
+//!
+//! **What stands.** On a plane face `P` that is not asked, beside a curved face beside an asked
+//! one: the faces reached from an edge on `P`'s plane without crossing such an edge. They
+//! stand when none is asked or a face of the plane's curved neighbours, and no edge of theirs
+//! goes below the plane (a pocket's walls do). All that stand on `P` come off together.
+//!
+//! **Off and back.** The body less a block over them, on the plane, and the body within it:
+//! two Booleans, the first's faces kept by id, so the drafted faces are the asked ones. The
+//! pieces are taken only when the block held those faces and nothing else. The union with the
+//! drafted body must be manifold. It is in two pieces where the sides lean in so far that the
+//! top ends short of the boss, which stays where it stood (as the pin builds it). Nothing is
+//! sampled.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_bodyq::{BodyqError, Tangency, outward_plane, tangent_all_along};
+use scx_boolean::{BooleanError, BooleanOp};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, Origins};
+use scx_local::TANGENT_ANGLE;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::error::{BlendWhy, OffsetError, OffsetUnsupported};
+use crate::shell::solid_boolean;
+
+/// The faces standing on a plane, and the plane with its normal out of the body.
+pub(crate) struct Standing {
+    origin: Point3,
+    up: Vec3,
+    faces: BTreeSet<FaceId>,
+}
+
+/// The faces on a plane face's plane: the ones facing as it does and its opposites.
+struct OnPlane {
+    origin: Point3,
+    up: Vec3,
+    alike: BTreeSet<FaceId>,
+    under: BTreeSet<FaceId>,
+}
+
+impl OnPlane {
+    /// The faces of `body` on the plane of its plane face `stand`, or `None` where that has
+    /// no side of material.
+    fn of(body: &Brep, stand: FaceId, among: impl Iterator<Item = FaceId>) -> Option<Self> {
+        let p = outward_plane(body, stand).ok()?;
+        let (origin, up) = (p.point, p.outward);
+        let res = body.resolution().xsect().mm();
+        let mut on = Self {
+            origin,
+            up,
+            alike: BTreeSet::from([stand]),
+            under: BTreeSet::new(),
+        };
+        for f in among {
+            let Ok(q) = outward_plane(body, f) else {
+                continue;
+            };
+            let level = body
+                .face(f)
+                .is_some_and(|f| f.uses().all(|u| on.height(u.start().point()).abs() <= res));
+            if level && q.outward.cross(up).length() <= 1e-9 {
+                if q.outward.dot(up) > 0.0 {
+                    on.alike.insert(f);
+                } else {
+                    on.under.insert(f);
+                }
+            }
+        }
+        Some(on)
+    }
+
+    fn height(&self, p: Point3) -> f64 {
+        (p - self.origin).dot(self.up)
+    }
+
+    fn has(&self, f: FaceId) -> bool {
+        self.alike.contains(&f) || self.under.contains(&f)
+    }
+}
+
+/// The faces beside `face` and the edges they share, each edge once.
+fn beside(face: Face<'_>) -> BTreeSet<(EdgeId, FaceId)> {
+    let id = face.id();
+    face.uses()
+        .flat_map(|u| {
+            let e = u.edge();
+            let at = e.id();
+            e.fins()
+                .filter(move |n| n.face != id)
+                .map(move |n| (at, n.face))
+        })
+        .collect()
+}
+
+fn is_plane(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+}
+
+/// The curved faces not asked beside an asked one, in id order.
+fn rounds(body: &Brep, asked: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+    asked
+        .iter()
+        .filter_map(|&a| body.face(a))
+        .flat_map(beside)
+        .map(|(_, f)| f)
+        .filter(|f| !asked.contains(f) && !is_plane(body, *f))
+        .collect()
+}
+
+/// Whether the faces across `edge` are tangent all along it (an undecided edge is not).
+fn tangent(body: &Brep, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+    let mut budget = cx.budget();
+    match tangent_all_along(body, edge, TANGENT_ANGLE, &mut budget, cx.stop) {
+        Ok(t) => Ok(matches!(t, Tangency::Tangent { .. })),
+        Err(BodyqError::Cancelled) => Err(OffsetError::Stopped),
+        Err(BodyqError::Exhausted { .. }) => Err(OffsetError::Exhausted),
+        Err(_) => Ok(false),
+    }
+}
+
+/// A round of an asked face and a plane face that what stands on the plane reaches over, with
+/// what stands there (`None` where it cannot be told from the rest of the body). Only a body
+/// with a face on the plane facing the other way beside the round pays for more than a walk
+/// over the rounds' edges.
+pub(crate) fn over_round(
+    body: &Brep,
+    asked: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(FaceId, Option<Standing>)>, OffsetError> {
+    let rounds = rounds(body, asked);
+    for &r in &rounds {
+        let Some(round) = body.face(r) else { continue };
+        let near = beside(round);
+        let flats: BTreeSet<FaceId> = near
+            .iter()
+            .map(|&(_, f)| f)
+            .filter(|&f| !asked.contains(&f) && is_plane(body, f))
+            .collect();
+        if flats.len() < 2 {
+            continue;
+        }
+        for &(edge, stand) in near.iter().filter(|(_, f)| flats.contains(f)) {
+            let Some(on) = OnPlane::of(body, stand, flats.iter().copied()) else {
+                continue;
+            };
+            if on.under.is_empty() || !tangent(body, edge, cx)? {
+                continue;
+            }
+            let mut rolls = false;
+            for &(e, _) in near.iter().filter(|(_, f)| asked.contains(f)) {
+                rolls = rolls || tangent(body, e, cx)?;
+            }
+            if rolls {
+                return Ok(Some((r, standing_on(body, stand, asked, &rounds))));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// What stands on a plane beside a curved face beside an asked one, the first such plane whose
+/// standing faces hold `face` (`None`: any).
+pub(crate) fn holding(
+    body: &Brep,
+    asked: &BTreeSet<FaceId>,
+    face: Option<FaceId>,
+) -> Option<Standing> {
+    let rounds = rounds(body, asked);
+    let flats: BTreeSet<FaceId> = rounds
+        .iter()
+        .filter_map(|&r| body.face(r))
+        .flat_map(beside)
+        .map(|(_, f)| f)
+        .filter(|&f| !asked.contains(&f) && is_plane(body, f))
+        .collect();
+    flats
+        .into_iter()
+        .filter_map(|p| standing_on(body, p, asked, &rounds))
+        .find(|s| face.is_none_or(|f| s.faces.contains(&f)))
+}
+
+/// Everything that stands on the plane of `stand` (module docs), or `None` for nothing.
+fn standing_on(
+    body: &Brep,
+    stand: FaceId,
+    asked: &BTreeSet<FaceId>,
+    rounds: &BTreeSet<FaceId>,
+) -> Option<Standing> {
+    let on = OnPlane::of(body, stand, body.faces().map(Face::id))?;
+    let res = body.resolution().xsect().mm();
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    let seeds: BTreeSet<FaceId> = on
+        .alike
+        .iter()
+        .chain(&on.under)
+        .filter_map(|&f| body.face(f))
+        .flat_map(beside)
+        .map(|(_, f)| f)
+        .filter(|&f| !on.has(f))
+        .collect();
+    for seed in seeds {
+        if seen.contains(&seed) {
+            continue;
+        }
+        let mut part = BTreeSet::from([seed]);
+        let mut todo = vec![seed];
+        let mut stands = true;
+        while let Some(f) = todo.pop() {
+            let Some(face) = body.face(f) else { continue };
+            stands &= !asked.contains(&f) && !rounds.contains(&f);
+            for u in face.uses() {
+                let e = u.edge();
+                stands &= on.height(u.start().point()) >= -res;
+                if e.fins().any(|n| on.has(n.face)) {
+                    continue;
+                }
+                for n in e.fins() {
+                    if part.insert(n.face) {
+                        todo.push(n.face);
+                    }
+                }
+            }
+        }
+        seen.extend(&part);
+        if stands {
+            faces.extend(part);
+        }
+    }
+    (!faces.is_empty()).then_some(Standing {
+        origin: on.origin,
+        up: on.up,
+        faces,
+    })
+}
+
+/// The refusal of a draft under what stands over the round `face`.
+pub(crate) fn refused(face: FaceId) -> OffsetError {
+    OffsetError::Unsupported(OffsetUnsupported::Blend {
+        face,
+        why: BlendWhy::Standing,
+    })
+}
+
+const fn stopped(e: &BooleanError) -> bool {
+    matches!(e, BooleanError::Cancelled)
+}
+
+/// A step's result, `None` for its refusal; cancelling is passed on.
+fn settled<T>(r: Result<T, BooleanError>) -> Result<Option<T>, OffsetError> {
+    match r {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if stopped(&e) => Err(OffsetError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `body` with `standing` taken off, `act` done to the rest and `standing` put back where it
+/// was (module docs); `None` where it does not come off or go back whole. The errors are
+/// `act`'s.
+pub(crate) fn without<K>(
+    body: &Brep,
+    standing: &Standing,
+    cx: &mut Cx<'_>,
+    act: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
+) -> Result<Option<Done<K>>, OffsetError> {
+    let Some(block) = block_over(body, standing, cx) else {
+        return Ok(None);
+    };
+    let Some(rest) = settled(solid_boolean(body, &block, BooleanOp::Subtract, cx))? else {
+        return Ok(None);
+    };
+    if standing.faces.iter().any(|&f| rest.body.face(f).is_some()) {
+        return Ok(None);
+    }
+    let Some(part) = settled(solid_boolean(body, &block, BooleanOp::Intersect, cx))? else {
+        return Ok(None);
+    };
+    if !holds_only(&part.body, &part.changes, standing) {
+        return Ok(None);
+    }
+    let mut work = rest.report.work.saturating_add(part.report.work);
+    let moved = act(&rest.body, cx)?;
+    work = work.saturating_add(moved.report.work);
+    let Some(whole) = settled(solid_boolean(&moved.body, &part.body, BooleanOp::Union, cx))? else {
+        return Ok(None);
+    };
+    work = work.saturating_add(whole.report.work);
+    let changes = rest.changes.then(moved.changes, &moved.body, |o| o).then(
+        put_back(whole.changes, &part.changes, body),
+        &whole.body,
+        |o| o,
+    );
+    Ok(Some(Done::new(whole.body, changes, Report::empty(work))))
+}
+
+/// A block on the plane over all of `standing`, with room around and above it.
+fn block_over(body: &Brep, standing: &Standing, cx: &mut Cx<'_>) -> Option<Brep> {
+    let across = if standing.up.x.abs() < 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let frame = Frame::new(standing.origin, standing.up, across)?;
+    let axes = [frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec()];
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &f in &standing.faces {
+        let b = body.face(f)?.bounding_box()?;
+        for ((l, h), a) in lo.iter_mut().zip(&mut hi).zip(axes) {
+            let [s, e] = b.span_along(standing.origin, a);
+            *l = l.min(s);
+            *h = h.max(e);
+        }
+    }
+    let [x0, y0, _] = lo;
+    let [x1, y1, z1] = hi;
+    let room = 0.1 * (x1 - x0).max(y1 - y0).max(z1);
+    let at = standing.origin + frame.x().as_vec() * (x0 - room) + frame.y().as_vec() * (y0 - room);
+    let frame = Frame::new(at, standing.up, across)?;
+    let size = [x1 - x0 + 2.0 * room, y1 - y0 + 2.0 * room, z1 + room].map(Length::from_mm);
+    scx_make::block(&frame, size, cx).ok().map(|m| m.body)
+}
+
+/// Whether the body within the block is the standing faces, closed on the plane alone.
+fn holds_only(part: &Brep, changes: &Changes, standing: &Standing) -> bool {
+    part.faces().all(|f| {
+        standing.faces.contains(&f.id())
+            || changes.faces.origins(f.id()).is_some_and(|o| {
+                o.iter()
+                    .any(|o| matches!(o, Origin::Face(g) if standing.faces.contains(g)))
+            })
+            || outward_plane(part, f.id()).is_ok_and(|p| {
+                p.outward.dot(standing.up) < 0.0
+                    && p.outward.cross(standing.up).length() <= 1e-9
+                    && (p.point - standing.origin).dot(standing.up).abs()
+                        <= part.resolution().xsect().mm()
+            })
+    })
+}
+
+/// The union's changes with the part it took as its operand named as what it is, pieces of
+/// `body` itself (`cut`: how the part came from `body`).
+fn put_back(mut joined: Changes, cut: &Changes, body: &Brep) -> Changes {
+    fn own<I: Copy + Ord + Into<Entity>>(cut: &EntityChanges<I>) -> BTreeMap<Entity, Vec<Origin>> {
+        cut.created
+            .iter()
+            .map(|(id, o)| ((*id).into(), o.as_slice().to_vec()))
+            .collect()
+    }
+    let mut made = own(&cut.faces);
+    made.extend(own(&cut.edges));
+    made.extend(own(&cut.vertices));
+    let live = |e: Entity| match e {
+        Entity::Face(f) => body.face(f).is_some(),
+        Entity::Edge(e) => body.edge(e).is_some(),
+        Entity::Vertex(v) => body.vertex(v).is_some(),
+        Entity::Region(_) | Entity::Shell(_) => false,
+    };
+    let name = |o: Origin| -> Vec<Origin> {
+        let Origin::Operand(_, e) = o else {
+            return vec![o];
+        };
+        match made.get(&e) {
+            // The block's own faces are nothing of the body's.
+            Some(from) => from
+                .iter()
+                .copied()
+                .filter(|o| !matches!(o, Origin::Operand(..)))
+                .collect(),
+            None if live(e) => Origin::of(e).into_iter().collect(),
+            None => Vec::new(),
+        }
+    };
+    fn renamed<I>(c: &mut EntityChanges<I>, name: &impl Fn(Origin) -> Vec<Origin>) {
+        for (_, o) in &mut c.created {
+            *o = Origins::new(o.iter().copied().flat_map(name).collect());
+        }
+        for m in &mut c.merged {
+            m.taken = Origins::new(m.taken.iter().copied().flat_map(name).collect())
+                .iter()
+                .copied()
+                .filter(|o| *o != Origin::Free)
+                .collect();
+        }
+        c.coincident.clear();
+    }
+    renamed(&mut joined.faces, &name);
+    renamed(&mut joined.edges, &name);
+    renamed(&mut joined.vertices, &name);
+    joined
+}

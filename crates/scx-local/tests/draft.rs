@@ -793,3 +793,115 @@ fn a_cylinder_that_closes_before_its_top_is_refused() {
         frustum(100.0, 10.0, 10.0 - 100.0 * fmath::tan(t)),
     );
 }
+
+/// The faces of `b` that reach the floor and are not horizontal.
+fn floor_sides(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| {
+            let low = f.bounding_box().unwrap().min().z.abs() < 1e-3;
+            low && !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5)
+        })
+        .map(|f| f.id())
+        .collect()
+}
+
+/// Parts on z = 0 to 50 with a notch r 1.2, 10 deep, through the rim at (0, 10): a cylinder
+/// r 10, a block 20 x 20 and a frustum r 25 to 10. Their sides drafted 3 degrees about the
+/// floor pass the notch's wall at the top: leaning in to y 7.38 (frustum 7.14), short of the
+/// wall's y 8.8, leaning out to 12.62 (12.79), past its 11.2. The refusal names the side,
+/// the wall and a corner of the notch on the rim.
+///
+/// Truth for the bound: the side's radius (or y) `h0 - k z` is in the wall's 8.8 to 11.2 only
+/// on one side of `z = zc`, so no common point is nearer than `|50 - zc|` to the corner
+/// (+-1.2, 10, 50), and the one at y 8.8 or 11.2 is nearer than that and a step of 1.2 each
+/// way across; the bound found is more than a third of that and no more than it.
+#[test]
+fn a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall() {
+    let d = doc();
+    let cyl = |at: Point3, r: f64, h: f64| {
+        let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        scx_make::cylinder(&f, mm(r), mm(h), &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .body
+    };
+    let frustum = scx_make::cone(
+        &Frame::WORLD,
+        [mm(25.0), mm(10.0)],
+        mm(50.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let parts = [
+        (cyl(Point3::new(0.0, 0.0, 0.0), 10.0, 50.0), 10.0, 0.0),
+        (
+            block_at([-10.0, -10.0, 0.0], [20.0, 20.0, 50.0]).body,
+            10.0,
+            0.0,
+        ),
+        (frustum, 25.0, 0.3),
+    ];
+    let notch = cyl(Point3::new(0.0, 10.0, 40.0), 1.2, 10.0);
+    for (i, (part, h0, k0)) in parts.iter().enumerate() {
+        let body = with_cx(|cx| boolean(part, &notch, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let sides = floor_sides(&body);
+        for angle in [3.0 * DEG, -3.0 * DEG] {
+            let DraftRefusal::MissesWall {
+                face,
+                wall,
+                vertex,
+                clear,
+            } = refusal(draft(&body, &sides, &floor(), up(), angle))
+            else {
+                panic!("part {i} at {angle}: not a wall missed");
+            };
+            let p = body.vertex(vertex).unwrap().point();
+            assert!((p.x.abs() - 1.2).abs() < 0.2 && (p.z - 50.0).abs() < 1e-9);
+            assert!(p.y > 9.0, "{p:?}");
+            let on = |f: FaceId| {
+                body.face(f)
+                    .unwrap()
+                    .uses()
+                    .any(|u| u.start().id() == vertex)
+            };
+            assert!(sides.contains(&face) && on(face) && on(wall));
+            let Surface::Cylinder(c) = body.face(wall).unwrap().surface() else {
+                panic!("the wall is the notch's cylinder");
+            };
+            assert!((c.radius().mm() - 1.2).abs() < 1e-12);
+            let k = fmath::tan(fmath::atan(*k0) + angle);
+            let reach = if angle > 0.0 { 8.8 } else { 11.2 };
+            let along = (50.0 - (h0 - reach) / k).abs();
+            let most = (along * along + 2.0 * 1.44).sqrt();
+            assert!(
+                clear <= most && clear > along / 3.0,
+                "part {i} at {angle}: {clear} {along}"
+            );
+        }
+    }
+}
+
+/// Truth: the notched block's side x = 10 alone drafted meets no wall of the notch (which is
+/// in the side y = 10), so the draft builds: the block and its notch less the side's wedge.
+#[test]
+fn a_draft_beside_a_notched_side_still_builds() {
+    let d = doc();
+    let block = block_at([-10.0, -10.0, 0.0], [20.0, 20.0, 50.0]).body;
+    let f = Frame::new(Point3::new(0.0, 10.0, 40.0), Vec3::Z, Vec3::X).unwrap();
+    let notch = scx_make::cylinder(&f, mm(1.2), mm(10.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&block, &notch, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let side = body
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().x > 9.99)
+        .unwrap()
+        .id();
+    let t = fmath::tan(3.0 * DEG);
+    let want = 20000.0 - PI * 1.44 * 0.5 * 10.0 - 0.5 * 50.0 * 50.0 * t * 20.0;
+    drafted(&body, &[side], &floor(), up(), 3.0 * DEG, want);
+}

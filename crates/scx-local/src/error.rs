@@ -531,6 +531,9 @@ impl fmt::Display for DraftRefusal {
             Self::BreaksThrough { .. } => {
                 "a drafted face's new surface meets another face it shares no vertex with"
             }
+            Self::MissesWall { .. } => {
+                "a drafted face's new surface passes a kept wall it met at a corner"
+            }
         })
     }
 }

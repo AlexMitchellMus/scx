@@ -13,16 +13,23 @@
 //! **Which blends.** The faces [`crate::blends`] reads as blends (a stored blend definition, or
 //! an analytic round proved by `LO6`) beside a drafted face, every one made again (a drafted
 //! face moves onto a new surface, not by a distance, so no blend is offset in place). A
-//! drafted face is never carried as a blend; a chain of blends is refused as an offset's is.
+//! drafted face is never carried as a blend. Rounds that meet in a mitre (a block's four top
+//! edges) come off and are made again together.
+//!
+//! **What stands on the top** beside a round (a boss, over the round or clear of it) comes off
+//! first and goes back last ([`crate::standing`]), the pin's #25136 and #25360.
+
+use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
-use scx_local::Drafted;
+use scx_local::{DeleteRefusal, DraftRefusal, Drafted, LocalError, LocalRefusal};
 use scx_num::vector3d::UnitVec3;
 use scx_surface::Plane;
 
 use crate::blends::turned_with_blends;
 use crate::error::OffsetError;
+use crate::standing::{holding, over_round, refused, without};
 
 /// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
 /// along `pull` ([`scx_local::draft_faces`]), the blends on them following (module docs).
@@ -33,7 +40,8 @@ use crate::error::OffsetError;
 ///
 /// [`OffsetError::Local`] for every error of [`scx_local::draft_faces`] and of taking the
 /// blends off; [`OffsetError::Unsupported`] ([`crate::OffsetUnsupported::Blend`]) for a blend
-/// that cannot follow (a chain, unread supports, a size not constant); [`OffsetError::Reblend`]
+/// that cannot follow (unread supports, a size not constant, a boss over it that does not
+/// come off and go back); [`OffsetError::Reblend`]
 /// when a blend is not made again; the gate's refusals.
 pub fn draft_faces(
     body: &Brep,
@@ -51,8 +59,38 @@ pub fn draft_faces(
     if angle == 0.0 || faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
         return draft(body, cx);
     }
-    match turned_with_blends(body, faces, cx, draft)? {
+    let follow = |b: &Brep, cx: &mut Cx<'_>| match turned_with_blends(b, faces, cx, draft)? {
         Some(done) => Ok(done),
-        None => draft(body, cx),
+        None => draft(b, cx),
+    };
+    let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
+    if let Some((round, on)) = over_round(body, &asked, cx)? {
+        let refuse = || refused(round);
+        return without(body, &on.ok_or_else(refuse)?, cx, follow)?.ok_or_else(refuse);
+    }
+    let e = match follow(body, cx) {
+        Err(e) => e,
+        done => return done,
+    };
+    // The refusals a foot on a round's flat causes: the round's deletion extends the flat past
+    // it, the side drafted sharp passes it, the round made again runs into it.
+    let face = match &e {
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+            DeleteRefusal::PatchIntersectsFace { face },
+        ))) => Some(*face),
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
+            DraftRefusal::BreaksThrough { hole, .. },
+        ))) => Some(*hole),
+        OffsetError::Reblend(_) => None,
+        _ => return Err(e),
+    };
+    match holding(body, &asked, face) {
+        Some(on) => match without(body, &on, cx, follow) {
+            Ok(Some(done)) => Ok(done),
+            Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
+            // Without it the draft fails too, or it does not come off: the body's own refusal.
+            Ok(None) | Err(_) => Err(e),
+        },
+        None => Err(e),
     }
 }

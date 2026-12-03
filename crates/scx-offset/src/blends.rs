@@ -105,8 +105,10 @@ fn found(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
-    let mut out = Vec::new();
-    for f in near {
+    let mut out: Vec<Carried> = Vec::new();
+    // Under a turn, the rounds meeting a carried one in a mitre, carried with it.
+    let mut linked: BTreeSet<FaceId> = BTreeSet::new();
+    while let Some(f) = near.pop_first() {
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
@@ -116,10 +118,12 @@ fn found(
                 Definition::Blend(b) => stored(body, f, b.base().blend())?,
                 _ => None,
             },
-            Surface::Cylinder(c) => analytic(body, f, c.radius(), &asked, cx)?,
+            Surface::Cylinder(c) => {
+                analytic(body, f, c.radius(), (&asked, moves, &mut linked), cx)?
+            }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) => {
-                analytic(body, f, t.minor(), &asked, cx)?
+                analytic(body, f, t.minor(), (&asked, moves, &mut linked), cx)?
             }
             _ => None,
         };
@@ -148,18 +152,24 @@ fn found(
             section,
             route,
         });
+        near.extend(linked.iter().filter(|l| out.iter().all(|c| c.face != **l)));
     }
-    // Blends that meet each other (a chain, a corner) are carried as one in a later step.
+    out.sort_by_key(|c| c.face);
+    if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
+        return Err(unsupported(left, BlendWhy::Chain));
+    }
+    // Blends that meet each other are carried as one only as a chain of rounds under a turn.
     let faces: BTreeSet<FaceId> = out.iter().map(|c| c.face).collect();
     for c in &out {
         let Some(face) = body.face(c.face) else {
             continue;
         };
         for u in face.uses() {
-            if u.edge()
-                .fins()
-                .any(|n| n.face != c.face && faces.contains(&n.face))
-            {
+            if u.edge().fins().any(|n| {
+                n.face != c.face
+                    && faces.contains(&n.face)
+                    && !(linked.contains(&c.face) && linked.contains(&n.face))
+            }) {
                 return Err(unsupported(c.face, BlendWhy::Chain));
             }
         }
@@ -210,12 +220,13 @@ fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<R
 
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
 /// its rulings (a cylinder's lines, a torus's circles) is asked; its supports are those
-/// faces, its size the radius of its section.
+/// faces, its size the radius of its section. Under [`Moves::Turned`] the chain may be of
+/// several rounds, none asked: they go in `linked`, and one there is read with no support asked.
 fn analytic(
     body: &Brep,
     f: FaceId,
     radius: Length,
-    asked: &BTreeMap<FaceId, Length>,
+    (asked, moves, linked): (&BTreeMap<FaceId, Length>, Moves, &mut BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<Read, OffsetError> {
     let Some(face) = body.face(f) else {
@@ -243,7 +254,7 @@ fn analytic(
             }
         }
     }
-    if !across.iter().any(|g| asked.contains_key(g)) {
+    if !linked.contains(&f) && !across.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
     let chain = match scx_local::blend::identify(body, f, cx) {
@@ -255,8 +266,23 @@ fn analytic(
         chain.how(),
         Identified::ByPredicate | Identified::Certified
     ));
-    if chain.faces() != [f] || !matches!(chain.kinds(), [RoundKind::Cylinder | RoundKind::Torus]) {
+    let rounds = chain
+        .kinds()
+        .iter()
+        .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
+    let alone = chain.faces() == [f];
+    if !rounds
+        || !(alone || moves == Moves::Turned)
+        || chain
+            .faces()
+            .iter()
+            .any(|g| *g != f && asked.contains_key(g))
+    {
         return Err(unsupported(f, BlendWhy::Chain));
+    }
+    if !alone {
+        linked.extend(chain.faces());
+        across.retain(|g| !chain.faces().contains(g));
     }
     let mut it = across.iter().copied();
     let (Some(s1), Some(s2), None) = (it.next(), it.next(), it.next()) else {
@@ -375,7 +401,7 @@ fn follow<K>(
             (b, changes)
         }
     };
-    let mut blend_asks = Vec::with_capacity(carried.len());
+    let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     for c in carried {
         let size = match c.route {
             Route::Reblend => c.size.clone(),
@@ -385,11 +411,18 @@ fn follow<K>(
         };
         let edge =
             between(&moved, c.supports).ok_or_else(|| unsupported(c.face, BlendWhy::NoEdge))?;
-        blend_asks.push(BlendAsk {
-            edges: vec![edge],
-            size,
-            section: c.section,
-        });
+        // Blends of one size and section are one ask, so that those that meet are mitred.
+        match blend_asks
+            .iter_mut()
+            .find(|a| a.size == size && a.section == c.section)
+        {
+            Some(ask) => ask.edges.push(edge),
+            None => blend_asks.push(BlendAsk {
+                edges: vec![edge],
+                size,
+                section: c.section,
+            }),
+        }
     }
     if blend_asks.is_empty() {
         gate(&moved, cx)?;
