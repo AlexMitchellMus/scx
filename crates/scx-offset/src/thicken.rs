@@ -14,10 +14,15 @@
 //!   offset; an edge where they meet at an angle (a crease) is the line where the two
 //!   offset planes meet ([`Join::Extend`]), its ends on the wall plane at the rim or on a
 //!   third face's offset plane;
+//! - a face on a spline (a NURBS or procedural surface) is put on its offset's certified net,
+//!   and its edges, which lie on iso lines of the face, on the net's iso curves there
+//!   (`crate::spline_rim`);
 //! - each rim edge has a wall, the surface its face's normal sweeps along it: a plane on a
 //!   line, and on a circle a cylinder (normal parallel to the axis), a plane (normal
-//!   radial) or a cone (between). Consecutive rim edges whose walls are one plane share one
-//!   wall face, so a bracket's side is one face across its crease.
+//!   radial) or a cone (between). On a spline face's rim it is a plane where the rim and its
+//!   normals are in one, else the ruled surface between the rim's two images. Consecutive
+//!   rim edges whose walls are one plane share one wall face, so a bracket's side is one face
+//!   across its crease.
 //!
 //! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. The records carry
 //! their lineage: the new layer's records are [`Origin::Offset`] of the sheet's, each wall
@@ -25,9 +30,10 @@
 //! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
 //! low layer (modified, not created).
 //!
-//! **Not built** (research 74 §91 Open): a crease between faces not both planes (the
-//! offsets meet in an intersection curve, not a closed form here); a crease ending at a
-//! vertex that is not met by a plane; [`Join::Round`]; a layer whose topology changes
+//! **Not built** (research 74 §91 Open): a sheet of spline faces on more than one surface, or
+//! on a spline and another kind; a spline face's edge off its iso lines; a crease between
+//! faces not both planes (the offsets meet in an intersection curve, not a closed form here);
+//! a crease ending at a vertex that is not met by a plane; [`Join::Round`]; a layer whose topology changes
 //! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
 //! of revolution, which is read in a meridian half-plane instead
 //! (`thick_section`: a bend thickened toward its centre past its radius).
@@ -36,8 +42,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Fin, Origin, RegionId,
-    ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, LoopRecord,
+    Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -46,6 +52,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cone, Cylinder, Plane, Surface};
 
 use crate::error::{
@@ -53,7 +60,9 @@ use crate::error::{
 };
 use crate::join::{Join, gate};
 use crate::sheets::certified_image;
+use crate::spline_rim::{self, Image, Iso, WallEdges, is_spline};
 use crate::surface::offset_over;
+use crate::sweep;
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the lowest
 /// face's natural normal, the other faces turned to agree), against it (`In`), or both.
@@ -169,8 +178,9 @@ enum Moved {
 ///   thickened past its radius, a cone past its apex), unless the sheet is one of
 ///   revolution whose thickened meridian is one region off the axis (built from that);
 /// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`],
-///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross or an edge of
-///   the offset turns back;
+///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross, an edge of the
+///   offset turns back, or a spline sheet is not proved clear of itself (it folds, it meets
+///   itself, or it comes within a few hundredths of doing so);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Defect`].
 pub fn thicken(
     sheet_body: &Brep,
@@ -213,6 +223,9 @@ pub fn thicken(
     } else {
         (0.0, lo)
     };
+    if let Some(spline) = read.spline {
+        read.sweep(sheet_body, spline, [lo, hi], &mut budget, stop)?;
+    }
     let mut draft = sheet_body.edit();
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
     // a sheet of revolution is read in its meridian instead (`crate::thick_section`), else
@@ -252,9 +265,10 @@ pub fn thicken(
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
-    // A single plane face's prism cannot cross itself; any other result is checked for
-    // faces passing through each other (a concave fold thickened past its room).
-    if !read.single_plane {
+    // A single plane face's prism cannot cross itself and a spline sheet's is proved not to
+    // before it is built; any other result is checked for faces passing through each other
+    // (a concave fold thickened past its room).
+    if !read.single_plane && read.spline.is_none() {
         gate(&made, cx)?;
     }
     Ok(Done::new(made, changes, Report::empty(work)))
@@ -302,11 +316,20 @@ enum Ends {
     Ring,
 }
 
+/// The surface of a wall.
+#[derive(Debug, Clone)]
+enum Wall {
+    /// Known from the sheet.
+    On(Surface),
+    /// Ruled between its one rim edge's images on the two layers.
+    Ruled,
+}
+
 /// One wall face: a run of rim edges whose walls are one surface.
 #[derive(Debug, Clone)]
 struct Chain {
     uses: Vec<Rim>,
-    wall: Surface,
+    wall: Wall,
     ends: Ends,
 }
 
@@ -328,10 +351,15 @@ struct Read {
     /// The up direction at each vertex on each face round it.
     ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>>,
     kinds: BTreeMap<EdgeId, Kind>,
+    /// The edges whose image is on a spline face's net, each with its iso line on the face
+    /// its kind names.
+    isos: BTreeMap<EdgeId, Iso>,
     chains: Vec<Chain>,
     /// The wall plane through a rim vertex where sharp edges end inside one wall.
     walls_at: BTreeMap<VertexId, Surface>,
     single_plane: bool,
+    /// The first face, where the sheet is on one spline surface.
+    spline: Option<FaceId>,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -367,6 +395,45 @@ fn on(s: &Surface, p: Point3, zone: f64, budget: &mut Budget, stop: &Stop) -> bo
         .is_ok_and(|i| i.foot().distance <= zone)
 }
 
+/// The one up direction of `round`, where every face agrees.
+fn one_up(round: &[(FaceId, Vec3)]) -> Option<Vec3> {
+    let (_, first) = round.first()?;
+    round
+        .iter()
+        .all(|(_, u)| same_dir(*u, *first))
+        .then_some(*first)
+}
+
+/// Whether the face is smooth across its seam `e`: its normals at the seam's two uses agree
+/// at three points along it.
+fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
+    (0..3).all(|k| {
+        let t = interval.min() + interval.length() * f64::from(k) / 2.0;
+        let mut first: Option<Vec3> = None;
+        e.uses().all(|u| {
+            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                return false;
+            };
+            let n = u
+                .face()
+                .surface()
+                .normal(curve.point(t), [Approach::Above; 2]);
+            n.is_some_and(|n| same_dir(*first.get_or_insert(n.as_vec()), n.as_vec()))
+        })
+    })
+}
+
+/// The first face of a sheet on one spline surface; `None` where no face is on a spline.
+fn one_spline(body: &Brep) -> Result<Option<FaceId>, OffsetError> {
+    let Some(spline) = body.faces().find(|f| is_spline(f.surface())) else {
+        return Ok(None);
+    };
+    if body.faces().any(|f| f.surface() != spline.surface()) {
+        return Err(sheet(SheetWhy::Mixed { face: spline.id() }));
+    }
+    Ok(Some(spline.id()))
+}
+
 impl Read {
     fn of(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, OffsetError> {
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
@@ -375,6 +442,7 @@ impl Read {
             && body
                 .faces()
                 .all(|f| matches!(f.surface(), Surface::Plane(_)));
+        let spline = one_spline(body)?;
         // The up direction at every vertex, on each face round it.
         let mut ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>> = BTreeMap::new();
         for v in body.vertices() {
@@ -392,20 +460,25 @@ impl Read {
             ups.insert(v.id(), round);
         }
         let mut kinds = BTreeMap::new();
+        let mut isos = BTreeMap::new();
         for e in body.edges() {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
+            let image = spline_rim::image_of(e).map_err(|()| bad())?;
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
                 (EdgeShape::Curve { curve, .. }, [one]) => {
-                    if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+                    if image.is_none() && !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
                         return Err(bad());
                     }
                     Kind::Rim(one.face)
                 }
                 (EdgeShape::Curve { curve, interval }, [a, b]) => {
                     if a.face == b.face {
+                        if image.is_some() && !smooth_seam(e, *interval) {
+                            return Err(sheet(SheetWhy::Crease { edge: id }));
+                        }
                         Kind::Smooth(a.face)
                     } else {
                         let (fa, fb) = (
@@ -430,6 +503,31 @@ impl Read {
                 }
                 _ => return Err(bad()),
             };
+            // An edge of a spline face: the face its image is on, and every refusal of its
+            // layer that the sheet alone decides, before an offset is fitted.
+            let kind = match (kind, image) {
+                (Kind::Crease(_), Some(_)) => return Err(sheet(SheetWhy::Crease { edge: id })),
+                (kind @ (Kind::Rim(_) | Kind::Smooth(_)), Some(image)) => {
+                    for v in e.ends() {
+                        let round = ups.get(&v).ok_or_else(defect)?;
+                        if one_up(round).is_none() {
+                            return Err(sheet(SheetWhy::Corner { vertex: v }));
+                        }
+                    }
+                    match (kind, image) {
+                        (Kind::Rim(f), Image::Net(_, iso)) => {
+                            isos.insert(id, iso);
+                            Kind::Rim(f)
+                        }
+                        (_, Image::Net(f, iso)) => {
+                            isos.insert(id, iso);
+                            Kind::Smooth(f)
+                        }
+                        (_, Image::Closed(f)) => Kind::Smooth(f),
+                    }
+                }
+                (kind, _) => kind,
+            };
             kinds.insert(id, kind);
         }
         let mut read = Self {
@@ -437,12 +535,56 @@ impl Read {
             sigma,
             ups,
             kinds,
+            isos,
             chains: Vec::new(),
             walls_at: BTreeMap::new(),
             single_plane,
+            spline,
         };
         read.chains(body, budget, stop)?;
         Ok(read)
+    }
+
+    /// The sheet on the one spline surface of `first` does not meet itself swept along its up
+    /// side over `span` (`crate::sweep`).
+    fn sweep(
+        &self,
+        body: &Brep,
+        first: FaceId,
+        [lo, hi]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), OffsetError> {
+        let no_net = || sheet(SheetWhy::Net { face: first });
+        let surface = body.face(first).ok_or_else(defect)?.surface();
+        let over = body
+            .faces()
+            .map(|f| f.uv_extent())
+            .reduce(|a, b| Some(a?.union(b?)))
+            .flatten()
+            .ok_or_else(no_net)?;
+        let net = surface.to_nurbs(&over).map_err(|_| no_net())?;
+        let mut closed = [false; 2];
+        for e in body.edges() {
+            match spline_rim::closes(e) {
+                Some(ParamAxis::U) => closed[0] = true,
+                Some(ParamAxis::V) => closed[1] = true,
+                None => {}
+            }
+        }
+        let heights = if sigma_of(&self.sigma, first)? > 0.0 {
+            [lo, hi]
+        } else {
+            [-hi, -lo]
+        };
+        if sweep::one_to_one(net, closed, heights, budget, stop)? {
+            return Ok(());
+        }
+        Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges {
+                faces: self.faces.clone(),
+            },
+        ))
     }
 
     /// The up direction at `v` on face `f`.
@@ -456,12 +598,7 @@ impl Read {
 
     /// The one up direction at `v`, where every face round it agrees.
     fn smooth_up(&self, v: VertexId) -> Option<Vec3> {
-        let round = self.ups.get(&v)?;
-        let (_, first) = round.first()?;
-        round
-            .iter()
-            .all(|(_, u)| same_dir(*u, *first))
-            .then_some(*first)
+        one_up(self.ups.get(&v)?)
     }
 
     /// The rim loops cut into wall runs (`self.chains`), and the wall plane at each rim
@@ -520,8 +657,8 @@ impl Read {
     }
 
     /// One rim loop and its walls cut into runs at every change of wall.
-    fn cut(&mut self, cycle: &[Rim], walls: &[Surface]) -> Result<(), OffsetError> {
-        let pairs: Vec<(Rim, &Surface)> = cycle.iter().copied().zip(walls).collect();
+    fn cut(&mut self, cycle: &[Rim], walls: &[Wall]) -> Result<(), OffsetError> {
+        let pairs: Vec<(Rim, &Wall)> = cycle.iter().copied().zip(walls).collect();
         let n = pairs.len();
         let (Some(&(first, first_wall)), Some(&(_, last_wall))) = (pairs.first(), pairs.last())
         else {
@@ -540,7 +677,7 @@ impl Read {
         }
         let corner = |v| sheet(SheetWhy::Corner { vertex: v });
         let Some(&start) = breaks.first() else {
-            let ends = if matches!(first_wall, Surface::Plane(_)) {
+            let ends = if matches!(first_wall, Wall::On(Surface::Plane(_))) {
                 Ends::Ring
             } else {
                 if self.smooth_up(first.from).is_none() {
@@ -550,8 +687,11 @@ impl Read {
             };
             for (k, r) in cycle.iter().enumerate() {
                 let inside = k > 0 || ends == Ends::Ring;
-                if inside && self.smooth_up(r.from).is_none() {
-                    self.walls_at.insert(r.from, first_wall.clone());
+                if inside
+                    && self.smooth_up(r.from).is_none()
+                    && let Wall::On(w) = first_wall
+                {
+                    self.walls_at.insert(r.from, w.clone());
                 }
             }
             self.chains.push(Chain {
@@ -563,7 +703,7 @@ impl Read {
         };
         for (k, &b) in breaks.iter().enumerate() {
             let next = breaks.get(k + 1).copied().unwrap_or(start + n);
-            let run: Vec<(Rim, &Surface)> = pairs
+            let run: Vec<(Rim, &Wall)> = pairs
                 .iter()
                 .cycle()
                 .skip(b)
@@ -577,8 +717,10 @@ impl Read {
                 return Err(corner(head.from));
             }
             for (r, _) in run.iter().skip(1) {
-                if self.smooth_up(r.from).is_none() {
-                    self.walls_at.insert(r.from, wall.clone());
+                if self.smooth_up(r.from).is_none()
+                    && let Wall::On(w) = wall
+                {
+                    self.walls_at.insert(r.from, w.clone());
                 }
             }
             self.chains.push(Chain {
@@ -598,7 +740,7 @@ impl Read {
         rim: &Rim,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Surface, OffsetError> {
+    ) -> Result<Wall, OffsetError> {
         let e = body.edge(rim.edge).ok_or_else(defect)?;
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
@@ -616,10 +758,22 @@ impl Read {
             interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
         });
         let mut ups = [Vec3::new(0.0, 0.0, 0.0); 4];
+        let from = body.vertex(rim.from).ok_or_else(defect)?.point();
+        if let Some(iso) = self.isos.get(&rim.edge) {
+            for (u, &t) in ups.iter_mut().zip(&ts) {
+                let n = surface.normal(iso.uv(t), [Approach::Above; 2]);
+                *u = n.ok_or_else(fail)?.as_vec() * s;
+            }
+            let at = ts.iter().copied().zip(ups);
+            return match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
+                Some(p) => Ok(Wall::On(Surface::Plane(p))),
+                None if spline_rim::rules(curve, *interval) => Ok(Wall::Ruled),
+                None => Err(fail()),
+            };
+        }
         for (u, &t) in ups.iter_mut().zip(&ts) {
             *u = normal_at(&surface, curve.point(t), budget, stop)? * s;
         }
-        let from = body.vertex(rim.from).ok_or_else(defect)?.point();
         match curve {
             Curve::Line(l) => {
                 if !ups.iter().all(|u| same_dir(*u, ups[0])) {
@@ -627,7 +781,7 @@ impl Read {
                 }
                 let d = l.direction() * sign;
                 let frame = Frame::new(from, d.cross(ups[0]), d).ok_or_else(fail)?;
-                Ok(Surface::Plane(Plane::new(frame)))
+                Ok(Wall::On(Surface::Plane(Plane::new(frame))))
             }
             Curve::Circle(c) => {
                 let cf = c.frame();
@@ -695,7 +849,7 @@ impl Read {
                         on(&w, p, zone, budget, stop) && on(&w, p + *u, zone, budget, stop)
                     });
                     if holds && normal_at(&w, mid, budget, stop)?.dot(outward) > 0.0 {
-                        return Ok(w);
+                        return Ok(Wall::On(w));
                     }
                 }
                 Err(fail())
@@ -766,7 +920,13 @@ impl Read {
                 stop,
             )
             .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
-            faces.insert(f, made.surface);
+            let surface = if h != 0.0 && is_spline(face.surface()) {
+                spline_rim::net_of(&made.surface, aim, budget, stop)
+                    .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
+            } else {
+                made.surface
+            };
+            faces.insert(f, surface);
         }
         let mut points = BTreeMap::new();
         for v in body.vertices() {
@@ -781,6 +941,20 @@ impl Read {
             let [a, b] = e.ends();
             let shape = match (kind, e.shape()) {
                 (Kind::Collapsed, _) => EdgeShape::Collapsed,
+                (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { interval, .. })
+                    if let Some(iso) = self.isos.get(&id) =>
+                {
+                    let Some(Surface::Nurbs(net)) = faces.get(&f) else {
+                        return Err(defect());
+                    };
+                    let curve = iso
+                        .image(net, *interval)
+                        .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
+                    EdgeShape::Curve {
+                        curve,
+                        interval: *interval,
+                    }
+                }
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
                     let surface = body.face(f).ok_or_else(defect)?.surface();
                     let start = curve.point(interval.min());
@@ -843,6 +1017,24 @@ impl Read {
                     return Err(OffsetError::Unsupported(
                         OffsetUnsupported::TopologyChanges { faces },
                     ));
+                }
+            }
+        }
+        // A planar wall holds the rim's image on a net, not only the normals it was read at.
+        for chain in &self.chains {
+            let Wall::On(Surface::Plane(plane)) = &chain.wall else {
+                continue;
+            };
+            for r in chain
+                .uses
+                .iter()
+                .filter(|r| self.isos.contains_key(&r.edge))
+            {
+                let Some(EdgeShape::Curve { curve, interval }) = edges.get(&r.edge) else {
+                    return Err(defect());
+                };
+                if spline_rim::off_plane(curve, *interval, plane) > aim {
+                    return Err(sheet(SheetWhy::Wall { edge: r.edge }));
                 }
             }
         }
@@ -959,8 +1151,8 @@ fn orient(body: &Brep, faces: &[FaceId]) -> Result<BTreeMap<FaceId, f64>, Offset
 }
 
 /// Whether two walls are one plane, facing one way.
-fn same_plane(a: &Surface, b: &Surface) -> bool {
-    let (Surface::Plane(p), Surface::Plane(q)) = (a, b) else {
+fn same_plane(a: &Wall, b: &Wall) -> bool {
+    let (Wall::On(Surface::Plane(p)), Wall::On(Surface::Plane(q))) = (a, b) else {
         return false;
     };
     let (n, m) = (p.frame().z().as_vec(), q.frame().z().as_vec());
@@ -1028,6 +1220,10 @@ impl Layer {
             draft.face_mut(f).ok_or_else(defect)?.surface = s.clone();
         }
         for &f in faces {
+            // A spline face's net is on the source's uv: its pcurves are the source's.
+            if self.faces.get(&f).is_some_and(is_spline) {
+                continue;
+            }
             draft
                 .write_pcurves(f, cx.doc)
                 .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
@@ -1160,19 +1356,35 @@ fn build(
     for face in body.faces() {
         let f = face.id();
         let sigma = sigma_of(&read.sigma, f)?;
-        let loops: Vec<Vec<(EdgeId, Sense)>> = face
-            .loops()
-            .map(|lp| {
-                lp.uses()
-                    .map(|u| ne.get(&u.edge().id()).map(|&e| (e, u.sense())))
-                    .collect::<Option<Vec<_>>>()
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(defect)?;
         let surface = new.faces.get(&f).ok_or_else(defect)?.clone();
-        let records = draft
-            .exact_loops(&surface, &loops, cx.doc)
-            .map_err(pcurve)?;
+        let records = if is_spline(&surface) {
+            // The net is on the source's uv: each use keeps its pcurve.
+            face.loops()
+                .map(|lp| {
+                    lp.uses()
+                        .map(|u| {
+                            let e = *ne.get(&u.edge().id())?;
+                            Some(EdgeUse::new(e, u.sense(), u.geom().clone()))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .map(LoopRecord::new)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(defect)?
+        } else {
+            let loops: Vec<Vec<(EdgeId, Sense)>> = face
+                .loops()
+                .map(|lp| {
+                    lp.uses()
+                        .map(|u| ne.get(&u.edge().id()).map(|&e| (e, u.sense())))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(defect)?;
+            draft
+                .exact_loops(&surface, &loops, cx.doc)
+                .map_err(pcurve)?
+        };
         let id = draft
             .add_face(FaceRecord::new(surface, sides(!kept_low, sigma), records))
             .map_err(table)?;
@@ -1244,6 +1456,41 @@ fn build(
     }
     // The walls, each with its front away from the solid.
     for chain in &read.chains {
+        let wall = match &chain.wall {
+            Wall::On(s) => s,
+            Wall::Ruled => {
+                let r = chain.first()?;
+                let (Some(low_id), Some(high_id), Some(&start), Some(&end)) = (
+                    low_e(r.edge),
+                    high_e(r.edge),
+                    ups.get(&r.from),
+                    ups.get(&r.to),
+                ) else {
+                    return Err(defect());
+                };
+                let (
+                    Some(EdgeShape::Curve { curve: a, interval }),
+                    Some(EdgeShape::Curve { curve: b, .. }),
+                ) = (low.edges.get(&r.edge), high.edges.get(&r.edge))
+                else {
+                    return Err(defect());
+                };
+                let edges = WallEdges {
+                    low: low_id,
+                    high: high_id,
+                    start,
+                    end,
+                };
+                let (surface, lp) = spline_rim::ruled([a, b], *interval, r.travel, &edges)
+                    .ok_or_else(|| sheet(SheetWhy::Wall { edge: r.edge }))?;
+                let w = draft
+                    .add_face(FaceRecord::new(surface, [outside, solid], vec![lp]))
+                    .map_err(table)?;
+                draft.derive(w, Origin::Edge(r.edge)).map_err(lineage)?;
+                work += 1;
+                continue;
+            }
+        };
         let low_run = chain
             .uses
             .iter()
@@ -1279,15 +1526,9 @@ fn build(
                 vec![lp]
             }
         };
-        let records = draft
-            .exact_loops(&chain.wall, &loops, cx.doc)
-            .map_err(pcurve)?;
+        let records = draft.exact_loops(wall, &loops, cx.doc).map_err(pcurve)?;
         let w = draft
-            .add_face(FaceRecord::new(
-                chain.wall.clone(),
-                [outside, solid],
-                records,
-            ))
+            .add_face(FaceRecord::new(wall.clone(), [outside, solid], records))
             .map_err(table)?;
         draft
             .derive(w, Origin::Edge(chain.first()?.edge))

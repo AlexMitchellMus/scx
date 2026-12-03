@@ -544,7 +544,7 @@ fn box_jets_meet_the_dual_reading() {
                     place,
                     flip,
                 };
-                let over = BoxJet::partials::<3, 3>(&def.jet::<5, 4>(u, v));
+                let over = BoxJet::partials::<3, 3>(&def.jet::<4, 5, 4>(u, v));
                 for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 0.5), (1.0, 1.0)] {
                     let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
                     let p = def.eval::<BoxJet<4>, Below>(
@@ -554,7 +554,7 @@ fn box_jets_meet_the_dual_reading() {
                     );
                     let dual = BoxJet::partials::<3, 3>(&[p.x, p.y, p.z]);
                     let at =
-                        BoxJet::partials::<3, 2>(&def.jet::<4, 3>(Ivl::from(pu), Ivl::from(pv)));
+                        BoxJet::partials::<3, 2>(&def.jet::<4, 4, 3>(Ivl::from(pu), Ivl::from(pv)));
                     for i in 0..=3 {
                         for j in 0..=3 - i {
                             let (w, o) = (dual.get(i, j).unwrap(), over.get(i, j).unwrap());
@@ -605,7 +605,7 @@ fn a_nets_offset_is_read_by_its_centred_form() {
         place: &Affine::IDENTITY,
         flip: [false, false],
     };
-    let over = BoxJet::partials::<3, 3>(&def.jet::<5, 4>(u, v));
+    let over = BoxJet::partials::<3, 3>(&def.jet::<4, 5, 4>(u, v));
     let holds = |i: Ivl, x: f64| i.lo - 1e-12 <= x && x <= i.hi + 1e-12;
     for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 0.5), (1.0, 1.0)] {
         let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
@@ -622,6 +622,23 @@ fn a_nets_offset_is_read_by_its_centred_form() {
             }
         }
     }
+    // The fourth partials hold the third's mean slopes across the box.
+    let deep = BoxJet::partials::<3, 4>(&def.jet::<5, 6, 5>(u, v));
+    let third = |pu, pv, i, j| closed_form(pu, pv, d).get(i, j).unwrap();
+    for i in 0..=3 {
+        let j = 3 - i;
+        let from = third(u.lo, v.lo, i, j);
+        let by_u = (third(u.hi, v.lo, i, j) - from) * (1.0 / (u.hi - u.lo));
+        let by_v = (third(u.lo, v.hi, i, j) - from) * (1.0 / (v.hi - v.lo));
+        for (slope, at) in [(by_u, (i + 1, j)), (by_v, (i, j + 1))] {
+            let o = deep.get(at.0, at.1).unwrap();
+            for (k, x) in [slope.x, slope.y, slope.z].into_iter().enumerate() {
+                let wide = Ivl::new(o[k].lo - 1e-8, o[k].hi + 1e-8);
+                assert!(holds(wide, x), "{at:?} {k}: {x} not in {:?}", o[k]);
+                assert!(o[k].hi - o[k].lo < 10.0, "{at:?} {k}: {:?}", o[k]);
+            }
+        }
+    }
     let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
     for flip in [[true, false], [false, true], [true, true]] {
         let sign = |f: bool, t: Ivl| if f { -t } else { t };
@@ -632,7 +649,7 @@ fn a_nets_offset_is_read_by_its_centred_form() {
             place: &Affine::IDENTITY,
             flip,
         };
-        let over = BoxJet::partials::<3, 3>(&def.jet::<5, 4>(u, v));
+        let over = BoxJet::partials::<3, 3>(&def.jet::<4, 5, 4>(u, v));
         for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 1.0)] {
             let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
             let p = def.eval::<BoxJet<4>, Below>(
@@ -656,4 +673,56 @@ fn a_nets_offset_is_read_by_its_centred_form() {
             }
         }
     }
+}
+
+/// A closed uniform cubic B-spline through `sides` points of a circle, extruded, in its Bézier
+/// pieces: every inner knot is triple, the curve is twice differentiable in fact and its
+/// offset once. The net's knots are double at the joints it is cut at ([`SurfaceFn::joints`]),
+/// so it needs no knots halved towards one, and is within the aim of the definition.
+#[test]
+fn a_net_is_cut_at_the_joints_of_its_base() {
+    let sides = 8_u32;
+    let on = |j: u32| {
+        let a = f64::from(j % sides) * core::f64::consts::TAU / f64::from(sides);
+        Vec3::new(10.0 * a.cos(), 6.0 * a.sin(), 0.0)
+    };
+    let mut ring = Vec::new();
+    for j in 0..sides {
+        let (before, here, after) = (on(j + sides - 1), on(j), on(j + 1));
+        ring.push((before + here * 4.0 + after) * (1.0 / 6.0));
+        ring.push((here * 2.0 + after) * (1.0 / 3.0));
+        ring.push((here + after * 2.0) * (1.0 / 3.0));
+    }
+    ring.extend(ring.first().copied());
+    let mut knots = vec![0.0; 4];
+    for i in 1..sides {
+        knots.extend([f64::from(i); 3]);
+    }
+    knots.extend([f64::from(sides); 4]);
+    let points = ring
+        .iter()
+        .flat_map(|p| [[p.x, p.y, 0.0], [p.x, p.y, 5.0]])
+        .collect();
+    let base = NurbsSurface::new(
+        KnotVector::new(3, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(ring.len(), 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let over = boxed(0.0, 0.0, f64::from(sides), 1.0);
+    let o = try_offset(&Surface::Nurbs(Arc::new(base)), 1.0, over, 1e-5).unwrap();
+    assert!(o.proof().is_certified(), "{:?}", o.proof());
+    let u = o.net().knots(ParamAxis::U);
+    for joint in 1..sides {
+        let times = u.iter().filter(|&&k| k == f64::from(joint)).count();
+        assert_eq!(times, 2, "the joint {joint}");
+    }
+    // Halved towards a joint, its spans would be of every size down to the aim's.
+    let least = u
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&h| h > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    assert!(least >= 1.0 / 16.0, "a span of {least}");
 }

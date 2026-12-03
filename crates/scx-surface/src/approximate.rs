@@ -31,6 +31,13 @@
 //! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
 //! halves its worst spans rather than stopping (77 "`FT7c` as built").
 //!
+//! A source that is only once differentiable across a break (an offset, across a knot of a
+//! cubic base) says so ([`SurfaceFn::joints`]). A span with such a joint inside is cut at the
+//! joint nearest its middle rather than at the middle, and the joint is a knot of multiplicity
+//! `p - 1`, so the fit is once differentiable there too. Across a simple knot it is `p - 1`
+//! times differentiable, and can only close on a step of the source's second derivative by
+//! halving beside it, one level for each factor 4 of the error (88 "PF655 as built").
+//!
 //! The ranks depend only on the fit, which depends only on the knots, and the cap is fixed, so
 //! the sequence of fits is the same for every aim and the aim only decides where it stops: a
 //! looser aim's knots are among a tighter one's.
@@ -65,8 +72,8 @@
 //! be three times differentiable.
 //!
 //! A source may also give its partials over the box to order 4, tighter and costlier
-//! ([`SurfaceFn::partials_over_deep`]; the in-volume image's series, research 75 §13.79).
-//! With them a box writes `g` as its Taylor form about the centre, the fit subtracted term by
+//! ([`SurfaceFn::partials_over_deep`]; the in-volume image's series, research 75 §13.79,
+//! and an offset of a net). With them a box writes `g` as its Taylor form about the centre, the fit subtracted term by
 //! term: below order 4 the coefficients are `F`'s and `S`'s partials at the centre,
 //! differenced as points, and the order-4 remainder is `F`'s deep enclosures less `S`'s over
 //! the box. Where the fit matches `F`'s low-order terms they cancel exactly, so each partial
@@ -80,9 +87,12 @@
 //! cheaper. Whether they help is a property of the source and the region, not of the box's
 //! size: where the cheaper enclosure is held up by a source whose interval evaluation repeats
 //! little, the first try fails and the descendants pay nothing more. A box farther past what
-//! is needed is halved whatever they give. What a box takes is the source's alone and is kept,
-//! so a box the next round meets again (its cell's knots unchanged) takes it with the new fit
-//! without asking the source again.
+//! is needed is halved whatever they give.
+//!
+//! What a box takes of the source, these and the cheaper ones, does not depend on the fit and
+//! is kept, so a box the next round meets again (its cell's knots unchanged) takes it with the
+//! new fit without asking the source again. Near the aim few cells change from one round to
+//! the next (88 "PF655 as built").
 //!
 //! The cell is cut first at the source's breaks inside it. The box with the largest bound is
 //! halved in the direction of its larger share, a child never above its parent, until the
@@ -113,6 +123,7 @@
 //! - The aim is an `f64` in the source's units, as FT3's.
 
 use core::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -161,6 +172,13 @@ pub trait SurfaceFn<const D: usize> {
     /// increasing order (repeats allowed): no box of the certificate crosses one. Empty for a
     /// surface smooth over its domain.
     fn breaks(&self, axis: ParamAxis) -> &[f64];
+
+    /// The breaks of `axis`, strictly increasing, where the surface is not known to be twice
+    /// differentiable: the search cuts there first, and the net is only once differentiable
+    /// across one it cuts at (module docs). None by default.
+    fn joints(&self, _axis: ParamAxis) -> &[f64] {
+        &[]
+    }
 
     /// `F(u, v)`; over intervals (or jets), an enclosure over them.
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; D];
@@ -291,7 +309,7 @@ impl fmt::Display for Ended {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Approximation<const D: usize> {
     /// The last fit made: polynomial, clamped, of the aim's degrees, on the source's domain,
-    /// its interior knots simple.
+    /// its interior knots simple but at the source's joints ([`SurfaceFn::joints`]).
     pub surface: NurbsSurface<D>,
     /// Every cell's bound, `u` span first: the cell of `u` span `i` and `v` span `j` is at
     /// `i * nv + j`, `nv` the `v` spans.
@@ -539,6 +557,12 @@ struct Cell {
 trait Measure<const D: usize> {
     fn domain(&self) -> Extent2d;
 
+    /// The source's joints ([`SurfaceFn::joints`]).
+    fn joints(&self, axis: ParamAxis) -> &[f64];
+
+    /// A new fit is to be measured.
+    fn refitted(&mut self) {}
+
     /// `F(u, v)` for the grid.
     fn sample(&self, u: f64, v: f64) -> [f64; D];
 
@@ -590,13 +614,17 @@ fn search<const D: usize>(
         });
     }
     let floor = source.floor(&domain);
+    let (ju, jv) = (
+        source.joints(ParamAxis::U).to_vec(),
+        source.joints(ParamAxis::V).to_vec(),
+    );
     let mut bu = vec![ulo, uhi];
     let mut bv = vec![vlo, vhi];
     let mut fits = 0_usize;
     loop {
         stop.check()?;
-        let ku = KnotVector::new(p, knots_of(&bu, p))?;
-        let kv = KnotVector::new(q, knots_of(&bv, q))?;
+        let ku = KnotVector::new(p, knots_of(&bu, p, &ju))?;
+        let kv = KnotVector::new(q, knots_of(&bv, q, &jv))?;
         let (Some(gu), Some(gv)) = (greville(&ku), greville(&kv)) else {
             return Err(ApproximateError::Defect {
                 why: "the Greville points of simple interior knots increase",
@@ -617,16 +645,19 @@ fn search<const D: usize>(
         let fit = interpolate_on(&grid, &ku, &kv, &gu, &gv)?;
         fits += 1;
 
+        source.refitted();
         let (nu, nv) = (bu.len() - 1, bv.len() - 1);
         let mut measured = Vec::with_capacity(nu * nv);
-        for (i, wu) in bu.windows(2).enumerate() {
+        for wu in bu.windows(2) {
             let &[a, b] = wu else { continue };
-            for (j, wv) in bv.windows(2).enumerate() {
+            let i = ku.span(a, Approach::Above)?;
+            for wv in bv.windows(2) {
                 let &[c, d] = wv else { continue };
+                let j = kv.span(c, Approach::Above)?;
                 let cell = Cell {
                     u: (a, b),
                     v: (c, d),
-                    spans: [p + i, q + j],
+                    spans: [i, j],
                 };
                 measured.push((
                     cell,
@@ -692,25 +723,28 @@ fn search<const D: usize>(
             }
         }
         let top = ru.iter().chain(&rv).fold(0.0_f64, |m, &r| m.max(r));
-        let halved = |breaks: &[f64], ranks: &[f64], cut: f64| -> Option<Vec<f64>> {
-            let mut next = Vec::with_capacity(2 * breaks.len());
-            for (w, &r) in breaks.windows(2).zip(ranks) {
-                let &[a, b] = w else { continue };
-                next.push(a);
-                if r > 0.0 && r >= cut {
-                    next.push(middle(a, b)?);
+        let halved =
+            |joints: &[f64], breaks: &[f64], ranks: &[f64], cut: f64| -> Option<Vec<f64>> {
+                let mut next = Vec::with_capacity(2 * breaks.len());
+                for (w, &r) in breaks.windows(2).zip(ranks) {
+                    let &[a, b] = w else { continue };
+                    next.push(a);
+                    if r > 0.0 && r >= cut {
+                        next.push(joint_in(joints, a, b).or_else(|| middle(a, b))?);
+                    }
                 }
-            }
-            next.push(*breaks.last()?);
-            Some(next)
-        };
+                next.push(*breaks.last()?);
+                Some(next)
+            };
         // The cut moves halfway to the top while the knots would pass the cap.
         let mut cut = limits.split * top;
         let (nbu, nbv) = loop {
-            let (Some(nbu), Some(nbv)) = (halved(&bu, &ru, cut), halved(&bv, &rv, cut)) else {
+            let (Some(nbu), Some(nbv)) = (halved(&ju, &bu, &ru, cut), halved(&jv, &bv, &rv, cut))
+            else {
                 return done(Ended::NoRoom, &mut measured, budget);
             };
-            if (nbu.len() - 1 + p) * (nbv.len() - 1 + q) <= limits.most {
+            let points = |b: &[f64], p, joints: &[f64]| knots_of(b, p, joints).len() - p - 1;
+            if points(&nbu, p, &ju) * points(&nbv, q, &jv) <= limits.most {
                 break (nbu, nbv);
             }
             let next = 0.5 * cut + 0.5 * top;
@@ -756,13 +790,27 @@ fn middle(a: f64, b: f64) -> Option<f64> {
     (a < m && m < b).then_some(m)
 }
 
-/// The clamped knots of degree `p` on `breaks`: the ends `p + 1` times, every interior break
-/// once.
-fn knots_of(breaks: &[f64], p: usize) -> Vec<f64> {
+/// The joint strictly inside `(a, b)` nearest its middle, the first of two as near.
+fn joint_in(joints: &[f64], a: f64, b: f64) -> Option<f64> {
+    let m = 0.5 * a + 0.5 * b;
+    joints
+        .iter()
+        .copied()
+        .filter(|&t| a < t && t < b)
+        .min_by(|s, t| (s - m).abs().total_cmp(&(t - m).abs()))
+}
+
+/// The clamped knots of degree `p` on `breaks`: the ends `p + 1` times, an interior break
+/// `p - 1` times (at least once) at a joint, once elsewhere.
+fn knots_of(breaks: &[f64], p: usize, joints: &[f64]) -> Vec<f64> {
     let mut knots = Vec::with_capacity(breaks.len() + 2 * p);
     if let (Some(&lo), Some(&hi)) = (breaks.first(), breaks.last()) {
         knots.extend(core::iter::repeat_n(lo, p + 1));
-        knots.extend(breaks.iter().skip(1).take(breaks.len().saturating_sub(2)));
+        for &b in breaks.iter().skip(1).take(breaks.len().saturating_sub(2)) {
+            let joint = joints.binary_search_by(|t| t.total_cmp(&b)).is_ok();
+            let times = if joint { p.saturating_sub(1).max(1) } else { 1 };
+            knots.extend(core::iter::repeat_n(b, times));
+        }
         knots.extend(core::iter::repeat_n(hi, p + 1));
     }
     knots
@@ -805,10 +853,12 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
 struct Certified<'a, S, const D: usize> {
     source: &'a S,
     cuts: [Vec<f64>; 2],
-    /// What each box took from the source ([`Deep`]), by the box's ends: a box the search
-    /// meets again in a later round (its cell's knots unchanged) takes it from here. It is the
-    /// source's alone, whatever the fit.
-    taken: BTreeMap<[u64; 4], Deep<D>>,
+    /// What each box of this round took from the source ([`Taken`]), by the box's ends, and
+    /// each of the last round's not met yet in this one: a box the search meets again (its
+    /// cell's knots unchanged) takes it from there. It is the source's alone, whatever the
+    /// fit. A box not met in a round is in a cell since cut, and is dropped.
+    taken: BTreeMap<[u64; 4], Taken<D>>,
+    last: BTreeMap<[u64; 4], Taken<D>>,
 }
 
 impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
@@ -828,6 +878,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         Self {
             source,
             taken: BTreeMap::new(),
+            last: BTreeMap::new(),
             cuts: [
                 cut(ParamAxis::U, domain.x_min(), domain.x_max()),
                 cut(ParamAxis::V, domain.y_min(), domain.y_max()),
@@ -878,9 +929,18 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             (0.5 * c + 0.5 * d).clamp(c, d),
         );
         let (cu, cv) = (Ivl::from(mu), Ivl::from(mv));
-        let f = self.source.partials_over(u, v);
+        let key = [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()];
+        let source = self.source;
+        let taken = match self.taken.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(self.last.remove(&key).unwrap_or_else(|| Taken {
+                over: source.partials_over(u, v),
+                at: source.partials_at(mu, mv),
+                deep: None,
+            })),
+        };
+        let (f, fm) = (taken.over, taken.at);
         let s = fit.partials_over_piece::<3>(spans, [u, v], About::Origin)?;
-        let fm = self.source.partials_at(mu, mv);
         let sm = fit.partials_over_piece::<2>(spans, [cu, cv], About::Origin)?;
         let diff = |f: Option<[Ivl; D]>, s: Option<[Ivl; D]>| -> [Ivl; D] {
             let (Some(f), Some(s)) = (f, s) else {
@@ -922,22 +982,21 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         let mut out = bound_of(&SurfaceJet::from_fn(|i, j| diff(f.get(i, j), s.get(i, j))));
         let mut tight = tight;
         if out.0 > need && tight != Tight::Failed && (need == 0.0 || out.0 <= REACH * need) {
-            let key = [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()];
-            let mut t = self.taken.get(&key).copied();
-            if t.is_none() {
-                t = self.source.partials_over_deep(u, v).map(|over| Deep {
-                    at: self.source.partials_over(cu, cv),
-                    over,
+            if taken.deep.is_none() {
+                taken.deep = source.partials_over_deep(u, v).map(|over| {
+                    Box::new(Deep {
+                        at: source.partials_over(cu, cv),
+                        over,
+                    })
                 });
-                if let Some(t) = t {
+                if taken.deep.is_some() {
                     budget.charge(2)?;
-                    self.taken.insert(key, t);
                 }
             }
-            if let Some(t) = t {
+            if let Some(t) = taken.deep.as_deref() {
                 let s_at = fit.partials_over_piece::<3>(spans, [cu, cv], About::Origin)?;
                 let s_over = fit.partials_over_piece::<4>(spans, [u, v], About::Origin)?;
-                let form = g_taylor(&t, &s_at, &s_over, du, dv);
+                let form = g_taylor(t, &s_at, &s_over, du, dv);
                 let met = SurfaceJet::from_fn(|i, j| {
                     let mut m = diff(f.get(i, j), s.get(i, j));
                     let others = [
@@ -983,10 +1042,17 @@ const TIGHTEN: f64 = 0.5;
 /// do): it will be halved whatever they give (research 75 §13.79b).
 const REACH: f64 = 64.0;
 
-/// What a box took from the source: [`SurfaceFn::partials_over`] at its centre and
-/// [`SurfaceFn::partials_over_deep`] over it. Both are the source's alone, so a box met again
-/// after a refit takes them again with the new fit's.
-#[derive(Clone, Copy)]
+/// What a box took from the source, which a box met again after a refit takes again with the
+/// new fit's: [`SurfaceFn::partials_over`] over it, [`SurfaceFn::partials_at`] its centre and,
+/// where it asked, [`Deep`].
+struct Taken<const D: usize> {
+    over: SurfaceJet<[Ivl; D], 3>,
+    at: SurfaceJet<[Ivl; D], 2>,
+    deep: Option<Box<Deep<D>>>,
+}
+
+/// [`SurfaceFn::partials_over`] at a box's centre and [`SurfaceFn::partials_over_deep`] over
+/// the box.
 struct Deep<const D: usize> {
     at: SurfaceJet<[Ivl; D], 3>,
     over: SurfaceJet<[Ivl; D], 4>,
@@ -1154,6 +1220,14 @@ impl Ord for Piece {
 impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
     fn domain(&self) -> Extent2d {
         self.source.domain()
+    }
+
+    fn joints(&self, axis: ParamAxis) -> &[f64] {
+        self.source.joints(axis)
+    }
+
+    fn refitted(&mut self) {
+        self.last = core::mem::take(&mut self.taken);
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {
@@ -1341,6 +1415,10 @@ struct Sampled<'a, S>(&'a S);
 impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
     fn domain(&self) -> Extent2d {
         self.0.domain()
+    }
+
+    fn joints(&self, _: ParamAxis) -> &[f64] {
+        &[]
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {
