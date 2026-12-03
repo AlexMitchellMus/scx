@@ -7087,7 +7087,7 @@ The seed's class is the same torus (equal to within ulps). The cost is the const
 - clippy `-p scx-blend --all-targets -D warnings`.
 - nextest `-p scx-blend`: 384 passed, 7 skipped.
 - Difftest `t_fillets`: passes. Blessing gives no change to the count file (no case moved in the corpus).
-- `xtask lint`: fmt and clippy pass. It fails only on layers (`scx-pin-record` and `scx-bench` may not depend on `cad-values`), which comes from main's PM1-7, not this branch.
+- `xtask lint`: passed, after the merge of main 5d64fcb4c. The checks above were rerun on the merged tree.
 
 **Ledger.** `88-data/pin_fn_ledger.tsv`: `FilletCorner::make_nx2_corner_topology` is partial → `scx_blend::turn::crossed + corner::mitre` (JUDGED); its regular 4x2 bevel is built, and the other Nx2 classes stay as ruled (04 row 112).
 
