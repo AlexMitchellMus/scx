@@ -156,13 +156,21 @@ impl fmt::Display for BodyCause {
                     Unwritable::Curve => "curve",
                     Unwritable::Surface => "surface",
                 };
-                write!(f, "{} has a {kind} of a kind the file has no form for", word(*at))
+                write!(
+                    f,
+                    "{} has a {kind} of a kind the file has no form for",
+                    word(*at)
+                )
             }
             Self::WireOrVertex { at } => {
                 write!(f, "{} holds wire edges or lone vertices", word(*at))
             }
             Self::NonManifold { at } => {
-                write!(f, "{} bounds a solid with more than two face uses", word(*at))
+                write!(
+                    f,
+                    "{} bounds a solid with more than two face uses",
+                    word(*at)
+                )
             }
             Self::NoOuterShell { at } => {
                 write!(
