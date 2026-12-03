@@ -614,3 +614,66 @@ fn issue_871_rounds_wider_than_half_the_wall_are_mitred() {
         assert!((whole - v - want).abs() < 1e-8, "{r}: {} {want}", whole - v);
     }
 }
+
+/// A slab with a slot and a trench, the land between them 1 wide at `y = 2` and `1 + skew` at
+/// `y = 11`, the trench's wall turned by `tilt`; and the land's two edges.
+fn land(skew: f64, tilt: f64) -> (Brep, [[f64; 3]; 2]) {
+    let slab = boxed([0.0; 3], [230.0, 96.0, 18.0]);
+    let slot = [
+        [55.0, 2.0],
+        [225.0, 2.0],
+        [225.0, 11.0],
+        [55.0 + skew, 11.0],
+    ];
+    let wall = |y: f64| 54.0 + y * tilt;
+    let trench = [
+        [34.0, 0.75],
+        [wall(0.75), 0.75],
+        [wall(12.25), 12.25],
+        [34.0, 12.25],
+    ];
+    let b = join(&slab, &prism(&slot, 5.0, 19.0), BooleanOp::Subtract);
+    let b = join(&b, &prism(&trench, 11.25, 19.0), BooleanOp::Subtract);
+    (b, [[55.0 + 0.5 * skew, 6.5, 18.0], [wall(6.5), 6.5, 18.0]])
+}
+
+/// tangency-labs/solidcraft#21417, the pin's `chamfers_consuming_a_skewed_land_are_refused_with_fit`
+/// and `chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit`. A land as good
+/// as parallel is refused by the walls the chamfers break through, without the pin's fit.
+#[test]
+fn chamfers_wider_than_half_a_land_are_refused() {
+    let of = |p, d: f64| both(p, &Ask::Chamfer(d));
+    for skew in [0.0, 1.4e-14, 1e-10, 1e-6, 1e-5, 1e-4, 1e-3, -1e-6, 1.0] {
+        let (b, p) = land(skew, 0.0);
+        for d in [0.49, 0.498] {
+            builds(&format!("skew {skew:e}, {d}"), &b, &of(p, d), 1e-8);
+        }
+        for d in [0.502, 0.9, 1.0] {
+            assert!(run(&b, &of(p, d)).is_err(), "skew {skew:e}, {d}");
+        }
+    }
+    // the land narrowest at the slot's corner, the slot's side leaning `atan(1 / 9)`
+    let (b, p) = land(1.0, 0.0);
+    let cos = 9.0 / f64::sqrt(82.0);
+    for d in [0.502, 0.9] {
+        too_large(&format!("{d}"), &b, &of(p, d), cos / (1.0 + cos));
+    }
+    for tilt in [1e-15, 1e-12, 1e-10] {
+        let (b, p) = land(0.0, tilt);
+        builds(&format!("tilt {tilt:e}"), &b, &of(p, 0.49), 1e-8);
+        assert!(run(&b, &of(p, 1.0)).is_err(), "tilt {tilt:e}");
+    }
+    // a hole in the land, and one over its narrow end
+    let holed = |skew: f64, y: f64, r: f64| {
+        let (b, p) = land(skew, 0.0);
+        (
+            join(&b, &rod([54.5, y, 5.0], r, 14.0), BooleanOp::Subtract),
+            p,
+        )
+    };
+    let (b, p) = holed(1e-6, 6.5, 0.25);
+    builds("hole", &b, &of(p, 0.2), 1e-8);
+    assert!(run(&b, &of(p, 1.0)).is_err(), "hole");
+    let (b, p) = holed(1.0, 2.0, 0.5);
+    assert!(run(&b, &of(p, 1.0)).is_err(), "hole over the end");
+}

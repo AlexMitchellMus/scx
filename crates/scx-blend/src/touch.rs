@@ -330,8 +330,9 @@ impl Near {
 /// samples come nearer `b` again past that end, or the two leave it nearly along each other,
 /// where they may cross before the next sample.
 fn returns(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, k: usize, reach: f64) -> bool {
-    let gaps = |v: &[(f64, usize)]| v.iter().map(|x| x.0).collect::<Vec<_>>();
-    let mut d = gaps(&near.to);
+    /// The cosine within which two rails leave an end nearly along each other.
+    const ALONG: f64 = 0.9;
+    let mut d: Vec<f64> = near.to.iter().map(|x| x.0).collect();
     if k != 0 {
         d.reverse();
     }
@@ -341,8 +342,6 @@ fn returns(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, k: usize, reach: f64) 
     {
         return true;
     }
-    /// The cosine within which two rails leave an end nearly along each other.
-    const ALONG: f64 = 0.9;
     let leaves = |s: &Sampled<'_>, k: usize| {
         let on = if k == 0 { 1 } else { SAMPLES - 2 };
         match (s.points.get(k), s.points.get(on)) {
