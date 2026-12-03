@@ -122,6 +122,28 @@ impl Builder {
             .unwrap()
     }
 
+    /// As [`Self::face`], with pcurves fitted where the surface has no exact one.
+    pub fn fitted_face(&mut self, surface: Surface, loops: &[Vec<(EdgeId, Sense)>]) -> FaceId {
+        let (records, _) = self
+            .draft
+            .fitted_loops(
+                &surface,
+                loops,
+                &[],
+                &self.doc,
+                &mut scx_num::budget::Budget::unlimited(),
+                &scx_num::budget::Stop::new(),
+            )
+            .unwrap();
+        self.draft
+            .add_face(FaceRecord::new(
+                surface,
+                [self.outside, self.solid],
+                records,
+            ))
+            .unwrap()
+    }
+
     /// A planar face over the ring of vertices, anticlockwise seen from outside.
     pub fn polygon(&mut self, ring: &[VertexId]) -> FaceId {
         let pts: Vec<Point3> = ring.iter().map(|&v| self.point(v)).collect();

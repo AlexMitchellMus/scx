@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! What exists only to reproduce the database's files: the rows of `all/limits-pipe-g.csv`,
 //! `all/limits-pipe-r.csv`, `all/limits-pipe-npt.csv` and `all/limits-pipe-straight.csv`, the database's
 //! spellings and ids, its free-text columns and the order its files list the threads in. (The pipe rows of
