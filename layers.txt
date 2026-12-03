@@ -4,6 +4,7 @@ scx-num
 scx-nurbs
 scx-p21
 scx-algo
+scx-interchange
 scx-nurbs-surface
 scx-curve
 scx-planar

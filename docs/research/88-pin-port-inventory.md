@@ -7572,6 +7572,56 @@ The L prism's op is measured with `bbench` (pin `5ef0aba802`), side-channel only
 **Ledger.** `classify_swept` and `FilletSession::set_turns` notes: scx's default is Auto (the pin's Mitre).
 
 **Open.** (1) `every-pocket-rim-edges-r5-as-deep-as-pocket` keeps the mitre (V 20415.560239, cost unchanged): its rim rounds reach the pocket floor, so the turn does not take the torus; the torus would add about 4 · 125 · (1 − π/4)(5/3 − π/2) = 10.29. Not yet found why. (2) The fillets corpus's hand truths for the pocket r2 cases are the mitre's; they should be re-derived with the torus.
+
+## LP2-B1 as built (12-03)
+
+Builder LP2-B1, branch `lp2b1`. Ledger group LP2 "B" (interchange (IFC) source-facet geometry), first half: the pin's `faceted_exchange` `decode_geometry`, `geometry`, `sweep`, `boundary`, `faces` and `triangulate`, plus the parts of `mesh::Mesh` the profile extrusion reads.
+
+**Crate.** New `scx-interchange`, in layers.txt right after `scx-algo`, depending on `scx-num` and `scx-algo` only. Not `scx-mesh`: this code is number-level geometry over points, rings and facets (no Brep, no topology), and its pin callers (the tessellator's `Mesh::faceted`, then ops) map to `scx-tess` and up, and `scx-tess` sits below `scx-mesh`, so placing it in `scx-mesh` would invert the layers when the caller is wired. Modules: `decode`, `geometry`, `extrusion` (the pin's `geometry::ProfileExtrusion`), `sweep`, `boundary`, `faces`, `triangulate`, `mesh` (partial), `error`.
+
+**Deviations (truth over pin).** Each replaces a default that hid a bad input with a typed refusal; none raises a tolerance.
+- `SweepRefusal::NoDirection`: a sweep direction with no finite length above `1e-12` (the pin divides by `1e-12`, a sweep vector up to 1e12 times too long, or measures no volume). `SweepRefusal::EmptyProfile` for bounds with no finite corner.
+- `DecodeRefusal::{NoDirection, ReferenceAlongAxis}`: a given axis of no length, or a reference along it, where the pin swaps in a coordinate axis; an omitted one still takes the interchange default (global Z, then X).
+- `DecodeRefusal::{TooFewSides, NotFinite}`: circles and arcs in under three sides, or at a non-finite angle (the pin returns no points); a mapped axis of zero length (the pin keeps it unscaled).
+- `DecodeRefusal::Sheared`: a map that shears a sweep, by name.
+- Three points make a polyline only when `circumcentre_2d` finds them exactly collinear (the pin cuts at a cross product of `1e-12`, so a very flat arc was a chord).
+- A half space keeps a unit inward normal (the pin keeps the file's length, which skews its square-to-prism test); `bounded_prism` returns `PrismEnd::{Trimmed, NeedsClip}`, not a `bool`.
+- Straightness is `Option<Sense>`, arc direction a `Sense`; bounds are `Extent3d`; `relative`, `extent`, `union_bounds` and the sweep's vector helpers are scx's `Point3`/`Vec3`/`Extent3d` operations.
+No Owed tag: every fn is ported at logic level or replaced by an scx primitive.
+
+**Tests.** All 14 pin tests ported under the same names, truths re-derived by hand (e.g. the nested frame's point (3, 2, 4) lands at (9, 15, 48), depth 4 x 5 = 20; the oblique sweep's bounds [94, 200, 292]-[100, 216, 300] and volume (60 - 6) x 8 = 432). Added: `a_sweep_with_no_direction_is_refused`, `a_box_is_found_from_its_eight_corners`, `bad_directions_and_too_few_sides_are_refused_not_defaulted`, `an_opening_a_hair_inside_its_host_reaches_out_past_the_face`, and three for `faces` (the pin has none): `a_flat_band_becomes_one_polygon_with_its_hole`, `a_cube_of_twelve_facets_has_six_square_faces`, `bad_precision_and_coordinates_are_refused_and_bad_indices_dropped`, and `turned_samples_stay_within_a_few_ulps_of_the_exact_angle`. 23 tests, all pass. No test removed.
+
+**Cost** (`instructions:u`, release, one pinned P-core, best of 3, each test less the empty-filter run of its own binary; pin `08ddd4cd09` kernel lib tests vs branch `scx-interchange` tests):
+
+Op alone (a loop of 1000 calls less the same loop with the call skipped, per call; side-channel bench crates outside the repo, each built against its own tree):
+
+| Op | Pin | scx | |
+|---|---|---|---|
+| `spatial_arc_through` (half circle, 20 sides: 11 points) | 2,976 | 3,276 | 1.10x pin |
+| `ProfileExtrusion::to_mesh` (the L outline with a hole) | 17,544 | 17,505 | 1.00x |
+| `triangulate` (a 64-gon of radius 1000 round a square hole) | 203,916 | 204,167 | 1.00x |
+
+The pin samples every point with the platform's `sincos` (libm, not the same on every platform); scx must use the deterministic `fmath`, which costs more per call (sampling each point with `fmath::sin_cos` was 6,591, 2.2x the pin). So evenly spaced samples (`decode::even_turns`, used by `CurvePlane::arc` and `circle_ring`) take one `fmath::sin_cos` for the step and turn each sample from the one before, in a fixed order of operations, reseeding every 16th from the exact offset turning the start (angle addition, so a large start angle is not rounded together with its offset). Deterministic; `turned_samples_stay_within_a_few_ulps_of_the_exact_angle` holds every sample within 8 ulps (worst seen 6.5) of the angle-addition truth across starts up to 7.5e4, spans of both signs and 2 to 1000 steps. The 10% left on this 11-point arc is three fixed `fmath` calls (start, step, plus the two `atan2`s both sides make); longer arcs gain. Measured on the final tip, after merging main.
+
+Pin tests (each less the cheapest, `placement_composes_and_transforms`, in its own binary, since the pin's binary has thousands of tests and an empty filter is not a fair zero):
+
+| Test | Pin | scx | |
+|---|---|---|---|
+| `an_extrusion_with_a_hole_meshes_to_its_own_volume` | 458,918 | 161,906 | 0.35x |
+| `a_face_with_corners_that_are_not_numbers_does_not_panic` | 68,093,160 | 70,422,363 | 1.03x |
+| `touching_edges_and_transitive_corners_are_not_independent` | 136,832 | 86,236 | 0.63x |
+| `a_face_with_aligned_corners_and_holes_is_cut_into_its_own_area` | 76,296 | 59,592 | 0.78x |
+| `a_tilted_face_with_a_hole_keeps_its_points_and_area` | 16,951 | 17,717 | 1.05x |
+| `a_spatial_arc_keeps_its_plane_and_chooses_the_side_through_the_middle_point` | 3,644 | 6,788 | see the op above |
+
+The other pin tests are under 13,000 instructions on both sides, or were extended here (the sweep tests), so are not like for like. `scx-interchange` test binary, whole: 93.9M to 97.4M on the branch (new crate; no main side), 21.1M of it the even-turn accuracy test.
+
+The crate is new, so there is no main-side binary; no other crate's code changed. No case refuses where main built: nothing calls the crate yet.
+
+**Ledger.** 93 rows of `pin_fn_ledger.tsv` moved to `ported`/`replaced`, target `scx_interchange::<module>::...`, basis JUDGED, rule LP2.
+
+**Open.** (1) LP2-B2: `mend`, the rest of `mesh` (weld, tubes, shells) and `difference`. (2) `faces::component_shells` is ledger-unmapped, outside group B, not ported. (3) No caller is wired yet: the interchange reader that feeds these services is not in scx.
+
 ## PF102 as built (12-02)
 
 Builder PF102 (PF67b), branch `pf102` (on main d3f938df3, pin 5e7018e9bd). Scope: the pin's #17346 `TightCorner` bridge (`blend_corner/tight_corner.rs`), the corner left open by PF67's #24283. A round of radius `R` runs along a chain whose middle is the arc of a corner cylinder `Cr` of radius `r < R`, between two plane walls square to a plane base. The ball cannot turn about `Cr`. The pin bridges the arc with one exact rational patch.
