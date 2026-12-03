@@ -417,3 +417,47 @@ fn an_edge_is_cut_at_the_knots_it_bends_at() {
         checked(&n, &pcurve, &Curve::Nurbs(Arc::new(curve)), |q| q);
     }
 }
+
+/// A bound that decides for the allowance is the one recorded, so it is narrowed on, with what
+/// is left of the budget: a budget that decides is never overdrawn by it.
+#[test]
+fn a_bound_under_the_allowance_is_narrowed_within_the_budget() {
+    let n = net_over((3, 1), (2, 1), false);
+    let pcurve = uv_curve(vec![[0.1, 0.2], [1.3, 2.0], [3.0, 0.4], [3.9, 2.9]]);
+    let curve = chord(on(&n, [0.1, 0.2]), on(&n, [3.9, 2.9]));
+    let field = PcurveOnNurbs {
+        n: &n,
+        pcurve: &pcurve,
+        curve: &curve,
+        net: None,
+        kept: super::super::nurbs::kept_in(&n, &pcurve),
+    };
+    let run = |aim, limit| {
+        let mut budget = Budget::new(limit);
+        let found = PcurveOnCells(&field).gap(&[0.0, 1.0], aim, &mut budget, &Stop::new());
+        (found.ok().map(|c| c.bracket), budget.used())
+    };
+    let (tight, _) = run(Aim::Width(1e-9), 20_000);
+    let gap = tight.unwrap().upper;
+    for over in [1.2, 2.0, 5.0] {
+        let allowance = over * gap;
+        let (least, used) = run(Aim::Against(allowance), 20_000);
+        let aim = Aim::Decide {
+            allowance,
+            width: allowance / 8.0,
+        };
+        let (b, all) = run(aim, 20_000);
+        let (b, least) = (b.unwrap(), least.unwrap());
+        assert!(
+            b.upper <= least.upper && b.upper >= gap - 1e-9,
+            "{over}: {b:?} {least:?}"
+        );
+        for limit in used..=all {
+            let (b, spent) = run(aim, limit);
+            assert!(
+                b.unwrap().upper <= allowance && spent <= limit,
+                "{over} {limit}"
+            );
+        }
+    }
+}

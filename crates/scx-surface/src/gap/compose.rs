@@ -972,12 +972,21 @@ impl PcurveOnCells<'_> {
             }
         }
         let mut halvings = HALVINGS * built;
+        let mut spare = built;
         loop {
             let top = heap.peek().map_or(0.0, |x: &Node| x.upper);
             out.bracket.upper = top.max(out.bracket.lower);
             // Part of the edge without a bound is cut further even where the aim is met by a
             // lower bound: the caller may go on with the upper one.
-            if out.bracket.upper.is_finite() && aim.met(out.bracket) {
+            let met = out.bracket.upper.is_finite() && aim.met(out.bracket);
+            // A bound under the allowance is recorded as it is, so it is narrowed a little more,
+            // where the budget has the two units a halving takes. What is met stays met:
+            // whatever stops the narrowing gives the bracket found.
+            let narrow = spare > 0
+                && budget.remaining() >= 2
+                && out.left.is_empty()
+                && aim.loose(out.bracket);
+            if met && !narrow {
                 return Ok(out);
             }
             let Some(node) = heap.pop() else {
@@ -986,10 +995,14 @@ impl PcurveOnCells<'_> {
             // Where half of what is open is the enclosure's width, halving will not close it.
             let blurred = 2.0 * node.blur > node.upper - out.bracket.lower;
             if blurred || node.depth >= DEPTH || halvings == 0 {
+                if met {
+                    return Ok(out);
+                }
                 out.left.push(part(&node, cuts));
                 continue;
             }
             halvings -= 1;
+            spare -= u64::from(met);
             // What went to the search has no bound here.
             let now = if out.left.is_empty() {
                 out.bracket
@@ -1017,6 +1030,7 @@ impl PcurveOnCells<'_> {
                         out.bracket.lower = out.bracket.lower.max(lower);
                         heap.push(half);
                     }
+                    Err(NoForm) if met => return Ok(out),
                     Err(NoForm) => out.left.push(part(&half, cuts)),
                 }
             }

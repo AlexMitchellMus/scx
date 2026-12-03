@@ -174,6 +174,11 @@ impl Aim {
         }
     }
 
+    /// Whether a bracket under the allowance is wider than the width asked of a straddling one.
+    fn loose(self, b: Bracket) -> bool {
+        matches!(self, Self::Decide { allowance, width } if b.upper <= allowance && b.width() > width)
+    }
+
     /// The upper bound at or under which a bracket from zero meets the aim.
     fn reach(self) -> f64 {
         match self {
