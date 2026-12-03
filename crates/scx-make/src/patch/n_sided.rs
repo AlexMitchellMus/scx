@@ -52,9 +52,20 @@ use crate::error::{Defect, MakeError};
 /// within the zone of the centre, [`PatchUnsupported::CentrePlane`] where the middles'
 /// first harmonic spans no plane.
 pub fn n_sided(sides: &[PatchSide], cx: &mut Cx<'_>) -> Result<Made<NSidedFaces>, PatchError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = n_sided_within(sides, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`n_sided`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn n_sided_within(
+    sides: &[PatchSide],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<NSidedFaces>, PatchError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     Ok(build(sides, None, *doc, budget, stop)?.made)
 }
@@ -77,9 +88,21 @@ pub fn n_sided_tangent(
     neighbours: &[Neighbour],
     cx: &mut Cx<'_>,
 ) -> Result<Made<TangentFaces>, PatchError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = n_sided_tangent_within(sides, neighbours, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`n_sided_tangent`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn n_sided_tangent_within(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<TangentFaces>, PatchError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     Ok(tangent(sides, neighbours, *doc, budget, stop)?.0)
 }
@@ -102,9 +125,21 @@ pub fn n_sided_curvature(
     neighbours: &[Neighbour],
     cx: &mut Cx<'_>,
 ) -> Result<Made<CurvedFaces>, PatchError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = n_sided_curvature_within(sides, neighbours, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`n_sided_curvature`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn n_sided_curvature_within(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<CurvedFaces>, PatchError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let (made, patches) = tangent(sides, neighbours, *doc, budget, stop)?;
     let n = patches.len();

@@ -954,13 +954,9 @@ pub(crate) fn corner(
     let e = mixed_edges(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
     // the two patches, the pin's chamfer patches (`coons_chamfer`: L kept on X's side of
     // the wall F1), each side within the zone of its curve
-    let patch = |sides: &[PatchSide; 4]| -> Result<(Surface, f64), CornerError> {
-        let made = coons_chamfer(
-            sides,
-            tolerance,
-            &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
-        )
-        .map_err(|cause| match cause {
+    let mut patch = |sides: &[PatchSide; 4]| -> Result<(Surface, f64), CornerError> {
+        let made = PlainCx::metered(budget, &doc, stop, |cx| coons_chamfer(sides, tolerance, cx))
+            .map_err(|cause| match cause {
             PatchError::Exhausted(x) => CornerError::Exhausted(x),
             PatchError::Stopped => CornerError::Stopped,
             _ => CornerError::Patch,

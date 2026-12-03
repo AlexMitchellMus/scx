@@ -94,9 +94,23 @@ pub fn blend_edges(
     crown: [f64; 2],
     cx: &mut Cx<'_>,
 ) -> Result<EdgeBlend, SheetBlendError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = blend_edges_within(from, to, stations, crown, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`blend_edges`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn blend_edges_within(
+    from: BlendSide<'_>,
+    to: BlendSide<'_>,
+    stations: usize,
+    crown: [f64; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<EdgeBlend, SheetBlendError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let res = doc.resolution();
     for (operand, side) in [from, to].iter().enumerate() {

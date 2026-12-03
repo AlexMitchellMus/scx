@@ -37,6 +37,7 @@
 //! the rails come together, or run along the chord; and a tolerance not above the resolution.
 
 use scx_brep::op::Cx;
+use scx_num::budget::Budget;
 use std::sync::Arc;
 
 use scx_brep::op::Raise;
@@ -88,9 +89,23 @@ pub fn sweep_two_rails(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RailSheet>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = sweep_two_rails_within(profile, rails, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`sweep_two_rails`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn sweep_two_rails_within(
+    profile: &NurbsCurve<3>,
+    rails: &[NurbsCurve<3>; 2],
+    fit: RailFit,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<RailSheet>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     check_tolerance(tolerance, *doc)?;
     let res = doc.resolution().zone().mm();

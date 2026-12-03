@@ -164,9 +164,21 @@ pub fn loft(
     how: &Loft,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_within(sections, how, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_within(
+    sections: &[Section],
+    how: &Loft,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let plan = Plan::new(sections, how, *doc, budget, stop)?;
     if let Some(made) = super::flat::flat(&plan, cx)? {
@@ -196,9 +208,22 @@ pub fn loft_to_point(
     start: LoftEnd,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_to_point_within(sections, apex, start, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_to_point`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_to_point_within(
+    sections: &[Section],
+    apex: Point3,
+    start: LoftEnd,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let plan = Plan::build(
         sections,

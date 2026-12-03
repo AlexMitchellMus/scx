@@ -129,9 +129,21 @@ pub fn loft_curves_across(
     across: [Option<AcrossFace<'_>>; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Made<HeldLoftFaces>, PatchError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_curves_across_within(sides, across, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_curves_across`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_curves_across_within(
+    sides: &[PatchSide],
+    across: [Option<AcrossFace<'_>>; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<HeldLoftFaces>, PatchError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let across = across.map(|a| a.filter(|a| a.order != EndOrder::G0));
     if across.iter().all(Option::is_none) {

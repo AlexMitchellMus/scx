@@ -19,6 +19,7 @@
 //! own.
 
 use scx_brep::op::Cx;
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::trig::Trig;
@@ -113,9 +114,24 @@ pub fn loft_spirals(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_spirals_within(sections, how, spirals, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_spirals`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_spirals_within(
+    sections: &[Section],
+    how: &Loft,
+    spirals: &[Spiral],
+    fit: RailFit,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let res = doc.resolution().zone().mm();
     let half = Accuracy::new(Length::from_mm(tolerance.length().mm() / 2.0)).ok_or_else(|| {

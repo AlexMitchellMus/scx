@@ -263,13 +263,9 @@ pub fn loft_to_point(
             })
         }
         Err(MakeError::Loft(LoftError::Refused(LoftRefusal::NotConvex { .. }))) => {
-            let limit = cx.settings.with_budget(budget.remaining());
-            let Made { body, faces } = scx_make::loft::loft_to_point(
-                &[section],
-                apex,
-                LoftEnd::Free,
-                &mut cx.under(&limit),
-            )?;
+            let Made { body, faces } = cx.metered(budget, |cx| {
+                scx_make::loft::loft_to_point(&[section], apex, LoftEnd::Free, cx)
+            })?;
             Ok(Made {
                 body,
                 faces: ApexLoft {
@@ -456,15 +452,9 @@ pub fn loft_to_point_with_rails(
         .collect::<Option<_>>()
         .ok_or(HelixCause::Rails)?;
     let section = Section::new(*plane, segments.to_vec());
-    let limit = cx.settings.with_budget(budget.remaining());
-    let Made { body, faces } = scx_make::loft::loft_rails_to_point(
-        &section,
-        apex,
-        &curves,
-        fit,
-        tolerance,
-        &mut cx.under(&limit),
-    )?;
+    let Made { body, faces } = cx.metered(budget, |cx| {
+        scx_make::loft::loft_rails_to_point(&section, apex, &curves, fit, tolerance, cx)
+    })?;
     let basis = apex_basis(&body, cx);
     Ok(Made {
         body,

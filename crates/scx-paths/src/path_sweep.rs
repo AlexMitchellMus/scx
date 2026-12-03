@@ -183,11 +183,14 @@ pub fn sweep_point_path(
             .collect()
     };
     let outer = loop_sections(region.outer().segments())?;
-    let limit = cx.settings.with_budget(budget.remaining());
-    let mut body = loft(&outer, &Loft::new(), &mut cx.under(&limit))?.body;
+    let mut body = cx
+        .metered(budget, |cx| loft(&outer, &Loft::new(), cx))?
+        .body;
     for hole in region.holes() {
         let sections = loop_sections(hole.segments())?;
-        let tool = loft(&sections, &Loft::new(), &mut cx.under(&limit))?.body;
+        let tool = cx
+            .metered(budget, |cx| loft(&sections, &Loft::new(), cx))?
+            .body;
         body = boolean(&body, &tool, BooleanOp::Subtract, cx)
             .map_err(PathSweepCause::Boolean)?
             .body;

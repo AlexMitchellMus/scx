@@ -30,7 +30,18 @@ use crate::face::{Bound, face};
 /// certificates; [`PatchError::Make`] where the face's constructor refuses.
 pub fn coons(sides: &[PatchSide; 4], cx: &mut Cx<'_>) -> Result<Made<CoonsFaces>, PatchError> {
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = coons_within(sides, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`coons`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn coons_within(
+    sides: &[PatchSide; 4],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<CoonsFaces>, PatchError> {
     let stop = cx.stop;
     patch(sides, None, cx, budget, stop)
 }
@@ -53,7 +64,19 @@ pub fn coons_chamfer(
     cx: &mut Cx<'_>,
 ) -> Result<Made<CoonsFaces>, PatchError> {
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = coons_chamfer_within(sides, wall, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`coons_chamfer`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn coons_chamfer_within(
+    sides: &[PatchSide; 4],
+    wall: Length,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<CoonsFaces>, PatchError> {
     let stop = cx.stop;
     patch(sides, Some(wall.mm()), cx, budget, stop)
 }

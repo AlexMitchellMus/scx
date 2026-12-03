@@ -55,16 +55,21 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// This context under other `settings` (a smaller budget, say): the same document, memo,
-    /// stop and trace.
-    pub fn under<'b>(&'b mut self, settings: &'b Settings) -> Cx<'b> {
-        Cx::new(
+    /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
+    /// the work the constructors inside charged: for a caller that meters its own budget across
+    /// several calls.
+    pub fn metered<R>(&mut self, budget: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        let settings = self.settings.with_budget(budget.remaining());
+        let before = self.scratch.charged();
+        let made = f(&mut Cx::new(
             self.doc,
-            settings,
+            &settings,
             &mut *self.scratch,
             self.stop,
             self.trace,
-        )
+        ));
+        let _ = budget.charge(self.scratch.charged().saturating_sub(before));
+        made
     }
 
     /// A fresh budget of the settings' limit, for one operation.
@@ -101,6 +106,12 @@ impl PlainCx {
         }
     }
 
+    /// The work the constructors run through this context charged ([`Scratch::charged`]).
+    #[must_use]
+    pub const fn charged(&self) -> u64 {
+        self.scratch.charged()
+    }
+
     /// The context over `doc`.
     pub fn cx<'a>(&'a mut self, doc: &'a Document) -> Cx<'a> {
         Cx::new(doc, &self.settings, &mut self.scratch, &self.stop, &NoTrace)
@@ -109,6 +120,27 @@ impl PlainCx {
     /// The context over `doc` that polls the caller's `stop` in place of its own.
     pub fn cx_stopping<'a>(&'a mut self, doc: &'a Document, stop: &'a Stop) -> Cx<'a> {
         Cx::new(doc, &self.settings, &mut self.scratch, stop, &NoTrace)
+    }
+
+    /// Runs `f` on a context over `doc` that polls the caller's `stop`, with a budget of what
+    /// `budget` has left, then charges `budget` the work done: for a caller that holds a
+    /// document, a budget and a stop and no context.
+    pub fn metered<R>(
+        budget: &mut Budget,
+        doc: &Document,
+        stop: &Stop,
+        f: impl FnOnce(&mut Cx<'_>) -> R,
+    ) -> R {
+        let mut own = Self::with_budget(budget.remaining());
+        let made = f(&mut Cx::new(
+            doc,
+            &own.settings,
+            &mut own.scratch,
+            stop,
+            &NoTrace,
+        ));
+        let _ = budget.charge(own.scratch.charged());
+        made
     }
 }
 
@@ -192,6 +224,8 @@ pub struct Scratch {
     pass: u64,
     /// The kept entries' [`Slot::bytes`], summed.
     bytes: usize,
+    /// Work the budgeted makers charged, summed ([`Scratch::charged`]).
+    charged: u64,
 }
 
 impl Default for Scratch {
@@ -391,6 +425,18 @@ where
 }
 
 impl Scratch {
+    /// Adds `work` units to the sum of what budgeted constructors charged in this scratch.
+    pub fn note_charged(&mut self, work: u64) {
+        self.charged = self.charged.saturating_add(work);
+    }
+
+    /// The units the budgeted constructors run in this scratch charged: the work a caller that
+    /// meters its own budget adds to it after the call.
+    #[must_use]
+    pub const fn charged(&self) -> u64 {
+        self.charged
+    }
+
     /// An empty memo under [`Limits::DEFAULT`].
     #[must_use]
     pub fn new() -> Self {
@@ -405,6 +451,7 @@ impl Scratch {
             limits,
             pass: 0,
             bytes: 0,
+            charged: 0,
         }
     }
 

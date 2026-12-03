@@ -144,9 +144,23 @@ pub fn loft_guided(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_guided_within(sections, how, guides, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_guided`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_guided_within(
+    sections: &[Section],
+    how: &Loft,
+    guides: &dyn Guides,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, *doc, budget, stop)?;

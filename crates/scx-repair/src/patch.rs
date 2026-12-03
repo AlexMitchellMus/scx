@@ -625,38 +625,25 @@ fn place(
         .ok()
         .filter(|_| plain && convex_corners(&sides));
     let made = if let Some(four) = four {
-        coons(
-            four,
-            &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
-        )
-        .map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
+        PlainCx::metered(budget, &doc, stop, |cx| coons(four, cx))
+            .map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
     } else {
         match continuity {
-            Continuity::G0 => n_sided(
-                &patch,
-                &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
-            )
-            .map(|m| (m.body, Fill::NSided, m.faces.joins, Vec::new())),
+            Continuity::G0 => PlainCx::metered(budget, &doc, stop, |cx| n_sided(&patch, cx))
+                .map(|m| (m.body, Fill::NSided, m.faces.joins, Vec::new())),
             Continuity::G1 => {
                 let nb = neighbours(body, runs, &edges)?;
-                n_sided_tangent(
-                    &patch,
-                    &nb,
-                    &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
-                )
-                .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
+                PlainCx::metered(budget, &doc, stop, |cx| n_sided_tangent(&patch, &nb, cx))
+                    .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
             }
             Continuity::G2 => {
                 let nb = neighbours(body, runs, &edges)?;
-                n_sided_curvature(
-                    &patch,
-                    &nb,
-                    &mut PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop),
+                PlainCx::metered(budget, &doc, stop, |cx| n_sided_curvature(&patch, &nb, cx)).map(
+                    |m| {
+                        let f = m.faces;
+                        (m.body, Fill::Tangent, f.tangent.fill.joins, f.outer)
+                    },
                 )
-                .map(|m| {
-                    let f = m.faces;
-                    (m.body, Fill::Tangent, f.tangent.fill.joins, f.outer)
-                })
             }
         }
     };

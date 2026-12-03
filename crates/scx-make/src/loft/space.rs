@@ -107,9 +107,23 @@ pub fn loft_rails_space(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RailSheet>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_rails_space_within(sections, rails, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_rails_space`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_rails_space_within(
+    sections: &[CurveSection],
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<RailSheet>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
     if sections.len() < 2 {

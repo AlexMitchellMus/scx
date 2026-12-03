@@ -94,7 +94,9 @@ pub fn loft_rails(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mut budget = cx.budget();
-    loft_rails_within(sections, how, rails, fit, tolerance, cx, &mut budget)
+    let made = loft_rails_within(sections, how, rails, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
 }
 
 /// [`loft_rails`] under the caller's `budget`, for a loft that builds its rails first.
@@ -145,9 +147,24 @@ pub fn loft_rails_to_point(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = loft_rails_to_point_within(section, apex, rails, fit, tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_rails_to_point`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_rails_to_point_within(
+    section: &Section,
+    apex: Point3,
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     if !(1..=2).contains(&rails.len()) {
         return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());

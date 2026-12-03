@@ -149,9 +149,21 @@ pub fn gordon(
     vs: &[PatchSide],
     cx: &mut Cx<'_>,
 ) -> Result<Made<GordonFaces>, PatchError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = gordon_within(us, vs, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`gordon`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn gordon_within(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<GordonFaces>, PatchError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
     let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
@@ -201,9 +213,22 @@ pub fn gordon_across(
     across: [Option<AcrossFace<'_>>; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
-    let doc = cx.doc;
     let mut budget = cx.budget();
-    let budget = &mut budget;
+    let made = gordon_across_within(us, vs, across, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`gordon_across`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn gordon_across_within(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    across: [Option<AcrossFace<'_>>; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<HeldGordonFaces>, PatchError> {
+    let doc = cx.doc;
     let stop = cx.stop;
     let across = across.map(|a| a.filter(|a| a.order != EndOrder::G0));
     if across.iter().flatten().any(|a| a.order == EndOrder::G3) {
@@ -353,7 +378,9 @@ pub fn loft_curves(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftCurvesFaces>, PatchError> {
     let mut budget = cx.budget();
-    loft_curves_within(sides, cx, &mut budget)
+    let made = loft_curves_within(sides, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
 }
 
 /// [`loft_curves`] under the caller's `budget`.
