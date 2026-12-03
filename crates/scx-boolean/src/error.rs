@@ -692,6 +692,9 @@ impl fmt::Display for BooleanError {
                 SectionUnsupported::TouchBesideSheet => f.write_str(
                     "the plane crosses the solid and touches it apart from the sheet: a sheet with wires beside it is not built yet",
                 ),
+                SectionUnsupported::SheetRegions => {
+                    f.write_str("a sheet's section is a wire: it bounds no regions")
+                }
             },
             Self::Refused(BooleanRefusal::Split(c)) => match c {
                 SplitRefusal::NotSolid => f.write_str("the body to split is not solids"),

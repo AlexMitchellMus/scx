@@ -168,6 +168,27 @@ pub fn boolean(
     )
 }
 
+/// Whether `a` and `b` share area: their [`boolean`] intersection at `res` is not empty.
+/// Regions that only touch, along a stretch of boundary or at a point, share none. The
+/// pin's `regions_overlap` (LP3-C), which walked chords of the boundaries against a band
+/// of `eps`, answered here by the certified arrangement: no band, and no undecided answer
+/// for regions thinner than it.
+///
+/// # Errors
+///
+/// As [`boolean`]: [`RegionBooleanError::GeneralCurve`] for an ellipse arc or a cubic in
+/// either, [`RegionBooleanError::Undecided`] where a meet is not settled within `res`, and
+/// the budget's and the stop's.
+pub fn regions_overlap(
+    a: &Region,
+    b: &Region,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, RegionBooleanError> {
+    boolean(&[a], &[b], RegionOp::Intersect, res, budget, stop).map(|v| !v.is_empty())
+}
+
 impl Atom {
     /// `seg` as atoms of operand `which`, tagged with `index`; none for an ellipse arc or a
     /// cubic, which [`boolean`] refuses.

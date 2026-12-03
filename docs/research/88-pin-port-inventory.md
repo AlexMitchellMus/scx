@@ -8864,3 +8864,82 @@ The two-turn chamfer costs what scx's one-pass chamfer of the same edges does (s
 Test binaries (106 of scx-blend and scx-offset, main vs branch): all within 0.5% but the two `pin_move_pm1_2c`, which now run their un-ignored tests: scx-blend 1.650G to 3.388G (the three two-turn cubes with checks and volumes), scx-offset 68.36G to 434.54G (the dome shell). Difftest corpora (fillets, booleans, blend_replay; 957 cases each side by `case-cost.sh`): 9489.4G both sides, no case over threshold, so no refused case costs more.
 
 **Checks.** fmt; clippy `-p scx-blend -p scx-offset --all-targets -D warnings`; nextest scx-blend and scx-offset 684 pass; the three difftest corpora through `case-cost.sh`; xtask lint; pin-ledger `--check`.
+
+## LP3-CD as built (2026-12-03)
+
+Builder LP3-CD, branch `lp3cd`. It ports the pin's planar section entries (LP3-C) and the proved region bound (LP3-D). Each is composed from parts scx already has. No new tolerance is added.
+
+**LP3-C.**
+- `scx_boolean::plane_section_regions(body, plane, cx)` runs `section` and reads each face of the section sheet as a `scx_planar::Region` in the plane's frame. The outer loop and holes are the face's own loops. The cell rule has already decided them, so no curve is joined within a tolerance and no hole is placed by counting loops, as the pin did. A plane that misses the body or only touches it gives no regions. A sheet input is refused as `SectionUnsupported::SheetRegions`, because its section is a wire.
+- `scx_boolean::planar_faces_on(body, plane)` returns each plane face with every vertex inside the body's resolution zone of the plane. For each face it gives the region and the outward normal, taken from which side's shell is solid. The normal is `None` for a sheet's face.
+- Both read faces through `face_region_reading`, the one face-to-region reader that the planar Boolean and the imprint already use. It gains a `Reads::WithEllipses` mode that keeps ellipse edges exact as `Segment::Ellipse`, with a whole ellipse stored as two arcs. The Boolean and imprint keep `Reads::LinesAndCircles` and are unchanged.
+- `scx_planar::regions_overlap(a, b, res, budget, stop)` returns true when the certified region intersect is non-empty. It is exact for lines and circular arcs, including slivers thinner than any band. **Narrower than the pin:** ellipse arcs and cubics are refused as `GeneralCurve`, where the pin halves them into chords within `eps`. Its two ledger rows are therefore `partial`.
+
+**LP3-D.** `scx_planar::{inward_bound, inward_bound_along}` port `region_inward_bound` and its dotted form to a checked `Region`, computed in `Ivl` with outward rounding:
+- a line by its ends;
+- an arc by its circle, with the radius taken as the larger of its ends' distances from the centre;
+- a circle by its radius;
+- an ellipse arc by the support of its whole ellipse;
+- a cubic by its control points.
+
+The only refusal is `InwardBoundError::NotFinite`. A `Region` already excludes a non-finite outline and the pin's conic and Bezier segments.
+
+**Tests** (23 new, all passing; none removed).
+- `scx-boolean/tests/section_regions.rs` checks against closed forms:
+  - a 10 mm box with an r = 2 bore, cut across the bore, is an annulus of area 100 − 4π;
+  - the same box cut along the bore is two 3 × 10 strips that do not overlap;
+  - a cylinder cut at 0.3 rad is an ellipse of area πr²/cos θ, with semi-axes r/cos θ and r;
+  - two lumps give two regions;
+  - a plane that misses or only touches gives none;
+  - a sheet is refused;
+  - the holed box's caps and side face come back with the right outward normals;
+  - a sheet's face has no outward normal.
+  
+  The pin's box test (`a_box_is_read_by_the_plane_through_its_top_and_a_plane_through_it`) is ported.
+- `scx-planar/tests/inward_overlap.rs` checks against closed forms:
+  - rectangle and triangle extremes, a disc, an arc, an ellipse's support −√5, a cubic's hull, holes ignored, a 3-D radial, and non-finite input;
+  - the pin's `regions_overlap_only_where_they_share_area` cases, plus a disc over a corner, a sliver, and the ellipse refusal.
+  - the pin's other three `regions_overlap` tests: pieces inside a slanted edge's box, thin regions touching along an edge, and the long near-parallel gap. The pin answers that last one undecided at its piece cap; scx decides it (no shared area).
+
+Pin tests by function:
+- `regions_overlap`: all four pin tests are ported.
+- `plane_section_regions`, `planar_faces_on`: the pin's one box test is ported. The app's `planar_faces_on_gives_the_bodys_own_face_index` is already covered by that test's top-face, normal and area asserts. Its face-index-by-point check goes through an app query scx does not have here.
+- `region_inward_bound` and its dotted form: the pin has no tests. The gap is logged with the coordinator's test gaps.
+
+**Cost** (instructions:u on one pinned core, best of 3).
+
+Op cost, the pin's op vs scx's, per op over 200 runs:
+
+| Case | Pin | scx | Ratio |
+|---|---|---|---|
+| holed box, section across the bore | 4,050,241 | 2,466,793 | 0.61x |
+| holed box, section along the bore | 6,238,320 | 3,460,381 | 0.55x |
+| cylinder, slanted section | 4,802,748 | 2,820,785 | 0.59x |
+| holed box, faces on the top plane | 92,472 | 64,030 | 0.69x |
+| `regions_overlap`, two rectangles | 370,745 | 377,344 | 1.02x |
+| `inward_bound`, rectangle | 2,592 | 2,429 | 0.94x |
+
+Difftest groups, main vs branch:
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| `t_booleans` | 8,458.17G | 8,459.17G | +0.01% |
+| `t_slice` | 203.505G | 203.518G | +0.01% |
+| `t_slice7` | 5.9385G | 5.9386G | +0.00% |
+| `t_pbox` | 128.653G | 128.637G | −0.01% |
+
+Test binaries of the touched crates and their dependents: the 77 binaries on both sides total 27,392.70G on main and 27,392.82G on the branch (+0.0004%). No binary moves more than 0.2%. The new binaries are `section_regions` (44.1M) and `inward_overlap` (17.3M).
+
+Refusals: `SheetRegions` is new. The existing refusal paths are unchanged apart from the extra `Reads` argument.
+
+**Ledger.** Eight rows of `88-data/pin_fn_ledger.tsv` move, all basis `JUDGED`:
+- `ported`: `plane_section_regions` (kernel and ops), `planar_faces_on`, `region_inward_bound` (both rows), `region_inward_bound_dotted`;
+- `partial`: `regions_overlap` (ops and the kernel's `prism::profile`), because ellipses and cubics are refused.
+
+`cargo xtask pin-ledger --check` passes.
+
+**Open.**
+- `regions_overlap` on ellipse arcs and cubics needs the planar Boolean to accept general curves. Until then it refuses rather than chording within `eps` as the pin did.
+- `scx-make`'s `sweep_solid.rs` keeps its own copy of the face-to-region reader, because `face_region_reading` is crate-private to `scx-boolean`. Making one public reader is a follow-up; it is not touched here.
+- The difftest groups `t_slice` and `t_slice7` fail their work baselines on main and the branch alike (`s7-all-intersect-3-cubes` +16%, `s7-all-subtract-2-cubes` +11%). This is not from this branch.
+- `scx-boolean`'s `nurbs_faces_reach_their_stage` fails on main `ff91f4b3` as well as on this branch: the bicylinder and tpipe NURBS cases are refused `Unsupported(Nurbs)`. This is not from this branch.
