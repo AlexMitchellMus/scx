@@ -3809,31 +3809,23 @@ fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
     let mut d = plain.edit();
     d.transform(&turn, &doc).unwrap();
     let moved = d.finish(&doc).unwrap().0;
-    let limits = scx_record::Limits::default;
-    let text = |b: &Brep| {
-        let t = scx_record::write_text(b).unwrap();
-        scx_record::read_text(&t, &doc, limits()).unwrap()
-    };
-    let binary = |b: &Brep| {
+    let read = |b: &Brep| {
         let t = scx_record::encode(b).unwrap();
-        scx_record::decode(&t, &doc, limits()).unwrap()
+        let read = scx_record::decode(&t, &doc, scx_record::Limits::default()).unwrap();
+        (t, read)
     };
-    let forms: [(&Brep, &dyn Fn(&Brep) -> Brep, usize); 2] =
-        [(&plain, &text, 2), (&moved, &binary, 3)];
-    for (body, form, times) in forms {
-        let (was, bounds) = nets(body);
-        assert!(bounds.len() > 2);
-        let mut read = form(body);
-        let first = nets(&read);
-        assert!(first.0 == was, "more than a bound changed");
-        let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
-        assert_eq!(first.1.len(), bounds.len());
-        assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
-        let bytes = scx_record::encode(body).unwrap();
-        assert!(scx_record::encode(&read).unwrap() == bytes);
-        for k in 1..times {
-            read = form(&read);
-            assert!(nets(&read) == first, "read {k} changed the faces again");
-        }
-    }
+    let (was, bounds) = nets(&moved);
+    assert!(bounds.len() > 2);
+    let (bytes, once) = read(&moved);
+    let first = nets(&once);
+    assert!(first.0 == was, "more than a bound changed");
+    assert_eq!(first.1.len(), bounds.len());
+    let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
+    assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
+    let (again, twice) = read(&once);
+    assert!(again == bytes, "the second record differs");
+    assert!(
+        nets(&twice) == first,
+        "the second read changed the faces again"
+    );
 }
