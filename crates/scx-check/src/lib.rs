@@ -106,6 +106,7 @@ mod health;
 mod nest;
 mod radial;
 mod structure;
+mod trims;
 mod tube;
 
 use std::collections::BTreeMap;
@@ -126,7 +127,7 @@ use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
-    Finding, Findings, Scope, Spent, Undecided, Why, check, check_proved, faces_cross,
+    Finding, Findings, Scope, Spent, TrimFault, Undecided, Why, check, check_proved, faces_cross,
     faces_cross_pairs,
 };
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
