@@ -12,6 +12,8 @@
 //!   shelf shifted `d` inside a pocket, across the coincidence window).
 //! - #24029: a vertex near an edge's end, inside that end's wider accuracy, does not stop the
 //!   union at the edge split.
+//! - PF730 (no pin PR): a section as short as the coincidence window, from a rim of one body to
+//!   a rim of the other, runs along neither edge and is kept.
 //!
 //! Each result is judged by the contract (`scx_check::contract`), its solid regions and its
 //! volume against the closed form; nothing is read from the pin.
@@ -412,5 +414,55 @@ fn a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions() {
         assert!(near([x2, 0.0, d / 2.0]) < 1e-9, "{what}");
         assert!(near(corner) < 1e-9, "{what}");
         assert!(near([x1 + 0.9 * d, 0.3 * d, 0.0]) < 0.005, "{what}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// PF730
+
+/// Two blocks overlapping by `d`, a little over the coincidence. The wall `x = 10` of one
+/// crosses the floor `z = 2` of the other in a section `d` long, from a rim of the first
+/// block to a rim of the second, with every point of it within coincidence of one of the
+/// two. It runs along neither, so it stays. With the second block's top at `z = 10` as well,
+/// the section there lies on the first block's own edge, and is still dropped. Each result
+/// is the closed form's, every edge longer than the coincidence.
+#[test]
+fn a_sliver_from_rim_to_rim_is_kept_and_one_along_an_edge_is_not() {
+    let a = blk([0.0; 3], [10.0; 3]);
+    let coincidence = 1e-5;
+    for d in [1.2e-5, 1.43e-5, 1.9e-5, 4e-5] {
+        for top in [8.0, 10.0] {
+            let b = blk([5.0, 10.0 - d, 2.0], [10.0, 10.0, top - 2.0]);
+            let (va, vb, common) = (1000.0, 100.0 * (top - 2.0), 5.0 * d * (top - 2.0));
+            // The tops in one plane are one face of the union, and one corner of the notch.
+            let (union, notch) = if top > 9.0 {
+                ([11, 27, 18], [9, 21, 14])
+            } else {
+                ([12, 30, 20], [10, 24, 16])
+            };
+            for (op, want, fev) in [
+                (BooleanOp::Union, va + vb - common, union),
+                (BooleanOp::Subtract, va - common, notch),
+                (BooleanOp::Intersect, common, [6, 12, 8]),
+            ] {
+                let what = format!("d {d:e} top {top}");
+                let body = go(&a, &b, op, &what);
+                proved(&body, &what);
+                let got = volume(&body);
+                assert!(
+                    (got - want).abs() <= 1e-9 * want.max(1.0),
+                    "{what} {op:?}: {got}"
+                );
+                assert_eq!(solids(&body), 1, "{what} {op:?}");
+                assert_eq!(counts(&body), fev, "{what} {op:?}");
+                for e in body.edges() {
+                    let [p, q] = [e.start(), e.end()].map(scx_brep::Vertex::point);
+                    assert!(
+                        (q - p).length() > coincidence,
+                        "{what} {op:?}: a short edge"
+                    );
+                }
+            }
+        }
     }
 }

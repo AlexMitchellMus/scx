@@ -14,6 +14,9 @@
 //! ([`SurfaceFn::partials_over`], and at a box's centre [`SurfaceFn::partials_at`]) read the
 //! base once in a box jet one order higher and take `B_u`, `B_v` as its exact partials, the
 //! work of one reading of the base where a dual's slopes cost three (research 77).
+//! For a base with an exact net they go to order 4 ([`SurfaceFn::partials_over_deep`]), and
+//! the fit's net has a knot repeated to degree less one at each break of the base where it is
+//! not known to be three times differentiable ([`SurfaceFn::joints`]; 88 "PF655 as built").
 //!
 //! The net is FT7's certified fit over the box the caller names. Where the fit's search ends
 //! within the aim, every point of the net over the box is within [`Offset::bound`] of the
@@ -49,6 +52,7 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::UvDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -198,6 +202,10 @@ impl Offset {
             breaks: [
                 breaks(&base, ParamAxis::U, over.x_interval()),
                 breaks(&base, ParamAxis::V, over.y_interval()),
+            ],
+            joints: [
+                joints(&base, ParamAxis::U, over.x_interval()),
+                joints(&base, ParamAxis::V, over.y_interval()),
             ],
         };
         let fit = approximate(
@@ -419,12 +427,16 @@ impl Def<'_> {
 
 impl Def<'_> {
     /// [`eval`](Self::eval) over the box `u x v` in an order-`V - 1` box jet (`W = V + 1`),
-    /// the base read once in an order-`W - 1` jet and `B_u`, `B_v` its exact partials, in
+    /// the base read once in an order-`W - 1` jet (a net's partials to order `N >= W - 1`) and `B_u`, `B_v` its exact partials, in
     /// place of an order-`V - 1` dual's carried slopes: the work of one base reading, not
     /// three.
-    fn jet<const W: usize, const V: usize>(&self, u: Ivl, v: Ivl) -> [BoxJet<V>; 3] {
+    fn jet<const N: usize, const W: usize, const V: usize>(
+        &self,
+        u: Ivl,
+        v: Ivl,
+    ) -> [BoxJet<V>; 3] {
         let [fu, fv] = self.flip;
-        let b = if let Some(j) = net_partials::<4>(self.base, u, v, self.flip) {
+        let b = if let Some(j) = net_partials::<N>(self.base, u, v, self.flip) {
             let at = |i, k, c: usize| {
                 j.get(i, k)
                     .and_then(|x| x.get(c).copied())
@@ -698,11 +710,28 @@ fn least_radius(base: &Surface, d: f64, u: f64, v: f64) -> f64 {
     1.0 / kd.abs()
 }
 
+/// The knots of a NURBS base inside `over` across which its offset is not known to be twice
+/// differentiable: the base is only known to be `degree - multiplicity` times, and the normal
+/// takes one more.
+fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
+    let Surface::Nurbs(n) = base else {
+        return Vec::new();
+    };
+    let k = n.knot_vector(axis);
+    k.knots()
+        .chunk_by(|a, b| a == b)
+        .filter(|same| k.degree() < same.len() + 3)
+        .filter_map(|same| same.first().copied())
+        .filter(|&t| over.min() < t && t < over.max())
+        .collect()
+}
+
 /// The definition over the box, for [`approximate`].
 struct Source<'a> {
     def: Def<'a>,
     over: Extent2d,
     breaks: [Vec<f64>; 2],
+    joints: [Vec<f64>; 2],
 }
 
 impl SurfaceFn<3> for Source<'_> {
@@ -718,17 +747,37 @@ impl SurfaceFn<3> for Source<'_> {
         }
     }
 
+    fn joints(&self, axis: ParamAxis) -> &[f64] {
+        let [u, v] = &self.joints;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
+    }
+
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
         let p = self.def.eval::<T, Below>(u, v, [Approach::Above; 2]);
         [p.x, p.y, p.z]
     }
 
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
-        BoxJet::partials(&self.def.jet::<5, 4>(u, v))
+        BoxJet::partials(&self.def.jet::<4, 5, 4>(u, v))
     }
 
     fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
-        BoxJet::partials(&self.def.jet::<4, 3>(Ivl::from(u), Ivl::from(v)))
+        BoxJet::partials(&self.def.jet::<4, 4, 3>(Ivl::from(u), Ivl::from(v)))
+    }
+
+    /// A net's alone, whose own partials over a box are tight to every order. Without them
+    /// nearly every cell of a fit near its aim took [`crate::approximate::MAX_PIECES`] boxes
+    /// (88 "PF655 as built").
+    fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+        net_of(self.def.base)?;
+        Some(BoxJet::partials(&self.def.jet::<5, 6, 5>(u, v)))
+    }
+
+    fn deep_is_costly(&self) -> bool {
+        true
     }
 }
 

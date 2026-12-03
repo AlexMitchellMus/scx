@@ -1056,9 +1056,9 @@ fn thicken_lookup(id: &str) -> Lookup {
         "parabolic-trough" => thick(
             trough_scx,
             trough_pin,
-            Hw::Toward([0.0, 5.0, -1.5]),
+            Hw::Toward([0.0, 5.0, 0.5]),
             1.0,
-            [0.0, 5.0, -1.5],
+            [0.0, 5.0, 0.5],
         ),
         _ => Lookup::No("a thicken case with no recipe"),
     }
