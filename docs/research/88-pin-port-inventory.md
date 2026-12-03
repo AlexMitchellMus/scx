@@ -9325,12 +9325,13 @@ The other `scx-boolean` binaries and all of `scx-make`'s were not measured. Thes
 **Open.**
 - PF605: at exactly d = 1e-5 (1e-5 plus a rounding), one shelf corner merges onto the rim edge and its twin, at the same distance, does not. The result is `Defect(Trace)`.
 - PF606: #24029 is refused `Unsupported(Pcurve)`. The merged corner's new edges need a written accuracy, where the pin grows the tolerance.
-- `nurbs_faces_reach_their_stage` fails on main and on this branch alike (`Unsupported(Nurbs)`), not from this branch.
 
 **Checks.**
 - fmt.
-- clippy on `scx-boolean` and `scx-make` (all targets, `-D warnings`).
-- nextest on both crates, before the last merge of main: 1072 of 1073 pass. The failure is `nurbs`, the same as on main. After the merge: `ops_cases`, `merge`, the new tests and the two sweep and coil tests above, 52 of 52.
+- clippy on the workspace (all targets, `-D warnings`).
+- nextest (release) on `scx-boolean` and `scx-make`, with PF516 merged: 1090 of 1090 pass, 19 skipped.
+- `booleans_corpus_progress`, all 393 rows, before PF516 was merged. Two rows moved. `sweeps/561-extrude-the-start-face-of-a-coil#6` went from `built truth+pin` to `built sampled owed=NurbsEdgeFoot`; that is PF46's debt, which PF660 drops. `booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6` went from `unsupported ssi_pair` to `built sampled owed=NurbsEdgeFoot`, which main does without this branch.
+- The same two rows with PF516 and PF660 merged: 561#6 lands `built truth+pin`, and 4829#6 `built sampled owed=NurbsEdgeFoot` at the pin's volume and area.
 - `xtask lint` and `pin-ledger --check`.
 - case-cost over the booleans, fillets and blend_replay groups.
 
