@@ -27,6 +27,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceSide};
@@ -245,7 +246,7 @@ fn a_prism_of_several_regions_is_the_sum_of_theirs_in_closed_form() {
                 &regions(&shapes),
                 &frame,
                 Span::new(mm(span[0]), mm(span[1])),
-                &doc(),
+                &mut PlainCx::new().cx(&doc()),
             )
             .unwrap();
             assert_solids(&m.body, shapes.len());
@@ -279,7 +280,7 @@ fn the_volume_is_the_pins_island_arithmetic() {
         &regions(&shapes),
         &plain(),
         Span::new(mm(0.0), mm(2.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let want = (100.0 - 9.0 * PI) * 2.0 + 4.0 * PI * 2.0;
@@ -294,10 +295,10 @@ fn each_solid_is_what_extrude_makes_of_its_region() {
     let d = doc();
     let frame = tilted();
     let span = Span::new(mm(-1.0), mm(2.5));
-    let all = prism(&regions(&shapes), &frame, span, &d).unwrap();
+    let all = prism(&regions(&shapes), &frame, span, &mut PlainCx::new().cx(&d)).unwrap();
     assert_eq!(all.faces.solids.len(), shapes.len());
     for (s, solid_faces) in shapes.iter().zip(&all.faces.solids) {
-        let one = extrude(&s.region(), &frame, span, &d).unwrap();
+        let one = extrude(&s.region(), &frame, span, &mut PlainCx::new().cx(&d)).unwrap();
         // The same record shape: loops and segments as given, and the caps.
         let shape = |f: &ExtrudeFaces| f.walls.iter().map(Vec::len).collect::<Vec<_>>();
         assert_eq!(shape(solid_faces), shape(&one.faces));
@@ -324,8 +325,20 @@ fn one_region_is_the_extrusion_and_the_order_does_not_change_the_body_s_measure(
     let d = doc();
     let shapes = field();
     let span = Span::new(mm(0.0), mm(3.0));
-    let one = prism(&regions(&shapes[2..3]), &plain(), span, &d).unwrap();
-    let lone = extrude(&shapes[2].region(), &plain(), span, &d).unwrap();
+    let one = prism(
+        &regions(&shapes[2..3]),
+        &plain(),
+        span,
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
+    let lone = extrude(
+        &shapes[2].region(),
+        &plain(),
+        span,
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
     assert_eq!(counts(&one.body), counts(&lone.body));
     assert_eq!(
         volume_area(&one.body, Point3::ORIGIN),
@@ -333,8 +346,14 @@ fn one_region_is_the_extrusion_and_the_order_does_not_change_the_body_s_measure(
     );
     let mut flipped = regions(&shapes);
     flipped.reverse();
-    let a = prism(&regions(&shapes), &plain(), span, &d).unwrap();
-    let b = prism(&flipped, &plain(), span, &d).unwrap();
+    let a = prism(
+        &regions(&shapes),
+        &plain(),
+        span,
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
+    let b = prism(&flipped, &plain(), span, &mut PlainCx::new().cx(&d)).unwrap();
     assert_eq!(counts(&a.body), counts(&b.body));
     let (va, aa) = volume_area(&a.body, Point3::ORIGIN);
     let (vb, ab) = volume_area(&b.body, Point3::ORIGIN);
@@ -346,9 +365,13 @@ fn meets(a: &Shape, b: &Shape) -> Option<(usize, usize)> {
         &regions(&[a.clone(), b.clone()]),
         &plain(),
         Span::new(mm(0.0), mm(2.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     );
-    let s = sheet(&regions(&[a.clone(), b.clone()]), &plain(), &doc());
+    let s = sheet(
+        &regions(&[a.clone(), b.clone()]),
+        &plain(),
+        &mut PlainCx::new().cx(&doc()),
+    );
     // A prism and a sheet of the same regions agree.
     assert_eq!(r.is_ok(), s.is_ok());
     match r {
@@ -398,7 +421,7 @@ fn regions_that_overlap_touch_or_cross_are_refused_by_index() {
         &regions(&three),
         &plain(),
         Span::new(mm(0.0), mm(1.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_err();
     assert_eq!(
@@ -436,10 +459,10 @@ fn regions_apart_are_kept_beside_and_in_holes() {
 fn a_prism_refuses_what_extrude_refuses_and_no_regions() {
     let d = doc();
     let span = Span::new(mm(0.0), mm(1.0));
-    let e = prism(&[], &plain(), span, &d).unwrap_err();
+    let e = prism(&[], &plain(), span, &mut PlainCx::new().cx(&d)).unwrap_err();
     assert_eq!(e, MakeError::Refused(Refusal::NoRegions));
     assert_eq!(e.name(), "no_regions");
-    let e = sheet(&[], &plain(), &d).unwrap_err();
+    let e = sheet(&[], &plain(), &mut PlainCx::new().cx(&d)).unwrap_err();
     assert_eq!(e, MakeError::Refused(Refusal::NoRegions));
     let r = regions(&field());
     for bad in [
@@ -448,7 +471,7 @@ fn a_prism_refuses_what_extrude_refuses_and_no_regions() {
         Span::new(mm(f64::INFINITY), mm(1.0)),
     ] {
         assert!(matches!(
-            prism(&r, &plain(), bad, &d),
+            prism(&r, &plain(), bad, &mut PlainCx::new().cx(&d)),
             Err(MakeError::Refused(Refusal::Span { .. }))
         ));
     }
@@ -462,11 +485,11 @@ fn a_prism_refuses_what_extrude_refuses_and_no_regions() {
     let odd = Region::new(mixed_segments(&mixed[1]), vec![], fine.resolution()).unwrap();
     for list in [vec![other.clone(), odd.clone()], vec![odd.clone(), other]] {
         assert!(matches!(
-            prism(&list, &plain(), span, &d),
+            prism(&list, &plain(), span, &mut PlainCx::new().cx(&d)),
             Err(MakeError::Refused(Refusal::Resolution { .. }))
         ));
         assert!(matches!(
-            sheet(&list, &plain(), &d),
+            sheet(&list, &plain(), &mut PlainCx::new().cx(&d)),
             Err(MakeError::Refused(Refusal::Resolution { .. }))
         ));
     }
@@ -480,7 +503,7 @@ fn mixed_segments(r: &Region) -> Vec<Segment> {
 fn a_sheet_has_a_face_for_each_region_and_the_area_of_their_sum() {
     let shapes = field();
     for frame in [plain(), tilted()] {
-        let m = sheet(&regions(&shapes), &frame, &doc()).unwrap();
+        let m = sheet(&regions(&shapes), &frame, &mut PlainCx::new().cx(&doc())).unwrap();
         let b = &m.body;
         let area: f64 = shapes
             .iter()
@@ -518,7 +541,7 @@ fn a_sheet_has_a_face_for_each_region_and_the_area_of_their_sum() {
 #[test]
 fn a_sheet_s_front_is_the_frame_s_z_side() {
     let frame = tilted();
-    let m = sheet(&regions(&field()), &frame, &doc()).unwrap();
+    let m = sheet(&regions(&field()), &frame, &mut PlainCx::new().cx(&doc())).unwrap();
     for f in &m.faces.faces {
         let scx_surface::Surface::Plane(pl) = m.body.face(*f).unwrap().surface() else {
             panic!("not a plane");
@@ -536,7 +559,7 @@ fn a_sheet_of_one_region_matches_a_prism_s_cap() {
     let s = Shape {
         loops: vec![rect([0.0, 0.0], [10.0, 10.0]), hole([5.0, 5.0], 3.0)],
     };
-    let sh = sheet(&[s.region()], &plain(), &d).unwrap();
+    let sh = sheet(&[s.region()], &plain(), &mut PlainCx::new().cx(&d)).unwrap();
     let (_, a) = volume_area(&sh.body, Point3::ORIGIN);
     assert!(rel(a, 100.0 - 9.0 * PI) < 1e-12);
     // 2 loops: 4 + 1 segments; 5 edges, 5 vertices.
@@ -550,7 +573,7 @@ fn prism_faces_record_is_by_region() {
         &regions(&shapes),
         &plain(),
         Span::new(mm(0.0), mm(1.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let PrismFaces { solids } = &m.faces;

@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::frame::Frame;
@@ -44,18 +45,37 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 /// z = 1.5 between the well and the cone.
 fn sunk(base: f64) -> Brep {
     let d = Document::default();
-    let b = scx_make::block(&at([-20.0, -15.0, -3.0]), [40.0, 30.0, 16.0].map(mm), &d)
-        .unwrap()
-        .body;
-    let hole = scx_make::cylinder(&at([0.0, 0.0, -5.0]), mm(2.0), mm(20.0), &d)
-        .unwrap()
-        .body;
-    let well = scx_make::cylinder(&at([0.0, 0.0, -3.0]), mm(4.0), mm(4.5), &d)
-        .unwrap()
-        .body;
-    let sink = scx_make::cone(&at([0.0, 0.0, 1.5]), [mm(base), mm(2.0)], mm(2.0), &d)
-        .unwrap()
-        .body;
+    let b = scx_make::block(
+        &at([-20.0, -15.0, -3.0]),
+        [40.0, 30.0, 16.0].map(mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let hole = scx_make::cylinder(
+        &at([0.0, 0.0, -5.0]),
+        mm(2.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let well = scx_make::cylinder(
+        &at([0.0, 0.0, -3.0]),
+        mm(4.0),
+        mm(4.5),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let sink = scx_make::cone(
+        &at([0.0, 0.0, 1.5]),
+        [mm(base), mm(2.0)],
+        mm(2.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     let b = op(&b, &hole, BooleanOp::Subtract);
     let b = op(&b, &well, BooleanOp::Subtract);
     op(&b, &sink, BooleanOp::Subtract)
@@ -146,10 +166,16 @@ fn a_ringed_countersinks_cone_moved_within_the_ring_is_not_named() {
 /// A ball of radius 50 about the origin cut at z = 30, the cap above taken off.
 fn cut_ball() -> Brep {
     let d = Document::default();
-    let ball = scx_make::sphere(&at([0.0; 3]), mm(50.0), &d).unwrap().body;
-    let cut = scx_make::block(&at([-60.0, -60.0, 30.0]), [120.0, 120.0, 40.0].map(mm), &d)
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(50.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
+    let cut = scx_make::block(
+        &at([-60.0, -60.0, 30.0]),
+        [120.0, 120.0, 40.0].map(mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     op(&ball, &cut, BooleanOp::Subtract)
 }
 

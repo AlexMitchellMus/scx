@@ -19,6 +19,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -106,7 +107,7 @@ fn boxed(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Brep {
     block(
         &at,
         [mm(x[1] - x[0]), mm(y[1] - y[0]), mm(z[1] - z[0])],
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -324,9 +325,13 @@ fn box_about_a_tilted_axis_is_pappus() {
     .unwrap();
     let corner = t.origin() + *t.x() * r1;
     let at = Frame::new(corner, t.z().as_vec(), t.x().as_vec()).unwrap();
-    let body = block(&at, [mm(r2 - r1), mm(b), mm(h)], &doc())
-        .unwrap()
-        .body;
+    let body = block(
+        &at,
+        [mm(r2 - r1), mm(b), mm(h)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let s = turn_about(&body, t.origin(), t.z().as_vec() * 3.0, 1.1).unwrap();
     is_solid(&s.body);
     close(volume(&s.body), pappus(r1, r2, b, h, 1.1));
@@ -393,7 +398,9 @@ fn a_whole_turn_is_the_revolve() {
         .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
         .collect();
     let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
-    let rev = revolve(&region, &frame, Turn::Full, &doc()).unwrap().body;
+    let rev = revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let want = PI * (big * big - r1 * r1) * h;
     close(volume(&rev), want);
     for theta in [TAU, 3.0 * PI, -TAU] {
@@ -413,7 +420,9 @@ fn a_whole_turn_is_the_revolve() {
 fn a_cylinder_beside_the_axis() {
     let (r, d, h) = (1.0, 4.0, 2.0);
     let at = Frame::new(Point3::new(d, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-    let body = cylinder(&at, mm(r), mm(h), &doc()).unwrap().body;
+    let body = cylinder(&at, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     for theta in [0.4, 1.5] {
         let s = turn(&body, theta).unwrap();
         is_solid(&s.body);
@@ -423,7 +432,9 @@ fn a_cylinder_beside_the_axis() {
     is_solid(&s.body);
     close(volume(&s.body), PI * 4.0 * d * r * h);
     // About its own axis it slides along itself.
-    let body = cylinder(&Frame::WORLD, mm(r), mm(h), &doc()).unwrap().body;
+    let body = cylinder(&Frame::WORLD, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let s = turn(&body, 1.0).unwrap();
     is_solid(&s.body);
     close(volume(&s.body), PI * r * r * h);
@@ -449,9 +460,14 @@ fn a_u_block_is_not_convex() {
         })
         .collect();
     let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
-    let body = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(h)), &doc())
-        .unwrap()
-        .body;
+    let body = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     for theta in [0.1, 0.8] {
         let s = turn(&body, theta).unwrap();
         is_solid(&s.body);
@@ -487,7 +503,9 @@ fn what_is_not_swept_yet_is_refused() {
         Vec3::X,
     )
     .unwrap();
-    let body = block(&tilted, [mm(1.0); 3], &doc()).unwrap().body;
+    let body = block(&tilted, [mm(1.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     assert!(matches!(
         turn(&body, 1.0),
         Err(SweepSolidError::Unsupported(
@@ -495,7 +513,9 @@ fn what_is_not_swept_yet_is_refused() {
         ))
     ));
     // A ball about an axis through it: the revolved route (CO25) refuses it by name.
-    let ball = sphere(&Frame::WORLD, mm(1.0), &doc()).unwrap().body;
+    let ball = sphere(&Frame::WORLD, mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     assert!(matches!(
         turn(&ball, 1.0),
         Err(SweepSolidError::Unsupported(

@@ -57,6 +57,7 @@ mod slice_cases;
 #[path = "../benches/common/swept_cases.rs"]
 mod swept_cases;
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -647,17 +648,27 @@ fn scx_part(p: &Part, doc: Document) -> Result<Brep, String> {
     let f = scx_frame(&p.frame)?;
     let by = |e: scx_make::MakeError| e.name().to_string();
     match &p.shape {
-        Shape::Block { size } => block(&f, size.map(mm), &doc).map(|m| m.body).map_err(by),
-        Shape::Cylinder { radius, height } => cylinder(&f, mm(*radius), mm(*height), &doc)
+        Shape::Block { size } => block(&f, size.map(mm), &mut PlainCx::new().cx(&doc))
             .map(|m| m.body)
             .map_err(by),
-        Shape::Cone { radii, height } => cone(&f, radii.map(mm), mm(*height), &doc)
+        Shape::Cylinder { radius, height } => {
+            cylinder(&f, mm(*radius), mm(*height), &mut PlainCx::new().cx(&doc))
+                .map(|m| m.body)
+                .map_err(by)
+        }
+        Shape::Cone { radii, height } => {
+            cone(&f, radii.map(mm), mm(*height), &mut PlainCx::new().cx(&doc))
+                .map(|m| m.body)
+                .map_err(by)
+        }
+        Shape::Sphere { radius } => sphere(&f, mm(*radius), &mut PlainCx::new().cx(&doc))
             .map(|m| m.body)
             .map_err(by),
-        Shape::Sphere { radius } => sphere(&f, mm(*radius), &doc).map(|m| m.body).map_err(by),
-        Shape::Torus { major, minor } => torus(&f, mm(*major), mm(*minor), &doc)
-            .map(|m| m.body)
-            .map_err(by),
+        Shape::Torus { major, minor } => {
+            torus(&f, mm(*major), mm(*minor), &mut PlainCx::new().cx(&doc))
+                .map(|m| m.body)
+                .map_err(by)
+        }
         Shape::Extrusion {
             outer,
             holes,
@@ -673,9 +684,14 @@ fn scx_part(p: &Part, doc: Document) -> Result<Brep, String> {
                 .collect::<Result<Vec<_>, _>>()?;
             let region = scx_planar::Region::new(outer, holes, doc.resolution())
                 .map_err(|_| "region".to_string())?;
-            extrude(&region, &f, Span::new(mm(0.0), mm(*height)), &doc)
-                .map(|m| m.body)
-                .map_err(by)
+            extrude(
+                &region,
+                &f,
+                Span::new(mm(0.0), mm(*height)),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .map(|m| m.body)
+            .map_err(by)
         }
     }
 }

@@ -19,6 +19,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_4, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -47,7 +48,7 @@ fn swept(frame: &Frame, from: f64) -> Brep {
             from,
             to: from + PI / 2.0,
         },
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -155,7 +156,7 @@ fn a_partial_revolves_ring_sectors_have_their_exact_area_at_every_angle() {
                     from: 0.0,
                     to: theta,
                 },
-                &Document::default(),
+                &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap()
             .body;

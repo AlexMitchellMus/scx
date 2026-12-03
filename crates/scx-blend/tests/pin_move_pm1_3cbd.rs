@@ -14,6 +14,7 @@ use scx_blend::{
     blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -66,7 +67,7 @@ fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
     scx_make::block(
         &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         s.map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -118,7 +119,7 @@ fn sphere_trimmed_block() -> (Brep, [EdgeId; 4]) {
     let ball = scx_make::sphere(
         &frame([0.0, 0.0, 12.5], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         mm(35.75),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;

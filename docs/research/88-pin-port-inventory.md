@@ -9261,3 +9261,21 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 | refuse_angle | 4366 | 62 | 0.01 |
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
+
+## PF516 as built (12-03)
+
+Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx: &mut Cx<'_>` in place of `&Document`. No outcome changes. This is an idiom row, not a pin fix, so there is no pin PR and no pin test to port.
+
+**Moved.** One signature per op, no `&Document` pairs:
+- scx-make: `block`, `block_with_cavity`, `cone`, `cylinder`, `sphere`, `torus`, `extrude`, `revolve`, `revolve_sheet`, `prism`, `sheet`, `face`, `nurbs_sheet`, `nurbs_solid`, `polyhedron`, `radial`, `ruled`, `screw`, `sweep`, `loft_hull`, `loft_hull_to_point`, `Fillet::between`.
+- The same, with the budget and the stop folded into the context: `loft`, `loft_to_point`, `loft_guided`, `loft_rails`, `loft_rails_to_point`, `loft_rails_space`, `loft_spirals`, `sweep_two_rails`, `coons`, `coons_chamfer`, `gordon`, `gordon_across`, `loft_curves`, `loft_curves_across`, `n_sided`, `n_sided_tangent`, `n_sided_curvature`, `blend_edges`.
+- scx-taper `extrude`; scx-paths `sweep_helix`; scx-surfacing `boundary_patch`, `loft_blend`, `blend_between`, `boundary_surface`.
+- Not changed: `chain_side`, `fractions`, `placements`, `open_section_turns` (they make no body), the scx-testkit truth makers (a separate oracle, not scx-make), and the ops that already took `Cx`.
+
+**Stop.** Each maker polls `cx.stop` at its start, and the multi-region makers (`prism`, `sheet`, `polyhedron`) between regions. A stop is `MakeError::Stopped` (and `TaperError::Stopped`). Inner loops of the shared builders do not poll; the budgeted lofts and patches already did.
+
+**Budget.** A loft or patch charges a fresh `cx.budget()` per op, as the Boolean does. A maker that another maker calls (`loft_rails` from `loft_spirals`, `loft_curves` from `loft_curves_across`) shares the caller's budget through a private `_within` function, so the work counts are unchanged.
+
+**Callers.** Where the caller has a `Cx` it passes it. Callers that hold only a document, a budget and a stop (scx-blend `fill`/`mixed`, scx-repair `patch`) build one with `PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop)`; they read the work back through `PlainCx::metered` / `Cx::metered` (the loft and patch makers note it in the scratch), so work counts are unchanged. Giving those ops a `Cx` is the follow-up. `PlainCx` (scx-brep `op`) is the owned pieces for a caller with none, and `Cx::under` is a context under other settings. Tests and benches use `PlainCx::new().cx(&doc)`.
+
+**Cost.** Test binaries of the 21 touched crates (294 binaries), `instructions:u`, one P-core each, main vs branch: total 14965.43G vs 14965.53G (+0.001%); every crate within 0.01%, including scx-make 1254.27G vs 1254.24G and scx-taper `general` 1150.72G vs 1150.75G. Refused cases cost the same (a stop poll is one atomic load). No difftest group calls these makers differently. Checks: fmt; clippy --workspace and with scx-difftest, `-D warnings`, clean; nextest 2435 on the touched crates (one failure, the G2 work count, fixed by the metering above, then scx-blend/repair/paths/surfacing/make 1114 passed); `xtask lint` passes.

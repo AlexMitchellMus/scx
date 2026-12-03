@@ -2,6 +2,7 @@
 //! The runner on files written here: the truths are closed forms (a box's 30, a cylinder's
 //! pi r^2 h) and the manifest's own hashes, never a number the pin wrote.
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -42,12 +43,23 @@ fn written(name: &str, b: &Brep) -> String {
 }
 
 fn block_text() -> String {
-    let b = scx_make::block(&origin(), [2.0, 3.0, 5.0].map(mm), &Document::default()).unwrap();
+    let b = scx_make::block(
+        &origin(),
+        [2.0, 3.0, 5.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     written("block", &b.body)
 }
 
 fn cylinder_text() -> String {
-    let c = scx_make::cylinder(&origin(), mm(2.0), mm(7.0), &Document::default()).unwrap();
+    let c = scx_make::cylinder(
+        &origin(),
+        mm(2.0),
+        mm(7.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     written("cylinder", &c.body)
 }
 
@@ -299,7 +311,12 @@ fn arguments_select_options_and_prefixes() {
 #[test]
 fn a_part_placed_twice_holds_its_volume_twice() {
     // One 2 x 3 x 5 box used by two occurrences of an assembly: the file holds 2 * 30.
-    let b = scx_make::block(&origin(), [2.0, 3.0, 5.0].map(mm), &Document::default()).unwrap();
+    let b = scx_make::block(
+        &origin(),
+        [2.0, 3.0, 5.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     let at = |x: f64| {
         Frame::new(
             Point3::new(x, 0.0, 0.0),

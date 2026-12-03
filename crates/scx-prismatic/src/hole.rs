@@ -246,7 +246,7 @@ pub fn hole(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Featured<NoItem
 
 /// The hole's tool against `body`: the revolved profile, reaching across `body`'s box along
 /// the axis. [`hole`] subtracts it; a pattern unites many.
-pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &Cx<'_>) -> Result<Brep, CutError> {
+pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Brep, CutError> {
     let f = Feature::Hole;
     let floor = cx.doc.resolution().zone().mm();
     let (lead, ahead) = span_along(f, body, hole.at.origin(), hole.at.z(), floor)?;
@@ -267,7 +267,7 @@ pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &Cx<'_>) -> Result<Brep, CutErr
     let (x, y) = (*hole.at.x(), hole.at.y());
     let place = Frame::new(hole.at.origin(), Vec3::from(-y), x)
         .ok_or_else(|| fail(f, Stage::Params, CutCause::Frame))?;
-    revolve(&region, &place, Turn::Full, cx.doc)
+    revolve(&region, &place, Turn::Full, cx)
         .map(|made| made.body)
         .map_err(|e| fail(f, Stage::Make, CutCause::Make(e)))
 }

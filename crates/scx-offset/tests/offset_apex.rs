@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{PI, SQRT_2};
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -69,18 +70,37 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 /// (radius 4 at z = 1.5) to the hole's (radius 2 at z = 3.5).
 fn sunk() -> Brep {
     let d = Document::default();
-    let b = scx_make::block(&at([-20.0, -15.0, -3.0]), [40.0, 30.0, 16.0].map(mm), &d)
-        .unwrap()
-        .body;
-    let hole = scx_make::cylinder(&at([0.0, 0.0, -5.0]), mm(2.0), mm(20.0), &d)
-        .unwrap()
-        .body;
-    let well = scx_make::cylinder(&at([0.0, 0.0, -3.0]), mm(4.0), mm(4.5), &d)
-        .unwrap()
-        .body;
-    let sink = scx_make::cone(&at([0.0, 0.0, 1.5]), [mm(4.0), mm(2.0)], mm(2.0), &d)
-        .unwrap()
-        .body;
+    let b = scx_make::block(
+        &at([-20.0, -15.0, -3.0]),
+        [40.0, 30.0, 16.0].map(mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let hole = scx_make::cylinder(
+        &at([0.0, 0.0, -5.0]),
+        mm(2.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let well = scx_make::cylinder(
+        &at([0.0, 0.0, -3.0]),
+        mm(4.0),
+        mm(4.5),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let sink = scx_make::cone(
+        &at([0.0, 0.0, 1.5]),
+        [mm(4.0), mm(2.0)],
+        mm(2.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     let b = op(&b, &hole, BooleanOp::Subtract);
     let b = op(&b, &well, BooleanOp::Subtract);
     op(&b, &sink, BooleanOp::Subtract)
@@ -143,9 +163,13 @@ fn a_countersinks_cone_moved_past_the_wells_foot_is_refused() {
 }
 
 fn ball() -> Brep {
-    scx_make::sphere(&at([0.0; 3]), mm(10.0), &Document::default())
-        .unwrap()
-        .body
+    scx_make::sphere(
+        &at([0.0; 3]),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 #[test]

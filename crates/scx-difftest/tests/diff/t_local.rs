@@ -31,6 +31,7 @@
 
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
+use scx_brep::op::PlainCx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -161,7 +162,7 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn cuboid(lo: [f64; 3], size: [f64; 3]) -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&up(lo), size.map(mm), &doc()).expect("a block")
+    scx_make::block(&up(lo), size.map(mm), &mut PlainCx::new().cx(&doc())).expect("a block")
 }
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -289,8 +290,13 @@ fn holed_block() -> scx_make::Made<scx_make::ExtrudeFaces> {
         doc().resolution(),
     )
     .expect("a region");
-    scx_make::extrude(&region, &up([0.0; 3]), Span::new(mm(0.0), mm(10.0)), &doc())
-        .expect("an extrusion")
+    scx_make::extrude(
+        &region,
+        &up([0.0; 3]),
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .expect("an extrusion")
 }
 
 fn scx_untrim_top() -> Run {

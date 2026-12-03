@@ -68,7 +68,7 @@ pub fn extrude_cut(
 
 /// The cut's tool against `body`: the profile extruded over the extent, the through ends
 /// reaching out of `body`'s box.
-pub(crate) fn tool(body: &Brep, cut: &ExtrudeCut<'_>, cx: &Cx<'_>) -> Result<Brep, CutError> {
+pub(crate) fn tool(body: &Brep, cut: &ExtrudeCut<'_>, cx: &mut Cx<'_>) -> Result<Brep, CutError> {
     let f = Feature::ExtrudeCut;
     let floor = cx.doc.resolution().zone().mm();
     let len = |v| size(f, Quantity::Extent, v, floor);

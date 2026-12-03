@@ -14,7 +14,7 @@
 //! - **Built as [`extrude`](crate::extrude) builds.** The same writer, one solid at a time,
 //!   so each solid is exactly what `extrude` makes of its region.
 
-use scx_brep::Document;
+use scx_brep::op::Cx;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_planar::{Place, PlanarError, Region, Segment};
@@ -44,8 +44,10 @@ pub fn prism(
     regions: &[Region],
     frame: &Frame,
     span: Span,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<PrismFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let floor = doc.resolution().zone();
     let (start, end) = (span.start.mm(), span.end.mm());
     let apart = (end - start).abs();
@@ -62,6 +64,7 @@ pub fn prism(
     let mut asm = Assembly::new(doc)?;
     let mut solids = Vec::with_capacity(regions.len());
     for (i, region) in regions.iter().enumerate() {
+        cx.stop.check()?;
         if i > 0 {
             asm.begin_solid()?;
         }

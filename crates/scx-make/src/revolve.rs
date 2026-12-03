@@ -38,6 +38,7 @@
 //!   orientation the front needs and the writer gives each use its exact pcurve.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::Cx;
 use std::collections::BTreeMap;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
@@ -139,8 +140,10 @@ pub fn revolve(
     region: &Region,
     frame: &Frame,
     turn: Turn,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let plan = Plan::new(region, frame, turn, false, *doc)?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
     let walls = build.walls()?;
@@ -165,8 +168,10 @@ pub fn revolve_sheet(
     region: &Region,
     frame: &Frame,
     turn: Turn,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let plan = Plan::new(region, frame, turn, false, *doc)?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
     let walls = build.walls()?;

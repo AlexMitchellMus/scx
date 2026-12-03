@@ -614,7 +614,7 @@ impl Gusset {
             &self.profile,
             &self.frame,
             Span::new(Length::from_mm(start), Length::from_mm(end)),
-            cx.doc,
+            cx,
         )?;
         Ok(Plated {
             done: Done::new(made.body, Changes::default(), Report::empty(self.work)),

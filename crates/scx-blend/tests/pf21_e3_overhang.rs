@@ -13,6 +13,7 @@
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -90,7 +91,7 @@ fn box_under_overhang() -> Brep {
         )
         .unwrap(),
         [100.0, 50.0, 10.0].map(mm),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -112,9 +113,13 @@ fn box_under_overhang() -> Brep {
         [2, 3, 7, 6],
         [3, 0, 4, 7],
     ];
-    let top = scx_make::polyhedron(&corners, &rings, &Document::default())
-        .unwrap()
-        .body;
+    let top = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     with_cx(|cx| boolean(&base, &top, BooleanOp::Union, cx))
         .unwrap()
         .body

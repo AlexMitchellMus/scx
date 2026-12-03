@@ -25,6 +25,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_4, PI, SQRT_2};
+use scx_brep::op::PlainCx;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -314,7 +315,7 @@ impl Model {
         let tool = block(
             &f.moved_by_local([-half, -half, 0.0]),
             [mm(2.0 * half); 3],
-            &self.doc,
+            &mut PlainCx::new().cx(&self.doc),
         )
         .map(|m| m.body)
         .map_err(|e| format!("split tool: {}", e.name()))?;
@@ -419,7 +420,11 @@ fn made<T>(r: Result<scx_make::Made<T>, scx_make::MakeError>, what: &str) -> R<B
 
 fn bx(o: Pt, s: Pt) -> R<Brep> {
     made(
-        block(&frame(o, Z, X)?, s.map(mm), &Document::default()),
+        block(
+            &frame(o, Z, X)?,
+            s.map(mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "block",
     )
 }
@@ -432,7 +437,12 @@ fn bx_c(c: Pt, s: Pt) -> R<Brep> {
 fn cyl(base: Pt, dir: Pt, r: f64, h: f64) -> R<Brep> {
     let x = if dir[2].abs() > 0.9 { X } else { Z };
     made(
-        cylinder(&frame(base, dir, x)?, mm(r), mm(h), &Document::default()),
+        cylinder(
+            &frame(base, dir, x)?,
+            mm(r),
+            mm(h),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "cylinder",
     )
 }
@@ -443,7 +453,11 @@ fn zcyl(base: Pt, r: f64, h: f64) -> R<Brep> {
 
 fn ball(c: Pt, r: f64) -> R<Brep> {
     made(
-        sphere(&frame(c, Z, X)?, mm(r), &Document::default()),
+        sphere(
+            &frame(c, Z, X)?,
+            mm(r),
+            &mut PlainCx::new().cx(&Document::default()),
+        ),
         "sphere",
     )
 }
@@ -479,7 +493,15 @@ fn st(check: Check, f: impl Fn(&mut Model) -> R<()> + 'static) -> Stage {
 
 fn half_torus(c: Pt, major: f64, minor: f64) -> R<Brep> {
     let doc = Document::default();
-    let t = made(torus(&frame(c, Z, X)?, mm(major), mm(minor), &doc), "torus")?;
+    let t = made(
+        torus(
+            &frame(c, Z, X)?,
+            mm(major),
+            mm(minor),
+            &mut PlainCx::new().cx(&doc),
+        ),
+        "torus",
+    )?;
     let k = major + minor + 10.0;
     let cutter = bx([c[0] - k, c[1] - k, c[2] - k], [2.0 * k, 2.0 * k, k])?;
     let m = Model::new();
@@ -700,7 +722,7 @@ fn acid2_stages() -> Vec<Stage> {
                         &r,
                         &frame([0.0; 3], Z, X)?,
                         Span::new(mm(0.0), mm(25.0)),
-                        &m.doc,
+                        &mut PlainCx::new().cx(&m.doc),
                     ),
                     "extrude",
                 )?;
@@ -779,7 +801,13 @@ fn m6_thread() -> R<Brep> {
         walls: Walls::Pieces,
     };
     made(
-        screw(&region, &f, scx_make::ScrewAxis::of(&f), &motion, &doc),
+        screw(
+            &region,
+            &f,
+            scx_make::ScrewAxis::of(&f),
+            &motion,
+            &mut PlainCx::new().cx(&doc),
+        ),
         "thread",
     )
 }
@@ -1092,7 +1120,7 @@ fn acid7() -> Vec<Stage> {
                     &frame([0.0; 3], Z, X)?,
                     [mm(100.0), mm(40.0)],
                     mm(200.0),
-                    &m.doc,
+                    &mut PlainCx::new().cx(&m.doc),
                 ),
                 "cone",
             )?);
@@ -1347,9 +1375,7 @@ fn acid9() -> Vec<Stage> {
                 let b = loft(
                     &[sec(0.0)?, sec(100.0)?],
                     &Loft::new(),
-                    &m.doc,
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
+                    &mut PlainCx::new().cx(&m.doc),
                 )
                 .map(|r| r.body)
                 .map_err(|e| format!("loft: {}", ename(&e)))?;
