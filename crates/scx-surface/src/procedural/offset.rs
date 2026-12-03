@@ -716,8 +716,7 @@ fn least_radius(base: &Surface, d: f64, u: f64, v: f64) -> f64 {
 ///
 /// The multiplicity only says that one may. A base continued past its ends
 /// ([`crate::extend::extend`]) has a knot of its degree's multiplicity at each old end and one
-/// polynomial on both sides: cut there, the net would have a knot line on the face's old edge,
-/// where the sections with its neighbours run.
+/// polynomial on both sides, and a net cut there has more knots than its shape needs.
 ///
 /// A joint only places the net's knots. The fit's cells are cut at every knot of the base
 /// ([`SurfaceFn::breaks`]) and bounded on each piece's own polynomial, so a step too small to

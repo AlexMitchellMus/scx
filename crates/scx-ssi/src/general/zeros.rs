@@ -41,6 +41,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError};
 use scx_surface::Surface;
 
+use super::flat::FlatEdges;
 use super::net::up;
 use crate::analytic::Overlap;
 
@@ -144,11 +145,13 @@ pub fn trace_zeros(
         why: s.why,
         at: s.uv,
     };
-    for (id, (uv, g)) in cells.into_iter().enumerate() {
+    let (uvs, fields): (Vec<Extent2d>, Vec<Bounded>) = cells.into_iter().unzip();
+    let mut flat = FlatEdges::new(&uvs, |k| fields.get(k).cloned());
+    for (id, (&uv, g)) in uvs.iter().zip(&fields).enumerate() {
         // A strictly signed cell has no zero, and its first square would be dropped
         // unseen by anything else: charge that square and skip the partials' bounds and
         // the cell (research 74 §53d).
-        if strict_sign(&g).is_some() {
+        if strict_sign(g).is_some() {
             budget.charge(1).map_err(Interrupted::Exhausted)?;
             stop.check().map_err(|_| Interrupted::Stopped)?;
             continue;
@@ -164,7 +167,7 @@ pub fn trace_zeros(
             uv,
             tol,
             bar: tol,
-            g,
+            g: flat.settle(id, g.clone()),
             j,
             d2,
             net,

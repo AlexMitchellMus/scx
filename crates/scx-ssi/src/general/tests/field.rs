@@ -722,6 +722,48 @@ fn a_parallel_plane_is_coincident_only_within_the_accuracy() {
     assert!(trace(&far, &mut Budget::unlimited()).unwrap().is_empty());
 }
 
+/// A patch of two spans along u and three along v, in the frame `f`: over `v` in `[1, 2]` it
+/// lies in the frame's plane, and beside it rises by `rise` at its far rows.
+fn part_in_plane(f: &Frame, rise: [f64; 2]) -> (Surface, Extent2d) {
+    let z = [rise[0], 0.0, 0.0, rise[1]];
+    let mut points = Vec::new();
+    for u in [0.0, 1.0, 2.0] {
+        for (v, z) in [0.0, 1.0, 2.0, 3.0].into_iter().zip(z) {
+            let p = f.to_affine().apply(Point3::new(u, v, z));
+            points.push([p.x, p.y, p.z]);
+        }
+    }
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap(),
+        PointNet::new(3, 4, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, 2.0, 3.0))
+}
+
+/// A strip of the patch in the plane is the coincident region, one part to a piece, whatever
+/// lies beside it: its pieces' fields are rounding alone and are read as computed, as are the
+/// edges they share with their neighbours ([`super::super::flat`]).
+#[test]
+fn a_strip_of_the_patch_in_the_plane_is_the_region() {
+    let axes = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for f in [axes, tilted([0.3, -0.7, 1.1])] {
+        for rise in [[1.0, 1.0], [1.0, -1.0], [-0.5, -1.0]] {
+            let plane = (Surface::Plane(Plane::new(f)), rect(-9.0, -9.0, 9.0, 9.0));
+            let t = trace(&[plane, part_in_plane(&f, rise)], &mut Budget::unlimited())
+                .unwrap_or_else(|e| panic!("{rise:?}: {e:?}"));
+            let got: Vec<_> = t.coincident.iter().map(|o| corners(&o.on_b)).collect();
+            let piece = |u: f64| {
+                let at = [(u, 1.0), (u + 1.0, 1.0), (u + 1.0, 2.0), (u, 2.0)];
+                corners(&at.map(|(u, v)| Point2::new(u, v)))
+            };
+            assert_eq!(got, [piece(0.0), piece(1.0)], "{rise:?}");
+        }
+    }
+}
+
 // --- a patch beside the plane's extent --------------------------------------------------
 
 /// A one-span patch in the plane `z = 0` with control points `rows[i][j]` (`i` along u) and

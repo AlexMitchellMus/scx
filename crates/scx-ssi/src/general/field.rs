@@ -146,6 +146,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
+use super::flat::FlatEdges;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, seam_loops, seams, shallow};
 use super::net::{Net, up};
@@ -2466,10 +2467,16 @@ pub(crate) fn trace(
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
+    let uvs: Vec<Extent2d> = pieces.iter().map(|(uv, _)| *uv).collect();
+    let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
-        let g = form.field(&net).ok_or_else(refuse)?;
+        let g = match flat.asked(id) {
+            Some(g) => g,
+            None => form.field(&net).ok_or_else(refuse)?,
+        };
+        let g = flat.settle(id, g);
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
         let piece = FieldRules {
