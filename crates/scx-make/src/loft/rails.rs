@@ -59,6 +59,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::build::{Loft, LoftFaces, Plan};
 use super::error::{LoftError, LoftRefusal};
+use super::free::{Free, GAUSS_8};
 use super::guide::{Guides, RailNode, Wire, WireAt, check_tolerance, guided};
 use super::section::{Piece, Placed, Section};
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
@@ -69,18 +70,6 @@ use crate::sweep::{RailFit, apply, rail_map};
 
 /// The most rails a loft takes (the pin's `MAX_RAILS`).
 pub const MAX_RAILS: usize = 16;
-
-/// The eight-point Gauss-Legendre rule on `[-1, 1]` (the pin's centroid's).
-const GAUSS_8: [(f64, f64); 8] = [
-    (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
-    (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
-    (-0.525_532_409_916_329, 0.313_706_645_877_887_3),
-    (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
-    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
-    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
-    (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
-    (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
-];
 
 /// The loft through `sections`, made `how`, held to `rails` (each a clamped NURBS curve
 /// crossing every section's plane once) within `tolerance`, the stations sized by `fit` for
@@ -506,11 +495,11 @@ fn on_section(placed: &Placed, q: Point3) -> (f64, Point3, f64) {
     let p = Point2::new(d.dot(placed.a), d.dot(placed.s));
     let mut best = (0.0, placed.origin, f64::INFINITY);
     for (j, piece) in placed.pieces.iter().enumerate() {
-        let (share, u) = match *piece {
+        let (u, at) = match *piece {
             Piece::Line { a, b } => {
                 let ab = b - a;
                 let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
-                (t, t)
+                (t, piece.point(t))
             }
             Piece::Arc {
                 c,
@@ -535,10 +524,20 @@ fn on_section(placed: &Placed, q: Point3) -> (f64, Point3, f64) {
                 } else {
                     turn
                 };
-                (phi / turn, arc_u(turn, phi))
+                (arc_u(turn, phi), piece.point(phi / turn))
+            }
+            // The curve's own parameter: a cubic's is the loft's on its span; an ellipse's
+            // angle is put on its conic spans as an arc's.
+            Piece::Free { ref f, .. } => {
+                let s = f.nearest(p);
+                let u = match *f {
+                    Free::Ellipse { sweep, .. } => arc_u(sweep.abs(), s * sweep.abs()),
+                    Free::Cubic { .. } => s,
+                };
+                (u, f.point(s))
             }
         };
-        let on = placed.world(piece.point(share));
+        let on = placed.world(at);
         let dist = on.distance(q);
         if dist < best.2 {
             best = (j as f64 + u, on, dist);
@@ -687,6 +686,51 @@ mod tests {
             assert!(d < 1e-12 && on.distance(p) < 1e-12, "{i}: {d}");
             let at = point_at(&curve, u).unwrap();
             assert!(at.distance(p) < 1e-12, "{i}: u {u} is {}", at.distance(p));
+        }
+    }
+
+    /// The same on a section of half an ellipse and a cubic back (the loft's curve then of
+    /// degree 3, the ellipse's conic spans raised): the closest point's `u` is the curve's
+    /// parameter at that point, to 1e-9.
+    #[test]
+    fn a_closest_point_u_on_free_pieces_is_the_curves_own_parameter() {
+        use super::super::free::Free;
+        let e = Free::Ellipse {
+            c: Point2::new(0.0, 0.0),
+            u: scx_num::vector2d::Vec2::new(3.0, 0.0),
+            v: scx_num::vector2d::Vec2::new(0.0, 1.5),
+            from: 0.0,
+            sweep: core::f64::consts::PI,
+        };
+        let k = Free::Cubic {
+            p: [
+                Point2::new(-3.0, 0.0),
+                Point2::new(-2.0, -2.0),
+                Point2::new(2.0, -2.0),
+                Point2::new(3.0, 0.0),
+            ],
+        };
+        let (a, b) = (Point2::new(3.0, 0.0), Point2::new(-3.0, 0.0));
+        let placed = Placed {
+            origin: Point3::new(0.0, 0.0, 2.0),
+            a: Vec3::X,
+            s: Vec3::Y,
+            n: Vec3::Z,
+            pieces: vec![Piece::free(e, a, b), Piece::free(k, b, a)],
+        };
+        let curve = curves(core::slice::from_ref(&placed), None)
+            .unwrap()
+            .curve(0)
+            .unwrap();
+        for f in [e, k] {
+            for i in 0..=20 {
+                let q = f.point(f64::from(i) / 20.0);
+                let p = Point3::new(q.x, q.y, 2.0);
+                let (u, on, d) = on_section(&placed, p);
+                assert!(d < 1e-9 && on.distance(p) < 1e-9, "{i}: {d}");
+                let at = point_at(&curve, u).unwrap();
+                assert!(at.distance(p) < 1e-9, "{i}: u {u} is {}", at.distance(p));
+            }
         }
     }
 }

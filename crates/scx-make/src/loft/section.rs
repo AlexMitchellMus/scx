@@ -8,7 +8,8 @@
 // sections share by its signed area (the pin kept the first section's winding as given and
 // flipped later ones by the planes alone). Areas and centroids of arcs are in closed form. A
 // loft of circles only starts each circle at the carried frame's x axis (the pin followed the
-// last circle's seam). Errors are typed.
+// last circle's seam). Errors are typed. Ellipse arcs and cubics are taken as the pin's
+// curved segments of #16943 are (task PF19-a3, [`free`](super::free)).
 
 //! The sections of a loft matched one to one (research 75 §4.1; task MK10): every section in
 //! the carried frame, wound alike, cut where the other's lone vertices land, and circles split
@@ -32,6 +33,10 @@
 //!   circle comes first), seen in its own plane; when those do not go round once in order, at
 //!   that section's perimeter shares. It is started where its vertices line up best with the
 //!   section's. A loft of circles only keeps each circle whole, started at the carried x axis.
+//! - **Kinds.** Lines, arcs and circles, and ellipse arcs and cubics as free-form pieces
+//!   ([`free`](super::free), task PF19-a3): a cut lands on one at its share of the length, the
+//!   parameter there found from the summed length. A whole ellipse (equal ends) or a cubic of
+//!   no length is refused `Degenerate`.
 
 use core::f64::consts::TAU;
 
@@ -43,6 +48,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::free::Free;
 use super::pair::{Event, align};
 
 /// The smallest arc a circle is split into (radians), and the least step between breaks.
@@ -72,8 +78,8 @@ impl Section {
     }
 }
 
-/// A piece of a matched section in its carried coordinates: a line or a circular arc, its
-/// ends kept as given so that pieces meet exactly.
+/// A piece of a matched section in its carried coordinates: a line, a circular arc or a
+/// free-form segment, its ends kept as given so that pieces meet exactly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Piece {
     /// From `a` to `b`.
@@ -88,18 +94,35 @@ pub(super) enum Piece {
         a: Point2,
         b: Point2,
     },
+    /// The ellipse arc or cubic `f`, from `a` to `b`, of length `len`.
+    Free {
+        f: Free,
+        a: Point2,
+        b: Point2,
+        len: f64,
+    },
 }
 
 impl Piece {
+    /// The free-form segment `f` from `a` to `b`.
+    pub(super) fn free(f: Free, a: Point2, b: Point2) -> Self {
+        Self::Free {
+            f,
+            a,
+            b,
+            len: f.length(),
+        }
+    }
+
     pub(super) const fn start(&self) -> Point2 {
         match *self {
-            Self::Line { a, .. } | Self::Arc { a, .. } => a,
+            Self::Line { a, .. } | Self::Arc { a, .. } | Self::Free { a, .. } => a,
         }
     }
 
     pub(super) const fn end(&self) -> Point2 {
         match *self {
-            Self::Line { b, .. } | Self::Arc { b, .. } => b,
+            Self::Line { b, .. } | Self::Arc { b, .. } | Self::Free { b, .. } => b,
         }
     }
 
@@ -123,6 +146,15 @@ impl Piece {
                     on_circle(c, r, from + sweep * t)
                 }
             }
+            Self::Free { f, a, b, len } => {
+                if t == 0.0 {
+                    a
+                } else if t == 1.0 {
+                    b
+                } else {
+                    f.point(f.param_at(t, len))
+                }
+            }
         }
     }
 
@@ -130,6 +162,7 @@ impl Piece {
         match *self {
             Self::Line { a, b } => (b - a).length(),
             Self::Arc { r, sweep, .. } => r * sweep.abs(),
+            Self::Free { len, .. } => len,
         }
     }
 
@@ -150,6 +183,12 @@ impl Piece {
                 sweep: -sweep,
                 a: b,
                 b: a,
+            },
+            Self::Free { f, a, b, len } => Self::Free {
+                f: f.reversed(),
+                a: b,
+                b: a,
+                len,
             },
         }
     }
@@ -173,14 +212,22 @@ impl Piece {
                 a: a + d,
                 b: b + d,
             },
+            Self::Free { f, a, b, len } => Self::Free {
+                f: f.mapped(|p| p + d, |v| v),
+                a: a + d,
+                b: b + d,
+                len,
+            },
         }
     }
 
     /// The piece cut at the share `t` of its length.
     fn split(&self, t: f64) -> (Self, Self) {
-        let m = self.point(t);
         match *self {
-            Self::Line { a, b } => (Self::Line { a, b: m }, Self::Line { a: m, b }),
+            Self::Line { a, b } => {
+                let m = self.point(t);
+                (Self::Line { a, b: m }, Self::Line { a: m, b })
+            }
             Self::Arc {
                 c,
                 r,
@@ -188,24 +235,47 @@ impl Piece {
                 sweep,
                 a,
                 b,
-            } => (
-                Self::Arc {
-                    c,
-                    r,
-                    from,
-                    sweep: sweep * t,
-                    a,
-                    b: m,
-                },
-                Self::Arc {
-                    c,
-                    r,
-                    from: from + sweep * t,
-                    sweep: sweep * (1.0 - t),
-                    a: m,
-                    b,
-                },
-            ),
+            } => {
+                let m = self.point(t);
+                (
+                    Self::Arc {
+                        c,
+                        r,
+                        from,
+                        sweep: sweep * t,
+                        a,
+                        b: m,
+                    },
+                    Self::Arc {
+                        c,
+                        r,
+                        from: from + sweep * t,
+                        sweep: sweep * (1.0 - t),
+                        a: m,
+                        b,
+                    },
+                )
+            }
+            Self::Free { f, a, b, len } => {
+                // Cut at the parameter of that length; the part before is `t` of it.
+                let (head, tail) = f.split(f.param_at(t, len));
+                let m = head.point(1.0);
+                let first = t * len;
+                (
+                    Self::Free {
+                        f: head,
+                        a,
+                        b: m,
+                        len: first,
+                    },
+                    Self::Free {
+                        f: tail,
+                        a: m,
+                        b,
+                        len: len - first,
+                    },
+                )
+            }
         }
     }
 
@@ -227,6 +297,7 @@ impl Piece {
                     Segment::arc(c, a, b, sense)
                 }
             }
+            Self::Free { f, a, b, .. } => f.segment(a, b),
         }
     }
 
@@ -260,6 +331,7 @@ impl Piece {
                 let my = r * (-c.y * c.y * dc + 2.0 * c.y * r * sin2 + r * r * sin3);
                 (area, mx, my)
             }
+            Self::Free { f, .. } => f.green(),
         }
     }
 }
@@ -323,6 +395,7 @@ pub(super) fn pieces_in(
     let m = [[x.dot(a), y.dot(a)], [x.dot(s), y.dot(s)]];
     let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
     let map = |p: Point2| Point2::new(m[0][0] * p.x + m[0][1] * p.y, m[1][0] * p.x + m[1][1] * p.y);
+    let turn = |v: Vec2| Vec2::new(m[0][0] * v.x + m[0][1] * v.y, m[1][0] * v.x + m[1][1] * v.y);
     let not_finite = || LoftError::Refused(LoftRefusal::NotFinite { section });
     let mut out = Vec::with_capacity(segments.len());
     for (k, seg) in segments.iter().enumerate() {
@@ -385,6 +458,16 @@ pub(super) fn pieces_in(
                     a: seam,
                     b: seam,
                 }
+            }
+            Segment::Ellipse { start, end, .. } | Segment::Cubic { start, end, .. } => {
+                let ellipse_whole = matches!(seg, Segment::Ellipse { .. }) && start == end;
+                let f = Free::of(seg).ok_or_else(degenerate)?.mapped(map, turn);
+                let piece = Piece::free(f, map(start), map(end));
+                let len = piece.length();
+                if ellipse_whole || len.is_nan() || len <= 0.0 {
+                    return Err(degenerate());
+                }
+                piece
             }
             _ => return Err(degenerate()),
         };
@@ -650,6 +733,15 @@ fn nearest(pieces: &[Piece], before: &[f64], q: Point2) -> f64 {
                 } else {
                     0.0
                 }
+            }
+            Piece::Free { f, .. } => {
+                // By its own parameter, not a share of its length.
+                let s = f.nearest(q);
+                let dist = f.point(s).distance(q);
+                if dist < best.0 {
+                    best = (dist, s0 + f.length_to(s));
+                }
+                continue;
             }
         };
         let dist = p.point(t).distance(q);
