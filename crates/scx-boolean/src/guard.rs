@@ -9,7 +9,12 @@
 //!   result would drop a whole solid as if it were not there: refused with
 //!   [`BooleanRefusal::ThinnerThanResolution`]. A sliver that joins solid on one side (a union's
 //!   neck, a subtraction's dimple) is within the resolution of the result and passes; so does
-//!   a void sliver (a gap closed within the resolution). Faces stage 4 found coincident over a
+//!   a void sliver (a gap closed within the resolution). At a tangent section the sliver is
+//!   refused even where its solid is kept elsewhere: a wall between two voids, thinner than
+//!   the resolution along the line, is closed there into an edge of four fins, a body
+//!   touching itself where the exact one is a manifold wall (a tube bored a micron from its
+//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). Surfaces
+//!   tangent within rounding (a wall of nothing) build the four-fin edge as D5 has it. Faces stage 4 found coincident over a
 //!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them, and
 //!   a cube in common with the half-space above a plane a millionth steep through its top's
@@ -25,7 +30,7 @@ use scx_brep::{Brep, FaceId};
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::EPS_REL;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::cells::{Labels, Membership, Rule};
@@ -40,6 +45,9 @@ use scx_ssi::analytic::Contact;
 /// the offset is their difference read along a normal.
 const COORD_ROUNDINGS: f64 = 16.0;
 
+/// The rounding of a unit normal's direction, in radians, generously.
+const NORMAL_ROUNDING: f64 = 1e-9;
+
 /// Refuses a selection that would drop a solid sliver thinner than the resolution at a
 /// tangent contact of stage 4 (a touch point, or a tangent section's middle), where the exact
 /// surfaces cross, or between two faces it found coincident over a patch (at the vertex
@@ -50,13 +58,14 @@ const COORD_ROUNDINGS: f64 = 16.0;
 /// surface's foot of the contact point). Where `|s|` is above rounding the cells below, between
 /// and above the two surfaces are read off the faces' sides; a solid cell between two void
 /// ones, of a kind no kept face bounds (`kept` says whether one does), is a solid the result
-/// loses. A component of the same kind kept elsewhere hides a lost one (two separate
+/// loses; at a tangent section, of any kind, a wall the result pinches to an edge (`PF506`). A component of the same kind kept elsewhere hides a lost one (two separate
 /// overlaps, one thin at a touch): not caught.
 ///
 /// Its work is two foot points per tangent contact, and per asked point of a coincident pair
 /// (one more than the piece has corners, or the centroid alone on one surface), where the
 /// operation could lose a solid there (an intersection's, or a subtraction's across a
-/// coincident pair); none elsewhere.
+/// coincident pair) or, at a tangent section, pinch a wall between two voids (a subtraction
+/// whose tangent faces both bound the wall); none elsewhere.
 ///
 /// # Errors
 ///
@@ -70,12 +79,39 @@ pub(crate) fn thin_at_contacts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let touches = ff.touches.iter().map(|t| (t.faces, t.at));
+    let touches = ff.touches.iter().map(|t| (t.faces, t.at, Asked::Point));
     let tangents = ff
         .sections
         .iter()
         .filter(|s| s.contact == Contact::Tangent)
-        .map(|s| (s.faces, s.curve.point(s.t.mid())));
+        .map(|s| (s.faces, s.curve.point(s.t.mid()), Asked::Section));
+    // An edge lying on a face of the other side (a cylinder's seam on the ruling where a
+    // bore touches the wall) is a tangent line where a face beside it is tangent to that
+    // face there, which `lost_sliver` reads off their normals.
+    let lying = ff.lying.iter().flat_map(|l| {
+        let edge = ops.of(l.side).edge(l.edge);
+        let line = edge.and_then(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, .. } => {
+                let t = l.t.mid();
+                Some((
+                    curve.point(t),
+                    curve.tangent_dir(t, Approach::Above)?.as_vec(),
+                ))
+            }
+            scx_brep::EdgeShape::Collapsed => None,
+        });
+        let beside: BTreeSet<FaceId> = edge
+            .map(|e| e.fins().map(|f| f.face).collect())
+            .unwrap_or_default();
+        beside.into_iter().filter_map(move |own| {
+            let (at, tangent) = line?;
+            let faces = match l.side {
+                Side::A => [own, l.face],
+                Side::B => [l.face, own],
+            };
+            Some((faces, at, Asked::Lying(tangent)))
+        })
+    });
     // A coincident pair is asked at its first piece's centroid and halfway from it to each
     // of the piece's corners: two planes within coincidence that cross under the piece
     // (a wedge a millionth steep, research 88 `BB1`) stand apart nowhere near a centroid on
@@ -93,11 +129,12 @@ pub(crate) fn thin_at_contacts(
         });
         core::iter::once(mid)
             .chain(toward)
-            .filter_map(move |uv| Some((c.faces, surface?.point(uv?))))
+            .filter_map(move |uv| Some((c.faces, surface?.point(uv?), Asked::Point)))
     });
-    for (faces, at) in touches.chain(tangents).chain(coincident) {
+    for (faces, at, asked) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
-        if lost_sliver(ops, faces, at, rule, labels, kept, budget, stop)? {
+        let kept = |m| matches!(asked, Asked::Point) && kept(m);
+        if lost_sliver(ops, faces, at, asked, rule, labels, &kept, budget, stop)? {
             return Err(BooleanError::Refused(
                 BooleanRefusal::ThinnerThanResolution { faces },
             ));
@@ -106,15 +143,30 @@ pub(crate) fn thin_at_contacts(
     Ok(())
 }
 
+/// What a point [`thin_at_contacts`] asks stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    /// A touch point, or a point of a coincident pair: a sliver whose solid is kept
+    /// elsewhere passes.
+    Point,
+    /// The middle of a tangent section: a wall between two voids is pinched to an edge.
+    Section,
+    /// The middle of an edge lying on a face of the other side, the edge's unit tangent
+    /// there: as a section where the faces are tangent at the feet.
+    Lying(Vec3),
+}
+
 /// Whether the selection would lose a solid sliver at `at` between `faces`. The cells
 /// are read first for each way the surfaces could lie (which crosses which, normals with or
-/// against each other): where none loses a solid (a union, a subtraction that keeps the
-/// rest of the wall) the feet are not taken.
+/// against each other): where none loses a solid (a union, or a subtraction that keeps the
+/// rest of the wall, `kept` answering so; at a tangent section it never does) the feet are
+/// not taken.
 #[expect(clippy::too_many_arguments, reason = "the build's read-only context")]
 fn lost_sliver(
     ops: Operands<'_>,
     [fa, fb]: [FaceId; 2],
     at: Point3,
+    asked: Asked,
     rule: &Rule<'_>,
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
@@ -166,6 +218,24 @@ fn lost_sliver(
     let (Some(na), Some(nb)) = (normal(face_a, foot_a.uv), normal(face_b, foot_b.uv)) else {
         return Ok(false);
     };
+    if let Asked::Lying(tangent) = asked {
+        // Tangent where the normals at the feet agree within what the feet's distance
+        // along the line, at most the zone, turns them by (each surface's largest
+        // curvature times the zone), plus rounding: else the faces cross at an angle there
+        // and stand as no sliver.
+        let zone = ops.a.resolution().zone().mm();
+        let bend = |face: scx_brep::Face<'_>, uv| {
+            face.surface()
+                .normal_curvature(uv, [Approach::Above; 2], tangent)
+                .map(|b| b.largest)
+        };
+        let (Some(ka), Some(kb)) = (bend(face_a, foot_a.uv), bend(face_b, foot_b.uv)) else {
+            return Ok(false);
+        };
+        if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
+            return Ok(false);
+        }
+    }
     let s = (foot_b.point - foot_a.point).dot(na);
     // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
     // units in the last place of the coordinates the feet are written in. Not relative to
