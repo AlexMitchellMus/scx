@@ -334,23 +334,29 @@ fn nurbs_ball_pin(r: f64) -> Result<ops::Body, String> {
     ops::sweep::revolve(&[half, axis], [0.0; 3], [0.0, 0.0, 1.0], TAU, true).map_err(perr)
 }
 
-/// The pin's polyhedron: its faces' triangles (fans, keeping each ring's orientation) given to
-/// the mesh reconstruction, and the record it certifies read back as a body.
+/// The pin's polyhedron: each ring a planar face of its own, the faces sewn into one solid.
+/// (Until the restructure the pin reconstructed it from the faces' triangles; that mesh
+/// reconstruction is the app's now.)
 fn poly_pin(corners: &[Pt], rings: &[Vec<usize>]) -> Result<ops::Body, String> {
-    let positions: Vec<_> = corners
+    let faces = rings
         .iter()
-        .map(|c| cad_values::Vec3::new(c[0], c[1], c[2]))
-        .collect();
-    let mut triangles = Vec::new();
-    for ring in rings {
-        for k in 1..ring.len().saturating_sub(1) {
-            triangles.push([ring[0] as u32, ring[k] as u32, ring[k + 1] as u32]);
-        }
+        .map(|ring| {
+            let edges: Vec<Curve> = (0..ring.len())
+                .map(|k| Curve::Line {
+                    start: corners[ring[k]],
+                    end: corners[ring[(k + 1) % ring.len()]],
+                })
+                .collect();
+            ops::sweep::planar_faces(&edges).map_err(perr)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&ops::Body> = faces.iter().collect();
+    let sewn = ops::stitch::sew(&refs, 1e-5).map_err(perr)?;
+    if sewn.closed {
+        Ok(sewn.body)
+    } else {
+        Err("the pin's polyhedron did not close".to_string())
     }
-    let rec = ops::mesh::reconstruct_mesh(&positions, &triangles, 1e-5).map_err(perr)?;
-    ops::Body::from_record(&rec.body, false)
-        .map(|(b, _)| b)
-        .map_err(perr)
 }
 
 fn l_step() -> Solid {

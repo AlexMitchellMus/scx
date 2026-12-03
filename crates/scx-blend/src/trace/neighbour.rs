@@ -207,6 +207,7 @@ pub(super) fn on_neighbour(
             &reading,
             start.tm,
             seeds,
+            None,
             [start.lims, [start.reach, 0.0]],
             start.joins,
             start.size,

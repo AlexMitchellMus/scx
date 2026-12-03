@@ -41,21 +41,42 @@ fn de_boor<T: Ring>(kv: &KnotVector, span: usize, t: T, d: &mut [[T; 4]]) -> Opt
 
 /// The point of `n`'s piece holding `home` at `(u, v)`, the piece's polynomial continued
 /// past it; `None` where the net does not hold the piece's points.
+///
+/// The triangle runs about the piece's point at `home`, `c` (`w (P - c)`, formed in the
+/// ring, and `c` added back to the quotient): a rational piece's quotient `x / w` over a
+/// range encloses each coordinate with the weight's width times the coordinate's size, so
+/// about the world's origin a piece far from it was enclosed that many times wider than its
+/// own variation, and every coefficient of a series through it more so (row `SD1b`).
 pub(super) fn point<T: Ring>(n: &NurbsSurface<3>, home: Point2, u: T, v: T) -> Option<[T; 3]> {
+    let c = point_about::<f64>(n, home, home.x, home.y, [0.0; 3])?;
+    point_about(n, home, u, v, c)
+}
+
+/// [`point`] with the triangle run about `c`.
+fn point_about<T: Ring>(
+    n: &NurbsSurface<3>,
+    home: Point2,
+    u: T,
+    v: T,
+    c: [f64; 3],
+) -> Option<[T; 3]> {
     let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
     let su = ku.span(home.x, Approach::Above).ok()?;
     let sv = kv.span(home.y, Approach::Above).ok()?;
     let (p, q) = (ku.degree(), kv.degree());
     let (i0, j0) = (su.checked_sub(p)?, sv.checked_sub(q)?);
     let homog = |i: usize, j: usize| -> Option<[T; 4]> {
-        let h = if let (Some(wp), Some(w)) = (n.weighted_points(), n.weights()) {
-            let [x, y, z] = *wp.get(i, j)?;
-            [x, y, z, *w.get(i, j)?]
+        let (xyz, w) = if let (Some(wp), Some(w)) = (n.weighted_points(), n.weights()) {
+            (*wp.get(i, j)?, *w.get(i, j)?)
         } else {
-            let [x, y, z] = *n.points().get(i, j)?;
-            [x, y, z, 1.0]
+            (*n.points().get(i, j)?, 1.0)
         };
-        Some(h.map(T::lift))
+        let w = T::lift(w);
+        let [x, y, z] = core::array::from_fn(|k| {
+            T::lift(xyz.get(k).copied().unwrap_or(f64::NAN))
+                - w * T::lift(c.get(k).copied().unwrap_or(f64::NAN))
+        });
+        Some([x, y, z, w])
     };
     let mut rows = Vec::with_capacity(p + 1);
     let mut column = Vec::with_capacity(q + 1);
@@ -67,9 +88,10 @@ pub(super) fn point<T: Ring>(n: &NurbsSurface<3>, home: Point2, u: T, v: T) -> O
         rows.push(de_boor(kv, sv, v, &mut column)?);
     }
     let [x, y, z, w] = de_boor(ku, su, u, &mut rows)?;
+    let [cx, cy, cz] = c.map(T::lift);
     Some(if n.weights().is_some() {
-        [x / w, y / w, z / w]
+        [x / w + cx, y / w + cy, z / w + cz]
     } else {
-        [x, y, z]
+        [x + cx, y + cy, z + cz]
     })
 }

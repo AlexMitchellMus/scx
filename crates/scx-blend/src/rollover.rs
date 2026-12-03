@@ -21,6 +21,8 @@
 //! that reaches a face other than `E`, `C` and the rims, is left to the routed path (its
 //! refusal unchanged).
 
+pub(crate) mod cusp;
+
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanOp, boolean};
