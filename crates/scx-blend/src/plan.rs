@@ -489,7 +489,7 @@ pub fn plan(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, None, false,
+        body, asks, tolerance, budget, stop, false, false, None, false, None,
     )
     .0
 }
@@ -504,7 +504,7 @@ pub(crate) fn plan_kept(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, kept, false,
+        body, asks, tolerance, budget, stop, false, false, kept, false, None,
     )
     .0
 }
@@ -520,7 +520,7 @@ pub(crate) fn plan_past(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, None, true,
+        body, asks, tolerance, budget, stop, false, false, None, true, None,
     )
     .0
 }
@@ -545,22 +545,35 @@ pub fn plan_across_seams(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, true, None, false,
+        body, asks, tolerance, budget, stop, false, true, None, false, None,
     )
     .0
 }
 
-/// [`plan_across_seams`], each run traced as `kept` says ([`Kept`], row `BB1b`).
-pub(crate) fn plan_across_seams_kept(
+/// [`plan_across_seams`], each run traced as `kept` says ([`Kept`], row `BB1b`), after
+/// `before`, [`plan_kept`]'s plan of the same asks traced as `kept` says: a chain whose
+/// trace there is the trace across seams ([`crate::Trace::across_seams`], row `PF22-e`) is
+/// not traced again.
+pub(crate) fn plan_across_seams_after(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,
     kept: Kept<'_>,
+    before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, true, kept, false,
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        true,
+        kept,
+        false,
+        Some(before),
     )
     .0
 }
@@ -577,7 +590,7 @@ pub(crate) fn plan_run_out(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, true, false, kept, false,
+        body, asks, tolerance, budget, stop, true, false, kept, false, None,
     )
     .0
 }
@@ -593,10 +606,11 @@ fn plan_ends(
     neighbours: bool,
     kept: Kept<'_>,
     past: bool,
+    before: Option<&Plan>,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, kept, past, &mut tried,
+        body, asks, tolerance, budget, stop, run_out, neighbours, kept, past, before, &mut tried,
     );
     (plan, tried)
 }
@@ -614,6 +628,7 @@ fn plan_body(
     neighbours: bool,
     kept: Kept<'_>,
     past: bool,
+    before: Option<&Plan>,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -748,7 +763,16 @@ fn plan_body(
         };
         let mut seams = Vec::new();
         let mut rolled = Vec::new();
-        let traced = if neighbours {
+        // row PF22-e: the plan before traced this chain as across seams
+        let traced_before = before
+            .and_then(|b| b.chains.get(index))
+            .filter(|b| b.chain == chain)
+            .and_then(|b| b.trace.as_ref())
+            .filter(|t| neighbours && t.across_seams());
+        let traced = if let Some(t) = traced_before {
+            *tried |= t.off(body);
+            Ok(t.clone())
+        } else if neighbours {
             let (t, off) = trace_tried(
                 body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
             );

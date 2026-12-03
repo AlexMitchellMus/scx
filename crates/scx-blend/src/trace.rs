@@ -310,9 +310,25 @@ impl Run {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace {
     runs: Vec<Run>,
+    /// Whether a link was started off its middle (row `PT15e`): its first station there did
+    /// not trace, so a trace across seams ([`trace_across_seams`]) may start it otherwise.
+    restarted: bool,
 }
 
 impl Trace {
+    /// Row `PF22-e`: whether this trace, traced without neighbours, is what a trace across
+    /// seams ([`trace_across_seams`]) traces: a neighbour is tried only where a link's
+    /// station does not trace, and every link of this one traced at its middle. A plan
+    /// across seams takes it from the plan before, not tracing the chain again.
+    pub(crate) const fn across_seams(&self) -> bool {
+        !self.restarted
+    }
+
+    /// Whether a run lies off its edge's own faces (row `BL16u`).
+    pub(crate) fn off(&self, body: &Brep) -> bool {
+        self.runs.iter().any(|r| off_own(body, r))
+    }
+
     /// The runs.
     #[must_use]
     pub fn runs(&self) -> &[Run] {
@@ -585,6 +601,7 @@ fn trace_links(
     let links = chain.links();
     let n = links.len();
     let mut runs = Vec::with_capacity(n);
+    let mut restarted = false;
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
@@ -663,6 +680,7 @@ fn trace_links(
                 }
                 let (t, r) = found.ok_or(outside)?;
                 first = Some(t);
+                restarted = true;
                 r
             }
             r => r?,
@@ -686,10 +704,16 @@ fn trace_links(
             }
             r = go(on, first, budget)?;
         }
-        *off |= !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f));
+        *off |= off_own(body, &r);
         runs.push(r);
     }
-    Ok(Trace { runs })
+    Ok(Trace { runs, restarted })
+}
+
+/// Whether run `r` lies off its edge's own faces (row `BL16u`).
+fn off_own(body: &Brep, r: &Run) -> bool {
+    body.edge(r.edge())
+        .is_some_and(|edge| !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f)))
 }
 
 /// Whether face `f` meets a face of its own surface across an edge at one of the link's
