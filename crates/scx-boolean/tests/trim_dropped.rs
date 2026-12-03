@@ -561,8 +561,9 @@ fn what_cannot_be_dropped_or_picked_is_refused() {
 }
 
 /// Curved faces: a circle dropped onto a cylinder has no closed drop here (the fitter's), a
-/// line in a plane through the axis drops onto a ruling that is imprinted on the wall but,
-/// a slit with both ends inside it, bounds nothing, and a curve at other heights than the
+/// line in a plane through the axis drops onto a ruling that, a slit with both ends inside
+/// the wall and clear of its edges, bounds nothing (taken by its box before the imprint), and
+/// a curve at other heights than the
 /// wall's is not on it.
 #[test]
 fn a_cylinder_is_read_only_as_far_as_its_drop() {

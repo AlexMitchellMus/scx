@@ -16,9 +16,12 @@
 //!    ([`CutRefusal::Dangles`]) is taken from that face and the rest tried again; so is a
 //!    chain that folds back on itself there ([`CutRefusal::Overlap`] of two of its own
 //!    curves, a loop seen edge-on), and a piece that cuts nothing of the face
-//!    ([`CutRefusal::Misses`]). Two chains sharing a stretch are refused. A face no chain bounds
-//!    anything on stays as it is. Every chain must cut some face, and every curve must come
-//!    near some face.
+//!    ([`CutRefusal::Misses`]). On a face that is not a plane, a piece that is open, alone of
+//!    its chain on the face, and whose box is clear of every edge of the face and of every
+//!    other piece's box is one of the last two, so it is taken before the imprint fits its
+//!    pcurve, by the boxes alone. Two chains sharing a stretch are refused. A face no chain
+//!    bounds anything on stays as it is. Every chain must cut some face, and every curve must
+//!    come near some face.
 //! 3. **Regions and picks.** The cut lines are the edges whose two sides are pieces of one
 //!    original face. Faces that share an edge that is not a cut line are one region, and each
 //!    point picks the region of the face nearest it, as [`trim`](crate::trim) does
@@ -34,10 +37,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, FaceId, Operand};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::{round_down, round_up};
 use scx_num::vector3d::Point3;
 use scx_surface::{CurveKind, ProjectError, Surface, SurfaceKind, drop_curve};
 
@@ -105,6 +109,10 @@ const fn refused(c: DroppedRefusal) -> BooleanError {
 struct Piece {
     source: Source,
     cut: Cut,
+    /// A box holding the piece, grown by the zone.
+    reach: Extent3d,
+    /// On a curved face, its two ends are more than twice the zone apart; `false` on a plane.
+    open: bool,
 }
 
 /// `body` cut along `chains` dropped square onto its faces, keeping the regions the points in
@@ -182,6 +190,7 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
         let view = cur.face(f).ok_or_else(defect)?;
         let face_box = view.bounding_box().ok_or_else(defect)?;
         let surface = view.surface().clone();
+        let curved = !matches!(surface, Surface::Plane(_));
         let mut pieces: Vec<Piece> = Vec::new();
         for &(source, curve, extent) in &sources {
             let drop = |e: ProjectError| match e {
@@ -223,11 +232,49 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
                     continue;
                 }
                 landed.insert(source);
+                // Read on a curved face only, where the imprint fits pcurves before it refuses.
+                let open = curved && is_open(&p.curve, p.extent, zone).ok_or_else(defect)?;
                 pieces.push(Piece {
                     source,
                     cut: Cut::over(p.curve, p.extent),
+                    reach: b,
+                    open,
                 });
             }
+        }
+        // On a curved face, a piece alone of its chain here, open, and clear of the face's
+        // edges and of every other piece meets nothing: it hangs inside the face or misses
+        // it, and leaves either way, before the imprint fits its pcurve. (On a plane the
+        // imprint's own refusal costs no more than these boxes.)
+        let mut clear = Vec::new();
+        for (i, p) in pieces.iter().enumerate() {
+            if !p.open {
+                continue;
+            }
+            let alone = pieces.iter().enumerate().all(|(j, q)| {
+                j == i || (q.source.chain != p.source.chain && p.reach.are_disjoint(&q.reach, 0.0))
+            });
+            if !alone {
+                continue;
+            }
+            let mut apart = true;
+            for u in view.uses() {
+                let e = edge_reach(u.edge(), zone).ok_or_else(defect)?;
+                if !p.reach.are_disjoint(&e, 0.0) {
+                    apart = false;
+                    break;
+                }
+            }
+            if apart {
+                clear.push(i);
+            }
+        }
+        if !clear.is_empty() {
+            let mut i = 0;
+            pieces.retain(|_| {
+                i += 1;
+                !clear.contains(&(i - 1))
+            });
         }
         // Imprinted together; a chain left hanging, or a piece that cuts nothing, leaves.
         let done = loop {
@@ -302,7 +349,7 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
             let sides: Vec<Option<&FaceId>> = e.fins().map(|fin| origin.get(&fin.face)).collect();
             matches!(sides.as_slice(), [Some(a), Some(b)] if a == b)
         })
-        .map(scx_brep::Edge::id)
+        .map(Edge::id)
         .collect();
     let region = regions(&cut, &lines);
     let kept = picked_regions(&cut, &region, keep, &mut budget, cx)?;
@@ -318,6 +365,63 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
     let (out, then) = without(&cut, &removed, cx)?;
     let changes = changes.then(then, &out, |o| o);
     Ok(Done::new(out, changes, Report::empty(budget.used())))
+}
+
+/// Whether the ends of `curve` over `extent` are more than twice `zone` apart along some axis.
+/// A line's are `(b - a) |d_i|` apart on axis `i`, bounded below in floats; any other curve's
+/// are told by their boxes grown by `zone`.
+fn is_open(curve: &Curve, extent: Extent1d, zone: f64) -> Option<bool> {
+    if let Curve::Line(l) = curve {
+        let d = l.direction();
+        let run = round_down(extent.max() - extent.min());
+        let apart = [d.x, d.y, d.z]
+            .into_iter()
+            .map(|c| round_down(run * c.abs()))
+            .fold(0.0, f64::max);
+        return Some(apart > 2.0 * zone);
+    }
+    let end = |t: f64| Extent1d::point(t).and_then(|e| curve_box(curve, e, zone));
+    Some(end(extent.min())?.are_disjoint(&end(extent.max())?, 0.0))
+}
+
+/// A box holding edge `e`, grown by its accuracy and the zone as [`Edge::bounding_box`] is,
+/// in closed form for a line or a circle. A line's is the hull of its two ends, each
+/// `o + t d` bounded outward in floats; a circle's is its whole circle's, within
+/// `r (|x_i| + |y_i|)` of its centre on each axis (`r sqrt(x_i² + y_i²)` at most), which reads
+/// no angle. Any other edge's is its bounding box, filled on first read.
+fn edge_reach(e: Edge<'_>, zone: f64) -> Option<Extent3d> {
+    let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+        return e.bounding_box();
+    };
+    let grow = round_up(e.accuracy().map_or(0.0, |r| r.acc.length().mm()) + zone);
+    // Each axis's least and greatest, before the growth.
+    let axes: [(f64, f64); 3] = match curve {
+        Curve::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            let (a, b) = (interval.min(), interval.max());
+            [(o.x, d.x), (o.y, d.y), (o.z, d.z)].map(|(o, d)| {
+                let (lo_a, lo_b) = (
+                    round_down(o + round_down(a * d)),
+                    round_down(o + round_down(b * d)),
+                );
+                let (hi_a, hi_b) = (round_up(o + round_up(a * d)), round_up(o + round_up(b * d)));
+                (lo_a.min(lo_b), hi_a.max(hi_b))
+            })
+        }
+        Curve::Circle(c) => {
+            let f = c.frame();
+            let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
+            let r = c.radius().mm();
+            [(o.x, x.x, y.x), (o.y, x.y, y.y), (o.z, x.z, y.z)].map(|(o, a, b)| {
+                let h = round_up(r * round_up(a.abs() + b.abs()));
+                (round_down(o - h), round_up(o + h))
+            })
+        }
+        _ => return e.bounding_box(),
+    };
+    let [(xl, xh), (yl, yh), (zl, zh)] =
+        axes.map(|(l, h)| (round_down(l - grow), round_up(h + grow)));
+    Extent3d::from_bounds(xl, yl, zl, xh, yh, zh)
 }
 
 /// A box holding `curve` over `extent`, grown by `by`.
