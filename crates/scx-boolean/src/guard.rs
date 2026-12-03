@@ -244,35 +244,52 @@ fn lost_sliver(
     {
         return Ok(false);
     }
-    // The surfaces' feet only: where they lie against their faces is not read.
-    let (uv_a, at_a, _) = surface_foot(face_a, Side::A, at, budget, stop)?;
-    let (uv_b, at_b, _) = surface_foot(face_b, Side::B, at, budget, stop)?;
-    let normal = |face: scx_brep::Face<'_>, uv| {
-        face.surface()
-            .normal(uv, [Approach::Above; 2])
-            .map(scx_num::math::UnitVec3::as_vec)
+    // Two planes an edge lies on (parallel, as `may_be_tangent` left them): their feet are
+    // the point's projections and their normals their frames' axes, read exactly with no
+    // inversion; a plane turns by nothing, so no bend is read.
+    let planes = match (asked, face_a.surface(), face_b.surface()) {
+        (Asked::Lying(_), Surface::Plane(pa), Surface::Plane(pb)) => Some((pa, pb)),
+        _ => None,
     };
-    // No normal (a cone's apex): nothing to read, as stage 4 read nothing.
-    let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
-        return Ok(false);
-    };
-    if let Asked::Lying(tangent) = asked {
-        // Tangent where the normals at the feet agree within what the feet's distance
-        // along the line, at most the zone, turns them by (each surface's largest
-        // curvature times the zone), plus rounding: else the faces cross at an angle there
-        // and stand as no sliver.
-        let bend = |face: scx_brep::Face<'_>, uv| {
+    let (na, nb, at_a, at_b) = if let Some((pa, pb)) = planes {
+        let foot = |p: &scx_surface::Plane| {
+            let n = p.frame().z().as_vec();
+            (n, at - n * (at - p.frame().origin()).dot(n))
+        };
+        let ((na, at_a), (nb, at_b)) = (foot(pa), foot(pb));
+        (na, nb, at_a, at_b)
+    } else {
+        // The surfaces' feet only: where they lie against their faces is not read.
+        let (uv_a, at_a, _) = surface_foot(face_a, Side::A, at, budget, stop)?;
+        let (uv_b, at_b, _) = surface_foot(face_b, Side::B, at, budget, stop)?;
+        let normal = |face: scx_brep::Face<'_>, uv| {
             face.surface()
-                .normal_curvature(uv, [Approach::Above; 2], tangent)
-                .map(|b| b.largest)
+                .normal(uv, [Approach::Above; 2])
+                .map(scx_num::math::UnitVec3::as_vec)
         };
-        let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
+        // No normal (a cone's apex): nothing to read, as stage 4 read nothing.
+        let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
             return Ok(false);
         };
-        if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
-            return Ok(false);
+        if let Asked::Lying(tangent) = asked {
+            // Tangent where the normals at the feet agree within what the feet's distance
+            // along the line, at most the zone, turns them by (each surface's largest
+            // curvature times the zone), plus rounding: else the faces cross at an angle there
+            // and stand as no sliver.
+            let bend = |face: scx_brep::Face<'_>, uv| {
+                face.surface()
+                    .normal_curvature(uv, [Approach::Above; 2], tangent)
+                    .map(|b| b.largest)
+            };
+            let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
+                return Ok(false);
+            };
+            if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
+                return Ok(false);
+            }
         }
-    }
+        (na, nb, at_a, at_b)
+    };
     let s = (at_b - at_a).dot(na);
     // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
     // units in the last place of the coordinates the feet are written in. Not relative to
