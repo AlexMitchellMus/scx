@@ -277,7 +277,7 @@ impl core::fmt::Display for PcurveFitError {
             Self::Fit(e) => write!(f, "pcurve fit: {e}"),
             Self::Missed { ended, fit } => write!(
                 f,
-                "pcurve fit stopped ({ended:?}) at a gap of {} mm",
+                "pcurve fit stopped ({ended}) at a gap of {} mm",
                 fit.bound
             ),
             Self::Exhausted(_) => f.write_str("pcurve fit ran out of budget"),
