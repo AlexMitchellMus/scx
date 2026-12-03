@@ -17,7 +17,8 @@
 //! | `foot`: an end of one rail dropped on the other | the meeting's own parameter on the other rail: one search answers both |
 //! | `rail_side`, `insert_rail_pieces_after`: the pseudo-B-rep's rail lists | none: a rail's pieces are its slot's, in spine order |
 //!
-//! **Search.** Each pair of rails on one support, of different faces, is sampled at
+//! **Search.** Two straight rails one of which stays clear of the other's line, or on it, are
+//! dropped unsampled. Each other pair of rails on one support, of different faces, is sampled at
 //! [`SAMPLES`] points each; a pair whose nearest samples lie further apart than the two
 //! sample spacings cannot meet. Otherwise the nearest pair is refined by golden-section
 //! search, the distance to the other rail itself a golden-section minimum around its sample:
@@ -104,8 +105,8 @@ pub(crate) fn meetings(
     reach: f64,
     budget: &mut Budget,
 ) -> Result<Vec<Meeting>, Exhausted> {
-    // the rails, unsampled: most blends have no two faces' rails on one support, and those
-    // pay nothing past this list
+    // the rails, unsampled: a blend with no two faces' rails on one support, or only straight
+    // ones that lie apart, pays nothing past this list
     let mut found = Vec::new();
     for (chain, got) in all.iter().enumerate() {
         for (face, f) in got.iter().enumerate() {
@@ -124,7 +125,11 @@ pub(crate) fn meetings(
                 .iter()
                 .enumerate()
                 .skip(i + 1)
-                .filter(move |(_, b)| a.0 == b.0 && (a.1, a.2) != (b.1, b.2))
+                .filter(move |(_, b)| {
+                    a.0 == b.0
+                        && (a.1, a.2) != (b.1, b.2)
+                        && !lines_miss((a.4.curve(), a.4.over()), (b.4.curve(), b.4.over()), reach)
+                })
                 .map(move |(j, _)| (i, j))
         })
         .collect();
@@ -175,6 +180,45 @@ pub(crate) fn meetings(
         }
     }
     Ok(out)
+}
+
+/// Whether `a` and `b` are both straight and one lies wholly further than `reach` from the
+/// other's line, or wholly within it: they are apart, or run together or on from each other,
+/// and either way meet at no one point. Closed form, no sample (the pin's test that the
+/// rails' control hulls are disjoint, for lines, however they are turned).
+fn lines_miss(a: (&Curve, Extent1d), b: (&Curve, Extent1d), reach: f64) -> bool {
+    let (Curve::Line(_), Curve::Line(_)) = (a.0, b.0) else {
+        return false;
+    };
+    let ends = |(c, over): (&Curve, Extent1d)| [c.point(over.min()), c.point(over.max())];
+    let (a, b) = (ends(a), ends(b));
+    misses_line(a, b, reach) || misses_line(b, a, reach)
+}
+
+/// Whether the segment `s` lies wholly further than `reach` from the line through `l`'s
+/// points, or wholly within `reach` of it.
+fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
+    let d = l[1] - l[0];
+    let dd = d.dot(d);
+    if dd <= reach * reach {
+        return false;
+    }
+    // the segment seen along the line: the line is the origin
+    let [p, q] = s.map(|p| {
+        let w = p - l[0];
+        w - d * (w.dot(d) / dd)
+    });
+    if p.length() <= reach && q.length() <= reach {
+        return true;
+    }
+    let e = q - p;
+    let ee = e.dot(e);
+    let t = if ee > 0.0 {
+        (-p.dot(e) / ee).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p + e * t).length() > reach
 }
 
 /// Where rails `a` and `b` meet, if they do at a point inside one of them.
@@ -256,4 +300,26 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, reach: f64) -> Option<Meeting> {
         b: at(b, tb, eb),
         point: pa + (pb - pa) * 0.5,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Point3, misses_line};
+
+    #[test]
+    fn a_segment_misses_a_line_it_is_clear_of_or_runs_along() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let line = [p(0.0, 0.0), p(3.0, 4.0)];
+        // parallel, 1 apart: clear of it, and running along it once the reach covers the gap
+        let beside = [p(-0.8, 0.6), p(2.2, 4.6)];
+        assert!(misses_line(line, beside, 0.999));
+        assert!(misses_line(line, beside, 1.001));
+        // at a slant, one end within the reach and the other not
+        assert!(!misses_line(line, [p(-0.8, 0.6), p(0.0, 4.0)], 1.001));
+        // crossing, and ending on the line
+        assert!(!misses_line(line, [p(0.0, 4.0), p(3.0, 0.0)], 1e-6));
+        assert!(!misses_line(line, [p(3.0, 4.0), p(9.0, 0.0)], 1e-6));
+        // a line with no length says nothing
+        assert!(!misses_line([p(0.0, 0.0); 2], beside, 1e-6));
+    }
 }
