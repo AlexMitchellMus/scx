@@ -169,14 +169,15 @@ fn gauss(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
 const POST_A: f64 = 41.0;
 const POST_C: f64 = 23.5;
 
-/// #17650: the 82 x 47 x 20 box with a post r 10, 10 high, about each corner, each post's
-/// seam turned into the box, the posts' outer top edges rounded 6: each round is the quarter
-/// tube r 6 about the circle r 4 at z 4, three quarters of a turn.
-fn posts_with_rounded_tops() -> Brep {
+/// #17650: the 82 x 47 x 20 box with a post r 10, 10 high, about the first `posts` of its
+/// corners (the pin's case has all four), each post's seam turned into the box, the posts'
+/// outer top edges rounded 6: each round is the quarter tube r 6 about the circle r 4 at z 4,
+/// three quarters of a turn.
+fn posts_with_rounded_tops(posts: usize) -> Brep {
     let (a, c) = (POST_A, POST_C);
     let mut b = block([-a, -c, 0.0], [2.0 * a, 2.0 * c, 20.0]);
-    let corners = [(-1.0_f64, -1.0_f64), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-    for (sx, sy) in corners {
+    let corners = &[(-1.0_f64, -1.0_f64), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)][..posts];
+    for &(sx, sy) in corners {
         let f = frame(
             [sx * a, sy * c, 0.0],
             [0.0, 0.0, 1.0],
@@ -229,30 +230,33 @@ fn eroded_post(t: f64) -> (f64, f64) {
     (low + whole, low_q + quad)
 }
 
-/// The body's volume less its shell's cavity `t` in, open at the top: the box less its walls
-/// and bottom, and each eroded post's part outside the eroded box.
-fn posts_shelled_volume(t: f64) -> f64 {
-    let (a, c) = (POST_A, POST_C);
+/// The volume of the box with `posts` posts: the box and each post's part outside it.
+fn posts_volume(posts: usize) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let k = posts as f64;
     let (post, post_in) = eroded_post(0.0);
-    let body = 2.0 * a * 2.0 * c * 20.0 + 4.0 * (post - post_in);
+    2.0 * POST_A * 2.0 * POST_C * 20.0 + k * (post - post_in)
+}
+
+/// The volume of the box with `posts` posts less its shell's cavity `t` in, open at the top:
+/// the box less its walls and bottom, and each eroded post's part outside the eroded box.
+fn posts_shelled_volume(posts: usize, t: f64) -> f64 {
+    let (a, c) = (POST_A, POST_C);
+    #[allow(clippy::cast_precision_loss)]
+    let k = posts as f64;
+    let body = posts_volume(posts);
     let (cav, cav_in) = eroded_post(t);
-    let cavity = (2.0 * a - 2.0 * t) * (2.0 * c - 2.0 * t) * (20.0 - t) + 4.0 * (cav - cav_in);
+    let cavity = (2.0 * a - 2.0 * t) * (2.0 * c - 2.0 * t) * (20.0 - t) + k * (cav - cav_in);
     body - cavity
 }
 
-#[test]
-fn a_box_whose_posts_have_rounded_tops_shells() {
-    let b = posts_with_rounded_tops();
-    let (post, post_in) = eroded_post(0.0);
-    near(
-        "body",
-        vol(&b),
-        2.0 * POST_A * 2.0 * POST_C * 20.0 + 4.0 * (post - post_in),
-        1e-9,
-    )
-    .unwrap();
+/// Shells the box with `posts` posts `t` in for each `t`, open at the top, to its closed form:
+/// a solid of `faces` faces.
+fn posts_shell(posts: usize, ts: &[f64], faces: usize) {
+    let b = posts_with_rounded_tops(posts);
+    near("body", vol(&b), posts_volume(posts), 1e-9).unwrap();
     let mut fails = Vec::new();
-    for t in [0.5, 1.0] {
+    for &t in ts {
         let case = format!("t {t}");
         let lid = plane_face(&b, [0.0, 0.0, 20.0], [0.0, 0.0, 1.0]);
         match with_cx(|cx| shell(&b, &[lid], mm(-t), Join::Extend, cx)) {
@@ -263,16 +267,30 @@ fn a_box_whose_posts_have_rounded_tops_shells() {
                     fails.push(format!("{case}: not solid"));
                 }
                 let n = got.faces().count();
-                if n != 35 {
-                    fails.push(format!("{case}: {n} faces, not 35"));
+                if n != faces {
+                    fails.push(format!("{case}: {n} faces, not {faces}"));
                 }
-                if let Err(e) = near(&case, vol(&got), posts_shelled_volume(t), 1e-9) {
+                if let Err(e) = near(&case, vol(&got), posts_shelled_volume(posts, t), 1e-9) {
                     fails.push(e);
                 }
             }
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// One post carries the claim: its round turns three quarters of the way round, the offset
+/// carries it, and the direct writer takes it.
+#[test]
+fn a_box_whose_post_has_a_rounded_top_shells() {
+    posts_shell(1, &[0.5], 17);
+}
+
+/// The pin's case: all four posts, two thicknesses.
+#[test]
+#[ignore = "slow tier: about 160 s; cargo test -p scx-offset -- --ignored"]
+fn a_box_whose_posts_have_rounded_tops_shells() {
+    posts_shell(4, &[0.5, 1.0], 35);
 }
 
 // ------------------------------------------------------------------- #23122
@@ -820,23 +838,38 @@ fn a_spline_extrusions_side_drafts() {
 /// its flat top, `750 pi` outside the box, one round or all four.
 #[test]
 fn deleting_rounds_of_three_quarters_of_a_turn_leaves_flat_topped_posts() {
-    let b = posts_with_rounded_tops();
+    deleting_rounds(1, &[1]);
+}
+
+/// The pin's case: one and all four of the four posts' rounds deleted.
+#[test]
+#[ignore = "slow tier: about 18 s; cargo test -p scx-offset -- --ignored"]
+fn deleting_the_rounds_of_four_posts_leaves_flat_topped_posts() {
+    deleting_rounds(4, &[1, 4]);
+}
+
+/// Deletes the first `k` of the rounds of the box with `posts` posts, for each `k`, to the
+/// box with `k` flat-topped posts and `posts - k` rounded ones.
+fn deleting_rounds(posts: usize, ks: &[usize]) {
+    let b = posts_with_rounded_tops(posts);
     let rounds: Vec<FaceId> = b
         .faces()
         .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
         .map(scx_brep::Face::id)
         .collect();
-    assert_eq!(rounds.len(), 4);
+    assert_eq!(rounds.len(), posts);
     let (post, post_in) = eroded_post(0.0);
     let rounded = post - post_in;
     let flat = 750.0 * PI;
     let whole = 2.0 * POST_A * 2.0 * POST_C * 20.0;
-    for k in [1, 4] {
+    #[allow(clippy::cast_precision_loss)]
+    let p = posts as f64;
+    for &k in ks {
         let d = with_cx(|cx| scx_local::delete_faces(&b, &rounds[..k], cx)).unwrap();
         assert_eq!(class(&d.body), Class::Solid, "{k} deleted");
         #[allow(clippy::cast_precision_loss)]
         let n = k as f64;
-        let want = whole + (4.0 - n) * rounded + n * flat;
+        let want = whole + (p - n) * rounded + n * flat;
         near(&format!("{k} deleted"), vol(&d.body), want, 1e-9).unwrap();
     }
 }
