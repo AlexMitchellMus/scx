@@ -10173,7 +10173,7 @@ Difftest corpora (`case-cost.sh`, fillets, booleans and blend_replay, 969 cases 
 **Open.** PF706: the last-turn band above (built on the axis, see "PF706 as built"). PF707: coils that close over a hollow, which also ends that refusal's cost.
 ## N1f as built (12-03)
 
-Branch `n1f`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6` joins two pleated skins of 96 bilinear walls each; scx refuses it (`unsupported nurbs`), the pin builds it. Two stages go wrong. This section is the first. **The row needs both this and PF730**; with this one alone it still refuses.
+Branch `n1f`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6` joins two pleated skins of 96 bilinear walls each; scx refuses it (`unsupported nurbs`), the pin builds it. Two stages go wrong. This section is the first. **The row needs both this and PF730 (its own section below)**; with this one alone it still refuses.
 
 **Cause.** `scx-ssi` `general/march.rs`, `March::inward`. Two walls can cross in a sliver from one rim to another that is shorter than the seeds' reach (4 coincidences). Its rim seed then has both rims near it, one to enter by and one to leave by, and `inward` read that as a curve that only grazes a corner. The section was lost and the network of sections did not close.
 
@@ -10197,13 +10197,73 @@ Branch `n1f`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#
 
 011#6 is refused on both sides, and +0.99% is over the 0.5% allowed for a refused case. It is the tracing of the sections that were lost before, ahead of the same refusal.
 
-**Independent volume and area of the union** (for PF730). The walls are exact bilinear patches whose plane sections are polygons, so both were integrated in z between every event with Gauss rules, two orders agreeing to the digits given: volume 44443.492538500, area 121420.352599245. The pin's are 44443.492538501 and 121420.352442187, so its area is 1.6e-4 low.
+**Independent volume and area of the union** (for PF730). The walls are exact bilinear patches whose plane sections are polygons, so both were integrated in z between every event with Gauss rules, two orders agreeing to the digits given: volume 44443.492538500, area 121420.352599245. This is our own integration of the recorded control points, not the case's published volume (PF730 below compares them). The pin's are 44443.492538501 and 121420.352442187, so its area is 1.6e-4 low.
 
 **Open.**
 
-- PF730 (branch `n1f2`): `scx-boolean` `faceface::judge` drops 8 of the sections now traced, each 1.43e-5 long. One end is on an edge of A and the other on an edge of B, 1.4e-5 from A's. Probed on all 8: the end off A's edge is on B's boundary, so `settled` has no answer there, and the piece falls through to `Along` A's edge, though its middle is inside both faces. An experimental rule builds the case (volume 44443.492538500, area 121420.352599255, 388 faces as the pin), but with 1104 edges and 720 vertices against the pin's 1096 and 584. That difference is not explained and the body check has not run, so the body is not yet claimed correct.
+- PF730 (branch `n1f2`): `scx-boolean` `faceface::judge` drops 8 of the sections now traced, each 1.43e-5 long. One end is on an edge of A and the other on an edge of B, 1.4e-5 from A's. Probed on all 8: the end off A's edge is on B's boundary, so `settled` has no answer there, and the piece falls through to `Along` A's edge, though its middle is inside both faces. Closed by PF730. (This line first gave the pin's vertex count as 584. That is the case rig's merged figure; the pin's own body has 388 faces, 1096 edges and 712 vertices.)
 
 **Checks.** fmt, clippy on scx-ssi (`--all-targets -D warnings`), nextest of scx-ssi (174 passed), `booleans_corpus_progress`, `ssi_section_by_plane` and `ssi_coaxial` with main 633a421e5 as the base (before 1f82b4912, which changes `judge`, reached main), xtask lint, `xtask pin-ledger --check`. No ledger row changes: `curve_piece_runs_along_edge` stays `partial` until PF730.
+
+## PF730 as built (12-03)
+
+Branch `n1f2`. `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6` builds in scx, as it does in the pin. **The row needs both this and N1f (above).** N1f traces the short sections; with them traced, `scx-boolean` `faceface::judge` dropped 8 of them and the row still refused.
+
+**Cause.** Each of the 8 sections is 1.43e-5 long and runs from an edge of A to an edge of B. Every sample is within coincidence (1e-5) of one of the two, so `judge` took the piece to run along A's edge and dropped it. Its check of the ends did not stop that: the end off A's edge is on B's boundary, so `settled` had no answer, and the piece fell through to `Along`. Probed on all 8, on the main that has 1f82b4912: that end is not held on A's edge by the merge, is not on it by distance, and is not settled.
+
+**Fix.** Only where a piece was about to be `Along` an edge that does not hold both its ends. The new `across` takes the pin's condition (`curve_piece_runs_along_edge`: both ends drop onto the one edge):
+- an edge of a face holds both ends: `Along`, as main answers;
+- none does: no cut lies inside the piece, so the uv test of its middle decides all of it. Inside every face keeps it, outside one drops it;
+- the middle is on a boundary to the uv test too: the existing refusal `UndecidedSpan`.
+
+No tolerance changed, and no new owed kind.
+
+**What moves.** On d303911af, one of the 393 rows of `booleans_corpus_progress`: 011#6, from `unsupported nurbs` to `built sampled owed=NurbsEdgeFoot`. The other 392 are identical in outcome, volume, area and work. `slice_work.txt` is identical.
+
+**The body.** The case has only the union; the other two ops were run as well.
+
+| | Union | Subtract | Intersect |
+|---|---|---|---|
+| faces / edges / vertices | 388 / 1104 / 720 | 290 / 816 / 528 | 192 / 528 / 336 |
+| loops | 392 (4 faces with two) | 292 (2 faces with two) | 192 |
+| V - E + 2F - L | 0 | 0 | 0 |
+| solids | 1 | 2 | 1 |
+| volume | 44443.492538500 | 38871.540247185 | 449.776043260 |
+
+In each, every edge has two fins, exactly 8 edges are shorter than 2.9e-5 (each 1.4295e-5 long), the closest two vertices are 1.42949e-5 apart, over the 1e-5 coincidence, and `scx_check::contract` with `Contacts::Refused` passes. Two runs of each op give the same body and the same work.
+
+**Against the pin's union.** The pin's body has 388 faces, 1096 edges and 712 vertices. The faces agree, and are the count the case publishes. scx has 8 more edges and 8 more vertices, as many as there are slivers. That the pin collapses each sliver to a vertex is inferred from the counts, not read from its body.
+
+**Volume and area** of the union:
+
+| | volume | area |
+|---|---|---|
+| the case's published figure | 44443.492600859 | |
+| our own integration (N1f above) | 44443.492538500 | 121420.352599245 |
+| scx | 44443.492538500 | 121420.352599255 |
+| the pin | 44443.492538501 | 121420.352442187 |
+
+The published volume is 6.2e-5 above the other three. The case publishes the operands (39321.316290 and 5571.952291) and their common part (449.775981) too. scx's union plus its common part, and its difference plus its common part, give the published operands to the digits printed, so the gap is in the published common part, against 449.776043 here. Why that figure is off was not checked.
+
+**Tests.** New, `scx-boolean` `tests/pf48_49.rs`, `a_sliver_from_rim_to_rim_is_kept_and_one_along_an_edge_is_not`: two blocks overlapping by 1.2e-5, 1.43e-5, 1.9e-5 and 4e-5, with tops flush or not, under the three ops. It checks the contract, the closed-form volume, one solid, exact counts, and that no edge is within coincidence. Without the fix it fails at its first case. PF48 and PF49's own cases are unchanged and pass. No test is removed, and the pin has no fix PR to port one from.
+
+**Cost.** User instructions, release, one core, best of 3, base d303911af against the same tree with the fix:
+
+| what | base | branch | change |
+|---|---|---|---|
+| `scx-boolean`, 52 of its 53 test binaries, `pf48_49` without the new test | | | between -0.037% and +0.088% each |
+| its other one, `algebra` | 21,994,109,097,913 | 21,994,215,044,979 | +0.000% |
+| difftest `t_slice` | 185,294,079,676 | 185,300,598,083 | +0.004% |
+| difftest `booleans_corpus_progress`, all rows | 6,482,883,716,595 | 6,485,348,696,118 | +0.038% |
+| the 15 other rows refused in the Boolean itself (`nurbs`, `ssi_pair`, `extrude`, `no_exact_pcurve`), each less a run that matches no case | | | between -0.13% and +0.02% each |
+
+The 17 rows refused as `operand` were not measured one by one: they stop before the Boolean. 011#6 goes from a refusal to a body, so it has no like-for-like base. Its op alone (the run less the run that stops before it) costs 16.94G in scx and 47.78G in the pin, about 0.35 times.
+
+**Open.**
+- No test reaches two arms of `across`: a middle outside a face, and the refusal. Recorded as a coverage gap.
+- The pin certifies the whole piece within tolerance of the edge; scx still samples it. `curve_piece_runs_along_edge` stays `partial`.
+- The row is `sampled`: it owes `NurbsEdgeFoot`.
+
 ## PF596 as built (2026-12-03)
 
 Builder PF596, branch `pf596`, on main 19c80c9a9. `scx_mesh::reduce` with `Report::Nothing`, and so `levels`, cost 3.9 to 4.1 times the pin's `simplify::levels` on a sphere. It now costs 1.45 to 1.50 times, with every result the same.
