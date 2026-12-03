@@ -1040,6 +1040,7 @@ mod tests {
     use scx_testkit::bodies::made::block;
 
     use super::*;
+    use crate::curved::Beside;
 
     /// A block's mesh passes the crack check; the same mesh with one triangle turned over
     /// is a crack on the edges along that triangle.
@@ -1059,5 +1060,42 @@ mod tests {
             cracks(&body, &mesh, &ids),
             Err(TessError::Defect(TessDefect::Crack { .. }))
         ));
+    }
+
+    /// A side on two faces of a block is a fold only for a normal opposite the other face's
+    /// triangle there, and never against a face's own triangles.
+    #[test]
+    fn a_fold_across_an_edge_is_found_against_the_other_face_alone() {
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let normal = |k: usize| {
+            let [a, b, c] = mesh.triangles[k].map(|i| mesh.positions[i as usize]);
+            (b - a).cross(c - a)
+        };
+        // The first triangle's side on an edge, and the other face's triangle there.
+        let [a, b, c] = mesh.triangles[0];
+        let (side, other) = [[a, b], [b, c], [c, a]]
+            .into_iter()
+            .find_map(|[p, q]| {
+                let back = |t: &[u32; 3]| t.contains(&p) && t.contains(&q);
+                let other = (1..mesh.triangles.len()).find(|&k| back(&mesh.triangles[k]))?;
+                (mesh.face_of[other] != mesh.face_of[0]).then_some(([p.min(q), p.max(q)], other))
+            })
+            .unwrap();
+        let found = |normal: Vec3, face: FaceId| {
+            let mut points = Points::default();
+            points.beside.push(Beside { side, normal, face });
+            let found = folded(&mesh, &points);
+            let found = found.iter().map(|f| (f.face, f.side, f.across));
+            found.collect::<Vec<_>>()
+        };
+        let (mine, n) = (mesh.face_of[0], normal(other));
+        assert_eq!(found(-n, mine), vec![(mine, side, Some(n))]);
+        assert_eq!(found(normal(0), mine), vec![]);
+        assert_eq!(found(-normal(0), mesh.face_of[0]), vec![]);
     }
 }

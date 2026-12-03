@@ -851,7 +851,8 @@ pub(crate) fn refine(
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
-    // chord again, until a round adds none.
+    // chord again, until a round adds none. Then the folds, and all of it again for the points
+    // mending them moved.
     loop {
         loop {
             stop.check()?;
@@ -907,18 +908,6 @@ pub(crate) fn refine(
                 }
             }
             if added.is_empty() {
-                if !leaning.is_empty() {
-                    match unfold(s, &leaning, unfolds == 0, surface).ok_or_else(lost)? {
-                        Unfold::None => {}
-                        Unfold::Moved if unfolds < UNFOLDS => {
-                            unfolds += 1;
-                            continue;
-                        }
-                        Unfold::Moved | Unfold::Stuck => {
-                            return Err(defect(TessDefect::Folded { face: id }));
-                        }
-                    }
-                }
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
                     break;
                 }
@@ -943,14 +932,23 @@ pub(crate) fn refine(
                 s.push(g, surface.point(g), None, false);
             }
         }
-        match s.shape {
-            Some(min) if shaped < crate::shape::ROUNDS => {
-                if !shape_round(s, &tris, min, scale, zone, surface).ok_or_else(lost)? {
-                    break;
-                }
-                shaped += 1;
+        if let Some(min) = s.shape
+            && shaped < crate::shape::ROUNDS
+            && shape_round(s, &tris, min, scale, zone, surface).ok_or_else(lost)?
+        {
+            shaped += 1;
+            continue;
+        }
+        // Only a mesh done but for its folds is mended: one without any is as it was.
+        if leaning.is_empty() {
+            break;
+        }
+        match unfold(s, &leaning, unfolds == 0, surface).ok_or_else(lost)? {
+            Unfold::None => break,
+            Unfold::Moved if unfolds < UNFOLDS => unfolds += 1,
+            Unfold::Moved | Unfold::Stuck => {
+                return Err(defect(TessDefect::Folded { face: id }));
             }
-            _ => break,
         }
     }
 
