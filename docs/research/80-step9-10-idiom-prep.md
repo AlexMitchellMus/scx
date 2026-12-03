@@ -7562,7 +7562,7 @@ Ten cases that built no body without a cause now build. Four that were off by up
 
 All check a sound solid, the contract, and a bit-equal repeat.
 
-**Bugs found.** g = 1e-5 (and the sweep's sliver chamfers up to 2e-5) failed with `blend_loop` and no named cause; this is fixed. The pin builds an invalid body for the wall chamfer at g = 3e-5 (pin side only; scx builds it exactly).
+**Bugs found.** g = 1e-5 (and the sweep's sliver chamfers up to 2e-5) failed with `blend_loop` and no named cause; this is fixed. At g = 3e-5 the pin's wall chamfer is invalid (`bug:wall-chamfer-hair-gap-invalid`); scx builds it exactly.
 
 **Changed rows.**
 - t_blend_replay: one row, `a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit` from "differs volume 2.6e-7" to "built truth"; re-blessed.
@@ -7671,7 +7671,7 @@ Row BL56: two wrong bodies, refused first, then built where the section could be
 - *Gn.* `fillet_section/station.rs` `gn_top_jets` replaces the jets of order `k >= n` by their normal part `N (N · C_k)`. The lower jets stay whole.
 
 **Decision 1: the law's circle is a correct section of another round; the refusal lives in the recipe (coordinator ruling needed).**
-- *Finding.* The plan called scx's law circle a wrong body. bbench says otherwise. brep-bench's `fillet/variable-radius-*` cases (edge, concave edge, obtuse edge, semicircular rim) define a variable round by circular sections of radius `r(z)` square to the edge, tangent to both faces. On the edge case that is an oblique cone with its apex at (10, 10, -10). scx builds these to their closed-form truths at 1e-6, and the pin misses them (dV 1.7e-5 to 9.3e-5).
+- *Finding.* The plan called scx's law circle a wrong body. bbench says otherwise. brep-bench's `fillet/variable-radius-*` cases (edge, concave edge, obtuse edge, semicircular rim) define a variable round by circular sections of radius `r(z)` square to the edge, tangent to both faces. On the edge case that is an oblique cone with its apex at (10, 10, -10). scx builds these to their closed-form truths at 1e-6, and the pin misses them, since its law is another (`bug:variable-round-law`).
 - The corpus cone row defines the pin's `fillet_variable` as the envelope of the balls (the "method" text in the case's JSON: the characteristic circle, "not along the great circle"). scx misses it by 4.8e-5.
 - So two well-defined rounds share one name.
   - **The cross-section round.** At each station it is the ball's great circle through its feet. Every radius to a foot is along the support normal, so the round is tangent along both rails.
@@ -16060,9 +16060,9 @@ routes), so the port is the trim's effect expressed as scx's plan and end routes
   The plan retry was not landed: it adds a trace on every Off chain and moves no row.
 - round-slot-back-wall-across-a-rounded-groove-r0-9#25: `trace_past` stalls on edge 23 (step
   7e-12, too many spans); `plan_across_seams` refuses `RollOn { 23, 15, 7 }`.
-- 12342-round-wall-and-ledge-edges-r5-refused#0: truth refuses (the round does not fit), the pin
-  builds a wrong body, scx refuses `Interacts` (unsupported). Left as it is: building it would be
-  a wrong body.
+- 12342-round-wall-and-ledge-edges-r5-refused#0: the pin builds it (#22535) and
+  its volume, 9242.426134804868, meets the closed form. scx's refusal `Interacts` is a gap, left
+  open here (docs/12, "Looked at and not bugs").
 
 **Decisions.** (1) Land the trace fix alone. For: it is the first step of the pin's method
 (the sheet traced with its faces continued) that scx could not take, it is inert on every
@@ -16155,7 +16155,7 @@ binary gives too, so those were left).
   `Owed::CreaseTrim`.
 - round-slot#25: `trace_past` stalls on edge 23 (step 7e-12); `plan_across_seams` refuses
   `RollOn { 23, 15, 7 }`.
-- 12342 r5: truth refuses, the pin builds a wrong body, scx refuses `Interacts`; left.
+- 12342 r5: the pin builds it right, scx refuses `Interacts`: a gap, left open.
 
 **Decisions.** (1) Take a cusp's crossing across the ruling's fence. For: the fence is the
 exact transversal through the ruling, the crossing is certified as any form crossing is, and a

@@ -21,6 +21,9 @@
 //! | none: crossing and touching loops build | [`PlanarError::Crossing`], [`PlanarError::Touching`] |
 //! | none: a hole outside the outer loop, or inside another hole, builds | [`PlanarError::HoleOutside`], [`PlanarError::HoleInHole`] |
 //! | `ProfileRefusal::Budget` (`MAX_SEGMENTS`) | none: the contact test is sub-quadratic on profiles, 72 §14.6 |
+//!
+//! The profiles that build at the pin and bound no region are
+//! `bug:planar-region-accepts-crossing-loops`.
 
 use core::fmt;
 

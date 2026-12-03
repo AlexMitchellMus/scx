@@ -416,6 +416,7 @@ fn cert(w: &mut dyn Words, c: &Cert) {
         Claim::Outward => 5,
         Claim::BackwardTangent => 6,
         Claim::CutAtBoundary => 7,
+        Claim::CurveOnSurfaces => 8,
     });
     w.f64(c.bound.mm());
     w.word(match c.method {

@@ -4,7 +4,8 @@
 //!
 //! Deviations: a direction with no finite length above `1e-12` is refused
 //! ([`SweepRefusal::NoDirection`]) where the pin divides by `1e-12` (a sweep vector up to
-//! `1e12` times too long) or measures no volume; straightness is a [`Sense`], not a `bool`.
+//! `1e12` times too long) or measures no volume
+//! (`bug:faceted-import-short-vectors`); straightness is a [`Sense`], not a `bool`.
 
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;

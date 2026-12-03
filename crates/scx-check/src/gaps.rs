@@ -24,7 +24,7 @@
 //! [`Scope::Stitched`], a gap the body records with a [`Cert`](scx_num::cert::Cert) of the question's claim whose
 //! bound is within the question's allowance is taken as decided, not proved again: a use's
 //! [`Claim::PcurveOnSurface`] answers the use (and the face, within `re`), an edge's
-//! [`Claim::CurveToIntersection`] answers its faces. Any other basis, another claim or a
+//! [`Claim::CurveToIntersection`] or [`Claim::CurveOnSurfaces`] answers its faces. Any other basis, another claim or a
 //! bound past the allowance is proved as before. [`Scope::Full`] proves everything.
 //!
 //! **A builder's proof** (`PF107`): under the same scopes, a use with no recorded bound is
@@ -194,11 +194,38 @@ fn verdict(r: Result<Bracket, GapError>, allowed: f64) -> Result<Verdict, CheckE
     }
 }
 
+/// Whether `claim`, of an edge use, bounds its pcurve's lift from the edge's curve.
+const fn on_edge(claim: Claim) -> bool {
+    match claim {
+        Claim::PcurveOnSurface => true,
+        Claim::CurveToIntersection
+        | Claim::CurveOnSurfaces
+        | Claim::NetToDefinition
+        | Claim::EndsAtVertex(_)
+        | Claim::Outward
+        | Claim::BackwardTangent
+        | Claim::CutAtBoundary => false,
+    }
+}
+
+/// Whether `claim`, of an edge, bounds its curve's distance from each of its faces.
+const fn on_faces(claim: Claim) -> bool {
+    match claim {
+        Claim::CurveToIntersection | Claim::CurveOnSurfaces => true,
+        Claim::PcurveOnSurface
+        | Claim::NetToDefinition
+        | Claim::EndsAtVertex(_)
+        | Claim::Outward
+        | Claim::BackwardTangent
+        | Claim::CutAtBoundary => false,
+    }
+}
+
 /// The bracket `[0, bound]` of a recorded certificate of `claim` whose bound is within
 /// `allowed`, where `scope` takes one as decided; `None` when the question must be proved.
 fn certified(
     recorded: Option<&Recorded>,
-    claim: Claim,
+    answers: fn(Claim) -> bool,
     allowed: f64,
     scope: Scope,
 ) -> Option<Bracket> {
@@ -209,7 +236,7 @@ fn certified(
         return None;
     };
     let bound = cert.bound.mm();
-    (cert.claim == claim && bound <= allowed)
+    (answers(cert.claim) && bound <= allowed)
         .then(|| Bracket::new(0.0, bound))
         .flatten()
 }
@@ -235,7 +262,7 @@ fn builder_proved(
         .iter()
         .find_map(|p| p.cert_for(surface, curve, interval, pc))?;
     let bound = cert.bound.mm();
-    (cert.claim == Claim::PcurveOnSurface && bound <= res.zone().mm())
+    (on_edge(cert.claim) && bound <= res.zone().mm())
         .then(|| Bracket::new(0.0, bound))
         .flatten()
 }
@@ -311,7 +338,7 @@ fn edge_gaps(
     for u in edge.uses() {
         let surface = u.face().surface();
         let rb = reach(u.bound(), res);
-        let p = match certified(u.bound(), Claim::PcurveOnSurface, rb, scope)
+        let p = match certified(u.bound(), on_edge, rb, scope)
             .or_else(|| builder_proved(proofs, u, surface, curve, interval, res))
         {
             Some(b) => Verdict::Clean(b),
@@ -325,7 +352,7 @@ fn edge_gaps(
             None => faces.push((face, best)),
         }
     }
-    let by_record = certified(edge.accuracy(), Claim::CurveToIntersection, re, scope).is_some();
+    let by_record = certified(edge.accuracy(), on_faces, re, scope).is_some();
     for (face, through_use) in faces {
         if by_record || through_use.is_some_and(|b| b <= re) {
             continue;

@@ -4384,7 +4384,7 @@ correspondence are always in it), so the pin's slack term is always 0.
 
 **Differences from the pin (truth over pin).** (a) Fact 1 refuses a box crossing a torn knot line (multiplicity above
 the degree); the Krawczyk steps, fact 4's normal derivatives and the feet term each check the C1 flag over their own
-box. (b) The stations are the search's, not the pin's fixed `SEAM_PARTS`, so a narrow peak between fixed stations is
+box. (b) The stations are the search's, not the pin's fixed `SEAM_PARTS` (`bug:seam-angle-peak-missed`), so a narrow peak between fixed stations is
 found. (c) A station's bracket has both ends (the pin's stations gave lower bounds only).
 
 **Pin fn map.** `seam_angle_{enclosure,within,lower_bound} -> scx_surface::gap::seam_angle`; `stations,
@@ -7329,7 +7329,7 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 **Not built here.**
 - `offset/elliptic-cylinder-grown`, `-shrunk`, `flat-elliptic-cylinder-grown`: beyond the pin (it refuses all three, `OffsetRefused`).  The extrude gives four NURBS quarter faces; `offset_faces` refuses with `Local(Unsupported(Replace(Section { cause: Untraced })))` at the tangent seam between two quarters: the two offset surfaces are tangent along it, so the general trace cannot follow the section. The fix is in `scx-local` replace: a smooth edge between two faces moved by the same distance is the edge moved along the common normal, not a traced section.
 - `thicken/parabolic-trough`: built by PF509 (see "PF655 as built"). The case's `Toward` point (0, 5, −1.5) is on the convex side, 1.5 below the vertex at z = 0 (its comment takes the middle control point's z = −2 for the vertex). The pin's runner takes the first sign's solid when neither holds the point, so the pin grades built, but scx's `Thicken::Toward` builds the convex side and grades wrong. The point should be (0, 5, 0.5); that is a recipe change, left to the bench's owner.
-- `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin is wrong on the first (dV 1.0e-2) and refuses the second, so both are beyond the pin.
+- `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin gives the first sharp (`bug:no-round-join`) and refuses the second, so both are beyond the pin.
 
 **Ledger.** `p2::collapsed_face_radius` and both `edgeuse_across_collapsed_face` rows move from `replaced` to `partial`, target `scx_offset::thick_section::revolved`.
 
@@ -7680,7 +7680,7 @@ Builder PF505, branch `pf505`. A wrong answer: `fillet/l-prism-convex-edges` bui
 
 **Cause.** At each end of the L prism's sharp concave upright edge, the top (bottom) rounds on y = 3 and x = 3 met on their bisector plane x = y (`TurnKind::Mitre`): an ellipse, which gouges past the rolling ball by `(1 − π/4)(5/3 − π/2) r³` per corner (dA +0.030386 each). The ball's corner is a quarter horn torus (R = r = 1) about the concave edge's line, which the swept turn (row PT8b, `corner/swept.rs`) already builds, but only when asked: `TurnChoice` defaulted to `Mitre`, as the pin's does (`FilletSession::set_turns`; the pin's `classify_swept` runs only under `Swept`/`Auto`).
 
-**Fix.** `TurnChoice::default()` is `Auto`: the swept turn where `swept::classify` passes (two equal constant ball rounds on one plane, square to a straight sharp side edge of the other convexity), else the mitre. This departs from the pin's default on purpose (truth over pin). Two cost guards:
+**Fix.** `TurnChoice::default()` is `Auto`: the swept turn where `swept::classify` passes (two equal constant ball rounds on one plane, square to a straight sharp side edge of the other convexity), else the mitre. This departs from the pin's default on purpose (`bug:mitred-round-turn`). Two cost guards:
 - Auto's whole-blend mitre retry (on a `Defect`) runs only where a turn was routed swept (`Choice::swept`, set from the routes). A blend with no swept turn fails once, as on main.
 - A turn so near straight that the torus's arc across it, `r sin(turn)`, is within the section tolerance (`xsect`, 2e-5 at the default resolution) is refused for the torus in `classify` (`SweptRefusal::NearStraight`, new). Its two meridians are one rib there (`InsertError::Rib`), so the build failed only after the whole blend, and the retry cost 4.47x on the near-straight concave replays. Measured boundary: the torus fails at 1.14e-3 degrees (arc 1.990e-5) and builds at 1.15e-3 (2.007e-5). Below it the mitre stands from the ball's corner by `m turn³ / 12`.
 
@@ -9412,7 +9412,7 @@ Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #2382
 - The end-point test is needed because a foot at the edge's end is outside its interval. A first version without it broke `pin_move_2b`'s coil cut and `sweep_solid`'s far-map coaxial sweeps.
 - No tolerance raised, no Sampled code, no Owed tag.
 
-**Truth over pin.** The pin merges the shelf up to d = 2e-5: its volume is 3968 at every probed d from 1.01e-5 to 2e-5, and `3968 − 36d` at 2.01e-5. scx keeps a gap past the coincidence (1e-5) as a gap: volume `3968 − 36d`, 15 faces, 36 edges, 24 vertices. This is the exact solid. At d 0 and 7e-6 both give 3968 (scx: 16 faces).
+**Truth over pin.** The pin merges the shelf up to twice the coincidence (`bug:shelf-gap-merged-past-tolerance`). scx keeps a gap past the coincidence (1e-5) as a gap: volume `3968 − 36d`, 15 faces, 36 edges, 24 vertices. This is the exact solid. At d 0 and 7e-6 both give 3968 (scx: 16 faces).
 
 **Tests.** The table lists each pin test and its status.
 
@@ -10750,7 +10750,7 @@ Branch `pf655`. `thicken` of a sheet on one spline surface (NURBS, or procedural
 - *New refusals:* `SheetWhy::Net` and `SheetWhy::Mixed`.
 
 **Built** (scx-surface, the offset's fitted net). These change the net of every offset of a NURBS base, not only `thicken`'s.
-- *Joints.* At a knot of the base where the offset is not known to be C2, the net's knot has multiplicity p − 1, and a span is cut at the joint nearest its middle (`SurfaceFn::joints`). With a simple knot there, the spans were halved towards the joint down to the aim's size.
+- *Joints.* At a knot of the base where the offset is not C2 (a partial of the base of order 1 to 3 steps there; see the follow-up below), the net's knot has multiplicity p − 1, and a span is cut at the joint nearest its middle (`SurfaceFn::joints`). With a simple knot there, the spans were halved towards the joint down to the aim's size.
 - *Order-4 partials.* The offset of a net gives the certificate its partials to order 4 (`partials_over_deep`), as the in-volume image does. Before, near the aim, nearly every cell took the limit of 64 boxes. They cost several of the cheaper ones, so a cell's first box does not ask for them and a half asks only within 8 times what is needed (`deep_is_costly`). Asked from the first box and within 64, as the in-volume image's are, they cost fits that close without them 1% to 13% more than main (`offset_faces`, `offset_sheets`, `blend_offset`); at 10 one such fit is still 1.6% above, and at 8 none is.
 - *Kept enclosures.* What a box takes of the source is kept for the next round of the fit. It does not depend on the fit, so no bound moves. One round's boxes are kept.
 
@@ -10774,7 +10774,7 @@ The dome, whole run: 595G instructions with the joints alone, about 160G with al
 | dome | 69,723 | 155,768 | 2.23 |
 | dome cut in three | 117,147 | 153,350 | 1.31 |
 
-The dome is 2.23 times the pin, above the 1.5 asked for. Nearly all of it is the certified fit (a net of 262 by 41 control points, certified to 5e-6). The profile is flat: interval products and the fit's own pieces. Open, PF719. The cut dome is 1.31 times the pin.
+The dome is 2.23 times the pin, above the 1.5 asked for. Nearly all of it is the certified fit (a net of 238 by 38 control points, certified to 5e-6). The profile is flat: interval products and the fit's own pieces. Open, PF719. The cut dome is 1.31 times the pin.
 
 | Refused case | main | branch | branch / main |
 |---|---|---|---|
@@ -10832,6 +10832,11 @@ Added in `thicken_spline.rs`: the trough's closed form; the saddle; the trough u
 | PF717 | Stitching three pieces of the dome fails with `Defect(Pcurve { LoopOpen { gap: 16 } })` at the closed NURBS seam. Likely a pcurve on the seam's other side; not looked into |
 | PF718 | `thicken` of a spline face trimmed off its iso lines (`SheetWhy::Edge`): the edge's image is then a curve lifted from the offset net |
 | PF719 | The certified offset fit's cost on a large net: the dome is 2.23 times the pin |
+
+**Follow-up (12-03): a wall test PF655 broke, and the joints.** After the merge `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius` (scx-local `move_faces`) was refused with `ssi_unresolved`. PF655's checks had not run scx-local, which builds on these nets.
+- *The joints.* The multiplicity of a knot only says that a partial may step there. A base continued past its ends has a knot of its degree's multiplicity at each old end and one polynomial on both sides. The net was cut there, on the face's old edge, where the cap runs. `SurfaceFn::joints` now takes the knots where a partial of order 1 to 3 does step (`NurbsSurface::steps`).
+- *The cause of the refusal* is not the joint. The section ran along a knot line of the net, whatever put the knot there, and the plane is zero along it to rounding: PF817.
+- *Which caps were refused.* The net's knots are where the fit's cuts put them, so PF655 moved which cap was refused. Of the wall with a joint of 1e-6 at one cap, the body with the other cap at 1 was refused before PF655 and built after it, and the body with it at 2 the reverse. The smooth wall with the cap at 1 or 2.5 was refused on both.
 ## PF761 as built (12-03)
 
 Builder PF761, branch `pf761`, on main a9e0d75c7. A slow-down found by PF611: a NURBS curve against a plane, cylinder or sphere (`scx-surface` `intersect/nurbs_curve.rs`) proves each span whose equation is zero within its bound (a *flat* span) to be within `tol` of the surface with the certified gap, which halves the span until an interval is under `tol` wide. On a large radius that is very many pieces: about 17 s for each of two Booleans of a ball r 1200.
@@ -11087,8 +11092,39 @@ A slow-down in scx's own method (research 73 §38), so there is no pin function 
 - `a_dip_closing_at_its_ends_is_a_contact_found_early`: 2891's shape. A contact at 0.01, 0.5 and 0.99 in at most 15,000 units, never at 1.01, 1.1 or 2.0.
 
 **Against.**
-- **Contact branches still carry a wrong claim (PF816).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
+- **Contact branches still carry a wrong claim (fixed by PF816, below).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
 - 2891 is still refused `ssi_pair`, cause `Uncertified`: the sampled refit of the helix contact fails, also with PT13f's `TangentContact`. That is the second half of the row and is not built here.
+
+## PF816 as built (2026-12-03)
+
+A claim on main was false. `general::Certificate::to_intersection` said of every traced branch that a true intersection point lies within its bound. Along a contact that does not hold: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 from the branch. What is proved there is the distance from each surface. The pin has no counterpart that a search of its intersector found; it keeps deviations as bare numbers.
+
+**Built.**
+- `scx_num::cert::Claim::CurveOnSurfaces`: the curve is within the bound of each surface.
+- `scx_ssi::general::CurveBound`: `ToIntersection(Length)` or `ToSurfaces(Length)`, in `Certificate::curve` in place of `to_intersection`. A reader has to match it, or ask `to_surfaces()` for what both give. `Branch::contact()` is read from it and is no longer a field, so the two cannot disagree.
+- A joined curve (`CurveBound::join`) has the larger bound, and the intersection's claim only where both parts make it.
+- scx-step's importer measures an edge against each of its faces and wrote `CurveToIntersection`. It writes `CurveOnSurfaces` now.
+
+No tolerance, curve or bar moved.
+
+**Readers.** The bars (blend cut and mitre, boolean, replace) and the chart gap need the distance from each surface and take both. `scx_check::gaps` answers an edge's faces by either. Its two matches on `Claim` have no default arm. `scx_check::cross` takes `ToIntersection` only, as main took transversal branches only.
+
+**Who writes it.** The importer does, but seldom in a body it finishes: an edge off its face at one of the pcurve's nine samples is refused (`PcurveFit`), so what remains is an edge that leaves the face between them. A boolean does not: a contact's vertices carry the whole coincidence as their error, which is over the boolean's bar of half of it, so a contact is always refitted and recorded Sampled (`TangentContact`). Run with prints at each reader, the fillets, booleans and blend replay corpora trace 6 contact branches, all in booleans; none reaches a certified record, and no reader meets the new claim.
+
+**Files and hashes.** Claim tag 8 (`curve_on_surfaces`) and content word 8 are new; tags and words 0 to 7 keep their meaning, so old files read as before. An old file's imported edges still say `CurveToIntersection`, which a reader cannot tell from a true one. The format version stays 2, so an older reader refuses the new tag and not the version. The content hash of an imported body with a recorded edge gap changes. No recorded file in the repository holds the claim.
+
+**Tests.**
+- `scx-ssi/tests/tangent.rs`: every contact is checked against its own claim, and in `a_dip_is_a_contact_only_within_the_tolerance` the exact crossings are at least 1000 bounds away.
+- `scx-check/tests/faces_cross_shared.rs`, `faces_that_touch_within_the_tolerance_do_not_cross`: it fails with a false `FacesCross`, 2 mm deep, if `cross` takes a contact as a crossing.
+- `scx-check/tests/gaps.rs`: the claim is believed, and proved past the allowance.
+- `scx-step/tests/analytic.rs`, `an_edge_off_its_face_claims_the_surfaces_not_their_intersection`: a spline edge with a 1e-3 mm peak off its plane records the claim.
+- scx-record's fixture body writes the claim and reads it back.
+
+**Cost.** User instructions, one run a side.
+- By case, main d6b1273eb against the branch before main 367e38a5b was merged in: 980 cases of the fillets, booleans and blend replay corpora, 9780.0G against 9780.1G. No case changed between built and refused, and none rose by more than 0.5%.
+- By test binary, main 367e38a5b against the branch: all 61 difftest groups and the test binaries of the nine touched crates (294 in all), 46,885.5G against 46,886.8G. No difftest group rose by more than 0.02%. Three test binaries rose by more than 0.5%, and each has new test content: scx-check `faces_cross_shared` (+14%, one test more), scx-record `corrupt` (+3.3%, the fixture body has one more record) and scx-check `gaps` (+0.7%, three more records checked).
+
+**Checks.** Every test of those 294 binaries passed on both sides but one new test in scx-step's `write`, which expected a gap the importer does not record. It was replaced by the one in `analytic` above; both files pass, and nothing but tests changed after the run. fmt, clippy on the workspace and scx-difftest, and `cargo xtask lint` pass. With main 25a7127be merged in: the same checks, and 783 of 783 tests of scx-ssi, scx-check, scx-record, scx-local and scx-step. The bodies and intersections were not compared bit for bit with main's.
 
 ### PF805 as built (2026-12-03)
 
@@ -11390,13 +11426,45 @@ Test binaries of scx-boolean, scx-make, scx-ssi and scx-surface, the new tests s
 
 **Checks.** On the branch with main 6ca4524a0 merged: fmt; workspace clippy `--all-targets`; xtask lint; nextest scx-surface, scx-boolean, scx-make and scx-ssi (2049 passed, 27 skipped); all difftest groups (578 passed, 1 ignored); pin-ledger. No error type, setter or out-param added; no new Owed tag.
 
+## PF687 as built (12-03)
+
+Branch `pf687`, on main 25a7127b. A Boolean left the edge between a plane and a coplanar flat NURBS face of the other operand, because `build::merge` skipped two faces of different surface kinds.
+
+**The pin.** `boolean_post_process_with_notifications` tests each edge that has a mate in the other operand. `is_topological_with` lets two faces on different surfaces go on to the cover where each is analytic or planar within the tolerance, so a plane beside a planar B-spline does. The surface that covers the other face is kept.
+
+**Built** (`scx-boolean` `build::merge`, `scx-surface` `Plane::holds`). A plane and a NURBS face that meet at an edge only they bound are one face when all of these hold:
+
+- They are of different operands. Without this, `4431-tapered-text-cut-over-block-edge` lost 34 edges of its tool that the pin keeps (425 faces; 459 on main and in the pin).
+- The whole patch is proved within the zone of the plane: its weights are positive and every control point is that near (intervals). Nothing is sampled, and no recorded accuracy widens the zone.
+- Their material is on one side, by the test two planes already have.
+- The exact writer can write the NURBS face's loops on the plane. An edge may stand off the patch by its own reach, so past the plane's. Joining such a face would turn a union that builds into a defect, so it stays apart.
+
+The plane is the survivor, whichever operand it is of. A collapsed edge at a tip of the net goes, a plane having no pole.
+
+**Stays apart, where the pin may merge.** Two flat NURBS faces, and a flat NURBS face with a seam (an edge used both ways).
+
+**Moved.** 1391 has 10 faces, 24 edges and 16 vertices, as the pin, in both operand orders, with the pin's volume and area. No other row of the 393 in the booleans table changed, its work included; `booleans_count.txt` is as it was.
+
+**Tests.**
+
+- `scx-make/tests/flat_nurbs_beside_plane.rs`, against closed-form volumes and in both operand orders (the cut with the patch on either operand): a patch beside a plane; the pin's `near_coplanar_fronts_*` with one front a patch, merged within the zone as two planes are (72: the pin's cover is narrower) and apart past it; a turned wall beside a step; a patch closed to a tip. Apart: a patch bent by 2e-5, 1e-4 and 1e-3 (the pin's `may_cover` row for a curved spline), one tilted by 1e-4 and 1e-3, material on opposite sides, and an operand's own edge.
+- `Plane::holds`: rational nets in two frames, offset, tilted, and with one inner control point off.
+- Difftest `a_flange_flush_on_a_loft_end_is_one_face_with_its_walls`: 1391, both orders.
+
+Two faces with material on opposite sides meet at an edge of four fins, which `merge` never reads, so that test holds the outcome and not the normals' test.
+
+**Found, not changed.** A patch bowed off the plane of the face beside it, or tangent to it, is refused by the intersector (`ssi_pair`, `Unresolved`) before the merge, at every size tried from 2e-5 to 0.1. A cut whose turned wall continues a step leaves two vertices between collinear edges, with planes alone too.
+
+**Cost.** User instructions, one run of each of the 353 booleans cases on each side: 8833.67G and 8832.95G, -0.008%. 1391 rose by 0.56%, its two merges. No other case rose by more than 0.11%; the three of the largest rises that were run four times each gave the same range on both sides.
+
+**Checks.** fmt; workspace clippy `--all-targets`; xtask lint; pin-ledger; nextest over the workspace (8713 passed, 108 skipped).
 ### PF678 as built (2026-12-03)
 
 **Was.** A notch parts an edge in two, and the pieces carry rounds of different sizes between the same two faces. Moving the top was refused (`NoEdge`), since one blend was asked for both pieces.
 
 **Now.** `scx_offset::blends::follow` gives each such round its own piece (`own_piece`). The heal and the move keep the faces that cap a round, so a round's piece is the one whose ends touch them. The pairing must be one round to one piece, or the move is refused as before. Rounds that are all alike still go back with one ask.
 
-**The pin's wrong solid is not ported.** A radial hole (r 0.5 at z 59) through the rim round of a cylinder, its side drafted 0.5 degrees: the pin builds a closed solid of 73,340.867 without the hole, where the part drafted first and drilled after is 73,333.642. scx refuses it (`MixedLoops`), and the test takes only a refusal or the exact volume.
+**The pin's wrong solid is not ported** (`bug:drafted-cylinder-loses-radial-hole`). scx refuses it (`MixedLoops`), and the test takes only a refusal or the exact volume.
 
 **Tests.**
 - `pin_move_pm1_5c.rs`, against closed forms at 1e-9: `each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp` (six pairs of radii) and `three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds`. The half round notch, whose one wall both pieces end on, is held to the same part made taller.
@@ -11454,3 +11522,221 @@ The difftest groups and the two crates' test binaries (the tests both sides have
 - **In a cylinder's rim round:** square pockets and an obround one, a radial hole at the round's top edge, two radial holes, and a cylinder notch under a draft.
 - **In a block:** a hole in the round of one edge or of a parted edge, and a hole or a pocket in the four mitred rounds.
 - Two notches in the mitred rounds are refused by the pin, under a move and a draft, and build exactly here.
+
+## PF845 as built (2026-12-03)
+
+The record of the Sampled tier is now complete enough to come back and prove each kind from, and it
+is all read from the code (`xtask/src/ledger.rs`).
+
+**The scan.** The ledger parses each library crate from its `lib.rs` and takes every expression
+that names an `Owed` kind as a site, however it is written, with the function it stands in. Before,
+it matched only the text `owed: Owed::<Kind>`. It therefore missed `CrestMarch` (a march's
+`Some(Owed::CrestMarch)`), `FootRamp` (`built(Owed::FootRamp)`) and every kind given by `then_some(Owed::..)`, skipped
+everything after a file's first `#[cfg(test)]`, and counted files named `tests.rs`. Patterns, the
+operands of `==` and the assert macros' arguments are not sites. Importing a kind, renaming `Owed`,
+or choosing a kind by `Owed::ALL` or `Owed::from_name` in library code is an error, since it would
+hide a site. The scan finds 55 sites of 37 kinds.
+
+**The entries.** Each kind has its proof (the text after `Owed: ` in its doc), the pin function it
+follows with file and line, its sites and its cases. `Owed::pin_method` now answers an exact key of
+the pin function ledger (88-data), or the application's file and function (`HelixTilt`,
+`ChordTouch`); it answered a module for many kinds. Nothing but the ledger reads it, so no result
+changes. The wire names and tags are unchanged.
+
+**Unused kinds.** `OverflowNotLine`, `SetbackNotPlanar` and `RailsCross` were named with the tier
+(`UK1`) before any port, and no library code has ever given them; a record file can still hold
+them. They stay because their wire tags are fixed, and each doc says so after `Unused: `.
+
+**The check.** `cargo xtask lint` fails when a kind has no proof text, no exact pin method, no
+library site and no `Unused: ` reason, or a reason and a site; and when a count row owes a kind no
+site gives. It never reads the generated block in 05.
+
+**What it cannot see.** Sampled code that names no kind (the audit's subject); which of a kind's
+sites a case went through; a module a macro declares; and a method that only compares
+(`kinds.contains(&Owed::X)`) would be listed as a site. An application function's name is checked
+for its form only, as 88-data does not cover the application.
+
+## PF729a as built (12-03)
+
+Builder PF729, branch `pf729a`. The run-end fault found while PF729 compared read-back nets, on its own.
+
+**The fault.** `BlendNet::closed` steps a closing piece's `CLOSE_SPANS` knots from its start with `t0 + s * (t1 - t0)`. At `s = 1` the sum can round off `t1`. `cov-junction-tee-equal-round#3` f5 runs from -1.743e-32 and its net's first knot was 0.0. The net and its run then differed by a rounding: a trim there fitted a span between the two and failed.
+
+**The fix** (`scx-surface` `blend/net.rs`).
+- `closed`: the last knot is the piece's end to the bit. Each knot is strictly beyond the one before, or the piece is refused (`NetError::Refused`).
+- `build`, where every net is made: the run's ends equal the first and last knots, or the net is refused by name (`NetError::Ends`, `blend_net_ends`). The run then takes its ends from the knots, which settles only a zero's sign. Two comparisons a net.
+
+**Other places that put knots on a run, read and left.**
+- `divide`, `bisect`: the ends are kept, and a cut is strictly inside or not made.
+- `cuts`: the ends are exact. A spine's knot can lie a rounding from an end, and a span must not cross it, so that span stays (PF766). One net in the two corpora has one: `4143-fillet-notch-rim-on-bspline-ramp#3`. The check does not refuse it, and the row still lands `geom_rib_trace`.
+- `edited` and its `fresh`, `nurbs`, `nurbs_across`: the ends are the run's, the region's and the joints' own values.
+- `rail_curve`, `rail_curve_closed`: the spans' own ends; the sum in thirds places control points only.
+- `closing_net`, `tangent_close`: the piece's ends are passed as they are.
+- `rib_march.rs` `close`, `exact.rs` `linear`, `size.rs`, `corner.rs`, `mixed/round.rs`, `seam_pieces.rs`, `crease_trim.rs`, `runout.rs`: the same sum places a sample point, a root scan or a length bound, never a knot of a run.
+
+**What moves.** 302 nets are built in the fillets corpus and 111 in blend_replay. Nine closing pieces; one end knot moves, the one above. Only that face's net changes (its hash, and that of its proofs). Two trims of it that failed now give nets. No other face, proof or trim differs, and no row of `fillets_count.txt` or `blend_replay_count.txt` moves.
+
+**Read errors.** Five bodies before and five after, the same ones: `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`, `cov-junction-tee-equal-round#3`, `report-peg-front-and-concave-rounds-together-r2#5` and `-r5#5`, `report-peg-step-front-and-concave-rounds-together-r2#5`. All are `Station(Undecided)` from building the net again over a closed end where the blend has no section. PF729 stores the net and clears them.
+
+**Tests.** `a_closed_net_ends_at_the_end_it_was_given` (`close/tests.rs`), `a_run_off_the_nets_end_knots_is_refused` (`net/tests.rs`).
+
+**Cost** (instructions, one core, best of 3, main 25a7127be against the branch with it merged; the later main merged in touches neither `scx-surface` nor `scx-blend`).
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| mesh | 101.93G | 101.94G | +0.00% |
+| slice | 166.20G | 166.18G | -0.01% |
+| blend_replay | 660.06G | 659.82G | -0.04% |
+| fillets | 1841.12G | 1840.47G | -0.04% |
+
+**Checks.** On the branch with main 25a7127be merged: fmt; clippy `scx-surface`, `scx-blend` `--all-targets`; nextest scx-surface, scx-blend, scx-record (1299 passed, 19 skipped); the four difftest groups above; xtask lint. Sampled: none added. Solidcore bugs: none.
+
+## PF817 as built (12-03)
+
+Branch `pf655g`. A plane's section of a NURBS wall along a knot line of its net was refused `ssi_unresolved` at some heights. scx-ssi only; the design is research 73 §39.
+
+**Cause.** Along the knot line the plane's field is zero to rounding: 1e-16 to 1e-15 against a bound of 2.5e-14. The trace reads each cell's crossings from the signs of that cell's coefficients, and these are noise, so the curve ran now on one side of the line and now on the other. Where it changes sides, at a corner of four cells, four or five crossings lie at one place, which `link` cannot pair by place. A net whose fit puts the line off the plane by more than rounding (joints of 1e-4 and up: 4e-8) has one sign all along it and was answered.
+
+**Built.** `general/flat.rs`, `FlatEdges`: the coefficients of an edge between two cells that are within rounding in both are zero, which the trace counts as positive, so all its cells see the curve on one side. Called by `field::trace` and by `trace_zeros` (the HLR's silhouettes).
+- *The bound* grows by the largest change made in the cell. The basis is non-negative and sums to one, so that covers the change over the whole cell.
+- *Order.* Flat edges are found from the fields and bounds as computed, so the cells' order does not matter and a raised bound makes no other edge flat.
+- *Corners.* An edge is flat only where every cell with a corner at its ends is within rounding there. The corner is then zero in all of them, so an edge beside it that is not flat has one sign there in both its cells.
+- *Left as they were:* an edge of one cell (the rim, §34); a cell within rounding as a whole (the surface lies in the plane) and its edges; an edge two cells share only in part, which does not occur, as the pieces of a trace are the cells of one tensor grid.
+- *Departure from the first design,* which compared both cells' coefficients with the sum of their bounds: each is compared with its own cell's. A value past its own bound has a certain sign, and a cell can tell from its own corners that it has no flat edge, without a look at its neighbours.
+
+**What it answers now.** The half cylinder's wall with a knot at the lower cap, its round offset: 19 bodies (joints of 0, 1e-9 to 1e-4 and -1e-8, caps from 0.3 to 2.5, offsets 0.5 and 0.2), each solid and within 1e-6 of the closed form; and three of them turned by 0.7 about (1, 2, 3) and shifted. In the HLR, a half cylinder in rows of cells seen along the knot line of its middle generator: 12 of 16 cases, all the turned ones, were refused `Unresolved`, and each is now the one generator.
+
+**What moved.** No existing answer. Every cell whose coefficients change was logged over the workspace's tests and the difftest. Outside the new tests there are four, all in one Boolean, `ladder/11-cumulative-parts/004-housing#6`, each by 3.6e-15 against a bound of 1.4e-13. It stays `built truth+pin`, its volume 15138.519996826 (the pin's 15138.519980064) and area the same with and without the change to the digits the table prints. So are all 393 calls of that table: outcomes, areas, volumes and work counts. The only answers that change are refusals that now build, in the new tests: four of them fail on main.
+
+**Cost** (`instructions:u`, main against the branch with the same tests, one thread, every test binary of the crates that use scx-ssi and the difftests that reach it, refused cases among them). No suite moves by 0.03% and no binary or difftest by more than 0.13% (those are of 1.8M instructions or so).
+
+| Suite | Main | Branch | Change |
+|---|---|---|---|
+| scx-ssi | 1053.70G | 1053.65G | -0.004% |
+| scx-hlr | 79.08G | 79.09G | +0.012% |
+| scx-offset (shells among them) | 4802.50G | 4802.57G | +0.002% |
+| scx-local | 928.25G | 928.24G | 0.000% |
+| scx-blend | 5290.89G | 5290.25G | -0.012% |
+| scx-boolean, without `algebra` | 2197.54G | 2197.53G | -0.001% |
+| scx-boolean `algebra` | 22643.63G | 22643.57G | 0.000% |
+| scx-taper | 547.79G | 547.79G | 0.000% |
+| `t_slice` | 184.92G | 184.93G | +0.004% |
+| `t_ssi`, `t_ssi_coaxial` | 152.77G | 152.77G | 0.000% |
+| `t_offset_replay` | 144.00G | 144.01G | +0.006% |
+| `t_blend_replay` | 701.46G | 701.52G | +0.008% |
+| `t_fillets` | 1933.22G | 1933.31G | +0.005% |
+| `t_booleans` | 7089.67G | 7089.81G | +0.002% |
+
+A cell looks at its neighbours only where one of its corners is within rounding, so there is no first pass over the fields, and only the fields a neighbour asked for are kept.
+
+**Tests.** The pin has no PR here, so none is ported. Added:
+- scx-ssi `general::flat`: the two sides of a line; the raised bound over the whole cell; the order of the cells; one sign at a flat edge's end; no edge flat by a raised bound; a cell of rounding alone; a certain sign at an end; a partly shared edge; an edge of one cell.
+- scx-ssi `a_strip_of_the_patch_in_the_plane_is_the_region`: a strip of the patch lying in the plane. Its answers are the same bits with and without this change.
+- scx-local `move_faces`: the 19 bodies and the turned ones.
+- scx-hlr `a_silhouette_along_a_knot_line_is_one_curve`.
+
+None removed.
+
+**Checks.** fmt; clippy `-D warnings` on scx-ssi, scx-surface, scx-local and scx-hlr, every target; `cargo xtask lint`; `pin-ledger --check`; nextest on those four, scx-offset and scx-blend: 2087 passed. The difftest, whole, with the cells logged: 580 passed. The other crates that use scx-ssi ran in the workspace run before the last new tests were added.
+
+**Follow-up row.**
+
+| Row | What is left |
+|---|---|
+| PF834 | A knot line the field follows to rounding along part of an edge only: the edge is not flat, and its signs there are still noise |
+
+## PF855 as built (12-03)
+
+Every ledger row noted "new at pin" was read in the pin and looked for in scx, for all crates but `solidcore-kernel` and `solidcore` (PF856). Mapping only: no library code. 990 rows were `unmapped`, 2 are left.
+
+| Area | Unmapped before | After | ported | replaced | partial | not-ported | not-needed |
+|---|---|---|---|---|---|---|---|
+| ops | 605 | 0 | 17 | 251 | 23 | 310 | 4 |
+| make | 141 | 0 | 0 | 63 | 5 | 73 | 0 |
+| io | 100 | 0 | 5 | 61 | 10 | 23 | 1 |
+| offset | 48 | 0 | 0 | 21 | 9 | 17 | 1 |
+| weld | 25 | 0 | 0 | 11 | 2 | 12 | 0 |
+| planar | 22 | 0 | 4 | 0 | 0 | 18 | 0 |
+| tess | 16 | 2 | 1 | 4 | 3 | 6 | 0 |
+| core | 16 | 0 | 0 | 16 | 0 | 0 | 0 |
+| blend | 9 | 0 | 0 | 8 | 1 | 0 | 0 |
+| brep | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
+| taper | 2 | 0 | 0 | 0 | 0 | 2 | 0 |
+| bodyq | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| all | 990 | 2 | 28 | 440 | 53 | 461 | 6 |
+
+**Left unmapped.** `mesher::sag::overlapping_seam_edges` (a side of the chart that gets a third triangle once its seam is joined): scx keeps a seam's two uses apart by their pcurves, but that a closed face can't end so was not checked. `Mesh::buffers_within` (size and index checks on a display mesh): no caller in scx takes one.
+
+**How the rows were judged.** By reading, not by running: no body was built for this. A row is `replaced` where scx does the job by another design, and its note says which. The notes of `partial` and `not-ported` rows name what is missing and the PF or PT row that has it, where there is one. Rows with the rule `PF855` are these.
+
+**What is missing, by size.** The loft with placed connectors, runs, open sections and end handles (PF123) is the largest, then Forms (PF858), the corner where two weld beads meet (PF530) and walls that pass through each other (PT500). The helper functions of SolidCraft's tools in `solidcore-ops` are many and small.
+
+## PF856 as built: the kernel functions new since the pin moved
+
+The 1,382 `unmapped` rows of the crates `solidcore-kernel` and `solidcore` are decided; none is left unmapped. Only these rows changed, each with rule `PF856`. Before, every area below was all unmapped.
+
+| area | functions | ported | replaced | not needed | duplicate | partial | not ported | unmapped | lines, partial and not ported |
+|---|---|---|---|---|---|---|---|---|---|
+| num | 484 | 0 | 113 | 0 | 0 | 0 | 371 | 0 | 8737 |
+| nurbs | 144 | 7 | 53 | 5 | 0 | 5 | 74 | 0 | 3120 |
+| bodyq | 127 | 17 | 42 | 19 | 0 | 14 | 35 | 0 | 1439 |
+| boolean | 92 | 0 | 27 | 4 | 0 | 9 | 52 | 0 | 1760 |
+| curve | 88 | 5 | 41 | 31 | 0 | 2 | 9 | 0 | 512 |
+| core | 71 | 0 | 16 | 50 | 0 | 0 | 5 | 0 | 81 |
+| make | 58 | 1 | 27 | 0 | 0 | 6 | 24 | 0 | 970 |
+| brep | 55 | 3 | 35 | 7 | 0 | 0 | 10 | 0 | 174 |
+| planar | 51 | 0 | 22 | 0 | 0 | 4 | 25 | 0 | 948 |
+| sheetmetal | 35 | 0 | 0 | 0 | 0 | 2 | 33 | 0 | 761 |
+| offset | 28 | 0 | 11 | 0 | 0 | 0 | 17 | 0 | 653 |
+| algo | 27 | 0 | 7 | 1 | 0 | 0 | 19 | 0 | 170 |
+| mesh | 24 | 0 | 7 | 0 | 0 | 0 | 17 | 0 | 491 |
+| stitch | 22 | 0 | 0 | 0 | 0 | 0 | 22 | 0 | 998 |
+| nurbs-surface | 15 | 1 | 6 | 0 | 0 | 3 | 5 | 0 | 124 |
+| mass | 14 | 0 | 2 | 2 | 0 | 7 | 3 | 0 | 380 |
+| check | 13 | 3 | 0 | 1 | 0 | 6 | 3 | 0 | 523 |
+| ssi | 12 | 0 | 0 | 0 | 0 | 1 | 11 | 0 | 590 |
+| hlr | 7 | 0 | 1 | 0 | 0 | 0 | 6 | 0 | 151 |
+| frames | 6 | 2 | 0 | 0 | 0 | 0 | 4 | 0 | 80 |
+| taper | 5 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 217 |
+| weld | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| blend | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| all | 1382 | 42 | 411 | 120 | 0 | 59 | 750 | 0 | 22879 |
+
+**How they were judged.** A function split out of an older one, or given a work or cancel hook (#23414), follows the older one's row. Where a pin fix row is built, or scx has a truth test of the case, the row is ported or replaced. Where the fix row is open, the row is partial or not ported and names it. `JUDGED` rows were read, not run: the pin cases of #25021, #24630, #24715 and #23689 have not been run in scx. The Forms modules (#8877, 276 functions) were read by module and public function, not line by line: scx has no subdivision body at all.
+
+**Files that left solidcore.** 127 of the rows are in files that the pin has since moved from the crate `solidcore` to other crates. One (the weld bead) is now in `solidcore-blend`. The others are in SolidCraft's feature crates (holes, drawing, mesh fit, cell grid, sheet metal, frames), outside this ledger's scan; their notes say so. They are judged all the same, because the logic is still kernel geometry.
+
+**Missing with no fix row yet, most lines first** (functions, lines of the pin):
+
+1. Forms: subdivision cages with creases, pipes and junctions, guide curves, fills, and the body made of them (#8877; 276, 6,909).
+2. Curve network surfaces (#23841, #24169; 65, 2,442 with the two drivers that scx has in part). scx's `gordon_across` holds tangent or curvature on two opposite sides. It has no conditions on both families, no tangent strength, no proof against folds, no side collapsed to a point and no curve given as a chain with corners.
+3. Edge history of a 2D Boolean (#23414; 53, 1,845). scx says which regions lie beside a piece, not which source segment a result segment came from.
+4. Construction datums (#23716, #6297; 60, 1,220): planes, axes and points from faces and edges with typed refusals, and the point at a fraction of a curve or chain enclosed within the tolerance.
+5. Voronoi infill cells (18, 639).
+6. Mid-surface of drafted walls (#23826) and of curved joints (#24166); 21, 559.
+7. A separating cylinder for a flush peg in a bore (#23563; 11, 446, all partial).
+8. A block with crossing bores read back from its mesh (#23546; 9, 288).
+9. Draft of a spline extrusion's side (#23104; 5, 217).
+10. Repeated triangles taken out before a mesh is reduced (#23061; 7, 190).
+11. Freehand strokes in 3D thinned, and met by an eraser (#23588; 4, 152).
+12. An extrusion to a face carried past its edges (#22794; 2, 93).
+13. Frame members: an end run on past a coped body, a gap copy, a trim to a point or line (4, 80), and a cut's reach from every point of the section (#23490; 3, 57).
+14. Small: a projected spline cut at saved joints (#23883; 78 lines), a flange laid in a hole proved clear (70, and 81 for its extents), the distance at which a ray enters a box (#21693; 50), which bores of a pattern are one hole (#24117; 42), a hatch line through a corner (#23528; 40), nesting of mesh shells (#24441; 13).
+
+The other partial and not-ported rows name an existing row.
+
+### PF850 as built (2026-12-03)
+
+**What.** `docs/12-solidcore-bugs.md` is now the only write-up of solidcore's bugs: 56 bugs, 18 differences by choice and 7 suspected bugs, each with a slug. Other files keep what they need and name the slug (`bug:slug`).
+
+**To add one.** Write the entry and its index line in docs/12, then name the slug where the bug is checked or met. A claim with no input and no known true answer goes under "Suspected". `cargo xtask solidcore-bugs` lists slugs used with no entry and entries nothing names. It is run by hand and is not part of the gate.
+
+**Corrections found on the way.**
+- `12342-round-wall-and-ledge-edges-r5-refused#0`: the pin builds the right body. scx's refusal is the gap (80's two notes are corrected).
+- `cone-side-broken-by-a-hole-shell-in-2-open-bottom`, 3850 and `thicken/angle-bracket-rounded`: not wrong solids of the pin's. The first two had a wrong recorded truth; the third asks for a round join the pin does not have.
+
+**Entries named only here.**
+- `bug:thin-step-shell-cavity-too-big`.
+- `bug:zero-offset-refused`.
+- `bug:oblique-g2-corner-weight`.
+- `bug:tray-fillet-volume-low`.

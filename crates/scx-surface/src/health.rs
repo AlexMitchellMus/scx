@@ -355,7 +355,7 @@ fn internal_pole(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<F
 ///
 /// The pin compares the largest absolute coordinate of the row's box with `tol`
 /// (`GetMaxDimension`), which flags a row near the origin and misses a collapsed row away
-/// from it; the row's own extent is taken here (scx truth over the pin's shape).
+/// from it (`bug:degenerate-row-test-depends-on-position`); the row's own extent is taken here.
 fn degenerate_row(net: &[Vec<Point3>], tol: f64) -> Option<Flaw> {
     let rows = net.len();
     let cols = net.first().map_or(0, Vec::len);

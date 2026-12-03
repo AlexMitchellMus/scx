@@ -4,7 +4,7 @@
 //! Span finding answers the cases of solidcore's `knots::find_span` (A2.1) at the pin, but
 //! exactly: the pin moves a parameter at the domain ends inwards past knots closer than an
 //! absolute `1e-12`, which picks a span of the wrong piece for short spans and for knot
-//! values far from 1. Here a binary search (`partition_point`) gives the span the
+//! values far from 1 (`bug:spline-span-off-by-a-piece`). Here a binary search (`partition_point`) gives the span the
 //! definition names.
 
 use core::fmt;
