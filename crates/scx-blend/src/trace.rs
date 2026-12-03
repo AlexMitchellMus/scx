@@ -2167,7 +2167,7 @@ impl Tracer<'_> {
         !self.sampled()
             && self
                 .kept
-                .unwrap_or_else(|| CONTRACTED * CONTRACTION / k0.rate() < own)
+                .unwrap_or_else(|| CONTRACTED * CONTRACTION / k0.row_rate() < own)
     }
 
     fn station_at(

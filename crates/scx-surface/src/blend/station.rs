@@ -648,9 +648,10 @@ fn centred_start(
 
 /// Krawczyk's contraction `||I - C F'||` for the system over `ts` on the box about `x` of
 /// radii `radius`, `C` the inverse of `F'` at `x`: below 1 where the test on that box can
-/// pass. The lesser of the rows' sums and the rows' sums with each unknown measured as the
-/// distance it moves its foot ([`foot_scales`]): the rows' sums alone depend on the units
-/// the supports' parameters are in. The trace sizes its steps by its growth.
+/// pass. Two norms of it: the lesser of the rows' sums and the rows' sums with each unknown
+/// measured as the distance it moves its foot ([`foot_scales`]), which does not depend on
+/// the units the supports' parameters are in and whose growth sizes the trace's steps; and
+/// the rows' sums alone.
 /// [`Miss::KnotLine`] where the box met a NURBS support's interior knot line (research 80,
 /// `BL45`).
 pub(super) fn contraction_over(
@@ -658,7 +659,7 @@ pub(super) fn contraction_over(
     ts: Ivl,
     x: [f64; 4],
     radius: [f64; 4],
-) -> Result<f64, Miss> {
+) -> Result<[f64; 2], Miss> {
     let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
     let at_x = value(x.map(Ivl::from))?;
     let scales = at_x.as_ref().and_then(|v| foot_scales(&v.columns));
@@ -666,10 +667,10 @@ pub(super) fn contraction_over(
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
     let rows = rows_of(&value(boxed(x, radius))?.ok_or(Miss::NoBox)?.columns);
-    let (cm, q) = contraction(&c_inv, &rows);
-    let q = scales.map_or(q, |d| q.min(scaled_norm(&cm, d)));
+    let (cm, plain) = contraction(&c_inv, &rows);
+    let q = scales.map_or(plain, |d| plain.min(scaled_norm(&cm, d)));
     if q.is_finite() {
-        Ok(q)
+        Ok([q, plain])
     } else {
         Err(Miss::NoBox)
     }
