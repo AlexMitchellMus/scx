@@ -6759,6 +6759,46 @@ Case 1's op-only cost drops from about 1052G to about 306G, now about 64x the pi
 | 8 | about 1e-14 | about 3e-6 (passes the 5e-6 tolerance) |
 
 So the net goes about 4 levels deeper (256x more spans) than its true error needs. The final net has about 10k spans over a spine of length 3.3. Tightening the bound would make the certified net coarser. That changes the output surface, so it is a design question for the certificate, not this row. It is left open here. The remaining cost is spread out: tracer march, the conversions left in `to_nurbs`, and the mass check. Case 2 (66x) has no single hotspot: pcurve gap 37%, tracer march 31%, net 11%.
+## SD1b as built (12-02)
+
+SD1b makes the blend net's certified bound follow the true error, as ruled 12-02: the net may change if it stays certified and is at least as correct. No tolerance is raised.
+
+**Cause.** The certificate's interval series run through `deboor::point` on the support's NURBS. That support is rational, and the case 1 support lies about 19 units from the origin. Over a range, the quotient `x / w` encloses each coordinate with roughly the weight's width times the coordinate's size. So about the world origin, a far-away piece was enclosed many times wider than its own variation, and each series order compounded the excess.
+
+**Fix** (`blend/net/deboor.rs`). The de Boor triangle now runs about `c`, the f64 point of the piece at `home`. It forms `w (P - c)` in the ring and adds `c` back after the quotient. Every step stays in the interval ring, so the enclosure is still sound. Nothing else changes.
+
+**Bound on case 1** (one span, same h):
+
+| h | Before | After | Sampled error |
+|---|---|---|---|
+| 1.2e-2 | 2e13 | 5.0 | about 1e-11 |
+| 3e-3 | 0.7 | 2.7e-6 | about 1e-14 |
+
+`certify` runs on 4,017 spans, down from 16,862.
+
+**Op-only cost** (`instructions:u`, one pinned core, case run minus the empty-filter run, no mass checks; base is main at 50534a9b3; pin figures from the 12-02 pin survey):
+
+| Case | main | SD1b | x pin, main to SD1b |
+|---|---|---|---|
+| every-block-cylinder-crease-top-edge-after-arc-round-r1#3 | 286.48G | 138.70G (−52%) | 60x to 29x |
+| cov-fillet-exact-cone-cylinder-sharing-a-ball-r1 | 231.47G | same | 42x |
+| 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5 | 51.00G | 32.36G (−37%) | 15.1x to 9.6x |
+| cov-fillet-exact-oblique-plane-cone-rim-r1-5 | 68.25G | same | 19x |
+| `t_fillets::` (no mass) | 1832.5G | 1642.1G (−10.4%) | |
+
+On the full runs, with mass checks: case 1 goes from 373.8G to 628.5G, 1207 bar from 64.59G to 37.77G, and `t_fillets::` from 3099.2G to 3295.7G. Cone-ball, the oblique cone rim and `t_blend_replay::` do not change. Case 1's full run grows because the mass check integrates the coarser net with longer series (see Open). On case 1, the profile share of the net's `Ser::mul` falls from 28% to 4%.
+
+**Changed difftest rows.** Verdict counts are identical. None of the changed rows has a closed-form truth case (truth is "-"), so each is judged by its volume against the pin:
+
+- 1207 boss arc #3 and 1207 r0-5: the net has fewer spans (work 96221 to 70231, and 45402 to 31128). Volume is identical. Equal.
+- 3779 chamfer/fillet-all-spline-spans and 4332: small work changes. Volume is identical. Equal.
+- every-fillet-after-fillet-r3: still unsupported, as before. Only the t range in the message changed. Equal.
+- Case 1: the work is 208258 to 454871. The volume is 13992.239484 before and 13992.239067 after; the pin gives 13992.239485. The geometry moves by at most 1.7e-6 in the rail end parameters, inside tolerance, and the certificate holds. Volume moves because scx-mass now fails with StepControl on face 9 (the blend face) when holding 1e-9, in both Carried and Noise modes. The harness then falls back to the 1e-3 net enclosure. Held at 1e-8 the face integrates with error estimates of 2.3e-9 and 1.3e-8. Equal in geometry, worse in the reported volume, because of the mass engine.
+
+**Open.** scx-mass cannot hold 1e-9 on the coarser blend face of case 1. That is a mass-engine robustness issue, not the certificate; it wants its own row. `xtask lint` already fails on main at `scx-fates` tests/roles.rs:257. It is reported here, not fixed.
+
+**Checks.** fmt; clippy -D warnings on scx-surface and scx-difftest (all targets); nextest on scx-surface (698 pass); difftest `t_fillets::` and `t_blend_replay::` pass.
+
 ## PF29 as built (12-02)
 
 Builder PF29, branch `pf29` (on main 7e8bae15). Scope: pin #23522 and #23561, which store the screw sweep's surface kind in the record, so a thread's or coil's wall is saved with its exact definition and not as a bare net.
