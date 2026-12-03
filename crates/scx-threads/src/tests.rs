@@ -17,4 +17,8 @@ mod common;
 mod harness;
 mod knuckle;
 mod metric;
+mod properties;
+mod sti;
 mod trapezoidal;
+mod unified;
+mod unj;
