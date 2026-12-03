@@ -100,6 +100,8 @@ loses which source an entity came from.
   it lies on, so it carries both tags without being a piece of either. A Boolean never makes a face from
   nothing: every face is a piece of an operand face, so each face carries an operand's face tag. A face
   whose lineage holds both operands is a coplanar overlap, where one operand's face lies on the other's.
+- A Boolean of one `&Brep` with itself runs no stage and reports A's changes only (BO20), so the join carries
+  A's tags alone.
 - No `into_parts`: `Done`'s fields are public, so `let Done { body, changes, .. } = done` already gives
   both owned.
 
