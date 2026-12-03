@@ -1777,10 +1777,12 @@ impl Work<'_, '_> {
         // A vertex inside one section (two edges between the same two faces, such as a seam's
         // end once the seam has left it) has no third face to place it: it goes to its foot on
         // the section (#24728; the pin takes a smooth vertex's image).
-        if let [(3, c, pair), (3, d, other)] = cands.as_slice()
+        if let [(3, c, around), (3, d, other)] = cands.as_slice()
             && faces.len() == 2
-            && pair[0] != pair[1]
-            && pair.iter().all(|f| other.contains(f))
+            && [around, other].map(Vec::len) == [2, 2]
+            && faces
+                .iter()
+                .all(|f| around.contains(f) && other.contains(f))
             && c == d
         {
             let inv = self.feet.invert(c, old, None, self.budget, self.stop)?;
