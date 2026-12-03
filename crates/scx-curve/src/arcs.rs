@@ -69,7 +69,10 @@ pub enum Sweep {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Arcs {
     span: f64,
-    sweep: Sweep,
+    /// Which sweep, in sixteen bytes with the span (the arc maps are on every surface
+    /// evaluation's path, and a wider copy costs them a measurable share): `+inf` for the
+    /// turn, `-inf` for the half turn, else the single arc's centre (always finite).
+    aux: f64,
 }
 
 /// The arc a parameter is evaluated on: its span index `k` (not reduced by the period, so
@@ -104,7 +107,7 @@ impl Arcs {
     pub const fn turn(period: f64) -> Self {
         Self {
             span: period / 4.0,
-            sweep: Sweep::Turn,
+            aux: f64::INFINITY,
         }
     }
 
@@ -151,18 +154,27 @@ impl Arcs {
         if span <= EFF_ZERO {
             return Err(CurveError::Degenerate(Degenerate::Period { period: span }));
         }
-        Ok(Self {
-            span,
-            sweep: Sweep::Mobius { centre },
-        })
+        Ok(Self { span, aux: centre })
     }
 
     /// The map's `(centre, span)` of a single arc ([`Arcs::mobius`]), else `None`.
     #[must_use]
     pub const fn mobius_parts(self) -> Option<(f64, f64)> {
-        match self.sweep {
+        match self.sweep() {
             Sweep::Mobius { centre } => Some((centre, self.span)),
             Sweep::Turn | Sweep::Half => None,
+        }
+    }
+
+    /// The sweep, decoded from `aux`.
+    #[inline]
+    const fn sweep(self) -> Sweep {
+        if self.aux == f64::INFINITY {
+            Sweep::Turn
+        } else if self.aux == f64::NEG_INFINITY {
+            Sweep::Half
+        } else {
+            Sweep::Mobius { centre: self.aux }
         }
     }
 
@@ -170,21 +182,21 @@ impl Arcs {
     #[must_use]
     #[inline]
     pub const fn is_mobius(self) -> bool {
-        matches!(self.sweep, Sweep::Mobius { .. })
+        self.aux.is_finite()
     }
 
     /// The latitude, `[-pi/2, pi/2]` over `[0, 1]`.
     pub const fn half() -> Self {
         Self {
             span: 0.5,
-            sweep: Sweep::Half,
+            aux: f64::NEG_INFINITY,
         }
     }
 
     /// The arcs of this direction.
     #[inline]
     const fn count(self) -> usize {
-        match self.sweep {
+        match self.sweep() {
             Sweep::Turn => 4,
             Sweep::Half => 2,
             Sweep::Mobius { .. } => 1,
@@ -194,7 +206,7 @@ impl Arcs {
     /// The angle at parameter 0.
     #[inline]
     const fn start(self) -> f64 {
-        match self.sweep {
+        match self.sweep() {
             Sweep::Turn | Sweep::Mobius { .. } => 0.0,
             Sweep::Half => -FRAC_PI_2,
         }
@@ -203,7 +215,7 @@ impl Arcs {
     /// The angle at the middle of span `k`, where its `psi` is zero.
     #[inline]
     fn mid_angle(self, k: i64) -> f64 {
-        match self.sweep {
+        match self.sweep() {
             Sweep::Mobius { .. } => 0.0,
             Sweep::Turn | Sweep::Half => self.start() + k as f64 * FRAC_PI_2 + FRAC_PI_4,
         }
@@ -212,7 +224,7 @@ impl Arcs {
     /// The parameter at the middle of span `k`.
     #[inline]
     fn mid_param(self, k: i64) -> f64 {
-        match self.sweep {
+        match self.sweep() {
             Sweep::Mobius { centre } => centre,
             Sweep::Turn | Sweep::Half => (k as f64 + 0.5) * self.span,
         }
@@ -232,7 +244,7 @@ impl Arcs {
             k = k.saturating_sub(1);
         }
         let n = self.count() as i64;
-        match self.sweep {
+        match self.sweep() {
             Sweep::Turn => Piece {
                 k,
                 q: usize::try_from(k.rem_euclid(n)).unwrap_or(0),
@@ -256,7 +268,7 @@ impl Arcs {
 
     /// `(cos, sin)` of arc `q`'s middle angle.
     fn mid(self, q: usize) -> (f64, f64) {
-        let table: &[(f64, f64)] = match self.sweep {
+        let table: &[(f64, f64)] = match self.sweep() {
             Sweep::Turn => &TURN_MIDS,
             Sweep::Half => &HALF_MIDS,
             Sweep::Mobius { .. } => return (1.0, 0.0),
@@ -355,7 +367,7 @@ impl Arcs {
         let rel = phi - self.start();
         let x = (rel / FRAC_PI_2).floor();
         let mut k = if x.is_finite() { x as i64 } else { 0 };
-        if self.sweep == Sweep::Half {
+        if self.sweep() == Sweep::Half {
             k = k.clamp(0, 1);
         }
         let psi = rel - (k as f64 * FRAC_PI_2 + FRAC_PI_4);
@@ -374,7 +386,7 @@ impl Arcs {
     #[must_use]
     pub fn of_direction(self, x: f64, y: f64) -> f64 {
         let period = self.span * self.count() as f64;
-        let q: usize = match self.sweep {
+        let q: usize = match self.sweep() {
             Sweep::Turn => {
                 if y == 0.0 {
                     return if x < 0.0 { 2.0 * self.span } else { 0.0 };
@@ -413,7 +425,7 @@ impl Arcs {
         if t < 0.0 {
             0.0
         } else if t >= period {
-            if self.sweep == Sweep::Turn {
+            if self.sweep() == Sweep::Turn {
                 0.0
             } else {
                 period
@@ -432,7 +444,7 @@ impl Arcs {
         if side == Approach::Below && rel == k as f64 * FRAC_PI_2 {
             k = k.saturating_sub(1);
         }
-        if self.sweep == Sweep::Half {
+        if self.sweep() == Sweep::Half {
             k = k.clamp(0, 1);
         }
         k
@@ -454,7 +466,7 @@ impl Arcs {
         /// Past this many arcs an interval's enclosure is the whole line.
         const MAX_ARCS: i64 = 8;
         // The single arc's one formula, whatever the angle.
-        if let Sweep::Mobius { centre } = self.sweep {
+        if let Sweep::Mobius { centre } = self.sweep() {
             return self.arc_jet(phi, centre);
         }
         let (lo, hi) = phi.ends();
@@ -494,7 +506,7 @@ impl Arcs {
         } else {
             let low = self.start() + k as f64 * FRAC_PI_2;
             // The half turn's end arcs continue past its ends.
-            let half_end = |end: i64| self.sweep == Sweep::Half && k == end;
+            let half_end = |end: i64| self.sweep() == Sweep::Half && k == end;
             let lo = if half_end(0) { f64::NEG_INFINITY } else { low };
             let hi = if half_end(1) {
                 f64::INFINITY
@@ -587,7 +599,7 @@ impl Arcs {
 
     /// Whether this is a periodic turn (else the half turn).
     pub fn is_turn(self) -> bool {
-        self.sweep == Sweep::Turn
+        self.sweep() == Sweep::Turn
     }
 
     /// The length of the parameter this direction is defined over: a turn's period, or
@@ -602,7 +614,7 @@ impl Arcs {
     /// `(cos, sin)` at the break where span `k` starts, exactly: a quarter turn from the
     /// start angle times `k`.
     fn at_break(self, k: i64) -> (f64, f64) {
-        let quarter = match self.sweep {
+        let quarter = match self.sweep() {
             Sweep::Turn => k,
             Sweep::Half => k - 1,
             // No break (`start_of` is infinite, so `bezier` never asks).
@@ -639,7 +651,7 @@ impl Arcs {
     /// caller): at most five spans.
     pub fn bezier(self, lo: f64, hi: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
         // The single arc has no break: its one span reaches past any end.
-        let edge = |k: i64| match self.sweep {
+        let edge = |k: i64| match self.sweep() {
             Sweep::Mobius { .. } if k <= 0 => f64::NEG_INFINITY,
             Sweep::Mobius { .. } => f64::INFINITY,
             Sweep::Turn | Sweep::Half => self.start_of(k),
@@ -666,7 +678,7 @@ impl Arcs {
         for k in first..=last {
             let piece = Piece {
                 k,
-                q: match self.sweep {
+                q: match self.sweep() {
                     Sweep::Turn => usize::try_from(k.rem_euclid(4)).unwrap_or(0),
                     Sweep::Half => usize::try_from(k.clamp(0, 1)).unwrap_or(0),
                     Sweep::Mobius { .. } => 0,
@@ -725,7 +737,7 @@ impl Arcs {
         if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
             return None;
         }
-        let ks = match self.sweep {
+        let ks = match self.sweep() {
             Sweep::Mobius { .. } => return Some(Vec::new()),
             Sweep::Half => 1..=1,
             Sweep::Turn => {
@@ -855,13 +867,13 @@ mod tests {
                 let (c, s) = a.cos_sin(t, a.piece(t, Approach::Above));
                 for scale in [1.0, 3.5e-7, 2.0e9] {
                     let back = a.of_direction(c * scale, s * scale);
-                    let want = if a.sweep == Sweep::Turn && i == 400 {
+                    let want = if a.sweep() == Sweep::Turn && i == 400 {
                         0.0
                     } else {
                         t
                     };
                     assert!((back - want).abs() <= 1e-15 * end, "{t} {scale}: {back}");
-                    assert!((0.0..end).contains(&back) || back == end && a.sweep == Sweep::Half);
+                    assert!((0.0..end).contains(&back) || back == end && a.sweep() == Sweep::Half);
                 }
             }
             // Breaks along the axes are exact.
