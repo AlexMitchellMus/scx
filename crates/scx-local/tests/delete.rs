@@ -835,9 +835,14 @@ fn turned(segs: Vec<Segment>, at: f64) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc())
-        .unwrap()
-        .body
+    scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// A cylinder of radius 20 and height 60, its top rim rounded by `r` (#23106).
@@ -887,7 +892,7 @@ fn a_rim_round_bitten_by_a_hole_deleted_gives_the_sharp_rim_and_the_whole_mouth(
                 Vec3::new(hx, hy, 0.0),
             )
             .unwrap();
-            let hole = scx_make::cylinder(&f, mm(2.0), mm(11.0), &doc())
+            let hole = scx_make::cylinder(&f, mm(2.0), mm(11.0), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body;
             let body = combine(&part, &hole, BooleanOp::Subtract);
