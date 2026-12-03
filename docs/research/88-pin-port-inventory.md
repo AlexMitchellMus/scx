@@ -7701,3 +7701,64 @@ The replaced rows are the pin's solver and join plumbing (`set_bridge_join_verti
 - PF521: a hole 0.5 off the axis chamfered 0.8 fails at every seam (`Trace Stalled` or `Rail Order` on edge 21, t about 6.17): not seam-related.
 
 **Cost.** No library change, so built and refused cases are as on main (fillets and blend_replay difftests run on the merged tip). New test binary `seam_band`: 426G instructions:u, 15 s wall in the dev profile, six blends. Each blend of the opening costs about 4.3 s, most of it interval-series work on the round over the cylinder-cylinder rail (`scx_num::interval` multiply, `scx_nurbs::eval_over`, `blend::net::ser`); the full check and contract (about 3.5 s and 2.2 s each) are left out of the tests for that reason.
+
+
+## LP1a as built (2026-12-03)
+
+Builder LP1a, branch `lp1a`, off main `87dbfce4` (LP1-map). The pin's foot blend (#15129, FB-a) with FB-b's Newton feet, in `scx-weld` `foot.rs`. PF110's foot blend part (#25235) is folded in here.
+
+**What.** `bead` keeps its exact sweep for a line between two planes (the pin's `straight_between_planes`). Any other joint goes to `foot::bead_along`, the pin's general foot blend in scx's idiom:
+- the joint is read as it is (`scx_curve::Curve`), with no B-spline leader;
+- each support's toe is a Newton foot (`newton`, `Joint::foot`) in the plane square to the joint at the station, seeded from the last toe;
+- the corner is checked inside at 9 inner stations (`inside_corner`), and every toe is checked on its face's trim (`toe_off_face`);
+- the sagitta is checked at 32 or more stations against the pin's `station_bound` (concave: the sagitta bound with `arc_unproved`'s gate; overhang: the pin's `overhang_bound`). It is refused `BeadCutsFace` with the fit, as on the straight path;
+- the section rows are fitted by doubling the stations, up to 9 rounds, until the net is within FIT (0.01 mm) at the midpoints. `net_through_rows` is the pin's homogeneous cubic columns: v degree 1 for the chord, two rational quadratic pieces for an arc (`BeadArc`);
+- a closed joint is cut into 4 segments;
+- the rungs between segments are exact on a plane and chord-length cubics through the toes on a curved face;
+- one solid is made by `scx_make::spline_body`.
+
+**Sampled.** The net, the toes' curves and the rungs on a curved face are pin math within FIT at samples, not proved. Their edges carry `Recorded { FIT, Sampled { owed: FootNet } }` (Owed 50, `foot::built`, the only FootNet site). `SplineEdge` gained `accuracy`, so `spline_body` writes a fitted edge's pcurve within that accuracy, not the zone. Without it, the toe cubic on the rod (6.4e-4 off the cylinder) was refused `OffSurface`. The pin's proofs (`prove_feet`, Krawczyk boxes in `piece_foot`, `proved_station`, `sagitta_within`) are what FootNet owes.
+
+**PF110 #25235.** It has two parts:
+- One face construction for strips and loops: the pin moved `strip_face` onto `face_over_uv_loop`. scx's strip faces on the supports are `spline_body`'s fitted loops, the one face construction for every bead face, so there is no second construction. Ledger: `strip_face` is replaced by `scx_make::spline_body`. `face_over_uv_loop`'s cliff-overflow use stays partial under PF110.
+- A sagitta fit named only where the spans hold their shaped ends (`ends_fit`): scx has square ends only, so `ends_fit` is `Ok` and the fit is named over the whole joint, as the pin does for square ends. `ends_fit` comes with spans and shaped ends (FB-c).
+
+**Refusals.** All are typed:
+- `NoToe` and `ToeOffFace` (refused);
+- `ArcOnSupport`, `FootNotConverged`, `NetPastCap` (unsupported), and `CurvedJoint`, now only for legs that are not two distances;
+- `Station` and `Net` (defects).
+
+**Tests and truths.** In `scx-weld` `tests/bead.rs`, a rod (r 10) standing on a plate, the bead along the circle where they meet, legs 3 on the plate and 4 up the rod:
+- `rod_bead_is_the_section_turned_about_the_axis`: flat, convex 0.5 and concave 0.5. The truth is Pappus on the section (triangle plus or minus the circular segment, its centroid's turn). Misses are 1.3e-4, 1.1e-4 and 1.7e-4 relative, held at 5e-4. The body is a valid solid: 4 crown faces, plane and cylinder sides, no ends. The pin builds the same three to 8.7e-6, 4.5e-7 and 7.1e-7 of the truth. Its chord and arc nets are certified from the proved feet's series (`chord_net`, `arc_net`), while scx's net is the sampled `net_through_rows` within FIT. The gap is what FootNet owes, inside the recorded accuracy (FIT, 0.01 mm).
+- `rod_bead_sagitta_past_its_bound_names_the_fit`: convex and concave past the bound 2.5/3 = (c/2) tan(atan(3/4)/2) are refused `BeadCutsFace` with that fit.
+- `rod_bead_takes_two_distances`: an angle leg is `CurvedJoint`; a leg of 25 up the rod is `NoToe` or `ToeOffFace`.
+- `curved_joint_is_unsupported` (it proved a circle edge was refused `CurvedJoint`) is renamed `outside_curved_joint_is_refused` on purpose. The half disc's rim is an outside corner, now refused `NotInsideCorner`, as the pin refuses it.
+
+**Ledger.** About 39 `foot_blend` rows were set ported, replaced or partial, with targets in `scx_weld::foot` and rule LP1a:
+- `piece_foot`, `proved_station` and `whole_segment` are partial: their Newton foot is ported, their proofs are not;
+- `overhang_bound` (judged dead code) is ported: the pin's `station_bound` calls it.
+
+**Not ported.** These remain for the coordinator:
+- the proofs (FB-b's Krawczyk part, owed by FootNet);
+- spans, shaped ends, ramps and `ends_fit` (FB-c);
+- two parts and two bodies (#15130);
+- the pin's `toes_held` strips on curved faces beyond the rungs.
+
+**Cost.** `instructions:u`, release, one pinned core, best of 3. Main is `87dbfce4`. The pin is `08ddd4cd09`, run through `solidcore_ops::foot_blend_body` (its `finish` check included). The scx op is `scx_weld::bead`. Op only means the run with the op minus the same run with the op skipped. The body set-up is in both runs; no volume or check is in either.
+
+| Case | Main | Pin op | Branch op | |
+|---|---|---|---|---|
+| rod on plate, flat | refused (`CurvedJoint`, ~0) | 16.170G | 0.336G built | 0.02x pin |
+| rod on plate, convex 0.5 | refused (~0) | 11.081G | 2.065G built | 0.19x pin |
+| rod on plate, concave 0.5 | refused (~0) | 11.096G | 2.088G built | 0.19x pin |
+| rod, distance and angle | ~0 refused | n/a | ~0 refused (`CurvedJoint`) | main's cost |
+| half disc rim (outside) | ~0 refused (`CurvedJoint`) | 36.3k refused | 3.8k refused (`NotInsideCorner`) | 0.10x pin; +0.3% of the run |
+
+The rim now refuses for its true reason after `inside_corner` reads 9 stations. That is 3.8k instructions over main, a tenth of the pin's refusal.
+
+Test binaries and the difftest group, main to branch:
+- `scx-weld`: `beads`, `symbol` and the lib are within +0.15%. `bead` is 82.6M on main and 81.7M on the branch without its new rod tests. The rod tests add 11.6G: three built bodies with their check and volume at 1e-10.
+- `scx-make`: `spline_body` and the lib are within +0.005%.
+- `scx-gears`: `shaft_spline`, `toothed` and the lib are within 0.001%.
+- difftest `t_step_replay`: 562.573G to 562.573G (+0.00003%).
+
