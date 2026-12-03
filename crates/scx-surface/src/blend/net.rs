@@ -309,6 +309,13 @@ pub enum NetError {
         /// The joint's spine parameter.
         t: f64,
     },
+    /// The net's first or last knot is not the end of the run it was built over.
+    Ends {
+        /// The run's end.
+        run: f64,
+        /// The net's knot there; NaN for a net of no spans.
+        knot: f64,
+    },
     /// The caller's stop flag was set.
     Stopped,
 }
@@ -318,9 +325,10 @@ impl NetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Refused | Self::ContactNeedsExact { .. } | Self::Joint { .. } => {
-                ErrorKind::Refused
-            }
+            Self::Refused
+            | Self::ContactNeedsExact { .. }
+            | Self::Joint { .. }
+            | Self::Ends { .. } => ErrorKind::Refused,
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -338,6 +346,7 @@ impl NetError {
             Self::Net(_) => "blend_net_overflow",
             Self::ContactNeedsExact { .. } => "blend_net_contact_needs_exact",
             Self::Joint { .. } => "blend_net_joint",
+            Self::Ends { .. } => "blend_net_ends",
             Self::Stopped => "stopped",
         }
     }
@@ -357,6 +366,9 @@ impl fmt::Display for NetError {
             ),
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
+            }
+            Self::Ends { run, knot } => {
+                write!(f, "the net's end knot {knot} is not its run's end {run}")
             }
             Self::Stopped => write!(f, "stopped"),
         }
@@ -2176,7 +2188,9 @@ fn bisect(
     Ok(())
 }
 
-/// The net of the decided spans, in order.
+/// The net of the decided spans, in order. Every net is made here, and its run is its
+/// first and last knots to the bit: a run they differ from in value is refused, the net
+/// then having a surface where its run has none or the other way round.
 #[allow(clippy::too_many_arguments)]
 fn build(
     blend: &Blend,
@@ -2227,7 +2241,15 @@ fn build(
             proof: *proof,
         });
     }
+    let first = knots.first().map_or(f64::NAN, |k| k.t);
     let last = knots.last().map_or(f64::NAN, |k| k.t);
+    for (run, knot) in [(along.min(), first), (along.max(), last)] {
+        if run != knot {
+            return Err(NetError::Ends { run, knot });
+        }
+    }
+    // equal in value, so this settles only a zero's sign
+    let along = Extent1d::new(first, last).ok_or(NetError::Refused)?;
     ku.extend([last; 4]);
     let rows = weighted.len() / cols.max(1);
     let (pv, kv) = layout.knots();
@@ -2424,7 +2446,7 @@ impl BlendNet {
     /// # Errors
     ///
     /// [`NetError::Refused`] where the net crosses rail joints, or a piece does not begin at
-    /// an end of the net or runs back over it; [`NetError::Station`] where a piece's feet have no section; those of the
+    /// an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
     /// net's build.
     pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
         if !self.joints.is_empty() {
@@ -2456,15 +2478,21 @@ impl BlendNet {
             }
             .ok_or(NetError::Refused)?;
             let mut ks = vec![from];
+            let mut before = t0;
             for i in 1..=CLOSE_SPANS {
-                #[allow(clippy::cast_precision_loss)]
-                let s = i as f64 / CLOSE_SPANS as f64;
-                ks.push(closing_knot(
-                    &self.blend,
-                    self.layout,
-                    c,
-                    t0 + s * (t1 - t0),
-                )?);
+                // the last is the piece's own end, which the sum can round off
+                let t = if i == CLOSE_SPANS {
+                    t1
+                } else {
+                    #[allow(clippy::cast_precision_loss)]
+                    let s = i as f64 / CLOSE_SPANS as f64;
+                    t0 + s * (t1 - t0)
+                };
+                if !(if at_end { t > before } else { t < before }) {
+                    return Err(NetError::Refused);
+                }
+                before = t;
+                ks.push(closing_knot(&self.blend, self.layout, c, t)?);
             }
             let mut spans: Vec<(Knot, Knot, SpanProof)> = ks
                 .windows(2)
