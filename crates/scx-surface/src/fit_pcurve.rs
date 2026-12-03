@@ -36,6 +36,10 @@
 //! The distance is asked before the fit when the curve is seen off the surface at a sample
 //! (its nearest point there farther than the aim), and otherwise only if the search ends
 //! short: proving a long curve on the surface costs about as much as the fit's last round.
+//! A distance equal to the aim within [`AT_AIM`] of it leaves the fit no room either: no
+//! image's certified gap gets under the aim, and the search would halve to the cap. It is
+//! refused the same way (two walls that overlap by the zone meet half of it, the writer's
+//! aim, off each).
 //!
 //! On a NURBS face, which has no chart, the uv source is the surface's certified nearest
 //! point ([`Surface::invert`]) at each sample, warm-started from a dense walk along the
@@ -164,8 +168,8 @@ pub enum PcurveFitError {
         /// The curve's parameter at the axis.
         at: f64,
     },
-    /// The curve's certified distance from the surface is past the aim: no pcurve is within
-    /// it.
+    /// The curve's certified distance from the surface is past the aim, or equal to it within
+    /// a millionth of it: no pcurve can be proved within it.
     OffSurface {
         /// The distance's bracket.
         bracket: Bracket,
@@ -408,7 +412,8 @@ pub fn spline_pcurve(
     }
     // A curve seen off the surface past the aim (or where its nearest point is not found)
     // is asked at once whether it is off past the aim, before any fit is made.
-    if seen_off(curve, surface, over, within, budget, stop) {
+    let off = seen_off(curve, surface, over, within, budget, stop);
+    if off.is_none() {
         off_surface(curve, over, surface, within, budget, stop)?;
     }
     let tol = res.approx().mm();
@@ -418,7 +423,11 @@ pub fn spline_pcurve(
         start: None,
         end: None,
     };
-    let mut gap = EdgeGap { surface, curve };
+    let mut gap = EdgeGap {
+        surface,
+        curve,
+        width: straddle(off, within),
+    };
     let kinks = curve_kinks(curve, over, aim.degree);
     let fitted = match (surface, surface.chart()) {
         (_, Some(chart)) => {
@@ -608,9 +617,26 @@ fn fit_by_pieces<S: CurveFn<2>>(
 /// The points along the curve at which it is first looked at against the surface.
 const SEEN_OFF: u32 = 64;
 
-/// Whether the curve is seen off the surface past `within` at one of [`SEEN_OFF`] points
-/// over `over`, or at one whose nearest point on the surface is not found: either way the
-/// certified gap is asked at once ([`off_surface`]). Proving a long curve on the surface
+/// The part of the aim within which a curve's distance from the surface is the aim.
+const AT_AIM: f64 = 1e-6;
+
+/// The width at which a span's bracket that straddles the aim ends, for a curve seen at most
+/// `off` from the surface: [`CLOSE`] of the aim, or of what the surface leaves of it where that
+/// is less than [`CLOSE`] of it. No halving takes a span's image nearer the curve than the
+/// surface is, so a bracket wider than that room straddles at every length.
+fn straddle(off: Option<f64>, within: f64) -> f64 {
+    let room = off.map_or(within, |d| within - d);
+    let of = if room < CLOSE * within {
+        room.max(AT_AIM * within)
+    } else {
+        within
+    };
+    CLOSE * of
+}
+
+/// How far the curve is seen off the surface at [`SEEN_OFF`] points over `over`; `None` by
+/// `within` ([`AT_AIM`]), or where a point's nearest one on the surface is not found: either way
+/// the certified gap is asked at once ([`off_surface`]). Proving a long curve on the surface
 /// costs about as much as a fit's last round, so a curve seen on it is proved only if its
 /// search ends short.
 ///
@@ -624,16 +650,19 @@ fn seen_off(
     within: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> bool {
+) -> Option<f64> {
+    let within = within * (1.0 - AT_AIM);
+    let mut most = 0.0_f64;
     let mut last: Option<Point2> = None;
     for i in 0..=SEEN_OFF {
         let s = f64::from(i) / f64::from(SEEN_OFF);
         let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
         let foot = match (surface, last) {
             (Surface::Nurbs(n), Some(start)) => match local_foot(n, p, start, budget, stop) {
-                Err(_) => return true,
+                Err(_) => return None,
                 Ok(Some((uv, d))) if d <= within => {
                     last = Some(uv);
+                    most = most.max(d);
                     continue;
                 }
                 Ok(_) => invert(n, p, None, None, budget, stop),
@@ -642,20 +671,22 @@ fn seen_off(
             _ => surface.invert(p, None, None, budget, stop),
         };
         let Ok(foot) = foot else {
-            return true;
+            return None;
         };
         let at = foot.into_foot().at;
         last = Some(at);
-        if (surface.point(at) - p).length() > within {
-            return true;
+        let d = (surface.point(at) - p).length();
+        if d > within {
+            return None;
         }
+        most = most.max(d);
     }
-    false
+    Some(most)
 }
 
-/// [`PcurveFitError::OffSurface`] for a curve off the surface past `within` over `over`, as
-/// no pcurve's image is nearer the curve than the surface is; `Ok` otherwise (on it, or
-/// undecided at the rounding).
+/// [`PcurveFitError::OffSurface`] for a curve off the surface by `within` ([`AT_AIM`]) or more
+/// over `over`, as no pcurve's image is nearer the curve than the surface is; `Ok` otherwise
+/// (on it, or undecided at the rounding).
 fn off_surface(
     curve: &Curve,
     over: Extent1d,
@@ -664,8 +695,13 @@ fn off_surface(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), PcurveFitError> {
-    match curve_surface_gap(curve, &over, surface, Aim::Against(within), budget, stop) {
-        Ok(bracket) if bracket.exceeds(within) == Some(true) => {
+    let within = within * (1.0 - AT_AIM);
+    let aim = Aim::Decide {
+        allowance: within,
+        width: within * AT_AIM,
+    };
+    match curve_surface_gap(curve, &over, surface, aim, budget, stop) {
+        Ok(bracket) if bracket.exceeds(within) != Some(false) => {
             Err(PcurveFitError::OffSurface { bracket })
         }
         Ok(_)
@@ -1331,6 +1367,8 @@ fn limit_u(
 struct EdgeGap<'a> {
     surface: &'a Surface,
     curve: &'a Curve,
+    /// The width at which a bracket that straddles the aim ends ([`straddle`]).
+    width: f64,
 }
 
 /// The samples inside each span at which a round is first looked at.
@@ -1394,12 +1432,13 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                 })
                 .collect());
         }
-        // Within the aim, or past it, or straddling it in a bracket an eighth of it wide:
+        // Within the aim, or past it, or straddling it in a bracket an eighth of it wide (or
+        // less, [`straddle`]):
         // a straddling span is halved, not refined to the rounding. A span decided past
         // keeps the lower end, which ranks it (its upper end may be left infinite).
         let aim = Aim::Decide {
             allowance: within,
-            width: CLOSE * within,
+            width: self.width,
         };
         // The spans are proved nearest the aim first (by what the samples saw, the first of
         // equals first). One not proved within it makes the round not the last, so the rest
