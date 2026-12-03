@@ -219,7 +219,7 @@ impl fmt::Display for RevolvedError {
             Self::Fit(_) => f.write_str("the offset meridian could not be fitted"),
             Self::NotWithin { bound, ended } => write!(
                 f,
-                "the offset meridian's fit stopped ({ended:?}) at {bound}, past its aim"
+                "the offset meridian's fit stopped ({ended}) at {bound}, past its aim"
             ),
             Self::Built(_) => f.write_str("the offset revolution could not be built"),
             Self::Net(_) => f.write_str("the offset net could not be built"),

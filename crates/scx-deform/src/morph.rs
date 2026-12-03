@@ -632,6 +632,35 @@ pub enum MorphRefusal {
     },
 }
 
+impl fmt::Display for MorphRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DegenerateDomain => "a reference domain is not finite or has no width",
+            Self::NoFace { .. } => "a reference face is not in its body",
+            Self::NoDomain { .. } => "a face's uv box is unbounded or cannot be enclosed",
+            Self::Scale => "the scale is not finite",
+            Self::Within => "the directional projection's reach is not positive and finite",
+            Self::Aim => "the aim is not positive and finite",
+            Self::NoFaces => "the body has no faces",
+            Self::NotOnBody { .. } => "a chosen face is not in the body",
+            Self::NotFinite => "a point or its image is not finite",
+            Self::NoNormal => "a reference surface has no normal where a point reads it",
+            Self::Miss => "a directional projection misses the base surface",
+            Self::Tears { .. } => {
+                "an edge between a chosen face and one not chosen moves more than the aim"
+            }
+            Self::FaceFit { .. } => {
+                "a face's surface fit does not come within a quarter of the aim"
+            }
+            Self::EdgeFit { .. } => "an edge's curve fit does not come within a quarter of the aim",
+            Self::Gap { .. } => {
+                "a kept pcurve stands farther than the aim from its edge on the new surface"
+            }
+            Self::Inverted { .. } => "a closed shell turned inside out or collapsed",
+        })
+    }
+}
+
 /// A failure inside the method.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -647,6 +676,17 @@ pub enum MorphDefect {
     Transform,
     /// The draft did not finish.
     Finish(Box<FinishCause>),
+}
+
+impl fmt::Display for MorphDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Search { reason } => write!(f, "the base inversion failed inside: {reason}"),
+            Self::Fit => f.write_str("an interpolation of finite points failed"),
+            Self::Transform => f.write_str("the draft refused the rigid motion"),
+            Self::Finish(cause) => write!(f, "the draft did not finish: {cause}"),
+        }
+    }
 }
 
 impl MorphError {
@@ -677,10 +717,10 @@ impl From<Stopped> for MorphError {
 impl fmt::Display for MorphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(r) => write!(f, "morph refused: {r:?}"),
+            Self::Refused(r) => write!(f, "morph refused: {r}"),
             Self::Exhausted { limit } => write!(f, "morph ran out of budget ({limit})"),
             Self::Cancelled => f.write_str("morph cancelled"),
-            Self::Defect(d) => write!(f, "morph defect: {d:?}"),
+            Self::Defect(d) => write!(f, "morph defect: {d}"),
         }
     }
 }

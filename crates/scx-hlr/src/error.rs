@@ -186,8 +186,8 @@ impl fmt::Display for HlrError {
             }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("stopped by the caller"),
-            Self::Surface { face, error } => write!(f, "face {face:?}: {error}"),
-            Self::Curve { face, error } => write!(f, "face {face:?}: {error}"),
+            Self::Surface { error, .. } => write!(f, "a face's surface: {error}"),
+            Self::Curve { error, .. } => write!(f, "a face's curve: {error}"),
             Self::Bodyq(e) => write!(f, "{e}"),
             Self::Projected(e) => write!(f, "the projected curve: {e}"),
             Self::ImagePending { curve } => {

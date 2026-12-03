@@ -184,7 +184,7 @@ impl core::fmt::Display for ContactError {
         match self {
             Self::Short { reached, why } => write!(
                 f,
-                "contact search ended at [{}, {}] mm: {why:?}",
+                "contact search ended at [{}, {}] mm: {why}",
                 reached.gap.lower(),
                 reached.gap.upper()
             ),

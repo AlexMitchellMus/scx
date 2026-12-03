@@ -19,11 +19,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
 
 use crate::cdt::{CdtError, triangulate};
-use crate::curved::{Lines, Points, Rules, curved_face, gather, refine};
+use crate::curved::{Corners, Lines, Points, Rules, SLACK, curved_face, gather, refine};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::Grid;
 use crate::mesh::Mesh;
-use crate::spec::TessSpec;
+use crate::spec::{Ask, TessSpec};
 use crate::stats::{PlanStats, RefusedFace, Unshaped};
 use crate::wire::{wire, wire_for};
 
@@ -393,7 +393,7 @@ fn mesh_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     match work {
-        Work::Plane(plane) if points.shape.is_some() => {
+        Work::Plane(plane) if points.shape.is_some() || spec.size_field().is_some() => {
             let zone = spec.resolution().zone().mm();
             shaped_plane_face(
                 mesh,
@@ -402,6 +402,7 @@ fn mesh_face(
                 plane,
                 scratch,
                 points,
+                &spec.ask(),
                 zone,
                 budget,
                 stop,
@@ -489,17 +490,17 @@ fn grid_face(
             kind: SurfaceKind::of(surface),
         }));
     }
+    let plain = |c: &Corners| grid.bound(surface, c);
+    let sized = |c: &Corners| {
+        if grid.ask().long_corners(c.at, SLACK) {
+            None
+        } else {
+            grid.bound(surface, c)
+        }
+    };
+    let bound: &dyn Fn(&Corners) -> Option<f64> = if grid.ask().is_set() { &sized } else { &plain };
     refine(
-        mesh,
-        face,
-        s,
-        grid.scale,
-        chord,
-        &|c| grid.bound(surface, c),
-        grid.zone,
-        None,
-        budget,
-        stop,
+        mesh, face, s, grid.scale, chord, bound, grid.zone, None, budget, stop,
     )
 }
 
@@ -594,6 +595,7 @@ fn shaped_plane_face(
     plane: &Plane,
     s: &mut FaceScratch,
     points: &mut Points,
+    ask: &Ask,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -607,13 +609,24 @@ fn shaped_plane_face(
         .collect::<Option<Vec<Point3>>>()
         .ok_or_else(lost)?;
     points.load(&s.uv, &at, &s.locals, &s.segments);
+    let plain = |_: &Corners| Some(0.0);
+    let sized = |t: &Corners| {
+        if ask.long_corners(t.at, SLACK) {
+            None
+        } else {
+            Some(0.0)
+        }
+    };
+    let bound: &dyn Fn(&Corners) -> Option<f64> = if ask.is_set() { &sized } else { &plain };
     refine(
         mesh,
         face,
         points,
         (1.0, 1.0),
         chord,
-        &|_| Some(0.0),
+        // A plane holds any chord; a side longer than the size field asks at its middle
+        // gets a point.
+        bound,
         zone,
         None,
         budget,

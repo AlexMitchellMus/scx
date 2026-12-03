@@ -83,9 +83,9 @@ impl fmt::Display for FairCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoFaces => f.write_str("pick the faces to fair"),
-            Self::NoFace(face) => write!(f, "the body has no face {face:?}"),
-            Self::Net { face, cause } => write!(f, "face {face:?}: {cause}"),
-            Self::Fair { face, cause } => write!(f, "face {face:?}: {cause}"),
+            Self::NoFace(_) => write!(f, "the body has no such face"),
+            Self::Net { cause, .. } => write!(f, "the face: {cause}"),
+            Self::Fair { cause, .. } => write!(f, "the face: {cause}"),
         }
     }
 }
