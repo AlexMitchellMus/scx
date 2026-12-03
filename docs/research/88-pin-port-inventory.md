@@ -11094,3 +11094,88 @@ No case changed status. No case above 200M rose by more than 0.2%. 27 booleans o
 **Open.** PF806, above. PF807: `bounds` leaves out every edge whose uses are all on one face. That is meant for seams, but it also drops a sheet's free edges, so the depth it reports for a crossing near one is too large: 1.32 where the truth is 0.40 in the first test. The crossing is still found. The tests hold only the upper bound to the truth for this reason.
 
 **Checks.** scx-check, scx-offset and scx-local: 667 of 668 pass. The one failure, scx-local's `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius`, refuses in the section of a moved face, which does not call this check, and main's own gate fails on it too. The fillets, booleans, blend_replay, offset_replay, t_local and defeature_replay groups, clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.
+
+## PF728 as built, step A (12-03)
+
+Builder PF728, branch `pf728`, the first of two steps: the boundary. Step B (creases inside a face) follows PF725's second part, which rewrites the same functions; step C (an anisotropic lattice) is on hold.
+
+**The four causes**, from the nine bodies PF725 left over 1.5 times the pin. (1) A spline edge got at least one segment per knot span, however small the span's sag. (2) A spline face gets a crease at every knot line of its net, so its lattice is never coarser than the net. (3) The second partials are enclosed loosely over long cells. (4) The lattice is isotropic, sized by the worse direction. Step A is (1).
+
+**A** (`edge.rs` `across`, `over_knot`, `sag`). Neighbouring knot spans that need one segment each become one segment while a bound holds over the knots between them. Between a curve and its chord over a parameter step `h`, the gap `e` is zero at both ends and `e'' = C'' + sum J_k delta(t - k)`, `J_k` the jump of `C'` at knot `k`. So `e(t) = -(integral of G(t, s) C''(s) ds) - sum G(t, k) J_k`, with `G >= 0` the Green's function of the step, whose integral is at most `h^2 / 8` and whose value is at most `h / 4`, for any number of knots:
+
+`|e| <= M2 h^2 / 8 + (h / 4) sum |J_k|`
+
+- `M2` is the largest of the enclosures of `|C''|` over the spans of the run.
+- Each `|J_k|` is the most the enclosures of the two one-sided derivatives allow, so a jump that is zero only to rounding is charged its rounding.
+- The run's chord is reported with this bound, and the length and the angle asked are held as before. No tolerance changed.
+- A corner sharper than 0.1 rad (`CORNER`), or than the angle asked, stays a sample at any chord: it is the curve's shape.
+- Both faces of an edge still read one list of samples.
+
+**Meshes.** The 514 bodies of PF725's corpora, each at a chord of 0.5% of its box diagonal, before and after:
+
+| | Main | A |
+|---|---|---|
+| bodies with another mesh | | 66 |
+| of them with more triangles | | 0 |
+| ok / wrong mesh / refused / do not read | 483 / 17 / 9 / 5 | the same bodies in each |
+| triangles, all bodies that mesh | 2,524,852 | 2,186,444 |
+
+**True deviation**, over the 66 changed meshes. 2,001 points of every edge's curve are measured to its polyline, and seven points of each triangle (all triangles up to 6,000 a face, then evenly spaced ones) to the surface:
+
+| Over the chord asked | Main | A |
+|---|---|---|
+| edges, largest | 0.997 | 0.997 |
+| triangles, largest | 0.997 | 0.997 |
+| bodies over 1 | 0 | 0 |
+| folds, all 66 (five bodies, wrong on both) | 9,599 | 9,549 |
+| bodies with more folds, or more of any other violation | | 0 |
+
+The largest rise on one body is `report-round-inside-corner-ending-on-coves#13`: its edges go from 0.022 to 0.489 of the chord.
+
+**The nine bodies.** A leaves five of them with a fifth to a twelfth of their triangles. The other four wait for B: their triangles come from the creases.
+
+| Body | Triangles, main | A | Pin | Instructions, main | A | Pin | Main over pin | A over pin | Deviation over chord, main / A |
+|---|---|---|---|---|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-and-boss-arc-together#3` | 7,334 | 608 | 272 | 275,924,680 | 267,980,319 | 47,908,503 | 5.8 | 5.6 | 0.967 / 0.967 |
+| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12` | 7,322 | 1,082 | 446 | 266,479,147 | 248,113,182 | 30,487,052 | 8.7 | 8.1 | 0.989 / 0.989 |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` | 1,754 | 1,640 | 222 | 461,039,965 | 459,734,567 | 17,629,235 | 26.2 | 26.1 | 0.880 / 0.880 |
+| `324-fillet-over-hole-cut-by-overlong-cylinder#3` | 3,858 | 836 | 220 | 358,269,840 | 150,966,218 | 12,218,922 | 29.3 | 12.4 | 0.997 / 0.997 |
+| `3779-chamfer-all-spline-spans#3` | 10,804 | 10,804 | 240 | 1,021,885,152 | 1,022,368,830 | 31,112,474 | 32.8 | 32.9 | same mesh |
+| `every-block-cylinder-crease-concave-arc-r2#3` | 7,118 | 1,074 | 226 | 516,346,049 | 285,369,637 | 13,352,761 | 38.7 | 21.4 | 0.973 / 0.973 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 13,044 | 10,734 | 370 | 3,120,909,766 | 3,043,746,941 | 62,456,283 | 50.0 | 48.7 | 0.084 / 0.084 |
+| `1207-fillet-concave-arc-at-boss#3` | 10,900 | 916 | 190 | 1,269,782,816 | 449,692,621 | 16,369,759 | 77.6 | 27.5 | 0.967 / 0.967 |
+| `3779-fillet-all-spline-spans#3` | 39,874 | 39,794 | 518 | 7,341,130,832 | 7,340,774,020 | 53,031,853 | 138.4 | 138.4 | 0.482 / 0.482 |
+
+**Costs.** Instructions of one tessellate, best of 3, one core:
+
+| Bodies | Main | A | Change |
+|---|---|---|---|
+| 66 changed | 135,896,434,785 | 71,666,917,949 | -47.3% (median -51.8%) |
+| 448 unchanged | 1,122,579,727,060 | 1,122,440,882,682 | -0.01% (median +0.003%) |
+
+- One unchanged body is over 0.5%: `1113-chamfer-arc-top-edge-full-wall-height#3`, +5,341 of 677,316, at 0.05 times the pin. It pays for the tries at its knots, and none joins.
+- Two changed bodies cost more: `1080-fillet-sloped-basin-1-mm-rim-r4#3` (+3.7%, 8,068 to 1,668 triangles) and `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` (+3.8%, 8,064 to 1,664).
+
+Wall time of one tessellate, main and A alternately on one host, the least of 3 rounds of best of 5. The host was busy, so single bodies that did not change read from 0.49 to 2.03 of main; the instructions above are the figure to go by. 499 bodies: not the 9 refused, not the 5 that do not read, and not `1213-round-end-*`, left out for its length.
+
+| Bodies | Main, ms | A, ms | Change |
+|---|---|---|---|
+| 66 changed | 16,894 | 8,552 | -49.4% (median -42.6%) |
+| 433 unchanged | 106,084 | 100,672 | -5.1% (median 0.0%), noise |
+
+The three with the largest rise in ms, timed again on one pinned core (best of 25): `1080-fillet-sloped-basin-1-mm-rim-r4#3` 47.0 to 49.4 ms, in line with its instructions; `22186-free-caps-on-a-through-opening#0` (same mesh) 34.7 to 33.6; `3779-fillet-all-spline-spans#3` 956 to 1,008, with the same instructions to 0.005%.
+
+The difftest groups, instructions on one core. `t_mesh` and `t_slice` are the best of 3; the other two are one run each. All pass on both.
+
+| Group | Main | A | Change |
+|---|---|---|---|
+| `t_mesh` | 100,663,390,862 | 100,664,954,424 | +0.002% |
+| `t_slice` | 173,266,710,601 | 159,096,224,482 | -8.2% |
+| `t_blend_replay` | 365,292,619,480 | 365,292,622,425 | 0.000% |
+| `t_fillets` | 2,571,991,705,957 | 2,571,880,199,951 | -0.004% |
+
+**Checks.** fmt; clippy `-D warnings` on scx-tess, every target; nextest on scx-tess (107 passed); the four groups above; xtask lint.
+
+**Tests.** `edge.rs`: `a_segment_over_many_knots_holds_the_chord` (400 corners, three chords, sampled densely against the bound given, and an angle held over the corners), `a_real_corner_stays_a_sample`, `a_jump_of_rounding_is_charged`. The nine bodies' deviation is measured here and not yet a test in the tree: it comes with B, which changes all nine.
+
+**Left.** The five bodies A shrinks are still 5.6 to 27 times the pin's instructions and the other four 26 to 138: (2) and (3), step B.

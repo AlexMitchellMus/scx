@@ -23,7 +23,9 @@
 //! - **NURBS**: split at every distinct knot inside the interval; on each piece, enclosures
 //!   of `|C'|` and `|C''|` give `M1 ≥ |C'|`, `m1 ≤ |C'|` and `M2 ≥ |C''|`, and a chord over a
 //!   parameter step `s` deviates by at most `M2 s² / 8`. A piece is bisected while that
-//!   lowers its count.
+//!   lowers its count. Neighbours across a knot that need one segment each become one
+//!   while the knots' own jumps of `C'` leave it inside the bounds ([`across`]), so a curve
+//!   of many short spans is not sampled at each of its knots.
 //!
 //! **A face's need** is a longest segment `L_f = 0.8 sqrt(3) sqrt(c (2ρ − c))` (and
 //! `angle / κ_f` when a turning bound is set), `ρ = 1/κ_f` the face's least radius of
@@ -71,6 +73,10 @@ const GAIN: f64 = 0.95;
 /// A piece needing this many segments or fewer is not bisected: its enclosure spans a few
 /// segments, so a tighter one saves little and costs two more.
 const LEAF: f64 = 2.0;
+
+/// The sharpest corner at a knot, in radians, a segment may run across where the spec asks no
+/// angle: a sharper one is the curve's shape, and stays a sample however small its chord.
+const CORNER: f64 = 0.1;
 
 /// How many times a closed-form count is raised by one before its own check is a defect.
 const MAX_BUMPS: u32 = 4;
@@ -479,6 +485,8 @@ struct Piece {
     /// The bound on `|C''|` over the piece (a NURBS piece's), or on `C''` across a chord on
     /// it (an open conic's); unused for a circle or an ellipse.
     m2: f64,
+    /// The jumps of `C'` at the knots strictly inside, summed ([`Bound::kink`]).
+    kink: f64,
 }
 
 struct Plan {
@@ -504,6 +512,7 @@ fn line(edge: EdgeId, length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan
             hi,
             count,
             m2: 0.0,
+            kink: 0.0,
         }],
         chord: 0.0,
     })
@@ -552,6 +561,7 @@ fn conic(
             hi,
             count,
             m2: 0.0,
+            kink: 0.0,
         }],
         chord: sag(count),
     })
@@ -689,6 +699,7 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
             hi: q,
             count,
             m2,
+            kink: 0.0,
         });
     }
     // The edge's least: the widest piece takes what is short.
@@ -705,8 +716,9 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
 
 /// A NURBS curve over `[lo, hi]`: split at its interior knots; each knot span bisected
 /// while its derivative enclosures tighten, and the leaves merged back into runs while a run
-/// needs no more segments than its parts apart. A segment stays inside one knot span, where
-/// the curve is twice differentiable and the chord's `M2 s² / 8` holds.
+/// needs no more segments than its parts apart. Inside one knot span the curve is twice
+/// differentiable and the chord's `M2 s² / 8` holds; a segment runs over knots only where
+/// [`across`] proves it with their jumps.
 fn nurbs(
     edge: EdgeId,
     curve: &NurbsCurve<3>,
@@ -723,24 +735,29 @@ fn nurbs(
     }
     cuts.push(hi);
     let still = Still::of(curve);
-    let mut pieces: Vec<Piece> = Vec::new();
+    let mut runs: Vec<Bound> = Vec::new();
     for w in cuts.windows(2) {
         if let &[a, b] = w {
             let span = enclose(curve, still, a, b, budget)?;
-            for run in merge(grow(curve, still, span, need, 0, budget)?, need) {
-                let raw = run.raw(need);
-                if !raw.is_finite() {
-                    return Err(TessError::Unsupported(TessUnsupported::NoBound { edge }));
-                }
-                pieces.push(Piece {
-                    lo: run.lo,
-                    hi: run.hi,
-                    count: whole(edge, raw)?,
-                    m2: run.m2,
-                });
-            }
+            runs.extend(merge(grow(curve, still, span, need, 0, budget)?, need));
         }
     }
+    let mut pieces = across(curve, runs, need, budget)?
+        .into_iter()
+        .map(|run| {
+            let raw = run.raw(need);
+            if !raw.is_finite() {
+                return Err(TessError::Unsupported(TessUnsupported::NoBound { edge }));
+            }
+            Ok(Piece {
+                lo: run.lo,
+                hi: run.hi,
+                count: whole(edge, raw)?,
+                m2: run.m2,
+                kink: run.kink,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut total = pieces.iter().map(|p| p.count).sum::<u64>();
     while total < need.least {
         let widest = pieces
@@ -766,10 +783,20 @@ fn nurbs(
         .iter()
         .map(|p| {
             let s = (p.hi - p.lo) / p.count as f64;
-            p.m2 * s * s / 8.0
+            sag(p.m2, p.kink, s)
         })
         .fold(0.0, f64::max);
     Ok(Plan { pieces, chord })
+}
+
+/// The most a chord over a parameter step `h` leaves the curve, each way, where `|C''| <= m2`
+/// between knots and the jumps of `C'` at the knots inside add to `kink`. The gap `e` between
+/// the curve and the chord at the same parameter is zero at both ends and has
+/// `e'' = C'' + sum J_k delta(t - k)`, so `e(t) = -∫ G(t, s) C''(s) ds - sum G(t, k) J_k` for
+/// the Green's function `G >= 0` of the step, whose integral over `s` is at most `h² / 8` and
+/// whose value is at most `h / 4`. Every step inside a step it holds for is within it too.
+fn sag(m2: f64, kink: f64, h: f64) -> f64 {
+    m2 * h * h / 8.0 + 0.25 * h * kink
 }
 
 /// Enclosures of a NURBS curve's derivatives over `[lo, hi]`.
@@ -785,8 +812,13 @@ struct Bound {
     m2: f64,
     /// A bound on the angle between any two of the curve's tangents over the interval, where
     /// `least_speed` is 0: from a [`Still`] end's cone ([`fan`]), else infinite. Indivisible:
-    /// it bounds a segment's turn only by the whole interval's.
+    /// it bounds a segment's turn only by the whole interval's. Over knots ([`across`]) it is
+    /// the sum of the parts' turns and the corners between them.
     turn: f64,
+    /// The sum of `|C'(k+) - C'(k-)|` over the knots `k` strictly inside, 0 for none. A run
+    /// with any is one segment or has no count: the sum bounds the whole run's jumps, not a
+    /// part's share.
+    kink: f64,
 }
 
 impl Bound {
@@ -799,6 +831,13 @@ impl Bound {
             return f64::INFINITY;
         }
         let h = self.hi - self.lo;
+        if self.kink > 0.0 {
+            let most = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+            let one = sag(m2, self.kink, h) <= need.chord
+                && h * m1 <= most
+                && need.angle.is_none_or(|a| self.turn <= a);
+            return if one { 1.0 } else { f64::INFINITY };
+        }
         // A tangent turns by at most `|C''| / |C'|` per unit of parameter; where the speed
         // may vanish, the whole interval turns by at most `turn`, so any one segment does.
         let turn = |limit: f64| {
@@ -826,7 +865,9 @@ impl Bound {
     /// The most the tangent turns over the whole interval: `h M2 / m1` where the speed is
     /// bounded away from zero, else [`Self::turn`].
     fn whole_turn(&self) -> f64 {
-        if self.m2 == 0.0 {
+        if self.kink > 0.0 {
+            self.turn
+        } else if self.m2 == 0.0 {
             0.0
         } else if self.least_speed > 0.0 {
             (self.hi - self.lo) * self.m2 / self.least_speed
@@ -852,6 +893,7 @@ impl Bound {
             least_speed: self.least_speed.min(o.least_speed),
             m2: self.m2.max(o.m2),
             turn,
+            kink: 0.0,
         }
     }
 }
@@ -938,6 +980,7 @@ fn enclose(
         least_speed,
         m2: nan_to_inf(bend.hi),
         turn,
+        kink: 0.0,
     })
 }
 
@@ -987,6 +1030,74 @@ fn merge(leaves: Vec<Bound>, need: &Need) -> Vec<Bound> {
         }
     }
     runs
+}
+
+/// Runs of neighbouring knot spans joined, left to right, while the joined run is one segment
+/// inside every bound ([`sag`]): only runs of one segment each are tried, so a curve bent
+/// enough to need more inside its spans keeps the samples it had.
+fn across(
+    curve: &NurbsCurve<3>,
+    runs: Vec<Bound>,
+    need: &Need,
+    budget: &mut Budget,
+) -> Result<Vec<Bound>, TessError> {
+    let mut out: Vec<Bound> = Vec::with_capacity(runs.len());
+    for next in runs {
+        if let Some(run) = out.last_mut()
+            && run.raw(need) <= 1.0
+            && next.raw(need) <= 1.0
+            && let Some(joined) = over_knot(curve, *run, next, need, budget)?
+        {
+            *run = joined;
+        } else {
+            out.push(next);
+        }
+    }
+    Ok(out)
+}
+
+/// `a` and the next run `b` as one segment across the parameter they share, or `None` where
+/// the bounds do not hold it. The jump of `C'` there is the largest the enclosures of its two
+/// one-sided values allow, so a jump that is zero only to rounding is charged its rounding,
+/// and the corner is at most `asin(|J| / |C'|)` (the far tangent's line passes `|J|` or less
+/// from the near tangent's tip).
+fn over_knot(
+    curve: &NurbsCurve<3>,
+    a: Bound,
+    b: Bound,
+    need: &Need,
+    budget: &mut Budget,
+) -> Result<Option<Bound>, TessError> {
+    let most = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+    let (h, m1, m2) = (b.hi - a.lo, a.m1.max(b.m1), a.m2.max(b.m2));
+    // what the jump can only add to
+    if sag(m2, a.kink + b.kink, h) > need.chord || h * m1 > most {
+        return Ok(None);
+    }
+    budget.charge(2)?;
+    let k = Ivl::from(b.lo);
+    let side = |s| {
+        let (_, [[x, y, z]]) = curve.jet_over::<Ivl, 1>(k, s);
+        scx_num::vector3d::Vec3::new(x, y, z)
+    };
+    let (below, above) = (side(Approach::Below), side(Approach::Above));
+    let jump = (above - below).norm().hi;
+    let speed = below.norm().lo.max(above.norm().lo);
+    let corner = if jump < speed {
+        asin(round_up(jump / speed).min(1.0)) * ROUNDING
+    } else {
+        f64::INFINITY
+    };
+    if corner > need.angle.unwrap_or(CORNER) {
+        return Ok(None);
+    }
+    let joined = Bound {
+        // a jump of exactly zero still marks the run as one over a knot
+        kink: round_up(a.kink + b.kink + jump).max(f64::MIN_POSITIVE),
+        turn: a.whole_turn() + b.whole_turn() + corner,
+        ..a.join(b)
+    };
+    Ok((joined.raw(need) <= 1.0).then_some(joined))
 }
 
 #[cfg(test)]
@@ -1234,6 +1345,90 @@ mod tests {
             assert!(s.params().contains(&0.4));
             assert!(s.params().windows(2).all(|w| w[0] < w[1]));
         }
+    }
+
+    /// The polyline through `p`, each leg one unit of parameter.
+    fn legs(p: Vec<[f64; 3]>) -> Curve {
+        let n = p.len() - 1;
+        let mut k: Vec<f64> = (0..=n).map(|i| i as f64).collect();
+        k.insert(0, 0.0);
+        k.push(n as f64);
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(1, k).unwrap(), p, None).unwrap(),
+        ))
+    }
+
+    /// The knots a segment runs over, as the corners the polyline turns at, may be many: the
+    /// chord holds by dense sampling with each corner a sample of it, and the count is the
+    /// arc's, not the knots' (row PF728).
+    #[test]
+    fn a_segment_over_many_knots_holds_the_chord() {
+        let (r, n) = (10.0, 400);
+        let on = |i: i32| {
+            let (s, c) = scx_num::fmath::sin_cos(2.0 * f64::from(i) / f64::from(n));
+            [r * c, r * s, 0.0]
+        };
+        let curve = legs((0..=n).map(on).collect());
+        for c in [1e-3, 0.01, 0.1] {
+            let s = run(&curve, 0.0, f64::from(n), &need(c, 2)).unwrap();
+            assert!(s.chord().mm() <= c);
+            let gap = sampled_gap(&curve, 0.0, f64::from(n), &s, 840);
+            assert!(gap <= s.chord().mm() * (1.0 + 1e-9), "c {c}: {gap}");
+            // an arc's own count, and the room the corners' sum leaves (a factor sqrt 2)
+            let arc = 2.0 / sqrt(8.0 * c / r);
+            assert!(s.segments() as f64 <= 1.6 * arc + 2.0, "{}", s.segments());
+        }
+        // an angle a segment may turn by is held over the corners too
+        let turn = Need {
+            angle: Some(0.021),
+            ..need(1.0, 2)
+        };
+        let s = run(&curve, 0.0, f64::from(n), &turn).unwrap();
+        let mut ts = vec![0.0];
+        ts.extend_from_slice(s.params());
+        ts.push(f64::from(n));
+        // k legs turn at k - 1 corners of 0.005 each
+        assert!(
+            ts.windows(2).all(|w| w[1] - w[0] <= 5.0),
+            "{:?}",
+            s.params()
+        );
+    }
+
+    /// A corner sharper than [`CORNER`], or than the angle asked, is a sample at any chord.
+    #[test]
+    fn a_real_corner_stays_a_sample() {
+        let bent = |turn: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(turn);
+            legs(vec![
+                [0.0; 3],
+                [1e-3, 0.0, 0.0],
+                [1e-3 * (1.0 + c), 1e-3 * s, 0.0],
+            ])
+        };
+        let at = |turn: f64, angle: Option<f64>| {
+            let need = Need {
+                angle,
+                ..need(1.0, 1)
+            };
+            run(&bent(turn), 0.0, 2.0, &need).unwrap().params().to_vec()
+        };
+        assert_eq!(at(0.11, None), [1.0]);
+        assert_eq!(at(3.0, None), [1.0]);
+        assert!(at(0.09, None).is_empty());
+        assert_eq!(at(0.09, Some(0.08)), [1.0]);
+        assert!(at(0.11, Some(0.12)).is_empty());
+    }
+
+    /// Two legs on one line whose difference is zero only to rounding: the knot goes, and its
+    /// jump is charged what the enclosures of the two derivatives leave open, not zero.
+    #[test]
+    fn a_jump_of_rounding_is_charged() {
+        let line = legs(vec![[0.0; 3], [0.1, 0.7, -0.3], [0.2, 1.4, -0.6]]);
+        let s = run(&line, 0.0, 2.0, &need(1e-3, 1)).unwrap();
+        assert!(s.params().is_empty());
+        let chord = s.chord().mm();
+        assert!(chord > 0.0 && chord < 1e-14, "{chord:e}");
     }
 
     /// A closed cubic: a hexagon of control points, the first repeated as the last, so the
