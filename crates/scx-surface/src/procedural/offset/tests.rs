@@ -730,3 +730,45 @@ fn a_net_is_cut_at_the_joints_of_its_base() {
         .fold(f64::INFINITY, f64::min);
     assert!(least >= 1.0 / 16.0, "a span of {least}");
 }
+
+/// A base continued past an end has a knot there of its degree's multiplicity, with the same
+/// polynomial on both sides: no joint, so the net has no knot on the old edge, where the
+/// sections with the face's neighbours run. The step of the arc's own inner knot is a joint.
+#[test]
+fn a_continued_end_of_the_base_is_no_joint() {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    // A half cylinder in two quarter arcs, 0 <= v <= 2.
+    let arc = [
+        ([1.0, 0.0], 1.0),
+        ([1.0, 1.0], w),
+        ([0.0, 1.0], 1.0),
+        ([-1.0, 1.0], w),
+        ([-1.0, 0.0], 1.0),
+    ];
+    let points = arc
+        .iter()
+        .flat_map(|&([x, y], _)| [[x, y, 0.0], [x, y, 2.0]])
+        .collect();
+    let weights = arc.iter().flat_map(|&(_, w)| [w, w]).collect();
+    let base = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap(),
+        Net::new(5, 2, points).unwrap(),
+        Some(Net::new(5, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let over = Extent2d::from_bounds(-0.5, -0.5, 2.5, 2.5).unwrap();
+    let wide = crate::extend::extend(&Surface::Nurbs(std::sync::Arc::new(base)), over)
+        .unwrap()
+        .surface;
+    let Surface::Nurbs(n) = &wide else {
+        panic!("a net is continued as a net");
+    };
+    assert_eq!(n.knot_vector(ParamAxis::V).multiplicity(2.0), 1);
+    assert_eq!(n.knot_vector(ParamAxis::U).multiplicity(2.0), 2);
+    assert_eq!(joints(&wide, ParamAxis::U, over.x_interval()), vec![1.0]);
+    assert_eq!(
+        joints(&wide, ParamAxis::V, over.y_interval()),
+        Vec::<f64>::new()
+    );
+}

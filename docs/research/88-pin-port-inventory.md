@@ -8956,7 +8956,7 @@ Builder PF44, branch `pf44`. The shell rows of research 80 PM1-5-c and PM1-5-e1:
 
 **#23953 built** (`scx-offset` `thin.rs`, the pin's `consumed.rs` `hull`/`within_width` and `thin_features.rs` `thin_on_a_planar_foot`). The thin-feature certificate now takes NURBS faces. A face on a NURBS surface with positive weights lies in the hull of its control net restricted to the face's uv box (`NurbsSurface::restrict`), and in the union of the pieces' hulls when the box is cut 2, 4 or 8 ways along each parameter. Its edges lie on it, so an edge of a kind not read directly is covered by the face. The box is cut finer until a direction shows the feature no wider than twice the wall plus the resolution. The footprint's edge chords, laid in the base plane, and the direction square to each, join the slab directions (at most 64). Before any cut, the feature's own edge ends bound its width from below: where they are wider than the wall along every direction, it is refused at once (the flaring neck), so a wide feature costs no more than on main. Exact: every point of the feature lies in the hulls, and nothing is sampled. The pin's world-axis directions are not added; the base frame's axes, the plane normals and the chords cover both pin cases. Tests: the thin lofted neck (4 x 4 square to a circle r 2, 16 high) on a cylinder r 20 and on a block, shelled 2.4, both stay solid to 1e-9 of `64 pi (2 + sqrt2) / 3` plus the body less its void. The neck flaring out to a 12 x 12 square (one loft through three sections; scx-boolean refuses the union of two lofts with `Unsupported(Nurbs)`) is refused.
 
-**#23785.** The SSI half was already in scx: the cylinder just inside the ball at its seam is cut from it (two offsets, 1e-4 and 2e-4 inside, to their closed forms). Only the test was ported. The shell of the cut ball with that hole refuses `TopologyChanges` on its sphere face: this is the known Not built case "topology changes on curved faces (the pin's cut ball)". Open, PF611.
+**#23785.** The SSI half was already in scx: the cylinder just inside the ball at its seam is cut from it (two offsets, 1e-4 and 2e-4 inside, to their closed forms). Only the test was ported. The shell of the cut ball with that hole refuses `TopologyChanges` on its sphere face: this is the known Not built case "topology changes on curved faces (the pin's cut ball)". Open, PF611. (Built 12-03, see PF611 as built.)
 
 **#23976.** The pin's second class (the notch wall's seam beside the wall's end) already builds in scx at every angle tested (seam 0.6131: 0, 90, 135, 150, 280; seam 0: 120, 240). The first class (the outer seam 6.9 to 11.9 degrees from the notch's middle: seam 0.6131 at 25 and 45, seam 0 at 10 and 350) refuses `Local(Defect(Pcurves(Winds)))`. The pin's retry turns the seams clear of the rim's features. In scx that is a `Region::Band` of the face's edges that neither are its seam nor reach its seam's vertices: `seam_room` places it, half a turn round. But `scx_brep::seam::turn_seam` refuses to turn a seam whose rim is several edges (`SeamShape`, research 80 SE1a Open). The retry was drafted, could never turn a notched face, and was taken out so that it adds no cost. Open, PF610: it needs `turn_seam` to split the rim at the new seam, then the retry in `seams.rs`/`shell.rs`. (Built 12-03, see PF610 as built: the seam's end slides along its rim's two arcs, so no split is needed.)
 
@@ -10865,3 +10865,280 @@ Test binaries of scx-surface and scx-boolean, new tests skipped, best of 3, meas
 **Open.** PF700: the cost of 968 at 60 and 90 degrees, after PF524.
 
 **Checks.** fmt; clippy on the workspace, all targets; nextest on scx-surface and scx-boolean (1321 passed); the whole difftest (579 passed); xtask lint; pin-ledger.
+## PF611 as built (12-03)
+
+Builder PF611, branch `pf611`, on main with PF761. The pin's #23785, second half (PF44's Open): the closed shell of a ball r 1200 cut flat at z = 720, with a blind hole r 115 that runs 1e-4 inside its rim, wall 120. The hole's side, grown by the wall, crosses the sphere, moved in, which it did not meet: a change of topology on a curved face. `scx-offset` `terms.rs` already read such a body as a union of terms of its faces' sides when they were planes, cylinders or cones; it now has a sphere side. No new route and no raised tolerance.
+
+**Built.**
+
+- **Sphere side.** The inside or the outside of a ball, moved by the wall like the others. An inside ball whose radius the wall takes whole makes its term empty, never a ball of the absolute radius.
+- **Pole edges.** An edge is skipped only when it is collapsed and every fin is a sphere face's. A cone's apex keeps its handling.
+- **No concave join.** With a sphere in the body it is read as one term (a hole right through a cut ball). Every other such body returns where it did.
+- **Seams.** In the solids compared with the body, a round side has its face's own frame, so both curves are parted at the same points. With foreign seams the Boolean meets a vertex inside a traced edge, and `EdgeFoot::certified` refuses that (PF764). Only bodies with a sphere use it. The cavity's solids keep the standard frames.
+- **Open face.** Cause of the open-top refusal: the open plane's side was dropped from the cavity, so the cavity held the whole moved ball, pole and all. The union of its two terms then fails in the Boolean with `Defect(Build)`, which `FaceFace::after_feet` reports as `Unsupported(Nurbs)` (PF763). With a sphere in the body the open plane is moved out by the wall instead. The body lies inside that plane, so the cavity is the same within the body, and the Boolean never sees the far pole.
+
+**What proves the reading.** Each kept term `T` is inside the body (`T - body` has no face), and the kept terms cover it (`body - union of T` has no face). Both are results of the Boolean, not comparisons of volume; their margin is the Boolean's own coincidence zone, and nothing is added to it. Before them, points of the body's boundary (vertices and edge middles, each past its accuracy and twice the resolution) can drop a term or give up the reading. They never accept one. Close case: a narrow hole that ends in a wider ball leaves a column of material no term holds, 3e-9 of the body and 3e-10 at the two gaps tried (1e-2 and 1e-3). The points refuse it; with no points to try the Boolean refuses it too, with 3 faces left (1.3e-5 and 1.4e-6 mm3). The test holds both.
+
+**Tests.** `tests/shell_cut_ball.rs`, each against slices or closed forms to 1e-9, checked Solid, and the same twice over:
+
+- a hole just inside the rim at five pairs of seams, one with the sphere's seam in the crossing;
+- a hole crossing the rim on one side, at three seams, one in the crossing;
+- a hole right through, at three seams;
+- the cut ball open at its top;
+- a spherical pocket beside a wall;
+- two holes; two joined balls, each keeping a void.
+
+Unit tests in `terms.rs`: a dome's radius 1e-9 above, equal to and below the wall; every term empty; the sliver. The pin's test in `pin_fix_pf44.rs` (1989793649.4459616) is no longer ignored. The pin's kernel case `shell/19692-shell-closed-cut-sphere-hole-by-rim` was not run itself.
+
+**Outcomes that changed from refused to built.** `ec3_matrix` cell `shell cut ball with a hole near the rim`, `REFUSED TopologyChanges` to `BODY` (the same body is held to its volume in `a_hole_right_through_just_inside_the_rim`). `ec1_probe` `closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius`: walls 4.9 and 4.0 under a dome r 5 were asserted refused. They now build to the closed form, the plate's cavity and a ball of radius 5 less the wall. A probe with a horizontal hole in a cut ball's side also builds, and agrees with a separate integration to 1e-12.
+
+**Cost.** `instructions:u`, test profile, one core, the operation alone (the run less the run that only makes the body). Main is ccc3c6b2e, the branch one commit on it.
+
+| Case | Main | Branch | |
+|---|---|---|---|
+| the pin's cut ball, r 1200 | 2.358M, refused | 29.29G | built; the pin's op 75.1G (its release build), 0.39x; without PF761 414.00G (measured on the earlier base) |
+| two holes beside the rim | 1.985G, refused | 11.993G | built |
+| two joined balls, wall 3.9 | 6.482M, refused | 77.232M | built |
+| a horizontal hole from the side | 3.092G, refused | 27.311G | built |
+| **the sliver** | 9.447M, refused | 9.671M | **refused as before, +0.224M (+2.4%), over the 0.5% bar** |
+| dome, wall fills (`WallTooThin`) | 0.907M | 0.905M | same refusal |
+| a ball with a boss r 2 on its axis, wall 2 (`WallTooThin`) | 37.168M | 37.161M | same refusal |
+| the same boss 4 off the axis, wall 2.5 (`WallTooThin`) | 74.092M | 74.092M | same refusal |
+| a ball bitten by a ball r 4, wall 3 (`CrossesPole`) | 7.836M | 7.834M | same refusal |
+
+Thirteen bodies that build on both (ten with a sphere, three without) are within 0.13% but one: `ball_wall_fills`, about 20k on main, read +928 instructions here and +2140 and -162 in two earlier runs. Repeated readings of unchanged cases differ by several thousand, so that is the method's noise. `t_offset_replay` (release): 141.147G on main, 141.158G on the branch, +0.007%.
+
+The sliver stands for the refusals that cannot be decided earlier: a sphere body whose offset is refused, with a concave join, whose terms leave a vertex or an edge's middle uncovered. It pays for the convexity reads and the points. A sphere body whose points pass and whose certificate then fails pays for the Booleans as well; none was found in the suite, so that cost is not measured. For a ruling.
+
+**Checks.** fmt; clippy `-p scx-offset --all-targets -D warnings`; nextest scx-offset (308 passed, 23 skipped); difftest `t_offset_replay` passes (same build as its cost); xtask lint passed. No error type, setter or out-param added; no Owed tag.
+
+## PF711 as built (12-03)
+
+Two blends whose rails cross on a face they share, away from any vertex, built a wrong body. They are now refused.
+
+**Cause.** `touch::meetings` took a crossing for a touch. `touch_knots` split both rails at one new vertex there, and the body was written with faces that run through each other. The room check (`room.rs`) does not see it: it skips face pairs that share a vertex, and the split had given them one.
+
+**Did LP1-NG7 cause it?** For one case of the 14. `touch.rs` came with LP1-NG7, so the 14 were run on main just before it (a5e6474d2): 13 already built wrong there, and chamfers of 2 on two hole rims 9.5 apart were refused there (`blend_breaks_through`). LP1-NG7 turned that refusal into a wrong body. Why the room check let the other 13 through before is read from its code, not measured.
+
+**Built.** scx-blend `touch.rs`: a pair of rails that comes within the split's own reach (`4 tol + bound`, about 4e-5 mm) is judged before it is split. `crosses` reads the signed offset of one rail across the other in the support, at every sample near it, at the least offset between samples, and at the last point of each stretch that still has a foot on the other rail. Rails that lie further than the reach on both sides cross: `InsertError::BandsCross { edges, face, at }`, `blend_bands_cross`, a refusal. Nothing is written before it.
+
+- **The whole overlap, not one meeting.** `meet` takes one meeting per pair, and [3,9,3] on two edges of a cube crosses twice, so the one meeting settles nothing and is not used. The sign change is looked for along every stretch.
+- **Both ways.** Each rail is judged across the other. A rail that ends just past a slanted one shows it only at its own end.
+- **Sizes that scale** go on to `refit` and come back as `blend_too_large` with the largest size that builds. Laws keep `blend_bands_cross`.
+- **Rails that share an end (PF785, PF760).** PF760 drops a pair whose nearest samples are an end of both, which would hide a crossing further in. `returns` still has such a pair judged where the rails close up again past the end, or leave it nearly along each other. This is tested on rails only: no body was found that reaches it. Laws that meet at a corner and a two-arc leaf are refused at the corner, and a dumbbell of cubics by `plan_trace`, on main too. The touch half of PF785 stays open.
+
+**Moved.** The 14 wrong bodies are refused; each clear partner still builds.
+
+| body | wrong on main, refused now | exact fit / found | builds |
+|---|---|---|---|
+| two hole rims of 3, rounds 2 | 9.99 apart | 1.995 / 1.994975 | 10.1, 12 |
+| the same | 9.5 apart | 1.75 / 1.74998 | |
+| the same, chamfers 2 | 9.5 apart | 1.75 / 1.74998 | 10.1 |
+| boss of 3 by an edge, rounds 2 | 6.99 from the edge | 1.995 / 1.994975 | 7.1, 8 |
+| the same | 6 from the edge | 1.5 / 1.49998 | |
+| the same, chamfers 2 | 6 from the edge | 1.5 / 1.49998 | 7.1 |
+| the same, round 2 and law [1, 8/3, 1] on the edge | 6 from the edge | `blend_bands_cross` | 7.1 |
+| cube of 10, law [3, m, 3] on two edges | m 7.001, 7.1, 9 | `blend_bands_cross` | m 6.9, 6.999 |
+| the same, chords | m 9 | `blend_bands_cross` | m 6.9 |
+| cube of 10, law [3, 9, 3] and a round | 4.5 | `blend_bands_cross` | 3.5 |
+| face tapering 14 to 6, laws [2, m, 2] | m 10 | `blend_bands_cross` | m 5 |
+| cylinder of 10, laws [1, m, 1] | m 10 | `blend_bands_cross` | m 4, 6, 8 |
+
+Three refusals of laws changed name, from `blend_trim` to `blend_bands_cross`.
+
+**Either side of the touch**, in reaches of 4e-5 mm. Rounds 2 on two hole rims, rounds 2 on a boss and an edge, laws on two edges of a cube; each built body removes what its blends remove alone.
+
+| reaches clear | main | branch |
+|---|---|---|
+| -5, -2, -1 | all three build | all three refused |
+| -0.5, 0 | all three build | the same |
+| +0.5 | hole rims refused `blend_too_large`, the others build | the same |
+| +1, +2, +5 | all three build | the same |
+
+The volume cannot tell a wrong body here: faces that run through each other count the overlap twice, so it reads what the blends remove alone (the boss with the law reads the same at 6 and at 7.1). Nor do the checks (PF776). So between -1 and +1 a built body is right only to the reach, within which the two rails are one vertex. At -0.5 the touch is put at one of the two crossings: PF575, open.
+
+**Tests.** `scx-blend/tests/bands_cross.rs` (13): the 14 cases with their clear partners, against closed forms where there is one; the sweep; the pin's tests below. Two unit tests of rails in `touch.rs`: `rails_that_share_an_end_cross_where_they_meet_again_inside`, `a_rail_that_ends_past_another_crosses_it`.
+
+| pin test | |
+|---|---|
+| WR-542, hole rims far apart, hole rims whose bands overlap | ported |
+| #1073, the post's upright edges | ported |
+| #18178 `chamfers_crossing_at_a_ring_corner_...` | ported; **0.8 builds right where the pin refuses**: 18732.785533399707 against 18732.785533399714 by hand |
+| #871 `overlapping_rounds_are_refused_...` | ported; **r 1 builds right where the pin refuses**: 3839.9128042871203 against 3839.9128042871193 |
+| #21417, both tests of a narrow land | ported; a land as good as parallel is refused by `blend_breaks_through`, `blend_corner` or `blend_unrolled`, without the pin's fit, as on main. At skew 1 the fit is now given (0.49845, exactly 0.498466) |
+| #18563 rails crossing past their edges' ends on a sphere | covered by `pin_move_pm1_3cbd.rs` |
+| #24996 rounds either side of a notch | covered by `pin_fixes_ng11.rs` |
+| #16729 a round ending at a crease | not ported: scx refuses its first round alone (`blend_unrolled`, BL16), on main too |
+| #21749, both tests of a tab corner | not ported: scx refuses the outline alone at r 1.4 (`blend_too_large`, fits 0.358), on main too |
+
+The two bodies scx builds and the pin refuses go through the crease trim, not this check, and build the same on main. The last two rows are parity gaps, in the test gaps list.
+
+**Cost.** User instructions on one pinned core, main 2df113ac7 against the branch at a24789f4b. Main ccc3c6b2e was merged after that; the branch's own patch to the crates is the same on both. The op alone, in millions (pin: the pin's op on the same body):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| hole rims, r 2, 12 apart | 7.535 | 7.535 | 309.728 |
+| hole rims, r 2, 10.1 apart | 9.372 | 9.372 | 309.738 |
+| hole rims, chamfers 2, 10.1 apart | 9.283 | 9.283 | 211.525 |
+| boss and edge, r 2, 8 | 5.498 | 5.497 | 118.621 |
+| boss and edge, r 2, 7.1 | 5.505 | 5.503 | 118.705 |
+| boss and edge, chamfers 2, 7.1 | 62.929 | 62.928 | 77.490 |
+| two laws to 6.9 | 881.586 | 881.377 | 6544.641 |
+| two chord laws to 6.9 | 158.249 | 158.142 | 882.505 |
+| chamfers 4.9 on the cube | 111.562 | 111.559 | 49.449 |
+| two laws to 7.1 | 894.159, wrong | 780.229, refused | 3727.880, refused |
+| two laws crossing twice | 1912.681, wrong | 876.359, refused | 258808.689, refused |
+| hole rims, r 2, 9.5 apart | 9.906, wrong | 101.788, refused | 7136.614, refused |
+| hole rims, chamfers 2, 9.5 apart | 9.792, wrong | 150.431, refused | 7099.571, refused |
+| boss and edge, r 2, 6 | 5.799, wrong | 43.282, refused | 3440.383, refused |
+| chamfers 6 on the cube | 2117.993, refused | 2117.950, refused | 28.227, refused |
+
+The nine cases that build are flat or cheaper. The constant-size refusals cost 7 to 15 times main's wrong build, because `refit` searches for the size that fits; they are about 2% of the pin's refusal or less. The two chamfer pairs on the cube cost 2.3 and 75 times the pin's, on main as here.
+
+Over the corpora no case changed status. blend_replay (295 cases) is +0.003% in total and +0.30% at worst. Fillets (332) are +0.005% in total, and +0.446% at worst among the 157 cases above 200M. Below that, 92 fillet cases read more than 0.5% higher, up to 2.44%, which is at most about 1M each. That figure subtracts the harness's own start, which reads 0.6M lower in the branch's binary; before subtracting, the two worst cases I reran are +0.2M and +0.4M. I did not trace that remainder to a function. The op alone on one edge (rim, hole, boss and straight edge, rounds and chamfers) is flat, from −0.08% to 0.00%, so it isn't the new check. The booleans, which don't call it, show the same spread (21 cases over 0.5%, up to 2.49%). The scx-blend tests without the new ones are −0.010%.
+
+**Ledger.** `geometry_bands_clear_other_rails`, `refuse_overlapping_bands` and the rows around them said "replaced" by the room check; they now name `scx_blend::touch::meetings`, four as ported and four as replaced. `band_pairs_sampled` stays unmapped. The `round_room` rows stay partial, for PF776.
+
+**Open.** PF776: no check tests a face's loops against each other or themselves; `contract` passes 12 of the 14 wrong bodies and is undecided on two, and `Scope::Full` calls the boss with chamfers at 6 clean. PF575 and the touch half of PF785, above.
+
+**Checks.** On the merge with main ccc3c6b2e: scx-blend's tests, clippy (scx-blend, scx-difftest, scx-record), `fillets_corpus_progress`, `blend_replay_progress`, fmt, `cargo xtask lint` and `pin-ledger --check`.
+
+### PF805 as built (2026-12-03)
+
+**What was wrong.** A rim-rounded cylinder (r 20, 60 high, round 2) with one notch 4 wide, its side drafted 0.5 degrees, gave no answer in 100 s. The op itself had built the right solid. The time went into `scx_check::faces_cross`, which the offset gate runs on the result.
+
+The notch's side plane and the round share the edge the Boolean traced. The check traces the pair again and gets the same curve, then cuts away the part that follows the shared edge. That test was all or nothing: every one of the edge's 9 samples had to lie on the new branch. The edge starts tangent to the side of the plane's box. The tracer's rim strip there is 3.3e-9 wide, which stops the branch 1.2e-4 short of the edge's end, so the end sample missed and nothing was cut. The whole branch was then searched against its own edge.
+
+**What changed**, all in `crates/scx-check/src/cross.rs`:
+
+- (a) When a traced branch does not follow the edge whole, `unshared` asks again over the part both cover (`covered`), and cuts only the branch's span beside that part. What the branch does past either end is still searched, however short. A branch end's foot on the edge is accepted within the allowance less the branch's claim, so nothing is added to today's allowance. The span's own samples must also lie within that of the edge.
+- (b) `beside` asks its distance against the allowance less the item's claim, which the caller adds back. Before, an answer just inside the allowance settled nothing once the claim was added.
+- (c) `beside` asks once where both faces' nearest edge is the same one.
+
+Closed-form intersection curves go through the old test only.
+
+**A defect found on the way.** The first version of (a) lost three crossings that main finds. For a circle or a line, the foot on a part of the curve came back as the foot on the whole curve, so the branch past the edge's end was cut too. Its notch results were right all the same, since that edge is a NURBS curve. `foot_near` now keeps to the part, and the three crossings are tests.
+
+**Still sampled.** Both tests take 9 evenly spaced samples, an eighth of the part apart: 5 mm on a 40 mm part. Nothing between them is bounded. A crossing that leaves the edge and returns between two neighbours is missed, on main too (PF806). Both faces hold the edge, so that takes an edge which is itself off the faces' intersection: off a surface, or on two faces at a small angle, within its accuracy of both and that accuracy over the angle to one side.
+
+**Tests.** `crates/scx-check/tests/faces_cross_shared.rs`, a plane and a cylinder that share an arc with its end tangent to the plane's box, both as NURBS images:
+
+| case | main | branch |
+|---|---|---|
+| crossing from 0.5 rad past the arc's end, 0.4 rad long | found, work 5,666 | found, work 1,478 |
+| crossing from 0.2 rad past it, 0.7 rad long | found, work 375 | found, work 739 |
+| crossing from 2e-3 mm past it, 4e-3 mm long | found, work 27,549 | found, work 675 |
+| no crossing | clean, work 132 | clean, work 132 |
+
+The last row guards against a false finding. It does not show the fix, since it costs the same on main; the two drafts do.
+
+`crates/scx-offset/tests/draft_rounded_rim.rs`, 0.5 degrees, to 1e-9 relative against the section's closed form integrated by Simpson's rule:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| one notch (9 faces) | no answer in 100 s | -8.5e-11, 0.77G instructions | refuses (`EdgeVanishes`) |
+| two notches a quarter turn apart (13 faces) | no answer in 160 s | -1.7e-10, 1.91G instructions | refuses (`Unsound`, its own check) |
+
+**Cost.** User instructions on one pinned core, main 70e3eaa12 against the branch.
+
+| corpus | cases | total |
+|---|---|---|
+| fillets | 332 | -0.007% |
+| booleans | 353 | -0.001% |
+| blend_replay | 295 | -0.002% |
+| offset_replay | whole group | -0.001% |
+| t_local | whole group | +0.003% |
+| defeature_replay | whole group | +0.012% |
+
+No case changed status. No case above 200M rose by more than 0.2%. 27 booleans of 20 to 85M read more than 0.5% higher, by up to 1.1M or 2.5%. I reran 24 of them, best of 3, and all 24 still did. I counted two of them with callgrind, the first (+0.76M) and the largest (+1.14M). No solidcorex function's count changed in either; the difference is in the harness's `malloc` and path sorting. I did not count the other 25.
+
+**PF513.** (b) and (c) do not help it, and neither does (a). PF508's unfinished branch, merged onto this one, offsets an elliptic cylinder (5 by 3, 10 high) inward by 1. That test, two runs of the op and one more check, passes and costs 178.78G instructions with main's `cross.rs` and the same with this one (+0.001%). Its other two tests stop earlier, at the round join's convexity (PF514), and were not run. The pairs there are tangent along a seam, so PF513 still needs its band beside a shared smooth edge.
+
+**Open.** PF806, above. PF807: `bounds` leaves out every edge whose uses are all on one face. That is meant for seams, but it also drops a sheet's free edges, so the depth it reports for a crossing near one is too large: 1.32 where the truth is 0.40 in the first test. The crossing is still found. The tests hold only the upper bound to the truth for this reason.
+
+**Checks.** scx-check, scx-offset and scx-local: 667 of 668 pass. The one failure, scx-local's `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius`, refuses in the section of a moved face, which does not call this check, and main's own gate fails on it too. The fillets, booleans, blend_replay, offset_replay, t_local and defeature_replay groups, clippy on scx-check and scx-offset, fmt, `cargo xtask lint` and `pin-ledger --check` pass.
+
+## PF728 as built, step A (12-03)
+
+Builder PF728, branch `pf728`, the first of two steps: the boundary. Step B (creases inside a face) follows PF725's second part, which rewrites the same functions; step C (an anisotropic lattice) is on hold.
+
+**The four causes**, from the nine bodies PF725 left over 1.5 times the pin. (1) A spline edge got at least one segment per knot span, however small the span's sag. (2) A spline face gets a crease at every knot line of its net, so its lattice is never coarser than the net. (3) The second partials are enclosed loosely over long cells. (4) The lattice is isotropic, sized by the worse direction. Step A is (1).
+
+**A** (`edge.rs` `across`, `over_knot`, `sag`). Neighbouring knot spans that need one segment each become one segment while a bound holds over the knots between them. Between a curve and its chord over a parameter step `h`, the gap `e` is zero at both ends and `e'' = C'' + sum J_k delta(t - k)`, `J_k` the jump of `C'` at knot `k`. So `e(t) = -(integral of G(t, s) C''(s) ds) - sum G(t, k) J_k`, with `G >= 0` the Green's function of the step, whose integral is at most `h^2 / 8` and whose value is at most `h / 4`, for any number of knots:
+
+`|e| <= M2 h^2 / 8 + (h / 4) sum |J_k|`
+
+- `M2` is the largest of the enclosures of `|C''|` over the spans of the run.
+- Each `|J_k|` is the most the enclosures of the two one-sided derivatives allow, so a jump that is zero only to rounding is charged its rounding.
+- The run's chord is reported with this bound, and the length and the angle asked are held as before. No tolerance changed.
+- A corner sharper than 0.1 rad (`CORNER`), or than the angle asked, stays a sample at any chord: it is the curve's shape.
+- Both faces of an edge still read one list of samples.
+
+**Meshes.** The 514 bodies of PF725's corpora, each at a chord of 0.5% of its box diagonal, before and after:
+
+| | Main | A |
+|---|---|---|
+| bodies with another mesh | | 66 |
+| of them with more triangles | | 0 |
+| ok / wrong mesh / refused / do not read | 483 / 17 / 9 / 5 | the same bodies in each |
+| triangles, all bodies that mesh | 2,524,852 | 2,186,444 |
+
+**True deviation**, over the 66 changed meshes. 2,001 points of every edge's curve are measured to its polyline, and seven points of each triangle (all triangles up to 6,000 a face, then evenly spaced ones) to the surface:
+
+| Over the chord asked | Main | A |
+|---|---|---|
+| edges, largest | 0.997 | 0.997 |
+| triangles, largest | 0.997 | 0.997 |
+| bodies over 1 | 0 | 0 |
+| folds, all 66 (five bodies, wrong on both) | 9,599 | 9,549 |
+| bodies with more folds, or more of any other violation | | 0 |
+
+The largest rise on one body is `report-round-inside-corner-ending-on-coves#13`: its edges go from 0.022 to 0.489 of the chord.
+
+**The nine bodies.** A leaves five of them with a fifth to a twelfth of their triangles. The other four wait for B: their triangles come from the creases.
+
+| Body | Triangles, main | A | Pin | Instructions, main | A | Pin | Main over pin | A over pin | Deviation over chord, main / A |
+|---|---|---|---|---|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-and-boss-arc-together#3` | 7,334 | 608 | 272 | 275,924,680 | 267,980,319 | 47,908,503 | 5.8 | 5.6 | 0.967 / 0.967 |
+| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12` | 7,322 | 1,082 | 446 | 266,479,147 | 248,113,182 | 30,487,052 | 8.7 | 8.1 | 0.989 / 0.989 |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` | 1,754 | 1,640 | 222 | 461,039,965 | 459,734,567 | 17,629,235 | 26.2 | 26.1 | 0.880 / 0.880 |
+| `324-fillet-over-hole-cut-by-overlong-cylinder#3` | 3,858 | 836 | 220 | 358,269,840 | 150,966,218 | 12,218,922 | 29.3 | 12.4 | 0.997 / 0.997 |
+| `3779-chamfer-all-spline-spans#3` | 10,804 | 10,804 | 240 | 1,021,885,152 | 1,022,368,830 | 31,112,474 | 32.8 | 32.9 | same mesh |
+| `every-block-cylinder-crease-concave-arc-r2#3` | 7,118 | 1,074 | 226 | 516,346,049 | 285,369,637 | 13,352,761 | 38.7 | 21.4 | 0.973 / 0.973 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 13,044 | 10,734 | 370 | 3,120,909,766 | 3,043,746,941 | 62,456,283 | 50.0 | 48.7 | 0.084 / 0.084 |
+| `1207-fillet-concave-arc-at-boss#3` | 10,900 | 916 | 190 | 1,269,782,816 | 449,692,621 | 16,369,759 | 77.6 | 27.5 | 0.967 / 0.967 |
+| `3779-fillet-all-spline-spans#3` | 39,874 | 39,794 | 518 | 7,341,130,832 | 7,340,774,020 | 53,031,853 | 138.4 | 138.4 | 0.482 / 0.482 |
+
+**Costs.** Instructions of one tessellate, best of 3, one core:
+
+| Bodies | Main | A | Change |
+|---|---|---|---|
+| 66 changed | 135,896,434,785 | 71,666,917,949 | -47.3% (median -51.8%) |
+| 448 unchanged | 1,122,579,727,060 | 1,122,440,882,682 | -0.01% (median +0.003%) |
+
+- One unchanged body is over 0.5%: `1113-chamfer-arc-top-edge-full-wall-height#3`, +5,341 of 677,316, at 0.05 times the pin. It pays for the tries at its knots, and none joins.
+- Two changed bodies cost more: `1080-fillet-sloped-basin-1-mm-rim-r4#3` (+3.7%, 8,068 to 1,668 triangles) and `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` (+3.8%, 8,064 to 1,664).
+
+Wall time of one tessellate, main and A alternately on one host, the least of 3 rounds of best of 5. The host was busy, so single bodies that did not change read from 0.49 to 2.03 of main; the instructions above are the figure to go by. 499 bodies: not the 9 refused, not the 5 that do not read, and not `1213-round-end-*`, left out for its length.
+
+| Bodies | Main, ms | A, ms | Change |
+|---|---|---|---|
+| 66 changed | 16,894 | 8,552 | -49.4% (median -42.6%) |
+| 433 unchanged | 106,084 | 100,672 | -5.1% (median 0.0%), noise |
+
+The three with the largest rise in ms, timed again on one pinned core (best of 25): `1080-fillet-sloped-basin-1-mm-rim-r4#3` 47.0 to 49.4 ms, in line with its instructions; `22186-free-caps-on-a-through-opening#0` (same mesh) 34.7 to 33.6; `3779-fillet-all-spline-spans#3` 956 to 1,008, with the same instructions to 0.005%.
+
+The difftest groups, instructions on one core. `t_mesh` and `t_slice` are the best of 3; the other two are one run each. All pass on both.
+
+| Group | Main | A | Change |
+|---|---|---|---|
+| `t_mesh` | 100,663,390,862 | 100,664,954,424 | +0.002% |
+| `t_slice` | 173,266,710,601 | 159,096,224,482 | -8.2% |
+| `t_blend_replay` | 365,292,619,480 | 365,292,622,425 | 0.000% |
+| `t_fillets` | 2,571,991,705,957 | 2,571,880,199,951 | -0.004% |
+
+**Checks.** fmt; clippy `-D warnings` on scx-tess, every target; nextest on scx-tess (107 passed); the four groups above; xtask lint.
+
+**Tests.** `edge.rs`: `a_segment_over_many_knots_holds_the_chord` (400 corners, three chords, sampled densely against the bound given, and an angle held over the corners), `a_real_corner_stays_a_sample`, `a_jump_of_rounding_is_charged`. The nine bodies' deviation is measured here and not yet a test in the tree: it comes with B, which changes all nine.
+
+**Left.** The five bodies A shrinks are still 5.6 to 27 times the pin's instructions and the other four 26 to 138: (2) and (3), step B.
