@@ -593,6 +593,10 @@ impl Unstationed {
 }
 
 impl Screw {
+    /// The most spans a screw's turn is cut into: one that needs more is
+    /// [`ProceduralError::TooFine`].
+    pub const MAX_SPANS: usize = MAX_SPANS;
+
     /// The screw about the line through `origin` along `axis`, rising `pitch` per whole turn
     /// (`theta` right handed about `axis`), over `turn` (radians), with the radial law
     /// `law`; its stations cut the turn into spans of at most `pi / 4`, the law's angles
@@ -605,7 +609,7 @@ impl Screw {
     /// zero axis, [`ProceduralError::ZeroPitch`] for no pitch and no law (that is a
     /// [`super::Revolution`]), [`ProceduralError::Range`] for a turn that is a single value
     /// or not finite, [`ProceduralError::Law`] for a law direction not square to the axis;
-    /// [`ProceduralError::TooFine`] (`Exhausted`) past [`MAX_SPANS`] spans.
+    /// [`ProceduralError::TooFine`] (`Exhausted`) past [`Screw::MAX_SPANS`] spans.
     pub fn new(
         origin: Point3,
         axis: Vec3,

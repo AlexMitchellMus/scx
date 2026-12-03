@@ -1,0 +1,884 @@
+// Written for solidcorex. Apache-2.0.
+//! [`Stack`]: a region's boundary arranged against copies of the region moved along y by
+//! whole steps, the plan a coil whose turns meet is built from (research 88 `PF656`; the
+//! pin's `sweep/screw/overlap.rs`, solidcore #24205).
+//!
+//! A stack is copies `lo..=hi` of one region, copy `k` moved by `k step`. Its boundary has
+//! the same shape wherever the same copies are near, so the arrangement is held once, modulo
+//! the step: a [strand](Stack::sides) is a piece of the boundary between cuts, placed at
+//! `q step` for any whole `q`, and its ends are points placed the same way. For each strand
+//! the arrangement knows which copies hold the area on its left and on its right, so whether
+//! a stack covers either side is a count.
+//!
+//! The cuts are the certified [`crossings`](crate::crossings) the region Boolean makes, one
+//! copy at a time, with curves within the resolution of touching taken as one point of both.
+
+use core::ops::RangeInclusive;
+use std::collections::BTreeMap;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+
+use crate::boolean::{
+    Bbox, Geo, Kept, Pair, Touches, Vertices, Vtx, cut_pairs, dist, near_pairs, place_along, trace,
+    turn,
+};
+use crate::winding::{signed_area, winding};
+use crate::{Atom, Place, Region, RegionBooleanError, Segment, Which};
+
+/// A point of a [`Stack`]: one of its [`points`](Stack::points), moved by `step` steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StackCorner {
+    /// The index in [`Stack::points`].
+    pub point: usize,
+    /// The whole steps it is moved by.
+    pub step: i64,
+}
+
+/// A strand of a [`Stack`] placed and directed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Directed {
+    /// The strand.
+    pub strand: usize,
+    /// The whole steps it is moved by.
+    pub step: i64,
+    /// Whether it runs from its start to its end.
+    pub forward: bool,
+}
+
+/// A copy of the region and the segment of it a strand lies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StackSource {
+    /// The copy.
+    pub copy: i64,
+    /// The loop: 0 the outer one, `1 + k` hole `k`.
+    pub in_loop: usize,
+    /// The segment, as the region holds the loop.
+    pub segment: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Strand {
+    geo: Geo,
+    from: StackCorner,
+    to: StackCorner,
+    /// The copies it is on the boundary of, as it is placed at step 0, each with whether
+    /// the copy's own boundary runs the same way (its area is on the left).
+    on: Vec<(StackSource, bool)>,
+    /// For copies `-span..=span`, the running counts of those with area on its left and on
+    /// its right, and of those undecided: entry `i` counts the first `i` copies.
+    counts: Vec<[u32; 3]>,
+}
+
+/// A region's boundary arranged against its copies moved along y by whole steps (module
+/// docs).
+#[derive(Debug, Clone)]
+pub struct Stack {
+    step: f64,
+    span: i64,
+    points: Vec<Point2>,
+    strands: Vec<Strand>,
+}
+
+/// The points of the boundary modulo the step: the first met of each is its place, and the
+/// lookup holds them moved into `[0, step)`.
+struct Points {
+    step: f64,
+    folded: Vertices,
+    places: Vec<Point2>,
+}
+
+impl Points {
+    fn of(&mut self, p: Point2) -> StackCorner {
+        let high = self.step.abs();
+        let y = p.y.rem_euclid(high);
+        let near = [0.0, high, -high]
+            .into_iter()
+            .find_map(|d| self.folded.find(Point2::new(p.x, y + d)));
+        let id = near.map_or_else(|| self.folded.of(Point2::new(p.x, y)).id, |v| v.id);
+        if id == self.places.len() {
+            self.places.push(p);
+        }
+        let at = self.places.get(id).map_or(p.y, |r| r.y);
+        StackCorner {
+            point: id,
+            step: ((p.y - at) / self.step).round() as i64,
+        }
+    }
+}
+
+/// A piece of one segment between two cuts.
+struct Piece {
+    segment: usize,
+    geo: Geo,
+    from: StackCorner,
+    to: StackCorner,
+}
+
+fn moved(p: Point2, dy: f64) -> Point2 {
+    Point2::new(p.x, p.y + dy)
+}
+
+fn moved_geo(geo: Geo, dy: f64) -> Geo {
+    match geo {
+        Geo::Line => geo,
+        Geo::Arc { c, r, ccw } => Geo::Arc {
+            c: moved(c, dy),
+            r,
+            ccw,
+        },
+    }
+}
+
+fn moved_segment(s: &Segment, dy: f64) -> Segment {
+    match *s {
+        Segment::Line { start, end } => Segment::line(moved(start, dy), moved(end, dy)),
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => Segment::arc(moved(centre, dy), moved(start, dy), moved(end, dy), sense),
+        Segment::Circle {
+            centre,
+            radius,
+            sense,
+        } => Segment::circle(moved(centre, dy), radius, sense),
+        other => other,
+    }
+}
+
+/// The middle of the piece of `geo` from `a` to `b`: a whole circle's, where they are one.
+fn middle(geo: Geo, a: Point2, b: Point2) -> Point2 {
+    match geo {
+        Geo::Line => Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y)),
+        Geo::Arc { c, r, ccw } => {
+            let half = if ccw {
+                0.5 * turn(c, a, b)
+            } else {
+                -0.5 * turn(c, b, a)
+            };
+            let at = fmath::atan2(a.y - c.y, a.x - c.x) + half;
+            Point2::new(c.x + r * fmath::cos(at), c.y + r * fmath::sin(at))
+        }
+    }
+}
+
+/// The atoms of `segments` moved along y by `dy`, each tagged with its segment's index.
+fn atoms_of(segments: &[(usize, usize, Segment)], dy: f64, which: Which) -> Vec<Atom> {
+    segments
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, _, s))| Atom::split(moved_segment(s, dy), which, i))
+        .collect()
+}
+
+/// Where each segment is cut by the region's copies up to `met` steps away: the meets with
+/// the copies above, and those moved back down to the copy's own segment.
+fn meets(
+    segments: &[(usize, usize, Segment)],
+    atoms: &[Atom],
+    step: f64,
+    met: i64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<Point2>>, RegionBooleanError> {
+    let mut out = vec![Vec::new(); segments.len()];
+    for m in 1..=met {
+        let dy = m as f64 * step;
+        let mut both = atoms.to_vec();
+        both.extend(atoms_of(segments, dy, Which::B));
+        let mut pairs = near_pairs(&both, res.zone().mm());
+        pairs.retain(|&(i, j)| i < atoms.len() && j >= atoms.len());
+        budget
+            .charge(pairs.len() as u64)
+            .map_err(RegionBooleanError::Exhausted)?;
+        let found = cut_pairs(
+            &both,
+            &pairs,
+            res,
+            Touches::Decided,
+            &|_, _| None,
+            budget,
+            stop,
+        )?;
+        for (i, at) in found.at {
+            let Some(atom) = both.get(i) else { continue };
+            let back = if i < atoms.len() { 0.0 } else { -dy };
+            if let Some(list) = out.get_mut(atom.index()) {
+                list.extend(at.into_iter().map(|p| moved(p, back)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Cuts segment `i` at `cuts` into `pieces`. A circle starts at its first cut, or with none
+/// at its own start.
+fn cut_segment(
+    i: usize,
+    s: &Segment,
+    ends: Option<[StackCorner; 2]>,
+    cuts: &[Point2],
+    points: &mut Points,
+    pieces: &mut Vec<Piece>,
+) {
+    let geo = match *s {
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => Geo::Arc {
+            c: centre,
+            r: 0.5 * (dist(centre, start) + dist(centre, end)),
+            ccw: sense == Sense::Forward,
+        },
+        Segment::Circle {
+            centre,
+            radius,
+            sense,
+        } => Geo::Arc {
+            c: centre,
+            r: radius,
+            ccw: sense == Sense::Forward,
+        },
+        _ => Geo::Line,
+    };
+    let (first, last, a, b) = if let Some([from, to]) = ends {
+        (from, to, s.start(), s.end())
+    } else {
+        let at = cuts.first().copied().unwrap_or_else(|| match *s {
+            Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
+            _ => s.start(),
+        });
+        let c = points.of(at);
+        (c, c, at, at)
+    };
+    let mut mids: Vec<(f64, StackCorner)> = cuts
+        .iter()
+        .map(|&p| (place_along(geo, a, b, p), points.of(p)))
+        .filter(|(_, c)| *c != first && *c != last)
+        .collect();
+    mids.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    let mut chain = vec![first];
+    for (_, c) in mids {
+        if chain.last() != Some(&c) {
+            chain.push(c);
+        }
+    }
+    // A whole circle ends where it starts; any other piece with one end is a point.
+    if chain.last() != Some(&last) || ends.is_none() {
+        chain.push(last);
+    }
+    for w in chain.windows(2) {
+        if let [from, to] = *w {
+            pieces.push(Piece {
+                segment: i,
+                geo,
+                from,
+                to,
+            });
+        }
+    }
+}
+
+impl Stack {
+    /// Arranges `region` against its copies moved by up to `copies` steps of `step` either
+    /// way; `None` where none of them comes within the resolution of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`boolean`](crate::boolean()):
+    /// - [`RegionBooleanError::GeneralCurve`] for a region with an ellipse arc or a cubic.
+    /// - [`RegionBooleanError::Undecided`] and [`RegionBooleanError::TouchAtResolution`]
+    ///   where a meet is not settled within the resolution, or where the step is not more
+    ///   than a few resolutions.
+    /// - [`RegionBooleanError::Exhausted`] and [`RegionBooleanError::Stopped`].
+    pub fn new(
+        region: &Region,
+        step: f64,
+        copies: u32,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, RegionBooleanError> {
+        let res = region.resolution();
+        let zone = res.zone().mm();
+        let segments: Vec<(usize, usize, Segment)> = core::iter::once(region.outer())
+            .chain(region.holes())
+            .enumerate()
+            .flat_map(|(l, lp)| {
+                let each = lp.segments().iter().enumerate();
+                each.map(move |(i, s)| (l, i, *s))
+            })
+            .collect();
+        if segments.iter().any(|(_, _, s)| s.is_general()) {
+            return Err(RegionBooleanError::GeneralCurve);
+        }
+        // Points of one copy more than the resolution apart stay so modulo the step.
+        if !(step.is_finite() && step.abs() > 8.0 * zone) {
+            return Err(RegionBooleanError::Undecided);
+        }
+        let atoms: Vec<Atom> = atoms_of(&segments, 0.0, Which::A);
+        let Some(bbox) = atoms.iter().map(Atom::bbox).reduce(|a, b| a.join(&b)) else {
+            return Ok(None);
+        };
+        let reach = ((bbox.hi.y - bbox.lo.y + zone) / step.abs()).floor() as i64;
+        let met = reach.min(i64::from(copies));
+        if met < 1 {
+            return Ok(None);
+        }
+        let cuts = meets(&segments, &atoms, step, met, res, budget, stop)?;
+        let mut points = Points {
+            step,
+            folded: Vertices::new(zone),
+            places: Vec::new(),
+        };
+        let ends: Vec<Option<[StackCorner; 2]>> = segments
+            .iter()
+            .map(|(_, _, s)| match s {
+                Segment::Circle { .. } => None,
+                _ => Some([points.of(s.start()), points.of(s.end())]),
+            })
+            .collect();
+        let apart =
+            cuts.iter().all(Vec::is_empty) && ends.iter().flatten().flatten().all(|c| c.step == 0);
+        if apart {
+            return Ok(None);
+        }
+        let mut pieces = Vec::new();
+        for (i, ((_, _, s), ends)) in segments.iter().zip(&ends).enumerate() {
+            let cuts = cuts.get(i).map_or(&[][..], Vec::as_slice);
+            cut_segment(i, s, *ends, cuts, &mut points, &mut pieces);
+        }
+        let mut stack = Self {
+            step,
+            // A strand on two copies is placed by one of them, so the copies it is asked
+            // about lie up to twice as far from it.
+            span: reach.min(2 * met),
+            points: points.places,
+            strands: Vec::new(),
+        };
+        stack.group(&segments, &pieces, zone);
+        stack.count(region, &bbox, segments.len() as u64, budget, stop)?;
+        Ok(Some(stack))
+    }
+
+    /// Groups the pieces that coincide modulo the step into strands.
+    fn group(&mut self, segments: &[(usize, usize, Segment)], pieces: &[Piece], zone: f64) {
+        // By the two ends in the lesser order, the first at step 0: the strands between them,
+        // each with its middle there, its first piece's step, and whether that ran this way.
+        type Near = Vec<(usize, Point2, i64, bool)>;
+        let mut by_ends: BTreeMap<(usize, usize, i64), Near> = BTreeMap::new();
+        for p in pieces {
+            let rise = p.to.step - p.from.step;
+            let (ahead, back) = (
+                (p.from.point, p.to.point, rise),
+                (p.to.point, p.from.point, -rise),
+            );
+            let forward = ahead <= back;
+            let (key, base) = if forward {
+                (ahead, p.from.step)
+            } else {
+                (back, p.to.step)
+            };
+            let m = middle(p.geo, self.at(p.from), self.at(p.to));
+            let m = moved(m, -(base as f64) * self.step);
+            let (in_loop, segment) = segments.get(p.segment).map_or((0, 0), |&(l, i, _)| (l, i));
+            let near = by_ends.entry(key).or_default();
+            if let Some(&(s, _, first, along)) = near.iter().find(|n| dist(n.1, m) <= zone) {
+                let source = StackSource {
+                    copy: first - base,
+                    in_loop,
+                    segment,
+                };
+                if let Some(strand) = self.strands.get_mut(s) {
+                    strand.on.push((source, along == forward));
+                }
+                continue;
+            }
+            near.push((self.strands.len(), m, base, forward));
+            self.strands.push(Strand {
+                geo: p.geo,
+                from: p.from,
+                to: p.to,
+                on: vec![(
+                    StackSource {
+                        copy: 0,
+                        in_loop,
+                        segment,
+                    },
+                    true,
+                )],
+                counts: Vec::new(),
+            });
+        }
+        for strand in &mut self.strands {
+            strand.on.sort_unstable();
+        }
+    }
+
+    /// Counts, for each strand, the copies holding the area beside it.
+    fn count(
+        &mut self,
+        region: &Region,
+        bbox: &Bbox,
+        segments: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), RegionBooleanError> {
+        let zone = region.resolution().zone().mm();
+        let mut all = Vec::with_capacity(self.strands.len());
+        for strand in &self.strands {
+            stop.check().map_err(|_| RegionBooleanError::Stopped)?;
+            let m = middle(strand.geo, self.at(strand.from), self.at(strand.to));
+            let mut sum = [0_u32; 3];
+            let mut counts = vec![sum];
+            for copy in -self.span..=self.span {
+                let own = strand.on.iter().find(|(s, _)| s.copy == copy);
+                let p = moved(m, -(copy as f64) * self.step);
+                let beside = if let Some(&(_, same)) = own {
+                    [same, !same, false]
+                } else if bbox.misses(p, zone) {
+                    [false; 3]
+                } else {
+                    budget
+                        .charge(segments)
+                        .map_err(RegionBooleanError::Exhausted)?;
+                    match region.classify(p) {
+                        Ok(Place::Inside) => [true, true, false],
+                        Ok(Place::Outside) => [false; 3],
+                        _ => [false, false, true],
+                    }
+                };
+                for (n, b) in sum.iter_mut().zip(beside) {
+                    *n += u32::from(b);
+                }
+                counts.push(sum);
+            }
+            all.push(counts);
+        }
+        for (strand, counts) in self.strands.iter_mut().zip(all) {
+            strand.counts = counts;
+        }
+        Ok(())
+    }
+
+    /// The points, each where it was first met. [`Self::at`] places a corner.
+    #[must_use]
+    pub fn points(&self) -> &[Point2] {
+        &self.points
+    }
+
+    /// Where `corner` is.
+    #[must_use]
+    pub fn at(&self, corner: StackCorner) -> Point2 {
+        self.points
+            .get(corner.point)
+            .map_or(Point2::new(0.0, 0.0), |&p| {
+                moved(p, corner.step as f64 * self.step)
+            })
+    }
+
+    /// The strands on the boundary of some copy among `copies`, each at the steps where it
+    /// is, as it runs from its start.
+    pub fn strands(&self, copies: RangeInclusive<i64>) -> impl Iterator<Item = Directed> + '_ {
+        let (lo, hi) = (*copies.start(), *copies.end());
+        self.strands.iter().enumerate().flat_map(move |(i, s)| {
+            let first = s.on.first().map_or(0, |(o, _)| o.copy);
+            let last = s.on.last().map_or(0, |(o, _)| o.copy);
+            (lo - last..=hi - first)
+                .filter(move |q| s.on.iter().any(|(o, _)| (lo..=hi).contains(&(o.copy + q))))
+                .map(move |step| Directed {
+                    strand: i,
+                    step,
+                    forward: true,
+                })
+        })
+    }
+
+    /// Whether the stack of `copies` covers the left and the right of `d`, which is on the
+    /// boundary of a copy no further from any of them than the arrangement met.
+    ///
+    /// # Errors
+    ///
+    /// [`RegionBooleanError::Undecided`] where a copy's boundary is within the resolution of
+    /// the strand's middle, but is not the strand.
+    pub fn sides(
+        &self,
+        d: Directed,
+        copies: RangeInclusive<i64>,
+    ) -> Result<[bool; 2], RegionBooleanError> {
+        let strand = self
+            .strands
+            .get(d.strand)
+            .ok_or(RegionBooleanError::Defect)?;
+        let lo = (copies.start() - d.step).max(-self.span);
+        let hi = (copies.end() - d.step).min(self.span);
+        if lo > hi {
+            return Ok([false; 2]);
+        }
+        let upto = |shift: i64| {
+            usize::try_from(shift + self.span)
+                .ok()
+                .and_then(|i| strand.counts.get(i))
+                .ok_or(RegionBooleanError::Defect)
+        };
+        let (a, b) = (upto(lo)?, upto(hi + 1)?);
+        if a[2] != b[2] {
+            return Err(RegionBooleanError::Undecided);
+        }
+        let (left, right) = (a[0] != b[0], a[1] != b[1]);
+        Ok(if d.forward {
+            [left, right]
+        } else {
+            [right, left]
+        })
+    }
+
+    /// The lowest copy among `copies` whose boundary `d` is on, and the segment of it.
+    #[must_use]
+    pub fn source(&self, d: Directed, copies: RangeInclusive<i64>) -> Option<StackSource> {
+        let on = &self.strands.get(d.strand)?.on;
+        on.iter()
+            .map(|&(s, _)| StackSource {
+                copy: s.copy + d.step,
+                ..s
+            })
+            .find(|s| copies.contains(&s.copy))
+    }
+
+    /// Where `d` starts and ends.
+    #[must_use]
+    pub fn ends(&self, d: Directed) -> Option<[StackCorner; 2]> {
+        let s = self.strands.get(d.strand)?;
+        let moved = |c: StackCorner| StackCorner {
+            point: c.point,
+            step: c.step + d.step,
+        };
+        let (a, b) = (moved(s.from), moved(s.to));
+        Some(if d.forward { [a, b] } else { [b, a] })
+    }
+
+    /// The curve of `d`, its ends exactly where [`Self::at`] places [`Self::ends`]; a whole
+    /// circle is an arc from its start to itself.
+    #[must_use]
+    pub fn segment(&self, d: Directed) -> Option<Segment> {
+        let s = self.strands.get(d.strand)?;
+        let [from, to] = self.ends(d)?;
+        let (a, b) = (self.at(from), self.at(to));
+        Some(match moved_geo(s.geo, d.step as f64 * self.step) {
+            Geo::Line => Segment::line(a, b),
+            Geo::Arc { c, ccw, .. } => {
+                let sense = if ccw == d.forward {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                Segment::arc(c, a, b, sense)
+            }
+        })
+    }
+
+    /// The boundary `edges` of some area, each with the area on its left, as the area's
+    /// pieces: for each its outer loop, then its holes.
+    ///
+    /// # Errors
+    ///
+    /// [`RegionBooleanError::Defect`] where the edges do not close, and
+    /// [`RegionBooleanError::Undecided`] where a hole's piece is not settled.
+    pub fn outlines(
+        &self,
+        edges: &[Directed],
+    ) -> Result<Vec<Vec<Vec<Directed>>>, RegionBooleanError> {
+        let mut ids: BTreeMap<StackCorner, usize> = BTreeMap::new();
+        let mut vertex = |c: StackCorner| {
+            let next = ids.len();
+            Vtx {
+                id: *ids.entry(c).or_insert(next),
+                at: self.at(c),
+            }
+        };
+        let mut kept = Vec::with_capacity(edges.len());
+        for (i, &d) in edges.iter().enumerate() {
+            let ([from, to], Some(s)) = (
+                self.ends(d).ok_or(RegionBooleanError::Defect)?,
+                self.strands.get(d.strand),
+            ) else {
+                return Err(RegionBooleanError::Defect);
+            };
+            let geo = match moved_geo(s.geo, d.step as f64 * self.step) {
+                Geo::Arc { c, r, ccw } => Geo::Arc {
+                    c,
+                    r,
+                    ccw: ccw == d.forward,
+                },
+                Geo::Line => Geo::Line,
+            };
+            kept.push(Kept {
+                from: vertex(from),
+                to: vertex(to),
+                geo,
+                // The edge's own index, to read the traced loops back.
+                faces: Pair {
+                    a: vec![i],
+                    b: Vec::new(),
+                },
+            });
+        }
+        let mut outer: Vec<(Vec<Vec<Directed>>, Vec<Segment>)> = Vec::new();
+        let mut holes = Vec::new();
+        for lp in trace(&kept, Touches::Decided, &|_, _| None)? {
+            let run: Vec<Directed> = lp
+                .iter()
+                .filter_map(|k| k.faces.a.first().and_then(|&i| edges.get(i)).copied())
+                .collect();
+            let curves: Vec<Segment> = run
+                .iter()
+                .filter_map(|&d| self.segment(d))
+                .map(|s| match s {
+                    Segment::Arc {
+                        centre,
+                        start,
+                        end,
+                        sense,
+                    } if start == end => Segment::circle(centre, dist(centre, start), sense),
+                    other => other,
+                })
+                .collect();
+            if signed_area(&curves).0 > 0.0 {
+                outer.push((vec![run], curves));
+            } else {
+                holes.push((run, curves));
+            }
+        }
+        for (run, curves) in holes {
+            // Every point of a hole is inside its piece; its first edge's middle is clear of
+            // every other loop.
+            let within = |o: &[Segment]| -> Result<bool, RegionBooleanError> {
+                let p = curves
+                    .first()
+                    .map(|s| s.point_at(0.5))
+                    .ok_or(RegionBooleanError::Defect)?;
+                winding(o, p)
+                    .map(|w| w != 0)
+                    .ok_or(RegionBooleanError::Undecided)
+            };
+            let mut home = None;
+            for (i, (_, o)) in outer.iter().enumerate() {
+                if within(o)? {
+                    home = Some(i);
+                    break;
+                }
+            }
+            home.and_then(|i| outer.get_mut(i))
+                .ok_or(RegionBooleanError::Defect)?
+                .0
+                .push(run);
+        }
+        Ok(outer.into_iter().map(|(loops, _)| loops).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use super::*;
+    fn res() -> Resolution {
+        Resolution::DEFAULT
+    }
+
+    /// The region with corners `(z, r)`, as the pin's tests give them: `x` the radius.
+    fn polygon(zr: &[(f64, f64)]) -> Region {
+        let p: Vec<Point2> = zr.iter().map(|&(z, r)| Point2::new(r, z)).collect();
+        let n = p.len();
+        of((0..n)
+            .map(|i| Segment::line(p[i], p[(i + 1) % n]))
+            .collect())
+    }
+
+    fn of(segments: Vec<Segment>) -> Region {
+        Region::new(segments, Vec::new(), res()).unwrap()
+    }
+
+    fn disc(r: f64, radius: f64) -> Region {
+        of(vec![Segment::circle(
+            Point2::new(r, 0.0),
+            radius,
+            Sense::Forward,
+        )])
+    }
+
+    fn arrange(r: &Region, step: f64, copies: u32) -> Result<Option<Stack>, RegionBooleanError> {
+        Stack::new(r, step, copies, &mut Budget::unlimited(), &Stop::new())
+    }
+
+    /// The boundary of the stack of `copies`, its area on the left.
+    fn boundary(s: &Stack, copies: RangeInclusive<i64>) -> Vec<Directed> {
+        s.strands(copies.clone())
+            .filter_map(|d| match s.sides(d, copies.clone()).unwrap() {
+                [true, false] => Some(d),
+                [false, true] => Some(Directed {
+                    forward: false,
+                    ..d
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn area(s: &Stack, copies: RangeInclusive<i64>) -> (usize, f64) {
+        let pieces = s.outlines(&boundary(s, copies)).unwrap();
+        let sum = pieces
+            .iter()
+            .flatten()
+            .map(|l| {
+                let c: Vec<Segment> = l.iter().map(|&d| s.segment(d).unwrap()).collect();
+                signed_area(&c).0
+            })
+            .sum();
+        (pieces.len(), sum)
+    }
+
+    fn assert_near(a: f64, b: f64) {
+        assert!((a - b).abs() <= 1e-9 * (1.0 + b.abs()), "{a} is not {b}");
+    }
+
+    /// The pin's `the_issues_trapezoid_is_arranged_against_its_neighbours`.
+    #[test]
+    fn a_trapezoid_wider_than_the_step_is_cut_by_its_neighbours() {
+        let r = polygon(&[(-1.3, 8.0), (-0.7, 8.0), (-0.15, 6.0), (-1.85, 6.0)]);
+        let s = arrange(&r, 1.6, 8).unwrap().unwrap();
+        // Four corners and one crossing modulo the step.
+        assert_eq!(s.points().len(), 5);
+        let cut = 3.4 / 0.55;
+        assert_eq!(
+            s.points()
+                .iter()
+                .filter(|p| (p.x - cut).abs() < 1e-9)
+                .count(),
+            1
+        );
+        // The flanks in two, the root in three: the root's cuts are its ends' copies.
+        assert_eq!(s.strands.iter().filter(|s| s.on.len() == 2).count(), 1);
+        let one = 2.0 * 0.5 * (0.6 + 1.7);
+        let overlap = 0.5 * 0.1 * (cut - 6.0);
+        for n in 1..=8_i64 {
+            let (pieces, a) = area(&s, 0..=n - 1);
+            assert_eq!(pieces, 1);
+            assert_near(a, n as f64 * one - (n - 1) as f64 * overlap);
+        }
+    }
+
+    /// The pin's `a_section_narrower_than_the_pitch_has_no_arrangement`.
+    #[test]
+    fn a_region_no_copy_reaches_has_no_stack() {
+        let r = polygon(&[(-1.3, 8.0), (-0.7, 8.0), (-0.2875, 6.5), (-1.7125, 6.5)]);
+        assert!(arrange(&r, 1.6, 8).unwrap().is_none());
+        // Nor one taller than the step whose copies pass it by.
+        let l = polygon(&[(0.0, 5.0), (3.0, 7.0), (3.2, 7.0), (0.2, 5.0)]);
+        assert!(arrange(&l, 1.0, 8).unwrap().is_none());
+        // Nor one with no other copy.
+        let sq = polygon(&[(0.0, 5.0), (3.0, 5.0), (3.0, 6.0), (0.0, 6.0)]);
+        assert!(arrange(&sq, 1.0, 0).unwrap().is_none());
+    }
+
+    /// The pin's `a_square_one_pitch_wide_meets_its_neighbour_flank_to_flank` and
+    /// `flanks_within_tolerance_of_a_neighbouring_turn_are_arranged`.
+    #[test]
+    fn a_square_one_step_high_meets_its_neighbour_flank_to_flank() {
+        for w in [1.0, 1.0 - 0.5 * res().zone().mm()] {
+            let r = polygon(&[(0.0, 5.0), (w, 5.0), (w, 6.0), (0.0, 6.0)]);
+            for step in [1.0, -1.0] {
+                let s = arrange(&r, step, 3).unwrap().unwrap();
+                assert_eq!(s.points().len(), 2);
+                // The two flanks are one strand, of opposed copies.
+                let both: Vec<_> = s.strands.iter().filter(|s| s.on.len() == 2).collect();
+                assert_eq!(both.len(), 1);
+                assert_ne!(both[0].on[0].1, both[0].on[1].1);
+                let (pieces, a) = area(&s, 0..=2);
+                assert_eq!(pieces, 1);
+                assert!((a - 3.0).abs() < 1e-5);
+            }
+        }
+    }
+
+    /// The pin's `a_notch_end_cap_keeps_the_wall_that_the_exposed_rule_gives_the_stretch_to`:
+    /// a notch a copy's own wall bounds.
+    #[test]
+    fn a_notch_is_filled_by_the_next_copies() {
+        let r = polygon(&[
+            (0.0, 5.0),
+            (3.0, 5.0),
+            (3.0, 8.0),
+            (2.5, 8.0),
+            (2.5, 7.0),
+            (1.0, 7.0),
+            (1.0, 8.0),
+            (0.0, 8.0),
+        ]);
+        let s = arrange(&r, 1.0, 3).unwrap().unwrap();
+        // Copy 0 has z in [0, 1] and [2.5, 3] above 7; copy 1 adds [1, 2], [3.5, 4]; copy 2
+        // [2, 3], [4.5, 5].
+        let (pieces, a) = area(&s, 0..=1);
+        assert_eq!(pieces, 1);
+        assert_near(a, 4.0 * 2.0 + 2.0 + 1.0);
+        let (pieces, a) = area(&s, 0..=2);
+        assert_eq!(pieces, 1);
+        assert_near(a, 5.0 * 2.0 + 3.0 + 1.0);
+    }
+
+    /// The pin's `round_wires_that_only_touch_are_refused`: the touch is one point of both,
+    /// and the solid's maker refuses it.
+    #[test]
+    fn round_wires_that_only_touch_meet_in_one_point() {
+        let s = arrange(&disc(10.0, 1.0), 2.0, 3).unwrap().unwrap();
+        assert_eq!(s.points().len(), 1);
+        assert_eq!(s.strands.len(), 2);
+        assert_eq!(boundary(&s, 0..=2).len(), 6);
+    }
+
+    /// The pin's `a_touch_inside_a_third_turn_is_no_refusal`, and the round wires of
+    /// `issue_22576_round_wires_that_overlap_build_their_union`.
+    #[test]
+    fn round_wires_that_overlap_make_their_union() {
+        let s = arrange(&disc(20.0, 2.0), 1.0, 6).unwrap().unwrap();
+        // The overlap of a disc with those before it, past the first, is that with the next.
+        let lens = 8.0 * (0.25_f64).acos() - 0.5 * 15.0_f64.sqrt();
+        for n in 1..=7_i64 {
+            let (pieces, a) = area(&s, 0..=n - 1);
+            assert_eq!(pieces, 1);
+            assert_near(a, n as f64 * 4.0 * PI - (n - 1) as f64 * lens);
+        }
+    }
+
+    #[test]
+    fn a_ring_stacked_keeps_its_holes() {
+        let outer = Segment::circle(Point2::new(10.0, 0.0), 2.0, Sense::Forward);
+        let inner = Segment::circle(Point2::new(10.0, 0.0), 0.5, Sense::Reversed);
+        let r = Region::new(vec![outer], vec![vec![inner]], res()).unwrap();
+        // The hole is clear of the next ring, so it is a whole circle.
+        let s = arrange(&r, 3.5, 3).unwrap().unwrap();
+        let (pieces, a) = area(&s, 0..=1);
+        assert_eq!(pieces, 1);
+        let lens = 8.0 * (3.5_f64 / 4.0).acos() - 0.5 * 3.5 * (16.0_f64 - 3.5 * 3.5).sqrt();
+        assert_near(a, 2.0 * (4.0 - 0.25) * PI - lens);
+        assert_eq!(s.outlines(&boundary(&s, 0..=1)).unwrap()[0].len(), 3);
+    }
+
+    #[test]
+    fn a_step_within_the_resolution_and_a_spent_budget_are_refused() {
+        let r = disc(10.0, 1.0);
+        assert_eq!(
+            arrange(&r, res().zone().mm(), 3).unwrap_err(),
+            RegionBooleanError::Undecided
+        );
+        let spent = Stack::new(&r, 1.0, 3, &mut Budget::new(0), &Stop::new());
+        assert!(matches!(spent, Err(RegionBooleanError::Exhausted(_))));
+    }
+}

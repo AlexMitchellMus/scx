@@ -338,7 +338,7 @@ impl Bbox {
     }
 
     /// The least box holding both.
-    fn join(&self, o: &Self) -> Self {
+    pub(crate) fn join(&self, o: &Self) -> Self {
         Self {
             lo: Point2::new(self.lo.x.min(o.lo.x), self.lo.y.min(o.lo.y)),
             hi: Point2::new(self.hi.x.max(o.hi.x), self.hi.y.max(o.hi.y)),
@@ -346,7 +346,7 @@ impl Bbox {
     }
 
     /// Whether `p` is more than `pad` outside the box along either axis.
-    fn misses(&self, p: Point2, pad: f64) -> bool {
+    pub(crate) fn misses(&self, p: Point2, pad: f64) -> bool {
         p.x < self.lo.x - pad
             || p.x > self.hi.x + pad
             || p.y < self.lo.y - pad
@@ -386,7 +386,7 @@ fn angle(c: Point2, p: Point2) -> f64 {
 }
 
 /// The counter-clockwise turn from `a` to `b` about `c`, in `(0, 2 pi]`.
-fn turn(c: Point2, a: Point2, b: Point2) -> f64 {
+pub(crate) fn turn(c: Point2, a: Point2, b: Point2) -> f64 {
     let t = (angle(c, b) - angle(c, a)).rem_euclid(TAU);
     if t <= 0.0 { TAU } else { t }
 }
@@ -504,7 +504,7 @@ fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
 
 /// Where each atom is cut, by atom: the points, from meets and shared stretches.
 pub(crate) struct Cuts {
-    at: BTreeMap<usize, Vec<Point2>>,
+    pub(crate) at: BTreeMap<usize, Vec<Point2>>,
     /// The ends where a crossing was dropped or merged as sampling's (the `touch_at` test
     /// of [`cut`]): a chord there leaves along the curve it stands for, not along itself.
     pub(crate) touched: Vec<Point2>,
@@ -744,10 +744,24 @@ pub(crate) fn cut(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cuts, RegionBooleanError> {
+    let pairs = near_pairs(atoms, res.zone().mm());
+    cut_pairs(atoms, &pairs, res, touches, touch_at, budget, stop)
+}
+
+/// [`cut`] at the given pairs of atoms only.
+pub(crate) fn cut_pairs(
+    atoms: &[Atom],
+    pairs: &[(usize, usize)],
+    res: Resolution,
+    touches: Touches,
+    touch_at: &dyn Fn(&Atom, &Atom) -> Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cuts, RegionBooleanError> {
     let pad = res.zone().mm();
     let mut at: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
     let mut touched = Vec::new();
-    for (i, j) in near_pairs(atoms, pad) {
+    for &(i, j) in pairs {
         let (Some(p), Some(q)) = (atoms.get(i), atoms.get(j)) else {
             continue;
         };
@@ -816,7 +830,7 @@ pub(crate) fn cut(
 /// which can only add pairs, and each pair it gives is kept only if `apart` keeps it. Up to
 /// `PAIR_SCAN_LIMIT` atoms, or with a box or pad that is not finite, every pair is tested,
 /// as before.
-fn near_pairs(atoms: &[Atom], pad: f64) -> Vec<(usize, usize)> {
+pub(crate) fn near_pairs(atoms: &[Atom], pad: f64) -> Vec<(usize, usize)> {
     if atoms.len() <= PAIR_SCAN_LIMIT {
         return all_pairs(atoms.len())
             .filter(|&(i, j)| near(atoms, i, j, pad))
@@ -879,7 +893,7 @@ pub(crate) struct Vtx {
 /// taken. A coordinate past `GRID_REACH` cells or not finite, or a zone that is not a
 /// positive finite width, leaves the grid: such vertices are listed apart and always tested,
 /// and such a point tests every vertex, as the scan does.
-struct Vertices {
+pub(crate) struct Vertices {
     reps: Vec<Point2>,
     tol: f64,
     /// The vertices of each cell, filed once there are more than `SCAN_LIMIT` vertices.
@@ -896,7 +910,7 @@ const SCAN_LIMIT: usize = 64;
 const GRID_REACH: f64 = 1_125_899_906_842_624.0; // 2^50
 
 impl Vertices {
-    fn new(tol: f64) -> Self {
+    pub(crate) fn new(tol: f64) -> Self {
         Self {
             reps: Vec::new(),
             tol,
@@ -947,22 +961,24 @@ impl Vertices {
         best
     }
 
-    fn of(&mut self, p: Point2) -> Vtx {
+    /// The earliest vertex within `tol` of `p`.
+    pub(crate) fn find(&self, p: Point2) -> Option<Vtx> {
         if self.reps.len() <= SCAN_LIMIT {
-            let tol = self.tol;
-            if let Some((id, at)) = self
-                .reps
+            self.reps
                 .iter()
                 .enumerate()
-                .find(|(_, r)| dist(**r, p) <= tol)
-            {
-                return Vtx { id, at: *at };
-            }
-        } else if let Some((id, at)) = self
-            .near_filed(p)
-            .and_then(|id| self.reps.get(id).map(|at| (id, *at)))
-        {
-            return Vtx { id, at };
+                .find(|(_, r)| dist(**r, p) <= self.tol)
+                .map(|(id, at)| Vtx { id, at: *at })
+        } else {
+            self.near_filed(p)
+                .and_then(|id| self.reps.get(id).map(|at| Vtx { id, at: *at }))
+        }
+    }
+
+    /// The vertex at `p`: the earliest within `tol`, or a new one.
+    pub(crate) fn of(&mut self, p: Point2) -> Vtx {
+        if let Some(v) = self.find(p) {
+            return v;
         }
         let id = self.reps.len();
         self.reps.push(p);
@@ -1011,18 +1027,25 @@ struct Arrangement {
 
 /// The place along an atom of a point on it, increasing along the atom.
 fn param(a: &Atom, p: Point2) -> f64 {
-    match a.geo {
+    place_along(a.geo, a.a, a.b, p)
+}
+
+/// The place of `p` along the piece of `geo` from `a` to `b`, increasing along it: the
+/// fraction of a line, or the angle turned from `a` about an arc's centre.
+pub(crate) fn place_along(geo: Geo, a: Point2, b: Point2, p: Point2) -> f64 {
+    match geo {
         Geo::Line => {
-            let (dx, dy) = (a.b.x - a.a.x, a.b.y - a.a.y);
-            ((p.x - a.a.x) * dx + (p.y - a.a.y) * dy) / (dx * dx + dy * dy)
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)
         }
         Geo::Arc { c, ccw, .. } => {
-            let d = angle(c, p) - angle(c, a.a);
+            let d = angle(c, p) - angle(c, a);
             (if ccw { d } else { -d }).rem_euclid(TAU)
         }
     }
 }
 
+/// The middle of the piece of `geo` from `p` to `q`, an arc under a half turn.
 fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
     match geo {
         Geo::Line => Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)),
