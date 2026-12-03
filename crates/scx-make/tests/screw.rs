@@ -981,6 +981,9 @@ fn meeting_hollow_sections_build_their_union() {
     let lens = 8.0 * fmath::acos(0.875) - 1.75 * 3.75_f64.sqrt();
     let area = 12.0 * PI - 2.0 * lens - 3.0 * 0.16 * PI;
     assert_union(&pipe, 1.0, 3.5, 3.0, 40.0 * PI * area);
+    // At pitch 1.5 the neighbours fill the bore from end to end: three discs less two lenses.
+    let lens = 8.0 * fmath::acos(0.375) - 0.75 * 13.75_f64.sqrt();
+    assert_union(&pipe, 1.0, 1.5, 3.0, 40.0 * PI * (12.0 * PI - 2.0 * lens));
     assert_eq!(
         refusal(&pipe, &motion(1.0, 1.5, &[], Walls::Pieces)),
         ScrewFault::Meeting(MeetingFault::Hollow)
