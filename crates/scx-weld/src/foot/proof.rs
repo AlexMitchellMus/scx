@@ -232,6 +232,17 @@ impl Joint<'_> {
         Ok(proof)
     }
 
+    /// The refusal of a corner that is not inside: named by the joint's edge, or by its two
+    /// faces for a joint between faces.
+    fn not_inside_corner(&self) -> BeadRefusal {
+        match self.edge {
+            Some(edge) => BeadRefusal::NotInsideCorner { edge },
+            None => BeadRefusal::FacesNotInsideCorner {
+                faces: self.supports.each_ref().map(|s| s.face),
+            },
+        }
+    }
+
     /// The refusal of side `i`'s feet not proved for `miss`.
     fn side_refusal(&self, i: usize, miss: SideMiss, legs: [f64; 2]) -> BeadError {
         match miss {
@@ -487,9 +498,7 @@ impl Joint<'_> {
             let sign = self.rise_over(lo, hi, budget, cx)?;
             match (sign, rise) {
                 (Some(s), Some(was)) if s != was => {
-                    return Err(BeadError::Refused(BeadRefusal::NotInsideCorner {
-                        edge: self.edge,
-                    }));
+                    return Err(BeadError::Refused(self.not_inside_corner()));
                 }
                 (Some(s), _) => rise = Some(s),
                 (None, _) if depth >= RISE_HALVINGS => {
@@ -685,10 +694,14 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
-    use scx_brep::{Document, EdgeId, FaceId};
+    use scx_brep::{Brep, Document, EdgeId, FaceId};
     use scx_curve::{Curve, Line};
+    use scx_make::{Span, extrude};
     use scx_num::budget::Stop;
+    use scx_num::cert::Owed;
     use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_planar::{Region, Segment};
     use scx_surface::Plane;
 
     use super::super::Support;
@@ -706,9 +719,31 @@ mod tests {
         (curve, floor, wall)
     }
 
-    fn joint<'a>(curve: &'a Curve, floor: &'a Surface, wall: &'a Surface) -> Joint<'a> {
-        let support = |raw, surface: &'a Surface| Support {
-            face: FaceId::from_raw(raw),
+    /// A unit cube: the body the supports name, whose faces do not include theirs, so no
+    /// toe is read off a face's trim.
+    fn body(doc: Document) -> Brep {
+        let p = |x, y| Point2::new(x, y);
+        let r = [p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
+        let outer = (0..4)
+            .map(|i| Segment::Line {
+                start: r[i],
+                end: r[(i + 1) % 4],
+            })
+            .collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(1.0));
+        extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
+    }
+
+    fn joint<'a>(
+        body: &'a Brep,
+        curve: &'a Curve,
+        floor: &'a Surface,
+        wall: &'a Surface,
+    ) -> Joint<'a> {
+        let support = |raw: u32, surface: &'a Surface| Support {
+            body,
+            face: FaceId::from_raw(1000 + raw),
             surface,
             domain: surface.domain(),
             side: 1.0,
@@ -716,13 +751,14 @@ mod tests {
             leg: 5.0,
         };
         Joint {
-            edge: EdgeId::from_raw(0),
+            edge: Some(EdgeId::from_raw(0)),
             curve,
             lo: 0.0,
             hi: 10.0,
             closed: false,
             supports: [support(0, floor), support(1, wall)],
             breaks: vec![0.0, 10.0],
+            owed: Owed::FootNet,
         }
     }
 
@@ -742,7 +778,8 @@ mod tests {
         let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mut budget = cx.budget();
         let (curve, floor, wall) = surfaces();
-        let j = joint(&curve, &floor, &wall);
+        let body = body(doc);
+        let j = joint(&body, &curve, &floor, &wall);
         let mut toes: Vec<Toe> = Vec::new();
         for t in [0.0, 2.5, 5.0] {
             let toe = j
@@ -789,7 +826,8 @@ mod tests {
         let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mut budget = cx.budget();
         let (curve, floor, wall) = surfaces();
-        let j = joint(&curve, &floor, &wall);
+        let body = body(doc);
+        let j = joint(&body, &curve, &floor, &wall);
         j.prove_rise(0.0, 10.0, &mut budget, &cx).unwrap();
     }
 }

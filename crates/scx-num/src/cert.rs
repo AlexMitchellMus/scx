@@ -419,11 +419,18 @@ pub enum Owed {
     /// search, but the height kept is the best sampled point. Owed: a certified bound on the
     /// face's height over the disc and on the material's gaps over the column.
     ColumnRise,
+    /// A weld bead between two faces, of one part or two, along a curve where they meet
+    /// (row `LP3-A`, the pin's `FootBlend::of_faces`, `scx_weld::beads`): the joint is read on
+    /// both faces, each face's side of it and the inside corner at 11 stations, then built as
+    /// [`Owed::FootNet`]'s net. Owed: what `FootNet` owes, and the pin's proof that each toe's
+    /// strip lies on its face between the stations (`toes_on_bodies`) and that the rise keeps
+    /// its sign between them (`prove_rise`).
+    FacesJoint,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -459,6 +466,7 @@ impl Owed {
         Self::MorphFit,
         Self::FootNet,
         Self::ColumnRise,
+        Self::FacesJoint,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -500,6 +508,7 @@ impl Owed {
             Self::MorphFit => "MorphFit",
             Self::FootNet => "FootNet",
             Self::ColumnRise => "ColumnRise",
+            Self::FacesJoint => "FacesJoint",
         }
     }
 
@@ -551,6 +560,7 @@ impl Owed {
             Self::MorphFit => "deform::brep::deform_brep",
             Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
             Self::ColumnRise => "query::face_rise",
+            Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
         }
     }
 }
