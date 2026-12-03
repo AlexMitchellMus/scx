@@ -304,7 +304,7 @@ const EXPECT: &[(&str, &str)] = &[
     ("tangent boolean union", "TRUTH"),
     ("tangent blend chamfer", "REFUSED Corner"),
     ("tangent shell", "TRUTH"),
-    ("tangent offset", "REFUSED TopologyChanges"),
+    ("tangent offset", "TRUTH"),
     ("tangent sweep", "TRUTH"),
     ("thicken closed sheet (normals out)", "REFUSED Sheet"),
     ("thicken closed sheet (normals in)", "REFUSED Sheet"),

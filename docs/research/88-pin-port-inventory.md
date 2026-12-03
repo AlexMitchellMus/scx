@@ -10374,7 +10374,7 @@ On bodies: `a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused
 
 **Tests** (`crates/scx-offset/tests/pin_move_pm1_8c.rs`, closed-form volumes; a move and an `offset_faces` for each pin case):
 - Ported and running: #25159's stepped boss, #25230's cube, #25285's bottom moves. PF119's ignored `a_bottom_moves_past_two_pins_that_touch` now runs.
-- Ported and ignored: the zone-high step and the pins at y = 0.069995 (PF740), the parted pins of #25285's review (PF741), #25171's shell (PF742) and its smooth seam (passes, slow: PF743).
+- Ported and ignored: the zone-high step and the pins at y = 0.069995 (PF740), the parted pins of #25285's review (running since PF741), #25171's shell (PF742) and its smooth seam (passes, slow: PF743).
 - Not portable: `closed_seam_rows_are_equalised_only_within_the_fit_tolerance`, a unit test of the pin's skinned solver, which scx does not have.
 - Replay rows: four added, no other row moved. Three land `truth` (the pin refuses both exactly touching ones); `issue24992-pins-overlap-1e-5-bottom-out-0.07` is refused at its Boolean input (PF740).
 
@@ -10393,11 +10393,62 @@ The 2.1 G of the first case is existing interval work under `scx_surface::gap`, 
 
 Groups: `t_offset::offset_point` 2.8896 M to 2.8906 M, `t_local::t_local` 96.21 M to 96.29 M (+0.09%), `t_offset_replay::offset_replay` 138.98 G to 141.19 G (+1.6%, 2.1 G of it the first case above, which main refuses). The 54 test binaries of scx-local and scx-offset on main, best of 3: each within 0.1% but scx-local's unit tests (5.3 M to 18.3 M), which gained the two loop tests.
 
-**Ledger.** `reach::two_parallel` and both `is_kept_pinch` are `replaced` by `touches_hold`; the extinct-column functions by `planar_offset`; the functions that part a pinch are `not-ported` (PF741).
+**Ledger.** `reach::two_parallel` and both `is_kept_pinch` are `replaced` by `touches_hold`; the extinct-column functions by `planar_offset`; the functions that part a pinch were `not-ported` here and are `replaced` since PF741.
 
-**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; main does the same).
+**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch; built since, below), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; main does the same).
 
 **Checks.** fmt; clippy on scx-local, scx-offset and scx-difftest with all targets; nextest scx-local and scx-offset; the `t_offset` and `t_local` difftest groups; xtask lint; pin-ledger.
+## PF741 as built (12-03)
+
+Branch `pf741`. A face move or offset that takes one touching wall off the other (two pins that touch, the side of one moved in) is built. Main refused it `NonManifold`, or `TopologyChanges` from an offset.
+
+**The pin's way.** `vertex_fans::split_moved_face_pinches` cuts the moved face's pinched loops before the move, where its sides will stand apart, and splits the shared vertex and edge. It refuses four of the five replayed cases (`Argument`) and the fifth as `OffsetRefused`.
+
+**Ours.** `scx_local::part::part`, called from `replace_parting` only after the replacement was refused at a touch (`NonManifold`, `GapDoesNotClose`). A touch that holds is replaced as before.
+- An edge of four fins or more becomes one edge for each pair of fins. They are paired across the material where the walls draw back, and across the void where they move out (two holes that touch).
+- Each vertex becomes one for each fan of faces, and a face that passes it more than once has its loops joined again within each fan. A seam's end is not such a pass.
+- No geometry changes in the split. The replacement then runs again, and each face that held a parted vertex is proved to bound a region (`Judge::Proved`), not judged by the cut corners of `touches_hold`.
+
+No tolerance raised, no Sampled code, no `Owed` tag.
+
+**Built, each against its closed-form volume:** one side in (0.01 down to 1.1e-5), with the bottom or without; both sides; the middle or an end one of three pins in a row; a touching hole's wall out by 0.01; a tapered boss in off another's rim, where only a vertex is shared; a plate's side out past a tangent boss (`ec3_matrix`, "tangent offset": `TopologyChanges` to `truth`).
+
+**Refused, never a solid:**
+
+| move | answer |
+|---|---|
+| a touching side by 1e-5 or less, either way | `NonManifold` |
+| walls moved into each other (a pin's side out, a hole's wall in) | `NonManifold` (PF780) |
+| parted pins moved until they stand within the zone, touch or overlap | `LoopsCross` from a move, `TopologyChanges` from an offset |
+| two touching pins that stand on nothing (parted, two bodies) | `NonManifold` |
+
+**Tests** (`crates/scx-offset/tests/pin_move_pm1_8c.rs`): the ignored `a_bottom_moved_in_with_one_touching_pins_side_parts_the_pins` runs, and six are new. Five replay rows are new. Not testable: the pin's #18301 body, which the Boolean here refuses (PF782).
+
+**Cost** (`instructions:u`, best of 3, one pinned core; op = run less the same run without the op; the branch before its last merges of main, against the main it was then on):
+
+| case | main | branch | pin |
+|---|---:|---:|---:|
+| touching pins, the bottom and a side in | refused, about 0 | 3.83 M | 5.61 M, refuses |
+| touching pins, a side in | refused, 0.08 M | 2.83 M | 5.67 M, refuses |
+| touching pins, a side out | refused, 0.08 M | refused, 0.08 M | 5.69 M, refuses |
+| three touching pins, the middle in | refused, 0.04 M | 4.76 M | 10.06 M, refuses |
+| parted pins, a side out past the other | refused, 0.788 M | refused, 0.789 M | 2423.9 M, refuses |
+| touching pins, the bottom out | 3.49 M | 3.54 M | 5.68 M |
+| touching pins, the bottom in | 3.52 M | 3.48 M | 5.70 M |
+| no touch: round-ended plate, shell 0.375 | 23.839 M | 23.854 M | 6610 M |
+| no touch: two-holed plate | 61.743 M | 61.747 M | 4852 M |
+| no touch: block shelled 2, open top | 4.179 M | 4.197 M | 941 M |
+
+The difference of two runs is good to about 0.05 M. `part`'s final vertex filter was measured on the first and fourth cases, `draft_roof`, `draft`, `shell_smooth_vertex` and the two small groups; the rest are with the filter before it, which only looked at more.
+
+Groups: `t_offset::offset_point` 3.3387 M to 3.3390 M, `t_local::t_local` 96.50 M to 96.58 M (+0.08%), `t_offset_replay::offset_replay` 141.371 G to 141.465 G (+0.07%). The 57 test binaries of scx-local and scx-offset: each within 0.4% (`offset_topology` +0.39%, `draft_roof` +0.35%) but `pin_move_pm1_8c`, 11.65 G to 16.55 G, which gained seven running tests.
+
+**Ledger.** The 15 `vertex_fans` parting functions and the executive's `split_moved_face_pinches` with its `nearest_on` are `replaced` by `scx_local::part::part`.
+
+**Open.** PF780 (walls moved into each other, or the touch line moved). PF781 (as on main: a tapered boss moved out by 1e-5 to 4e-5 at a shared vertex keeps it, and the walls overlap by that much). PF782 (#18301's body).
+
+**Checks.** fmt; clippy on scx-local, scx-offset and scx-difftest with all targets; nextest scx-local, scx-offset and scx-taper; the `t_offset` and `t_local` difftest groups; xtask lint; pin-ledger.
+
 ## PF535 as built (2026-12-03)
 
 Branch `pf535`. A variable round whose law is zero at an end of its chain builds; main refused every one as `SizeError::LawNotPositive`. The round closes to a point on the vertex.
@@ -11210,6 +11261,80 @@ The difftest groups, instructions on one core. `t_mesh` and `t_slice` are the be
 
 **Left.** The five bodies A shrinks are still 5.6 to 27 times the pin's instructions and the other four 26 to 138: (2) and (3), step B.
 
+## PF790 as built (12-03)
+
+A traced blend's net could be certified closer to the blend than it is. 293 accepted spans over the fillets corpus were further off than their bound. All of them end at a knot of the spine, and the bounds there now hold.
+
+**Cause.** A net span is a Hermite interpolant of its two end sections and their slopes in `t`. The slopes come from the spine's second derivative, which a cubic spine may have two of at a knot. `knot()` took the piece above the knot for both spans that meet there. The span below stored the other piece's slope, and `certify` compared the stored net with that same slope, so the error was in both and cancelled. A net whose control points are right at the knot and whose slope is wrong has the blend's end and leaves it along the span.
+
+**Built.** scx-surface `blend/net.rs`, `blend/station.rs`.
+
+- A knot now carries a `Side` for the span above it and, at an inner knot of a NURBS spine, another for the span below: its own rates and its own proved series. The station is one, so the net is still `C0` there by construction.
+- `certify` takes the Bezier rows as stored, not the data they were made from. An error between the two is now in the bound.
+- The net has a knot of full multiplicity at every span end, as before. Nothing is added to the surface's shape: the normals on both sides agree, because the sections turn with the spine's tangent, which doesn't jump.
+
+**Moved.** No record row. The 342 outcomes of fillets are the same lines before and after, and every row of blend_replay equals its record. No span was split further: the count is 29385 on both in fillets, and each false one is certified now, with a true bound. Accepted spans, sampled at 3 x 5 points against their own bound:
+
+| corpus | span | main: under / over its bound | here |
+|---|---|---|---|
+| fillets | ends at a spine knot | 1306 / 293 | 1599 / 0 |
+| fillets | no knot near, or the spine has none | 27786 / 0 | 27786 / 0 |
+| blend_replay | ends at a spine knot | 12 / 0 | 12 / 0 |
+| blend_replay | a spine knot inside | 4 / 0 | 4 / 0 |
+| blend_replay | no knot near, or the spine has none | 6814 / 0 | 6814 / 0 |
+
+Main's worst is 6.925e-6 off against a certified 1.592e-7, over the 5e-6 the net is built to.
+
+**What reads the net.** The 27 fillets bodies with such a span were taken through the readers on main and here: 243 results on each, with the same statuses. No reader refuses here what it reads on main.
+
+| reader | main and here |
+|---|---|
+| checker, mass, STEP export, a plane cut along z | 27 of 27 |
+| plane cut along y / along x (face against face) | 26 of 27 / 20 of 27, the same ones refused |
+| mesher | 25 of 27, the same two refused |
+| shell by 0.05, in and out | refused on all 27, on main too |
+
+So the shell says nothing about a net with such a knot: each body is refused before its nets matter. Three bodies' values moved, all by the net's own correction: cut volumes of 1207-fillet-bar-top-edge-after-boss-arc-round by at most 8e-6 in 2.8e3 to 3.7e4, one of cov-junction-tee-oblique-unequal-round by 1e-6 in 1.2e4, and two bodies have 8 and 34 fewer triangles out of 45804 and 107340, with the same mesh volume.
+
+**Tests.** `blend/net/tests.rs`. No pin test is involved: the pin certifies no net.
+
+| test | what it holds |
+|---|---|
+| `a_bound_holds_on_both_sides_of_a_spines_knot` | round, chord and G2 sections over a cubic spine with a knot of multiplicity 1, 2 and 3: each span's bound is at least the sampled distance. On main it fails at multiplicity 2 |
+| `the_normals_agree_on_both_sides_of_a_spines_knot` | the two normals are within 1e-12 at nine places down the section, while the speed along the spine jumps at multiplicity 2 and 3 |
+| `a_bound_holds_on_both_sides_of_a_supports_knot_line` | one NURBS support whose second derivative jumps at a line the ball's foot crosses: spans on both sides certified, and sampled under their bounds. It passes on main too |
+
+**Cost.** User instructions, whole process.
+
+| | main | here | |
+|---|---|---|---|
+| `fillets_corpus_progress` | 1839.324G | 1840.968G | +0.089% |
+| `blend_replay_progress` | 659.945G | 660.027G | +0.012% |
+| fillets, blend_replay and booleans case by case (980) | 9460.0G | 9462.1G | +0.02% |
+
+The rise is the second series at each inner knot of a NURBS spine. Ten cases are more than 0.5% up with it, by 0.08G to 0.18G each:
+
+| case | main | here | |
+|---|---|---|---|
+| 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5 | 8.174G | 8.252G | +1.0% |
+| cov-fillet-tee-pipe-r8-into-pipe-r20-r3 | 19.896G | 20.074G | +0.9% |
+| cov-junction-tee-offset-round | 19.299G | 19.465G | +0.9% |
+| cov-junction-tee-unequal-round | 19.667G | 19.832G | +0.8% |
+| 16654-fillet-tube-joint-across-a-chamfer-crease-r1 | 11.350G | 11.429G | +0.7% |
+| cov-fillet-exact-cone-cylinder-sharing-a-ball-r1 | 26.066G | 26.248G | +0.7% |
+| 1207-fillet-bar-top-edge-after-boss-arc-round | 24.016G | 24.170G | +0.6% |
+| cov-junction-tee-oblique-round | 31.365G | 31.539G | +0.6% |
+| cov-junction-tee-oblique-unequal-round | 31.271G | 31.445G | +0.6% |
+| 4143-fillet-notch-rim-on-bspline-ramp, refused on both | 30.700G | 30.873G | +0.6% |
+
+Another 114 cases of 0.13G or less read up to 3% higher, by about 1M or less each. I ran six of them again, three times a side, and main and the branch differ by less than two runs of one binary do, so that is the harness. On the test binaries, measured on the main before the merge: scx-surface 1399.875G to 1403.962G (+0.29%, three tests more), and scx-blend 4804.227G to 4885.477G (+1.69%, the same 458 tests). Nearly all of the second is one binary, `seam_band`, 563.464G to 643.729G (+14.2%), and no other moves by 0.5%. Its rounds run along swept spines with a knot at nearly every span end, so nearly every knot now needs its second series. The work is otherwise the same: `a_seam_touching_the_opening_turns_off_it` makes 8274 knots and certifies 8278 spans on both, and goes from 94.37G to 109.82G, about 1.9M per knot. The proof of the span below reads that series, so it stays. PF755 makes the certificate cheaper.
+
+**Open.**
+
+- **PF791: the rails' bounds are still false on main.** A rail span is proved across a spine knot, and across the line where a cylinder's, cone's, sphere's or torus's parameter changes formula, as if both were smooth. This row doesn't touch them.
+- **A knot strictly inside a net span.** Where a spine's knot lies within the parameters a support's crossing is known to, the net has no span end at it, and the proof takes the span as smooth. Four spans of blend_replay have one. All four are under their bound when sampled, and none is proved. PF791 closes it.
+
+**Checks.** On the merge with main d6b1273eb: nextest on scx-surface's blend tests (72), clippy with warnings denied on scx-surface and scx-blend, every target, fmt and `cargo xtask lint`. `fillets_corpus_progress` and `blend_replay_progress` pass with the records unchanged.
 ## N1a as built (12-03)
 
 Builder N1, branch `n1a`. NodeCraft N1 (research 90): `sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6`, a pin=built union refused `unsupported nurbs`. It needed three pieces, and none of them builds it without the other two.
