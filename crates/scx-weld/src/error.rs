@@ -144,6 +144,37 @@ pub enum BeadRefusal {
     /// A joint between faces has an interval that is not finite and inside its curve's
     /// domain, or its curve has no tangent along it.
     JointCurve,
+    /// A span from `from` to `to` that is not inside the edge, `0 <= from < to <= 1`
+    /// ([`crate::BeadSpan::new`]).
+    Span {
+        /// Where it starts, a fraction of the edge's length.
+        from: f64,
+        /// Where it stops.
+        to: f64,
+    },
+    /// No span is given ([`crate::BeadRun::new`]).
+    NoSpan,
+    /// Span `at` starts before the one before it stops: spans run in order along the edge
+    /// and do not overlap ([`crate::BeadRun::new`]).
+    SpansOverlap {
+        /// The span, by index as given.
+        at: usize,
+    },
+    /// Over a shaped end's zone, the arc of a shrunk section reaches past a face at its
+    /// station's root `at` (the section's bound there, read at the zone's stations); no
+    /// sagitta is named, the bound changing with the section.
+    EndCutsFace {
+        /// The joint's point at the station.
+        at: Point3,
+    },
+    /// A span of the edge is shorter than its shaped ends need: a taper takes the bead's
+    /// height along the edge, a round its reach, each read at that end's whole section.
+    SpanShort {
+        /// The span's length along the edge.
+        length: Length,
+        /// What its two ends take together.
+        needs: Length,
+    },
 }
 
 /// What this build does not make.
@@ -308,6 +339,11 @@ impl BeadError {
                 BeadRefusal::JointOffFace { .. } => "joint_off_face",
                 BeadRefusal::FacesNotInsideCorner { .. } => "faces_not_inside_corner",
                 BeadRefusal::JointCurve => "joint_curve",
+                BeadRefusal::Span { .. } => "span",
+                BeadRefusal::NoSpan => "no_span",
+                BeadRefusal::SpansOverlap { .. } => "spans_overlap",
+                BeadRefusal::SpanShort { .. } => "span_short",
+                BeadRefusal::EndCutsFace { .. } => "end_cuts_face",
             },
             Self::Unsupported(u) => match u {
                 BeadUnsupported::CurvedJoint { .. } => "curved_joint",
@@ -413,6 +449,26 @@ impl fmt::Display for BeadError {
                 BeadRefusal::JointCurve => write!(
                     f,
                     "the joint's interval is not inside its curve, or the curve has no tangent"
+                ),
+                BeadRefusal::Span { from, to } => write!(
+                    f,
+                    "the span {from} to {to} is not inside the edge (0 <= from < to <= 1)"
+                ),
+                BeadRefusal::NoSpan => write!(f, "a bead runs along at least one span"),
+                BeadRefusal::SpansOverlap { at } => write!(
+                    f,
+                    "span {at} starts before the one before it ends; spans run in order"
+                ),
+                BeadRefusal::EndCutsFace { at } => write!(
+                    f,
+                    "a shaped end's arc cuts a face at ({}, {}, {})",
+                    at.x, at.y, at.z
+                ),
+                BeadRefusal::SpanShort { length, needs } => write!(
+                    f,
+                    "a span {} mm long is shorter than its shaped ends need ({} mm)",
+                    length.mm(),
+                    needs.mm()
                 ),
             },
             Self::Unsupported(u) => match *u {

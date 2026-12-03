@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -40,7 +41,7 @@ fn boxed(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Brep {
     block(
         &at,
         [mm(x[1] - x[0]), mm(y[1] - y[0]), mm(z[1] - z[0])],
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -216,7 +217,9 @@ fn a_ball_turned_while_slid_is_refused_as_a_pipe() {
     // `ball-turned-while-slid`: the ball r 1 at (5, 0, 0) turned half a turn about z while slid
     // 25 along x. Its centre runs a curtate trochoid; the tube about it is the swept solid.
     let at = Frame::new(p(5.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-    let ball = sphere(&at, mm(1.0), &doc()).unwrap().body;
+    let ball = sphere(&at, mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let face = ball.faces().next().unwrap().id();
     let e = sweep(
         &ball,
@@ -258,7 +261,9 @@ fn a_torus_tumbled_about_skew_axes_is_refused_as_a_spatial_motion() {
     // `tumbling-torus-half-turn`'s two axes: A along z through (2, 0, 0), B through
     // (0, h cos 30, h sin 30) along (cos 20, sin 20 cos 30, sin 20 sin 30).
     let at = Frame::new(p(3.0, 0.0, 2.0), Vec3::Z, Vec3::X).unwrap();
-    let ring = torus(&at, mm(1.0), mm(0.16), &doc()).unwrap().body;
+    let ring = torus(&at, mm(1.0), mm(0.16), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let (l, a, h) = (30f64.to_radians(), 20f64.to_radians(), FRAC_1_SQRT_2);
     let e = sweep(
         &ring,

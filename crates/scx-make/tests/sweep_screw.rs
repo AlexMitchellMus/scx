@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{
@@ -29,7 +30,7 @@ fn boxed(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Brep {
     block(
         &at,
         [mm(x[1] - x[0]), mm(y[1] - y[0]), mm(z[1] - z[0])],
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -136,7 +137,9 @@ fn a_face_the_screw_leads_on_part_of_is_refused_by_name() {
 #[test]
 fn a_curved_face_under_a_screw_is_refused_by_name() {
     let at = Frame::new(Point3::new(5.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-    let ball = sphere(&at, mm(1.0), &doc()).unwrap().body;
+    let ball = sphere(&at, mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let e = sweep(&ball, screw(1.0, 2.0)).unwrap_err();
     assert!(
         matches!(

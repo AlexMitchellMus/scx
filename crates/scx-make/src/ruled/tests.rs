@@ -4,7 +4,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::op::Scratch;
+use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, FaceId, ReverseError};
 use scx_curve::{Circle, Curve, Line};
 use scx_mass::{RelAccuracy, area};
@@ -116,7 +116,13 @@ fn two_parallel_lines_are_a_plane_strip() {
             Join::Same => line(b0, b1),
             Join::Reversed => line(b1, b0),
         };
-        let m = ruled(&line(p(0.0, 0.0, 0.0), p(l, 0.0, 0.0)), &b, join, &doc()).unwrap();
+        let m = ruled(
+            &line(p(0.0, 0.0, 0.0), p(l, 0.0, 0.0)),
+            &b,
+            join,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         assert!(matches!(surface_of(&m), Surface::Plane(_)), "{join:?}");
         assert_eq!(m.body.faces().len(), 1);
         assert!((area_of(&m.body) - l * w).abs() < 1e-8, "{join:?}");
@@ -129,7 +135,7 @@ fn a_trapezoid_between_unequal_parallel_lines() {
     let a = line(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0));
     let b = line(p(2.0, 4.0, 3.0), p(8.0, 4.0, 3.0));
     // the height of the trapezoid is the distance between the lines: 5
-    let m = ruled(&a, &b, Join::Same, &doc()).unwrap();
+    let m = ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
     assert!(matches!(surface_of(&m), Surface::Plane(_)));
     assert!((area_of(&m.body) - 0.5 * (10.0 + 6.0) * 5.0).abs() < 1e-8);
 }
@@ -145,7 +151,7 @@ fn coplanar_arcs_are_an_annular_sector() {
         &arc(r, 0.0, 0.0, theta),
         &arc(big, 0.0, 0.0, theta),
         Join::Same,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert!(matches!(surface_of(&m), Surface::Plane(_)));
@@ -157,7 +163,7 @@ fn coplanar_arcs_are_an_annular_sector() {
         &arc(r, 2.0, 0.5, 0.5 + theta),
         &arc(big, 2.0, 0.5, 0.5 + theta),
         Join::Same,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert!((area_of(&m.body) - want).abs() < 1e-8);
@@ -171,7 +177,13 @@ fn a_line_and_an_arc_in_one_plane_are_a_planar_face() {
     let spoke = line(p(0.0, 0.0, 0.0), p(r, 0.0, 0.0));
     let quarter = arc(r, 0.0, 0.0, FRAC_PI_2);
     // the arc's end is joined to the spoke's start, and the arc starts where the spoke ends
-    let m = ruled(&spoke, &quarter, Join::Reversed, &doc()).unwrap();
+    let m = ruled(
+        &spoke,
+        &quarter,
+        Join::Reversed,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert!(matches!(surface_of(&m), Surface::Plane(_)));
     assert!((area_of(&m.body) - PI * r * r / 4.0).abs() < 1e-8);
 }
@@ -186,7 +198,7 @@ fn a_ruled_surface_has_its_two_curves_as_sides() {
         unreachable!()
     };
     for (join, from, to) in [(Join::Same, b0, b1), (Join::Reversed, b1, b0)] {
-        let m = ruled(&a, &line(b0, b1), join, &doc()).unwrap();
+        let m = ruled(&a, &line(b0, b1), join, &mut PlainCx::new().cx(&doc())).unwrap();
         for i in 0..=8 {
             let s = f64::from(i) / 8.0;
             let pa = Point3::from_array(an.point(s, Approach::Above).unwrap());
@@ -207,7 +219,7 @@ fn a_ruled_surface_has_its_two_curves_as_sides() {
 fn two_skew_lines_are_a_bilinear_patch() {
     let a = line(p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
     let b = line(p(0.0, 1.0, 0.0), p(1.0, 1.0, 1.0));
-    let m = ruled(&a, &b, Join::Same, &doc()).unwrap();
+    let m = ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
     assert!(matches!(surface_of(&m), Surface::Nurbs(_)));
     for (s, t) in [(0.3, 0.6), (0.5, 0.5), (0.9, 0.2), (1.0, 1.0)] {
         // S = (s, t, s t)
@@ -220,7 +232,7 @@ fn two_skew_lines_are_a_bilinear_patch() {
 fn an_arc_and_a_line_out_of_its_plane() {
     let a = arc(5.0, 0.0, 0.0, FRAC_PI_2 * 1.5);
     let b = line(p(5.0, 0.0, 4.0), p(0.0, 5.0, 4.0));
-    let m = ruled(&a, &b, Join::Same, &doc()).unwrap();
+    let m = ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
     let Surface::Nurbs(n) = surface_of(&m) else {
         panic!()
     };
@@ -253,13 +265,13 @@ fn refusals_name_the_input() {
     let full = arc(2.0, 0.0, 0.0, 2.0 * PI);
     let l = line(p(0.0, 0.0, 1.0), p(1.0, 0.0, 1.0));
     assert_eq!(
-        ruled(&full, &l, Join::Same, &doc()).unwrap_err(),
+        ruled(&full, &l, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         RuledError::Refused(RuledRefusal::Closed(Which::First))
     );
     let a = line(p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0));
     let b = line(p(3.0, 0.0, 0.0), p(5.0, 0.0, 0.0));
     assert_eq!(
-        ruled(&a, &b, Join::Same, &doc()).unwrap_err(),
+        ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap_err(),
         RuledError::Refused(RuledRefusal::NoArea)
     );
 }
@@ -273,10 +285,10 @@ fn a_reversed_sheet_has_the_other_normal_and_reversing_twice_gives_it_back() {
         &line(p(0.0, 0.0, 0.0), p(7.0, 0.0, 0.0)),
         &line(p(0.0, 3.0, 0.0), p(7.0, 3.0, 0.0)),
         Join::Same,
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
-    let bump = ruled(&a, &b, Join::Same, &doc()).unwrap();
+    let bump = ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
     for made in [strip, bump] {
         let before = made.body;
         let id = made.faces;
@@ -347,7 +359,9 @@ fn a_solid_is_not_a_sheet() {
     )
     .unwrap();
     let sizes = [1.0, 2.0, 3.0].map(Length::from_mm);
-    let body = block(&frame, sizes, &doc()).unwrap().body;
+    let body = block(&frame, sizes, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let mut d = body.edit();
     assert!(matches!(
         d.reverse_sheet(&doc()),
@@ -361,7 +375,7 @@ fn a_solid_is_not_a_sheet() {
 fn crossing_rulings_are_a_nurbs_patch() {
     let a = line(p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
     let b = line(p(4.0, 2.0, 0.0), p(0.0, 2.0, 0.0));
-    let m = ruled(&a, &b, Join::Same, &doc()).unwrap();
+    let m = ruled(&a, &b, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
     assert!(matches!(surface_of(&m), Surface::Nurbs(_)));
     assert!(near(at(&m, 0.25, 0.0), p(1.0, 0.0, 0.0), 1e-12));
     assert!(near(at(&m, 0.25, 1.0), p(3.0, 2.0, 0.0), 1e-12));
@@ -387,7 +401,7 @@ fn an_ellipse_side_rules_exactly() {
     .unwrap();
     let side = RuledSide::new(Curve::Ellipse(e), Extent1d::new(0.0, 1.0).unwrap());
     let l = line(p(0.0, 0.0, 5.0), p(1.0, 0.0, 5.0));
-    let m = ruled(&side, &l, Join::Same, &doc()).unwrap();
+    let m = ruled(&side, &l, Join::Same, &mut PlainCx::new().cx(&doc())).unwrap();
     assert!(matches!(surface_of(&m), Surface::Nurbs(_)));
     for k in 0..=8 {
         let s = f64::from(k) / 8.0;
@@ -443,6 +457,7 @@ mod scx_make_face {
     use scx_surface::{Cylinder, Surface};
 
     use crate::{Bound, face};
+    use scx_brep::op::PlainCx;
 
     pub(super) fn cylinder_sheet() -> Brep {
         let frame = Frame::new(
@@ -456,8 +471,12 @@ mod scx_make_face {
             Extent1d::new(0.0, 3.0).unwrap(),
             Extent1d::new(0.0, 5.0).unwrap(),
         );
-        face(&Surface::Cylinder(c), &Bound::Box(b), &super::doc())
-            .unwrap()
-            .body
+        face(
+            &Surface::Cylinder(c),
+            &Bound::Box(b),
+            &mut PlainCx::new().cx(&super::doc()),
+        )
+        .unwrap()
+        .body
     }
 }

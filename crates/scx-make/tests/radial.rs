@@ -16,6 +16,7 @@
     clippy::cast_precision_loss
 )]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
 use scx_brep::op::Scratch;
@@ -238,7 +239,7 @@ fn assert_kinds(b: &Brep, f: &RadialFaces, o: [f64; 2], i: [f64; 2]) {
 
 /// One spec at a frame: structure, kinds, closed form, membership.
 fn check(frame: &Frame, h: f64, o: [f64; 2], i: [f64; 2], what: &str) {
-    let m = radial(&spec(*frame, h, o, i), &doc()).unwrap();
+    let m = radial(&spec(*frame, h, o, i), &mut PlainCx::new().cx(&doc())).unwrap();
     let hinges = usize::from(o[0] == i[0]) + usize::from(o[1] == i[1]);
     // Walls, caps; rims, seams; one vertex per rim.
     let want = (4 - hinges, 6 - hinges, 4 - hinges);
@@ -268,7 +269,11 @@ fn radial_sweeps_close_at_the_hinge_or_on_two_annular_caps() {
             assert!(
                 (truth(20.0, [10.0, 10.0], inner).volume() - expected).abs() <= 1e-12 * expected
             );
-            let m = radial(&spec(frame, 20.0, [10.0, 10.0], inner), &doc()).unwrap();
+            let m = radial(
+                &spec(frame, 20.0, [10.0, 10.0], inner),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
             let got = measure(&m.body, frame.origin()).volume;
             assert!(
                 (got - expected).abs() <= 1e-12 * expected,
@@ -284,7 +289,11 @@ fn radial_sweeps_close_at_the_hinge_or_on_two_annular_caps() {
 #[test]
 fn a_cylinder_whose_top_rounds_has_a_cap_on_its_rims_plane() {
     let frame = at([0.1, 0.2, 0.3]);
-    let m = radial(&spec(frame, 0.7, [1.0, 1.0], [1.0, 0.93]), &doc()).unwrap();
+    let m = radial(
+        &spec(frame, 0.7, [1.0, 1.0], [1.0, 0.93]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let expected = PI * 0.7 * (3.0 - (1.0 + 0.93 + 0.93 * 0.93)) / 3.0;
     let got = measure(&m.body, frame.origin());
     assert_within(got.volume, got.error.volume, expected, 1e-12, "volume");
@@ -317,7 +326,10 @@ fn cones_hinged_at_either_end_or_capped_at_both() {
 #[test]
 fn making_is_deterministic() {
     let s = spec(tilted([1.0, 2.0, 3.0]), 9.0, [7.0, 4.0], [5.0, 2.0]);
-    let (a, b) = (radial(&s, &doc()).unwrap(), radial(&s, &doc()).unwrap());
+    let (a, b) = (
+        radial(&s, &mut PlainCx::new().cx(&doc())).unwrap(),
+        radial(&s, &mut PlainCx::new().cx(&doc())).unwrap(),
+    );
     assert_eq!(a.faces, b.faces);
     let bits = |m: &scx_make::Made<RadialFaces>| -> Vec<[u64; 3]> {
         m.body
@@ -329,7 +341,7 @@ fn making_is_deterministic() {
 }
 
 fn refused(c: RadialCone) -> MakeError {
-    let e = radial(&c, &doc()).unwrap_err();
+    let e = radial(&c, &mut PlainCx::new().cx(&doc())).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
     e
 }
@@ -340,7 +352,7 @@ fn refused(c: RadialCone) -> MakeError {
 fn bad_sizes_and_annuli_are_refused() {
     let f = Frame::WORLD;
     let good = spec(f, 10.0, [5.0, 5.0], [3.0, 3.0]);
-    assert!(radial(&good, &doc()).is_ok());
+    assert!(radial(&good, &mut PlainCx::new().cx(&doc())).is_ok());
     let zone = doc().resolution().zone().mm();
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, zone] {
         for (dimension, change) in [

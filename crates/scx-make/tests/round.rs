@@ -20,6 +20,7 @@
     clippy::cast_precision_loss
 )]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
 use scx_brep::op::Scratch;
@@ -249,7 +250,7 @@ fn leaf(frame: &Frame, p: Primitive) -> Csg {
 #[test]
 fn primitives_are_closed_solids_with_analytic_properties() {
     for frame in [at([0.0; 3]), tilted([120.0, -40.0, 7.5])] {
-        let m = cylinder(&frame, mm(5.0), mm(20.0), &doc()).unwrap();
+        let m = cylinder(&frame, mm(5.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
         assert_eq!(counts(&m.body), (3, 3, 2));
         assert_eq!(collapsed(&m.body), 0);
         assert_closed_solid(&m.body, 0);
@@ -273,7 +274,13 @@ fn primitives_are_closed_solids_with_analytic_properties() {
             (2.0, 5.0, 3, 3, 2, (true, true)),
         ] {
             let what = format!("cone {r0} to {r1}");
-            let m = cone(&frame, [mm(r0), mm(r1)], mm(20.0), &doc()).unwrap();
+            let m = cone(
+                &frame,
+                [mm(r0), mm(r1)],
+                mm(20.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
             assert_eq!(counts(&m.body), (f, e, v), "{what}");
             let apexes = usize::from(r0 == 0.0) + usize::from(r1 == 0.0);
             assert_eq!(collapsed(&m.body), apexes, "{what}");
@@ -303,7 +310,13 @@ fn primitives_are_closed_solids_with_analytic_properties() {
 #[test]
 fn a_cone_of_equal_radii_is_a_cylinder() {
     let frame = tilted([3.0, 4.0, 5.0]);
-    let c = cone(&frame, [mm(2.5); 2], mm(6.0), &doc()).unwrap();
+    let c = cone(
+        &frame,
+        [mm(2.5); 2],
+        mm(6.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let ConeFaces {
         bottom: Some(_),
         top: Some(_),
@@ -327,7 +340,7 @@ fn a_cone_of_equal_radii_is_a_cylinder() {
 #[test]
 fn complete_spheres_and_tori_have_analytic_properties() {
     for frame in [at([1.0, -2.0, 0.5]), tilted([1.0, -2.0, 0.5])] {
-        let m = sphere(&frame, mm(3.0), &doc()).unwrap();
+        let m = sphere(&frame, mm(3.0), &mut PlainCx::new().cx(&doc())).unwrap();
         assert_eq!(counts(&m.body), (1, 3, 2));
         assert_eq!(collapsed(&m.body), 2);
         assert_closed_solid(&m.body, 0);
@@ -353,7 +366,7 @@ fn complete_spheres_and_tori_have_analytic_properties() {
         }
     }
     for frame in [at([0.0, 1.0, -1.0]), tilted([0.0, 1.0, -1.0])] {
-        let m = torus(&frame, mm(5.0), mm(1.5), &doc()).unwrap();
+        let m = torus(&frame, mm(5.0), mm(1.5), &mut PlainCx::new().cx(&doc())).unwrap();
         assert_eq!(counts(&m.body), (1, 2, 1));
         assert_closed_solid(&m.body, 1);
         let truth = solid::torus(5.0, 1.5).unwrap();
@@ -379,7 +392,7 @@ fn complete_spheres_and_tori_have_analytic_properties() {
 fn precise_sphere_properties_scale_and_translate() {
     for (r, c) in [(2.0, [0.0; 3]), (5.0, [1.0, -2.0, 0.5])] {
         let frame = at(c);
-        let m = sphere(&frame, mm(r), &doc()).unwrap();
+        let m = sphere(&frame, mm(r), &mut PlainCx::new().cx(&doc())).unwrap();
         let m = measure(&m.body, frame.origin());
         assert_within(m.area, m.error.area, 4.0 * PI * r * r, 1e-9, "sphere area");
         assert_within(
@@ -405,45 +418,68 @@ fn each_region_is_the_one_built() {
     let bodies: Vec<(&str, Brep, Frame, Solid)> = vec![
         (
             "cylinder r4 h14",
-            cylinder(&at(p), mm(4.0), mm(14.0), &doc()).unwrap().body,
+            cylinder(&at(p), mm(4.0), mm(14.0), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
             at(p),
             solid::cylinder(4.0, 14.0).unwrap(),
         ),
         (
             "thin cylinder",
-            cylinder(&at(p), mm(4.0), mm(5e-4), &doc()).unwrap().body,
+            cylinder(&at(p), mm(4.0), mm(5e-4), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
             at(p),
             solid::cylinder(4.0, 5e-4).unwrap(),
         ),
         (
             "far cylinder",
-            cylinder(&at([600.0, 0.0, 0.0]), mm(4.0), mm(14.0), &doc())
-                .unwrap()
-                .body,
+            cylinder(
+                &at([600.0, 0.0, 0.0]),
+                mm(4.0),
+                mm(14.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             at([600.0, 0.0, 0.0]),
             solid::cylinder(4.0, 14.0).unwrap(),
         ),
         (
             "cone 5 to 0",
-            cone(&at(p), [mm(5.0), mm(0.0)], mm(7.0), &doc())
-                .unwrap()
-                .body,
+            cone(
+                &at(p),
+                [mm(5.0), mm(0.0)],
+                mm(7.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             at(p),
             solid::cone(5.0, 0.0, 7.0).unwrap(),
         ),
         (
             "cone 5 to 2",
-            cone(&at(p), [mm(5.0), mm(2.0)], mm(7.0), &doc())
-                .unwrap()
-                .body,
+            cone(
+                &at(p),
+                [mm(5.0), mm(2.0)],
+                mm(7.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             at(p),
             solid::cone(5.0, 2.0, 7.0).unwrap(),
         ),
         (
             "box 8x14x3",
-            block(&at(p), [mm(8.0), mm(14.0), mm(3.0)], &doc())
-                .unwrap()
-                .body,
+            block(
+                &at(p),
+                [mm(8.0), mm(14.0), mm(3.0)],
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             at(p),
             solid::block(8.0, 14.0, 3.0).unwrap(),
         ),
@@ -452,7 +488,9 @@ fn each_region_is_the_one_built() {
             block(
                 &at([0.0; 3]),
                 [mm(1000.0), mm(1e7), mm(4e7)],
-                &Document::with_resolution(Resolution::new(mm(1e-9)).unwrap()),
+                &mut PlainCx::new().cx(&Document::with_resolution(
+                    Resolution::new(mm(1e-9)).unwrap(),
+                )),
             )
             .unwrap()
             .body,
@@ -495,7 +533,7 @@ fn far_cylinders_build_closed_and_valid() {
         for (length, inner, outer) in [(1.0, 1.0, 2.0), (1e-3, 1.0, 2.0), (1.0, 1e-3, 2e-3)] {
             for r in [inner, outer] {
                 let frame = at([c; 3]);
-                match cylinder(&frame, mm(r), mm(length), &doc()) {
+                match cylinder(&frame, mm(r), mm(length), &mut PlainCx::new().cx(&doc())) {
                     Err(e) => failures.push(format!("r {r:e} h {length:e} at {c:e}: {e}")),
                     Ok(m) => {
                         assert_eq!(counts(&m.body), (3, 3, 2));
@@ -511,16 +549,31 @@ fn far_cylinders_build_closed_and_valid() {
         let made = [
             (
                 "cone 1 to 0",
-                cone(&frame, [mm(1.0), mm(0.0)], mm(1.0), &doc()).map(|m| m.body),
+                cone(
+                    &frame,
+                    [mm(1.0), mm(0.0)],
+                    mm(1.0),
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .map(|m| m.body),
             ),
             (
                 "cone 0 to 1",
-                cone(&frame, [mm(0.0), mm(1.0)], mm(1.0), &doc()).map(|m| m.body),
+                cone(
+                    &frame,
+                    [mm(0.0), mm(1.0)],
+                    mm(1.0),
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .map(|m| m.body),
             ),
-            ("sphere 1", sphere(&frame, mm(1.0), &doc()).map(|m| m.body)),
+            (
+                "sphere 1",
+                sphere(&frame, mm(1.0), &mut PlainCx::new().cx(&doc())).map(|m| m.body),
+            ),
             (
                 "torus 2 1",
-                torus(&frame, mm(2.0), mm(1.0), &doc()).map(|m| m.body),
+                torus(&frame, mm(2.0), mm(1.0), &mut PlainCx::new().cx(&doc())).map(|m| m.body),
             ),
         ];
         for (what, r) in made {
@@ -560,39 +613,77 @@ fn sizes_not_above_the_resolution_are_refused_by_name() {
         f64::NEG_INFINITY,
     ];
     for v in bad {
-        refused_size(sphere(&f, mm(v), &doc()), Dimension::Radius);
-        refused_size(cylinder(&f, mm(v), mm(1.0), &doc()), Dimension::Radius);
-        refused_size(cylinder(&f, mm(1.0), mm(v), &doc()), Dimension::Height);
         refused_size(
-            cone(&f, [mm(1.0), mm(1.0)], mm(v), &doc()),
+            sphere(&f, mm(v), &mut PlainCx::new().cx(&doc())),
+            Dimension::Radius,
+        );
+        refused_size(
+            cylinder(&f, mm(v), mm(1.0), &mut PlainCx::new().cx(&doc())),
+            Dimension::Radius,
+        );
+        refused_size(
+            cylinder(&f, mm(1.0), mm(v), &mut PlainCx::new().cx(&doc())),
             Dimension::Height,
         );
-        refused_size(torus(&f, mm(v), mm(0.5), &doc()), Dimension::Major);
-        refused_size(torus(&f, mm(2.0), mm(v), &doc()), Dimension::Minor);
+        refused_size(
+            cone(
+                &f,
+                [mm(1.0), mm(1.0)],
+                mm(v),
+                &mut PlainCx::new().cx(&doc()),
+            ),
+            Dimension::Height,
+        );
+        refused_size(
+            torus(&f, mm(v), mm(0.5), &mut PlainCx::new().cx(&doc())),
+            Dimension::Major,
+        );
+        refused_size(
+            torus(&f, mm(2.0), mm(v), &mut PlainCx::new().cx(&doc())),
+            Dimension::Minor,
+        );
         if v != 0.0 {
             // Zero is an apex; every other bad radius is refused.
             refused_size(
-                cone(&f, [mm(v), mm(1.0)], mm(1.0), &doc()),
+                cone(
+                    &f,
+                    [mm(v), mm(1.0)],
+                    mm(1.0),
+                    &mut PlainCx::new().cx(&doc()),
+                ),
                 Dimension::BaseRadius,
             );
             refused_size(
-                cone(&f, [mm(1.0), mm(v)], mm(1.0), &doc()),
+                cone(
+                    &f,
+                    [mm(1.0), mm(v)],
+                    mm(1.0),
+                    &mut PlainCx::new().cx(&doc()),
+                ),
                 Dimension::TopRadius,
             );
         }
     }
     // Just above the resolution is a size.
-    assert!(sphere(&f, mm(2.0 * zone), &doc()).is_ok());
+    assert!(sphere(&f, mm(2.0 * zone), &mut PlainCx::new().cx(&doc())).is_ok());
 }
 
 /// `validators_match_upstream`: a cone of radii 0 and 1 is valid; both zero is refused.
 #[test]
 fn a_cone_with_both_radii_zero_is_refused() {
     let f = at([0.0; 3]);
-    let e = cone(&f, [mm(0.0); 2], mm(1.0), &doc()).unwrap_err();
+    let e = cone(&f, [mm(0.0); 2], mm(1.0), &mut PlainCx::new().cx(&doc())).unwrap_err();
     assert_eq!(e, MakeError::Refused(Refusal::ZeroRadii));
     assert_eq!((e.kind(), e.name()), (ErrorKind::Refused, "zero_radii"));
-    assert!(cone(&f, [mm(0.0), mm(1.0)], mm(1.0), &doc()).is_ok());
+    assert!(
+        cone(
+            &f,
+            [mm(0.0), mm(1.0)],
+            mm(1.0),
+            &mut PlainCx::new().cx(&doc())
+        )
+        .is_ok()
+    );
 }
 
 /// `a_torus_whose_tube_crosses_its_axis_is_refused_naming_the_radii`: a spindle torus is
@@ -602,7 +693,7 @@ fn spindle_tori_are_refused_and_horn_tori_built() {
     let f = at([0.0; 3]);
     let zone = Resolution::DEFAULT.zone().mm();
     for (major, minor) in [(1.0, 2.0), (1.0, 1e9), (2.0, 2.0 + 4.0 * zone)] {
-        let e = torus(&f, mm(major), mm(minor), &doc()).unwrap_err();
+        let e = torus(&f, mm(major), mm(minor), &mut PlainCx::new().cx(&doc())).unwrap_err();
         assert!(
             matches!(e, MakeError::Refused(Refusal::SelfIntersecting { .. })),
             "{major} {minor}: {e:?}"
@@ -613,7 +704,7 @@ fn spindle_tori_are_refused_and_horn_tori_built() {
         );
     }
     for (major, minor) in [(2.0, 2.0), (2.0, 2.0 + 0.5 * zone), (2.0, 2.0 - 0.5 * zone)] {
-        let m = torus(&f, mm(major), mm(minor), &doc()).unwrap();
+        let m = torus(&f, mm(major), mm(minor), &mut PlainCx::new().cx(&doc())).unwrap();
         // One vertex (the pole), the meridian and the face's two collapsed edges, one face.
         assert_eq!(counts(&m.body), (1, 3, 1), "{major} {minor}");
         assert_eq!(collapsed(&m.body), 2);
@@ -623,11 +714,20 @@ fn spindle_tori_are_refused_and_horn_tori_built() {
         assert!(t.pole().is_some(), "{major} {minor}");
     }
     // A tube just clear of the axis is a ring torus.
-    let m = torus(&f, mm(2.0), mm(2.0 - 2.0 * zone), &doc()).unwrap();
+    let m = torus(
+        &f,
+        mm(2.0),
+        mm(2.0 - 2.0 * zone),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(counts(&m.body), (1, 2, 1));
     assert_eq!(collapsed(&m.body), 0);
     // A major radius at the resolution is a size refusal before the torus kinds.
-    refused_size(torus(&f, mm(2e-12), mm(0.5), &doc()), Dimension::Major);
+    refused_size(
+        torus(&f, mm(2e-12), mm(0.5), &mut PlainCx::new().cx(&doc())),
+        Dimension::Major,
+    );
 }
 
 /// The horn torus (R = r): `V = 2 pi^2 R^3`, `A = 4 pi^2 R^2`, centroid at the centre, read
@@ -636,7 +736,13 @@ fn spindle_tori_are_refused_and_horn_tori_built() {
 fn a_horn_torus_has_analytic_properties() {
     for frame in [at([0.0, 1.0, -1.0]), tilted([0.0, 1.0, -1.0])] {
         for radius in [1.0, 3.5] {
-            let m = torus(&frame, mm(radius), mm(radius), &doc()).unwrap();
+            let m = torus(
+                &frame,
+                mm(radius),
+                mm(radius),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
             assert_eq!(counts(&m.body), (1, 3, 1));
             let truth = solid::torus(radius, radius).unwrap();
             assert_close(truth.volume(), 2.0 * PI * PI * radius * radius * radius);
@@ -670,12 +776,24 @@ fn making_is_deterministic() {
             .map(|v| v.point().to_array().map(f64::to_bits))
             .collect()
     };
-    let a = torus(&f, mm(3.0), mm(1.0), &doc()).unwrap();
-    let b = torus(&f, mm(3.0), mm(1.0), &doc()).unwrap();
+    let a = torus(&f, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let b = torus(&f, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc())).unwrap();
     assert_eq!(a.faces, b.faces);
     assert_eq!(bits(&a.body), bits(&b.body));
-    let a = cone(&f, [mm(0.0), mm(2.0)], mm(3.0), &doc()).unwrap();
-    let b = cone(&f, [mm(0.0), mm(2.0)], mm(3.0), &doc()).unwrap();
+    let a = cone(
+        &f,
+        [mm(0.0), mm(2.0)],
+        mm(3.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let b = cone(
+        &f,
+        [mm(0.0), mm(2.0)],
+        mm(3.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(a.faces, b.faces);
     assert_eq!(bits(&a.body), bits(&b.body));
 }

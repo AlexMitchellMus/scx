@@ -31,6 +31,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, TurnChoice, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -66,9 +67,14 @@ fn prism(pts: &[(f64, f64)], h: f64) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::extrude(&region, &frame, Span::new(mm(0.0), mm(h)), &doc)
-        .unwrap()
-        .body
+    scx_make::extrude(
+        &region,
+        &frame,
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 /// The plate, shifted `dx` along x: the body, its two top edges, its volume, and the corner

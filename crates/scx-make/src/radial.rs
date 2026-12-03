@@ -6,7 +6,8 @@
 //! subtraction (the pin sweeps each support, stitches once, checks the result is outward
 //! and subtracts the sweep from the body it contracts).
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
+use scx_brep::op::Cx;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -90,7 +91,9 @@ fn wall(frame: &Frame, r: [f64; 2], h: f64, sense: Sense) -> Result<Surface, Mak
 /// outer one, or within the resolution of it without being equal, or both ends are hinges;
 /// [`MakeError::Defect`] if the body is refused by `finish`; [`MakeError::Full`] if a table
 /// runs out of ids.
-pub fn radial(cone: &RadialCone, doc: &Document) -> Result<Made<RadialFaces>, MakeError> {
+pub fn radial(cone: &RadialCone, cx: &mut Cx<'_>) -> Result<Made<RadialFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let floor = doc.resolution().zone();
     let frame = &cone.frame;
     let h = error::size(Dimension::Height, cone.height, floor)?;

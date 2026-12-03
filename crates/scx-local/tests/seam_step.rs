@@ -8,6 +8,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
@@ -100,12 +101,12 @@ fn hole(big_r: f64, r: f64, d: f64) -> f64 {
 fn drum() -> Brep {
     let d = doc();
     let plain = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let drum = scx_make::cylinder(&plain, mm(50.0), mm(120.0), &d).unwrap();
+    let drum = scx_make::cylinder(&plain, mm(50.0), mm(120.0), &mut PlainCx::new().cx(&d)).unwrap();
     let at = fmath::asin(3.0 / 50.0) + 1.7_f64.to_radians();
     let (c, s) = (fmath::cos(at), fmath::sin(at));
     let start = Point3::new(30.0 * c, 30.0 * s, 60.0);
     let frame = Frame::new(start, Vec3::new(c, s, 0.0), Vec3::Z).unwrap();
-    let drill = scx_make::cylinder(&frame, mm(3.0), mm(25.0), &d).unwrap();
+    let drill = scx_make::cylinder(&frame, mm(3.0), mm(25.0), &mut PlainCx::new().cx(&d)).unwrap();
     with_cx(|cx| boolean(&drum.body, &drill.body, BooleanOp::Subtract, cx))
         .unwrap()
         .body
@@ -233,11 +234,11 @@ fn torus_less(a: f64) -> f64 {
 fn torus() -> Brep {
     let d = doc();
     let plain = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let t = scx_make::torus(&plain, mm(40.0), mm(10.0), &d).unwrap();
+    let t = scx_make::torus(&plain, mm(40.0), mm(10.0), &mut PlainCx::new().cx(&d)).unwrap();
     let at = fmath::asin(3.0 / 40.0) + 1.7_f64.to_radians();
     let (c, s) = (fmath::cos(at), fmath::sin(at));
     let frame = Frame::new(Point3::new(40.0 * c, 40.0 * s, -20.0), Vec3::Z, Vec3::X).unwrap();
-    let drill = scx_make::cylinder(&frame, mm(3.0), mm(40.0), &d).unwrap();
+    let drill = scx_make::cylinder(&frame, mm(3.0), mm(40.0), &mut PlainCx::new().cx(&d)).unwrap();
     with_cx(|cx| boolean(&t.body, &drill.body, BooleanOp::Subtract, cx))
         .unwrap()
         .body

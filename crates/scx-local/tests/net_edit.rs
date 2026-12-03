@@ -4,6 +4,7 @@
 //! name.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -70,7 +71,7 @@ fn bump(x0: f64, c: f64) -> NurbsSurface<3> {
 }
 
 fn sheet(s: NurbsSurface<3>) -> Brep {
-    scx_make::nurbs_sheet(s, None, &Document::default())
+    scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body
 }

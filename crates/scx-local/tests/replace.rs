@@ -3,6 +3,7 @@
 //! held to the check by the test, and each refusal by name.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
@@ -73,12 +74,23 @@ fn close(a: f64, b: f64) {
 
 /// A 10 x 10 x 10 block.
 fn block() -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&frame_at(0.0, 1.0), [mm(10.0); 3], &Document::default()).unwrap()
+    scx_make::block(
+        &frame_at(0.0, 1.0),
+        [mm(10.0); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
 }
 
 /// A cylinder of radius 5 and height 10.
 fn cylinder() -> scx_make::Made<scx_make::CylinderFaces> {
-    scx_make::cylinder(&frame_at(0.0, 1.0), mm(5.0), mm(10.0), &Document::default()).unwrap()
+    scx_make::cylinder(
+        &frame_at(0.0, 1.0),
+        mm(5.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
 }
 
 fn plane(z: f64, up: f64) -> Surface {

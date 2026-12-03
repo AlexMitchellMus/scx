@@ -43,6 +43,7 @@
 //! list stays current. `SCX_BLESS_BOOLEANS=1` rewrites the file. The whole table, scx and
 //! pin side by side, goes to `booleans_outcomes.txt` in the test's temporary directory.
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
@@ -630,7 +631,7 @@ fn extrude_step(params: &Json, doc: &Document) -> Result<Brep, String> {
         &region(segs, doc)?,
         &frame,
         scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len)),
-        doc,
+        &mut PlainCx::new().cx(doc),
     ))
 }
 
@@ -667,7 +668,7 @@ fn sweep_step(params: &Json, doc: &Document) -> Result<Brep, String> {
         &frame,
         &path,
         &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-        doc,
+        &mut PlainCx::new().cx(doc),
     ))
 }
 
@@ -1074,9 +1075,6 @@ fn booleans_corpus_progress() {
     }
     let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
     for r in &rows {
-        if std::env::var_os("SCX_BOOLEANS_ONLY").is_some() {
-            break;
-        }
         let Some(was) = blessed.get(r.key.as_str()) else {
             fails.push(format!("{}: not in {COUNT_FILE:?}: bless the file", r.key));
             continue;

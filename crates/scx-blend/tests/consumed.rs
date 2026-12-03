@@ -20,6 +20,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -48,9 +49,14 @@ fn p2(x: f64, y: f64) -> Point2 {
 fn extruded(segs: Vec<Segment>, frame: &Frame, z0: f64, z1: f64) -> Brep {
     let doc = Document::default();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    extrude(&region, frame, Span::new(mm(z0), mm(z1)), &doc)
-        .unwrap()
-        .body
+    extrude(
+        &region,
+        frame,
+        Span::new(mm(z0), mm(z1)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
@@ -79,9 +85,14 @@ fn cyl(r: f64, z0: f64, z1: f64) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    cylinder(&frame, mm(r), mm(z1 - z0), &Document::default())
-        .unwrap()
-        .body
+    cylinder(
+        &frame,
+        mm(r),
+        mm(z1 - z0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {

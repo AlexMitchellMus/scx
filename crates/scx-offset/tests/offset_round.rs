@@ -22,6 +22,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Origin};
@@ -109,7 +110,12 @@ fn count(b: &Brep, kind: fn(&Surface) -> bool) -> usize {
 }
 
 fn block(a: f64, b: f64, c: f64) -> scx_make::Made<scx_make::BlockFaces> {
-    scx_make::block(&plain(), [mm(a), mm(b), mm(c)], &doc()).unwrap()
+    scx_make::block(
+        &plain(),
+        [mm(a), mm(b), mm(c)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 fn block_faces(m: &scx_make::Made<scx_make::BlockFaces>) -> Vec<FaceId> {
@@ -135,7 +141,13 @@ fn prism(pts: &[[f64; 2]], h: f64) -> (Brep, Vec<FaceId>, Vec<FaceId>) {
         })
         .collect();
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
-    let made = scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap();
+    let made = scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let ends = vec![made.faces.start, made.faces.end];
     let walls = made.faces.walls[0].clone();
     (made.body, ends, walls)
@@ -248,7 +260,7 @@ fn a_block_erodes_to_the_smaller_block() {
 #[test]
 fn a_cylinders_rim_rounds_to_a_torus() {
     let (r, h) = (5.0, 10.0);
-    let m = scx_make::cylinder(&plain(), mm(r), mm(h), &doc()).unwrap();
+    let m = scx_make::cylinder(&plain(), mm(r), mm(h), &mut PlainCx::new().cx(&doc())).unwrap();
     // The corner square less the quarter disc, swept about the axis (Pappus): its first
     // moment about the axis is (1 - pi/4) d^2 r + d^3 / 6.
     let rim = |d: f64| 2.0 * PI * ((1.0 - PI / 4.0) * d * d * r + d * d * d / 6.0);

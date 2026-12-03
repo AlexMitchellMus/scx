@@ -23,6 +23,7 @@
 )]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -80,9 +81,13 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&up(o), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
@@ -183,9 +188,14 @@ fn posts_with_rounded_tops(posts: usize) -> Brep {
             [0.0, 0.0, 1.0],
             [-sx * FRAC_1_SQRT_2, -sy * FRAC_1_SQRT_2, 0.0],
         );
-        let post = scx_make::cylinder(&f, mm(10.0), mm(10.0), &Document::default())
-            .unwrap()
-            .body;
+        let post = scx_make::cylinder(
+            &f,
+            mm(10.0),
+            mm(10.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
         b = op(&b, &post, BooleanOp::Union);
     }
     let h = 10.0 * FRAC_1_SQRT_2;
@@ -308,7 +318,7 @@ fn turned_pad(cx: f64, cy: f64, z: f64, side: f64, sink: f64) -> Brep {
     scx_make::block(
         &f,
         [mm(side), mm(side), mm(side + sink)],
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -384,9 +394,14 @@ fn a_pads_corner_on_its_faces_edge_shells_to_its_closed_form() {
 fn a_pads_corner_on_a_cylinders_rim_shells_to_its_closed_form() {
     let mut fails = Vec::new();
     for gap in [0.0, 1e-5] {
-        let base = scx_make::cylinder(&up([0.0; 3]), mm(1.5), mm(4.0), &Document::default())
-            .unwrap()
-            .body;
+        let base = scx_make::cylinder(
+            &up([0.0; 3]),
+            mm(1.5),
+            mm(4.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
         let pad = turned_pad(1.5 - 0.18 * 2f64.sqrt() - gap, 0.0, 4.0, 0.36, 0.1);
         let b = op(&base, &pad, BooleanOp::Union);
         let want =
@@ -410,7 +425,7 @@ fn a_hole_by_its_faces_edge_shells_to_its_closed_form() {
         &up([27.6 - gap, 0.0, 15.0]),
         mm(2.4),
         mm(11.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -446,7 +461,7 @@ fn a_sphere_patch_across_its_seam_thickens() {
         let cap = face(
             &Surface::Sphere(sphere),
             &Bound::Box(Extent2d::from_bounds(0.0, v0, 1.0, 1.0).unwrap()),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap()
         .body;
@@ -455,9 +470,14 @@ fn a_sphere_patch_across_its_seam_thickens() {
             let dir = Vec3::new(sin(0.25) * cos(turn), sin(0.25) * sin(turn), cos(0.25));
             let o = dir * (outer - 20.0);
             let f = Frame::new(Point3::new(o.x, o.y, o.z), dir, Vec3::new(0.0, 0.0, 1.0)).unwrap();
-            let tube = scx_make::cylinder(&f, mm(a), mm(40.0), &Document::default())
-                .unwrap()
-                .body;
+            let tube = scx_make::cylinder(
+                &f,
+                mm(a),
+                mm(40.0),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+            .body;
             let patch = match with_cx(|cx| boolean(&cap, &tube, BooleanOp::Intersect, cx)) {
                 Ok(d) => d.body,
                 Err(e) => {
@@ -523,7 +543,7 @@ fn a_sphere_box_patch_across_its_seam_thickens() {
             let patch = match face(
                 &Surface::Sphere(sphere),
                 &Bound::Box(Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap()),
-                &Document::default(),
+                &mut PlainCx::new().cx(&Document::default()),
             ) {
                 Ok(m) => m.body,
                 Err(e) => {
@@ -572,9 +592,14 @@ fn a_sphere_box_patch_across_its_seam_thickens() {
 #[test]
 fn a_half_toruss_flat_face_moves_across_its_tube_seam() {
     use scx_offset::offset_faces;
-    let torus = scx_make::torus(&Frame::WORLD, mm(15.0), mm(4.0), &Document::default())
-        .unwrap()
-        .body;
+    let torus = scx_make::torus(
+        &Frame::WORLD,
+        mm(15.0),
+        mm(4.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     let cut = block([-20.0, -20.0, -5.0], [40.0, 40.0, 5.0]);
     let b = op(&torus, &cut, BooleanOp::Subtract);
     let prim = |z: f64| 0.5 * (z * (16.0 - z * z).max(0.0).sqrt() + 16.0 * asin(z / 4.0));
@@ -635,7 +660,7 @@ fn a_cones_top_moved_up_past_a_holes_reach_opens_the_hole_through_the_side() {
         &Frame::WORLD,
         [mm(25.0), mm(10.0)],
         mm(50.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -643,7 +668,7 @@ fn a_cones_top_moved_up_past_a_holes_reach_opens_the_hole_through_the_side() {
         &up([6.5, 0.0, 40.0]),
         mm(1.2),
         mm(10.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -675,9 +700,14 @@ fn a_cylinder_under_a_turned_pad_touching_its_rim_drafts() {
         let case = format!("pad {past} past the rim");
         let s = 0.6131_f64;
         let f = frame([0.0; 3], [0.0, 0.0, 1.0], [cos(s), sin(s), 0.0]);
-        let cyl = scx_make::cylinder(&f, mm(20.0), mm(60.0), &Document::default())
-            .unwrap()
-            .body;
+        let cyl = scx_make::cylinder(
+            &f,
+            mm(20.0),
+            mm(60.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
         let pad = turned_pad(20.0 + past - 2.4 * 2f64.sqrt(), 0.0, 60.0, 4.8, 1.0);
         let b = op(&cyl, &pad, BooleanOp::Union);
         let wall = b
@@ -800,7 +830,7 @@ fn a_spline_extrusions_side_drafts() {
         &region,
         &up([0.0; 3]),
         Span::new(mm(0.0), mm(h)),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;

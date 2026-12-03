@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::FRAC_PI_2;
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
@@ -26,7 +27,6 @@ use scx_make::{
     G1_ANGLE, Neighbour, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency,
     TangentFaces, n_sided, n_sided_tangent,
 };
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -114,13 +114,7 @@ fn tangent(
     sides: &[PatchSide],
     neighbours: &[Neighbour],
 ) -> Result<scx_make::Made<TangentFaces>, PatchError> {
-    n_sided_tangent(
-        sides,
-        neighbours,
-        &doc(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
+    n_sided_tangent(sides, neighbours, &mut PlainCx::new().cx(&doc()))
 }
 
 fn nurbs_of(body: &Brep, f: FaceId) -> NurbsSurface<3> {
@@ -237,7 +231,7 @@ fn a_rounded_corner_hole_is_g1_to_its_cylinders_and_planes() {
     }
     assert_eq!(m.faces.outer, again.faces.outer);
     // The plain patch leaves the neighbours at an angle.
-    let plain = n_sided(&sides, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let plain = n_sided(&sides, &mut PlainCx::new().cx(&doc())).unwrap();
     let faces = &plain.faces.faces;
     let mut worst: f64 = 0.0;
     for (k, nb) in neighbours.iter().enumerate() {
@@ -271,7 +265,7 @@ fn a_flat_square_on_its_plane_is_the_plain_patch_proved_flat() {
         normal: v(0.0, 0.0, 2.0),
     };
     let m = tangent(&sides, &[up; 4]).unwrap();
-    let plain = n_sided(&sides, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let plain = n_sided(&sides, &mut PlainCx::new().cx(&doc())).unwrap();
     for (a, b) in m.faces.fill.faces.iter().zip(&plain.faces.faces) {
         assert_eq!(nurbs_of(&m.body, *a), nurbs_of(&plain.body, *b));
     }

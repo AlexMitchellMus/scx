@@ -11,9 +11,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::loft::{End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft};
-use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -56,9 +56,7 @@ fn run(
     loft(
         sections,
         &Loft::new().with_ends(end, end),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
 }
 
@@ -224,9 +222,7 @@ fn an_overflowing_end_is_refused_not_made() {
         let only_end = loft(
             &sections,
             &Loft::new().with_ends(LoftEnd::Free, LoftEnd::Square { weight: w }),
-            &Document::default(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
+            &mut PlainCx::new().cx(&Document::default()),
         );
         assert_eq!(weight(only_end.unwrap_err()), (End::End, w), "w {w}");
     }

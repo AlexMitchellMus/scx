@@ -12,6 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{Loft, LoftEnd, Section, loft};
@@ -47,14 +48,7 @@ fn square(h: f64, cx: f64, turn: f64) -> Vec<Segment> {
 }
 
 fn lofted(a: Section, b: Section, how: &Loft) -> scx_make::Made<scx_make::loft::LoftFaces> {
-    loft(
-        &[a, b],
-        how,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
+    loft(&[a, b], how, &mut PlainCx::new().cx(&Document::default())).unwrap()
 }
 
 fn volume(body: &Brep) -> f64 {

@@ -36,6 +36,7 @@
 //! pin's `loft_to_point`, its walls exact.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
@@ -84,7 +85,9 @@ pub struct ApexFaces {
 /// finite, [`LoftRefusal::NotConvex`], [`LoftRefusal::NotParallel`], or
 /// [`LoftRefusal::StepInPlane`] when the second plane is within the resolution of the
 /// first; the constructor's defects.
-pub fn loft_hull(sections: &[Section; 2], doc: &Document) -> Result<Made<HullFaces>, MakeError> {
+pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let res = doc.resolution().zone().mm();
     let [first, second] = sections;
     for (k, s) in sections.iter().enumerate() {
@@ -152,8 +155,10 @@ pub fn loft_hull(sections: &[Section; 2], doc: &Document) -> Result<Made<HullFac
 pub fn loft_hull_to_point(
     section: &Section,
     apex: Point3,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<ApexFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let res = doc.resolution().zone().mm();
     if !section.frame.origin().is_finite() {
         return Err(LoftError::Refused(LoftRefusal::NotFinite { section: 0 }).into());

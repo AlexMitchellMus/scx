@@ -13,10 +13,11 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_bodyq::{PointClass, classify_point, pick};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
 use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, block, cylinder, extrude, revolve, screw};
@@ -57,9 +58,15 @@ fn thread(walls: Walls, turns: f64) -> Brep {
         walls,
     };
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    screw(&region, &plain, ScrewAxis::of(&plain), &motion, &doc)
-        .unwrap()
-        .body
+    screw(
+        &region,
+        &plain,
+        ScrewAxis::of(&plain),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 /// The rod about the y axis, radius `r`, from `y = -10` to `10`.
@@ -69,7 +76,7 @@ fn rod(r: f64) -> Brep {
         &f,
         Length::from_mm(r),
         Length::from_mm(20.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -79,7 +86,9 @@ fn rod(r: f64) -> Brep {
 fn slab(lo: f64, hi: f64) -> Brep {
     let f = frame([-10.0, lo, -10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let size = [20.0, hi - lo, 20.0].map(Length::from_mm);
-    block(&f, size, &Document::default()).unwrap().body
+    block(&f, size, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
 }
 
 fn run(a: &Brep, b: &Brep, which: BooleanOp) -> Brep {
@@ -172,13 +181,24 @@ fn a_grooved_rod_meets_the_flanks_along_exact_helices() {
         walls: Walls::Joined,
     };
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let groove = screw(&region, &plain, ScrewAxis::of(&plain), &motion, &doc)
-        .unwrap()
-        .body;
+    let groove = screw(
+        &region,
+        &plain,
+        ScrewAxis::of(&plain),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let f = frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
-    let rod = cylinder(&f, Length::from_mm(4.2), Length::from_mm(6.0), &doc)
-        .unwrap()
-        .body;
+    let rod = cylinder(
+        &f,
+        Length::from_mm(4.2),
+        Length::from_mm(6.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let cut = run(&rod, &groove, BooleanOp::Subtract);
     let want = PI * 4.2 * 4.2 * 6.0 - 0.2 * 0.4 * 2.0 * PI * 4.1 * 3.0;
     let v = volume(&cut);
@@ -336,9 +356,15 @@ fn coil_and_rod() -> (Brep, Brep) {
         walls: Walls::Joined,
     };
     let down = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let coil = screw(&region, &down, ScrewAxis::of(&down), &motion, &doc)
-        .unwrap()
-        .body;
+    let coil = screw(
+        &region,
+        &down,
+        ScrewAxis::of(&down),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let unit = |v: [f64; 3]| {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         [v[0] / l, v[1] / l, v[2] / l]
@@ -349,7 +375,7 @@ fn coil_and_rod() -> (Brep, Brep) {
         &frame([2.5, -6.5, 0.5], d, x),
         Length::from_mm(2.0),
         Length::from_mm(15.0),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;
@@ -436,7 +462,9 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
         [14.75, 11.6],
         [0.0, 11.6],
     ]);
-    let shell = revolve(&section, &xz, Turn::Full, &doc).unwrap().body;
+    let shell = revolve(&section, &xz, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let th = 4f64.to_radians();
     let p = |r: f64, a: f64| [r * fmath::cos(a), r * fmath::sin(a)];
     let mut parts: Vec<Brep> = (0..90)
@@ -449,7 +477,9 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
                 p(14.75, (n + 1.0) * th),
             ]);
             let span = Span::new(Length::from_mm(1.0), Length::from_mm(10.2));
-            extrude(&q, &up, span, &doc).unwrap().body
+            extrude(&q, &up, span, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
         })
         .collect();
     let w = |r: f64| 0.675 + (r - 12.8) * 2.0 / 3f64.sqrt();
@@ -466,13 +496,24 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
         law: vec![],
         walls: Walls::Pieces,
     };
-    let ridge = screw(&trapezoid, &xz, ScrewAxis::of(&xz), &motion, &doc)
-        .unwrap()
-        .body;
+    let ridge = screw(
+        &trapezoid,
+        &xz,
+        ScrewAxis::of(&xz),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let axis = frame([0.0, 0.0, 2.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let cutter = cylinder(&axis, Length::from_mm(14.5), Length::from_mm(6.8), &doc)
-        .unwrap()
-        .body;
+    let cutter = cylinder(
+        &axis,
+        Length::from_mm(14.5),
+        Length::from_mm(6.8),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     parts.push(run(&ridge, &cutter, BooleanOp::Intersect));
     let rest: Vec<&Brep> = parts.iter().collect();
     let mut scratch = Scratch::new();
@@ -495,4 +536,109 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
     .value;
     let want = 4_019.180_497_004_964_3;
     assert!((a - want).abs() <= 1e-6 * want, "area {a}, want {want}");
+}
+
+/// A cut that cannot be closed is refused by name and never answers the body unchanged (the
+/// pin's #23768, its `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_not_returned_
+/// unchanged`). A ring sector `8 <= r <= 12`, `-1 <= z <= 1` over `0 <= theta <= pi / 3` has a
+/// screwed groove `9 <= r <= 11`, half a millimetre each side of its helix (lead 0.5, from
+/// -140 degrees over 280): `80 pi / 3 - 20 pi / 3`. It is cut by the screw sweep of a disc of
+/// radius 1 lying square to the axis on the groove's top or bottom wall, which touches both
+/// its side walls and takes `pi / 24`. The pin refuses both; scx refuses the sweep's NURBS.
+#[test]
+fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
+    let doc = Document::default();
+    let (lead, a0, turns) = (0.5, (-140_f64).to_radians(), 280.0 / 360.0);
+    let lift = lead * a0 / (2.0 * PI);
+    let start = Vec3::new(fmath::cos(a0), fmath::sin(a0), 0.0);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |x: [f64; 2], y: [f64; 2]| {
+        let c = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
+            .map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4]));
+        Region::new(sides.collect(), vec![], doc.resolution()).unwrap()
+    };
+    let turn = Turn::Partial {
+        from: 0.0,
+        to: PI / 3.0,
+    };
+    let xz = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let sector = revolve(
+        &rect([8.0, 12.0], [-1.0, 1.0]),
+        &xz,
+        turn,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let axis = ScrewAxis {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        direction: up,
+    };
+    let motion = Screw {
+        pitch: lead,
+        turns,
+        law: vec![],
+        walls: Walls::Pieces,
+    };
+    let origin = Point3::new(0.0, 0.0, lift);
+    let section = Frame::new(origin, start.cross(up), start).unwrap();
+    let groove = screw(
+        &rect([9.0, 11.0], [-0.5, 0.5]),
+        &section,
+        axis,
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let cut = run(
+        &sector.unwrap().body,
+        &groove.unwrap().body,
+        BooleanOp::Subtract,
+    );
+    let want = 20.0 * PI;
+    assert!((volume(&cut) - want).abs() <= 1e-6 * want);
+    for wall in [0.5, -0.5] {
+        let circle = Segment::circle(Point2::new(10.0, 0.0), 1.0, Sense::Forward);
+        let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
+        let at = Frame::new(origin + up * wall, up, start).unwrap();
+        let ramp = screw(&disc, &at, axis, &motion, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match boolean(&cut, &ramp, BooleanOp::Subtract, &mut cx) {
+            Ok(d) => {
+                let (got, want) = (volume(&d.body), 479.0 * PI / 24.0);
+                assert!((got - want).abs() <= 1e-6 * want, "{wall}: {got}, {want}");
+            }
+            Err(e) => assert!(
+                matches!(
+                    e,
+                    BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
+                ),
+                "{wall}: {e:?}"
+            ),
+        }
+    }
+}
+
+/// The thread with a block grown from its start face (PF660, the shape of the pin's "extrude
+/// the start face of a coil"). The outer helices are tangent to the block's wall `x = 6` at
+/// the corners the two bodies share. The two vertices place each corner, so nothing in the
+/// union rests on a foot on a helix and nothing is Sampled: `V = turns 11 pi + 1`. The block
+/// first is refused as `Pcurve` (PF661, open).
+#[test]
+fn a_block_grown_from_the_start_face_owes_no_edge_foot() {
+    for turns in [0.5, 0.75] {
+        let at = frame([5.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let grown = block(
+            &at,
+            [1.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let got = run(&thread(Walls::Pieces, turns), &grown, BooleanOp::Union);
+        assert_cut(&format!("turns {turns}"), &got, turns * 11.0 * PI + 1.0);
+        let owed = sampled_warnings(&got);
+        assert!(owed.is_empty(), "turns {turns}: {owed:?}");
+    }
 }

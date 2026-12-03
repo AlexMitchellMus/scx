@@ -15,6 +15,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -58,7 +59,7 @@ fn disk(cx: f64, cy: f64, r: f64) -> Vec<Segment> {
 fn hull(a: Vec<Segment>, za: f64, b: Vec<Segment>, zb: f64) -> Result<Made<HullFaces>, MakeError> {
     loft_hull(
         &[Section::new(level(za), a), Section::new(level(zb), b)],
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
 }
 
@@ -262,7 +263,7 @@ fn tilted_sections_are_refused_as_not_parallel() {
             Section::new(level(0.0), square(10.0)),
             Section::new(tilted, square(5.0)),
         ],
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap_err();
     assert_eq!(

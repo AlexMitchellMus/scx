@@ -50,6 +50,7 @@
 //! The test prints `difftest t_slice: <n> inputs ...` like the other difftests, then one
 //! line per side.
 
+use scx_brep::op::PlainCx;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -1690,21 +1691,33 @@ pub(crate) fn scx_build(
     let doc = scx_brep::Document::default();
     let plain = |m: Result<scx_brep::Brep, scx_make::MakeError>| m.map(|b| (b, None));
     match &p.shape {
-        Shape::Block { size } => {
-            scx_make::block(frame, size.map(mm), &doc).map(|m| (m.body, Some(m.faces)))
-        }
-        Shape::Cylinder { radius, height } => {
-            plain(scx_make::cylinder(frame, mm(*radius), mm(*height), &doc).map(|m| m.body))
-        }
-        Shape::Cone { radii, height } => {
-            plain(scx_make::cone(frame, radii.map(mm), mm(*height), &doc).map(|m| m.body))
-        }
-        Shape::Sphere { radius } => {
-            plain(scx_make::sphere(frame, mm(*radius), &doc).map(|m| m.body))
-        }
-        Shape::Torus { major, minor } => {
-            plain(scx_make::torus(frame, mm(*major), mm(*minor), &doc).map(|m| m.body))
-        }
+        Shape::Block { size } => scx_make::block(frame, size.map(mm), &mut PlainCx::new().cx(&doc))
+            .map(|m| (m.body, Some(m.faces))),
+        Shape::Cylinder { radius, height } => plain(
+            scx_make::cylinder(
+                frame,
+                mm(*radius),
+                mm(*height),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .map(|m| m.body),
+        ),
+        Shape::Cone { radii, height } => plain(
+            scx_make::cone(
+                frame,
+                radii.map(mm),
+                mm(*height),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .map(|m| m.body),
+        ),
+        Shape::Sphere { radius } => plain(
+            scx_make::sphere(frame, mm(*radius), &mut PlainCx::new().cx(&doc)).map(|m| m.body),
+        ),
+        Shape::Torus { major, minor } => plain(
+            scx_make::torus(frame, mm(*major), mm(*minor), &mut PlainCx::new().cx(&doc))
+                .map(|m| m.body),
+        ),
         Shape::Extrusion {
             outer,
             holes,
@@ -1720,7 +1733,10 @@ pub(crate) fn scx_build(
             )
             .map_err(|e| scx_make::MakeError::Refused(scx_make::Refusal::Profile(e)))?;
             let span = scx_make::Span::new(mm(0.0), mm(*height));
-            plain(scx_make::extrude(&region, frame, span, &doc).map(|m| m.body))
+            plain(
+                scx_make::extrude(&region, frame, span, &mut PlainCx::new().cx(&doc))
+                    .map(|m| m.body),
+            )
         }
     }
 }

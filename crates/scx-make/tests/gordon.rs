@@ -19,12 +19,13 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -93,7 +94,7 @@ fn bounded(b: SpanBound) -> f64 {
 }
 
 fn made(us: &[PatchSide], vs: &[PatchSide]) -> (NurbsSurface<3>, GordonFaces) {
-    let m = gordon(us, vs, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let m = gordon(us, vs, &mut PlainCx::new().cx(&doc())).unwrap();
     let s = nurbs_of(&m.body, m.faces.face);
     (s, m.faces)
 }
@@ -251,7 +252,7 @@ fn square(n: usize) -> (Vec<PatchSide>, Vec<PatchSide>) {
 }
 
 fn refusal(us: &[PatchSide], vs: &[PatchSide]) -> PatchRefusal {
-    match gordon(us, vs, &doc(), &mut Budget::unlimited(), &Stop::new()) {
+    match gordon(us, vs, &mut PlainCx::new().cx(&doc())) {
         Err(PatchError::Refused(r)) => r,
         other => panic!("not refused: {:?}", other.map(|m| m.faces)),
     }
@@ -320,8 +321,8 @@ fn the_stop_and_the_budget_are_honoured() {
     let (us, vs) = square(3);
     let stop = Stop::new();
     stop.set();
-    let got = gordon(&us, &vs, &doc(), &mut Budget::unlimited(), &stop);
+    let got = gordon(&us, &vs, &mut PlainCx::new().cx_stopping(&doc(), &stop));
     assert!(matches!(got, Err(PatchError::Stopped)));
-    let got = gordon(&us, &vs, &doc(), &mut Budget::new(5), &Stop::new());
+    let got = gordon(&us, &vs, &mut PlainCx::with_budget(5).cx(&doc()));
     assert!(matches!(got, Err(PatchError::Exhausted(_))));
 }

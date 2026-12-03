@@ -107,7 +107,7 @@ booleans/451-cut-block-inside-hollow-sphere-tool#6 built truth+pin pin=built
 booleans/4558-join-tool-grown-past-block#6 built truth+pin pin=built
 booleans/4701-join-disc-on-tapered-ring#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/4825-tapered-pocket-with-small-corner-radius#6 built sampled owed=NurbsEdgeFoot pin=built
-booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 unsupported ssi_pair pin=built
+booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/4877-pocket-on-tab-joined-to-chamfered-disc#6 built truth+pin pin=built
 booleans/4879-cut-through-thickened-spline-revolve#6 built pin pin=built
 booleans/4927-slot-cut-through-chamfered-tube-wall#6 built truth+pin pin=built

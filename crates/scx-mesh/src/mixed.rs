@@ -265,7 +265,7 @@ impl Search<'_> {
         &mut self,
         mesh: &TriMesh,
         depth: usize,
-        cx: &Cx<'_>,
+        cx: &mut Cx<'_>,
     ) -> Result<Option<Assembly>, MeshError> {
         poll(cx.stop)?;
         if depth > 0 {

@@ -14,6 +14,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -189,8 +190,13 @@ fn an_ellipse_about_its_own_axis_sweeps_a_spheroid() {
                     for t in turns() {
                         let reg = region(half(a, c, 1.5, side, whole));
                         let what = format!("spheroid {a} {c} side {side} whole {whole} {t:?}");
-                        let made = revolve(&reg, &frame, t, &Document::default())
-                            .unwrap_or_else(|e| panic!("{what} {frame:?}: {e:?}"));
+                        let made = revolve(
+                            &reg,
+                            &frame,
+                            t,
+                            &mut PlainCx::new().cx(&Document::default()),
+                        )
+                        .unwrap_or_else(|e| panic!("{what} {frame:?}: {e:?}"));
                         let f = fraction(t);
                         let caps = if f < 1.0 { PI * a * c } else { 0.0 };
                         let want = [
@@ -264,7 +270,13 @@ fn an_ellipse_off_the_axis_sweeps_a_surface_of_revolution() {
         let reg = region(full_ellipse(c, major, ratio));
         for frame in [plain(), tilted()] {
             for t in turns() {
-                let made = revolve(&reg, &frame, t, &Document::default()).unwrap();
+                let made = revolve(
+                    &reg,
+                    &frame,
+                    t,
+                    &mut PlainCx::new().cx(&Document::default()),
+                )
+                .unwrap();
                 let f = fraction(t);
                 let caps = if f < 1.0 { 2.0 * PI * a * b } else { 0.0 };
                 let want = [
@@ -288,7 +300,13 @@ fn an_ellipse_off_the_axis_sweeps_a_surface_of_revolution() {
 #[test]
 fn a_sheet_of_an_ellipse_arc_has_the_wall_alone() {
     let reg = region(half(6.0, 3.0, 0.0, 1.0, false));
-    let made = revolve_sheet(&reg, &plain(), Turn::Full, &Document::default()).unwrap();
+    let made = revolve_sheet(
+        &reg,
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_eq!(made.body.faces().len(), 1);
     let m = measure(&made.body, Point3::ORIGIN);
     let want = spheroid_area(6.0, 3.0);
@@ -300,7 +318,12 @@ fn a_sheet_of_an_ellipse_arc_has_the_wall_alone() {
 fn an_ellipse_across_the_axis_is_refused_and_one_touching_it_is_unsupported() {
     // Across: the centre is 1 from the axis, the semi-axis 3.
     let across = region(full_ellipse([1.0, 0.0], [3.0, 0.0], 0.5));
-    let r = revolve(&across, &plain(), Turn::Full, &Document::default());
+    let r = revolve(
+        &across,
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    );
     assert!(
         matches!(r, Err(MakeError::Refused(Refusal::CrossesAxis { .. }))),
         "{r:?}"
@@ -314,7 +337,12 @@ fn an_ellipse_across_the_axis_is_refused_and_one_touching_it_is_unsupported() {
         ellipse([3.0, 0.0], [3.0, 0.0], 0.5, bottom, top, true),
     ]);
     for reg in [touch_end, inside] {
-        let r = revolve(&reg, &plain(), Turn::Full, &Document::default());
+        let r = revolve(
+            &reg,
+            &plain(),
+            Turn::Full,
+            &mut PlainCx::new().cx(&Document::default()),
+        );
         assert!(
             matches!(
                 r,
@@ -328,8 +356,20 @@ fn an_ellipse_across_the_axis_is_refused_and_one_touching_it_is_unsupported() {
 #[test]
 fn making_an_ellipse_is_deterministic() {
     let reg = region(full_ellipse([7.0, 1.0], [3.0, 0.0], 0.5));
-    let a = revolve(&reg, &tilted(), Turn::Full, &Document::default()).unwrap();
-    let b = revolve(&reg, &tilted(), Turn::Full, &Document::default()).unwrap();
+    let a = revolve(
+        &reg,
+        &tilted(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let b = revolve(
+        &reg,
+        &tilted(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert_eq!(format!("{:?}", a.faces), format!("{:?}", b.faces));
     assert_eq!(a.body.faces().len(), b.body.faces().len());
 }

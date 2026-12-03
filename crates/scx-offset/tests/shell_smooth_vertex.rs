@@ -24,6 +24,7 @@
 )]
 
 use scx_blend::{BlendAsk, Size, blend};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -101,9 +102,13 @@ fn part() -> Brep {
         [2, 3, 7, 6],
         [3, 0, 4, 7],
     ];
-    let frustum = scx_make::polyhedron(&corners, &rings, &Document::default())
-        .unwrap()
-        .body;
+    let frustum = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     let slanted: Vec<EdgeId> = frustum
         .edges()
         .filter(|e| (e.start().point().z - e.end().point().z).abs() > 1.0)

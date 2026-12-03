@@ -2,6 +2,7 @@
 //! The torus: one face about the frame's z axis, its two seams the outer equator and the
 //! meridian through the frame's x axis, meeting at one vertex.
 
+use scx_brep::op::Cx;
 use std::f64::consts::{PI, TAU};
 
 use scx_brep::{Document, FaceId};
@@ -43,8 +44,10 @@ pub fn torus(
     frame: &Frame,
     major: Length,
     minor: Length,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<TorusFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let floor = doc.resolution().zone();
     let big = error::size(Dimension::Major, major, floor)?;
     let small = error::size(Dimension::Minor, minor, floor)?;

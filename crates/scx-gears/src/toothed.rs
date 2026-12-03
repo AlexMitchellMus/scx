@@ -263,7 +263,7 @@ pub(crate) fn solid(
     fill: Fill,
     frame: &Frame,
     [width, within]: [f64; 2],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<(Brep, f64, usize, u64), SolidError> {
     let mut budget = cx.budget();
     let ring =
@@ -284,7 +284,7 @@ pub(crate) fn solid(
     }
     .map_err(|e| SolidError::Make(e.into()))?;
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(width));
-    let body = extrude(&region, frame, span, cx.doc)
+    let body = extrude(&region, frame, span, cx)
         .map_err(SolidError::Make)?
         .body;
     Ok((body, ring.bound, segments, budget.used()))
