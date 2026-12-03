@@ -538,6 +538,88 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
     assert!((a - want).abs() <= 1e-6 * want, "area {a}, want {want}");
 }
 
+/// A cut that cannot be closed is refused by name and never answers the body unchanged (the
+/// pin's #23768, its `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_not_returned_
+/// unchanged`). A ring sector `8 <= r <= 12`, `-1 <= z <= 1` over `0 <= theta <= pi / 3` has a
+/// screwed groove `9 <= r <= 11`, half a millimetre each side of its helix (lead 0.5, from
+/// -140 degrees over 280): `80 pi / 3 - 20 pi / 3`. It is cut by the screw sweep of a disc of
+/// radius 1 lying square to the axis on the groove's top or bottom wall, which touches both
+/// its side walls and takes `pi / 24`. The pin refuses both; scx refuses the sweep's NURBS.
+#[test]
+fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
+    let doc = Document::default();
+    let (lead, a0, turns) = (0.5, (-140_f64).to_radians(), 280.0 / 360.0);
+    let lift = lead * a0 / (2.0 * PI);
+    let start = Vec3::new(fmath::cos(a0), fmath::sin(a0), 0.0);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |x: [f64; 2], y: [f64; 2]| {
+        let c = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
+            .map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4]));
+        Region::new(sides.collect(), vec![], doc.resolution()).unwrap()
+    };
+    let turn = Turn::Partial {
+        from: 0.0,
+        to: PI / 3.0,
+    };
+    let xz = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let sector = revolve(
+        &rect([8.0, 12.0], [-1.0, 1.0]),
+        &xz,
+        turn,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let axis = ScrewAxis {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        direction: up,
+    };
+    let motion = Screw {
+        pitch: lead,
+        turns,
+        law: vec![],
+        walls: Walls::Pieces,
+    };
+    let origin = Point3::new(0.0, 0.0, lift);
+    let section = Frame::new(origin, start.cross(up), start).unwrap();
+    let groove = screw(
+        &rect([9.0, 11.0], [-0.5, 0.5]),
+        &section,
+        axis,
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let cut = run(
+        &sector.unwrap().body,
+        &groove.unwrap().body,
+        BooleanOp::Subtract,
+    );
+    let want = 20.0 * PI;
+    assert!((volume(&cut) - want).abs() <= 1e-6 * want);
+    for wall in [0.5, -0.5] {
+        let circle = Segment::circle(Point2::new(10.0, 0.0), 1.0, Sense::Forward);
+        let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
+        let at = Frame::new(origin + up * wall, up, start).unwrap();
+        let ramp = screw(&disc, &at, axis, &motion, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match boolean(&cut, &ramp, BooleanOp::Subtract, &mut cx) {
+            Ok(d) => {
+                let (got, want) = (volume(&d.body), 479.0 * PI / 24.0);
+                assert!((got - want).abs() <= 1e-6 * want, "{wall}: {got}, {want}");
+            }
+            Err(e) => assert!(
+                matches!(
+                    e,
+                    BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
+                ),
+                "{wall}: {e:?}"
+            ),
+        }
+    }
+}
+
 /// The thread with a block grown from its start face (PF660, the shape of the pin's "extrude
 /// the start face of a coil"). The outer helices are tangent to the block's wall `x = 6` at
 /// the corners the two bodies share. The two vertices place each corner, so nothing in the
