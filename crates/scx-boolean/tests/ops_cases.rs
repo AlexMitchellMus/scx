@@ -430,11 +430,13 @@ fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
 const TWO_REFUSED: [&str; 0] = [];
 
 /// Two equal cylinders of radius 5 along z from -30 to 30, at x = 26 and x = 36 - eps, so that
-/// they overlap by eps, united (the pin's #23685). Up to the contact tolerance (1e-5) the walls
+/// they overlap by eps, united (the pin's #23685). Below the contact tolerance (1e-5) the walls
 /// touch along one line and the coplanar caps' rims at one point: the union is the two solids
 /// touching along the line, of the two volumes 2 pi 5^2 60 (the lens they share is under
 /// 6e-6 mm^3). Each pair is run with both seams on the touching line (frame x along +x and -x),
-/// one on it (both along +x, the pin's frames) and both off it (along +y), in both orders.
+/// one on it (both along +x, the pin's frames) and both off it (along +y), in both orders. At
+/// the tolerance itself `36 - eps` rounds to either side of it: here they overlap, and are one
+/// solid less the lens (`PF740`; a loose span before).
 #[test]
 fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
     let want = 2.0 * PI * 25.0 * 60.0;
@@ -455,28 +457,15 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
                 let label = format!("eps {eps} seam {seam} order {order}");
                 if let Some(u) = log.ans(&label, p, q, BooleanOp::Union) {
                     proved(&u, &label);
-                    assert_eq!(solids(&u), 2, "{label}");
+                    assert_eq!(solids(&u), if eps < 1e-5 { 2 } else { 1 }, "{label}");
                     let v = volume(&u);
                     assert!(near(v, want), "{label}: {v}, closed form {want}");
                 }
             }
         }
     }
-    log.expect_known(&[], &OVERLAP_OPEN);
+    log.expect(&[], true);
 }
-
-/// At the tolerance itself the pin reads a point on a loop's edge within the tolerance plus a
-/// rounding of the copies (`zone_reach_3d`); scx's contact reads stop at the tolerance, so the
-/// rims' meeting is read as two crossings there and the span is loose (PF46, open: a rounding
-/// read at one site alone parts it from the others at exactly the tolerance).
-const OVERLAP_OPEN: [(&str, &str); 6] = [
-    ("eps 0.00001 seam on order 0 Union", "LooseSpan"),
-    ("eps 0.00001 seam on order 1 Union", "LooseSpan"),
-    ("eps 0.00001 seam one order 0 Union", "LooseSpan"),
-    ("eps 0.00001 seam one order 1 Union", "LooseSpan"),
-    ("eps 0.00001 seam off order 0 Union", "LooseSpan"),
-    ("eps 0.00001 seam off order 1 Union", "LooseSpan"),
-];
 
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
 /// Up to the contact tolerance (1e-5) the two solids touch along the line; past it (2e-5) they

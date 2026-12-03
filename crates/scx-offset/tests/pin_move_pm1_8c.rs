@@ -598,7 +598,6 @@ fn a_bottom_moves_past_two_pins_overlapping_by_more_or_apart() {
 
 /// The pin's own pair, overlapping by exactly the resolution.
 #[test]
-#[ignore = "Open PF740: the union of pins overlapping by exactly the zone is refused (a loose span)"]
 fn a_bottom_moves_past_two_pins_overlapping_by_the_zone() {
     bottom_moved_past_two_pins(&[(0.069_995, 0.07), (0.069_995, -0.05)]);
 }

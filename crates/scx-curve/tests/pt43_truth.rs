@@ -208,6 +208,28 @@ fn separated_curves_are_proved_disjoint_and_crossing_ones_not() {
     );
 }
 
+/// Two circles in a plane, of radii 5 and 3, centres 8.1 apart: 0.1 apart at the nearest. A
+/// gap under that is proved, the gap itself and one over it are not; nor is any for centres
+/// 7.999 apart, where they cross.
+#[test]
+fn curves_are_proved_a_gap_apart_up_to_their_distance() {
+    let all = ext(0.0, TAU);
+    let a = circle([0.0; 3], 5.0);
+    let apart = |d: f64, gap: f64| {
+        let b = circle([d, 0.0, 0.0], 3.0);
+        let gap = Length::from_mm(gap);
+        let there = a.proved_apart(all, &b, all, gap, &Stop::new()).unwrap();
+        let back = b.proved_apart(all, &a, all, gap, &Stop::new()).unwrap();
+        assert_eq!(there, back);
+        there
+    };
+    assert!(apart(8.1, 0.0));
+    assert!(apart(8.1, 0.05));
+    assert!(!apart(8.1, 0.1 + 1e-9));
+    assert!(!apart(8.1, f64::NAN));
+    assert!(!apart(7.999, 0.0));
+}
+
 /// A line's tangents are its direction; a quarter circle's turn through a right angle, so
 /// its cone's half angle is at least 45 degrees about the chord.
 #[test]

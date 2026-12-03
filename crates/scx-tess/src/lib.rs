@@ -17,6 +17,7 @@
 //! [`cdt::triangulate`]: points and segments in, the triangles of the region the segments
 //! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
 
+mod boundary;
 pub mod cdt;
 mod curved;
 mod edge;
