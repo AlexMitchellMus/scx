@@ -11,6 +11,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -66,9 +67,14 @@ fn shaft() -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::cylinder(&f, Length::from_mm(R), Length::from_mm(H), &doc())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &f,
+        Length::from_mm(R),
+        Length::from_mm(H),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 fn bore_at(b: &Brep) -> Brep {
@@ -299,12 +305,22 @@ fn a_hub_is_cut_into_a_bore_and_a_wide_bore_is_refused() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let ring = scx_make::cylinder(&f, Length::from_mm(15.0), Length::from_mm(H), &doc())
-        .unwrap()
-        .body;
-    let bore = scx_make::cylinder(&f, Length::from_mm(tips), Length::from_mm(H + 2.0), &doc())
-        .unwrap()
-        .body;
+    let ring = scx_make::cylinder(
+        &f,
+        Length::from_mm(15.0),
+        Length::from_mm(H),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let bore = scx_make::cylinder(
+        &f,
+        Length::from_mm(tips),
+        Length::from_mm(H + 2.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let ring = run(|cx| {
         scx_boolean::boolean(&ring, &bore_at(&bore), scx_boolean::BooleanOp::Subtract, cx)
             .map(|d| d.body)

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use scx_boolean::{Cut, imprint_curves};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -147,8 +147,9 @@ impl Fillet {
         b: &Brep,
         size: Size,
         section: Section,
-        doc: &Document,
+        cx: &mut Cx<'_>,
     ) -> Result<Self, SheetBlendError> {
+        let doc = cx.doc;
         let res = doc.resolution().zone().mm();
         for (operand, s) in [a, b].into_iter().enumerate() {
             if s.resolution() != doc.resolution() {
@@ -219,13 +220,13 @@ impl Fillet {
         };
         let closed = match (edge, &exact) {
             (Edge::Straight(line), Some(ExactRound::Cylinder(_))) => {
-                Some(cylinder_round(&across, line, &sec, *doc)?)
+                Some(cylinder_round(&across, line, &sec, cx)?)
             }
             (Edge::Turned(circle), Some(ExactRound::Torus(_))) => {
-                Some(revolved_round(&across, circle, &sec, res, *doc)?)
+                Some(revolved_round(&across, circle, &sec, res, cx)?)
             }
             (Edge::Turned(circle), None) if still => {
-                Some(revolved_round(&across, circle, &sec, res, *doc)?)
+                Some(revolved_round(&across, circle, &sec, res, cx)?)
             }
             _ => None,
         };
@@ -245,7 +246,7 @@ impl Fillet {
                 why: "a rolling round without its blend",
             });
         };
-        let (made, proof) = rolling_face(&blend, &across, res, *doc)?;
+        let (made, proof) = rolling_face(&blend, &across, res, cx)?;
         Ok(Self {
             made,
             round: Round::Rolling,
@@ -274,7 +275,7 @@ pub fn fillet_sheets(
     section: Section,
     cx: &mut Cx<'_>,
 ) -> Result<FilletSheets, SheetBlendError> {
-    let fillet = Fillet::between(a, b, size, section, cx.doc)?;
+    let fillet = Fillet::between(a, b, size, section, cx)?;
     let res = cx.doc.resolution().zone().mm();
     let across = shared(a, b, res)?;
     let setback = fillet.setback.mm();
@@ -539,7 +540,7 @@ fn cylinder_round(
     across: &Across,
     line: &Line,
     sec: &Ball,
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<(Made<FaceId>, Round), SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
     let d = line.direction();
@@ -566,7 +567,7 @@ fn cylinder_round(
     let lo = cyl.from_step(Point2::new(0.0, h0.min(h1)));
     let hi = cyl.from_step(Point2::new(span, h0.max(h1)));
     let bx = Extent2d::from_intervals(interval(lo.x, hi.x)?, interval(lo.y, hi.y)?);
-    let made = face(&Surface::Cylinder(cyl), &Bound::Box(bx), &doc).map_err(make)?;
+    let made = face(&Surface::Cylinder(cyl), &Bound::Box(bx), cx).map_err(make)?;
     Ok((made, Round::Cylinder))
 }
 
@@ -577,7 +578,7 @@ fn revolved_round(
     circle: &Circle,
     sec: &Ball,
     res: f64,
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<(Made<FaceId>, Round), SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
     let o = circle.frame().origin();
@@ -633,7 +634,7 @@ fn revolved_round(
         (Surface::Torus(torus), Round::Torus, [lo, hi])
     };
     let bx = Extent2d::from_intervals(interval(v[0].x, v[1].x)?, interval(v[0].y, v[1].y)?);
-    let made = face(&surface, &Bound::Box(bx), &doc).map_err(make)?;
+    let made = face(&surface, &Bound::Box(bx), cx).map_err(make)?;
     Ok((made, round))
 }
 
@@ -852,7 +853,7 @@ fn rolling_face(
     blend: &Blend,
     across: &Across,
     res: f64,
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<(Made<FaceId>, NetProof), SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
     // A whole turn's net meets its own seam, which the face refuses (MK15b): say so before
@@ -907,6 +908,6 @@ fn rolling_face(
     ));
     let nurbs = procedural.net().clone();
     let surface = Surface::Procedural(Arc::new(procedural));
-    let made = crate::face_nurbs::nurbs_face(&surface, &nurbs, &bound, doc)?;
+    let made = crate::face_nurbs::nurbs_face(&surface, &nurbs, &bound, *cx.doc)?;
     Ok((made, proof))
 }

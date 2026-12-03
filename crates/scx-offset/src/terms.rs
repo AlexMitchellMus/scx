@@ -159,11 +159,11 @@ fn frame_along(origin: Point3, z: Vec3) -> Option<Frame> {
 }
 
 /// The box `bx` as a block.
-fn box_solid(bx: &Extent3d, cx: &Cx<'_>) -> Option<Brep> {
+fn box_solid(bx: &Extent3d, cx: &mut Cx<'_>) -> Option<Brep> {
     let (lo, hi) = (bx.min(), bx.max());
     let fr = frame_along(lo, Vec3::new(0.0, 0.0, 1.0))?;
     let size = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z].map(Length::from_mm);
-    block(&fr, size, cx.doc).ok().map(|m| m.body)
+    block(&fr, size, cx).ok().map(|m| m.body)
 }
 
 /// What a side holds of the box.
@@ -183,9 +183,7 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece
             let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
             let fr = Frame::new(p - x * big - y * big, -n, x)?;
             let size = Length::from_mm(2.0 * big);
-            block(&fr, [size; 3], cx.doc)
-                .ok()
-                .map(|m| Piece::Solid(m.body))
+            block(&fr, [size; 3], cx).ok().map(|m| Piece::Solid(m.body))
         }
         Side::Round {
             o,
@@ -228,10 +226,10 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece
                 let fr = frame_along(o + z * a, z)?;
                 let h = Length::from_mm(b - a);
                 let made = if k == 0.0 {
-                    cylinder(&fr, Length::from_mm(r0), h, cx.doc).ok()?.body
+                    cylinder(&fr, Length::from_mm(r0), h, cx).ok()?.body
                 } else {
                     let end = |t: f64, at: bool| Length::from_mm(if at { 0.0 } else { r(t) });
-                    cone(&fr, [end(a, apex[0]), end(b, apex[1])], h, cx.doc)
+                    cone(&fr, [end(a, apex[0]), end(b, apex[1])], h, cx)
                         .ok()?
                         .body
                 };

@@ -20,10 +20,11 @@
 //! the triangles it was built from; a fitted body's are each triangle's best face by
 //! normal and distance (see `sources`).
 
-use scx_brep::Brep;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Outcome};
+use scx_brep::{Brep, Changes};
 use scx_make::Span;
 use scx_num::frame::Frame;
+use std::borrow::Cow;
 
 use crate::distance::{Fit, Proof};
 use crate::error::{MeshError, MeshRefusal};
@@ -48,6 +49,21 @@ pub struct Reconstructed {
     /// The two-sided proof against the mesh: [`Proof::Proven`] within the fit, or
     /// [`Proof::Unproven`], stating no deviation.
     pub proof: Proof,
+}
+
+impl Outcome for Reconstructed {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// The form a mesh was recognised as (R14's order), with the reasons the earlier forms

@@ -42,11 +42,12 @@
 //! shoulders, one per triangle cut and per section edge, the triangulation's own, and
 //! those of the extrusions, the union and the proofs.
 
+use scx_brep::{Brep, Changes};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all};
-use scx_brep::Brep;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Outcome};
 use scx_make::{Made, PrismFaces, Span};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
@@ -119,6 +120,21 @@ pub struct Parted {
     /// The two-sided proof of [`Parted::body`] against the whole mesh:
     /// [`Proof::Proven`] within the fit, or [`Proof::Unproven`], stating no deviation.
     pub proof: Proof,
+}
+
+impl Outcome for Parted {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// Why a mesh is not shoulder parts: the first reason met in the search's order (R14).
@@ -262,7 +278,7 @@ impl Search<'_> {
         &mut self,
         mesh: &TriMesh,
         depth: usize,
-        cx: &Cx<'_>,
+        cx: &mut Cx<'_>,
     ) -> Result<Option<Split>, MeshError> {
         poll(cx.stop)?;
         if depth > 0 {

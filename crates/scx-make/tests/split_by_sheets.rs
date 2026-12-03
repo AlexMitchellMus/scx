@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanError, BooleanUnsupported, NoItems, SplitUnsupported, Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -74,9 +75,14 @@ impl Turned {
             .map(|i| Segment::line(Point2::from(p[i]), Point2::from(p[(i + 1) % 4])))
             .collect();
         let region = Region::new(segs, Vec::new(), Document::default().resolution()).unwrap();
-        revolve_sheet(&region, &axes, turn, &Document::default())
-            .unwrap()
-            .body
+        revolve_sheet(
+            &region,
+            &axes,
+            turn,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
     }
 }
 

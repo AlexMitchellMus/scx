@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -73,11 +74,13 @@ fn sphere_on_plate(r: f64, axis: usize, side: f64, op: BooleanOp) -> Brep {
         )
         .unwrap(),
         size.map(mm),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;
-    let ball = scx_make::sphere(&Frame::WORLD, mm(r), &doc).unwrap().body;
+    let ball = scx_make::sphere(&Frame::WORLD, mm(r), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     with_cx(|cx| boolean(&plate, &ball, op, cx)).unwrap().body
 }
 
@@ -247,7 +250,7 @@ fn chamfered_cube(s: f64) -> f64 {
 /// Builds the cube's chamfer `steps` in order and holds it to `chamfered_cube(s)`.
 fn holds_chamfered_cube(first: &str, steps: [([[f64; 3]; 4], f64); 2], s: f64) {
     let doc = Document::default();
-    let mut b = scx_make::block(&Frame::WORLD, [mm(20.0); 3], &doc)
+    let mut b = scx_make::block(&Frame::WORLD, [mm(20.0); 3], &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     for (at, d) in &steps {

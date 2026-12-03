@@ -2,9 +2,10 @@
 //! The sphere: one face about the frame's origin, its seam the meridian through the frame's
 //! x axis and its poles on the frame's z axis.
 
+use scx_brep::op::Cx;
 use std::f64::consts::PI;
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
 use scx_curve::{Circle, Curve};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -35,8 +36,10 @@ pub struct SphereFaces {
 pub fn sphere(
     frame: &Frame,
     radius: Length,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<SphereFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let r = error::size(Dimension::Radius, radius, doc.resolution().zone())?;
     let surface = Surface::Sphere(Sphere::new(*frame, Length::from_mm(r), Sense::Forward)?);
     let (o, z) = (frame.origin(), *frame.z());

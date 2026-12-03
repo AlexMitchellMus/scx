@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -76,7 +77,9 @@ fn swept_to(s: &Swept, want: f64, tol: f64) {
 
 fn rod(x0: f64, len: f64) -> Brep {
     let at = Frame::new(p(x0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-    cylinder(&at, mm(0.5), mm(len), &doc()).unwrap().body
+    cylinder(&at, mm(0.5), mm(len), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 /// The measure of the points a turn by `theta` carries the arcs `arcs` (start, end, in
@@ -212,7 +215,9 @@ fn a_ring_turned_about_a_line_through_its_axis_fills_its_capped_body_and_a_band(
     // its quarter section `Q` gives `V(T') = 2 pi int rho^2 (1 - cos bm)` and Pappus's band
     // `theta * 2 int rho^2 sin bm` (the section `Q` and its mirror, measured along x).
     let at = Frame::new(p(8.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-    let ring = scx_make::torus(&at, mm(3.0), mm(1.0), &doc()).unwrap().body;
+    let ring = scx_make::torus(&at, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let theta = 1.0;
     let s = turn_z(&ring, theta).unwrap();
     assert_eq!(s.pieces, 3);
@@ -237,12 +242,21 @@ fn what_the_meeting_route_does_not_build_is_refused_by_name() {
     let w = Vec3::new(c30, 0.0, s30);
     let at = Frame::new(p(0.0, 0.0, 0.0) + w * -2.0, w, Vec3::new(-s30, 0.0, c30)).unwrap();
     let r = 7.0 * fmath::tan(25f64.to_radians());
-    let body = cone(&at, [mm(0.0), mm(r)], mm(7.0), &doc()).unwrap().body;
+    let body = cone(
+        &at,
+        [mm(0.0), mm(r)],
+        mm(7.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let e = turn_z(&body, 150f64.to_radians()).unwrap_err();
     assert_eq!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Wrap));
     // A coin whose axis passes the turn's at a distance: its rim sweeps a hyperboloid.
     let at = Frame::new(p(2.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
-    let coin = cylinder(&at, mm(2.0), mm(0.5), &doc()).unwrap().body;
+    let coin = cylinder(&at, mm(2.0), mm(0.5), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let e = turn_z(&coin, 90f64.to_radians()).unwrap_err();
     assert!(
         matches!(

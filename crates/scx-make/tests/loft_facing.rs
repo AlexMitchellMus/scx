@@ -15,6 +15,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_make::loft::{Loft, LoftEnd, Section, loft};
@@ -58,9 +59,7 @@ fn solid(first: &Frame, second: &Frame) -> Mass {
             Section::new(*second, square(1.5)),
         ],
         &Loft::new().with_ends(LoftEnd::Free, LoftEnd::Free),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let bad = violations(&m.body.edit(), Tolerance::default());

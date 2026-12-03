@@ -32,6 +32,7 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
@@ -77,9 +78,14 @@ fn slab(o: [f64; 3], s: [f64; 3]) -> Brep {
     let outer = (0..4).map(|i| seg(r[i], r[(i + 1) % 4])).collect();
     let region = Region::new(outer, Vec::new(), d.resolution()).unwrap();
     let frame = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
-    extrude(&region, &frame, Span::new(Length::ZERO, mm(s[2])), &d)
-        .unwrap()
-        .body
+    extrude(
+        &region,
+        &frame,
+        Span::new(Length::ZERO, mm(s[2])),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body
 }
 
 fn union(a: &Brep, b: &Brep) -> Brep {
@@ -156,12 +162,12 @@ fn run(body: &Brep, joints: &[Joint], crown: Crown) -> Result<Vec<Bead>, BeadsEr
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let joints: Vec<BeadJoint> = joints
         .iter()
         .map(|&joint| BeadJoint::Edge { part: 0, joint })
         .collect();
-    beads(&[body], &joints, crown, &cx)
+    beads(&[body], &joints, crown, &mut cx)
 }
 
 fn class(b: &Brep) -> Class {
@@ -631,7 +637,7 @@ fn a_stopped_call_returns_no_beads() {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     stop.set();
-    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     assert_eq!(
         beads(
             &[&t],
@@ -640,7 +646,7 @@ fn a_stopped_call_returns_no_beads() {
                 joint: joint(e, LEG, LEG)
             }],
             Crown::Flat,
-            &cx
+            &mut cx
         )
         .err(),
         Some(BeadsError::Stopped)
@@ -705,8 +711,8 @@ fn run_parts(p: &Parts, joints: &[BeadJoint]) -> Result<Vec<Bead>, BeadsError> {
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    beads(&[&p.plate, &p.block], joints, Crown::Flat, &cx)
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    beads(&[&p.plate, &p.block], joints, Crown::Flat, &mut cx)
 }
 
 /// Every edge of `b` with a recorded accuracy owes the faces joint's proofs.

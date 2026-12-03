@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -53,12 +54,21 @@ fn vol(b: &Brep) -> f64 {
 /// (0, 0, 5) lies on the cut plane y = 0.
 fn half_cone() -> Brep {
     let d = Document::default();
-    let cone = scx_make::cone(&at([0.0; 3]), [mm(3.0), mm(0.0)], mm(5.0), &d)
-        .unwrap()
-        .body;
-    let cut = scx_make::block(&at([-4.0, -4.0, -1.0]), [8.0, 4.0, 7.0].map(mm), &d)
-        .unwrap()
-        .body;
+    let cone = scx_make::cone(
+        &at([0.0; 3]),
+        [mm(3.0), mm(0.0)],
+        mm(5.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let cut = scx_make::block(
+        &at([-4.0, -4.0, -1.0]),
+        [8.0, 4.0, 7.0].map(mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
     with_cx(|cx| boolean(&cone, &cut, BooleanOp::Subtract, cx))
         .unwrap()
         .body

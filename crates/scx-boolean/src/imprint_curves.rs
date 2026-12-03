@@ -13,10 +13,11 @@
 //! regions. Nothing is classified; the body's volume and outward sense are unchanged.
 
 use core::f64::consts::TAU;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Draft, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Outcome};
+use scx_brep::{Brep, Changes, Draft, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -98,6 +99,20 @@ pub struct Imprinted {
     pub done: Done<NoItems>,
     /// The regions the face became, ascending by face; one for a face the curves only slit.
     pub regions: Vec<CutRegion>,
+}
+
+impl Outcome for Imprinted {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// Why curves were refused for a face.

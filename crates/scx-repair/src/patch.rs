@@ -56,9 +56,11 @@
 
 mod tangency;
 
+use scx_brep::op::PlainCx;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
-use scx_brep::op::{Cx, Done, Report, Skipped};
+use scx_brep::op::{Cx, Done, Outcome, Report, Skipped};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
     UseGeom, VertexId,
@@ -88,6 +90,20 @@ pub struct Patched {
     pub done: Done<PatchCause>,
     /// Each hole patched, in item order.
     pub holes: Vec<Hole>,
+}
+
+impl Outcome for Patched {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// One hole, patched.
@@ -609,22 +625,25 @@ fn place(
         .ok()
         .filter(|_| plain && convex_corners(&sides));
     let made = if let Some(four) = four {
-        coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
+        PlainCx::metered(budget, &doc, stop, |cx| coons(four, cx))
+            .map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
     } else {
         match continuity {
-            Continuity::G0 => n_sided(&patch, &doc, budget, stop)
+            Continuity::G0 => PlainCx::metered(budget, &doc, stop, |cx| n_sided(&patch, cx))
                 .map(|m| (m.body, Fill::NSided, m.faces.joins, Vec::new())),
             Continuity::G1 => {
                 let nb = neighbours(body, runs, &edges)?;
-                n_sided_tangent(&patch, &nb, &doc, budget, stop)
+                PlainCx::metered(budget, &doc, stop, |cx| n_sided_tangent(&patch, &nb, cx))
                     .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
             }
             Continuity::G2 => {
                 let nb = neighbours(body, runs, &edges)?;
-                n_sided_curvature(&patch, &nb, &doc, budget, stop).map(|m| {
-                    let f = m.faces;
-                    (m.body, Fill::Tangent, f.tangent.fill.joins, f.outer)
-                })
+                PlainCx::metered(budget, &doc, stop, |cx| n_sided_curvature(&patch, &nb, cx)).map(
+                    |m| {
+                        let f = m.faces;
+                        (m.body, Fill::Tangent, f.tangent.fill.joins, f.outer)
+                    },
+                )
             }
         }
     };

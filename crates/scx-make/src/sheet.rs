@@ -7,7 +7,8 @@
 //! counter-clockwise about it. The regions follow [`prism`](crate::prism)'s rules: they must
 //! not overlap, touch or cross.
 
-use scx_brep::{Document, EdgeId, FaceId, VertexId};
+use scx_brep::op::Cx;
+use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_planar::Region;
@@ -41,8 +42,10 @@ pub struct SheetFaces {
 pub fn sheet(
     regions: &[Region],
     frame: &Frame,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<SheetFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     check(regions, doc.resolution())?;
     let place = Place::of(frame);
     let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())
@@ -50,6 +53,7 @@ pub fn sheet(
     let mut asm = Assembly::sheets(doc);
     let mut faces = Vec::with_capacity(regions.len());
     for region in regions {
+        cx.stop.check()?;
         let mut loops = Vec::with_capacity(1 + region.holes().len());
         for (l, turned, in_loop) in loops_of(region) {
             let segments = l.segments();

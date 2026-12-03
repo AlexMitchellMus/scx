@@ -44,9 +44,10 @@
 //! has lines and arcs only), and the record twins (86 R23).
 
 use core::f64::consts::TAU;
+use scx_brep::{Brep, Changes};
+use std::borrow::Cow;
 
-use scx_brep::Changes;
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_make::{ExtrudeFaces, MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -561,6 +562,20 @@ pub struct Plated {
     pub faces: ExtrudeFaces,
 }
 
+impl Outcome for Plated {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
+}
+
 impl Gusset {
     /// The outline's frame: `z` along the joint, `x` along the first leg.
     #[must_use]
@@ -599,7 +614,7 @@ impl Gusset {
             &self.profile,
             &self.frame,
             Span::new(Length::from_mm(start), Length::from_mm(end)),
-            cx.doc,
+            cx,
         )?;
         Ok(Plated {
             done: Done::new(made.body, Changes::default(), Report::empty(self.work)),

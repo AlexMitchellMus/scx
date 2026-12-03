@@ -11,6 +11,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -28,6 +29,7 @@ use scx_paths::{
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::frames::Piece;
+use scx_testkit::bodies::check::{Tolerance, violations};
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn doc() -> Document {
@@ -112,7 +114,7 @@ fn a_coil_is_the_section_times_the_helix_length() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     near(volume(&b.body), PI * 4.0 * TAU * 20.0 * 3.0, 1e-3, "coil");
@@ -125,7 +127,7 @@ fn a_coil_is_the_section_times_the_helix_length() {
         Point3::new(5.0, 0.0, 0.0),
         z(),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     near(
@@ -146,7 +148,7 @@ fn a_radial_law_integrates_into_the_volume() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 3.0, &[(0.0, 0.0), (3.0, 3.0)]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     near(
@@ -161,7 +163,15 @@ fn a_radial_law_integrates_into_the_volume() {
 fn helical_sweeps_are_refused_by_cause() {
     let r = disc(2.0, (20.0, 0.0));
     let go = |axis: Vec3, h: Helix<'_>| {
-        sweep_helix(&r, &meridian(), Point3::ORIGIN, axis, &h, &doc()).map(|m| m.body)
+        sweep_helix(
+            &r,
+            &meridian(),
+            Point3::ORIGIN,
+            axis,
+            &h,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .map(|m| m.body)
     };
     assert_eq!(
         go(Vec3::new(0.0, 0.0, 0.0), helix(8.0, 3.0, &[])).unwrap_err(),
@@ -191,7 +201,7 @@ fn helical_sweeps_are_refused_by_cause() {
         Point3::new(19.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_err();
     assert_eq!(fault(&e), "around", "{e:?}");
@@ -199,6 +209,44 @@ fn helical_sweeps_are_refused_by_cause() {
     let e = go(z(), helix(3.0, 3.0, &[])).unwrap_err();
     assert!(matches!(e, HelixCause::Make(_)), "{e:?}");
     assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+}
+
+/// solidcore #24205 (`a_coil_with_an_edge_on_the_axis_builds`): a coil whose section has an
+/// edge on the axis (a 4 x 2 rectangle from the axis out, pitch 8, 3 turns) builds, its walls
+/// meeting along the axis, one sound shell with Pappus' volume `2 pi * 3 * 8 * 2 = 96 pi`.
+#[test]
+fn a_coil_with_an_edge_on_the_axis_builds() {
+    let c = [(0.0, -1.0), (4.0, -1.0), (4.0, 1.0), (0.0, 1.0)];
+    let segs = (0..4)
+        .map(|i| {
+            Segment::line(
+                Point2::new(c[i].0, c[i].1),
+                Point2::new(c[(i + 1) % 4].0, c[(i + 1) % 4].1),
+            )
+        })
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let b = sweep_helix(
+        &r,
+        &meridian(),
+        Point3::ORIGIN,
+        z(),
+        &helix(8.0, 3.0, &[]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    // The walls' paths are the net's rows, within the screw's certified gap (the resolution's
+    // `approx`) of the definition, so the check reads at that.
+    let tol = Tolerance {
+        space: doc().resolution().approx().mm(),
+        ..Tolerance::default()
+    };
+    let bad = violations(&b.edit(), tol);
+    assert!(bad.is_empty(), "{bad:?}");
+    // One solid: the outside and the coil.
+    assert_eq!(b.regions().len(), 2);
+    near(volume(&b), 96.0 * PI, 1e-9, "edge on the axis");
 }
 
 fn square(h: f64) -> Vec<Segment> {
@@ -1052,7 +1100,7 @@ fn a_disc_across_the_axis_sweeps_its_area_times_the_rise() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 1.5, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     tilted_owed(&m);
@@ -1079,7 +1127,7 @@ fn a_leaning_profile_sweeps_pappus_at_its_centroid() {
             Point3::ORIGIN,
             z(),
             &helix(pitch, turns, &[]),
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap();
         tilted_owed(&m);
@@ -1105,7 +1153,7 @@ fn a_profile_beside_the_axis_sweeps_cylinders_along_it() {
         Point3::ORIGIN,
         z(),
         &helix(6.0, 1.25, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     tilted_owed(&m);
@@ -1141,7 +1189,7 @@ fn a_tilted_screw_rises_its_pitch_a_turn() {
         Point3::ORIGIN,
         z(),
         &helix(pitch, turns, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let approx = doc().resolution().approx().mm();
@@ -1163,7 +1211,7 @@ fn a_tilted_screw_rises_its_pitch_a_turn() {
 #[test]
 fn a_tilted_screw_is_refused_by_cause() {
     let name = |plane: &Frame, r: &Region, o: Point3, h: Helix<'_>| {
-        fault(&sweep_helix(r, plane, o, z(), &h, &doc()).unwrap_err())
+        fault(&sweep_helix(r, plane, o, z(), &h, &mut PlainCx::new().cx(&doc())).unwrap_err())
     };
     // The plane leans so that the motion runs along it: `t . n = -s x + lambda c` is zero at
     // `x = lambda c / s`, inside the disc (lambda = 20 / tan(alpha) puts it at the centre).

@@ -9,6 +9,7 @@ mod common;
 use common::{class, doc, mm, plain, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
+use scx_brep::op::PlainCx;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
@@ -68,7 +69,9 @@ fn block_at(lo: [f64; 3], size: [f64; 3]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::block(&f, size.map(mm), &doc()).unwrap().body
+    scx_make::block(&f, size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
@@ -106,7 +109,13 @@ fn extrude(
     h: f64,
 ) -> scx_make::Made<scx_make::ExtrudeFaces> {
     let region = Region::new(outer, holes, doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -359,7 +368,13 @@ fn a_ring_groove_deleted_fuses_the_shaft_into_one_face() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let pi = core::f64::consts::PI;
     close(vol(&m.body), pi * (25.0 * 8.0 + 9.0 * 4.0));
     let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
@@ -392,7 +407,13 @@ fn grooved_shaft() -> (Brep, Vec<FaceId>) {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
     assert_eq!(groove.len(), 3);
     (m.body, groove)
@@ -407,7 +428,9 @@ fn with_ball(body: &Brep, at: [f64; 3], r: f64) -> (Brep, FaceId) {
         Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap();
-    let ball = scx_make::sphere(&f, mm(r), &doc()).unwrap().body;
+    let ball = scx_make::sphere(&f, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let b = combine(body, &ball, BooleanOp::Union);
     let at = Point3::new(at[0], at[1], at[2]);
     let face = b
@@ -519,7 +542,8 @@ fn half_a_step_deleted_closes_at_the_section_at_both_ends() {
 
 #[test]
 fn a_cylinder_cap_deleted_is_refused_as_unbounded() {
-    let m = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &doc()).unwrap();
+    let m =
+        scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let why = refusal(&m.body, &[m.faces.top]);
     assert!(matches!(
         why,
@@ -551,9 +575,14 @@ fn extrude_on(outer: Vec<Segment>, origin: [f64; 3], n: [f64; 3], x: [f64; 3], h
     )
     .unwrap();
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(h)), &doc())
-        .unwrap()
-        .body
+    scx_make::extrude(
+        &region,
+        &f,
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 #[test]
@@ -616,7 +645,13 @@ fn a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let scx_make::Wall::Face(cone) = m.faces.walls[0][3] else {
         panic!("{:?}", m.faces.walls[0][3]);
     };
@@ -626,7 +661,9 @@ fn a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed() {
         Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap();
-    let cavity = scx_make::sphere(&at, mm(0.1), &doc()).unwrap().body;
+    let cavity = scx_make::sphere(&at, mm(0.1), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let b = combine(&m.body, &cavity, BooleanOp::Subtract);
     let ball = faces_in(&b, ext([3.29, -0.11, 0.14], [3.51, 0.11, 0.36]));
     assert_eq!(ball.len(), 1);
@@ -661,9 +698,14 @@ fn plate_with_a_pocket() -> Brep {
         Segment::arc(p(x0 + r, y0 + r), p(x0, y0 + r), p(x0 + r, y0), ccw),
     ];
     let region = Region::new(pocket, vec![], doc().resolution()).unwrap();
-    let pocket = scx_make::extrude(&region, &plain(), Span::new(mm(3.0), mm(5.0)), &doc())
-        .unwrap()
-        .body;
+    let pocket = scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(3.0), mm(5.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     combine(&plate, &pocket, BooleanOp::Subtract)
 }
 
@@ -769,7 +811,9 @@ fn a_boss_touching_the_rim_deleted_gives_the_block_back() {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap();
-        let boss = scx_make::cylinder(&f, mm(r), mm(3.0), &doc()).unwrap().body;
+        let boss = scx_make::cylinder(&f, mm(r), mm(3.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
         let body = combine(&block, &boss, BooleanOp::Union);
         close(vol(&body), 1000.0 + std::f64::consts::PI * r * r * 3.0);
         let gone = faces_in(

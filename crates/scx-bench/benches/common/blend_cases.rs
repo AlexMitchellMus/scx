@@ -12,6 +12,7 @@
 //! the edge, or every edge. Both sides read the same samples of their own edges.
 
 use core::f64::consts::{FRAC_1_SQRT_2, TAU};
+use scx_brep::op::PlainCx;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeLaw, InsertError, blend_with};
@@ -1121,7 +1122,7 @@ pub fn scx_solid(s: &Solid, doc: Document) -> Result<Brep, String> {
                 .iter()
                 .map(|c| scx_num::vector3d::Point3::new(c[0], c[1], c[2]))
                 .collect();
-            scx_make::polyhedron(&pts, rings, &doc)
+            scx_make::polyhedron(&pts, rings, &mut PlainCx::new().cx(&doc))
                 .map(|m| m.body)
                 .map_err(|e| e.name().to_string())
         }
@@ -1140,9 +1141,14 @@ pub fn scx_solid(s: &Solid, doc: Document) -> Result<Brep, String> {
                 doc.resolution(),
             )
             .map_err(|_| "region".to_string())?;
-            extrude(&region, &f, Span::new(mm(0.0), mm(*height)), &doc)
-                .map(|m| m.body)
-                .map_err(|e| e.name().to_string())
+            extrude(
+                &region,
+                &f,
+                Span::new(mm(0.0), mm(*height)),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .map(|m| m.body)
+            .map_err(|e| e.name().to_string())
         }
     }
 }
