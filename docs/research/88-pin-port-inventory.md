@@ -6072,7 +6072,7 @@ By area, not ported: `record` 88 fns / 1,423 LOC (PT302, the `.smb` database rea
 
 1. PT2000 (tier 3): the footprint of a path in a sketch plane, 5 fns, 122 LOC; corpus cases 0, app use unknown. The other not-ported rows belong to PT302 (2,906 LOC, 38 pin tests) and PT2 (existing).
 
-**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it.
+**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built").
 
 ## PT400 as built (12-02)
 
@@ -7061,6 +7061,53 @@ The refusals rise by 100 to 215 instructions: the closest point between the axes
 2. Coin: the axes are skew. The swept rim is a hyperboloid.
 3. Bar-end, bar facing, creased bar and cube: plane faces with edges skew to `A` sweep hyperboloids. Neither Procedural surfaces nor the Boolean take these yet.
 
+## PF104 as built (12-03)
+
+**Failure.** Since PF19-a4 (exact helices where thread flanks meet a coaxial cylinder), the brep-bench case `parts/knurled-cap-threaded-inside` refused in its final n-ary union: "union: operand 1: f228: a new loop needs a fitted pcurve". Truth: volume 2043.0775142907725, area 4019.1804970049643.
+
+**Cause.** `f228` is a screw flank (a procedural surface), not the cylinder. The cylinder faces already lift the helix within tolerance. The new edge is an exact helix, which is a row of the flank's net (`Screw::path` at the row's parameter). `pcurve_of` takes it to `procedural_iso` and then `nurbs_iso`. That function finds the iso parameter by inverting the curve's start point. It inverted on the definition (`Surface::invert` on the whole surface), which stands off the net row by up to the net's bound (4.77e-6 here). So `f` came out 0.8749983 instead of 0.875. The lift check through the definition then missed by 5.4e-6, above `res.approx()` (5e-6). With the exact `f` the miss is 4.75e-6, the net's bound alone. The refusal went from `NoClosedForm` to `NeedsFit`, and the fitter refuses procedural faces (`Fit{ProceduralFace}`).
+
+**Fix.** `nurbs_iso` inverts on the NURBS surface it is given. For a procedural face, that is the net whose row the curve is, so the pcurve is the exact iso line, not a fit. For a NURBS face nothing changes: `Surface::invert` dispatches to the same `nurbs_invert::invert`. PF19-a4's exact helices are kept. The coordinator's suggested pcurve on the cylinder was not needed. No Sampled code, no Owed tag, no tolerance raised.
+
+**Test.** `scx-make/tests/screw_boolean.rs::a_knurled_cap_unites_with_its_inner_thread` rebuilds the case and checks volume and area against the closed form, each within `1e-6 · want` (the file's `assert_cut` tolerance). Volume is off by 5e-12, area by 1.0e-4.
+
+**Costs** (`perf stat -e instructions:u`, one pinned core, best of 3, main 2d4594ad2 vs the PF104 commit):
+- The case's op (thread intersect + union, full run minus prep run) went from 17.480e9 refused to 18.472e9 built (+5.7%, now building). The pin has no recorder case for it: it is a brep-bench part, not in the pin's suites.
+- `case-cost.sh` (fillets, booleans, blend_replay, every case on both sides): net 9685.7 Ginstr on both sides, ratio 1.000. No case is over the threshold, and no refused case costs more.
+
+**Checks**: fmt; `clippy -p scx-surface -p scx-make --all-targets -D warnings`; nextest `scx-surface` and `scx-make` (1197 passed); `xtask lint` passes.
+## PF35 as built (12-02)
+
+Builder PF35, branch `pf35` (on main 75977547d, pin 5e7018e9bd). Scope: the two blends research 80 ("PF21 as built", Open) lists as built by the pin and refused by scx: (a) a rim round on a half torus's flat face, refused `Finish(Structure(SidesDisagree))`; (b) the whole concave loop under an overhang, refused `ViaSetback { Turn(Mitre), Crowded }`, where the pin mitres it.
+
+**Built.**
+- (a) `scx-blend/src/trace.rs` `placeholder`: a seed blend's rail before it is traced is now the seed at every spine parameter (`closed::constant2`, a degree-1 curve with both control points at the seed), not a line through the seed with direction (1, 0). `Blend::exact` reads the rails at the spine's middle parameter (pi on a full circle), so the line gave a point pi off the seed. The seed's class then took the round centred at the wrong meet: on the ring (5, 1) with r 0.1, the outer rim got the inner rim's torus (major 4.106, not 5.894), and its sides disagreed. The inner rim had only worked by chance. The fix is closed form: nothing sampled and no Owed.
+- (b) `turn::crossed`: two rounds with no shared support, at a vertex with two other edges, each between one support of either round. This is the pin's regular 4x2 bevel (`make_nx2_corner_topology`). `corner::classify` now builds it as `Turn(Mitre)` instead of `ViaSetback(Crowded)`. `corner::mitre`, finding no shared support, pairs the four rail points by the smaller summed gap, needs each pair within reach (else `Apart`), and ends both rounds on the short arc of the mitre plane's ellipse between the pairs (`FaceEnd::Rounded`, a new helper `ends_rounded` shared with the shared-support case). Insert topology is unchanged. Results: four cylinders, each mitred by the vertical plane through the box's upright corner edge and the block's tapered corner edge, with a crease between them; [V, E, F] [16, 28, 14], as the pin.
+
+**Tests** (`scx-blend/tests/pf35_rim_and_loop.rs`):
+- `both_rims_of_a_half_torus_round_to_their_closed_form`: the pin's three rings (#18270, #19190), r 0.1 b. A valid solid of the Pappus closed form's volume to 1e-9.
+- `each_rim_of_a_half_torus_rounds_alone`: each rim alone, to 1e-9.
+- `the_whole_loop_under_an_overhang_mitres_at_its_corners`: r 2 and r 1, counts [16, 28, 14], volume to 1e-10 against input + 300 A + 8 M (the section's area and moment).
+
+**Cost** (`instructions:u`, one pinned core, release test binaries, main 75977547d vs tip). All 64 existing scx-blend test binaries total −0.015%. Difftest `t_fillets::fillets_corpus_progress` 3,103.12G → 3,101.90G (−0.04%). pf21_e3_overhang −0.001%, corner +0.007%, insert +0.002%.
+
+The moves above noise are all on built cases, and they repeat:
+- run_out +0.60%: all in `a_round_on_a_boss_s_bottom_half_circle_runs_out_onto_the_box_side`, 276.20M → 279.47M (+1.2%). With the old placeholder swapped back in, 276.21M.
+- consumed +0.45%, pole_rim +0.30%, relations +0.17%.
+
+The seed's class is the same torus (equal to within ulps). The cost is the constant curve's evaluation, and the iterations that ulp-level differences start, along the trace. No refused case costs more. New binary: 458M for both rims, 173M for each rim, 351M for the loop. The pin's count was not measured (its tests run in the application crate).
+
+**Checks.**
+- fmt.
+- clippy `-p scx-blend --all-targets -D warnings`.
+- nextest `-p scx-blend`: 384 passed, 7 skipped.
+- Difftest `t_fillets`: passes. Blessing gives no change to the count file (no case moved in the corpus).
+- `xtask lint`: passed, after the merge of main 5d64fcb4c. The checks above were rerun on the merged tree.
+
+**Ledger.** `88-data/pin_fn_ledger.tsv`: `FilletCorner::make_nx2_corner_topology` is partial → `scx_blend::turn::crossed + corner::mitre` (JUDGED); its regular 4x2 bevel is built, and the other Nx2 classes stay as ruled (04 row 112).
+
+**Open.**
+- The pin's other Nx2 bevels (more than two other edges, or rounds of unequal size meeting across them) are still `ViaSetback(Crowded)`; none is in the corpus.
 ## PF105 as built (12-02)
 
 **What moved.** `scx_boolean::imprint_curves` (and so `split_faces`' curve cuts and `trim_by_dropped_curves`) splits a face whose surface is not a plane: NURBS, quadric, swept, any parametric surface. Before, a face that was not a plane was `CutUnsupported::Surface`. The pin's `split_face_by_curves` runs `merge_curves_on_surface` (`topology/brep/p2.rs`: `merge_curves_body`, `merge_intervals`, `connect_intervals`, `uv_curve_hit`, `extended_uv_curve`), which classifies each curve against the face in uv and cuts it where it meets the boundary; those ledger rows are `ported` to `imprint_curves::uv::imprint_uv`.

@@ -371,7 +371,7 @@ pub fn pcurve_of(
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
-        let pc = nurbs_iso(c, s, surface, points[0], over, tol).ok_or(no_form)?;
+        let pc = nurbs_iso(c, s, points[0], over, tol).ok_or(no_form)?;
         for (&t, &p) in ts.iter().zip(&points) {
             let miss = (surface.point(pc.point(t)) - p).length();
             if miss.is_nan() || miss > tol {
@@ -384,7 +384,7 @@ pub fn pcurve_of(
     // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
     // curve through the definition; otherwise no closed form, as before.
     if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface) {
-        let pc = procedural_iso(c, s.net(), surface, points[0], over, tol);
+        let pc = procedural_iso(c, s.net(), points[0], over, tol);
         if let Some(pc) = pc.filter(|pc| {
             ts.iter().zip(&points).all(|(&t, &p)| {
                 let miss = (surface.point(pc.point(t)) - p).length();
@@ -619,7 +619,7 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
     })
 }
 
-/// The iso line of the NURBS `surface` (`whole` as a [`Surface`]) that `curve`, starting
+/// The iso line of the NURBS `surface` that `curve`, starting
 /// at `start`, is over `over`: `t -> (f, t)` where `curve` is the surface's iso curve at
 /// `u = f` ([`NurbsSurface::iso`] along [`ParamAxis::U`]), `t -> (t, f)` at `v = f`;
 /// `None` for a curve that is not one.
@@ -633,11 +633,13 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
 /// degrees exactly) is within `tol`, on the same domain: so a side row of other knots (a
 /// straight row of a linear neighbour) is the line too. A side is tried first; then the
 /// `f` of the surface point nearest the curve's start (an iso inside the domain, a
-/// trimmed sheet's edge), where the pin's drop takes the start's point inversion too.
+/// trimmed sheet's edge), where the pin's drop takes the start's point inversion too. The
+/// inversion is on `surface` itself: for a procedural surface's net ([`procedural_iso`]) that
+/// is the net, whose row the curve is, not the definition, which stands off the row by up to
+/// the net's bound and so would move `f` off it (row `PF104`).
 fn nurbs_iso(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
-    whole: &Surface,
     start: Point3,
     over: Extent1d,
     tol: f64,
@@ -676,16 +678,16 @@ fn nurbs_iso(
     if axes.is_empty() {
         return None;
     }
-    let foot = whole
-        .invert(
-            start,
-            None,
-            None,
-            &mut Budget::new(ISO_BUDGET),
-            &Stop::new(),
-        )
-        .ok()?
-        .into_foot();
+    let foot = crate::nurbs_invert::invert(
+        surface,
+        start,
+        None,
+        None,
+        &mut Budget::new(ISO_BUDGET),
+        &Stop::new(),
+    )
+    .ok()?
+    .into_foot();
     axes.into_iter().find_map(|axis| {
         let f = match axis {
             ParamAxis::U => foot.at.x,
@@ -712,7 +714,6 @@ const ISO_BUDGET: u64 = 1_000_000;
 fn procedural_iso(
     curve: &NurbsCurve<3>,
     net: &NurbsSurface<3>,
-    whole: &Surface,
     start: Point3,
     over: Extent1d,
     tol: f64,
@@ -721,13 +722,13 @@ fn procedural_iso(
     let flipped = Extent1d::new(-d.max(), -d.min())?;
     let along = [ParamAxis::U, ParamAxis::V].map(|a| net.knot_vector(a).domain());
     if along.contains(&d) {
-        return nurbs_iso(curve, net, whole, start, over, tol);
+        return nurbs_iso(curve, net, start, over, tol);
     }
     if !along.contains(&flipped) {
         return None;
     }
     let over = Extent1d::new(-over.max(), -over.min())?;
-    match nurbs_iso(&curve.reversed(), net, whole, start, over, tol)? {
+    match nurbs_iso(&curve.reversed(), net, start, over, tol)? {
         Curve2::Line(l) => {
             let v = l.direction();
             Line2::new(l.origin(), Vec2::new(-v.x, -v.y))
