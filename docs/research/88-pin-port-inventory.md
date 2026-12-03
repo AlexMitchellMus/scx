@@ -7798,3 +7798,50 @@ Main for M100 is `09ba07a09` (before the merge); the rest is main `47a0c7f02` ag
 **Ledger.** No pin fn is ported here (scx-side cost only); no ledger row changes.
 
 **Open.** The check still leaves about 6 enclosures a turn undecided (`RadialOrder`; 100 at 16 turns). They are cheap but not proved clean, which is a candidate PF row.
+
+## LP2-A4 as built (12-03)
+
+Builder LP2-A4, branch `lp2a4`, on the main of LP2-A2. The Whitworth and pipe thread families of `scx-threads` (PF97, #23155): `whitworth` (British Standard Whitworth BSW, Fine BSF and British Association BA) and `pipe` (the ISO threads G, R, Rc and Rp, and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI, with `pipe::iso` and `pipe::american`). Hose, tap drills, the catalogue and the custom thread (A5, A6) are not touched.
+
+**Idiom.** One `ThreadError`; `error.rs` grew only typed variants (`Quantity` 5, `Sought` 22, `Broken` 5), no text.
+- Units are typed, not a tag over bare numbers. Whitworth: `Basic<Inches>` for BSW and BSF, `BaBasic` (`Basic<Length>` and the kept cell) for BA, `ThreadBasic` names which. Pipe: `ClassLimits<D>` with `ThreadLimits::{Iso(Length), American(Inches)}`, `Taper::{Iso, American}` and `Basic::{Iso, American}` as in the pin, every length a `Length` or `Inches`. `Unit`, `Series::unit` and `Thread::unit` have no counterpart.
+- The printed value is stored beside its text. The pin's `KeptBaCell` (text only) is `types::KeptAsPrinted` (printed `"0.09"`, value 0.09, construction 0.089); the table 149 misprint stores `printed`/`printed_value` and `given`/`given_value`; a test reads every text back to its value. No parse can fail.
+- No failing defaults. `iso::tpi`, `ALLOWANCE_QUARTER_TURNS`, `T1`/`T2` and the NPT threads-per-inch steps were `unwrap_or(28)` and `step()` over a list whose first entry is size 0; they are `pipe::Steps { base, later }` with a total `at`. `Thread::designation` and `spellings` used `tpi_halves(...).map_or_else(String::new, ...)`; the thread holds its threads per inch. `Size::ratio` was `unwrap_or(ZERO)`; it is a chain that carries the failure. `straight_rule`'s `pitch_only` swallowed an error with `.ok()` and a `checked` helper caught the empty result; it builds both limits with `?` and the helper is gone.
+- No setters, no out-params. The pin's `ClassLimits.side` and `unit` fields are gone (the side is `class.side()`, the unit is the type).
+- `Fit::factor` (a tuple matched against literals) is the `match` in `whitworth::tolerance`; a test checks it against `CLASS_FACTORS`.
+- `Decimal` is not used: the whitworth rounding is on `Ratio::coefficient` (the number rounded to a whole number of units of the last place), `Decimal::exact(x, 12).quantize(4)` is `py_round(x, 12)`, read exactly, rounded half even; the BA pitch is `9^n / 10^n` rounded half up as a `Ratio`.
+
+**The exact fraction.** `ratio.rs` (crate-private): `Ratio`, `Tie`, and `Q`, the carrier of an overflow through a chain of operations so a rule reads as its formula (`q(5, 100) * d + q(11, 10)`) and `get()` is applied once. It is the pin's `num/ratio.rs`; LP2-A5 (hose) builds on it and `american::Basic`'s exact fields (`e1_exact`), which are `pub(crate)`. `Ratio::from_f64_repr` reads the shortest text with A2's `num::repr_text` (made `pub(crate)`; the one change to `num.rs`), and `two_figures` is A2's. `Ratio::coefficient` is new (the whitworth helper above). `int`, `numerator`, `denominator` and `is_negative` are test helpers, under `cfg(test)`.
+
+**Tests** (52 new, 275 in the crate, all pass). Data copies added to `tests/data/threads/all/` and `DATA_FILES` (size and hash): `limits-whitworth.csv`, `limits-pipe-g.csv`, `limits-pipe-r.csv`, `limits-pipe-npt.csv`, `limits-pipe-straight.csv`.
+- Every row and every column: whitworth 328 rows x 20 cells (BSW and BSF, 41 sizes, 8 classes), G 72 x 12, R, Rc and Rp 45 x 25, NPT and NPTF 72 x 31, straight 93 x 19. The oracle modules (`whitworth/oracle.rs`, `pipe/oracle.rs`, test-only) write the database's rows with A1's `Row` and `Cell`.
+- Cross-checks against files already copied: the 41 crest rows of `tables-all.csv` (41 x 8 cells), the 25 x 11 Whitworth predictions and the 16 straight-thread predictions beyond the tables of `rule-predictions.csv`.
+- By name: the printed pitch tolerances of tables 149 and 150 (123 values read by eye), the printed class 1 screw maxima (40 of 41 are the rule's, the 41st is the misprint), the ties (7/32 and 9/32 BSF, E0 of 3 in and 4 in NPT, the ISO half-up allowance 6.35 to 6.4, the NPSL 0.50725), every kept cell (23 BA, ISO 228-1 TD2 0,217, NPTF 0.05500, the three NPSF), the sample pages' cells of ISO 228-1 and ISO 7-1, the designations round trip in every spelling, the handbook's spelling without a space.
+- The standards' own values (`the_standards_worked_values`, both families): BS 84 basic diameters (1/4 and 1 in BSW, 1/2 in BSF), BS 93's 0, 2, 4, 6 and 10 BA, and ISO 7-1 and ISO 228-1 for 1/2 (pitch 1,814, diameters 20,955 / 19,793 / 18,631, gauge length 8,2 mm), NPT E0 and E1 of table VII.2 for 1/16, 1/8, 1/2 and 1 in and L2 0.5337 of 1/2 in.
+- Hostile input and sweeps for every public function, the pin's reviews' findings (the nut minor reaching its pitch diameter above 135 threads per inch, the truncated screw's smallest major diameter), and the pin's unit tests of `Ratio`.
+
+Not ported from the pin's tests, by A1's rule: the catalogue tests (the BSW, BSF, BA, NPT, NPTF, NPSM, NPSL, BSPP and BSPT rows of `catalogue/threads.csv`, their grades and the catalogue's pitch precision) and `catalogue_dimensions`, `catalogue_pitch_places` of the oracles, which belong to LP2-A6.
+
+**Cost** (`instructions:u`, test profile, one pinned core, best of 3; main `245580402`).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | 65.148 G | 65.866 G (+0.72 G, +1.1%: the 52 new tests, the limits files and their sweeps) |
+
+No crate depends on `scx-threads`, so no other crate's tests and no difftest group change; no kernel op or case is touched (the thread cases of the kernel use metric threads only), so there is no refused case and no built case of an op. The op against the pin (the same test of the pin built at opt-level 2, one pinned core, best of 3):
+
+| Test (the same name in both) | Pin | scx | Ratio |
+|---|---|---|---|
+| `whitworth::limits_file_every_row` | 29.34 M | 25.49 M | 0.87 |
+| `pipe::limits_g_every_row` | 6.86 M | 4.72 M | 0.69 |
+| `pipe::limits_r_every_row` | 6.52 M | 4.44 M | 0.68 |
+| `pipe::limits_npt_every_row` | 12.69 M | 10.29 M | 0.81 |
+| `pipe::limits_straight_every_row` | 9.77 M | 7.50 M | 0.77 |
+
+Each is the whole test: it reads the data file, makes every row of the limits file (the op) and compares it cell by cell, in both trees; the pin is the comparison pin 08ddd4cd09, built at opt-level 2.
+
+**Ledger.** 183 rows: 172 `ported` to `scx_threads::{whitworth,pipe,ratio}::...` (rule R8; the two `arith` rows of pipe name the shared `pipe::arith`, `iso::step` names `Steps::at`), 2 `replaced` (`whitworth::Fit::factor`, `whitworth::crest_segment_over`), 9 `not-needed` (the three `unit` accessors, `american::checked`, `Exact::decimal`, four test helpers of `Ratio`).
+
+**For the merge.** `ratio.rs` is new; A5 should use it as it stands. `num::repr_text` is `pub(crate)` now.
+
+**Open.** The catalogue rows of the families (A6).
