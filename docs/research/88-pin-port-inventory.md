@@ -8110,3 +8110,60 @@ The pin's `edge_support.rs` unit tests on the pipe (circle and line pipes over t
 | strip | 0.747e9 (refused, test ignored) | 0.031e9 | 0.04 |
 
 The fillets corpus count file is unchanged; blend_replay gains the three cases above as `built truth`.
+
+## LP3-B as built (2026-12-03)
+
+Builder LP3-B, branch `lp3b`, off main `b1df3f63`. The pin's face-rise queries (`query::face_rise`, its ops wrappers), in `scx-bodyq` `rise.rs`: `face_rise` and `material_reentry`.
+
+**What.** `face_rise` is the greatest height `(S - foot) . axis` of a face's points inside the column of `radius` about the axis whose outward normal leans no more than `1e-6` against it. It runs the pin's spline path, with the pin's ray path as the fallback:
+- Newton feet from the foot's uv toward 96 targets (4 rings of 24);
+- a 9 x 9 uv grid for faces that fold back;
+- 16 rounds of eight-neighbour refinement;
+- the face's Bézier patches (new `Surface::bezier_patches` in `scx-surface` `hull.rs`, built on `nurbs_invert`'s nets with a new `split_at`), split by halves at most ten times, pruned by their certified hulls;
+- where the best point is off the trim, the pin's rays (centre and 32 on two rings, the rim best refined by `golden_max`) and its bisection toward the foot.
+
+`material_reentry` fires the pin's 65 rays and classifies each gap's middle; the least re-entry after air is the answer. One implementation each; the ops wrapper's spline-then-rays order is inside `face_rise`.
+
+**Not the pin's.** A best on the rim (at 0.9 r or more) is refined by golden section over the rim angle (±TAU/24, 30 steps), with a Newton foot at each. The eight-neighbour steps stall where the rim cuts them aslant: without this step the cylinder case read 1.7e-3 low.
+
+**Differences from the pin** (truth over pin):
+- a face with material on both sides or neither is refused `NoMaterialSide`, not read with every normal allowed;
+- a failing foot, ray or classification is an error, not a miss;
+- a rise or re-entry of no height is `None` (the pin's net path answered `Some(0)`);
+- the outward normal comes from the regions, so the caller passes no face normal (the pin's `face_normal_in_brep` and `outer_faceuse` are replaced by them).
+
+**Sampled.** Both answers are `Sampled { owed: ColumnRise }` (new Owed 51; `scx-record` tag 51). The heights are the best of the points read; a fully split patch's hull top is an upper estimate. ColumnRise owes a bound on the whole column (the certified patch hulls are the start).
+
+**Tests and truths.** `scx-bodyq` `tests/rise.rs`, all against closed forms:
+- `a_sphere_rises_to_its_pole`: the pole, 1.3 (to 1e-9), and on its NURBS twin through the Bézier patches (to 2e-4, the settling height);
+- `a_cylinder_wall_rises_across_its_axis_to_the_column_rim`: sqrt(1.2² - 0.3²) at the column's rim (to 1e-6; its NURBS twin to 2e-4);
+- `a_block_top_rises_under_a_tilted_axis`: (top - z + r sin a) / cos a at a = 0.3 (to 1e-6), and `None` above the top;
+- `a_bilinear_saddle_rises_to_its_rim`: the bilinear top z = 1 + xy/4 (a NURBS face with fitted pcurves), (s² - 1)/4 with s = 1 + r/√2;
+- `a_saddle_peak_past_the_trim_falls_back_to_the_trimmed_face`: the ray fallback;
+- `bad_columns_are_refused`: every typed refusal;
+- `material_comes_back_at_the_upper_cube`: two stacked cubes, re-entry at 2.5; `None` below the upper cube and for one cube.
+
+The test helper `fitted_face` builds a NURBS face with fitted pcurves. No test removed.
+
+**Ledger.** 15 `face_rise` rows, rule LP3-B: the five assigned (`query::face_rise::{ray_face_rise, spline_face_rise, material_reentry_along}`, `solidcore_ops::face_rise::{face_rise_in_cylinder, material_reentry_along}`) and their helpers (`v3`, `any_perp`, `golden_section_max`, `outer_faceuse`, `face_normal_in_brep`, `blossom_span_1d`, `split_bezier_1d`, `BezierPatch::split_u`/`split_v`, `patch_bounds_in_hole`). `pin-ledger --check`: 33431 pin functions, 35084 rows, all present.
+
+**Cost.** `instructions:u`, release, one pinned core, best of 3, 20 reps. Op only = the run with the op minus the run with only the body built, over 20. Pin `08ddd4cd09` through `solidcore_ops::face_rise_in_cylinder` (`1e-6`) and `material_reentry_along` (0.3, 5, 1e-3); scx through `face_rise` and `material_reentry` on the same bodies, columns and limits. Main has no face rise, so every case is new (no refused case on main to compare).
+
+| Case | Pin op | Branch op | |
+|---|---|---|---|
+| sphere r 1.3, column r 0.5 at the centre | 1844M | 0.94M | 0.0005x pin |
+| sphere, NURBS twin | n/a | 1.62M | 0.0009x pin's sphere |
+| cylinder wall, column r 0.3 across the axis | 360M | 0.51M | 0.0014x pin |
+| cylinder, NURBS twin | n/a | 7.09M | 0.020x pin's cylinder |
+| block top, axis tilted 0.3, column r 0.25 | 0.51M | 0.41M | 0.80x pin |
+| block top, NURBS twin | n/a | 1.82M | 3.6x pin's plane (pin not run on a twin) |
+| re-entry, two stacked cubes | 111M | 5.26M | 0.047x pin |
+
+Test binaries (`scx-bodyq`, `scx-surface`, `scx-num`, `scx-record`; 118 binaries), main to branch: every one within +0.25% except `scx-num` `vector_ops` (+0.41% on 0.5M, the process start). The largest real rises are `scx-surface` `src_b_truth` +0.23%, `gap_truth` +0.23%, `nurbs_invert` +0.15% and `scx-bodyq` `nurbs_cast` +0.16%: de Casteljau's halves now go through a generic split. `rise` is new (336M).
+
+Difftest groups that read inversion (debug build), main to branch: `t_curve_query` 2.2034G to 2.2024G, `t_curve_surface` 11.4748G to 11.4748G, `t_ssi` 156.999G to 157.001G, `t_pbox` 129.047G to 129.048G, `t_rest` 10.1887G to 10.1891G (all within 0.05%). `cargo xtask diff --changed-since b1df3f63`: all pass except `t_slice7` and `t_slice` (boolean work rises on cubes, e.g. `s7-all-intersect-3-cubes` 1242 against 1068). Those fail identically on main `b1df3f63`, so they are not from this branch.
+
+**Open.**
+- Certify ColumnRise: a bound on the column's top from the patch hulls and the trim.
+- No scx caller yet. In the pin, the feature holes' entry reads it; it comes with that port.
+- The block's NURBS twin costs 3.6x the pin's plane op. The pin was not run on a NURBS block, so the ratio is not like for like.
