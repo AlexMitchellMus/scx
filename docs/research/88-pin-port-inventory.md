@@ -8364,3 +8364,34 @@ By file: PT43 proximity, PT45 arc and proportion, PT34 fill and PT44 volume are 
 **Not touched.** The `solidcore-tess` rows (R10-T). The 3 PT-tagged rows of `trim_image.rs` that already had no rule (`speed_clears_on_surface`, `ImageBound::tol`, `image_clears`) stay as they were; R10K1 names them.
 
 **Ledger.** 202 rows moved from rule `R10` to `R10K`. `cargo xtask pin-ledger --check` passes (33,431 pin functions, 35,084 rows).
+## R10-T audit (12-03)
+
+Docs only. Rule R10 marked 197 open rows of `solidcore-tess` `not-ported -> PTnn` only because their file was named by a whole-module row (PT1 to PT5, PT28, PT42). The rows were read function by function against the pin (`solidcore-tess/src`) and `scx-tess` / `scx-mesh` as they now stand (PT-tess, PT-tess2, PT5, PT5b and PT5c as built). Each row's rule is now `R10-T`, its target a single scx function (or a port row for `not-ported`), and its note says why.
+
+**Counts (197 rows).**
+
+| status | rows | meaning here |
+|---|---|---|
+| ported | 13 | `plan`, `extent`, `MeshTolerance` constructors and `key`, `Mesh::faces_with_triangles` and `transformed`, `PreviewBudget` and its `over` |
+| replaced | 120 | done another way in scx's design: see the three themes below |
+| partial | 7 | named gaps in the note: `sample_edge_sized`, `bisect_at`, edges `insert`, `closed_boundary`, `spec::mesh`, `Collapser::collapse` and `collapse_with` |
+| not-needed | 22 | pin plumbing with no scx counterpart (component picks, error text, structured-grid and evaluator adapters, optimal-point placement) |
+| not-ported | 35 | behaviour scx lacks: the five port rows below |
+
+**Why most rows are replaced.**
+- *The mesh is proved, not sampled.* The pin's grid, sag refinement, flips and seed lattice (`grid`, `uv`, `sag`, `size`, `fastest`, `mesh_seeds`, `graded`) are one job in scx: `Grid::lattice` and `curved::refine` lay and refine from interval enclosures of the chord and turn, then `cdt::triangulate` makes the Delaunay triangulation. The pin's `relax_crowded_faces` has no scx twin: scx keeps the angle bound and refines.
+- *Trims are read, not projected.* The pin projects each 3D loop to uv and repairs seams, poles and period copies (`seam`, `polygons`, `open_at_pole`, `holes_beside_outer`, `point_loop_has_area`, `cutgrid`, `pieces`, `coons`). scx loads each trim's own pcurve (a seam is two pcurves a period apart, a pole vertex is marked), so those repairs, and the Coons and trimmed-grid fast paths, are not needed. The Coons and structured paths are speed only: no port row unless profiles ask for one.
+- *Options and plan.* `MeshSpec` is `TessSpec::with_min_angle`; `TessPlan` has no uv stage, because scx evaluates as it meshes and `plan` returns the `Mesh` and `PlanStats`. `shape.rs`'s dynamic triangulation (`Mesh::locate`, `insert`, `flip`) is replaced by `shape::points` adding points and `cdt` triangulating again.
+- *Display simplification.* `scx-mesh::reduce` is the pin's `mesh_reduce` (ME7), a different module from `solidcore-tess::simplify`. It does the same quadric-ordered collapse, but under stricter guards (fold limit 18 degrees against the pin's 80, creases and boundaries kept, exact crossing test) and only to one target with every position an input's. The pin's `Quadric::best` (optimal vertex placement) is not-needed for that reason and may be revisited. The level error (`Surface::deviation`) is replaced by the certified `mesh_hausdorff`.
+
+**Port rows (real not-ported behaviour).** Sizes are the pin's lines of the functions named and an estimate for scx, which re-expresses them in its own design. None is started.
+
+| row | what it does | pin lines / est | ledger rows | evidence and order |
+|---|---|---|---|---|
+| PT2u | Repair a face boundary that crosses or touches itself or sits on one point: find where boundary chords cross in uv (period copies, poles), insert shared curve nodes there for every face of the edge, snap touching edges to a common node, split thin two-arc loops, and weld two boundary points at one uv (pole copies, loops touching at a vertex). scx refuses these as `TessDefect::Crossing` or `Duplicate` | about 770 / 700 to 900 | 18: `untangle`, `crossing_parameters`, `snap_touches`, `touch`, `inside_out`, `split_thin_loops`, `tangle::*` (8), edges `insert_crossings`, `snap`, partial edges `insert` and `closed_boundary` | PT-tess2's probe of 744 bodies found Crossing 8, Duplicate 3, Crack 4, all on blend and fillet bodies. First step: run the pin recorder on those bodies to see which the pin builds; stop if it also fails them |
+| PT5d | A size function: `TessSpec` gains a typed per-point longest side (the pin's `size_at`), read by edge sampling (`sample_edge_sized`, `bisect_at`, `local`), the lattice and shaping, with the existing `with_edge_length` as its constant case | about 150 / 200 | `size::local`, partial `sample_edge_sized`, `bisect_at`, `spec::mesh` | The app mesh path is the only caller. Small |
+| PT5e | Pole caps under min-angle shaping: fan a pole's cap from the pole with a ring whose segments keep the angle, split ring sides at their off-centre, and name a cap too far out. scx now exempts pole triangles from shaping | about 480 / 400 | 10: `pole_caps`, `ring_*` (4), `cap_ring`, `cap_fan`, `shape::off_centre`, `split_ring`; `ring_off_boundary` | Only meshes made with `with_min_angle` differ; low priority |
+| PT28 | Display isoparm lines of a face: `u_count` and `v_count` evenly spaced lines in the parameter box, cut by the face's triangles in uv and mapped onto them, joined across shared sides, carried into a pole, with period copies on a closed direction | 223 / 300 | 5: `isoparms`, `copies`, `Crossing::nodes`, `Triangles::line`, `to_pole` | Needs the face's per-node uv, which `Mesh` does not keep: add a plan variant (or a per-face uv list) first. 2 `iso_curves` and 2 `iso_grid` call sites outside the kernel |
+| PT42a | Display levels of detail: one run of `scx_mesh::reduce` per descending target count, skipping a level not at least a fifth smaller, each level's error monotone and certified by `mesh_hausdorff` (or the cheaper `vertex_distances` for display), with the facet-order weld of `levels_from_indexed_facets` and the 50 million triangle cap | about 150 / 150 to 250 | 3: `make_levels`, `levels_from_indexed_facets`, `Collapser::level` | The viewport calls `simplify::levels`. Thin driver over existing code; the pin's optimal vertex placement is not part of it |
+
+**Not a port row.** The pin's structured-grid and Coons meshing for four-sided faces, the sag flips, and the pin's lenient fill of an unmeshable face are replaced or refused in scx's design; a Coons speed row would be opened only from a profile.

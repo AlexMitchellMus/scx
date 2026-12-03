@@ -27240,11 +27240,11 @@ solidcore_tess::hash::<BitsHasher as Hasher>::write	solidcore-tess	hash.rs	30	9	
 solidcore_tess::hash::<BitsHasher as Hasher>::write_u64	solidcore-tess	hash.rs	39	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::hash::<BitsHasher as Hasher>::write_u32	solidcore-tess	hash.rs	42	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::hash::<BitsHasher as Hasher>::write_usize	solidcore-tess	hash.rs	45	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
-solidcore_tess::iso::isoparms	solidcore-tess	iso.rs	45	85	tess	not-ported	PT28	JUDGED	R10	
-solidcore_tess::iso::copies	solidcore-tess	iso.rs	133	18	tess	not-ported	PT28	JUDGED	R10	
-solidcore_tess::iso::Crossing::nodes	solidcore-tess	iso.rs	163	6	tess	not-ported	PT28	JUDGED	R10	
-solidcore_tess::iso::Triangles::line	solidcore-tess	iso.rs	197	92	tess	not-ported	PT28	JUDGED	R10	
-solidcore_tess::iso::Triangles::to_pole	solidcore-tess	iso.rs	293	22	tess	not-ported	PT28	JUDGED	R10	
+solidcore_tess::iso::isoparms	solidcore-tess	iso.rs	45	85	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
+solidcore_tess::iso::copies	solidcore-tess	iso.rs	133	18	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
+solidcore_tess::iso::Crossing::nodes	solidcore-tess	iso.rs	163	6	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
+solidcore_tess::iso::Triangles::line	solidcore-tess	iso.rs	197	92	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
+solidcore_tess::iso::Triangles::to_pole	solidcore-tess	iso.rs	293	22	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
 solidcore_tess::mesh::Mesh::triangle_count	solidcore-tess	mesh.rs	136	3	tess	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore_tess::mesh::Mesh::shaded_edge_visible	solidcore-tess	mesh.rs	142	3	tess	ported	scx_tess::mesh::Mesh::faces_with_triangles	JUDGED	PI-misc	the indexed triangle mesh with its edge polylines
 solidcore_tess::mesh::Mesh::edge_visible	solidcore-tess	mesh.rs	148	4	tess	ported	scx_tess::mesh::Mesh::faces_with_triangles	JUDGED	PI-misc	the indexed triangle mesh with its edge polylines
@@ -27274,46 +27274,46 @@ solidcore_tess::mesher::cdt::Clearance::new	solidcore-tess	mesher/cdt.rs	1609	36
 solidcore_tess::mesher::cdt::Clearance::within	solidcore-tess	mesher/cdt.rs	1646	24	tess	ported	scx_tess::cdt::triangulate	JUDGED	PI-misc	constrained Delaunay triangulation of the boundary loops: `scx_tess::cdt`
 solidcore_tess::mesher::cdt::dist_to_segment	solidcore-tess	mesher/cdt.rs	1672	10	tess	ported	scx_dxf::write::dist_to_segment	JUDGED	R8	distinct name elsewhere in scx
 solidcore_tess::mesher::collar::segments	solidcore-tess	mesher/collar.rs	18	208	tess	not-ported	PT2	MEASURED	PI-misc	collar cuts and the free-boundary motorcycle graph of a trimmed face (quad meshing): PT2
-solidcore_tess::mesher::coons::corners	solidcore-tess	mesher/coons.rs	25	4	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::candidates	solidcore-tess	mesher/coons.rs	32	23	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::coons_best	solidcore-tess	mesher/coons.rs	66	23	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::min_angle	solidcore-tess	mesher/coons.rs	91	17	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::side	solidcore-tess	mesher/coons.rs	109	20	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::along	solidcore-tess	mesher/coons.rs	131	7	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::lines	solidcore-tess	mesher/coons.rs	144	14	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::coons	solidcore-tess	mesher/coons.rs	166	11	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::coons_at	solidcore-tess	mesher/coons.rs	179	124	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::refine	solidcore-tess	mesher/coons.rs	306	17	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::reversed	solidcore-tess	mesher/coons.rs	324	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::coons::zip	solidcore-tess	mesher/coons.rs	329	22	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::cutgrid::lines	solidcore-tess	mesher/cutgrid.rs	30	38	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::cutgrid::cut_grid	solidcore-tess	mesher/cutgrid.rs	75	172	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::cutgrid::rectangles	solidcore-tess	mesher/cutgrid.rs	256	61	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::cutgrid::clear_cells	solidcore-tess	mesher/cutgrid.rs	320	57	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::cutgrid::segment_meets_box	solidcore-tess	mesher/cutgrid.rs	379	24	tess	not-ported	PT2	JUDGED	R10	
+solidcore_tess::mesher::coons::corners	solidcore-tess	mesher/coons.rs	25	4	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::candidates	solidcore-tess	mesher/coons.rs	32	23	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::coons_best	solidcore-tess	mesher/coons.rs	66	23	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::min_angle	solidcore-tess	mesher/coons.rs	91	17	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::side	solidcore-tess	mesher/coons.rs	109	20	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::along	solidcore-tess	mesher/coons.rs	131	7	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::lines	solidcore-tess	mesher/coons.rs	144	14	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::coons	solidcore-tess	mesher/coons.rs	166	11	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::coons_at	solidcore-tess	mesher/coons.rs	179	124	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::refine	solidcore-tess	mesher/coons.rs	306	17	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::reversed	solidcore-tess	mesher/coons.rs	324	3	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::coons::zip	solidcore-tess	mesher/coons.rs	329	22	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	scx builds no structured Coons patch; a four-sided trimmed face goes through the CDT with proved refinement (88 PT-tess2: no corpus refusal names a patch shape). Speed only; no port row
+solidcore_tess::mesher::cutgrid::lines	solidcore-tess	mesher/cutgrid.rs	30	38	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin's trimmed-grid layout is replaced by CDT over sampled loops (88 PT-tess2 corpus check)
+solidcore_tess::mesher::cutgrid::cut_grid	solidcore-tess	mesher/cutgrid.rs	75	172	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin's trimmed-grid layout is replaced by CDT over sampled loops (88 PT-tess2 corpus check)
+solidcore_tess::mesher::cutgrid::rectangles	solidcore-tess	mesher/cutgrid.rs	256	61	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin's trimmed-grid layout is replaced by CDT over sampled loops (88 PT-tess2 corpus check)
+solidcore_tess::mesher::cutgrid::clear_cells	solidcore-tess	mesher/cutgrid.rs	320	57	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin's trimmed-grid layout is replaced by CDT over sampled loops (88 PT-tess2 corpus check)
+solidcore_tess::mesher::cutgrid::segment_meets_box	solidcore-tess	mesher/cutgrid.rs	379	24	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin's trimmed-grid layout is replaced by CDT over sampled loops (88 PT-tess2 corpus check)
 solidcore_tess::mesher::edges::sample_edge	solidcore-tess	mesher/edges.rs	51	3	tess	replaced	direct call of `sample_edge_sized` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::mesher::edges::sample_edge_sized	solidcore-tess	mesher/edges.rs	59	50	tess	not-ported	PT2	JUDGED	R10	
+solidcore_tess::mesher::edges::sample_edge_sized	solidcore-tess	mesher/edges.rs	59	50	tess	partial	scx_tess::edge::sample_edge_for	JUDGED	R10-T	scx samples an edge by closed-form or enclosed counts with the chord, angle and edge-length bounds; the pin's size function (size_at) is missing: PT5d
 solidcore_tess::mesher::edges::bisect	solidcore-tess	mesher/edges.rs	114	3	tess	replaced	direct call of `bisect_at` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::mesher::edges::bisect_at	solidcore-tess	mesher/edges.rs	120	77	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::edges::split_segments	solidcore-tess	mesher/edges.rs	238	39	tess	not-ported	PT2	JUDGED	R10	
+solidcore_tess::mesher::edges::bisect_at	solidcore-tess	mesher/edges.rs	120	77	tess	partial	scx_tess::edge::sample_edge_for	JUDGED	R10-T	scx's enclosed counts replace the bisection and hold the edge-length bound; a per-point size function is missing: PT5d
+solidcore_tess::mesher::edges::split_segments	solidcore-tess	mesher/edges.rs	238	39	tess	replaced	scx_tess::face::cut_edges	JUDGED	R10-T	shaping's edge cuts: cut_edges halves a segment at its middle parameter and meshes again
 solidcore_tess::mesher::edges::insert_at	solidcore-tess	mesher/edges.rs	286	3	tess	replaced	direct call of `insert` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::mesher::edges::insert_crossings	solidcore-tess	mesher/edges.rs	292	8	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::edges::insert	solidcore-tess	mesher/edges.rs	301	48	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::edges::snap	solidcore-tess	mesher/edges.rs	355	31	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::edges::turn	solidcore-tess	mesher/edges.rs	388	7	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::grid::thin	solidcore-tess	mesher/grid.rs	11	28	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::Side::bit	solidcore-tess	mesher/grid.rs	53	8	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::Side::along	solidcore-tess	mesher/grid.rs	62	6	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::quad	solidcore-tess	mesher/grid.rs	79	67	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::aligned_lines	solidcore-tess	mesher/grid.rs	150	19	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::strip	solidcore-tess	mesher/grid.rs	173	15	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::interior	solidcore-tess	mesher/grid.rs	191	4	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::structured	solidcore-tess	mesher/grid.rs	200	43	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::signed_area	solidcore-tess	mesher/grid.rs	244	4	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::tie	solidcore-tess	mesher/grid.rs	251	4	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::grid::zip	solidcore-tess	mesher/grid.rs	262	22	tess	not-ported	PT1	JUDGED	R10	
+solidcore_tess::mesher::edges::insert_crossings	solidcore-tess	mesher/edges.rs	292	8	tess	not-ported	PT2u	JUDGED	R10-T	inserting nodes where face boundaries cross or touch (edge nodes shared by every face) is not in scx, which refuses a crossing (TessDefect::Crossing): PT2u
+solidcore_tess::mesher::edges::insert	solidcore-tess	mesher/edges.rs	301	48	tess	partial	scx_tess::face::cut_edges	JUDGED	R10-T	the shaping half (split at a given parameter) is cut_edges; the crossing-driven half is not in scx: PT2u
+solidcore_tess::mesher::edges::snap	solidcore-tess	mesher/edges.rs	355	31	tess	not-ported	PT2u	JUDGED	R10-T	inserting nodes where face boundaries cross or touch (edge nodes shared by every face) is not in scx, which refuses a crossing (TessDefect::Crossing): PT2u
+solidcore_tess::mesher::edges::turn	solidcore-tess	mesher/edges.rs	388	7	tess	replaced	scx_num::vector3d::Vec3::angle_between	JUDGED	R10-T	angle between two directions; scx's typed Vec3 method
+solidcore_tess::mesher::grid::thin	solidcore-tess	mesher/grid.rs	11	28	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	no grid cap: the lattice side comes from the proved bound and the Budget limits the work
+solidcore_tess::mesher::grid::Side::bit	solidcore-tess	mesher/grid.rs	53	8	tess	not-needed	-	JUDGED	R10-T	helpers of the structured quad path, which scx does not have
+solidcore_tess::mesher::grid::Side::along	solidcore-tess	mesher/grid.rs	62	6	tess	not-needed	-	JUDGED	R10-T	helpers of the structured quad path, which scx does not have
+solidcore_tess::mesher::grid::quad	solidcore-tess	mesher/grid.rs	79	67	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::aligned_lines	solidcore-tess	mesher/grid.rs	150	19	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::strip	solidcore-tess	mesher/grid.rs	173	15	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::interior	solidcore-tess	mesher/grid.rs	191	4	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::structured	solidcore-tess	mesher/grid.rs	200	43	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::signed_area	solidcore-tess	mesher/grid.rs	244	4	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::tie	solidcore-tess	mesher/grid.rs	251	4	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
+solidcore_tess::mesher::grid::zip	solidcore-tess	mesher/grid.rs	262	22	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	structured four-sided grid meshing replaced by lattice plus CDT with a proved bound; speed only, no port row
 solidcore_tess::mesher::motorcycle::traces	solidcore-tess	mesher/motorcycle.rs	65	205	tess	not-ported	PT2	MEASURED	PI-misc	collar cuts and the free-boundary motorcycle graph of a trimmed face (quad meshing): PT2
-solidcore_tess::mesher::pieces::cut	solidcore-tess	mesher/pieces.rs	49	241	tess	not-ported	PT2	JUDGED	R10	
+solidcore_tess::mesher::pieces::cut	solidcore-tess	mesher/pieces.rs	49	241	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	motorcycle-graph patch cut replaced by CDT over the whole face (88 PT-tess2)
 solidcore_tess::mesher::poles::Face::new	solidcore-tess	mesher/poles.rs	38	12	tess	replaced		JUDGED	PI-misc	accessor, setter or constructor: scx fields and constructors (04 §1)
 solidcore_tess::mesher::poles::Face::into_eval	solidcore-tess	mesher/poles.rs	52	3	tess	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore_tess::mesher::poles::Face::kernel	solidcore-tess	mesher/poles.rs	57	3	tess	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
@@ -27325,199 +27325,199 @@ solidcore_tess::mesher::poles::Face::asked_on_range	solidcore-tess	mesher/poles.
 solidcore_tess::mesher::poles::Face::lock	solidcore-tess	mesher/poles.rs	137	4	tess	ported	scx_tess::grid::poles_of	JUDGED	PI-misc	where a face's surface has a pole: `poles_of`
 solidcore_tess::mesher::poles::<Face as Deref>::deref	solidcore-tess	mesher/poles.rs	152	3	tess	replaced	scx types' own derives and impls (std trait `Deref`)	JUDGED	R2	
 solidcore_tess::mesher::poles::kernel_form	solidcore-tess	mesher/poles.rs	158	14	tess	ported	scx_tess::grid::poles_of	JUDGED	PI-misc	where a face's surface has a pole: `poles_of`
-solidcore_tess::mesher::sag::Refinement::boundary_has_residual	solidcore-tess	mesher/sag.rs	27	9	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::refine	solidcore-tess	mesher/sag.rs	48	127	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::point_at	solidcore-tess	mesher/sag.rs	256	3	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::worst	solidcore-tess	mesher/sag.rs	263	14	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::triangle_sag	solidcore-tess	mesher/sag.rs	278	15	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::Poles::new	solidcore-tess	mesher/sag.rs	311	3	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::Poles::at	solidcore-tess	mesher/sag.rs	316	11	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::Poles::mean	solidcore-tess	mesher/sag.rs	331	20	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::flat_long_side	solidcore-tess	mesher/sag.rs	355	13	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::key	solidcore-tess	mesher/sag.rs	369	3	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::retag	solidcore-tess	mesher/sag.rs	374	7	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::split_side	solidcore-tess	mesher/sag.rs	384	22	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::flip	solidcore-tess	mesher/sag.rs	420	11	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::sag::flip_with_pos	solidcore-tess	mesher/sag.rs	433	147	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::seam::drift	solidcore-tess	mesher/seam.rs	30	6	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::seam::winds	solidcore-tess	mesher/seam.rs	38	3	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::seam::cut	solidcore-tess	mesher/seam.rs	60	214	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::seam::cut_position	solidcore-tess	mesher/seam.rs	277	15	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::seam::crosses	solidcore-tess	mesher/seam.rs	294	3	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::seam::clip	solidcore-tess	mesher/seam.rs	301	32	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::seam::seam_nodes	solidcore-tess	mesher/seam.rs	336	15	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::shape::key	solidcore-tess	mesher/shape.rs	115	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::narrower_than	solidcore-tess	mesher/shape.rs	121	4	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::orient	solidcore-tess	mesher/shape.rs	127	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::angle	solidcore-tess	mesher/shape.rs	132	4	tess	not-ported	PT4	JUDGED	R10	
+solidcore_tess::mesher::sag::Refinement::boundary_has_residual	solidcore-tess	mesher/sag.rs	27	9	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	the pin refines by sampled sag at triangle middles; scx proves the chord (and angle) bound by interval enclosure over each triangle's box, so there is no residual measure
+solidcore_tess::mesher::sag::refine	solidcore-tess	mesher/sag.rs	48	127	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	the pin refines by sampled sag at triangle middles; scx proves the chord (and angle) bound by interval enclosure over each triangle's box, so there is no residual measure
+solidcore_tess::mesher::sag::point_at	solidcore-tess	mesher/sag.rs	256	3	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	the pin refines by sampled sag at triangle middles; scx proves the chord (and angle) bound by interval enclosure over each triangle's box, so there is no residual measure
+solidcore_tess::mesher::sag::worst	solidcore-tess	mesher/sag.rs	263	14	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	the pin refines by sampled sag at triangle middles; scx proves the chord (and angle) bound by interval enclosure over each triangle's box, so there is no residual measure
+solidcore_tess::mesher::sag::triangle_sag	solidcore-tess	mesher/sag.rs	278	15	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	the pin refines by sampled sag at triangle middles; scx proves the chord (and angle) bound by interval enclosure over each triangle's box, so there is no residual measure
+solidcore_tess::mesher::sag::Poles::new	solidcore-tess	mesher/sag.rs	311	3	tess	replaced	scx_tess::curved::middle	JUDGED	R10-T	pole handling: scx marks pole corners and takes the limit normal; the mean of uv points at a pole is middle()
+solidcore_tess::mesher::sag::Poles::at	solidcore-tess	mesher/sag.rs	316	11	tess	replaced	scx_tess::curved::middle	JUDGED	R10-T	pole handling: scx marks pole corners and takes the limit normal; the mean of uv points at a pole is middle()
+solidcore_tess::mesher::sag::Poles::mean	solidcore-tess	mesher/sag.rs	331	20	tess	replaced	scx_tess::curved::middle	JUDGED	R10-T	pole handling: scx marks pole corners and takes the limit normal; the mean of uv points at a pole is middle()
+solidcore_tess::mesher::sag::flat_long_side	solidcore-tess	mesher/sag.rs	355	13	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	side-splitting bookkeeping of the pin's flat-angle splits; scx adds points and re-triangulates by CDT
+solidcore_tess::mesher::sag::key	solidcore-tess	mesher/sag.rs	369	3	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	side-splitting bookkeeping of the pin's flat-angle splits; scx adds points and re-triangulates by CDT
+solidcore_tess::mesher::sag::retag	solidcore-tess	mesher/sag.rs	374	7	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	side-splitting bookkeeping of the pin's flat-angle splits; scx adds points and re-triangulates by CDT
+solidcore_tess::mesher::sag::split_side	solidcore-tess	mesher/sag.rs	384	22	tess	replaced	scx_tess::curved::refine	JUDGED	R10-T	side-splitting bookkeeping of the pin's flat-angle splits; scx adds points and re-triangulates by CDT
+solidcore_tess::mesher::sag::flip	solidcore-tess	mesher/sag.rs	420	11	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	Lawson flips: the CDT is Delaunay by construction in the scaled uv
+solidcore_tess::mesher::sag::flip_with_pos	solidcore-tess	mesher/sag.rs	433	147	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	Lawson flips: the CDT is Delaunay by construction in the scaled uv
+solidcore_tess::mesher::seam::drift	solidcore-tess	mesher/seam.rs	30	6	tess	not-needed	-	JUDGED	R10-T	scx reads each trim's own pcurve (a seam's two uses a period apart), so no loop is projected and no winding is measured
+solidcore_tess::mesher::seam::winds	solidcore-tess	mesher/seam.rs	38	3	tess	not-needed	-	JUDGED	R10-T	scx reads each trim's own pcurve (a seam's two uses a period apart), so no loop is projected and no winding is measured
+solidcore_tess::mesher::seam::cut	solidcore-tess	mesher/seam.rs	60	214	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	a face winding round a closed direction is cut into one period by the pin; scx meshes the uv domain with the seam as two pcurves a period apart
+solidcore_tess::mesher::seam::cut_position	solidcore-tess	mesher/seam.rs	277	15	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	a face winding round a closed direction is cut into one period by the pin; scx meshes the uv domain with the seam as two pcurves a period apart
+solidcore_tess::mesher::seam::crosses	solidcore-tess	mesher/seam.rs	294	3	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	a face winding round a closed direction is cut into one period by the pin; scx meshes the uv domain with the seam as two pcurves a period apart
+solidcore_tess::mesher::seam::clip	solidcore-tess	mesher/seam.rs	301	32	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	a face winding round a closed direction is cut into one period by the pin; scx meshes the uv domain with the seam as two pcurves a period apart
+solidcore_tess::mesher::seam::seam_nodes	solidcore-tess	mesher/seam.rs	336	15	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	a face winding round a closed direction is cut into one period by the pin; scx meshes the uv domain with the seam as two pcurves a period apart
+solidcore_tess::mesher::shape::key	solidcore-tess	mesher/shape.rs	115	3	tess	not-needed	-	JUDGED	R10-T	helper of the pin's dynamic mesh structure
+solidcore_tess::mesher::shape::narrower_than	solidcore-tess	mesher/shape.rs	121	4	tess	replaced	scx_tess::shape::points	JUDGED	R10-T	slivers within the resolution zone are skipped by answerable()
+solidcore_tess::mesher::shape::orient	solidcore-tess	mesher/shape.rs	127	3	tess	not-needed	-	JUDGED	R10-T	helper of the pin's dynamic mesh structure
+solidcore_tess::mesher::shape::angle	solidcore-tess	mesher/shape.rs	132	4	tess	replaced	scx_tess::shape::corner_angle	JUDGED	R10-T	
 solidcore_tess::mesher::shape::Mesh::kept	solidcore-tess	mesher/shape.rs	139	3	tess	replaced	direct call of `contains_key` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::mesher::shape::Mesh::is_frozen	solidcore-tess	mesher/shape.rs	143	3	tess	not-ported	PT4	JUDGED	R10	
+solidcore_tess::mesher::shape::Mesh::is_frozen	solidcore-tess	mesher/shape.rs	143	3	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
 solidcore_tess::mesher::shape::Mesh::node	solidcore-tess	mesher/shape.rs	147	3	tess	replaced	direct call of `get` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_tess::mesher::shape::Mesh::corners	solidcore-tess	mesher/shape.rs	151	3	tess	ported	scx_testkit::mesh::Mesh::corners	JUDGED	R8	owner and name match
-solidcore_tess::mesher::shape::Mesh::params	solidcore-tess	mesher/shape.rs	155	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::collapsed	solidcore-tess	mesher/shape.rs	161	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::link	solidcore-tess	mesher/shape.rs	165	11	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::unlink	solidcore-tess	mesher/shape.rs	177	10	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::set	solidcore-tess	mesher/shape.rs	189	13	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::across	solidcore-tess	mesher/shape.rs	204	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::flip	solidcore-tess	mesher/shape.rs	210	39	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::locate	solidcore-tess	mesher/shape.rs	251	46	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::Mesh::insert	solidcore-tess	mesher/shape.rs	300	33	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::shape	solidcore-tess	mesher/shape.rs	352	221	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::encroaches	solidcore-tess	mesher/shape.rs	580	38	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::off_centre	solidcore-tess	mesher/shape.rs	625	23	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::split_ring	solidcore-tess	mesher/shape.rs	656	48	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::note	solidcore-tess	mesher/shape.rs	706	5	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::give_up	solidcore-tess	mesher/shape.rs	713	8	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::shape::smallest	solidcore-tess	mesher/shape.rs	723	3	tess	not-ported	PT4	JUDGED	R10	
-solidcore_tess::mesher::size::Turn::exceeds	solidcore-tess	mesher/size.rs	54	3	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::Turn::relaxed	solidcore-tess	mesher/size.rs	60	4	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::Rules::new	solidcore-tess	mesher/size.rs	76	4	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::Rules::for_curvature	solidcore-tess	mesher/size.rs	83	14	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::local	solidcore-tess	mesher/size.rs	104	6	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::extent	solidcore-tess	mesher/size.rs	118	15	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::face_size	solidcore-tess	mesher/size.rs	137	41	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::size::planar	solidcore-tess	mesher/size.rs	181	15	tess	not-ported	PT1	JUDGED	R10	
+solidcore_tess::mesher::shape::Mesh::params	solidcore-tess	mesher/shape.rs	155	3	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::collapsed	solidcore-tess	mesher/shape.rs	161	3	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::link	solidcore-tess	mesher/shape.rs	165	11	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::unlink	solidcore-tess	mesher/shape.rs	177	10	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::set	solidcore-tess	mesher/shape.rs	189	13	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::across	solidcore-tess	mesher/shape.rs	204	3	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::flip	solidcore-tess	mesher/shape.rs	210	39	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::locate	solidcore-tess	mesher/shape.rs	251	46	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::Mesh::insert	solidcore-tess	mesher/shape.rs	300	33	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	the pin edits one triangulation in place (walks, flips, point insertion); scx adds its points and triangulates again
+solidcore_tess::mesher::shape::shape	solidcore-tess	mesher/shape.rs	352	221	tess	replaced	scx_tess::shape::points	JUDGED	R10-T	Ruppert/Chew shaping: scx's rounds in 3D circumcentres carried to uv; pin's size-asked length bound (LONG) is TessSpec's edge length; pole fans and size_at differ (PT5e, PT5d)
+solidcore_tess::mesher::shape::encroaches	solidcore-tess	mesher/shape.rs	580	38	tess	replaced	scx_tess::shape::points	JUDGED	R10-T	boundary-side encroachment (diametral ball) is shape::points; the ring-side lens belongs to PT5e
+solidcore_tess::mesher::shape::off_centre	solidcore-tess	mesher/shape.rs	625	23	tess	not-ported	PT5e	JUDGED	R10-T	pole-ring side handling of the shaping; scx has no pole fans: PT5e
+solidcore_tess::mesher::shape::split_ring	solidcore-tess	mesher/shape.rs	656	48	tess	not-ported	PT5e	JUDGED	R10-T	pole-ring side handling of the shaping; scx has no pole fans: PT5e
+solidcore_tess::mesher::shape::note	solidcore-tess	mesher/shape.rs	706	5	tess	replaced	scx_tess::shape::points	JUDGED	R10-T	limits are named in PlanStats::unshaped instead of per-triangle flags
+solidcore_tess::mesher::shape::give_up	solidcore-tess	mesher/shape.rs	713	8	tess	replaced	scx_tess::shape::points	JUDGED	R10-T	limits are named in PlanStats::unshaped instead of per-triangle flags
+solidcore_tess::mesher::shape::smallest	solidcore-tess	mesher/shape.rs	723	3	tess	replaced	scx_tess::shape::sharpest	JUDGED	R10-T	
+solidcore_tess::mesher::size::Turn::exceeds	solidcore-tess	mesher/size.rs	54	3	tess	replaced	scx_tess::grid::Grid::bound	JUDGED	R10-T	scx's angle test is the proved turning-rate bound per triangle
+solidcore_tess::mesher::size::Turn::relaxed	solidcore-tess	mesher/size.rs	60	4	tess	replaced	scx_tess::grid::Grid::bound	JUDGED	R10-T	scx does not relax the angle for crowded faces (88 PT-tess: it stays a proved bound, stricter than the pin)
+solidcore_tess::mesher::size::Rules::new	solidcore-tess	mesher/size.rs	76	4	tess	replaced	scx_tess::spec::TessSpec::new	JUDGED	R10-T	chord and angle rules are TessSpec's, with typed refusals
+solidcore_tess::mesher::size::Rules::for_curvature	solidcore-tess	mesher/size.rs	83	14	tess	replaced	scx_tess::edge::face_need	JUDGED	R10-T	side for a curvature from chord and angle: the edge's need from the faces it bounds
+solidcore_tess::mesher::size::local	solidcore-tess	mesher/size.rs	104	6	tess	not-ported	PT5d	JUDGED	R10-T	the size function's value at a point (size_at) has no scx counterpart: PT5d
+solidcore_tess::mesher::size::extent	solidcore-tess	mesher/size.rs	118	15	tess	ported	scx_tess::tolerance::extent	JUDGED	R10-T	
+solidcore_tess::mesher::size::face_size	solidcore-tess	mesher/size.rs	137	41	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	face side length and mean speeds: scx's lattice side comes from derivative enclosures
+solidcore_tess::mesher::size::planar	solidcore-tess	mesher/size.rs	181	15	tess	replaced	scx_tess::grid::Grid::bound	JUDGED	R10-T	a flat net has zero second partials, so the proved bound is met by a coarse mesh without a special test
 solidcore_tess::mesher::surface::v3	solidcore-tess	mesher/surface.rs	17	3	tess	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::mesher::surface::Params::to_eval	solidcore-tess	mesher/surface.rs	37	8	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::surface::Arc::param	solidcore-tess	mesher/surface.rs	61	10	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::surface::eval_surface	solidcore-tess	mesher/surface.rs	8	9	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::surface::arc	solidcore-tess	mesher/surface.rs	138	22	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::surface::<EvalCurve as Reversed>::reversed	solidcore-tess	mesher/surface.rs	167	5	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::surface::evaluator_form	solidcore-tess	mesher/surface.rs	176	13	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::tangle::Chord::lo	solidcore-tess	mesher/tangle.rs	27	3	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::Chord::hi	solidcore-tess	mesher/tangle.rs	30	3	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::crossing	solidcore-tess	mesher/tangle.rs	40	13	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::splits	solidcore-tess	mesher/tangle.rs	56	13	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::events	solidcore-tess	mesher/tangle.rs	79	168	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::on	solidcore-tess	mesher/tangle.rs	250	11	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::along	solidcore-tess	mesher/tangle.rs	263	6	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::tangle::cross	solidcore-tess	mesher/tangle.rs	271	23	tess	not-ported	PT2	JUDGED	R10	
-solidcore_tess::mesher::uv::divide	solidcore-tess	mesher/uv.rs	17	10	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::uv::refine	solidcore-tess	mesher/uv.rs	31	4	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::uv::split	solidcore-tess	mesher/uv.rs	37	15	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::uv::fine_between	solidcore-tess	mesher/uv.rs	55	24	tess	not-ported	PT1	JUDGED	R10	
-solidcore_tess::mesher::uv::limits	solidcore-tess	mesher/uv.rs	88	44	tess	not-ported	PT1	JUDGED	R10	
+solidcore_tess::mesher::surface::Params::to_eval	solidcore-tess	mesher/surface.rs	37	8	tess	not-needed	-	JUDGED	R10-T	adapters between the pin's record types and its evaluator; scx evaluates scx_surface and scx_curve values directly
+solidcore_tess::mesher::surface::Arc::param	solidcore-tess	mesher/surface.rs	61	10	tess	not-needed	-	JUDGED	R10-T	adapters between the pin's record types and its evaluator; scx evaluates scx_surface and scx_curve values directly
+solidcore_tess::mesher::surface::eval_surface	solidcore-tess	mesher/surface.rs	8	9	tess	not-needed	-	JUDGED	R10-T	adapters between the pin's record types and its evaluator; scx evaluates scx_surface and scx_curve values directly
+solidcore_tess::mesher::surface::arc	solidcore-tess	mesher/surface.rs	138	22	tess	not-needed	-	JUDGED	R10-T	adapters between the pin's record types and its evaluator; scx evaluates scx_surface and scx_curve values directly
+solidcore_tess::mesher::surface::<EvalCurve as Reversed>::reversed	solidcore-tess	mesher/surface.rs	167	5	tess	not-needed	-	JUDGED	R10-T	adapters between the pin's record types and its evaluator; scx evaluates scx_surface and scx_curve values directly
+solidcore_tess::mesher::surface::evaluator_form	solidcore-tess	mesher/surface.rs	176	13	tess	not-needed	-	JUDGED	R10-T	adapters between the pin's record types and its evaluator; scx evaluates scx_surface and scx_curve values directly
+solidcore_tess::mesher::tangle::Chord::lo	solidcore-tess	mesher/tangle.rs	27	3	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::Chord::hi	solidcore-tess	mesher/tangle.rs	30	3	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::crossing	solidcore-tess	mesher/tangle.rs	40	13	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::splits	solidcore-tess	mesher/tangle.rs	56	13	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::events	solidcore-tess	mesher/tangle.rs	79	168	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::on	solidcore-tess	mesher/tangle.rs	250	11	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::along	solidcore-tess	mesher/tangle.rs	263	6	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::tangle::cross	solidcore-tess	mesher/tangle.rs	271	23	tess	not-ported	PT2u	JUDGED	R10-T	finding where boundary chords cross in uv (with period copies and poles) to insert curve nodes there; scx only detects (TessDefect::Crossing); PT2u
+solidcore_tess::mesher::uv::divide	solidcore-tess	mesher/uv.rs	17	10	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	bisection of iso-lines by sampled sag; scx's lattice is laid from the proved bound
+solidcore_tess::mesher::uv::refine	solidcore-tess	mesher/uv.rs	31	4	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	bisection of iso-lines by sampled sag; scx's lattice is laid from the proved bound
+solidcore_tess::mesher::uv::split	solidcore-tess	mesher/uv.rs	37	15	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	bisection of iso-lines by sampled sag; scx's lattice is laid from the proved bound
+solidcore_tess::mesher::uv::fine_between	solidcore-tess	mesher/uv.rs	55	24	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	bisection of iso-lines by sampled sag; scx's lattice is laid from the proved bound
+solidcore_tess::mesher::uv::limits	solidcore-tess	mesher/uv.rs	88	44	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	bisection of iso-lines by sampled sag; scx's lattice is laid from the proved bound
 solidcore_tess::mesher::rot3	solidcore-tess	mesher/mod.rs	82	4	tess	replaced	direct call of `rotate_left` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::mesher::comp	solidcore-tess	mesher/mod.rs	89	3	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::detail	solidcore-tess	mesher/mod.rs	195	8	tess	not-ported	PT3	JUDGED	R10	
+solidcore_tess::mesher::comp	solidcore-tess	mesher/mod.rs	89	3	tess	not-needed	-	JUDGED	R10-T	component pick of a parameter pair
+solidcore_tess::mesher::detail	solidcore-tess	mesher/mod.rs	195	8	tess	not-needed	-	JUDGED	R10-T	error-message helper; scx errors are typed
 solidcore_tess::mesher::unsupported	solidcore-tess	mesher/mod.rs	204	3	tess	replaced	direct call of `Failed` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_tess::mesher::kind	solidcore-tess	mesher/mod.rs	209	15	tess	duplicate	pin:solidcore_cadir::geometry::surface_kind	JUDGED	R3	near clone (shape Jaccard >= 0.85)
-solidcore_tess::mesher::forward_faces	solidcore-tess	mesher/mod.rs	227	13	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::face_edges	solidcore-tess	mesher/mod.rs	242	6	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::plan	solidcore-tess	mesher/mod.rs	251	4	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::plan_at	solidcore-tess	mesher/mod.rs	288	8	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::on_edges	solidcore-tess	mesher/mod.rs	694	29	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::prepare	solidcore-tess	mesher/mod.rs	728	252	tess	not-ported	PT3	JUDGED	R10	
+solidcore_tess::mesher::forward_faces	solidcore-tess	mesher/mod.rs	227	13	tess	replaced	scx_tess::face::mesh_face	JUDGED	R10-T	face sense is read from the fin and shell when the face is meshed
+solidcore_tess::mesher::face_edges	solidcore-tess	mesher/mod.rs	242	6	tess	replaced	scx_tess::wire::wire_for	JUDGED	R10-T	edges of a face's loops: wire_for walks them
+solidcore_tess::mesher::plan	solidcore-tess	mesher/mod.rs	251	4	tess	ported	scx_tess::face::plan	JUDGED	R10-T	
+solidcore_tess::mesher::plan_at	solidcore-tess	mesher/mod.rs	288	8	tess	replaced	scx_tess::face::plan	JUDGED	R10-T	the pin's Purpose switch is gone: one plan(), with TessSpec carrying shaping
+solidcore_tess::mesher::on_edges	solidcore-tess	mesher/mod.rs	694	29	tess	replaced	scx_tess::face::cut_edges	JUDGED	R10-T	splits asked on boundary segments are put on their edge by cut_edges
+solidcore_tess::mesher::prepare	solidcore-tess	mesher/mod.rs	728	252	tess	replaced	scx_tess::wire::wire_for	JUDGED	R10-T	face surfaces, sizes, boundaries and edge nodes: wire_for samples each edge once from the kept faces
 solidcore_tess::mesher::boundary	solidcore-tess	mesher/mod.rs	1001	297	tess	ported	scx_mesh::extrusion::boundary	JUDGED	R8	distinct name in home crate
-solidcore_tess::mesher::untangle	solidcore-tess	mesher/mod.rs	1321	143	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::crossing_parameters	solidcore-tess	mesher/mod.rs	1469	70	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::snap_touches	solidcore-tess	mesher/mod.rs	1556	79	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::touch	solidcore-tess	mesher/mod.rs	1641	46	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::inside_out	solidcore-tess	mesher/mod.rs	1692	40	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::split_thin_loops	solidcore-tess	mesher/mod.rs	1745	44	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::relax_crowded_faces	solidcore-tess	mesher/mod.rs	1791	61	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::area2	solidcore-tess	mesher/mod.rs	1854	10	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::open_pole_to_pole	solidcore-tess	mesher/mod.rs	1871	70	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::turning_poles	solidcore-tess	mesher/mod.rs	1944	14	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::open_at_pole	solidcore-tess	mesher/mod.rs	1967	59	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::holes_beside_outer	solidcore-tess	mesher/mod.rs	2033	34	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::plan_or_fill	solidcore-tess	mesher/mod.rs	2077	58	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::fan	solidcore-tess	mesher/mod.rs	2138	26	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::polygons	solidcore-tess	mesher/mod.rs	2186	112	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::all_at_pole	solidcore-tess	mesher/mod.rs	2300	3	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::collapsed_at_pole	solidcore-tess	mesher/mod.rs	2306	8	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::point_loop_has_area	solidcore-tess	mesher/mod.rs	2320	47	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::pole_caps	solidcore-tess	mesher/mod.rs	2393	57	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::ring_turn	solidcore-tess	mesher/mod.rs	2464	29	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::ring_segments	solidcore-tess	mesher/mod.rs	2498	5	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::ring_reach	solidcore-tess	mesher/mod.rs	2508	4	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::ring_too_far	solidcore-tess	mesher/mod.rs	2516	33	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::ring_off_boundary	solidcore-tess	mesher/mod.rs	2560	86	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::cap_ring	solidcore-tess	mesher/mod.rs	2657	113	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::cap_fan	solidcore-tess	mesher/mod.rs	2782	81	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::fastest	solidcore-tess	mesher/mod.rs	2867	15	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::mesh_seeds	solidcore-tess	mesher/mod.rs	2894	43	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::plan_face	solidcore-tess	mesher/mod.rs	2944	568	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::plan_pieces	solidcore-tess	mesher/mod.rs	3531	213	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::graded	solidcore-tess	mesher/mod.rs	3749	58	tess	not-ported	PT3	JUDGED	R10	
-solidcore_tess::mesher::closed_boundary	solidcore-tess	mesher/mod.rs	3817	70	tess	not-ported	PT3	JUDGED	R10	
+solidcore_tess::mesher::untangle	solidcore-tess	mesher/mod.rs	1321	143	tess	not-ported	PT2u	JUDGED	R10-T	repair of self-crossing, touching or thin boundary loops by inserting shared edge nodes: scx refuses with TessDefect::Crossing/Duplicate (88 PT-tess2 probe: Crossing 8, Duplicate 3 bodies); PT2u
+solidcore_tess::mesher::crossing_parameters	solidcore-tess	mesher/mod.rs	1469	70	tess	not-ported	PT2u	JUDGED	R10-T	repair of self-crossing, touching or thin boundary loops by inserting shared edge nodes: scx refuses with TessDefect::Crossing/Duplicate (88 PT-tess2 probe: Crossing 8, Duplicate 3 bodies); PT2u
+solidcore_tess::mesher::snap_touches	solidcore-tess	mesher/mod.rs	1556	79	tess	not-ported	PT2u	JUDGED	R10-T	repair of self-crossing, touching or thin boundary loops by inserting shared edge nodes: scx refuses with TessDefect::Crossing/Duplicate (88 PT-tess2 probe: Crossing 8, Duplicate 3 bodies); PT2u
+solidcore_tess::mesher::touch	solidcore-tess	mesher/mod.rs	1641	46	tess	not-ported	PT2u	JUDGED	R10-T	repair of self-crossing, touching or thin boundary loops by inserting shared edge nodes: scx refuses with TessDefect::Crossing/Duplicate (88 PT-tess2 probe: Crossing 8, Duplicate 3 bodies); PT2u
+solidcore_tess::mesher::inside_out	solidcore-tess	mesher/mod.rs	1692	40	tess	not-ported	PT2u	JUDGED	R10-T	repair of self-crossing, touching or thin boundary loops by inserting shared edge nodes: scx refuses with TessDefect::Crossing/Duplicate (88 PT-tess2 probe: Crossing 8, Duplicate 3 bodies); PT2u
+solidcore_tess::mesher::split_thin_loops	solidcore-tess	mesher/mod.rs	1745	44	tess	not-ported	PT2u	JUDGED	R10-T	repair of self-crossing, touching or thin boundary loops by inserting shared edge nodes: scx refuses with TessDefect::Crossing/Duplicate (88 PT-tess2 probe: Crossing 8, Duplicate 3 bodies); PT2u
+solidcore_tess::mesher::relax_crowded_faces	solidcore-tess	mesher/mod.rs	1791	61	tess	replaced	scx_tess::grid::Grid::bound	JUDGED	R10-T	the pin relaxes the angle on crowded faces; scx keeps the proved angle bound and refines
+solidcore_tess::mesher::area2	solidcore-tess	mesher/mod.rs	1854	10	tess	not-needed	-	JUDGED	R10-T	signed area helper; scx's CDT uses exact orientation predicates
+solidcore_tess::mesher::open_pole_to_pole	solidcore-tess	mesher/mod.rs	1871	70	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::turning_poles	solidcore-tess	mesher/mod.rs	1944	14	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::open_at_pole	solidcore-tess	mesher/mod.rs	1967	59	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::holes_beside_outer	solidcore-tess	mesher/mod.rs	2033	34	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::plan_or_fill	solidcore-tess	mesher/mod.rs	2077	58	tess	replaced	scx_tess::face::plan	JUDGED	R10-T	a face that cannot be meshed is left out and named in PlanStats::unmeshed (the pin's non-mesh-path lenient fill is not built)
+solidcore_tess::mesher::fan	solidcore-tess	mesher/mod.rs	2138	26	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	polygon fan triangulation replaced by CDT
+solidcore_tess::mesher::polygons	solidcore-tess	mesher/mod.rs	2186	112	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::all_at_pole	solidcore-tess	mesher/mod.rs	2300	3	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::collapsed_at_pole	solidcore-tess	mesher/mod.rs	2306	8	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::point_loop_has_area	solidcore-tess	mesher/mod.rs	2320	47	tess	replaced	scx_tess::curved::curved_face	JUDGED	R10-T	the pin projects each 3D loop to uv and repairs seams, poles and period copies; scx loads each trim's pcurve, a pole vertex is marked as a pole, so the repairs are not needed
+solidcore_tess::mesher::pole_caps	solidcore-tess	mesher/mod.rs	2393	57	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::ring_turn	solidcore-tess	mesher/mod.rs	2464	29	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::ring_segments	solidcore-tess	mesher/mod.rs	2498	5	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::ring_reach	solidcore-tess	mesher/mod.rs	2508	4	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::ring_too_far	solidcore-tess	mesher/mod.rs	2516	33	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::ring_off_boundary	solidcore-tess	mesher/mod.rs	2560	86	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::cap_ring	solidcore-tess	mesher/mod.rs	2657	113	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::cap_fan	solidcore-tess	mesher/mod.rs	2782	81	tess	not-ported	PT5e	JUDGED	R10-T	fans a pole's cap from the pole so triangles there keep the smallest angle; scx exempts pole triangles from shaping (88 PT5c); PT5e
+solidcore_tess::mesher::fastest	solidcore-tess	mesher/mod.rs	2867	15	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	seed lattice with speed thinning replaced by the lattice laid from proved derivative bounds
+solidcore_tess::mesher::mesh_seeds	solidcore-tess	mesher/mod.rs	2894	43	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	seed lattice with speed thinning replaced by the lattice laid from proved derivative bounds
+solidcore_tess::mesher::plan_face	solidcore-tess	mesher/mod.rs	2944	568	tess	replaced	scx_tess::face::mesh_face	JUDGED	R10-T	
+solidcore_tess::mesher::plan_pieces	solidcore-tess	mesher/mod.rs	3531	213	tess	replaced	scx_tess::cdt::triangulate	JUDGED	R10-T	patches (Coons, trimmed grid, Delaunay) replaced by CDT over the face
+solidcore_tess::mesher::graded	solidcore-tess	mesher/mod.rs	3749	58	tess	replaced	scx_tess::grid::Grid::lattice	JUDGED	R10-T	seed lattice with speed thinning replaced by the lattice laid from proved derivative bounds
+solidcore_tess::mesher::closed_boundary	solidcore-tess	mesher/mod.rs	3817	70	tess	partial	scx_tess::cdt::triangulate	JUDGED	R10-T	scx refuses two boundary points at one uv (TessDefect::Duplicate); the pin welds pole copies and loops touching at a vertex. Welding: PT2u
 solidcore_tess::par::guarded	solidcore-tess	par.rs	20	3	tess	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_tess::par::guard	solidcore-tess	par.rs	25	20	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::par::guard::<Depth as Drop>::drop	solidcore-tess	par.rs	28	3	tess	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
 solidcore_tess::par::pool	solidcore-tess	par.rs	52	11	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::par::map	solidcore-tess	par.rs	68	26	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
-solidcore_tess::plan::FacePlan::pole	solidcore-tess	plan.rs	36	6	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::plan::FacePlan::has_nodes	solidcore-tess	plan.rs	44	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::plan::TessPlan::nodes	solidcore-tess	plan.rs	94	47	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::plan::TessPlan::evaluate	solidcore-tess	plan.rs	221	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::plan::TessPlan::faces_with_triangles	solidcore-tess	plan.rs	311	11	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::plan::TessPlan::vertex_count	solidcore-tess	plan.rs	324	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::plan::TessPlan::transformed	solidcore-tess	plan.rs	333	98	tess	not-ported	PT5	JUDGED	R10	
+solidcore_tess::plan::FacePlan::pole	solidcore-tess	plan.rs	36	6	tess	replaced	scx_tess::curved::middle	JUDGED	R10-T	pole rules per node: scx marks pole corners in Points
+solidcore_tess::plan::FacePlan::has_nodes	solidcore-tess	plan.rs	44	3	tess	not-needed	-	JUDGED	R10-T	plan/evaluate split does not exist in scx
+solidcore_tess::plan::TessPlan::nodes	solidcore-tess	plan.rs	94	47	tess	replaced	scx_tess::face::plan	JUDGED	R10-T	scx evaluates while meshing; there is no uv plan to lift
+solidcore_tess::plan::TessPlan::evaluate	solidcore-tess	plan.rs	221	3	tess	replaced	scx_tess::face::plan	JUDGED	R10-T	plan() returns the evaluated Mesh and PlanStats
+solidcore_tess::plan::TessPlan::faces_with_triangles	solidcore-tess	plan.rs	311	11	tess	ported	scx_tess::mesh::Mesh::faces_with_triangles	JUDGED	R10-T	
+solidcore_tess::plan::TessPlan::vertex_count	solidcore-tess	plan.rs	324	3	tess	not-needed	-	JUDGED	R10-T	positions.len() on Mesh
+solidcore_tess::plan::TessPlan::transformed	solidcore-tess	plan.rs	333	98	tess	ported	scx_tess::mesh::Mesh::transformed	JUDGED	R10-T	rigid motions only, as the pin; bounds grown by rounding
 solidcore_tess::pole::foot	solidcore-tess	pole.rs	82	23	tess	partial	scx_tess::grid::poles_of	JUDGED	PI-misc	display normals at a pole of higher order: scx reads poles; the limit normal at an order-2 pole is PT1
 solidcore_tess::pole::limit_normal	solidcore-tess	pole.rs	109	29	tess	partial	scx_tess::grid::poles_of	JUDGED	PI-misc	display normals at a pole of higher order: scx reads poles; the limit normal at an order-2 pole is PT1
 solidcore_tess::pole::pole_dir	solidcore-tess	pole.rs	182	8	tess	partial	scx_tess::grid::poles_of	JUDGED	PI-misc	display normals at a pole of higher order: scx reads poles; the limit normal at an order-2 pole is PT1
 solidcore_tess::pole::plan_poles	solidcore-tess	pole.rs	267	50	tess	partial	scx_tess::grid::poles_of	JUDGED	PI-misc	display normals at a pole of higher order: scx reads poles; the limit normal at an order-2 pole is PT1
 solidcore_tess::pole::averaged_normal	solidcore-tess	pole.rs	320	19	tess	partial	scx_tess::grid::poles_of	JUDGED	PI-misc	display normals at a pole of higher order: scx reads poles; the limit normal at an order-2 pole is PT1
 solidcore_tess::pole::apply	solidcore-tess	pole.rs	349	66	tess	partial	scx_tess::grid::poles_of	JUDGED	PI-misc	display normals at a pole of higher order: scx reads poles; the limit normal at an order-2 pole is PT1
-solidcore_tess::preview::over	solidcore-tess	preview.rs	7	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::preview::tolerance	solidcore-tess	preview.rs	14	5	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::preview::admit	solidcore-tess	preview.rs	25	7	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::preview::charge	solidcore-tess	preview.rs	38	7	tess	not-ported	PT5	JUDGED	R10	
+solidcore_tess::preview::over	solidcore-tess	preview.rs	7	3	tess	ported	scx_tess::preview::over	JUDGED	R10-T	typed TessRefusal::Preview
+solidcore_tess::preview::tolerance	solidcore-tess	preview.rs	14	5	tess	ported	scx_tess::tolerance::MeshTolerance::preview	JUDGED	R10-T	
+solidcore_tess::preview::admit	solidcore-tess	preview.rs	25	7	tess	ported	scx_tess::preview::PreviewBudget::admit	JUDGED	R10-T	
+solidcore_tess::preview::charge	solidcore-tess	preview.rs	38	7	tess	ported	scx_tess::preview::PreviewBudget::charge	JUDGED	R10-T	
 solidcore_tess::ring::Ring::new	solidcore-tess	ring.rs	12	3	tess	replaced		JUDGED	PI-misc	accessor, setter or constructor: scx fields and constructors (04 §1)
 solidcore_tess::ring::Ring::edges	solidcore-tess	ring.rs	18	6	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::ring::Ring::corners	solidcore-tess	ring.rs	29	8	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::ring::Ring::signed_area	solidcore-tess	ring.rs	41	6	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::ring::<Ring as Deref>::deref	solidcore-tess	ring.rs	51	3	tess	replaced	scx types' own derives and impls (std trait `Deref`)	JUDGED	R2	
 solidcore_tess::ring::<Ring as FromIterator>::from_iter	solidcore-tess	ring.rs	57	3	tess	replaced	scx types' own derives and impls (std trait `FromIterator`)	JUDGED	R2	
-solidcore_tess::simplify::nearest::Aabb3::is_empty	solidcore-tess	simplify/nearest.rs	25	3	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::Aabb3::add	solidcore-tess	simplify/nearest.rs	28	6	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::Aabb3::union	solidcore-tess	simplify/nearest.rs	34	12	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::Aabb3::center	solidcore-tess	simplify/nearest.rs	46	7	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::Aabb3::size	solidcore-tess	simplify/nearest.rs	53	7	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::Bvh::new	solidcore-tess	simplify/nearest.rs	80	79	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::Bvh::visit	solidcore-tess	simplify/nearest.rs	161	23	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::finite	solidcore-tess	simplify/nearest.rs	186	5	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::nearest::closest_on_triangle	solidcore-tess	simplify/nearest.rs	193	41	tess	not-ported	PT42	JUDGED	R10	
+solidcore_tess::simplify::nearest::Aabb3::is_empty	solidcore-tess	simplify/nearest.rs	25	3	tess	not-needed	-	JUDGED	R10-T	scx_num Extent3d has no empty state to test here
+solidcore_tess::simplify::nearest::Aabb3::add	solidcore-tess	simplify/nearest.rs	28	6	tess	replaced	scx_num::extent3d::Extent3d::union	JUDGED	R10-T	
+solidcore_tess::simplify::nearest::Aabb3::union	solidcore-tess	simplify/nearest.rs	34	12	tess	replaced	scx_num::extent3d::Extent3d::union	JUDGED	R10-T	
+solidcore_tess::simplify::nearest::Aabb3::center	solidcore-tess	simplify/nearest.rs	46	7	tess	replaced	scx_num::extent3d::Extent3d::size	JUDGED	R10-T	
+solidcore_tess::simplify::nearest::Aabb3::size	solidcore-tess	simplify/nearest.rs	53	7	tess	replaced	scx_num::extent3d::Extent3d::size	JUDGED	R10-T	
+solidcore_tess::simplify::nearest::Bvh::new	solidcore-tess	simplify/nearest.rs	80	79	tess	replaced	scx_algo::box_tree::BoxTree::new	JUDGED	R10-T	
+solidcore_tess::simplify::nearest::Bvh::visit	solidcore-tess	simplify/nearest.rs	161	23	tess	replaced	scx_algo::box_tree::BoxTree::overlapping	JUDGED	R10-T	
+solidcore_tess::simplify::nearest::finite	solidcore-tess	simplify/nearest.rs	186	5	tess	not-needed	-	JUDGED	R10-T	finiteness filter; scx TriMesh is finite by construction
+solidcore_tess::simplify::nearest::closest_on_triangle	solidcore-tess	simplify/nearest.rs	193	41	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	the pin measures a level's error by closest points; scx certifies a Hausdorff bound
 solidcore_tess::simplify::levels	solidcore-tess	simplify.rs	52	3	tess	replaced	direct call of `make_levels` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::simplify::levels_from_indexed_facets	solidcore-tess	simplify.rs	59	7	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::make_levels	solidcore-tess	simplify.rs	73	35	tess	not-ported	PT42	JUDGED	R10	
+solidcore_tess::simplify::levels_from_indexed_facets	solidcore-tess	simplify.rs	59	7	tess	not-ported	PT42a	JUDGED	R10-T	multi-level display simplification: one pass keeping a copy at each target count (at least a fifth smaller each) with its error; scx-mesh reduces to one target. PT42a
+solidcore_tess::simplify::make_levels	solidcore-tess	simplify.rs	73	35	tess	not-ported	PT42a	JUDGED	R10-T	multi-level display simplification: one pass keeping a copy at each target count (at least a fifth smaller each) with its error; scx-mesh reduces to one target. PT42a
 solidcore_tess::simplify::Surface::new	solidcore-tess	simplify.rs	117	25	tess	ported	scx_testkit::nurbs::Surface::new	JUDGED	R8	owner and name match
 solidcore_tess::simplify::Surface::to_triangle	solidcore-tess	simplify.rs	143	10	tess	ported	scx_mesh::closed::to_triangle	JUDGED	R8	distinct name in home crate
-solidcore_tess::simplify::Surface::distance_beyond	solidcore-tess	simplify.rs	157	17	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Surface::deviation	solidcore-tess	simplify.rs	177	19	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Quadric::plane	solidcore-tess	simplify.rs	204	15	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Quadric::add	solidcore-tess	simplify.rs	220	5	tess	not-ported	PT42	JUDGED	R10	
+solidcore_tess::simplify::Surface::distance_beyond	solidcore-tess	simplify.rs	157	17	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	a certified Hausdorff bound (Report::Deviation) in place of the sampled vertex and centre distance
+solidcore_tess::simplify::Surface::deviation	solidcore-tess	simplify.rs	177	19	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	a certified Hausdorff bound (Report::Deviation) in place of the sampled vertex and centre distance
+solidcore_tess::simplify::Quadric::plane	solidcore-tess	simplify.rs	204	15	tess	replaced	scx_mesh::reduce::quadric::Quadric::from_triangle	JUDGED	R10-T	area-weighted triangle quadric; scx keeps boundaries by protecting their vertices instead of weighting extra planes
+solidcore_tess::simplify::Quadric::add	solidcore-tess	simplify.rs	220	5	tess	replaced	scx_mesh::reduce::quadric::Quadric::merge	JUDGED	R10-T	
 solidcore_tess::simplify::Quadric::sum	solidcore-tess	simplify.rs	226	5	tess	replaced	direct call of `add` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_tess::simplify::Quadric::at	solidcore-tess	simplify.rs	233	15	tess	ported	scx_mesh::reduce::quadric::Quadric::at	JUDGED	R8	owner and name match
-solidcore_tess::simplify::Quadric::best	solidcore-tess	simplify.rs	250	16	tess	not-ported	PT42	JUDGED	R10	
+solidcore_tess::simplify::Quadric::best	solidcore-tess	simplify.rs	250	16	tess	not-needed	-	JUDGED	R10-T	the pin moves the merged vertex to the quadric's best point; scx-mesh keeps every position an input position by design (reduce.rs), the deviation being certified
 solidcore_tess::simplify::sub	solidcore-tess	simplify.rs	268	3	tess	duplicate	pin:solidcore::blend::exact_round::sub	JUDGED	R3	exact clone
 solidcore_tess::simplify::cross	solidcore-tess	simplify.rs	272	7	tess	duplicate	pin:solidcore::blend::exact_round::cross	JUDGED	R3	exact clone
 solidcore_tess::simplify::dot	solidcore-tess	simplify.rs	280	3	tess	duplicate	pin:solidcore::blend::exact_round::dot	JUDGED	R3	exact clone
-solidcore_tess::simplify::unit	solidcore-tess	simplify.rs	284	4	tess	not-ported	PT42	JUDGED	R10	
+solidcore_tess::simplify::unit	solidcore-tess	simplify.rs	284	4	tess	not-needed	-	JUDGED	R10-T	helper
 solidcore_tess::simplify::<Candidate as PartialEq>::eq	solidcore-tess	simplify.rs	300	3	tess	replaced	scx types' own derives and impls (std trait `PartialEq`)	JUDGED	R2	
 solidcore_tess::simplify::<Candidate as PartialOrd>::partial_cmp	solidcore-tess	simplify.rs	306	3	tess	replaced	scx types' own derives and impls (std trait `PartialOrd`)	JUDGED	R2	
 solidcore_tess::simplify::<Candidate as Ord>::cmp	solidcore-tess	simplify.rs	313	5	tess	replaced	scx types' own derives and impls (std trait `Ord`)	JUDGED	R2	
-solidcore_tess::simplify::Scratch::clear	solidcore-tess	simplify.rs	331	11	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::new	solidcore-tess	simplify.rs	362	171	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::target	solidcore-tess	simplify.rs	535	19	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::offer	solidcore-tess	simplify.rs	555	10	tess	not-ported	PT42	JUDGED	R10	
+solidcore_tess::simplify::Scratch::clear	solidcore-tess	simplify.rs	331	11	tess	not-needed	-	JUDGED	R10-T	helper
+solidcore_tess::simplify::Collapser::new	solidcore-tess	simplify.rs	362	171	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
+solidcore_tess::simplify::Collapser::target	solidcore-tess	simplify.rs	535	19	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
+solidcore_tess::simplify::Collapser::offer	solidcore-tess	simplify.rs	555	10	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
 solidcore_tess::simplify::Collapser::neighbours	solidcore-tess	simplify.rs	567	15	tess	ported	scx_mesh::faceted::neighbours	JUDGED	R8	distinct name in home crate
-solidcore_tess::simplify::Collapser::collapse_to	solidcore-tess	simplify.rs	583	11	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::collapse	solidcore-tess	simplify.rs	597	34	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::collapse_with	solidcore-tess	simplify.rs	633	87	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::reoffer	solidcore-tess	simplify.rs	722	8	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::simplify::Collapser::level	solidcore-tess	simplify.rs	732	25	tess	not-ported	PT42	JUDGED	R10	
-solidcore_tess::spec::MeshSpec::chord	solidcore-tess	spec.rs	41	7	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::spec::mesh	solidcore-tess	spec.rs	83	44	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::spec::TessPlan::welded	solidcore-tess	spec.rs	154	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::spec::vertex_index	solidcore-tess	spec.rs	260	5	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::tolerance::MeshTolerance::chord	solidcore-tess	tolerance.rs	34	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::tolerance::MeshTolerance::display	solidcore-tess	tolerance.rs	41	6	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::tolerance::MeshTolerance::display_of	solidcore-tess	tolerance.rs	51	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::tolerance::MeshTolerance::export_of	solidcore-tess	tolerance.rs	58	3	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::tolerance::MeshTolerance::rules	solidcore-tess	tolerance.rs	63	16	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::tolerance::MeshTolerance::key	solidcore-tess	tolerance.rs	82	6	tess	not-ported	PT5	JUDGED	R10	
+solidcore_tess::simplify::Collapser::collapse_to	solidcore-tess	simplify.rs	583	11	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
+solidcore_tess::simplify::Collapser::collapse	solidcore-tess	simplify.rs	597	34	tess	partial	scx_mesh::reduce::reduce	JUDGED	R10-T	scx collapses an endpoint into a neighbour under stricter guards (fold limit 18 degrees against the pin's 80, creases and boundaries kept, exact crossing test), so a target may stop sooner (it is a lower limit)
+solidcore_tess::simplify::Collapser::collapse_with	solidcore-tess	simplify.rs	633	87	tess	partial	scx_mesh::reduce::reduce	JUDGED	R10-T	scx collapses an endpoint into a neighbour under stricter guards (fold limit 18 degrees against the pin's 80, creases and boundaries kept, exact crossing test), so a target may stop sooner (it is a lower limit)
+solidcore_tess::simplify::Collapser::reoffer	solidcore-tess	simplify.rs	722	8	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
+solidcore_tess::simplify::Collapser::level	solidcore-tess	simplify.rs	732	25	tess	not-ported	PT42a	JUDGED	R10-T	multi-level display simplification: one pass keeping a copy at each target count (at least a fifth smaller each) with its error; scx-mesh reduces to one target. PT42a
+solidcore_tess::spec::MeshSpec::chord	solidcore-tess	spec.rs	41	7	tess	replaced	scx_tess::spec::TessSpec::new	JUDGED	R10-T	one TessSpec; with_min_angle turns shaping on
+solidcore_tess::spec::mesh	solidcore-tess	spec.rs	83	44	tess	partial	scx_tess::spec::TessSpec::with_min_angle	JUDGED	R10-T	min-angle shaping (25 degrees, at most 30) and an edge length are built; the size function (size_at) is not: PT5d. scx names faces it cannot mesh in PlanStats where the pin returns an error
+solidcore_tess::spec::TessPlan::welded	solidcore-tess	spec.rs	154	3	tess	replaced	scx_tess::mesh::Mesh::faceted	JUDGED	R10-T	scx's Mesh shares points along edges already
+solidcore_tess::spec::vertex_index	solidcore-tess	spec.rs	260	5	tess	replaced	scx_tess::face::index	JUDGED	R10-T	typed index overflow
+solidcore_tess::tolerance::MeshTolerance::chord	solidcore-tess	tolerance.rs	34	3	tess	ported	scx_tess::tolerance::MeshTolerance::chord	JUDGED	R10-T	
+solidcore_tess::tolerance::MeshTolerance::display	solidcore-tess	tolerance.rs	41	6	tess	ported	scx_tess::tolerance::MeshTolerance::display	JUDGED	R10-T	
+solidcore_tess::tolerance::MeshTolerance::display_of	solidcore-tess	tolerance.rs	51	3	tess	ported	scx_tess::tolerance::MeshTolerance::display_of	JUDGED	R10-T	
+solidcore_tess::tolerance::MeshTolerance::export_of	solidcore-tess	tolerance.rs	58	3	tess	ported	scx_tess::tolerance::MeshTolerance::export_of	JUDGED	R10-T	
+solidcore_tess::tolerance::MeshTolerance::rules	solidcore-tess	tolerance.rs	63	16	tess	replaced	scx_tess::tolerance::MeshTolerance::spec	JUDGED	R10-T	chord raised to a millionth of the size and angle floor as the pin; a bad chord is refused (the pin falls back to 0.05)
+solidcore_tess::tolerance::MeshTolerance::key	solidcore-tess	tolerance.rs	82	6	tess	ported	scx_tess::tolerance::MeshTolerance::key	JUDGED	R10-T	
 solidcore_tess::weld_symbol::invalid	solidcore-tess	weld_symbol.rs	14	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::weld_symbol::weld_contour_mark	solidcore-tess	weld_symbol.rs	24	17	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::weld_symbol::v_groove_height	solidcore-tess	weld_symbol.rs	45	3	tess	ported	scx_weld::symbol::v_groove_height	JUDGED	R8	distinct name elsewhere in scx
