@@ -305,6 +305,18 @@ fn cell_net(n: &NurbsSurface<3>, (su, sv): (usize, usize)) -> Option<Vec<Vec<[Iv
     Some(net)
 }
 
+/// Whether [`composed_bound`] can take an edge of these kinds at all: the curve a line or a
+/// NURBS curve, the pcurve a line or a polynomial NURBS curve. Asked once an edge, so an
+/// edge of any other kind (a circle) builds no piece only to drop it.
+pub(super) fn composes(pcurve: &Curve2, curve: &Curve) -> bool {
+    matches!(curve, Curve::Line(_) | Curve::Nurbs(_))
+        && match pcurve {
+            Curve2::Line(_) => true,
+            Curve2::Nurbs(n) => n.weights().is_none(),
+            _ => false,
+        }
+}
+
 /// A bound of `|S(p(t)) - C(t)|` over `[a, b]` from the Bernstein coefficients of the
 /// difference (module docs), rounded up; `None` where they cannot be built.
 pub(super) fn composed_bound(
@@ -319,11 +331,7 @@ pub(super) fn composed_bound(
     }
     let ab = (Ivl::from(a), Ivl::from(b));
     let [u, v] = pcurve_piece(pcurve, ab, a, b)?;
-    let (cxyz, cw) = curve_piece(curve, ab, a, b)?;
     let (m, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
-    if (u.len() - 1) * (m + q) + cw.len() > MOST {
-        return None;
-    }
     let (ul, uh) = hull(&u);
     let (vl, vh) = hull(&v);
     for (axis, lo, hi) in [(ParamAxis::U, ul, uh), (ParamAxis::V, vl, vh)] {
@@ -335,6 +343,11 @@ pub(super) fn composed_bound(
     }
     let (ku, kv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
     let (su, sv) = (span(ku, m, ul, uh)?, span(kv, q, vl, vh)?);
+    // The curve's piece last of the pieces: the cell's tests above are the cheaper.
+    let (cxyz, cw) = curve_piece(curve, ab, a, b)?;
+    if (u.len() - 1) * (m + q) + cw.len() > MOST {
+        return None;
+    }
     let local = |x: &[Ivl], k: &[f64], s: usize| -> Option<Poly> {
         let (lo, hi) = (Ivl::from(*k.get(s)?), Ivl::from(*k.get(s + 1)?));
         let w = hi - lo;

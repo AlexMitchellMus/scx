@@ -1543,7 +1543,7 @@ fn edge_gap(
             curve,
             net: pad,
             kept: nurbs::kept_in(n, pcurve),
-            closed,
+            closed: closed && compose::composes(pcurve, curve),
         };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
