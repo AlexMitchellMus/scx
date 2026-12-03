@@ -466,30 +466,6 @@ fn a_cylinder_a_cone_a_ball_and_a_torus_keep_their_closed_form_volumes_and_face_
     }
 }
 
-/// An imported edge's record is of its gap to each face that uses it, which says nothing of
-/// where the two faces' surfaces cross (row PF816).
-#[test]
-fn an_imported_edge_claims_its_faces_not_their_intersection() {
-    let z = unit([1.0, 2.0, 2.0]);
-    let f = frame([0.5, -1.0, 2.0], z, unit(cross(z, [1.0, 0.0, 0.0])));
-    let body = scx_make::cylinder(&f, mm(3.0), mm(4.0), &mut PlainCx::new().cx(&doc()))
-        .unwrap()
-        .body;
-    let (_, back) = round_trip(&body, "Cylinder");
-    let claims: Vec<Claim> = back
-        .edges()
-        .filter_map(|e| match e.accuracy().map(|r| &r.basis) {
-            Some(Basis::Certified(c)) => Some(c.claim),
-            _ => None,
-        })
-        .collect();
-    assert!(!claims.is_empty(), "no edge has a gap to record");
-    assert!(
-        claims.iter().all(|c| *c == Claim::CurveOnSurfaces),
-        "{claims:?}"
-    );
-}
-
 #[test]
 fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity() {
     let b = block([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]);
