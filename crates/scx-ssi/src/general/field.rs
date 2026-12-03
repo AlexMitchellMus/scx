@@ -156,9 +156,9 @@ use super::traced::{
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
-    casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link, range, rim,
-    root, strict_sign, trace_cell,
+    ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
+    StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
+    range, rim, root, strict_sign,
 };
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
@@ -322,6 +322,9 @@ struct FieldRules<'a> {
     /// The coincidence in the field side's uv (over an upper bound of its first partials),
     /// the slack of a piece of no width; 0 when no bound is found.
     field_slack: f64,
+    form: &'a Implicit,
+    /// The piece's net.
+    net: &'a Net,
 }
 
 impl Rules for FieldRules<'_> {
@@ -380,6 +383,55 @@ impl Rules for FieldRules<'_> {
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
         bbox.is_none_or(|b| b.max_length() <= self.floor)
+    }
+}
+
+/// The squares a piece's trace takes before its floors are tried. A piece the trace answers
+/// is nearly always done by then; one it will refuse may take thousands of times as many.
+const SHARE: usize = 256;
+
+/// What a piece came to.
+enum PieceOut {
+    Cell(CellOut),
+    Floors(Vec<valley::Floor>),
+}
+
+/// Traces `cell`, or finds its floors where it is a tangency (research 73 §38): tried when
+/// the trace has taken [`SHARE`] squares and the piece looks like one
+/// ([`valley::likely`]), else when the trace refuses. The floors are proved by themselves
+/// (`valley`'s docs), so they answer the piece whatever the trace would have come to: two
+/// crossings it might have followed to their ends are then one contact, the surfaces being
+/// within the tolerance between them. Where they are not proved, the trace goes on from
+/// where it paused.
+fn trace_or_floors<'a>(
+    cell: &Cell<'_, FieldRules<'_>>,
+    wk: &Bounded,
+    margins: impl Fn() -> Margins<'a>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PieceOut, Halt<SsiError>> {
+    let mut trace = Trace::new(cell, Some(wk.clone()));
+    let first = trace.run(cell, SHARE, budget, stop);
+    let paused = matches!(first, Ok(None));
+    let floors = |budget: &mut Budget| {
+        valley::piece(&cell.uv, &cell.g, wk, &margins(), budget, stop).map_err(Halt::Rule)
+    };
+    let tried = paused && valley::likely(&cell.g, wk, cell.rules.b.coincident);
+    if tried && let Some(f) = floors(budget)? {
+        return Ok(PieceOut::Floors(f));
+    }
+    let traced = match first {
+        Ok(Some(o)) => Ok(o),
+        Ok(None) => trace.finish(cell, budget, stop),
+        Err(h) => Err(h),
+    };
+    match traced {
+        Ok(o) => Ok(PieceOut::Cell(o)),
+        Err(Halt::Stall(at)) if !tried => match floors(budget)? {
+            Some(f) => Ok(PieceOut::Floors(f)),
+            None => Err(Halt::Stall(at)),
+        },
+        Err(h) => Err(h),
     }
 }
 
@@ -613,7 +665,7 @@ impl FieldRules<'_> {
     /// The coincident region over the square `uv` in both surfaces' uv, clipped to the
     /// field side's extent: the field side's uv is affine in the net side's over the square
     /// (checked at the corners, the edges' middles and the centre to half the coincidence),
-    /// else `None` (the square is split). An empty list: the square lies beside the extent.
+    /// else as [`Self::beside`] has it. An empty list: the square lies beside the extent.
     fn overlap(
         &self,
         uv: &Extent2d,
@@ -653,7 +705,7 @@ impl FieldRules<'_> {
                 .ns
                 .point(Point2::new(lerp(lo.x, hi.x, s), lerp(lo.y, hi.y, t)));
             if (self.fs.point(map(s, t)) - p).length() > 0.5 * self.tol {
-                return Ok(None);
+                return self.beside(uv, budget, stop);
             }
         }
         let det = e1.x * e3.y - e1.y * e3.x;
@@ -721,6 +773,204 @@ impl FieldRules<'_> {
         }
         Ok(Some(out))
     }
+
+    /// The region over the piece `uv`, coincident with a plane and not affine in its uv,
+    /// where the piece only lies beside the plane's extent (research 88 `N1a`): an empty
+    /// list, or one part of no width where it touches a side. `None` otherwise (an overlap
+    /// with width, which is not answered here).
+    ///
+    /// The weights are positive, so the piece lies in the hull of its control points, whose
+    /// plane uv are [`Implicit::local_points`] within [`Net::delta`]. With `r` the slack of a
+    /// part of no width ([`Self::field_slack`], as [`Self::overlap`] takes it):
+    ///
+    /// - The points' box more than `r` clear of the extent: empty.
+    /// - A side of the extent that no point passes inward by more than `r`, the points within
+    ///   `r` of it being one row of the net's rim, or one corner: a touch along that row. The
+    ///   row's points run between its ends along the side, so the row covers the stretch
+    ///   between them, and no point of the piece within `r` of the side lies further than `r`
+    ///   past them ([`keeps_to`]).
+    fn beside(
+        &self,
+        uv: &Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Overlap>>, SsiError> {
+        let (r, fe) = (self.field_slack, self.fe);
+        if !matches!(self.fs, Surface::Plane(_)) || r <= 0.0 {
+            return Ok(None);
+        }
+        let Some(points) = self.form.local_points(self.net) else {
+            return Ok(None);
+        };
+        let grow = self.form.local_length(self.net.delta);
+        let points: Vec<[Ivl; 2]> = points
+            .into_iter()
+            .map(|[x, y, _]| [x, y].map(|c| c + Ivl::new(-grow, grow)))
+            .collect();
+        let at = |p: &[Ivl; 2], k: usize| p.get(k).copied().unwrap_or(Ivl::whole());
+        let sides = [
+            (0, fe.x_min(), 1.0),
+            (0, fe.x_max(), -1.0),
+            (1, fe.y_min(), 1.0),
+            (1, fe.y_max(), -1.0),
+        ];
+        // How far each control point reaches past the side into the extent.
+        let reach = |(k, c, sign): (usize, f64, f64)| -> Vec<Ivl> {
+            points
+                .iter()
+                .map(|p| (at(p, k) - Ivl::from(c)) * Ivl::from(sign))
+                .collect()
+        };
+        if sides.iter().any(|&s| reach(s).iter().all(|d| d.hi < -r)) {
+            return Ok(Some(Vec::new()));
+        }
+        let (nu, nv) = self.net.w.degrees();
+        let (lo, hi) = (uv.min(), uv.max());
+        let id = |i: usize, j: usize| i * (nv + 1) + j;
+        let rows: [(Vec<usize>, [Point2; 2]); 4] = [
+            (
+                (0..=nv).map(|j| id(0, j)).collect(),
+                [lo, Point2::new(lo.x, hi.y)],
+            ),
+            (
+                (0..=nv).map(|j| id(nu, j)).collect(),
+                [Point2::new(hi.x, lo.y), hi],
+            ),
+            (
+                (0..=nu).map(|i| id(i, 0)).collect(),
+                [lo, Point2::new(hi.x, lo.y)],
+            ),
+            (
+                (0..=nu).map(|i| id(i, nv)).collect(),
+                [Point2::new(lo.x, hi.y), hi],
+            ),
+        ];
+        for side in sides {
+            let depth = reach(side);
+            if depth.iter().any(|d| d.hi > r) {
+                continue;
+            }
+            let near: Vec<usize> = (0..depth.len())
+                .filter(|&i| depth.get(i).is_some_and(|d| d.hi >= -r))
+                .collect();
+            let (k, c, _) = side;
+            let along = |i: usize| points.get(i).map_or(Ivl::whole(), |p| at(p, 1 - k));
+            for (row, corners) in &rows {
+                let (Some(&first), Some(&last)) = (row.first(), row.last()) else {
+                    continue;
+                };
+                let mut ends = vec![(first, corners[0]), (last, corners[1])];
+                let over = if near == *row {
+                    along(first).hull(along(last))
+                } else if let [corner] = near.as_slice() {
+                    ends.retain(|(i, _)| i == corner);
+                    along(*corner)
+                } else {
+                    continue;
+                };
+                if ends.is_empty() {
+                    continue;
+                }
+                let places: Vec<Ivl> = (0..depth.len()).map(along).collect();
+                if !keeps_to(over, &near, &depth, &places, self.net.w.coefficients(), r) {
+                    continue;
+                }
+                let ends: Vec<(f64, Point2)> =
+                    ends.iter().map(|&(i, q)| (along(i).mid(), q)).collect();
+                return self.touch(uv, (k, c), &ends, budget, stop);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The part of no width along the side `x_k = c` of a plane's extent between `ends`, each
+    /// a place along the side and its uv on the piece `uv`, cut to the extent: `None` where
+    /// they lie past the side's end, or a vertex is not one point on both surfaces within the
+    /// coincidence.
+    fn touch(
+        &self,
+        uv: &Extent2d,
+        (k, c): (usize, f64),
+        ends: &[(f64, Point2)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Overlap>>, SsiError> {
+        let (r, fe) = (self.field_slack, self.fe);
+        let (from, to) = if k == 0 {
+            (fe.y_min(), fe.y_max())
+        } else {
+            (fe.x_min(), fe.x_max())
+        };
+        if ends.iter().all(|e| e.0 < from - r) || ends.iter().all(|e| e.0 > to + r) {
+            return Ok(None);
+        }
+        let mut part = Overlap {
+            on_a: Vec::new(),
+            on_b: Vec::new(),
+        };
+        for &(x, corner) in ends {
+            let cut = x.clamp(from, to);
+            let q = if k == 0 {
+                Point2::new(c, cut)
+            } else {
+                Point2::new(cut, c)
+            };
+            let p = self.fs.point(q);
+            let on = if (x - cut).abs() <= r {
+                corner
+            } else {
+                self.ns
+                    .invert(p, None, Some(uv), budget, stop)
+                    .map_err(|_| unresolved_at(p, 0.0))?
+                    .into_foot()
+                    .at
+            };
+            if self.ns.point(on).distance(p) > self.tol {
+                return Ok(None);
+            }
+            if part.on_b.last() != Some(&q) {
+                part.on_a.push(on);
+                part.on_b.push(q);
+            }
+        }
+        Ok(Some(vec![part]))
+    }
+}
+
+/// Whether every point within `r` of a side, of a patch whose control points reach `depth`
+/// past it and lie at `along` it, is within `r` of the stretch `over` along it, the control
+/// points `near` being those within `r` of the side.
+///
+/// A point of the patch is a mean of its control points with positive shares `s_i` (the
+/// weights are positive). Say the near ones reach at most `e` past the side and the others
+/// stop `d_i > r` short of it: at a point within `r` of the side the sum of `s_i d_i` is at
+/// most `r + e`. Its excess past `over` is at most the sum of `s_i x_i`, `x_i` the excess of
+/// control point `i`, so at most `(r + e) max(x_i / d_i)`. The shares hold the weights
+/// already; the bound is taken times their ratio all the same, which only refuses more.
+fn keeps_to(
+    over: Ivl,
+    near: &[usize],
+    depth: &[Ivl],
+    along: &[Ivl],
+    weights: &[f64],
+    r: f64,
+) -> bool {
+    let (lo, hi) = weights
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(l, h), &w| (l.min(w), h.max(w)));
+    let e = near
+        .iter()
+        .filter_map(|&i| depth.get(i))
+        .fold(0.0_f64, |e, d| e.max(d.hi));
+    let share = (Ivl::from(r) + Ivl::from(e)) * Ivl::from(hi) / Ivl::from(lo);
+    depth.iter().zip(along).enumerate().all(|(i, (d, a))| {
+        let excess = (over.lo - a.lo).max(a.hi - over.hi).max(0.0);
+        if near.contains(&i) {
+            excess <= 0.0
+        } else {
+            (share * Ivl::from(up(excess))).hi <= (Ivl::from(r) * -*d).lo
+        }
+    })
 }
 
 /// `x` rounded to the nearest integer (half away from zero), in plain arithmetic.
@@ -2249,6 +2499,8 @@ pub(crate) fn trace(
             floor,
             b,
             field_slack,
+            form: &form,
+            net: &net,
         };
         // A piece the screen drops whole has its first square dropped unseen by anything
         // else: charge that square and skip the partials' bounds and the cell, as the
@@ -2274,47 +2526,28 @@ pub(crate) fn trace(
             rim: rim(&uv, ne),
             rules: &piece,
         };
-        let o = match trace_cell(&cell, Some(wk), budget, stop) {
-            Ok(o) => o,
-            // A refused piece may be a tangency: its floors (research 73 §38).
-            Err(Halt::Stall(at)) => {
-                let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
-                let margins = Margins {
-                    form: &form,
-                    ns,
-                    coincident: piece.b.coincident,
-                    exact: piece.b.exact,
-                    tol,
-                    bar,
-                    d2,
-                    rim: *ne,
-                    j,
-                    partners: piece.partners.clone(),
-                };
-                match valley::piece(&uv, &cell.g, &wk, &margins, budget, stop)? {
-                    Some(f) => {
-                        floors.extend(f);
-                        continue;
-                    }
-                    None => return Err(piece_error(Halt::Stall(at), ns, &uv)),
-                }
+        let margins = || Margins {
+            form: &form,
+            ns,
+            coincident: piece.b.coincident,
+            exact: piece.b.exact,
+            tol,
+            bar,
+            d2,
+            rim: *ne,
+            j,
+            partners: piece.partners.clone(),
+        };
+        let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
+            Ok(PieceOut::Cell(o)) => o,
+            Ok(PieceOut::Floors(f)) => {
+                floors.extend(f);
+                continue;
             }
             Err(h) => return Err(piece_error(h, ns, &uv)),
         };
         if o.arcs.is_empty() && !o.touches.is_empty() {
-            let margins = Margins {
-                form: &form,
-                ns,
-                coincident: piece.b.coincident,
-                exact: piece.b.exact,
-                tol,
-                bar,
-                d2,
-                rim: *ne,
-                j,
-                partners: piece.partners.clone(),
-            };
-            touched.push((uv, margins, near.len()..near.len() + o.touches.len()));
+            touched.push((uv, margins(), near.len()..near.len() + o.touches.len()));
         }
         arcs.extend(o.arcs);
         ports.extend(o.ports);

@@ -15,9 +15,10 @@ use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::super::{Blend, Fullness, Section, Side, Size, SmoothOrder, Support};
+use super::super::{Blend, Fullness, KnotLine, Section, Side, Size, SmoothOrder, Support};
 use super::{BlendNet, NetFit, SpanProof, Undecided};
 use crate::{Cylinder, Plane, Surface};
 
@@ -212,6 +213,180 @@ fn the_bound_is_at_least_the_sampled_distance() {
             let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
             assert!(seen <= bound, "{seen} > {bound}");
         }
+    }
+}
+
+/// A cubic spine in the plane `z = 1` along `x`, with a knot of multiplicity `m` at `t = 1`
+/// where the derivative of order `4 - m` is the first to jump: at 3 the two pieces share only
+/// their point and tangent line, one twice as fast as the other.
+fn knotted(m: usize) -> Curve {
+    let points: &[[f64; 2]] = match m {
+        1 => &[[-2.0, 1.1], [-1.2, 1.3], [0.0, 1.1], [1.2, 1.2], [2.0, 1.3]],
+        2 => &[
+            [-2.0, 1.1],
+            [-1.4, 1.3],
+            [-0.6, 1.2],
+            [0.3, 1.05],
+            [1.2, 1.2],
+            [2.0, 1.3],
+        ],
+        _ => &[
+            [-2.0, 1.1],
+            [-1.4, 1.3],
+            [-0.6, 1.2],
+            [0.0, 1.1],
+            [0.3, 1.05],
+            [1.2, 1.2],
+            [2.0, 1.3],
+        ],
+    };
+    let mut k = vec![0.0; 4];
+    k.resize(4 + m, 1.0);
+    k.resize(8 + m, 2.0);
+    let points = points.iter().map(|&[x, y]| [x, y, 1.0]).collect();
+    let kv = KnotVector::new(3, k).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()))
+}
+
+/// Truth row (`PF790`): across a knot of the spine where a derivative jumps, of any
+/// multiplicity, each span's bound is at least the sampled distance. Each span reads the
+/// spine's piece it lies on: with the piece above read for both, the span below stores the
+/// other piece's slope and is compared with that same slope, so its bound is false.
+#[test]
+fn a_bound_holds_on_both_sides_of_a_spines_knot() {
+    for (section, tol) in [
+        (Section::Circle, 1e-5),
+        (Section::Chord, 1e-5),
+        (g(SmoothOrder::G2), 1e-4),
+    ] {
+        for m in 1..=3 {
+            let b = square(1.0, section, knotted(m));
+            let n = net(&b, run(0.0, 2.0), tol);
+            let mut memo = super::SectionMemo::new();
+            for (w, s) in n.knots.windows(2).zip(n.spans()) {
+                let SpanProof::Certified { bound } = s.proof() else {
+                    panic!("unproven {s:?} at multiplicity {m}");
+                };
+                let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+                assert!(seen <= bound, "{seen} > {bound} at {m} on {:?}", s.along());
+            }
+        }
+    }
+}
+
+/// Truth row (`PF790`): the net's normals on the two sides of a spine's knot are one: the
+/// sections turn with the spine's tangent line, which does not jump, and only how fast they
+/// are run along does.
+#[test]
+fn the_normals_agree_on_both_sides_of_a_spines_knot() {
+    for m in 1..=3 {
+        let b = square(1.0, Section::Circle, knotted(m));
+        let n = net(&b, run(0.0, 2.0), 1e-5);
+        let at = |tau: f64, side: Approach| {
+            let j = n
+                .net()
+                .jet::<1>([1.0, tau], [side, Approach::Above])
+                .unwrap();
+            let v = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
+            let (du, dv) = (v(j.get(1, 0).unwrap()), v(j.get(0, 1).unwrap()));
+            (du, du.cross(dv) * (1.0 / du.cross(dv).length()))
+        };
+        let mut jump = 0.0_f64;
+        for i in 0..=8 {
+            let tau = f64::from(i) / 8.0;
+            let ((da, na), (db, nb)) = (at(tau, Approach::Below), at(tau, Approach::Above));
+            assert!(
+                na.cross(nb).length() < 1e-12 && na.dot(nb) > 0.0,
+                "{na:?} {nb:?}"
+            );
+            jump = jump.max((da - db).length());
+        }
+        // the parameter's speed does jump where the spine's second derivative can: the
+        // feet's rate reads how fast the station's plane turns
+        assert_eq!(jump > 1e-3, m >= 2, "{jump} at multiplicity {m}");
+    }
+}
+
+/// Truth row (`PF790`): across a knot line of a support where only its second derivatives
+/// jump, the spans on both sides are certified and each one's bound is at least the stored
+/// net's distance from the blend. The wall is a parabola along `x` on each side of `x = 1/2`,
+/// bent up before it and down after it, and the ball's foot crosses the line.
+#[test]
+fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
+    const R: f64 = 0.1;
+    let points = [(0.0, 0.02), (0.25, 0.0), (0.75, 0.0), (1.0, -0.05)]
+        .into_iter()
+        .flat_map(|(x, z)| [-1.0, 2.0].map(|y| [x, y, z]))
+        .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let wall = NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap();
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let spine = Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for (section, tol) in [(Section::Circle, 1e-7), (Section::Chord, 1e-7)] {
+        let b = Blend::new(
+            [
+                Support::new(
+                    Arc::new(Surface::Nurbs(Arc::new(wall.clone()))),
+                    Side::Front,
+                    edge_rail(),
+                ),
+                Support::new(
+                    Arc::new(Surface::Plane(Plane::new(f))),
+                    Side::Front,
+                    edge_rail(),
+                ),
+            ],
+            Curve::Line(spine),
+            Size::Constant(mm(R)),
+            section,
+        )
+        .unwrap();
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: 0.5,
+        };
+        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
+        let j = b.rail_joint(line, 0.5, seed, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let n = b
+            .to_nurbs_across(
+                run(0.2, 0.8),
+                &[j.net],
+                tol,
+                NetFit::Exact,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+        let mut memo = super::SectionMemo::new();
+        let mut sides = [0; 2];
+        for s in n.spans() {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let (lo, hi) = (s.along().min(), s.along().max());
+            sides[usize::from(lo >= j.t)] += 1;
+            for i in 1..16 {
+                let t = lo + (hi - lo) * f64::from(i) / 16.0;
+                let st = super::station::solve(&b, t).unwrap();
+                let exact = super::section_controls(&b, n.layout, &st, &mut memo).unwrap();
+                for k in 0..=8 {
+                    let tau = f64::from(k) / 8.0;
+                    let p = super::eval_layout(n.layout, &exact, tau).unwrap();
+                    let [x, y, z] = n.net().point([t, tau], [Approach::Above; 2]).unwrap();
+                    let seen = (p - Vec3::new(x, y, z)).length();
+                    assert!(seen <= bound, "{seen} > {bound} at {t} {tau}");
+                }
+            }
+        }
+        assert!(sides.iter().all(|&k| k > 0), "{sides:?}");
     }
 }
 

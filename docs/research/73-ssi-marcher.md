@@ -4781,6 +4781,8 @@ failed on both.
 
 ### 38.6 Open
 
+- **When the proof is tried.** Since row `PF692` a piece whose trace passes 256 squares may be
+  answered by its floors before the trace ends (research 88, "PF692 as built").
 - **Nodes** (two equal cylinders, Villarceau circles). Still refused at the node,
   deterministically (`nodes_are_refused_where_they_lie`). A node needs the two branches'
   directions from the Hessian of `g` and a proof that only they leave it (Bajaj et al.).

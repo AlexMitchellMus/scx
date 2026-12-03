@@ -572,7 +572,6 @@ fn a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused() {
 /// #25285's review: the bottom and the first pin's side moved in 0.01 part touching pins:
 /// `16 x 0.99 + 0.15 pi (0.07^2 + 0.06^2)`, the moved bottom bounded by three loops.
 #[test]
-#[ignore = "Open PF741: a wall touching another along an edge moved off it is refused by name"]
 fn a_bottom_moved_in_with_one_touching_pins_side_parts_the_pins() {
     let b = block_with_two_pins(0.07).unwrap();
     let bottom = plane_face(&b, [0.0; 3], [0.0, 0.0, 1.0]).unwrap();
@@ -585,26 +584,213 @@ fn a_bottom_moved_in_with_one_touching_pins_side_parts_the_pins() {
     assert_eq!(done.body.face(top).unwrap().loops().count(), 3);
 }
 
-/// Until then that move, and the side's alone, either way, is refused and never a solid.
+/// `faces` moved along their normals by `d`, as a face move and as an offset that extends:
+/// the two build the same volume or both refuse. The face move's answer.
+fn moved_both_ways(b: &Brep, faces: &[FaceId], d: f64) -> Result<Brep, LocalError> {
+    let made = with_cx(|cx| move_faces(b, faces, Motion::Offset(mm(d)), cx));
+    let by: Vec<_> = faces.iter().map(|&f| (f, mm(d))).collect();
+    let offset = with_cx(|cx| offset_faces(b, &by, Join::Extend, cx));
+    assert_eq!(made.is_ok(), offset.is_ok(), "{} faces, d {d}", faces.len());
+    if let (Ok(m), Ok(o)) = (&made, &offset) {
+        assert_eq!(class(&o.body), Class::Solid, "{} faces, d {d}", faces.len());
+        assert!(rel(vol(&m.body), vol(&o.body)) < 1e-12);
+    }
+    made.map(|m| m.body)
+}
+
+/// Whether the replacement refused its walls touching along an edge.
+const fn is_a_touch(made: &Result<Brep, LocalError>) -> bool {
+    matches!(
+        made,
+        Err(LocalError::Unsupported(LocalCause::Replace(
+            ReplaceUnsupported::NonManifold { .. }
+        )))
+    )
+}
+
+/// A disc's area.
+fn disc(r: f64) -> f64 {
+    PI * r * r
+}
+
+/// Touching pins part where a side, or both, moves in, the bottom with them or not, by as
+/// little as the zone takes; where the walls stay within the zone of each other, or move into
+/// each other (PF780), the move is refused and never a solid.
 #[test]
-fn a_touching_pins_side_moved_off_the_touch_is_refused_by_name() {
+fn a_touching_pins_side_moved_in_parts_the_pins_past_the_zone() {
     let b = block_with_two_pins(0.07).unwrap();
     let bottom = plane_face(&b, [0.0; 3], [0.0, 0.0, 1.0]).unwrap();
-    for faces in [vec![first_side(&b)], vec![bottom, first_side(&b)]] {
-        for d in [0.01, -0.01] {
-            let made = with_cx(|cx| move_faces(&b, &faces, Motion::Offset(mm(d)), cx));
+    let sides: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 2);
+    for (k, side) in sides.iter().enumerate() {
+        for d in [-0.01, -1e-4, -2e-5, -1.1e-5] {
+            let pins = disc(0.07) + disc(0.07 + d);
+            let made = moved_both_ways(&b, &[*side], d).unwrap();
+            assert_eq!(class(&made), Class::Solid, "pin {k}, d {d}");
             assert!(
-                matches!(
-                    made,
-                    Err(LocalError::Unsupported(LocalCause::Replace(
-                        ReplaceUnsupported::NonManifold { .. }
-                    )))
-                ),
-                "{} faces, d {d}",
-                faces.len()
+                rel(vol(&made), 16.0 + 0.14 * pins) < 1e-12,
+                "pin {k}, d {d}"
+            );
+            let made = moved_both_ways(&b, &[bottom, *side], d).unwrap();
+            let want = 16.0 * (1.0 + d) + (0.14 - d) * pins;
+            assert_eq!(class(&made), Class::Solid, "pin {k} and the bottom, d {d}");
+            assert!(
+                rel(vol(&made), want) < 1e-12,
+                "pin {k} and the bottom, d {d}"
+            );
+        }
+        for d in [-1e-5, -5e-6, -1e-6, 5e-6, 1e-4, 0.01] {
+            assert!(
+                is_a_touch(&moved_both_ways(&b, &[*side], d)),
+                "pin {k}, d {d}"
+            );
+            assert!(
+                is_a_touch(&moved_both_ways(&b, &[bottom, *side], d)),
+                "pin {k} and the bottom, d {d}"
             );
         }
     }
+    let made = moved_both_ways(&b, &sides, -0.01).unwrap();
+    assert_eq!(class(&made), Class::Solid);
+    assert!(rel(vol(&made), 16.0 + 0.28 * disc(0.06)) < 1e-12);
+}
+
+/// The other way: pins 0.01 apart whose side moves out. Short of the zone it is built; once
+/// the walls touch, stand within the zone or overlap, it is refused and never a solid.
+#[test]
+fn parted_pins_moved_until_they_touch_or_overlap_are_refused() {
+    let b = block_with_two_pins(0.075).unwrap();
+    let bottom = plane_face(&b, [0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    let side = first_side(&b);
+    for d in [0.005, 0.00998] {
+        let made = moved_both_ways(&b, &[side], d).unwrap();
+        assert_eq!(class(&made), Class::Solid, "d {d}");
+        let want = 16.0 + 0.14 * (disc(0.07) + disc(0.07 + d));
+        assert!(rel(vol(&made), want) < 1e-12, "d {d}");
+    }
+    for d in [0.009995, 0.01, 0.010005, 0.012, 0.05] {
+        let made = moved_both_ways(&b, &[side], d);
+        assert!(
+            matches!(
+                made,
+                Err(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::LoopsCross { face }
+                ))) if face == bottom
+            ),
+            "d {d}"
+        );
+    }
+}
+
+/// Three pins in a row, each touching the next, however they were joined: the middle one's
+/// side is two faces between its touches. Moved in, it parts from both; moved out, it is
+/// refused.
+#[test]
+fn the_middle_of_three_touching_pins_moved_in_parts_from_both() {
+    for order in [[-0.14, 0.0, 0.14], [0.0, -0.14, 0.14], [-0.14, 0.14, 0.0]] {
+        let mut b = block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
+        for y in order {
+            let pin = cylinder(&up([1.5, y, -0.14]), 0.07, 0.14);
+            b = op(&b, &pin, BooleanOp::Union).unwrap();
+        }
+        let mut faces: Vec<FaceId> = b
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Cylinder(c)
+                    if c.frame().origin().y.abs() < 0.01)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(faces.len(), 2, "{order:?}");
+        let pins = |d: f64| 2.0 * disc(0.07) + disc(0.07 + d);
+        let made = moved_both_ways(&b, &faces, -0.01).unwrap();
+        assert_eq!(class(&made), Class::Solid, "{order:?}");
+        assert!(
+            rel(vol(&made), 16.0 + 0.14 * pins(-0.01)) < 1e-12,
+            "{order:?}"
+        );
+        assert!(is_a_touch(&moved_both_ways(&b, &faces, 0.01)), "{order:?}");
+        // An end one moved in parts from the middle one, which touches the other still.
+        let end = first_side(&b);
+        let made = moved_both_ways(&b, &[end], -0.01).unwrap();
+        assert_eq!(class(&made), Class::Solid, "{order:?}, an end");
+        assert!(
+            rel(vol(&made), 16.0 + 0.14 * pins(-0.01)) < 1e-12,
+            "{order:?}, an end"
+        );
+        faces.push(plane_face(&b, [0.0; 3], [0.0, 0.0, 1.0]).unwrap());
+        let made = moved_both_ways(&b, &faces, -0.01).unwrap();
+        assert_eq!(class(&made), Class::Solid, "{order:?}, the bottom");
+        let want = 16.0 * 0.99 + 0.15 * pins(-0.01);
+        assert!(rel(vol(&made), want) < 1e-12, "{order:?}, the bottom");
+    }
+}
+
+/// Two holes through a block that touch: the void is on each side of the touch, so they part
+/// where a hole's wall moves out of its material and is refused where it moves in to it.
+#[test]
+fn a_touching_holes_wall_moved_out_parts_the_holes() {
+    let mut b = block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
+    for y in [-0.3, 0.3] {
+        let hole = cylinder(&up([1.0, y, -1.0]), 0.3, 3.0);
+        b = op(&b, &hole, BooleanOp::Subtract).unwrap();
+    }
+    let made = moved_both_ways(&b, &[first_side(&b)], 0.01).unwrap();
+    assert_eq!(class(&made), Class::Solid);
+    assert!(rel(vol(&made), 16.0 - disc(0.3) - disc(0.29)) < 1e-12);
+    assert!(is_a_touch(&moved_both_ways(&b, &[first_side(&b)], -0.01)));
+}
+
+/// Two tapered bosses whose rims meet at one point, and no edge: the vertex alone is parted,
+/// as a hole's is that meets an outer rim (the pin's #18301, whose own body the boolean here
+/// refuses). Moved out, the rims cross and the move is refused.
+#[test]
+fn a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex() {
+    let mut b = block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
+    for y in [-0.07, 0.07] {
+        let at = up([1.5, y, -0.14]);
+        let boss = with_cx(|cx| scx_make::cone(&at, [mm(0.05), mm(0.07)], mm(0.14), cx))
+            .unwrap()
+            .body;
+        b = op(&b, &boss, BooleanOp::Union).unwrap();
+    }
+    let side = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(c) if c.frame().origin().y < 0.0))
+        .unwrap()
+        .id();
+    // The side leans 1 in 7, so each radius changes by the distance over its cosine.
+    let boss = |d: f64| {
+        let by = d * (1.0 + 1.0 / 49.0_f64).sqrt();
+        let (r0, r1) = (0.05 + by, 0.07 + by);
+        PI * 0.14 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0
+    };
+    for d in [-0.01, -1e-4, -1.5e-5] {
+        let made = moved_both_ways(&b, &[side], d).unwrap();
+        assert_eq!(class(&made), Class::Solid, "d {d}");
+        assert!(rel(vol(&made), 16.0 + boss(0.0) + boss(d)) < 1e-12, "d {d}");
+    }
+    // Within the zone the one vertex is on both rims still, and stays.
+    for d in [-5e-6, 5e-6] {
+        let made = moved_both_ways(&b, &[side], d).unwrap();
+        assert_eq!(class(&made), Class::Solid, "d {d}");
+        assert_eq!(made.vertices().len(), b.vertices().len(), "d {d}");
+        assert!(rel(vol(&made), 16.0 + boss(0.0) + boss(d)) < 1e-12, "d {d}");
+    }
+    assert!(moved_both_ways(&b, &[side], 0.01).is_err());
+}
+
+/// Two pins that touch and stand on nothing: parted they are two bodies, which a face move
+/// does not make.
+#[test]
+fn touching_pins_alone_are_not_parted_into_two_bodies() {
+    let [a, b] = [-0.07, 0.07].map(|y| cylinder(&up([1.5, y, -0.14]), 0.07, 0.14));
+    let b = op(&a, &b, BooleanOp::Union).unwrap();
+    assert!(is_a_touch(&moved_both_ways(&b, &[first_side(&b)], -0.01)));
 }
 
 /// The side of the pin about y -0.07.

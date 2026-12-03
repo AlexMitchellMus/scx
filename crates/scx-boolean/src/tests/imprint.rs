@@ -19,7 +19,7 @@ use super::{cuboid, run, unit};
 use crate::BooleanError;
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
-use crate::imprint::{Imprint, imprint};
+use crate::imprint::{Imprint, imprint, slack};
 
 fn imp(a: &Brep, b: &Brep) -> Result<(Imprint, u64), BooleanError> {
     let doc = Document::default();
@@ -376,4 +376,53 @@ fn swapped_operands_cut_the_same_faces() {
             );
         }
     }
+}
+
+/// A NURBS curve's direction is as good at a trim a rounding past a knot as at the knot: the
+/// sliver kept of the last span says nothing about the polynomial it is cut from. A traced
+/// thread flank trimmed so met a bolt's rim at 0.0085 rad, and the slack read off the sliver
+/// made that a tie.
+#[test]
+fn a_direction_trimmed_a_hair_past_a_knot_is_as_good_as_its_span() {
+    // The line x = 10 t as a cubic of two spans, knot at 0.5: each chord is 5.
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let points = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0].map(|g| [10.0 * g, 0.0, 0.0]);
+    let net = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(3, knots).unwrap(),
+        points.to_vec(),
+        None,
+    )
+    .unwrap();
+    let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(net));
+    let zone = 1e-6;
+    let want = 3.0 * zone / 5.0;
+    let hair = 5e-14;
+    for (t, toward) in [
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (0.5, 0.0),
+        (0.5, 1.0),
+        (0.5 + hair, 0.0),
+        (0.5 - hair, 1.0),
+        (0.5 + hair, 1.0),
+        (0.5 - hair, 0.0),
+    ] {
+        let got = slack(&curve, t, toward, zone);
+        assert!((got - want).abs() <= 1e-9 * want, "{t} {toward}: {got}");
+    }
+}
+
+/// A span that closes on itself has no chord; the part the interval keeps measures it.
+#[test]
+fn a_direction_on_a_closed_span_is_measured_by_the_part_kept() {
+    let net = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0; 3], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0; 3]],
+        None,
+    )
+    .unwrap();
+    let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(net));
+    let kept = (curve.point(0.5) - curve.point(0.0)).length();
+    let got = slack(&curve, 0.0, 0.5, 1e-6);
+    assert!((got - 3e-6 / kept).abs() <= 1e-18, "{got}");
 }
