@@ -582,7 +582,7 @@ fn crossings(a: Flat, b: Flat) -> Vec<Point2> {
 }
 
 /// `u x w`, the plane cross product.
-fn cross(u: Vec2, w: Vec2) -> f64 {
+pub(crate) fn cross(u: Vec2, w: Vec2) -> f64 {
     u.x * w.y - u.y * w.x
 }
 

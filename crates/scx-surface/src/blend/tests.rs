@@ -137,6 +137,29 @@ fn constant_round_between_planes_is_at_the_closed_form_centre() {
     }
 }
 
+/// The feet without the station's proof are the station's, bit for bit, from a start beside
+/// them too, with nothing to speak of left of the system.
+#[test]
+fn unproved_feet_are_the_stations() {
+    for w in &WEDGES {
+        let b = w.blend(Size::Constant(mm(2.0)));
+        for t in [-3.0, 0.0, 1.5] {
+            let [p, q] = w.uv(t, 2.0);
+            let seed = [
+                Point2::new(p.x + 0.1, p.y - 0.2),
+                Point2::new(q.x - 0.1, q.y + 0.2),
+            ];
+            let s = b.station_from(t, seed).unwrap();
+            let n = b.feet_from(t, seed).unwrap();
+            assert_eq!((n.uv, n.feet, n.centre), (s.uv(), s.feet(), s.centre()));
+            assert!(n.residual < 1e-13, "{}", n.residual);
+        }
+    }
+    let b = WEDGES[0].blend(Size::Constant(mm(2.0)));
+    let at = [Point2::new(0.0, 2.0); 2];
+    assert!(b.feet_from(f64::NAN, at).is_err());
+}
+
 /// At the square edge the frames are exact, so the proved box holds the exact feet with no
 /// slack.
 #[test]

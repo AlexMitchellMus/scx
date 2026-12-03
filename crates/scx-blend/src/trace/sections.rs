@@ -24,7 +24,7 @@ use scx_brep::{Brep, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::blend::{Blend, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
 use super::neighbour::{side_across, smooth_neighbours};
 use super::{Run, Tracer, placeholder};
@@ -55,7 +55,10 @@ pub(crate) fn span(run: &Run) -> [f64; 2] {
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved
 /// on the face its foot lies on: marched from the middle of the rails' common span outward
-/// both ways, so each support swap is seen in order (the module docs).
+/// both ways, so each support swap is seen in order (the module docs). Where `proved` is
+/// false the sections are only compared with, and one whose feet are on its faces takes the
+/// same root without the station's proof ([`Blend::feet_from`]), if no more than
+/// [`SETTLED`] of `tol` is left of its system.
 ///
 /// # Errors
 ///
@@ -65,6 +68,7 @@ pub(crate) fn chords_at(
     body: &Brep,
     run: &Run,
     ts: &[f64],
+    proved: bool,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -104,12 +108,25 @@ pub(crate) fn chords_at(
         for t in order {
             stop.check()?;
             budget.charge(1)?;
-            let s = r.blend.station_from(t, seed).map_err(station_err)?;
-            let s = r.on_faces(t, s, tol, budget, stop)?;
-            seed = s.uv();
-            let c = Chord {
-                centre: s.centre(),
-                feet: s.feet(),
+            let near = if proved {
+                None
+            } else {
+                r.near(t, seed, tol, budget, stop)?
+            };
+            let c = if let Some(n) = near {
+                seed = n.uv;
+                Chord {
+                    centre: n.centre,
+                    feet: n.feet,
+                }
+            } else {
+                let s = r.blend.station_from(t, seed).map_err(station_err)?;
+                let s = r.on_faces(t, s, tol, budget, stop)?;
+                seed = s.uv();
+                Chord {
+                    centre: s.centre(),
+                    feet: s.feet(),
+                }
             };
             if into_out {
                 out.push(c);
@@ -123,7 +140,42 @@ pub(crate) fn chords_at(
     Ok(downward)
 }
 
+/// The share of the tolerance that may be left of an unproved section's system.
+const SETTLED: f64 = 1e-3;
+
 impl Rolling<'_> {
+    /// The unproved section at `t`; `None` where it does not settle or a foot of it is off
+    /// its face.
+    fn near(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FeetNear>, TraceError> {
+        let Ok(n) = self.blend.feet_from(t, seed) else {
+            return Ok(None);
+        };
+        if n.residual > SETTLED * tol {
+            return Ok(None);
+        }
+        for first in [true, false] {
+            if !pick(self.run.past(), first)
+                && on_face(
+                    self.body,
+                    pick(self.faces, first),
+                    pick(n.feet, first),
+                    budget,
+                    stop,
+                )? == UvSide::Outside
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(n))
+    }
+
     /// `s` at `t`, or the station solved on the face across a smooth seam where a foot of
     /// `s` is off its face and on that neighbour (the module docs).
     fn on_faces(
