@@ -43,10 +43,11 @@ use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_ssi::SsiError;
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{ExactRound, Section};
+use scx_surface::blend::{ExactRound, Section, Size};
 use scx_surface::{
     CurveKind, Cylinder, Definition, PcurveAim, PcurveError, PcurveFitError, Plane, Surface,
     SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
@@ -471,11 +472,18 @@ pub(crate) fn net_mitre(
         on: [on_a, on_b],
         ts: [ts_a, ts_b],
         sampled,
-    } = match traced_mitre(&nets, reach, res, budget, stop) {
-        Err(CornerError::Trace(cause)) => {
-            marched_mitre(&nets, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))?
+    } = match section_pair(body, [fa, fb], [a0, b0], x, budget, stop)? {
+        // the pin's order: the section mitre first, proved; where it misses, the intersector
+        Some((sections, from)) => {
+            match section_mitre(&nets, &sections, from, reach, res, budget, stop)? {
+                Ok(m) => m,
+                // where the pin refuses, scx traces: truth over pin
+                Err(SectionMiss::NoEnds | SectionMiss::NoStation | SectionMiss::NotProved) => {
+                    traced_or_marched(&nets, reach, res, budget, stop)?
+                }
+            }
         }
-        found => found?,
+        None => traced_or_marched(&nets, reach, res, budget, stop)?,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -509,6 +517,22 @@ pub(crate) fn net_mitre(
         }
     }
     Ok(())
+}
+
+/// [`traced_mitre`], or where the intersector declines, [`marched_mitre`].
+fn traced_or_marched(
+    n: &Nets<'_>,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Mitre, CornerError> {
+    match traced_mitre(n, reach, res, budget, stop) {
+        Err(CornerError::Trace(cause)) => {
+            marched_mitre(n, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))
+        }
+        found => found,
+    }
 }
 
 /// The two continued nets of a turn mitre, with each face's rails as (shared support,
@@ -713,6 +737,250 @@ fn marched_mitre(
             },
         })),
     }))
+}
+
+/// The section mitre's first station count and most ([`section_mitre`], the pin's
+/// `section_mitre_curve`: 8 doubling to 256).
+const SECTION_FIRST: usize = 8;
+const SECTION_MOST: usize = 256;
+/// The most Newton steps a station's solve takes ([`meet`], the pin's `STEPS`).
+const SECTION_STEPS: usize = 40;
+
+/// Why the section mitre does not give the rib (the pin's `section_mitre::refused`
+/// reasons). The pin refuses the turn on these; here the turn goes on to the intersector
+/// and the march ([`net_mitre`]), which build what they can certify or record as sampled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SectionMiss {
+    /// The stations' ends do not meet the shared rails' crossing and the side point within
+    /// the reach (the pin's `NO_ENDS`).
+    NoEnds,
+    /// A station's solve does not settle, or the rounds run parallel there (`NO_STATION`).
+    NoStation,
+    /// The rib is not proved on both nets within the tolerance at the most stations
+    /// (`NOT_PROVED`).
+    NotProved,
+}
+
+/// Two constant-radius circle-section rounds on one plane support (the pin's
+/// `upright_round` and `section_pair`): their radius, the plane's unit normal toward the
+/// balls, and each one's rail on the plane with the side (`±1`) its section turns to, off
+/// the rail across `n × T`.
+struct Sections<'a> {
+    r: f64,
+    n: Vec3,
+    rails: [&'a FaceRail; 2],
+    side: [f64; 2],
+}
+
+/// The radius of a net round of constant radius and a circle section; `None` otherwise.
+fn circle_radius(f: &BlendFace) -> Option<f64> {
+    let Surface::Procedural(p) = &f.surface else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    let blend = b.base().blend();
+    match (blend.size(), blend.section()) {
+        (Size::Constant(r), Section::Circle) if r.mm() > 0.0 => Some(r.mm()),
+        _ => None,
+    }
+}
+
+/// The pin's `section_pair`: the turn of two net rounds `fa`, `fb` of one radius and a
+/// circle section whose shared support is a plane, read as [`Sections`] about the side
+/// point `x` (where the side rails leave). The pin also asks each round's other face to
+/// stand upright; the stations here are the balls' sections over the plane whatever the
+/// other face, so only the side point's height enters (`SectionMiss`-free gate: `None`
+/// where the pair is not such a turn).
+fn section_pair<'a>(
+    body: &Brep,
+    [fa, fb]: [&BlendFace; 2],
+    [a0, b0]: [&'a FaceRail; 2],
+    x: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Sections<'a>, [f64; 2])>, CornerError> {
+    let (Some(r), Some(rb)) = (circle_radius(fa), circle_radius(fb)) else {
+        return Ok(None);
+    };
+    let Some(Surface::Plane(plane)) = body.face(a0.face).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    if r != rb || a0.face != b0.face {
+        return Ok(None);
+    }
+    let up = plane.frame().z().as_vec();
+    let (ta, _) = rail_foot(a0, x, budget, stop)?;
+    let (tb, _) = rail_foot(b0, x, budget, stop)?;
+    let h = (x - a0.curve.point(ta)).dot(up);
+    let n = if h < 0.0 { -up } else { up };
+    let side = |rail: &FaceRail, t: f64| {
+        let j = rail.curve.jet::<1>(t, Approach::Above);
+        let across = n.cross(j.d[0]);
+        if (x - j.point).dot(across) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let sections = Sections {
+        r,
+        n,
+        rails: [a0, b0],
+        side: [side(a0, ta), side(b0, tb)],
+    };
+    Ok(Some((sections, [ta, tb])))
+}
+
+impl Sections<'_> {
+    /// Round `k`'s section foot at spine parameter `t` offset `rho` across its rail (the
+    /// station's point at angle `θ` is this, `rho = r sin θ`, raised `r (1 - cos θ)` along
+    /// `n`), and its derivative in `t`.
+    fn across(&self, k: usize, rho: f64, t: f64) -> Option<(Point3, Vec3)> {
+        let j = self.rails.get(k)?.curve.jet::<2>(t, Approach::Above);
+        let (d1, d2) = (j.d[0], j.d[1]);
+        let speed = d1.length();
+        if !(speed > 0.0) {
+            return None;
+        }
+        let tan = d1 * (1.0 / speed);
+        let dtan = (d2 - tan * d2.dot(tan)) * (1.0 / speed);
+        let s = self.side.get(k)? * rho;
+        Some((j.point + self.n.cross(tan) * s, d1 + self.n.cross(dtan) * s))
+    }
+
+    /// The pin's `meet`: the spine parameters where both rounds' sections at `rho` reach
+    /// one point over the plane, by Newton from `t` (the station's two equations, the
+    /// difference of the two feet in the plane, in the two parameters); with that point.
+    /// `None` where the two run parallel there or the solve does not settle within
+    /// [`SECTION_STEPS`] to `1e-12` of the size.
+    fn meet(&self, rho: f64, mut t: [f64; 2]) -> Option<([f64; 2], Point3)> {
+        for _ in 0..SECTION_STEPS {
+            let (p, dp) = self.across(0, rho, t[0])?;
+            let (q, dq) = self.across(1, rho, t[1])?;
+            let f = p - q;
+            let size = self.r + (p - Point3::new(0.0, 0.0, 0.0)).length();
+            if f.length() <= 1e-12 * size {
+                return Some((t, p + (q - p) * 0.5));
+            }
+            // f + dp δ0 - dq δ1 = 0 in the plane
+            let det = dp.cross(dq).dot(self.n);
+            if !(det.abs() > 1e-12 * dp.length() * dq.length()) {
+                return None;
+            }
+            t[0] -= f.cross(dq).dot(self.n) / det;
+            t[1] -= f.cross(dp).dot(self.n) / det;
+            if !(t[0].is_finite() && t[1].is_finite()) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The station at angle `a`: its spine parameters and its point, from `t`.
+    fn station(&self, a: f64, t: [f64; 2]) -> Option<([f64; 2], Point3)> {
+        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+        let (t, p) = self.meet(self.r * sin, t)?;
+        Some((t, p + self.n * (self.r * (1.0 - cos))))
+    }
+}
+
+/// The pin's `section_mitre_curve` (#23151): the turn mitre of two net rounds of one radius
+/// and a circle section on one plane support, station by station. Every point on both
+/// balls' circles at one angle `θ` from the plane stands `r (1 - cos θ)` over it, so the
+/// two circles meet at the same `θ`, where both sections' feet `rail + r sin θ (n × T)`
+/// agree ([`Sections::meet`]): from the shared rails' crossing (`θ = 0`) to the side point.
+/// The stations, 8 doubling to 256, are interpolated by a cubic in `θ`; once the stations
+/// between agree with it within a quarter of the tolerance, its pcurves on both nets are
+/// fitted and certified within the tolerance ([`fit_pcurve`], the pin's `lifted_trim` and
+/// `proved_trim_gap`): the rib is proved on both faces, not sampled.
+fn section_mitre(
+    n: &Nets<'_>,
+    sections: &Sections<'_>,
+    from: [f64; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Mitre, SectionMiss>, CornerError> {
+    let tol = res.approx().mm();
+    let r = sections.r;
+    // the side point's angle, from its height over the plane
+    let Some((t0, crossing)) = sections.meet(0.0, from) else {
+        return Ok(Err(SectionMiss::NoStation));
+    };
+    let h = (n.x - crossing).dot(sections.n);
+    let end = fmath::acos((1.0 - h / r).clamp(-1.0, 1.0));
+    if !(end > 0.0) {
+        return Ok(Err(SectionMiss::NoEnds));
+    }
+    let [[a0, a1], [b0, b1]] = n.rails;
+    let (_, da) = rail_foot(a0, crossing, budget, stop)?;
+    let (_, db) = rail_foot(b0, crossing, budget, stop)?;
+    if !(da <= reach && db <= reach) {
+        return Ok(Err(SectionMiss::NoEnds));
+    }
+    let over = Extent1d::new(0.0, end).ok_or(CornerError::Shape)?;
+    let aim = PcurveAim::within(tol);
+    let mut m = SECTION_FIRST;
+    while m <= SECTION_MOST {
+        // the stations at `2m` angles: the even ones interpolated, the odd ones checked
+        let mut pts = Vec::with_capacity(m + 1);
+        let mut mid = Vec::with_capacity(m);
+        let mut t = t0;
+        for k in 0..=2 * m {
+            let a = end * k as f64 / (2 * m) as f64;
+            let Some((tk, p)) = sections.station(a, t) else {
+                return Ok(Err(SectionMiss::NoStation));
+            };
+            t = tk;
+            if k % 2 == 0 {
+                pts.push(([p.x, p.y, p.z], a));
+            } else {
+                mid.push((p, a));
+            }
+        }
+        let Some(&(last, _)) = pts.last() else {
+            return Ok(Err(SectionMiss::NoStation));
+        };
+        if !((Point3::new(last[0], last[1], last[2]) - n.x).length() <= reach) {
+            return Ok(Err(SectionMiss::NoEnds));
+        }
+        let (data, at): (Vec<[f64; 3]>, Vec<f64>) = pts.into_iter().unzip();
+        let Some(cubic) = crate::rib_march::cubic(&data, &at) else {
+            return Ok(Err(SectionMiss::NoStation));
+        };
+        let curve = Curve::Nurbs(Arc::new(cubic));
+        if mid
+            .iter()
+            .all(|(p, a)| (curve.point(*a) - *p).length() <= 0.25 * tol)
+        {
+            let mut on = Vec::with_capacity(2);
+            for s in n.s {
+                match fit_pcurve(&curve, s, over, aim, res, budget, stop) {
+                    Ok(fit) => on.push(fit.curve()),
+                    Err(PcurveFitError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                    Err(PcurveFitError::Stopped) => return Err(CornerError::Stopped),
+                    Err(_) => break,
+                }
+            }
+            if let Ok(on) = <[Curve2; 2]>::try_from(on) {
+                let side = curve.point(end);
+                let (sa, _) = rail_foot(a1, side, budget, stop)?;
+                let (sb, _) = rail_foot(b1, side, budget, stop)?;
+                return Ok(Ok(Mitre {
+                    curve,
+                    over,
+                    on,
+                    ts: [[t0[0], sa], [t0[1], sb]],
+                    sampled: None,
+                }));
+            }
+        }
+        m *= 2;
+    }
+    Ok(Err(SectionMiss::NotProved))
 }
 
 /// The plane both spines of a cylinder and a torus round lie in, where they share a plane
@@ -1633,5 +1901,83 @@ mod tests {
         )
         .unwrap();
         assert!(Spines::of(&cyl, &tor, &plane, 1e-9).is_none());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod section_tests {
+    //! Row `LP1-NG5`'s truth: two rounds of one radius on the plane `z = 0` along the lines
+    //! through the origin at `±β` off `+x`, their walls outside, meet
+    //! where both sections' feet agree: at angle `θ` the feet are `ρ = r sin θ` across both
+    //! rails, which cross on the bisector at `x = -ρ / sin β`, and the mitre's point stands
+    //! `r (1 - cos θ)` over the plane.
+
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::{FaceRail, Sections};
+
+    fn rail(dir: Vec3) -> FaceRail {
+        let line2 = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        FaceRail {
+            face: FaceId::from_raw(0),
+            curve: Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), dir).unwrap()),
+            over: Extent1d::new(-100.0, 100.0).unwrap(),
+            on_blend: Curve2::Line(line2),
+            on_support: Curve2::Line(line2),
+            closed_form: true,
+            bound: None,
+            pole: false,
+        }
+    }
+
+    /// The two rails at `±beta` off `+x`.
+    fn pair(beta: f64) -> [FaceRail; 2] {
+        let (s, c) = (fmath::sin(beta), fmath::cos(beta));
+        [rail(Vec3::new(c, s, 0.0)), rail(Vec3::new(c, -s, 0.0))]
+    }
+
+    #[test]
+    fn slightly_turned_rounds_meet_on_the_bisector_at_every_angle() {
+        let r = 1.0;
+        for beta in [1e-4, 1e-3, 0.01, 0.2] {
+            let rails = pair(beta);
+            let s = Sections {
+                r,
+                n: Vec3::new(0.0, 0.0, 1.0),
+                rails: [&rails[0], &rails[1]],
+                side: [1.0, -1.0],
+            };
+            let mut t = [0.0, 0.0];
+            for k in 0..=8 {
+                let theta = core::f64::consts::FRAC_PI_2 * f64::from(k) / 8.0;
+                let rho = r * fmath::sin(theta);
+                let (tk, p) = s.station(theta, t).expect("the station settles");
+                t = tk;
+                let want = Point3::new(-rho / fmath::sin(beta), 0.0, r * (1.0 - fmath::cos(theta)));
+                assert!(
+                    (p - want).length() <= 1e-9 * (1.0 + rho / beta),
+                    "beta {beta} theta {theta}: {p:?} vs {want:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_rounds_have_no_station() {
+        let r = 1.0;
+        let rails = pair(0.0);
+        let s = Sections {
+            r,
+            n: Vec3::new(0.0, 0.0, 1.0),
+            rails: [&rails[0], &rails[1]],
+            side: [1.0, -1.0],
+        };
+        assert!(s.meet(0.5, [0.0, 0.0]).is_none());
     }
 }

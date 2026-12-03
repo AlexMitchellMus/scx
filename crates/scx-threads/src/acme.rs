@@ -40,6 +40,11 @@ pub(crate) mod oracle;
 /// Basic height of the Acme thread: 0.5 p; basic pitch diameter D - 0.5 p, basic minor diameter D - p (handbook
 /// sec. XII, table XII.1 and table XII.9).
 pub const ACME_HEIGHT: f64 = 0.5;
+
+/// The included angle of the Acme and Stub Acme threads, degrees (`build_core.py`, its docstring: "ACME general
+/// purpose (ASME B1.5), 29 degrees"; `h28_power.py`: "29 degree included angle; height 0.5 p (Stub Acme 0.3 p)").
+pub const INCLUDED_ANGLE_DEGREES: f64 = 29.0;
+
 /// Basic height of the Stub Acme thread: 0.3 p; basic pitch diameter D - 0.3 p, basic minor diameter D - 0.6 p
 /// (handbook sec. XIII, table XIII.1).
 pub const STUB_HEIGHT: f64 = 0.3;

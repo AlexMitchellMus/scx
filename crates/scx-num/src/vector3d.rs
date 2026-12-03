@@ -119,6 +119,7 @@ use crate::vector2d::{Point2, Vec2};
 /// `sm_sqrt` (`smos_Sqrt`): square root that maps every non-positive input to `0.0`
 /// (upstream also flags an error below `-SM_EFF_ZERO_SQ`).
 #[must_use]
+#[inline]
 pub fn sqrt(x: f64) -> f64 {
     if x <= 0.0 { 0.0 } else { x.sqrt() }
 }
@@ -525,6 +526,7 @@ impl UnitVec3 {
 
     /// The direction as a plain vector.
     #[must_use]
+    #[inline]
     pub const fn as_vec(self) -> Vec3 {
         self.0
     }
@@ -532,12 +534,14 @@ impl UnitVec3 {
 
 impl core::ops::Deref for UnitVec3 {
     type Target = Vec3;
+    #[inline]
     fn deref(&self) -> &Vec3 {
         &self.0
     }
 }
 
 impl From<UnitVec3> for Vec3 {
+    #[inline]
     fn from(u: UnitVec3) -> Self {
         u.0
     }
@@ -660,12 +664,14 @@ impl Vec3 {
 
     /// Squared Euclidean length, `(x*x) + (y*y) + (z*z)` (`LengthSquared`).
     #[must_use]
+    #[inline]
     pub fn length_squared(self) -> f64 {
         (self.x * self.x) + (self.y * self.y) + (self.z * self.z)
     }
 
     /// Euclidean length (`Length`).
     #[must_use]
+    #[inline]
     pub fn length(self) -> f64 {
         sqrt(self.length_squared())
     }
