@@ -55,6 +55,11 @@
 //! support cut to the piece its stations lie on, so no span meets the line, `C0` at the
 //! joint, and the spans at the joint owing the spread of the sections across it.
 //!
+//! A spine's knot within the parameters a crossing is known to is no span's end, and lies
+//! inside the span at the joint. That span's certificate does not cover the knot: step 3's
+//! remainder takes `Q` as smooth there, and a jump of its derivatives is not in the bound
+//! (row `PF791`).
+//!
 //! # Fit modes (row BL26)
 //!
 //! [`NetFit`] is the caller's choice of what a span may spend, with no retry:
