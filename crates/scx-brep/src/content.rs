@@ -229,9 +229,9 @@ fn nurbs_surface(w: &mut dyn Words, n: &NurbsSurface<3>) {
 }
 
 fn arcs(w: &mut dyn Words, a: Arcs) {
-    if let Some((centre, scale)) = a.mobius_parts() {
+    if let Some(span) = a.mobius_span() {
         w.word(2);
-        w.all(&[centre, scale]);
+        w.f64(span);
     } else if a.is_turn() {
         w.word(1);
         w.f64(a.length());
@@ -343,6 +343,9 @@ fn curve2(w: &mut dyn Words, c: &Curve2) {
             w.f64(a.start());
             w.sense(a.sense());
             w.all(&[a.other(), a.rate()]);
+            if a.arcs().is_mobius() {
+                w.f64(a.offset());
+            }
         }
         Curve2::AngleWave(a) => {
             w.word(8);

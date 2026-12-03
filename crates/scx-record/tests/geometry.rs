@@ -864,13 +864,13 @@ fn a_second_spelling_of_a_rational_value_is_refused() {
 #[test]
 fn a_single_arc_angle_line_round_trips() {
     let a = Curve2::AngleLine(
-        AngleLine2::new(
-            Arcs::mobius(4.25, 1.3).unwrap(),
+        AngleLine2::on_arc(
+            Arcs::mobius(1.3).unwrap(),
+            4.25,
             AngleAxis::V,
             -0.7,
             Sense::Reversed,
             0.25,
-            0.0,
         )
         .unwrap(),
     );

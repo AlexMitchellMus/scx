@@ -856,7 +856,7 @@ fn arc_pcurve(
     }
     // The quarter arc's span the same rate would give ([`Arcs::mobius`]).
     let span = (s1 - s0) * fmath::tan(0.125 * PI) / fmath::tan(0.25 * extent);
-    let arcs = Arcs::mobius(0.5 * (s0 + s1), span).ok()?;
+    let arcs = Arcs::mobius(span).ok()?;
     // `psi = t - mid` running along the iso, or `mid - t` against it.
     let (start, sense) = if sweep > 0.0 {
         (-mid, Sense::Forward)
@@ -867,7 +867,7 @@ fn arc_pcurve(
         ParamAxis::U => AngleAxis::V,
         ParamAxis::V => AngleAxis::U,
     };
-    AngleLine2::new(arcs, along, start, sense, f, 0.0)
+    AngleLine2::on_arc(arcs, 0.5 * (s0 + s1), along, start, sense, f)
         .ok()
         .map(Curve2::AngleLine)
 }

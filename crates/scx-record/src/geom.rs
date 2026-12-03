@@ -254,9 +254,9 @@ impl Record for Frame2 {
 }
 
 fn put_arcs<S: Sink>(w: &mut S, arcs: Arcs) -> Result<(), WriteError> {
-    if let Some((centre, scale)) = arcs.mobius_parts() {
+    if let Some(span) = arcs.mobius_span() {
         w.tag(SweepTag::Mobius);
-        put_all(w, &[centre, scale])
+        w.f64(span)
     } else if arcs.is_turn() {
         w.tag(SweepTag::Turn);
         w.f64(arcs.length())
@@ -275,8 +275,7 @@ fn take_arcs<R: Source>(r: &mut R) -> Result<Arcs, ReadError> {
         SweepTag::Half => Ok(Arcs::half()),
         SweepTag::Mobius => {
             let at = r.at();
-            let [centre, scale] = take_n::<2, _>(r)?;
-            Arcs::mobius(centre, scale).map_err(curve_at(at))
+            Arcs::mobius(r.f64()?).map_err(curve_at(at))
         }
     }
 }
@@ -657,7 +656,12 @@ impl Record for Curve2 {
                 put_axis(w, a.axis());
                 w.f64(a.start())?;
                 put_sense(w, a.sense());
-                put_all(w, &[a.other(), a.rate()])
+                put_all(w, &[a.other(), a.rate()])?;
+                // A single arc's map is relative to its middle's parameter.
+                if a.arcs().is_mobius() {
+                    w.f64(a.offset())?;
+                }
+                Ok(())
             }
             Self::AngleWave(a) => {
                 w.tag(Curve2Kind::AngleWave);
@@ -741,9 +745,14 @@ impl Record for Curve2 {
                 let start = r.f64()?;
                 let sense = take_sense(r)?;
                 let [other, rate] = take_n::<2, _>(r)?;
-                AngleLine2::new(arcs, axis, start, sense, other, rate)
-                    .map(Self::AngleLine)
-                    .map_err(curve_at(at))
+                let line = if arcs.is_mobius() && rate == 0.0 {
+                    // The offset follows (a single arc's line has no rate).
+                    AngleLine2::on_arc(arcs, r.f64()?, axis, start, sense, other)
+                } else {
+                    // A rate on a single arc is refused by `new`.
+                    AngleLine2::new(arcs, axis, start, sense, other, rate)
+                };
+                line.map(Self::AngleLine).map_err(curve_at(at))
             }
             Curve2Kind::AngleWave => {
                 let arcs = take_arcs(r)?;
