@@ -11,8 +11,11 @@
 //! points `Q_j(t) = (w_j P_j, w_j)` is a smooth function of `t`, and along `u` the net holds
 //! the cubic Hermite interpolant of each `Q_j` between the stations at the span ends, as a
 //! cubic Bézier per span (`b_1 = Q(a) + h Q'(a) / 3`, `b_2 = Q(b) - h Q'(b) / 3`): the
-//! interior knots have multiplicity 3 and the net is `C1` along `u` by construction. A
-//! station's values and derivatives are the middles of enclosures, so no fit is retried.
+//! interior knots have multiplicity 3 and the net is `C1` along `u` by construction, but at
+//! a knot of the spine. There the spine's second derivative, and with it how fast the feet
+//! run, may jump: each of the two spans reads the station's series on its own side, so the
+//! net is `C0` in `u` and its normal, which the sections' rate does not enter, is continuous.
+//! A station's values and derivatives are the middles of enclosures, so no fit is retried.
 //!
 //! # The certificate per span (04 row 93)
 //!
@@ -34,7 +37,8 @@
 //!    remainder bounds the interpolant's gap: `|Q - H| <= h^4 / 16 |q_4|` for `q_4` the
 //!    enclosed coefficient 4.
 //! 4. The stored control data (`f64`) are compared with the exact Hermite data's Bézier
-//!    coefficients (enclosed from the end stations), so every rounding is held.
+//!    coefficients (enclosed from the end stations, each on the span's side), so every
+//!    rounding is held.
 //! 5. With `dX_j` and `dw_j` the gaps of the homogeneous points and weights, `R` a bound of
 //!    the exact control points' distance from `O` and `w~` the least stored weight,
 //!    `|N - C| <= (max dX_j + R max dw_j) / w~` at every `(t, tau)` of the span.
@@ -90,7 +94,7 @@ use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 use super::section::SectionMemo;
@@ -602,9 +606,10 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
 type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
 
 /// The spine's point and derivative as series over `ts`, and the parameter itself (`t`:
-/// value `ts`, slope 1), which a law of the size is evaluated in.
-fn spine_series(spine: &Curve, ts: Ivl) -> SpineSer {
-    let j = spine.enclose_derivs_over::<K>(ts);
+/// value `ts`, slope 1), which a law of the size is evaluated in; on `side` where `ts` is a
+/// point ([`station::spine_over`]).
+fn spine_series(spine: &Curve, ts: Ivl, side: Approach) -> SpineSer {
+    let j = station::spine_over::<K>(spine, ts, side);
     let fact: [f64; K] = core::array::from_fn(|k| (1..=k).map(|i| i as f64).product());
     let coef = |k: usize| -> Vec3<Ivl> {
         let d =
@@ -722,17 +727,19 @@ struct Solved {
 }
 
 /// The station's series over `ts` (module docs, step 2), from the box and Jacobian `ov`
-/// Krawczyk's test proved about `home`, with the series of the feet's parameters.
+/// Krawczyk's test proved about `home` on the same `side`, with the series of the feet's
+/// parameters.
 fn station_solved(
     blend: &Blend,
     ts: Ivl,
+    side: Approach,
     home: [f64; 4],
     ov: &Over,
     order: usize,
 ) -> Option<Solved> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts);
+    let spine = spine_series(blend.spine(), ts, side);
     let x = feet_series(blend, homes, &spine, ov, order)?;
     system_series(blend, homes, &x, &spine).map(|(_, feet)| Solved {
         x,
@@ -755,7 +762,7 @@ pub(super) fn feet_coefficients(
 ) -> Option<[[Ivl; K]; 4]> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts);
+    let spine = spine_series(blend.spine(), ts, Approach::Above);
     feet_series(blend, homes, &spine, ov, order)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
@@ -766,7 +773,7 @@ pub(super) fn feet_coefficients(
 pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
     let [a, b, c, d] = x;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts);
+    let spine = spine_series(blend.spine(), ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
     let (f, _) = system_series(blend, homes, &xs, &spine)?;
     Some(f.map(|s| s.at(1)))
@@ -862,15 +869,43 @@ enum How {
     Sampled,
 }
 
-/// A span end: its station's feet parameters and the section's control points, with their
-/// derivatives along `t`, as stored (`f64`) and, where the series was reached, enclosed.
+/// A span end: its station's feet parameters and the section's control points, as stored
+/// (`f64`), with what each side's span reads.
 #[derive(Debug, Clone, PartialEq)]
 struct Knot {
     t: f64,
     x: [f64; 4],
     q: Vec<Hom<f64>>,
+    /// What the span above reads, and the one below but where `before` is given.
+    after: Side,
+    /// What the span below reads at a knot of the spine: the spine's derivatives may jump
+    /// there (which of them do is the knot's multiplicity's), and the sections' with them.
+    before: Option<Side>,
+}
+
+impl Knot {
+    /// The side the span below reads.
+    fn below(&self) -> &Side {
+        self.before.as_ref().unwrap_or(&self.after)
+    }
+}
+
+/// One side of a span end: the control points' derivatives along `t` there, as stored, and,
+/// where the series was reached, what is enclosed on that side.
+#[derive(Debug, Clone, PartialEq)]
+struct Side {
     dq: Vec<Hom<f64>>,
     exact: Option<Enclosed>,
+}
+
+/// Whether `t` is a knot of a NURBS `spine` strictly inside its domain: the two sides' series
+/// are then of two polynomials.
+fn at_inner_knot(spine: &Curve, t: f64) -> bool {
+    let Curve::Nurbs(n) = spine else {
+        return false;
+    };
+    let (low, high) = n.knot_vector().ends();
+    low < t && t < high && n.knots().binary_search_by(|k| k.total_cmp(&t)).is_ok()
 }
 
 fn station_x(s: &Station) -> [f64; 4] {
@@ -897,11 +932,18 @@ fn knot(
     // carries each weight's width times the distance, so far out it is wider than any
     // allowance; the stored points are the middles moved back by their weights
     let origin = s.centre() - Point3::ORIGIN;
-    let exact = station::over(blend, ts, x)
-        .and_then(|ov| station_solved(blend, ts, x, &ov, KNOT_ORDER))
-        .and_then(|sol| exact_controls(blend, layout, &sol, origin, memo).ok())
-        .filter(|c| c.len() == layout.controls())
-        .map(|c| Enclosed {
+    let world = |h: &Hom<Ivl>| -> Hom<f64> {
+        let [x, y, z, w] = h.map(Ivl::mid);
+        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
+    };
+    let mut side = |approach: Approach| -> Option<(Vec<Hom<f64>>, Side)> {
+        let ov = station::over(blend, ts, approach, x)?;
+        let sol = station_solved(blend, ts, approach, x, &ov, KNOT_ORDER)?;
+        let c = exact_controls(blend, layout, &sol, origin, memo).ok()?;
+        if c.len() != layout.controls() {
+            return None;
+        }
+        let e = Enclosed {
             origin,
             q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
             dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
@@ -909,15 +951,29 @@ fn knot(
                 .iter()
                 .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
                 .collect(),
-        });
-    if let Some(e) = &exact {
-        let world = |h: &Hom<Ivl>| -> Hom<f64> {
-            let [x, y, z, w] = h.map(Ivl::mid);
-            [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
         };
-        let q = e.q.iter().map(world).collect();
         let dq = e.dq.iter().map(world).collect();
-        return Ok(Knot { t, x, q, dq, exact });
+        Some((e.q.iter().map(world).collect(), Side { dq, exact: Some(e) }))
+    };
+    if let Some((q, after)) = side(Approach::Above) {
+        if !at_inner_knot(blend.spine(), t) {
+            return Ok(Knot {
+                t,
+                x,
+                q,
+                after,
+                before: None,
+            });
+        }
+        if let Some((_, before)) = side(Approach::Below) {
+            return Ok(Knot {
+                t,
+                x,
+                q,
+                after,
+                before: Some(before),
+            });
+        }
     }
     sampled_knot(blend, layout, t, &s, x, memo)
 }
@@ -959,8 +1015,8 @@ fn sampled_knot(
         t,
         x,
         q,
-        dq,
-        exact: None,
+        after: Side { dq, exact: None },
+        before: None,
     })
 }
 
@@ -981,8 +1037,8 @@ fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
     };
     [
         a.q.clone(),
-        step(&a.q, &a.dq, h3),
-        step(&b.q, &b.dq, -h3),
+        step(&a.q, &a.after.dq, h3),
+        step(&b.q, &b.below().dq, -h3),
         b.q.clone(),
     ]
 }
@@ -1072,23 +1128,23 @@ fn fourth_over(
     })
 }
 
-/// The certificate of the span `a..b` (module docs).
+/// The certificate of the span `a..b` holding the Bézier rows `stored` (module docs).
 fn certify(
     blend: &Blend,
     layout: Layout,
     a: &Knot,
     b: &Knot,
+    stored: &[Vec<Hom<f64>>; 4],
     allow: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
-    let (Some(ea), Some(eb)) = (&a.exact, &b.exact) else {
+    let (Some(ea), Some(eb)) = (&a.after.exact, &b.below().exact) else {
         return Cert::Failed(Undecided::Break);
     };
-    let stored = coefs(a, b);
-    if !coefs_valid(&stored) {
+    if !coefs_valid(stored) {
         return Cert::Over(f64::INFINITY);
     }
     let mid = 0.5 * (a.t + b.t);
@@ -1098,14 +1154,14 @@ fn certify(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
-    let Some(ov) = station::over(blend, ts, x) else {
+    let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
         return if crosses(blend, a, b, x) {
             Cert::Failed(Undecided::Break)
         } else {
             Cert::Over(f64::INFINITY)
         };
     };
-    let Some(sol) = station_solved(blend, ts, x, &ov, K) else {
+    let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
         return Cert::Over(f64::INFINITY);
     };
     let exact = match exact_controls(blend, layout, &sol, o, memo) {
@@ -1333,8 +1389,8 @@ fn closing_knot(blend: &Blend, layout: Layout, c: &TangentClose, t: f64) -> Resu
         t,
         x: [a.x, a.y, b.x, b.y],
         q,
-        dq,
-        exact: None,
+        after: Side { dq, exact: None },
+        before: None,
     })
 }
 
@@ -1921,7 +1977,8 @@ fn decide(
         let cert = if out_of_budget {
             Cert::Failed(Undecided::Budget)
         } else {
-            certify(blend, layout, &p.lo, &p.hi, allow, memo)
+            let rows = coefs(&p.lo, &p.hi);
+            certify(blend, layout, &p.lo, &p.hi, &rows, allow, memo)
         };
         let split = |why: Undecided, sampled: f64| -> bool {
             p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= allow)
