@@ -50,6 +50,9 @@ pub enum NoItems {}
 ///   than `cx.doc`'s.
 /// - [`BooleanRefusal::VerticesWithinCoincidence`] where two vertices of one operand meet
 ///   the other operand at one place and lie within coincidence of each other.
+/// - [`BooleanRefusal::ThinnerThanResolution`] where the result would lose a solid thinner
+///   than the resolution between two faces meeting tangentially within coincidence, or
+///   close such a wall along a tangent line into an edge of four fins (`PF506`).
 /// - [`BooleanUnsupported::Chain`] where two vertices of one operand farther apart than
 ///   coincidence are one place only through a chain of contacts.
 /// - [`BooleanUnsupported::Nurbs`] for NURBS geometry where the operands meet.
