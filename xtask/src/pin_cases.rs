@@ -28,7 +28,7 @@ const TARGET: &str = "crates/scx-difftest/tests/data/pin-cases";
 const CASES: &str = "solidcore/crates/solidcore/tests/kernel_cases";
 const STEP_FIXTURES: &str = "solidcore/crates/solidcore-step/tests/fixtures";
 const STEP_EXTRA: [&str; 2] = [
-    "solidcore/crates/step-export/src/tetra_disk.stp",
+    "solidcore/crates/solidcore-step-export/src/tetra_disk.stp",
     "solidcore/crates/solidcore-ops/tests/data/assembly_extract.stp",
 ];
 const OPS_DATA: &str = "solidcore/crates/solidcore-ops/tests/data";

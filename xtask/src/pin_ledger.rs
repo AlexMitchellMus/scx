@@ -16,7 +16,7 @@
 //! - `--check <pin-dir>` fails when a pin function has no ledger row, a row names a state outside
 //!   the vocabulary, or a `ported`, `partial` or `duplicate` row names an scx function (`scx_...`)
 //!   or pin function (`pin:...`) that does not exist. Rows for functions the pin no longer has are
-//!   reported, not failed. With no pin at `<pin-dir>` it prints why and succeeds.
+//!   counted, not checked. With no pin at `<pin-dir>` it prints why and succeeds.
 //! - `--list <pin-dir>` prints the pin's function table (TSV), the input the ledger is built from.
 //! - `--list-scx` prints the same table for scx's library crates.
 //!
@@ -40,21 +40,27 @@ use super::read;
 /// The ledger, relative to the workspace root.
 const LEDGER: &str = "docs/research/88-data/pin_fn_ledger.tsv";
 
-/// The pin's kernel crates, under `solidcore/crates/` of the pin checkout. The goldens runner,
-/// the diagnostics tool and the pin's xtask are tools, not kernel.
-const PIN_CRATES: &[&str] = &[
-    "solidcore",
-    "solidcore-ops",
-    "solidcore-ssi",
-    "ssi",
-    "solidcore-tess",
-    "nurbs-grid-mesh",
-    "solidcore-step",
-    "step-export",
-    "solidcore-record",
-    "solidcore-convert",
-    "solidcore-cadir",
-    "cad-values",
+/// The pin's kernel crates, under `solidcore/crates/` of the pin checkout, each with the path its
+/// keys start with. The goldens runner, the diagnostics tool and the pin's xtask are tools, not
+/// kernel. The kernel and the blend, offset and sweep crates split from it (#25327, #25442,
+/// #25505) are keyed by the `solidcore` facade that re-exports them, so a function keeps its key
+/// when it moves between them; a key two of them share takes `#n` in this order.
+const PIN_CRATES: &[(&str, &str)] = &[
+    ("solidcore-kernel", "solidcore"),
+    ("solidcore-blend", "solidcore"),
+    ("solidcore-offset", "solidcore"),
+    ("solidcore-sweep", "solidcore"),
+    ("solidcore", "solidcore"),
+    ("solidcore-ops", "solidcore_ops"),
+    ("solidcore-ssi", "solidcore_ssi"),
+    ("solidcore-ssi-core", "solidcore_ssi_core"),
+    ("solidcore-tess", "solidcore_tess"),
+    ("solidcore-step", "solidcore_step"),
+    ("solidcore-step-export", "solidcore_step_export"),
+    ("solidcore-record", "solidcore_record"),
+    ("solidcore-convert", "solidcore_convert"),
+    ("solidcore-cadir", "solidcore_cadir"),
+    ("cad-values", "cad_values"),
 ];
 
 /// The states a ledger row may take (research 88 PI2 as built); `unmapped` is Open.
@@ -450,11 +456,11 @@ impl Walk {
 }
 
 /// Parse one crate from `src/lib.rs`.
-fn parse_crate(dir: &Path, name: &str, light: bool) -> Result<Vec<Func>, String> {
+fn parse_crate(dir: &Path, name: &str, ident: &str, light: bool) -> Result<Vec<Func>, String> {
     let src = dir.join("src");
     let mut w = Walk {
         krate: name.to_string(),
-        krate_ident: name.replace('-', "_"),
+        krate_ident: ident.to_string(),
         src: src.clone(),
         out: Vec::new(),
         seen: BTreeMap::new(),
@@ -465,11 +471,11 @@ fn parse_crate(dir: &Path, name: &str, light: bool) -> Result<Vec<Func>, String>
 }
 
 /// Parse several crates in parallel, one worker per crate, results in the given order.
-fn parse_crates(crates: &[(PathBuf, String)], light: bool) -> Result<Vec<Func>, String> {
+fn parse_crates(crates: &[(PathBuf, String, String)], light: bool) -> Result<Vec<Func>, String> {
     let parts: Vec<Result<Vec<Func>, String>> = std::thread::scope(|s| {
         let handles: Vec<_> = crates
             .iter()
-            .map(|(d, n)| s.spawn(move || parse_crate(d, n, light)))
+            .map(|(d, n, i)| s.spawn(move || parse_crate(d, n, i, light)))
             .collect();
         handles
             .into_iter()
@@ -483,13 +489,30 @@ fn parse_crates(crates: &[(PathBuf, String)], light: bool) -> Result<Vec<Func>, 
     for p in parts {
         all.extend(p?);
     }
+    // Crates that share a key path: a key's `#n` counts across them, in the given order.
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for f in &mut all {
+        let base = match f.key.rsplit_once('#') {
+            Some((b, n)) if n.parse::<usize>().is_ok() => b.to_string(),
+            _ => f.key.clone(),
+        };
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        f.key = if *n > 1 { format!("{base}#{n}") } else { base };
+    }
     Ok(all)
 }
 
 fn pin_funcs(pin: &Path, light: bool) -> Result<Vec<Func>, String> {
-    let crates: Vec<(PathBuf, String)> = PIN_CRATES
+    let crates: Vec<(PathBuf, String, String)> = PIN_CRATES
         .iter()
-        .map(|c| (pin.join("solidcore/crates").join(c), (*c).to_string()))
+        .map(|(c, i)| {
+            (
+                pin.join("solidcore/crates").join(c),
+                (*c).to_string(),
+                (*i).to_string(),
+            )
+        })
         .collect();
     parse_crates(&crates, light)
 }
@@ -502,7 +525,7 @@ fn scx_funcs(root: &Path, light: bool) -> Result<Vec<Func>, String> {
         .filter(|p| p.join("src/lib.rs").exists())
         .collect();
     dirs.sort();
-    let crates: Vec<(PathBuf, String)> = dirs
+    let crates: Vec<(PathBuf, String, String)> = dirs
         .into_iter()
         .map(|d| {
             let name = d
@@ -510,7 +533,8 @@ fn scx_funcs(root: &Path, light: bool) -> Result<Vec<Func>, String> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
-            (d, name)
+            let ident = name.replace('-', "_");
+            (d, name, ident)
         })
         .collect();
     parse_crates(&crates, light)
@@ -606,7 +630,9 @@ fn check(root: &Path, pin: &Path) -> Result<String, String> {
         ));
     }
     for (key, (state, target)) in &rows {
-        if !matches!(*state, "ported" | "partial" | "duplicate") {
+        // A stale row is reported in the count below, not checked: what it names may have
+        // left the pin with it.
+        if !matches!(*state, "ported" | "partial" | "duplicate") || !pin_keys.contains(key) {
             continue;
         }
         for t in targets(target) {
