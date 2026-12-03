@@ -8438,6 +8438,63 @@ By file: PT43 proximity, PT45 arc and proportion, PT34 fill and PT44 volume are 
 **Not touched.** The `solidcore-tess` rows (R10-T). The 3 PT-tagged rows of `trim_image.rs` that already had no rule (`speed_clears_on_surface`, `ImageBound::tol`, `image_clears`) stay as they were; R10K1 names them.
 
 **Ledger.** 202 rows moved from rule `R10` to `R10K`. `cargo xtask pin-ledger --check` passes (33,431 pin functions, 35,084 rows).
+## R10K1 as built (12-03)
+
+Builder R10K1, branch `r10k1`, on `965cd0ab`. The pin's certified bound on the radius of curvature and the speed of a UV trim's image on its surface (`nurbs/b_spline_curve/trim_image.rs`, PT48), ported in scx's design, and wired to the pin's one caller: `assert_valid` tests 11 and 13 on each edge use's UV trim (`p3.rs`, through `edge.rs`'s `assert_valid_on_edge` in the body validation).
+
+**What moved.**
+- `scx_surface::trim_image::certify_image(trim, surface, lo, hi, ImageBound::{Radius, Speed})` -> `Result<(), ImageRefusal>`: the pin's `radius_clears_on_surface`, `speed_clears_on_surface` and `image_clears` as one door. Pieces cut at the knots, a queue halving each piece that does not clear (at most 4096 enclosed, 64 halvings, as at the pin), each piece's image enclosed by the Taylor composition of the trim with the surface's net patch (`piece_clears`, `patch_clears`, `spans_met`, `piece_range` and the interval-polynomial helpers `mul`, `add_into`, `deriv`, `range`, `upper_magnitude`). The surface's homogeneous expansion is `scx_nurbs_surface::enclose::Expansion::homogeneous` (new). A surface that is not NURBS is enclosed through its exact net over the trim's control box (`Surface::to_nurbs`); the pin took the kernel's built net.
+- Typed refusals where the pin returned `false`: `BadInput`, `RationalTrim`, `CornerKnot { at }` (radius only; the pin's `has_corner_knot`), `NoExactNet`, `NotCleared { lo, hi }`, `TooManyPieces`.
+- `scx_check`: a trims pass (`trims.rs`) under `Scope::Full`, after the cross pass. On each use's `Curve2::Nurbs` pcurve: test 11 (speed below `(size / len) / 1e4`, away from the ends) and test 13 (the radius of the trim mapped by the Cholesky factor of the surface's first fundamental form at its middle, below the mapped tolerance). A reading below is passed over where `certify_image` clears the image over the whole trim (speed) or between the zero-speed stretches (radius), as the pin's pass-over does; otherwise it is `Finding::TrimShape { face, edge, fault: TrimFault::{Slow, Sharp}, at, value, tol, basis }`. The pin's `first_fundamental_form`, `is_positive_definite`, `trim_metric`, `mapped_trim` and `zero_speed_radius_stretch` are `form_at`, `metric`, `map` and `stretch`.
+- The readings are samples (8 per span and each knot from both sides), not the pin's global minima search, so the finding is Sampled: `Owed::TrimShape` (56, record tag `trim_shape`).
+
+**Deviations.**
+- Scope: `Full` only. Every production caller of `check` (the STEP heal, the cadir read) runs `Import`, and the heal compares finding counts; adding the pass there changes heal outcomes, so it is PF552.
+- The zero-speed stretches at a trim's ends are passed by their measured length (`stretch`) without the pin's certificate of the stretch (`stretch_clears_on_surface`, `sliver_within`, `jacobian_over`: PF550), and without the pin's condition that the end is the edge's vertex where the faces are tangent (PF551). This can only pass over readings inside a stretch that the pin would also check; it reports nothing the pin would not.
+- An unsized trim or mapped trim (the pin fails tests 11 and 13 there) is not reported, and the size is the readings' box, not the control points' (PF554). The 3D tests 12 and 14 and the full minima search are PF553.
+- The pin's plane test's "does not clear 1" is `TooManyPieces` in scx, as at the pin (the pieces about the apex halve until the budget runs out); scx names it.
+
+**Tests.** `scx-surface` `trim_image::tests` (12 with the pin tests below): the pin's five bound tests on scx surfaces (the 600 x 3 patch, the r 6 sphere near and on its poles with the pin's eight boundary trims, the C0 corner, the kink off the turn), the analytic plane, the speed on a plane, and the refusals. `scx-check` `trims::tests` (9 with the pin tests below): a trim slow in (u, v) passed where its image is not slow and reported where it is; a trim that stops inside; the pin's turn near a pole passed and its kinked twin reported at the turn (0.9), as the pin's test 13 reports it. `scx-check/tests/trim_shape.rs`: a block whose first pcurve is given a sharp bump (below the edge allowance) has `Sharp` findings under `Full`, Sampled owing `TrimShape`, and none under `Import`; the plain block has none.
+
+**Pin tests (`p3.rs`), by name.**
+- Ported: the plane, pole, boundary, C0 corner and kink bound tests (above); `a_trim_into_a_sphere_pole_beside_the_seam_clears_the_radius_of_its_image`, `a_straight_run_with_rounded_control_points_clears` (same names in `trim_image::tests`); `a_cusp_near_a_sphere_pole_is_reported` (its bound half, `a_cusp_near_a_sphere_pole_is_not_cleared`); `a_turn_past_a_collapsed_end_span_is_not_cleared` (its bound half); `wr_668_radius_stretch_is_the_growth_rate` and the stretch half of `wr_668_zero_speed_tangent_end_at_the_curve_end` (`the_zero_speed_stretch_is_the_growth_rate`), `wr_668_radius_stretch_is_read_in_the_end_frame` (`the_zero_speed_stretch_is_read_in_the_end_frame`, in (u, v)), the stretch half of `a_genuine_zero_speed_end_clears_its_stretch` (`a_genuine_zero_speed_end_has_its_stretch`), `wr_668_coincident_points_without_curvature_stay_a_fault` (`coincident_points_without_curvature_have_no_stretch`), and `issue_891_uv_trim_radius_is_measured_on_its_surface` (`a_circle_trim_is_measured_on_its_surface`, read on the unit square for the pin's no-surface half), in `trims::tests`.
+- Already covered: `a_turn_near_a_sphere_pole_that_is_smooth_on_the_ball_is_passed_over` (`a_turn_near_a_pole_is_passed_and_a_kink_is_sharp`).
+- Not portable yet: the stretch certificate's tests (`a_sliver_on_the_boundary_of_a_sphere_s_domain_is_certified`, `a_corner_inside_a_zero_speed_stretch_is_not_cleared`, `a_radius_below_half_the_growth_line_is_reported`, `a_zero_speed_end_with_a_knot_inside_its_sliver_clears`, `a_stretch_whose_sliver_the_ulp_binds_is_not_cleared`, and the certificate halves above), PF550; `wr_668_zero_speed_tangent_end_is_no_kink` and the edge halves of the WR-668 tests, PF551 (the faces' tangency at the vertex); the cusp's test-13 half, PF553: the sampled readings fall either side of its apex (radius 2.5e-8 at `t` 0.5, about 3e-3 at the nearest sample), so the check does not report it, where the pin's minima search does; `issue_2009_assert_valid_failed_property_analyses_fail_tests_11_to_14`, PF553 (no analysis to fail); `issue_1524_uv_trim_control_points_are_measured_on_its_surface`: test 15, not in this row's code.
+
+**Cost** (`instructions:u`, test profile, one pinned core, `--test-threads 1`, best of 3). Op against the pin: each test against its pin twin in the pin's kernel test binary at opt-level 2, the empty run taken off (pin 2.77 M, scx 1.08 M).
+
+| Test | Pin | scx | Ratio |
+|---|---|---|---|
+| `a_trim_on_a_plane_clears_the_radius_of_its_image` (2 calls) | 1244.6 M | 829.5 M | 0.67 |
+| `a_trim_near_a_sphere_pole_clears_the_radius_of_its_image` (6 calls) | 3419.1 M | 2483.4 M | 0.73 |
+| `a_trim_on_the_boundary_of_a_sphere_s_domain_clears_the_radius_of_its_image` (8 trims, 16 calls) | 51145.3 M | 35934.4 M | 0.70 |
+| `a_kink_on_the_ball_off_a_turns_parameter_is_not_cleared` (pin: 2 calls and `assert_valid`; scx: 2 calls, and `faults` on the turn and the kinked trim in `scx-check`) | 4768.4 M | 1793.1 M + 1799.9 M | 0.75 |
+| `a_c0_corner_at_a_knot_is_not_cleared` (pin also runs `assert_valid` once) | 2.41 M | 0.76 M | 0.32 |
+
+Main against branch, the touched crates' test binaries (`scx-surface`, `scx-check`, `scx-record`, `scx-num`, `scx-nurbs-surface`, and `scx-repair`, whose `centre` tests check at `Full`):
+
+| Crate | Main | Branch | Change |
+|---|---|---|---|
+| `scx-check` | 101.804 G | 105.159 G | +3.355 G: the new `trims` tests (2.50 G) and `trim_shape` (0.854 G); the existing tests unchanged |
+| `scx-surface` | 1328.645 G | 1370.759 G | +42.114 G: the new `trim_image` tests |
+| `scx-num` | 121.387 G | 121.387 G | 0 |
+| `scx-record` | 184.077 G | 184.077 G | 0 |
+| `scx-nurbs-surface` | 479.326 G | 479.407 G | +0.02 % |
+| `scx-repair` | 79.610 G | 79.611 G | 0 |
+
+The pin tests ported after this table (below) add about 4 s of test time in `scx-surface` (3.2 s for the seam trims) and under 0.1 s in `scx-check`.
+
+No difftest group checks at `Full` (`t_local` and `t_offset_replay` check at `Import`, which the pass does not run under), so no group's cases change; no refused case gains work.
+
+**Ledger.** 23 rows (rule `R10K`, note `R10K1`): 19 `ported` (`trim_image.rs`'s `radius_clears_on_surface`, `speed_clears_on_surface`, `image_clears`, `ImageBound::tol`, `has_corner_knot`, `piece_clears`, `piece_range`, `spans_met`, `patch_clears`, `mul`, `add_into`, `deriv`, `range`, `upper_magnitude`; `p3.rs`'s `zero_speed_radius_stretch`, `first_fundamental_form`, `is_positive_definite`, `trim_metric`, `mapped_trim`), 1 `partial` (`is_zero_speed_tangent_end`, PF551), 3 `not-ported` (`sliver_within`, `jacobian_over`, `stretch_clears_on_surface`, PF550). `cargo xtask pin-ledger --check` passes.
+
+**Deferred (PF550 to PF554).**
+- PF550: certify the zero-speed stretches (`stretch_clears_on_surface`, `sliver_within`, `jacobian_over`).
+- PF551: the zero-speed end's condition that it is the edge's vertex where the faces are tangent.
+- PF552: run the trims pass under `Import` (the heal's finding counts and the cadir read), with the corpus measured before and after.
+- PF553: the 3D tests 12 and 14, and the minima enclosed over the whole trim instead of sampled (the Owed `TrimShape` certificate).
+- PF554: report an unsized trim or mapped trim as the pin does, and size the trim by its control points.
+
 ## R10-T audit (12-03)
 
 Docs only. Rule R10 marked 197 open rows of `solidcore-tess` `not-ported -> PTnn` only because their file was named by a whole-module row (PT1 to PT5, PT28, PT42). The rows were read function by function against the pin (`solidcore-tess/src`) and `scx-tess` / `scx-mesh` as they now stand (PT-tess, PT-tess2, PT5, PT5b and PT5c as built). Each row's rule is now `R10-T`, its target a single scx function (or a port row for `not-ported`), and its note says why.

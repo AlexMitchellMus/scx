@@ -249,3 +249,89 @@ fn rational_trims_and_bad_input_are_refused() {
         Err(ImageRefusal::RationalTrim)
     );
 }
+
+/// The pin's trim into the top pole beside the seam: from the domain's corner, `λ = λ0 - α φ`
+/// for the colatitude `φ` (`α` 1 over 3 % of the meridian, `α` 600 over 1e-5 of it), whose
+/// image's least radius, at the pole, is `R / sqrt(1 + 4 α²)` on the r 6 ball. The bound
+/// clears half that radius over the whole trim and does not clear twice it.
+#[test]
+fn a_trim_into_a_sphere_pole_beside_the_seam_clears_the_radius_of_its_image() {
+    let (surface, s) = sphere();
+    assert_eq!(lon_lat(&s, 2.0 * PI, 0.5 * PI), [1.0, 1.0]);
+    for (alpha, b) in [(1.0, 0.03), (600.0, 1e-5)] {
+        let at = |t: f64| {
+            let phi = b * PI * t;
+            lon_lat(&s, 2.0 * PI - alpha * phi, 0.5 * PI - phi)
+        };
+        let trim = bezier(&[at(0.0), at(1.0 / 3.0), at(2.0 / 3.0), at(1.0)]);
+        let r = 6.0 / (1.0 + 4.0 * alpha * alpha).sqrt();
+        assert!(radius(&trim, &surface, 0.0, 1.0, 0.5 * r), "α {alpha}: {r}");
+        assert!(
+            !radius(&trim, &surface, 0.0, 1.0, 2.0 * r),
+            "α {alpha}: {r}"
+        );
+    }
+}
+
+/// A real cusp 1.5 % of the way from the sphere's pole, where the surface is regular: the
+/// quadratic `(-e, h) (0, -h) (e, h)` about its apex (`e` 1e-5, `h` 2e-3 of the domain) has
+/// radius `e² / 2h` in (u, v) and one about as small on the ball, and the bound does not
+/// clear 1e-4 (the pin's test 13 reports it; see the check's trims tests).
+#[test]
+fn a_cusp_near_a_sphere_pole_is_not_cleared() {
+    let (surface, _) = sphere();
+    let (u, v, e, h) = (0.5, 1.0 - 0.015, 1e-5, 2e-3);
+    let cusp = bezier(&[[u - e, v + h], [u, v - h], [u + e, v + h]]);
+    assert!(!radius(&cusp, &surface, 0.0, 1.0, 1e-4));
+}
+
+/// A straight run of two quadratic pieces joined at a double knot, each control point
+/// rounded on its own, so that the knot's two legs are parallel only to the rounding: the
+/// enclosures' widths admit the knot, and the run clears 1e-3 in five directions.
+#[test]
+fn a_straight_run_with_rounded_control_points_clears() {
+    let unit = patch(1.0, 1.0);
+    let h = 1e-4;
+    for a in [0.3f64, 0.7, 1.1, 2.0, 2.9] {
+        let (sn, cs) = (sin(a), cos(a));
+        let at = |i: f64| [0.7 + i * h * cs, 0.4 + i * h * sn];
+        let run = quadratic(
+            &[at(0.0), at(1.0), at(2.0), at(3.0), at(4.0)],
+            &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+        );
+        assert!(radius(&run, &unit, 0.0, 1.0, 1e-3), "{a}");
+    }
+}
+
+/// The pin's cubic whose first span (0 to 1e-4) collapses to within two ulps of (0.2, 0.2)
+/// and which turns back sharply but smoothly inside the span 2e-3 to 3e-3 (radius about
+/// 8e-9 near 3.0e-3): over that span the bound does not clear 1e-6. (The pin's stretch half
+/// of the test, the sliver at the zero-speed start, waits on `PF550`.)
+#[test]
+fn a_turn_past_a_collapsed_end_span_is_not_cleared() {
+    let unit = patch(1.0, 1.0);
+    let a1 = f64::from_bits(0.2_f64.to_bits() + 1);
+    let a2 = f64::from_bits(0.2_f64.to_bits() + 2);
+    let trim = NurbsCurve::new(
+        KnotVector::new(
+            3,
+            vec![
+                0.0, 0.0, 0.0, 0.0, 1e-4, 1e-3, 2e-3, 3e-3, 1.0, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap(),
+        vec![
+            [0.2, 0.2],
+            [0.2, 0.2],
+            [a1, 0.2],
+            [a2, 0.2],
+            [0.6, 0.2],
+            [0.6, 0.201],
+            [0.2, 0.202],
+            [0.2, 0.6],
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(!radius(&trim, &unit, 2e-3, 3e-3, 1e-6));
+}
