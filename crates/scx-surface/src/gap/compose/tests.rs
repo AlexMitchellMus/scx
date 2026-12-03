@@ -396,3 +396,24 @@ fn a_pcurve_is_read_by_whole_periods_and_across_the_seam() {
         checked(&n, &p, &chord(ends[0], ends[1]), side);
     }
 }
+
+/// An edge of a few wide spans that bends at its knots, C2, C1 and C0 there: a part smaller
+/// than the spans is far from any one polynomial across a knot, and is cut at it.
+#[test]
+fn an_edge_is_cut_at_the_knots_it_bends_at() {
+    let n = net_over((3, 1), (2, 1), false);
+    let pcurve = uv_curve(vec![[0.1, 0.2], [1.3, 2.0], [3.0, 0.4], [3.9, 2.9]]);
+    let mut seq = Seq(11);
+    for (p, times) in [(3, 1), (3, 2), (3, 3), (2, 1), (5, 2)] {
+        let mut knots = vec![0.0; p + 1];
+        for k in [0.2, 0.3, 0.701] {
+            knots.extend(vec![k; times]);
+        }
+        knots.extend(vec![1.0; p + 1]);
+        let points = (0..knots.len() - p - 1)
+            .map(|i| [i as f64, 3.0 * seq.next(), 3.0 * seq.next()])
+            .collect();
+        let curve = NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, None).unwrap();
+        checked(&n, &pcurve, &Curve::Nurbs(Arc::new(curve)), |q| q);
+    }
+}

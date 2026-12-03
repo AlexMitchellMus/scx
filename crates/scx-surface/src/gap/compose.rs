@@ -24,14 +24,15 @@
 //! curve exactly; a circle or an ellipse as its Taylor polynomial about the piece's middle,
 //! within `sup |C^(6)| h^6 / 720`; a polynomial NURBS curve across its knots as a cubic
 //! within a proved distance ([`across`]). An intersection curve has hundreds of knots to one
-//! span of its pcurve, and no part between two of them is worth a polynomial of its own.
+//! span of its pcurve, and no part between two of them is worth a polynomial of its own. A
+//! part with one that is still open is cut there ([`Node::cut`]).
 //!
 //! **The bound.** `D = S(p) - C = (S_w c - C_w W) / (W c)`. With every denominator coefficient
 //! `d_k` positive, `D(t) = sum_k (d_k B_k / sum d B) (N_k / d_k)` is a convex combination, so
 //! `|D| <= max_k |N_k| / d_k` (Farouki and Rajan 1987), and the first and last ratios are `D`
 //! at the ends, a lower bound of the gap where the end lies in the cell. The bound closes on
 //! the gap at the second order as a piece is halved. Halving is de Casteljau's algorithm at
-//! the middle on the coefficients already built, the largest bound first, until the aim is
+//! the middle, or the edge's knot nearest it, on the coefficients already built, the largest bound first, until the aim is
 //! met: no point of the surface is evaluated and no piece is built again.
 //!
 //! What has no such form goes back to the search ([`Closed::left`]): a piece whose pcurve
@@ -203,6 +204,25 @@ fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
     (s == e).then_some(s)
 }
 
+/// The knot of a polynomial NURBS curve strictly between `a` and `b` that is nearest the
+/// middle; `None` for any other curve, or with none there.
+fn knot_between(curve: &Curve, (a, b): (Ivl, Ivl)) -> Option<f64> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    if n.weights().is_some() {
+        return None;
+    }
+    let (knots, m) = (n.knots(), 0.5 * a.lo + 0.5 * b.hi);
+    let i = knots.partition_point(|&k| k < m);
+    [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| knots.get(i).copied())
+        .filter(|&k| a.hi < k && k < b.lo)
+        .min_by(|x, y| (x - m).abs().total_cmp(&(y - m).abs()))
+}
+
 /// The first and the last span `[a, b]` meets in more than an end, the end spans continued
 /// past the domain.
 fn spans(knots: &[f64], p: usize, a: f64, b: f64) -> Option<(usize, usize)> {
@@ -318,9 +338,12 @@ fn middle(a: Ivl, b: Ivl) -> Ivl {
     (a + b).times_point(0.5)
 }
 
-/// The Bernstein coefficients of a polynomial over the two halves of its piece, by
-/// de Casteljau's algorithm at the middle.
-fn halves<const K: usize>(c: &[[Ivl; K]]) -> (Vec<[Ivl; K]>, Vec<[Ivl; K]>) {
+/// The Bernstein coefficients of a polynomial over the two parts of its piece, by
+/// de Casteljau's algorithm: `mix` is the value between two at the cut.
+fn parted<const K: usize>(
+    c: &[[Ivl; K]],
+    mix: &impl Fn(Ivl, Ivl) -> Ivl,
+) -> (Vec<[Ivl; K]>, Vec<[Ivl; K]>) {
     let mut d = c.to_vec();
     let mut left = Vec::with_capacity(d.len());
     for done in 0..d.len() {
@@ -329,7 +352,7 @@ fn halves<const K: usize>(c: &[[Ivl; K]]) -> (Vec<[Ivl; K]>, Vec<[Ivl; K]>) {
         for x in d.iter_mut().take(c.len() - done) {
             if let Some(p) = prev {
                 for (a, &b) in p.iter_mut().zip(x.iter()) {
-                    *a = middle(*a, b);
+                    *a = mix(*a, b);
                 }
             }
             prev = Some(x);
@@ -794,11 +817,25 @@ impl Node {
         Ok(Some(lower))
     }
 
-    /// The part's halves, not yet judged.
-    fn cut(self) -> [Self; 2] {
-        let m = middle(self.ends.0, self.ends.1);
-        let (sa, sb) = halves(&self.surface);
-        let (ua, ub) = match self.uv.as_deref().map(halves) {
+    /// The part cut in two, not yet judged: at the edge's knot nearest the middle where
+    /// there is one inside, else at the middle. A part smaller than the spans beside a knot
+    /// is no nearer one polynomial for being halved, and is one on each side of the knot.
+    fn cut(self, curve: &Curve) -> [Self; 2] {
+        let (a, b) = self.ends;
+        match knot_between(curve, self.ends) {
+            Some(k) => {
+                let k = Ivl::from(k);
+                let (x, y) = ((b - k) / (b - a), (k - a) / (b - a));
+                self.cut_at(k, &|p, q| p * x + q * y)
+            }
+            None => self.cut_at(middle(a, b), &middle),
+        }
+    }
+
+    /// The part cut at `m`, where the value between two is their `mix`.
+    fn cut_at(self, m: Ivl, mix: &impl Fn(Ivl, Ivl) -> Ivl) -> [Self; 2] {
+        let (sa, sb) = parted(&self.surface, mix);
+        let (ua, ub) = match self.uv.as_deref().map(|uv| parted(uv, mix)) {
             Some((a, b)) => (Some(a), Some(b)),
             None => (None, None),
         };
@@ -972,7 +1009,7 @@ impl PcurveOnCells<'_> {
             stop.check().map_err(|_| (now, Short::Stopped))?;
             budget.charge(1).map_err(|e| (now, Short::Exhausted(e)))?;
             let was = node.upper;
-            for mut half in node.cut() {
+            for mut half in node.cut(self.0.curve) {
                 match half.judge(self.0.curve, pad) {
                     Ok(None) => {}
                     Ok(Some(lower)) => {
