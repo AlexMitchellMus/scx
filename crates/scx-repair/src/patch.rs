@@ -56,8 +56,8 @@
 
 mod tangency;
 
-use std::borrow::Cow;
 use scx_brep::op::PlainCx;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{Cx, Done, Outcome, Report, Skipped};

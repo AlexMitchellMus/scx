@@ -217,6 +217,7 @@ impl fmt::Display for TaperError {
                 f.write_str("the offset's plan and its joints disagree in count")
             }
             Self::Full(e) => write!(f, "{e}"),
+            Self::Stopped(_) => write!(f, "the construction was stopped"),
         }
     }
 }
