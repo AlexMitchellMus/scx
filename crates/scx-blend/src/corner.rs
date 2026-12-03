@@ -1434,7 +1434,7 @@ pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
         .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
 }
 
-fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
+pub(crate) fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
     planned_of(plan, e).map(crate::Planned::bend)
 }
 

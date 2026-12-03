@@ -33,8 +33,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
+use crate::face::{EVAL_ROUNDINGS, POINT_ROUNDINGS, Terms};
 use crate::integrand::{FIRST_MONOMIAL, MONOMIALS, Set};
 use crate::kronrod::{Fail, MAX_COMPONENTS};
+use crate::rounding::gamma;
 
 /// A use's edge, for the strip along it.
 #[derive(Clone, Copy)]
@@ -46,6 +48,60 @@ pub(crate) struct Strip<'a> {
     /// The vertex the use starts at, and the one it ends at, in the loop's direction.
     pub(crate) start: Point3,
     pub(crate) end: Point3,
+    /// What the edge's point is summed from, per axis ([`EdgeTerms`]).
+    pub(crate) terms: EdgeTerms,
+}
+
+/// What a 3-D edge curve's point is summed from: per axis the terms' size and `gamma` of
+/// their roundings. Its point rounds at that size however close it runs to the face's
+/// image, so the strip between them, a few roundings wide where the two are close, is
+/// noise at that size and halving cannot resolve it (88 `PF99`).
+#[derive(Clone, Copy)]
+pub(crate) struct EdgeTerms {
+    size: Vec3,
+    rounds: f64,
+}
+
+impl EdgeTerms {
+    /// A NURBS curve: a convex combination of its control points, the largest per axis,
+    /// with its de Boor steps' roundings (two products and a sum each) and a rational
+    /// one's division, as a net's ([`Terms`]). A conic: its centre plus its largest
+    /// semi-axis, with a curved analytic surface's point roundings. A line or an open
+    /// conic: the point's own size.
+    pub(crate) fn of(curve: &Curve) -> Self {
+        let curved = |o: Point3, r: f64| Self {
+            size: Vec3::new(o.x.abs() + r, o.y.abs() + r, o.z.abs() + r),
+            rounds: gamma(POINT_ROUNDINGS),
+        };
+        match curve {
+            Curve::Nurbs(c) => {
+                let size = c
+                    .points()
+                    .iter()
+                    .fold(Vec3::new(0.0, 0.0, 0.0), |m: Vec3, p| {
+                        let [x, y, z]: [f64; 3] = *p;
+                        Vec3::new(m.x.max(x.abs()), m.y.max(y.abs()), m.z.max(z.abs()))
+                    });
+                let rounds = u32::try_from(3 * c.degree() + 4).unwrap_or(u32::MAX);
+                Self {
+                    size,
+                    rounds: gamma(rounds),
+                }
+            }
+            Curve::Circle(c) => curved(c.frame().origin(), c.radius().mm()),
+            Curve::Ellipse(e) => curved(e.frame().origin(), e.semi_x().mm().max(e.semi_y().mm())),
+            _ => Self {
+                size: Vec3::new(0.0, 0.0, 0.0),
+                rounds: gamma(POINT_ROUNDINGS),
+            },
+        }
+    }
+
+    /// Per axis, the rounding of the point `e`.
+    fn rounding(self, e: Point3) -> Vec3 {
+        let s = self.size;
+        Vec3::new(s.x.max(e.x.abs()), s.y.max(e.y.abs()), s.z.max(e.z.abs())) * self.rounds
+    }
 }
 
 /// The 3-point Gauss rule's nodes and weights on `[-1, 1]`.
@@ -78,10 +134,57 @@ fn ruled(set: Set, a: Vec3, da: Vec3, c: Vec3, dc: Vec3, weight: f64, out: &mut 
     }
 }
 
+/// The rounding of [`ruled`]'s value, into `out`, its rails' points each off by up to `d`
+/// per axis (both together): each node's point by up to `d`, and the ruling `c - a` by up
+/// to `d`, carried through the area vector `X_t x X_w` with the cross product's own, moved
+/// through each component ([`Set::rounding`]). Where the rails run a few roundings apart
+/// the ruling is mostly rounding, and so is the value.
+fn ruled_rounding(
+    set: Set,
+    (a, da): (Vec3, Vec3),
+    (c, dc): (Vec3, Vec3),
+    d: Vec3,
+    out: &mut [f64],
+) {
+    let len = set.len();
+    let ab = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+    let xw = c - a;
+    let b = ab(xw);
+    let g2 = gamma(2);
+    for (node, wg) in GAUSS3 {
+        let w = 0.5 + 0.5 * node;
+        let x = a * (1.0 - w) + c * w;
+        let xt = da * (1.0 - w) + dc * w;
+        let t = ab(xt);
+        let dn = Vec3::new(
+            t.y * d.z + t.z * d.y + g2 * (t.y * b.z + t.z * b.y),
+            t.z * d.x + t.x * d.z + g2 * (t.z * b.x + t.x * b.z),
+            t.x * d.y + t.y * d.x + g2 * (t.x * b.y + t.y * b.x),
+        );
+        let mut at = [0.0; MAX_COMPONENTS];
+        let mut along = [0.0; MAX_COMPONENTS];
+        set.rounding(
+            (x, xt.cross(xw)),
+            (d, dn),
+            Vec3::new(0.0, 0.0, 0.0),
+            gamma(EVAL_ROUNDINGS),
+            at.get_mut(..len).unwrap_or_default(),
+            along.get_mut(..len).unwrap_or_default(),
+        );
+        for (o, r) in out.iter_mut().zip(&at).take(len).skip(set.volume_start()) {
+            *o += 0.5 * wg * r;
+        }
+    }
+}
+
 /// The strip's integrand at `t`, into `out`: minus the flux through the ruled patch from the
 /// face's image at `uv` to the edge at `t`, taken along the loop (`duv` the pcurve's
 /// derivative and `sign` the use's, in the loop's direction). Minus, because the patch lies
 /// beyond the face's boundary, on the side its normal does not point to.
+///
+/// With `rounding` (the surface's [`Terms`] and the bounds' slice), also the value's
+/// rounding from the two points' ([`ruled_rounding`]) and the reference's subtraction.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn strip_at(
     set: Set,
     surface: &Surface,
@@ -91,6 +194,7 @@ pub(crate) fn strip_at(
     (uv, duv): (Point2, Vec2),
     t: f64,
     out: &mut [f64],
+    rounding: Option<(Terms, &mut [f64])>,
 ) -> Result<(), Fail> {
     let j = surface.jet::<1>(uv, [Approach::Above; 2]);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
@@ -100,15 +204,14 @@ pub(crate) fn strip_at(
     let [de] = e.d;
     let (p, dp) = (j.point() - reference, su * duv.x + sv * duv.y);
     let origin = Point3::new(0.0, 0.0, 0.0);
-    ruled(
-        set,
-        p,
-        dp,
-        (e.point - origin) - reference,
-        de * sign,
-        -1.0,
-        out,
-    );
+    let c = (e.point - origin) - reference;
+    ruled(set, p, dp, c, de * sign, -1.0, out);
+    if let Some((terms, r)) = rounding {
+        let ab = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+        let (at, _) = terms.rounding(j.point(), su, sv);
+        let d = at + strip.terms.rounding(e.point) + (ab(p) + ab(c)) * gamma(1);
+        ruled_rounding(set, (p, dp), (c, de * sign), d, r);
+    }
     Ok(())
 }
 

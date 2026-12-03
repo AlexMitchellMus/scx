@@ -16,14 +16,16 @@
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, OnSurface, UseGeom, UseProof};
 use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why};
-use scx_curve::{Curve, Line};
-use scx_num::budget::Stop;
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::Aim;
 use scx_testkit::bodies::{Kind, generate, loose};
 
 fn finish(d: Draft) -> Brep {
@@ -530,4 +532,125 @@ fn the_same_body_gives_the_same_findings() {
     }
     let (b, _, _) = off_face(2, 10.0 * ACC, Some(ACC));
     assert_eq!(found(&b, Scope::Full), found(&b, Scope::Full));
+}
+
+/// Each face of `kind`'s body rewritten by the proving writer, as an importer writes it
+/// (`PF107`): every edge proved near its faces' surfaces, then each face's pcurves written
+/// with those proofs. The draft, and what the writer proved.
+fn written_with_proofs(k: Kind) -> (Draft, Vec<UseProof>) {
+    let mut d = kind(k, 0, 1).into_draft();
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut budget = Budget::new(u64::MAX / 4);
+    let mut proofs = Vec::new();
+    let faces: Vec<FaceId> = d.faces().map(|f| f.id()).collect();
+    for f in faces {
+        let rec = d.face_mut(f).unwrap().clone();
+        let loops: Vec<Vec<_>> = rec
+            .loops
+            .iter()
+            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+            .collect();
+        let mut near = Vec::new();
+        for &(e, _) in loops.iter().flatten() {
+            if let Some(EdgeShape::Curve { curve, interval }) = d.edge(e).unwrap().shape() {
+                let aim = Aim::Against(doc.resolution().zone().mm());
+                let (_, p) =
+                    OnSurface::prove(e, curve, interval, &rec.surface, aim, &mut budget, &stop)
+                        .unwrap();
+                near.extend(p);
+            }
+        }
+        let w = d
+            .exact_loops_proved(&rec.surface, &loops, &near, &doc)
+            .unwrap();
+        d.face_mut(f).unwrap().loops = w.records;
+        proofs.extend(w.proofs);
+    }
+    (d, proofs)
+}
+
+fn run_proved(b: &Brep, proofs: &[UseProof], scope: Scope) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check_proved(b, proofs, &mut cx, scope).unwrap()
+}
+
+/// `PF107`: the writer's proofs decide the uses they were made for under the import scopes,
+/// for less work and the same (clean) findings; the full scope ignores them.
+#[test]
+fn a_writers_proofs_decide_its_own_uses() {
+    for k in [Kind::Block, Kind::Cylinder] {
+        let (d, proofs) = written_with_proofs(k);
+        assert!(!proofs.is_empty(), "{k:?}");
+        let b = finish(d);
+        for scope in [Scope::Import, Scope::Stitched] {
+            let (plain, proved) = (found(&b, scope), run_proved(&b, &proofs, scope));
+            assert!(plain.is_clean() && proved.is_clean(), "{k:?} {scope:?}");
+            assert!(
+                proved.spent.work < plain.spent.work,
+                "{k:?} {scope:?}: {} {}",
+                proved.spent.work,
+                plain.spent.work
+            );
+        }
+        let full = run_proved(&b, &proofs, Scope::Full);
+        assert_eq!(full.spent.work, found(&b, Scope::Full).spent.work, "{k:?}");
+    }
+}
+
+/// `PF107`: a pcurve that is not the one the writer proved (here a block's use with a bump
+/// off its edge, as a file could give it) is proved in full and refused, with
+/// the writer's proofs of the body's other uses at hand.
+#[test]
+fn a_pcurve_the_writer_did_not_prove_is_still_refused() {
+    let (mut d, proofs) = written_with_proofs(Kind::Block);
+    let f = d.faces().next().unwrap().id();
+    let u = &mut d.face_mut(f).unwrap().loops[0].uses[0];
+    let UseGeom::Pcurve {
+        curve: Curve2::Line(l),
+        interval,
+    } = &u.geom
+    else {
+        panic!("a block's use is a line");
+    };
+    // On the line but for a narrow bump `off` aside near its start, between the points
+    // `finish` samples: a polyline whose spans keep the line's parameter.
+    let off = 10.0 * Document::default().resolution().zone().mm();
+    let (a, b) = (interval.min(), interval.max());
+    let h = (b - a) / 256.0;
+    let dir = l.direction();
+    let side = Vec2::new(-dir.y, dir.x) * off;
+    let at = [a, a + h, a + 2.0 * h, a + 3.0 * h, b];
+    let pts = at
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| l.point(t) + if i == 2 { side } else { Vec2::new(0.0, 0.0) })
+        .map(|p| [p.x, p.y])
+        .collect();
+    let mut knots = vec![a];
+    knots.extend(at);
+    knots.push(b);
+    let knots = KnotVector::new(1, knots).unwrap();
+    let bumped = NurbsCurve::<2>::new(knots, pts, None).unwrap();
+    u.geom = UseGeom::Pcurve {
+        curve: Curve2::Nurbs(Arc::new(bumped)),
+        interval: *interval,
+    };
+    let edge = u.edge;
+    let b = finish(d);
+    for scope in [Scope::Import, Scope::Stitched] {
+        let (plain, proved) = (found(&b, scope), run_proved(&b, &proofs, scope));
+        assert_eq!(proved.list, plain.list, "{scope:?}");
+        assert!(
+            proved
+                .list
+                .iter()
+                .any(|x| matches!(x, Finding::PcurveOffEdge { edge: e, .. } if *e == edge)),
+            "{scope:?}: {:?}",
+            proved.list
+        );
+    }
 }

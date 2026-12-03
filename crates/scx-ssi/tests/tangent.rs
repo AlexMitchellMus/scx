@@ -17,13 +17,14 @@ use std::sync::Arc;
 
 use common::{Side, cylinder, frame, p, plane_side, sphere, torus, v};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_ssi::analytic::Contact;
-use scx_ssi::general::{Branch, Ends, Traced};
+use scx_ssi::general::{Branch, Ends, NodeKind, Traced};
 use scx_ssi::{Answer, SsiError, intersect};
 use scx_surface::Surface;
 
@@ -223,6 +224,65 @@ fn torus_is_tangent_to_a_plane_along_a_circle() {
         // The chords of a circle are short of it by at most their sag over the radius.
         assert!((total - 6.0 * PI).abs() <= 1e-4, "{f}: length {total}");
     });
+}
+
+/// A ring swept along an arc whose start is at the ring's centre (case 3897): the torus R 3,
+/// r 2.5 over its first eighth turn, and the cylinder r 2.5 under its start, below the plane
+/// z = 0. They touch along the start circle, the rim of both extents. Past the rim the torus
+/// crosses the cylinder's surface, at z > 0, where the cylinder's extent is not: that crossing
+/// is no part of the answer, and the circle is answered whole as tangent branches (cut at
+/// the cylinder's seam).
+#[test]
+fn a_torus_touches_a_cylinder_along_their_common_rim() {
+    let t = torus(
+        frame(p(3.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(-1.0, 0.0, 0.0)),
+        3.0,
+        2.5,
+        Sense::Forward,
+        [0.0, PI / 8.0],
+        [0.0, TAU],
+    );
+    let c = cylinder(
+        common::world(),
+        2.5,
+        Sense::Forward,
+        [0.0, TAU],
+        [-0.4, 0.0],
+    );
+    each("rim", &t, &c, |f, tr| {
+        assert!(
+            !tr.branches.is_empty() && tr.nodes.iter().all(|n| n.kind == NodeKind::Seam),
+            "{f}: {tr:?}"
+        );
+        let mut total = 0.0;
+        for b in &tr.branches {
+            on_truth(f, b, |q| hypot(hypot(q.x, q.y) - 2.5, q.z));
+            total += length(b);
+        }
+        assert!((total - 5.0 * PI).abs() <= 1e-4, "{f}: length {total}");
+    });
+    // A half-circle branch's chord runs along the common normal at its ends, so the
+    // refit halves it rather than refusing (row PT13g).
+    let (tn, cn) = (nurbs(&t), nurbs(&c));
+    for f in forms(&t, &tn, &c, &cn) {
+        let Ok(Answer::Traced(tr)) = ask(&f).0 else {
+            panic!("{}: not traced", f.0)
+        };
+        for b in &tr.branches {
+            let out = scx_ssi::general::refit(
+                &b.curve,
+                &b.pcurves,
+                [f.1.0, f.2.0],
+                TOL,
+                &mut Budget::new(2_000_000),
+                &Stop::new(),
+            );
+            let Ok(Some((_, _, taken))) = out else {
+                panic!("{}: refit {out:?}", f.0)
+            };
+            assert_eq!(taken.owed, Owed::TangentContact, "{}", f.0);
+        }
+    }
 }
 
 /// Two equal cylinders with crossing axes meet in two ellipses through two nodes, and the

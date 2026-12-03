@@ -920,6 +920,18 @@ fn run(
             .at_wedge(e, reading.faces, m.wedge.unwrap_or(theta), section)
             .map_err(size_err)?,
     };
+    // a round's setbacks only seed its first station; where the chain's wedge (a chamfer's
+    // measure, row BL54a) is not the link's own, the feet at its own wedge seed it again
+    // should the first seeds not solve (`march_run`)
+    let own_nears = match (section, law, true_feet, m.wedge) {
+        (Section::Circle, None, None, Some(wedge)) if cusp.is_none() && wedge != theta => asked
+            .at_wedge(e, reading.faces, theta, section)
+            .ok()
+            .map(|own| {
+                [(b0, own.setbacks[0]), (b1, own.setbacks[1])].map(|(w, d)| reading.p + w * d)
+            }),
+        _ => None,
+    };
     let [mut r_hi, mut d_hi] = [at.offsets, at.setbacks].map(|x| x[0].max(x[1]));
     if let Some(l) = law {
         let top = law_top(l, e, [ta, tb], theta)?;
@@ -1108,6 +1120,7 @@ fn run(
             &reading,
             tm,
             seeds,
+            own_nears,
             [lims, [reach, 0.0]],
             joins,
             size,
@@ -1171,13 +1184,15 @@ fn run(
 }
 
 /// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
-/// joins), its first feet within `reach` of the edge, and the run it traces.
+/// joins), its first feet within `reach` of the edge, and the run it traces. The first
+/// station is seeded at `seeds`, else at the feet of the points `again` where given.
 #[allow(clippy::too_many_arguments)]
 fn march_run(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
+    again: Option<[Point3; 2]>,
     [lims, [reach, _]]: [[f64; 2]; 2],
     joins: [Option<VertexId>; 2],
     size: DefSize,
@@ -1190,10 +1205,24 @@ fn march_run(
     let [s0, s1] = tracer.blend.supports();
     // the first station, on the seeded root, inside both faces
     budget.charge(1)?;
-    let first = tracer
-        .blend
-        .station_from(tm, seeds)
-        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    let first = match tracer.blend.station_from(tm, seeds) {
+        Ok(first) => first,
+        Err(cause) => {
+            let refused = TraceError::Station { edge: e, cause };
+            let Some(nears) = again else {
+                return Err(refused);
+            };
+            let mut seeds = seeds;
+            for ((s, near), slot) in tracer.blend.supports().iter().zip(nears).zip(&mut seeds) {
+                budget.charge(1)?;
+                match s.surface().invert(near, Some(*slot), None, budget, stop) {
+                    Ok(f) => *slot = f.foot().at,
+                    Err(_) => return Err(refused),
+                }
+            }
+            tracer.blend.station_from(tm, seeds).map_err(|_| refused)?
+        }
+    };
     for (k, face) in reading.faces.iter().enumerate() {
         let surface = tracer.face(k)?.surface();
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
@@ -2168,8 +2197,6 @@ impl Tracer<'_> {
         a <= t && t <= b
     }
 
-    /// The march from `k0` along `dir` to `limit`, or until both rails have left their
-    /// faces.
     /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
     /// `err`, the leg closed: a straight piece from `cur` to the vertex's feet, certified
     /// backward ([`Blend::tangent_close`]). `err` where that end does not vanish or the piece
@@ -2183,8 +2210,28 @@ impl Tracer<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
+        match self.closing(cur, dir, budget, stop)? {
+            Some((t_end, c)) => {
+                leg.reached = t_end;
+                leg.close = Some(c);
+                Ok(leg)
+            }
+            None => Err(err),
+        }
+    }
+
+    /// The closing piece from `cur` to the vanishing end along `dir`, with the end's
+    /// parameter: `None` where that end does not vanish, a support does not take the
+    /// vertex's foot, or the piece is not certified ([`Blend::tangent_close`]).
+    fn closing(
+        &self,
+        cur: &RailKnot,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, TangentClose)>, TraceError> {
         let Some((t_end, _)) = self.vanish.get(usize::from(dir > 0.0)).copied().flatten() else {
-            return Err(err);
+            return Ok(None);
         };
         let p = self.blend.spine().point(t_end);
         let x = cur.x();
@@ -2197,19 +2244,18 @@ impl Tracer<'_> {
             );
             match s.surface().invert(p, Some(seed), None, budget, stop) {
                 Ok(f) => *slot = f.foot().at,
-                Err(_) => return Err(err),
+                Err(_) => return Ok(None),
             }
         }
-        match self.blend.tangent_close(cur, t_end, end, self.tol) {
-            Ok(c) => {
-                leg.reached = t_end;
-                leg.close = Some(c);
-                Ok(leg)
-            }
-            Err(_) => Err(err),
-        }
+        Ok(self
+            .blend
+            .tangent_close(cur, t_end, end, self.tol)
+            .ok()
+            .map(|c| (t_end, c)))
     }
 
+    /// The march from `k0` along `dir` to `limit`, or until both rails have left their
+    /// faces.
     fn march(
         &self,
         k0: &RailKnot,
@@ -2326,6 +2372,16 @@ impl Tracer<'_> {
                 Err(err) => return self.close(&cur, dir, leg, err, budget, stop),
             };
             shorter = None;
+            // toward a vanishing end the system turns singular: a span whose certified
+            // bound passes the tolerance is not kept where the closing piece from the last
+            // knot is certified instead (research 80 `BL52d`)
+            if worst(&span) > here.tol
+                && let Some((t_end, c)) = self.closing(&cur, dir, budget, stop)?
+            {
+                leg.reached = t_end;
+                leg.close = Some(c);
+                return Ok(leg);
+            }
             if here.folds(&knot) {
                 return Err(TraceError::Folds {
                     edge: here.edge,

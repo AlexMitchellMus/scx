@@ -7,6 +7,7 @@
 mod build;
 mod error;
 mod flat;
+mod free;
 mod guide;
 mod hull;
 mod nurbs;

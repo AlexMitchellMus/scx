@@ -1413,6 +1413,24 @@ fn blend_once(
             }
         }
     }
+    // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
+    // routed path refuses, built in two passes, the convex round first; where it does not
+    // build, the refusal stands
+    let cusps = crate::rollover::cusp::cusps(
+        body,
+        &plan,
+        asks,
+        &routes,
+        tolerance.mm(),
+        &mut budget,
+        cx.stop,
+    )?;
+    if !cusps.is_empty()
+        && let Some(rolled) =
+            crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)?
+    {
+        return Ok(rolled);
+    }
     if !routes
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -1586,7 +1604,7 @@ fn blend_once(
 
 /// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
 /// (04 §1, 12-01), naming its owed proof and so the pin method it was built by.
-fn reported(body: &Brep, work: u64) -> Report<NoItems> {
+pub(crate) fn reported(body: &Brep, work: u64) -> Report<NoItems> {
     Report::new(sampled_warnings(body), Vec::new(), Vec::new(), work)
 }
 

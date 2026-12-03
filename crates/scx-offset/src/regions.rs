@@ -649,7 +649,7 @@ fn traced(
 
 /// `made` written over `body`'s records (every old record removed), each new face derived
 /// from its origins, so the changes are the lineage; `None` when a record does not copy.
-fn transplant(
+pub(crate) fn transplant(
     body: &Brep,
     made: &Brep,
     origins: &[(FaceId, Vec<Origin>)],
