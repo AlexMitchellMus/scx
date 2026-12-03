@@ -178,6 +178,46 @@ fn closes_an_equal_tee_at_its_tangent_point() {
     }
 }
 
+/// The net's last knot is the end its closing piece was given, also where stepping there from
+/// the piece's other end rounds off it: the run is the net's own.
+#[test]
+fn a_closed_net_ends_at_the_end_it_was_given() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::NetFit;
+
+    let tee = &TEES[0];
+    let b = tee.blend();
+    let cyls = tee.cylinders();
+    let (t0, end) = (1e-3_f64, -1.743_152_798_421_049_5e-32_f64);
+    assert_ne!((t0 + (end - t0)).to_bits(), end.to_bits());
+    let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+    let k = b.rail_knot(&s).unwrap();
+    let close = b
+        .tangent_close(&k, end, tee.uv(&cyls, tee.centre(0.0)), 1e-6)
+        .unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let net = b
+        .to_nurbs(
+            Extent1d::new(t0, 0.1).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+    let n = net.closed(&[close]).unwrap();
+    assert_eq!(n.along().min().to_bits(), end.to_bits());
+    assert_eq!(n.net().domain().x_interval().min().to_bits(), end.to_bits());
+    // a trim from the closed end keeps its spans: there is nothing between it and the net
+    let half = n
+        .edited(Extent1d::new(end, 0.05).unwrap(), &mut budget, &stop)
+        .unwrap();
+    assert_eq!(half.spans()[0], n.spans()[0]);
+    assert!(half.spans().len() <= n.spans().len());
+}
+
 /// An end that is not where the supports touch leaves a gap no cell closes: the piece from
 /// near the tangent point to a station's feet well along the edge is refused by name.
 #[test]

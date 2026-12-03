@@ -11487,3 +11487,38 @@ site gives. It never reads the generated block in 05.
 sites a case went through; a module a macro declares; and a method that only compares
 (`kinds.contains(&Owed::X)`) would be listed as a site. An application function's name is checked
 for its form only, as 88-data does not cover the application.
+
+## PF729a as built (12-03)
+
+Builder PF729, branch `pf729a`. The run-end fault found while PF729 compared read-back nets, on its own.
+
+**The fault.** `BlendNet::closed` steps a closing piece's `CLOSE_SPANS` knots from its start with `t0 + s * (t1 - t0)`. At `s = 1` the sum can round off `t1`. `cov-junction-tee-equal-round#3` f5 runs from -1.743e-32 and its net's first knot was 0.0. The net and its run then differed by a rounding: a trim there fitted a span between the two and failed.
+
+**The fix** (`scx-surface` `blend/net.rs`).
+- `closed`: the last knot is the piece's end to the bit. Each knot is strictly beyond the one before, or the piece is refused (`NetError::Refused`).
+- `build`, where every net is made: the run's ends equal the first and last knots, or the net is refused by name (`NetError::Ends`, `blend_net_ends`). The run then takes its ends from the knots, which settles only a zero's sign. Two comparisons a net.
+
+**Other places that put knots on a run, read and left.**
+- `divide`, `bisect`: the ends are kept, and a cut is strictly inside or not made.
+- `cuts`: the ends are exact. A spine's knot can lie a rounding from an end, and a span must not cross it, so that span stays (PF766). One net in the two corpora has one: `4143-fillet-notch-rim-on-bspline-ramp#3`. The check does not refuse it, and the row still lands `geom_rib_trace`.
+- `edited` and its `fresh`, `nurbs`, `nurbs_across`: the ends are the run's, the region's and the joints' own values.
+- `rail_curve`, `rail_curve_closed`: the spans' own ends; the sum in thirds places control points only.
+- `closing_net`, `tangent_close`: the piece's ends are passed as they are.
+- `rib_march.rs` `close`, `exact.rs` `linear`, `size.rs`, `corner.rs`, `mixed/round.rs`, `seam_pieces.rs`, `crease_trim.rs`, `runout.rs`: the same sum places a sample point, a root scan or a length bound, never a knot of a run.
+
+**What moves.** 302 nets are built in the fillets corpus and 111 in blend_replay. Nine closing pieces; one end knot moves, the one above. Only that face's net changes (its hash, and that of its proofs). Two trims of it that failed now give nets. No other face, proof or trim differs, and no row of `fillets_count.txt` or `blend_replay_count.txt` moves.
+
+**Read errors.** Five bodies before and five after, the same ones: `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`, `cov-junction-tee-equal-round#3`, `report-peg-front-and-concave-rounds-together-r2#5` and `-r5#5`, `report-peg-step-front-and-concave-rounds-together-r2#5`. All are `Station(Undecided)` from building the net again over a closed end where the blend has no section. PF729 stores the net and clears them.
+
+**Tests.** `a_closed_net_ends_at_the_end_it_was_given` (`close/tests.rs`), `a_run_off_the_nets_end_knots_is_refused` (`net/tests.rs`).
+
+**Cost** (instructions, one core, best of 3, main 25a7127be against the branch with it merged; the later main merged in touches neither `scx-surface` nor `scx-blend`).
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| mesh | 101.93G | 101.94G | +0.00% |
+| slice | 166.20G | 166.18G | -0.01% |
+| blend_replay | 660.06G | 659.82G | -0.04% |
+| fillets | 1841.12G | 1840.47G | -0.04% |
+
+**Checks.** On the branch with main 25a7127be merged: fmt; clippy `scx-surface`, `scx-blend` `--all-targets`; nextest scx-surface, scx-blend, scx-record (1299 passed, 19 skipped); the four difftest groups above; xtask lint. Sampled: none added. Solidcore bugs: none.
