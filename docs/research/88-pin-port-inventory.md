@@ -9308,6 +9308,93 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
 
+## R10K5/R10K6 as built (12-03)
+
+Ports the NURBS surface constructions from curves (R10K5) and the sweep frames along a NURBS trajectory (R10K6). Neither had an scx counterpart.
+
+**What scx does.**
+- `NurbsSurface::swung(profile, trajectory, scale)`, `NurbsSurface::translational(section, trajectory)` and `NurbsSurface::derivative_strip(curve, field, boundary)` (`scx-nurbs-surface/src/sweeps.rs`): exact net arithmetic, typed `SweepError`. The swung surface takes the profile in `[x, z]` and the trajectory in `[x, y]` as plane curves, so no coordinate is read and ignored.
+- `scx_nurbs::fit::{hermite_knots, interpolate_tangents}`: interpolation with a derivative at every point (the pin's `knots_derivs`, `interp_first_derivs_and_knots`); `FitError::HermiteDegree` for degrees other than 2 and 3.
+- `scx_nurbs_surface::{interpolate_rows_tangents, skin_tangents}`: the same across a surface's rows, homogeneous when rational.
+- `scx_surface::frames::curve_frames(trajectory, normal, at, res)`: the carried normal along a NURBS trajectory by double reflection, closed per #18117 (the closing angle spread in proportion to the parameter). `frame_rate(trajectory, u, NormalSource)` is the frame's derivative for `Curve`, `Samples`, `Up` and `RotationMinimising` normals. `SweepMotion::cross_tangent_at` and `cross_tangent(section, motion)` give the cross-tangent row and curve. `reflect` and `frame_rotation` moved here from scx-paths, which now imports them.
+- `scx_surface::spine_skin::skin_along_spine(profiles, spine, at, how, res)`: the skin along a spine with `SpineDerivs::{None, Ends, All}` and optional `Align` placement. A placed skin is Sampled, owed `Owed::SpineFrame` (record tag 60).
+
+**Where scx differs from the pin (truth over pin).**
+- Frames are carried by double reflection (exact on circles and lines), not by the pin's projection normal. `projection_b_vectors` is replaced.
+- A trajectory closes only when the stations cover its domain, its ends meet within the zone, and its end tangents agree within `G1_TANGENTS`. The pin closes on coincident ends alone.
+- The cross-tangent curve is the section's exact affine image (weights kept), not a sampled refit, so no degree-sized sampling exists to overflow.
+- Subdivisions are capped at `MAX_SUBDIVISIONS` (2^12), refused as `SpineSkinError::Subdivisions`. Zero spine distance between profiles is `SpineSkinError::Spacing`, not a division by zero.
+- The pin's `Direction` and `make_compatible` flags are gone: the profiles are the `u` rows of a borrowed `CompatibleCurves`.
+
+**Ledger.** 14 rows ruled R10K5/6:
+- ported: `create_swung_srf`, `create_trans_sweep_srf`, `create_skin_spine`, `cross_boundary_derivs_vector_field`, `create_b_vectors`, `create_b_vectors_closing`, `closing_gap`, `rotation_rate_of_change`, `sweep_cross_tangent_crv`, `cross_tangent_row`, `interp_first_derivs_and_knots`, `knots_derivs`;
+- replaced: `projection_b_vectors`;
+- partial: `crv_fit::p3::interp_first_derivs` (the interpolation is ported, the pin's tangent rescaling is not).
+
+**Pin tests.**
+- Ported:
+  - `p3::sweeps` → `the_translational_sweep_is_the_sum_of_its_curves`
+  - `p1::vector_field_strip_left_and_top`, `vector_field_knot_mismatch` → `the_derivative_strip_is_the_curve_and_the_field`
+  - `p1::skin_spine_ends_straight` → `straight_profiles_up_a_straight_spine_skin_a_plane`
+  - `p1::absurd_subdivision_is_an_error` → `spine_skin::tests::refusals`
+  - `p4::rotation_rate_requires_neighbours` → `frames::curve::tests::refusals`
+  - `p4::the_upright_rate_is_the_frames_derivative` → the same name in `frames/curve/tests.rs`, on a closed cubic loop
+  - `crv_fit::p2::knot_vectors`, `absurd_degree_is_an_error` → `hermite_knots_are_the_pins`
+- Already covered:
+  - `p4::b_vectors_on_a_line_stay_constant` → `normals_on_a_line_stay_constant`
+  - `crv_fit::p1::first_derivs_cubic` → `a_derivative_at_every_point_is_met_on_any_data`
+- Not portable:
+  - `p4::absurd_cross_section_degree_is_an_error`: `KnotVector` refuses degrees past `MAX_DEGREE`, and `cross_tangent` does no degree-sized work.
+  - `crv_fit::p3::first_derivs_interpolates_points_and_rescales`: its rescaling half is not ported (row partial). The interpolation half is covered by `polynomials_with_a_derivative_at_every_point_come_back`.
+  - The goldens units `nlib_srf_adv_p1/p3/p4` and `nlib_crv_fit_p1/p2/p3` compare the pin to the C++ library.
+- Five gaps are logged in coord/test-gaps.md:
+  - no closed-trajectory pin test (#18117);
+  - cross tangent;
+  - `Curve` and RMF rates;
+  - skin modes beyond `Ends`;
+  - swung evaluation.
+
+**New tests.**
+- `sweeps_tests.rs`: cylinder, cone, plane and derivative strip against closed forms.
+- `frames/curve/tests.rs` (9):
+  - screw frames on a circle;
+  - a whole circle closes;
+  - an out-of-plane loop spreads its angle;
+  - normals on a line stay constant;
+  - refusals;
+  - up, curve and RMF rates against central differences;
+  - the cross tangent as an affine image.
+- `spine_skin/tests.rs` (4): a plane in every mode, a cylinder from rational rings, placed profiles on a circle spine, and refusals.
+- `fit/tests.rs`: Hermite interpolation reproduces polynomials and meets arbitrary data.
+
+**Fix found by the ported pin test.** `hermite_knots` sized its knot vector by `degree` before checking it, so an absurd degree aborted on allocation. It now refuses any degree but 2 or 3 with `HermiteDegree` first, as the pin's `absurd_degree_is_an_error` expects.
+
+**Cost** (instructions:u, best of 3, empty run subtracted; the pin's release test binary against an scx mirror of each ported test):
+
+| case | pin | scx | |
+|---|---:|---:|---|
+| `sweeps` | 35103 | 36792 | 1.05x |
+| `vector_field_strip` | 34956 | 30041 | 0.86x |
+| `knot_mismatch` (refused) | 26843 | 25755 | 0.96x |
+| `skin_spine_ends_straight` | 69735 | 89946 | 1.29x |
+| `absurd_subdivision` (refused) | 29726 | 29192 | 0.98x |
+| `rotation_rate_requires_neighbours` | 27067 | 26831 | 0.99x |
+| `b_vectors_on_a_line` | 28468 | 28761 | 1.01x |
+| `upright_rate` | 137971 | 94312 | 0.68x |
+
+Test binaries, main beside the branch (release, instructions:u, best of 3; the branch's lib tests include the new ones):
+
+| crate | binaries | main | branch | |
+|---|---:|---:|---:|---|
+| `scx-num`, `scx-nurbs` | 29 | 186977518823 | 186952033489 | 0.9999x |
+| `scx-nurbs-surface` | 7 | 343833032671 | 343833733537 | 1.0000x |
+| `scx-paths` | 5 | 330192869697 | 330189052834 | 1.0000x |
+| `scx-surface` | 46 | 1150087519097 | 1150055231826 | 1.0000x |
+
+The first row was counted before the branch was rebased, the others on the rebased tree against fc0691ab2. Four `scx-surface` binaries moved more than 0.2%: `blend_tp` +0.53%, `extend` +0.42%, `plane_patch_tp` +0.28%, `geodesic_offset` -1.06%. The first and last repeat over five runs. In `blend_tp` the samples moved among interval and series arithmetic the branch does not change, which looks like inlining shifting with the crate's new modules; that cause was not proven.
+
+**Checks.** on the tree merged with main: nextest on the six touched crates (all passed), the difftest groups `t_surface`, `t_nurbs_surface*`, `t_nurbs` and `sampled` (55 passed), clippy over the workspace with all targets, fmt, xtask lint, `pin-ledger --check` and the regenerated sampled ledger.
+
 ## PF48/PF49 as built (12-03)
 
 Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #23829, #24065, #24077 and #22459. PF49 is its intersect tolerance fixes #22458 and #24029.
