@@ -370,6 +370,88 @@ fn seeds_where_a_coordinate_turns_are_met() {
     }
 }
 
+/// The bilinear patch on four corners, `[u][v]`.
+fn bilinear(p: [[[f64; 3]; 2]; 2]) -> (Surface, Extent2d) {
+    let knots = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = scx_nurbs_surface::Net::new(2, 2, p.concat()).unwrap();
+    let s = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None).unwrap();
+    (Surface::Nurbs(Arc::new(s)), ex(0.0, 0.0, 1.0, 1.0))
+}
+
+/// The length of each branch of two patches at a coincidence of `1e-5`, in both orders.
+fn sliver_lengths(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [Vec<f64>; 2] {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    [(a, b), (b, a)].map(|(a, b)| {
+        let t = intersect(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc(1e-6),
+            res,
+            res.approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        polylines(&t)
+            .iter()
+            .map(|l| {
+                let (p, q) = (l[0], l[l.len() - 1]);
+                hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2])
+            })
+            .collect()
+    })
+}
+
+/// A branch shorter than the seeds' reach (four coincidences) and longer than the
+/// coincidence is found, whole, whether it runs between two edges of one patch or from an
+/// edge of one to an edge of the other; a shorter one is a point, and a corner only grazed
+/// gives no branch (N1f).
+#[test]
+fn a_sliver_longer_than_the_coincidence_is_a_branch() {
+    let floor = bilinear([
+        [[0.0, 0.0, 0.0], [0.0, 7.0, 0.0]],
+        [[5.0, 0.0, 0.0], [5.0, 7.0, 0.0]],
+    ]);
+    // A wall over the line `x + y = len / sqrt 2`, across the floor's corner.
+    let across = |len: f64| {
+        let s = len * core::f64::consts::FRAC_1_SQRT_2;
+        bilinear([
+            [[s + 2.0, -2.0, -1.0], [s + 2.0, -2.0, 1.5]],
+            [[s - 2.0, 2.0, -1.0], [s - 2.0, 2.0, 1.5]],
+        ])
+    };
+    // A wall askew over the floor's edge `x = 0`, ending `len` past it.
+    let past = |len: f64| {
+        bilinear([
+            [
+                [-4.0 * 0.8, 3.0 - 4.0 * 0.6, -1.0],
+                [-4.0 * 0.8, 3.0 - 4.0 * 0.6, 1.5],
+            ],
+            [
+                [len * 0.8, 3.0 + len * 0.6, -1.0],
+                [len * 0.8, 3.0 + len * 0.6, 1.5],
+            ],
+        ])
+    };
+    for len in [1.5e-5, 2.5e-5, 3.9e-5, 4.5e-5, 1e-3] {
+        for (what, wall) in [("across", across(len)), ("past", past(len))] {
+            for got in sliver_lengths(&floor, &wall) {
+                assert_eq!(got.len(), 1, "{what} {len}: {got:?}");
+                assert!((got[0] - len).abs() < 1e-9, "{what} {len}: {got:?}");
+            }
+        }
+    }
+    for len in [0.0, 4e-6, 9e-6] {
+        for (what, wall) in [("across", across(len)), ("past", past(len))] {
+            for got in sliver_lengths(&floor, &wall) {
+                assert!(got.is_empty(), "{what} {len}: {got:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn crossing_branches_meet_at_their_nodes() {
     // Steinmetz: two ellipses crossing at (0, +/- 1.5, 0): four arcs, each from node to node.
