@@ -10210,39 +10210,44 @@ The rolling-ball rows are the exact cone's closed form. A direct union of balls 
 
 **Idiom.** No new error type, setter or out-param, and no tolerance raised. The nets are certified, so there is no Owed tag.
 
-**Cost** (`instructions:u`, release, one pinned core, best of 3, the op alone). Main `633a421e5`, branch `862ec269c`; later commits are tests, docs and a merge of main. Only the first row is the pin's own surface; the other built rows set scx's cross-section round against the pin's rolling ball.
+**Cost** (`instructions:u`, release, one pinned core, best of 3, the op alone). Main `2447f4ae1`, branch `af6f08cd3`; the pin's figures were taken once. Rows marked rolling ball are the pin's own surface; the others set scx's cross-section round against the pin's rolling ball.
 
 | Case | Pin | Main | Branch | Ratio |
 |---|---|---|---|---|
-| block 4 to 0 (built) | 1434.0M | refused | 63.9M | 0.045 of pin |
-| wedge taper (built) | 5113.6M | refused | 2442.7M | 0.48 of pin |
-| B-spline (built) | 184.5M | refused | 68.0M | 0.37 of pin |
+| block 4 to 0, rolling ball (built) | 1434.0M | refused | 63.9M | 0.045 of pin |
+| [0,2], rolling ball (built) | 150.1M | refused | 61.8M | 0.41 of pin |
 | [0,2] (built) | 150.1M | refused | 67.5M | 0.45 of pin |
+| wedge taper (built) | 5113.6M | refused | 2478.4M | 0.48 of pin |
+| B-spline (built) | 184.5M | refused | 68.0M | 0.37 of pin |
 | [0,1,0] (built) | 664.1M | refused | 69.1M | 0.10 of pin |
-| two rounds (built) | 303.8M | refused | 134.9M | 0.44 of pin |
-| three rounds (built) | 477.6M | refused | 203.0M | 0.43 of pin |
-| [1,2], positive | 471.7M | 257.07M | 257.18M | 1.0004 of main |
-| [1,0,1], positive | | 427.80M | 427.97M | 1.0004 of main |
-| [1,2] on two edges, refused | | 123.61M | 123.69M | 1.0006 of main |
-| [1,2,1] rolling ball, refused | | 138312 | 138495 | 1.0013 of main |
-| zero beside some width, refused | | 103 | 1248 | |
-| Smooth, refused | | 81 | 126 | |
-| curved rolling ball with a zero end, refused | | 42 | 249 | |
-| [0,6,3] on two edges, refused | | 95 | 6110 | |
-| [0,3.2,9,0.5] on two edges, refused | | 112 | **156.3M** | |
-| wedge [9,13,0], refused | | 91 | **99.6M** | |
-| wedge [9,10.1,0], refused | | 107 | **132.7M** | |
+| two rounds (built) | 303.8M | refused | 137.2M | 0.45 of pin |
+| three rounds (built) | 477.6M | refused | 210.0M | 0.44 of pin |
+| [0,0,0,2] (built) | fails its check | refused | 134.8M | |
+| [1,2], positive | 471.7M | 257.10M | 257.20M | 1.0004 of main |
+| [1,0,1], positive | | 427.93M | 428.10M | 1.0004 of main |
+| [1,2] on two edges, refused | | 123.68M | 123.75M | 1.0006 of main |
+| [1,2,1] rolling ball, refused | | 138370 | 138369 | 1.0000 of main |
+| wedge [9,13,1], refused | | 2271.33M | 2271.58M | 1.0001 of main |
+| zero beside some width, refused | | 94 | 1229 | |
+| Smooth, refused | | 83 | 168 | |
+| curved rolling ball with a zero end, refused | | 97 | 249 | |
+| [0,6,3] on two edges, refused | | 94 | 6288 | |
+| [0,3.2,9,0.5] on two edges, refused | | 108 | **156.4M** | |
+| wedge [9,13,0], refused | | 121 | **99.6M** | |
+| wedge [9,10.1,0], refused | | 92 | **132.9M** | |
 
-**Bar missed.** Main refused every zero end in about 100 instructions, so any case that is still refused costs more here. Most are decided before a trace: `zero_ends` reads the asks, the vertices' edges and, for two rounds at one vertex, the directions their rails leave in (`cross_at`, line edges between planes). The three in bold are known only from the rails: they leave the vertex apart and cross later, or leave the end face near the tip. They cost about one round of their kind; the wedge's positive twin [9,13,1] is refused at 2271M on main and here.
+**Bar missed.** Main refused every zero end in about 100 instructions, so any case that is still refused costs more here. Most are decided before a trace: `zero_ends` reads the asks, the vertices' edges and, for two rounds at one vertex, the directions their rails leave in (`cross_at`, line edges between planes). The three in bold are known only from the rails: they leave the vertex apart and cross later, or leave the end face near the tip.
 
-Corpus (`case-cost.sh c85ab9d12 e33b41614`, 969 cases): no status change, no case above 1.005. Group totals (G): booleans 6496.21 to 6496.32, fillets 2804.57 to 2804.69, blend_replay 555.049 to 555.113. Test binaries of scx-surface, scx-check and scx-blend, the new and changed tests left out: 7568.114G to 7568.933G (1.0001). The largest rise is `nurbs_invert`, +0.41% (+0.14% in an earlier run of the same comparison); the largest fall is `horn`, -12%.
+Corpus (`case-cost.sh d1671b7c3 ffac50c12`, the main merged before the last one; 969 cases): no status change and no case over the script's thresholds. Group totals (G): booleans 6480.11 to 6480.01, fillets 2804.18 to 2804.24, blend_replay 555.140 to 555.163. The script's net ratios are above 1.005 for 104 small cases, at most 1.025, each by about 0.5M. It subtracts an empty run, and that run is 0.61M cheaper on the branch (82.41M to 81.80M; why is not traced). Three of them run again whole, six times a side: the worst built one 115.20M to 115.39M (+0.17%), two refused ones 110.73M to 110.67M and 106.84M to 106.66M.
+
+Test binaries of scx-surface, scx-check and scx-blend on the same two commits, the new and changed tests left out: 7581.686G on both (1.000000). The largest rise is +0.25% (`plane_patch_tp`, a 2.3M binary), the largest fall `horn`, -12%.
 
 **Pin tests.**
 - Ported in shape, not in surface: the wedge's `the_wedge_round_keeps_its_volume` and `collapsed_taper_mesh_stays_accurate_as_tolerance_decreases` (at the pin's four chords, closed and manifold too), in `a_taper_closing_to_a_point_rounds_the_wedge`. The law is the pin's taper written out, as scx has no `taper`, on the cross-section round: it is held to that round's 776.925, not to the pin's ball volume of 754.28, which needs the curved rolling-ball envelope.
 - Already covered: the four `law_pinches` cases, in `a_zero_inside_a_law_is_refused_by_name` and the zero-end tests.
 - Changed: `a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law` is now `a_zero_inside_a_law_is_refused_by_name`. Its two zero-end refusals are gone on purpose: those laws build, and are held to their closed forms.
 
-**Checks.** fmt; clippy on scx-surface, scx-check, scx-blend, scx-record and scx-difftest, all targets; nextest on the first four, 1376 passed; difftest `t_fillets` and `t_blend_replay`; xtask lint; pin-ledger `--check`.
+**Checks.** fmt; clippy on scx-surface, scx-check, scx-blend, scx-record and scx-difftest, all targets; nextest on the first four, 1379 passed; difftest `t_fillets` and `t_blend_replay`; xtask lint; pin-ledger `--check`.
 
 **Ledger.** Both `law_pinches` rows are ported.
 
