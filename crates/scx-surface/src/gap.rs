@@ -1515,6 +1515,9 @@ impl Field for PcurveField<'_> {
 /// parameter), to `aim`, one budget unit per point evaluated. It is also an upper bound on
 /// the edge's gap from the face the pcurve lies in.
 ///
+/// On a NURBS surface the gap is bounded in closed form over each of the pcurve's pieces
+/// (`compose`, `PF109`, `PF524`), and only what has no closed form is searched.
+///
 /// On a procedural surface that is not exactly its net (the pin's lift through an
 /// approximate or offset net), the gap is its net's widened by
 /// [`Procedural::bound`](crate::Procedural::bound) on both sides, which holds where the
@@ -1532,39 +1535,6 @@ pub fn pcurve_edge_gap(
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Bracket, GapError> {
-    edge_gap(surface, pcurve, curve, over, aim, budget, stop, false)
-}
-
-/// As [`pcurve_edge_gap`], for a fit's span being certified: on a NURBS surface the gap is
-/// bounded in closed form over each of the pcurve's pieces ([`compose`], `PF109`, `PF524`),
-/// and only what has no closed form is searched. Other callers keep the search alone.
-///
-/// # Errors
-///
-/// As [`pcurve_edge_gap`].
-pub fn fitted_pcurve_gap(
-    surface: &Surface,
-    pcurve: &Curve2,
-    curve: &Curve,
-    over: &Extent1d,
-    aim: Aim,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Bracket, GapError> {
-    edge_gap(surface, pcurve, curve, over, aim, budget, stop, true)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn edge_gap(
-    surface: &Surface,
-    pcurve: &Curve2,
-    curve: &Curve,
-    over: &Extent1d,
-    aim: Aim,
-    budget: &mut Budget,
-    stop: &Stop,
-    closed: bool,
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
@@ -1612,7 +1582,7 @@ fn edge_gap(
             kept: nurbs::kept_in(n, pcurve),
         };
         let cells = compose::PcurveOnCells(&field);
-        if closed && cells.composes() {
+        if cells.composes() {
             let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
             let found = cells
                 .gap(&cuts, aim, budget, stop)

@@ -21,11 +21,11 @@
 //!   the fit: the curve's knots of low continuity and, on a NURBS face, where the curve
 //!   crosses the face's knot lines of low continuity or its seam. Each piece is fitted on
 //!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`).
-//! - **The acceptance**: every span of every fit is certified by [`fitted_pcurve_gap`] (in
-//!   closed form on a NURBS face), the
-//!   distance in 3-D between the surface's point at the fit and the edge's point at the
-//!   same parameter, to the aim. A fit is returned only when every span is within it
-//!   ([`Ended::Within`]); otherwise [`PcurveFitError::Missed`] holds the last fit made.
+//! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`] (in
+//!   closed form on a NURBS face), the distance in 3-D between the surface's point at the
+//!   fit and the edge's point at the same parameter, to the aim. A fit is returned only when
+//!   every span is within it ([`Ended::Within`]); otherwise [`PcurveFitError::Missed`] holds
+//!   the last fit made.
 //!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
@@ -68,7 +68,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::common::Axes;
-use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, fitted_pcurve_gap};
+use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
 use crate::nurbs_invert::{invert, local_foot};
 use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
 use crate::{Surface, SurfaceError};
@@ -1421,8 +1421,7 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                 continue;
             };
             *slot =
-                match fitted_pcurve_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop)
-                {
+                match pcurve_edge_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop) {
                     Ok(b) => Certified {
                         bound: b.upper(),
                         lower: b.lower(),
