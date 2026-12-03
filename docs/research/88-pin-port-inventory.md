@@ -7108,3 +7108,38 @@ The seed's class is the same torus (equal to within ulps). The cost is the const
 
 **Open.**
 - The pin's other Nx2 bevels (more than two other edges, or rounds of unequal size meeting across them) are still `ViaSetback(Crowded)`; none is in the corpus.
+
+## PF18 as built (12-02)
+
+Branch `pf18` (on main 5d64fcb4). Scope: the eight offset, shell and draft fixes of PM1-4-c (research 80; row in the pin-fix list), each checked against a closed form. All the scenarios are in `crates/scx-offset/tests/pin_move_pm1_4c.rs` (scx-local cannot depend on scx-blend, so the rounded cases live in scx-offset).
+
+**Built (#17650).** A box with four posts whose tops are rounded three quarters of the way round shells, and deleting those rounds leaves flat-topped posts. Two scx steps refused or stalled where the pin builds:
+- `scx-local` delete: four runs closing to an edge (`meet_edge`) took the arc of the meeting circle nearest the junctions' centroid. When the deleted strip turns more than half way round, that centroid lies off the short arc's middle, so the wrong arc was built and the post's loops wound wrong. The arc is now the one nearest the middle of the run's own gap edge (`edge_middle`); the centroid is no longer computed.
+- `scx-offset` shell: `direct` refused any body whose offset removed a face, so a shell whose rounds were carried (`blends::follow`: taken off, the rest moved, made again) fell to `by_boolean`, which did not finish in ten minutes on this body. A face whose surface is a blend and was not split now counts as kept; `gate` still checks the result.
+
+**Already right in scx.**
+- #23577 (half torus, flat face moved across its tube seam): passes. The pin's net-blowup half does not apply: `reach` is a Chebyshev-centre LP with no box wrapping.
+- #23384 (sphere patch across its seam thickens): passes on a uv-box patch, to the closed form `ω(r1³ − r0³)/3`. The pin's fix, a trial copy in `topological_edges` and `merge_sheet_side_walls` to undo SMLib's in-place expansion, has no scx counterpart: scx reads `&Brep`. The Boolean-cut patch is ignored (scx-boolean Intersect gives an empty body).
+
+**Open** (each an ignored test with its reason):
+- #23122 (pad corner on a face's edge, pad corner on a peg's rim, hole by a face's edge): scx-boolean cannot build the inputs (Defect Trace, NearWithoutBoundary, Unsupported NonManifold). These are boolean rows, not shell rows.
+- #23446 (cone top moved past a hole's reach): Unsupported TopologyChanges; a topology change on curved faces is the pin's `crossing_loops`, a large port.
+- #23246 (cylinder under a turned pad touching its rim drafts): the sunk input is a boolean Defect Trace; unsunk, the draft refuses GapDoesNotClose (`complete_cylinder_boundary`).
+- #23104 (a spline extrusion's side drafts): NotAnalytic; a feature port of the pin's `wall_of` / `drafted_extrusion`.
+- #22794 has no scx counterpart (no scx-features crate); it becomes a feature row.
+
+**Tests.** Four new tests pass: posts shelled 0.5 and 1 to the closed form (Solid, 35 faces); one and all four rounds deleted to `whole + (4−k)·rounded + k·750π`; the uv-box sphere patch across and off its seam, at two radii, out and both sides; the half torus. Seven are ignored as above. Every scx-local and scx-offset test passes. No test was removed. No tolerance was changed.
+
+**Cost** (`perf stat -e instructions:u`, one pinned core, best of 3; before is main's build, after is this branch):
+
+| run | before | after | change |
+|---|---|---|---|
+| difftest offset_replay | 138.8135 G | 138.8133 G | 0.000% |
+| difftest t_local | 0.0959 G | 0.0959 G | noise |
+| difftest t_taper | 0.3515 G | 0.3512 G | noise |
+| scx-local delete / delete_gaps / delete_reach / draft | 1.1051 / 0.5368 / 0.3512 / 6.6822 G | 1.1051 / 0.5368 / 0.3512 / 6.6821 G | −0.005% at most |
+| scx-offset offset_shell / offset_blends / shell_seam / draft_rounded_rim | 5.5649 / 6.7282 / 14.4228 / 0.6372 G | 5.5646 / 6.7282 / 14.4228 / 0.6372 G | −0.005% at most |
+
+No refused case costs more. The new built cases have no pin corpus case, so there is no pin op to compare: the posts test (input, two shells, two volumes) costs 2,710 G (158 s), and the rounds-deleted test 359 G. Main refused the delete and stalled past ten minutes in `by_boolean` on the shell. A flat profile of the posts test is interval NURBS enclosure (`Ivl` mul, `scx_surface::gap::nurbs::parts`, `eval_over` of blend nets), i.e. the blends made again and the gate's crossing check, none of it PF18 code. Open: profile that against the pin's shell of the same body (no pin test exists; one would have to be written).
+
+Ledger: notes added to `analytic_extended_sides` (#17650: the round is carried, not extended), `topological_edges` and `merge_sheet_side_walls` (#23384: no in-place test to undo), and `complete_cylinder_boundary` (#23246 Open).
