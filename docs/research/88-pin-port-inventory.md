@@ -9564,6 +9564,74 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 
 **Cost.** Test binaries of the 21 touched crates (294 binaries), `instructions:u`, one P-core each, main vs branch: total 14965.43G vs 14965.53G (+0.001%); every crate within 0.01%, including scx-make 1254.27G vs 1254.24G and scx-taper `general` 1150.72G vs 1150.75G. Refused cases cost the same (a stop poll is one atomic load). No difftest group calls these makers differently. Checks: fmt; clippy --workspace and with scx-difftest, `-D warnings`, clean; nextest 2435 on the touched crates (one failure, the G2 work count, fixed by the metering above, then scx-blend/repair/paths/surfacing/make 1114 passed); `xtask lint` passes.
 
+## PF543 as built (12-03)
+
+**Scope.** The gap LP1-NG5 left: the pin's window outline (#23151, two 9-point clamped cubic B-splines extruded along y, the front rim rounded r = 1 for `d` 0 to 0.2) stalled (`trace_stalled`, about 550 G instructions a case) or was undecided (`plan_trace_trace_undecided`) in scx's plan trace.
+
+**Cause.** Not the trace's handling of span joins. scx's boolean cut the plane against the NURBS wall by the general marcher and fitted the rim as about 5600 short spans. The trace then ran past a fitted span's end onto a span with a huge bound, its reach grew to 7e7, and the mitre rib collapsed. The pin never fits that rim: its `SurfOfExtrusion::IntersectWithPlane` projects the generator along the extrusion when the plane crosses the sweep (the `Perpendicular`/`Independent` branch), and `IsNurbSurfaceSurfOfExtrusion` takes a B-spline wall that is an extrusion as one.
+
+**Built.**
+- `scx-ssi` `analytic/extruded.rs` `across`: a plane across a procedural extrusion of a NURBS generator. The section is `P(G)`, `P(x) = x + E (n . (p0 - x)) / (n . E)`, a NURBS curve with the generator's knots and weights, exact up to `P`'s rounding. It is certified on the control points (their `v` inside the sweep's extent, their plane uv inside the plane's, rounding plus `off` within the tolerance). A plane past the sweep by more than the tolerance is `Empty`; one through an end stays `Closed::General`. The curve runs along `n_s x n_plane` (reversed by negated knots where needed).
+- `ruled`: scx's own extrude of a NURBS generator, a net of degree 1 and two rows along the sweep whose rows differ by one vector within `off`, is cut as that extrusion (the pin's `IsNurbSurfaceSurfOfExtrusion`, limited to the net scx makes).
+- `section.rs` tries both after the in-plane case.
+- `scx-surface` `blend/net.rs`: a spine knot within the joint at either end of a run is dropped (SE1h), now for joints inside the blend as well as on its ends. The exact rim's knots are the wall's knots, so each wall-knot joint had a spine knot a few ulps from its crossing; the net span between them was too thin for any mass cell to enclose (`SignUndecided`).
+
+**Reached.** blend_replay: `a_window_rim_round_runs_through_its_near_tangent_joins` (the pin's own tool, walls as scx's extrude makes them) is registered for all six `d`: `#d0` built truth, `#d0.002` to `#d0.2` built sampled `owed=MitreNet`. `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins` now runs all six `d` (was `#d0.02` only, `unsupported plan_trace_trace_undecided`): `#d0` built truth, the rest built sampled `owed=MitreNet`. No other blend_replay row moved.
+
+**Tests.** `extruded::tests`: `a_plane_across_the_sweep_cuts_the_generator_carried_along_it`, `the_plane_first_runs_the_cut_the_other_way`, `a_plane_past_the_sweep_meets_nothing_and_one_through_its_end_stays_general`, `a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion`; scx-blend `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused`. Pin tests: `nurb_of_an_extrusion_is_recognised` is covered by the ruled-net test; the pin has no unit test of the projection branch (goldens only, not portable: a recorded oracle harness), logged in test-gaps; the pin's parallel/coplanar tests cover branches not ported here (scx's `in_plane` and the general path).
+
+**The march's steps.** Four faults, the first two of cost, the last two of answers:
+- *Units.* `RailKnot::rate`, which caps the march's step, came from an unweighted row-sum norm of the station system's contraction, so it depended on the supports' parameter units and steps were about 100 times too short. The norm is now scaled by each unknown's own speed (`contraction_over`, `feet_series`). A certified step over the tolerance is cut by the bound's own rate (a power of the aim over the bound), not halved.
+- *Repeated work.* A net's De Boor ratios are worked once per axis (`net/deboor.rs`), and the gap of a fitted pcurve on a plane is closed form (`fitted_pcurve_gap`).
+- *A failed long step read as the rail's end.* `march` took any failure to certify a span past the edge's end as the rail running out. A step longer than `CONTRACTION / rate` is now only a try: it is shortened down to that limit, and the last step, at the limit, is the one whose answer the march reads. Found by two 1207 calls.
+- *The body check's domain rule* measured an overshoot past a surface's domain by the larger speed; see the next paragraph.
+
+A try that already ended at the least step used to be worked a second time, because its length differed from that step by rounding alone. The ends are now compared.
+
+**The domain rule** (pf543d, merged on its own; `near_domain` in scx-brep `check/geometry.rs`). A pcurve point past its surface's domain is accepted only where the overshoot is within the edge's reach in space. Main charged both directions' overshoot at the larger speed, so an overshoot along the slow direction was charged at the fast one's.
+- *Away from poles* each direction's overshoot is measured by its own speed at the point and the two are added (`joint_off_pole`, shared with the joint check). The speed is one value, at the overshooting point. That is enough because the distance between the two lifted points must be within the reach as well, so a speed that changes quickly cannot hide a real distance.
+- *Where the sum is over the reach* the displacement `S_u du + S_v dv`, its partials enclosed over the box between the two points, decides. It is worked only then. A procedural surface has no enclosure, so there the sum's refusal stands.
+- *At a pole*, or a side that is collapsed or undecided, main's rule holds unchanged.
+- *What changed:* nothing. 59020 readings past a domain over every diff test, 0 differ, and the output of the booleans, fillets, blend_replay, step, offset, defeature, cadir and sketch corpora is the same. Cost: at most +0.015% on any of them.
+- *Tests:* `an_overshoot_is_measured_by_its_own_directions_speed`, `two_overshoots_are_off_by_their_displacement`, `at_a_pole_the_larger_speed_decides`.
+
+**Where the rail is bounded.** `Blend::span_by` (`blend/rail.rs`) runs Krawczyk's test over the whole span, checks that both end stations lie in the proved region, and bounds the deviation by the enclosed fourth coefficient plus the Hermite gap. The step's length is only its input, so a longer step cannot widen what is accepted as certified. Sampled spans (`rail_span_sampled`) enclose nothing, as before, and report `Sampled`.
+
+**Left.** The `MitreNet` owed tag on the five turned cases is LP1-NG5's (sampled mitre net), not new. `d = 0` is over the cost bar: PF755.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, the run with the op minus the run that skips it on each side, checks off; scx at the merge of main 633a421e5, pin at 08ddd4cd09 through `solidcore-ops`). The bar is 1.5 times the pin.
+
+| `d` | Pin op | scx, the pin's window | | scx, two cubics (scx's own form, no pin counterpart) |
+|---|---|---|---|---|
+| 0 | 14.37G | 61.58G | 4.28x, over | 45.64G |
+| 0.002 | 14.98G | 6.12G | 0.41x | 4.85G |
+| 0.02 | 14.99G | 6.13G | 0.41x | 4.84G |
+| 0.05 | 15.99G | 6.35G | 0.40x | 4.83G |
+| 0.1 | 15.64G | 6.20G | 0.40x | 4.85G |
+| 0.2 | 16.62G | 6.34G | 0.38x | 4.84G |
+
+Main refused `d = 0` of the pin's window after 48.3G, and all six two-cubics cases after about 21.5G each. On the pin's five turned windows its blend failed (`blend_rib`).
+
+Against main (with the domain rule), fillets, blend_replay and booleans, 969 cases, one run a side, the check and the judging included:
+
+| corpus | main | PF543 | change |
+|---|---|---|---|
+| fillets (332) | 2804.2G | 2054.0G | -26.8% |
+| blend_replay (284) | 555.2G | 538.5G | -3.0% |
+| booleans (353) | 6480.6G | 6477.3G | -0.1% |
+| all | 9840.0G | 9069.7G | -7.8% |
+
+- *Answers:* one status changed, `two_cubics#d0.02` from unsupported at 22.7G to built at 7.4G. The other windows are new cases. No body was lost. Volume and area of every built body, against the same main:
+  - booleans: 360 results, all bit-identical; four count less work.
+  - blend_replay: 257 built bodies. 239 are bit-identical, 12 are the windows, built only here, and 6 moved by at most 4.3e-13 relative.
+  - fillets: 269 built bodies. 232 are bit-identical and 37 moved by at most 1.1e-11 relative (`report-peg-front-and-concave-chamfers-together-d2`, its area).
+- *Largest falls:* `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` 273.5G to 26.1G, `cov-fillet-exact-oblique-plane-cone-rim-r1-5` 240.7G to 40.7G, `1207-fillet-bar-top-edge-after-boss-arc-round` 105.9G to 24.1G, `22151-fillet-wing-cusps-tangent-chain-r2` (unsupported) 58.8G to 2.3G.
+- *Accepted rise, built:* `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` 2.729G to 2.960G (+8.5%), 0.22 times the pin's op (13.23G). The march is about 5M of it at most. The rest is the body check's volume certificate and the volume integral: the bodies have the same 8975 pcurve breaks, but one torus face's lowest `v` is 0.2499999999999999 where main's was exactly 0.25, and 47612 inner integrals are worked against 39835, 6709 certificate cells against 5594. That the few ulps cause the extra counts is inferred from the code, not tested. It is PF765.
+- *Accepted rise, refused:* `every-fillet-after-fillet-curvature-front-then-side-r3` (unsupported) 0.429G to 0.452G (+5.5%). One long step fails its proof and is shortened: one more knot and one more span proof, about 22M. The two tries end at different stations, so nothing is worked twice.
+- *Other rises over 0.5%, built:* `23831-chamfer-chain-folds-onto-a-step-over-a-cove` 0.402G to 0.423G (+5.2%, 0.65 times the pin's op), `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` 0.361G to 0.371G (+2.7%, 0.57 times), `2903-original-rim-chamfer` and `-round` 1.43G to 1.46G (+1.9% each; not compared with the pin). Not profiled.
+- *Other rises, refused:* `every-block-cylinder-tangent-concave-arc-r2-partial-chain` (unsupported) 0.755G to 0.763G (+1.0%), `851-fillet-three-edges-at-knife-edge-arc-corner` (setback) 0.333G to 0.335G (+0.5%). Not profiled. Four more rose 0.7% to 1.4% before the repeated try was removed and are now within 0.4% of main.
+
+The three ratios to the pin count all of the case's calls, the check and the judging on scx's side, so they are upper bounds. They were measured one commit before the repeated try was removed.
 
 ## LP1-NG11 as built (12-03)
 
