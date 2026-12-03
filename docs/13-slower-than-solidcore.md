@@ -139,6 +139,30 @@ the peg.
 
 **Follow-up:** PF728 step C, PF852. The measurements are in research 88, "PF728 as built, step B".
 
+## Refused cases that cost more than before
+
+scx refuses these before and after the change named, and the refusal now takes longer. They are here
+whatever their ratio to solidcore, because a refusal should not get dearer. Each change was accepted for
+what it corrects elsewhere.
+
+### Marched ribs whose pcurves follow them (PF841, 2026-12-04)
+
+Instructions of the whole case, main 365ed9321 against branch `pf841` (fb5e323a7).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` | 1.010G | 1.052G | +4.2% |
+| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5` | 1.944G | 1.983G | +2.0% |
+| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5` | 3.242G | 3.300G | +1.8% |
+| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` | 3.558G | 3.603G | +1.3% |
+
+**Where the time goes.** Their ribs are marched, each step now with its pcurves read against the curve,
+before the blend is refused.
+
+**Ideas left.** Refuse before the march: PF791 reports that its branch refuses the last three sooner.
+
+**Follow-up:** PF791, PF840. The measurements are in research 88, "PF841 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

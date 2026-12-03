@@ -436,3 +436,112 @@ fn circle_on_arc_is_certified_by_its_gap_and_angles() {
     assert!(!circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-7));
     assert!(circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-5));
 }
+
+/// `PF740`: only the piece is bounded, the whole of it. Two circles of radius 0.07 in one
+/// plane, their centres 0.139985 apart, part by 0.14 on their far sides and lie within 1e-5 of
+/// each other for a few degrees about the centre line. The farthest point of a piece is read
+/// against the distance to the other circle in closed form.
+#[test]
+fn circle_on_arc_bounds_the_piece_and_not_the_circle() {
+    use scx_curve::Circle;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    use crate::faceface::circle_on_arc;
+
+    let (r, reach) = (0.07, 1e-5);
+    let circle = |o: Vec3, z: Vec3, x: Vec3, r: f64| {
+        Circle::new(
+            Frame::new(pt([o.x, o.y, o.z]), z, x).unwrap(),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap()
+    };
+    let (ex, ey, ez) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let piece = |from: f64, to: f64| Extent1d::new(from, to).unwrap();
+    let whole = piece(0.0, TAU);
+
+    // `a` about the origin, `b` beyond its x side; `a`'s angle `s` is `pi - s` on `b`.
+    let c = 2.0 * r - reach / 2.0;
+    let a = circle(ez * 0.0, ez, ex, r);
+    let b = circle(ex * c, ez, ex, r);
+    let off = |s: f64| (fmath::hypot(c - r * fmath::cos(s), r * fmath::sin(s)) - r).abs();
+    // The angle where `a` leaves the reach, by bisection of the closed form.
+    let (mut lo, mut hi) = (0.005_f64, 0.1_f64);
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if off(m) <= reach { lo = m } else { hi = m }
+    }
+    assert!(lo > 0.012 && off(0.0) <= reach);
+    for (w, on) in [(lo * (1.0 - 1e-6), true), (lo * (1.0 + 1e-6), false)] {
+        assert_eq!(circle_on_arc(&a, piece(-w, 0.002), &b, whole, reach), on);
+        assert_eq!(circle_on_arc(&a, piece(-0.002, w), &b, whole, reach), on);
+    }
+    assert!(!circle_on_arc(&a, whole, &b, whole, reach));
+
+    // Past the arc's end: the arc of `b` stops at the piece's middle, or covers it.
+    let on_b = |from: f64, to: f64| piece(PI - to, PI - from);
+    assert!(circle_on_arc(
+        &a,
+        piece(-0.01, 0.01),
+        &b,
+        on_b(-0.011, 0.011),
+        reach
+    ));
+    assert!(!circle_on_arc(
+        &a,
+        piece(-0.01, 0.01),
+        &b,
+        on_b(-0.011, 0.0),
+        reach
+    ));
+    assert!(!circle_on_arc(
+        &a,
+        piece(-0.01, 0.01),
+        &b,
+        on_b(0.0, 0.011),
+        reach
+    ));
+
+    // Leaving the arc inside its span: a flatter arc through two points of `b` a radian apart
+    // is on it at both ends and 0.0086 off it between them.
+    let (h, flat) = (r * fmath::sin(0.5), 0.5);
+    let w = fmath::asin(h / flat);
+    let bow = circle(
+        ex * (r * fmath::cos(0.5) - flat * fmath::cos(w)),
+        ez,
+        ex,
+        flat,
+    );
+    assert!(circle_on_arc(&bow, piece(w - 1e-6, w), &a, whole, reach));
+    assert!(circle_on_arc(&bow, piece(-w, 1e-6 - w), &a, whole, reach));
+    assert!(!circle_on_arc(&bow, piece(-w, w), &a, whole, reach));
+
+    // The same with the planes square to each other, touching at (r, 0, 0): `a`'s height off
+    // the other's plane is what parts them.
+    let up = circle(ez * 0.0, ey, ex, r);
+    assert!(circle_on_arc(&a, piece(-1.4e-4, 1.4e-4), &up, whole, reach));
+    assert!(!circle_on_arc(
+        &a,
+        piece(-1.5e-4, 1.5e-4),
+        &up,
+        whole,
+        reach
+    ));
+
+    // A long piece: 350 degrees of the circle itself is on its own 350 degrees, not on 340.
+    let long = piece(0.0, 350.0_f64.to_radians());
+    assert!(circle_on_arc(&a, long, &a, long, reach));
+    assert!(!circle_on_arc(
+        &a,
+        long,
+        &a,
+        piece(0.0, 340.0_f64.to_radians()),
+        reach
+    ));
+}
