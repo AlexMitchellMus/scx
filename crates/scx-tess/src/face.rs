@@ -300,6 +300,7 @@ fn rounds<T>(
     let line_of = lines_of(body, &wire);
     let mut points = Points::default();
     points.shape = spec.min_angle();
+    points.vertices = body.vertices().len();
     let mut wire = wire;
     if points.shape.is_none() {
         let lines = Lines {
@@ -550,34 +551,33 @@ struct Again {
 
 /// The leaning triangles that fold back on another face's across an edge.
 fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
+    const NONE: usize = usize::MAX;
     let mut found = Vec::new();
     if points.beside.is_empty() {
         return found;
     }
-    let mut beside = points.beside.clone();
-    beside.sort_by_key(|b| (b.side, b.face));
-    let mut on = vec![false; mesh.positions.len()];
-    for i in beside.iter().flat_map(|b| b.side) {
-        if let Some(o) = on.get_mut(i as usize) {
-            *o = true;
+    // Each sample's first side of those kept by it, and each side's next of the same sample.
+    let mut first = vec![NONE; mesh.positions.len()];
+    let mut next = vec![NONE; points.beside.len()];
+    for ((k, b), next) in points.beside.iter().enumerate().zip(&mut next) {
+        if let Some(first) = points.sample(b.side).and_then(|i| first.get_mut(i)) {
+            *next = core::mem::replace(first, k);
         }
     }
-    let on = |i: u32| on.get(i as usize).copied().unwrap_or(false);
+    let kept = |i: usize| first.get(i).copied().unwrap_or(NONE);
     for (&[a, b, c], face) in mesh.triangles.iter().zip(&mesh.face_of) {
-        let at = [on(a), on(b), on(c)];
-        for ([p, q], [op, oq]) in [
-            ([a, b], [at[0], at[1]]),
-            ([b, c], [at[1], at[2]]),
-            ([c, a], [at[2], at[0]]),
-        ] {
-            if !(op && oq) {
-                continue;
-            }
+        // The sample of a side is one of its ends: all NONE, and no side of the triangle is kept.
+        if kept(a as usize) & kept(b as usize) & kept(c as usize) == NONE {
+            continue;
+        }
+        for (p, q) in [(a, b), (b, c), (c, a)] {
             let side = [p.min(q), p.max(q)];
-            let from = beside.partition_point(|b| b.side < side);
-            for lean in beside.iter().skip(from).take_while(|b| b.side == side) {
+            let mut k = points.sample(side).map_or(NONE, kept);
+            while let Some(lean) = points.beside.get(k) {
+                k = next.get(k).copied().unwrap_or(NONE);
                 let at = |i: u32| mesh.positions.get(i as usize).copied();
-                if lean.face != *face
+                if lean.side == side
+                    && lean.face != *face
                     && let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c))
                 {
                     let n = (b - a).cross(c - a);
@@ -733,14 +733,16 @@ fn replace(
 /// Returns the chords that are a side more than once the same way round, each as its lower
 /// index first: a side inside two faces (or twice inside one), not one on an edge.
 fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, TessError> {
-    let mut sides: Vec<(u32, u32)> = Vec::with_capacity(3 * mesh.triangles.len());
+    // A side as one number, its start the high half: sorted in half the time of a pair.
+    let key = |a: u32, b: u32| u64::from(a) << 32 | u64::from(b);
+    let mut sides: Vec<u64> = Vec::with_capacity(3 * mesh.triangles.len());
     for t in &mesh.triangles {
         let [a, b, c] = *t;
-        sides.extend([(a, b), (b, c), (c, a)]);
+        sides.extend([key(a, b), key(b, c), key(c, a)]);
     }
     sides.sort_unstable();
     // 2 stands for any more.
-    let count = |k: (u32, u32)| {
+    let count = |k: u64| {
         let from = sides.partition_point(|s| *s < k);
         let here = sides.iter().skip(from).take(2);
         here.take_while(|s| **s == k).count()
@@ -761,7 +763,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, Tes
                 [p, q] if p != q => (p, q),
                 _ => continue,
             };
-            let (f, r) = (count((p, q)), count((q, p)));
+            let (f, r) = (count(key(p, q)), count(key(q, p)));
             let ok = if uses == 2 {
                 f == 1 && r == 1
             } else {
@@ -777,7 +779,8 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, Tes
         if let [p, q] = w
             && p == q
         {
-            doubled.push([p.0.min(p.1), p.0.max(p.1)]);
+            let (a, b) = ((p >> 32) as u32, *p as u32);
+            doubled.push([a.min(b), a.max(b)]);
         }
     }
     if !doubled.is_empty() {
@@ -1088,6 +1091,7 @@ mod tests {
             .unwrap();
         let found = |normal: Vec3, face: FaceId| {
             let mut points = Points::default();
+            points.vertices = body.vertices().len();
             points.beside.push(Beside { side, normal, face });
             let found = folded(&mesh, &points);
             let found = found.iter().map(|f| (f.face, f.side, f.across));

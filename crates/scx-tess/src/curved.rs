@@ -438,6 +438,11 @@ pub(crate) fn enclosing_squared(sides: [f64; 3], area2: f64) -> f64 {
 
 /// Where a triangle's surface normal is read: its centroid, but in `u` the mean of its
 /// corners off a pole, since a pole corner's `u` says nothing of where it is.
+#[allow(
+    clippy::inline_always,
+    reason = "measured: a mesh's triangles lose up to 2% out of line"
+)]
+#[inline(always)]
 pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     let (mut u, mut n) = (0.0, 0.0);
     for (p, on) in uv.iter().zip(pole) {
@@ -451,6 +456,11 @@ pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
 }
 
 /// The mean of a triangle's corners off a pole, `None` when all are on one.
+#[allow(
+    clippy::inline_always,
+    reason = "measured: a mesh's triangles lose up to 2% out of line"
+)]
+#[inline(always)]
 fn off_pole(uv: [Point2; 3], pole: [bool; 3]) -> Option<Point2> {
     let (mut x, mut y, mut n) = (0.0, 0.0, 0.0);
     for (p, on) in uv.iter().zip(pole) {
@@ -549,7 +559,9 @@ pub(crate) struct Points {
     /// Chords to split at their middle, as mesh index pairs, the lower first: sides of this
     /// face's triangles that another face's are too. Set for one face meshed again.
     pub(crate) apart: Vec<[u32; 2]>,
-    /// The leaning triangles' sides between two edge samples, of every face meshed.
+    /// The body's count of vertices, the mesh's first points.
+    pub(crate) vertices: usize,
+    /// The leaning triangles' sides on an edge, of every face meshed.
     pub(crate) beside: Vec<Beside>,
     /// Sides of this face's triangles, each with the normal across it of the neighbour one
     /// folds back on, seen the way round the face is. Set for one face meshed again.
@@ -559,6 +571,17 @@ pub(crate) struct Points {
 }
 
 impl Points {
+    /// The sample the side `[p, q]`, the lower mesh index first, is kept by if it may be a
+    /// segment of an edge's polyline: one end is a vertex, or the other is the next sample of
+    /// the same edge (the mesh has the vertices, then each edge's samples in order).
+    pub(crate) fn sample(&self, [p, q]: [u32; 2]) -> Option<usize> {
+        if (p as usize) < self.vertices {
+            Some(q as usize)
+        } else {
+            (q == p + 1).then_some(p as usize)
+        }
+    }
+
     fn clear(&mut self) {
         self.uv.clear();
         self.at.clear();
@@ -1028,7 +1051,9 @@ pub(crate) fn refine(
 
 /// The normal of `t`'s triangle, the way round it is, of any length.
 fn normal_of(s: &Points, t: [u32; 3]) -> Option<Vec3> {
-    let [a, b, c] = corners(s, t)?.at;
+    let at = |i: u32| s.at.get(i as usize).copied();
+    let [a, b, c] = t;
+    let (a, b, c) = (at(a)?, at(b)?, at(c)?);
     Some((b - a).cross(c - a))
 }
 
@@ -1054,7 +1079,6 @@ enum Unfold {
 /// points beside it. The first time, the folded triangles' inner points are taken out; what is
 /// folded with none gets a point of the surface at the middle of its longest side that is no
 /// boundary's. `None` for an index out of range.
-#[cold]
 #[inline(never)]
 fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) -> Option<Unfold> {
     // A seam's or a pole's points are two in `uv` and one in the mesh.
@@ -1062,16 +1086,21 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
         let m = s.mesh.get(i as usize).copied().flatten();
         m.map_or((1, i), |m| (0, m))
     };
+    let normals = leaning.iter().map(|t| normal_of(s, *t));
+    let normals = normals.collect::<Option<Vec<_>>>()?;
+    if s.across.is_empty() && !opposed(&normals) {
+        return Some(Unfold::None);
+    }
     let mut beside = Vec::with_capacity(3 * leaning.len());
     let mut folded = Vec::new();
-    for (k, t) in leaning.iter().enumerate() {
+    for (k, (t, n)) in leaning.iter().zip(&normals).enumerate() {
         for [p, q] in sides(*t) {
             let (p, q) = (key(p), key(q));
             beside.push(((p.min(q), p.max(q)), k));
             if let ((0, p), (0, q)) = (p, q) {
                 let side = [p.min(q), p.max(q)];
                 for (_, m) in s.across.iter().filter(|a| a.0 == side) {
-                    if folds(normal_of(s, *t)?, *m) {
+                    if folds(*n, *m) {
                         folded.push(k);
                     }
                 }
@@ -1082,10 +1111,7 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
     for w in beside.windows(2) {
         if let [(p, i), (q, j)] = *w
             && p == q
-            && folds(
-                normal_of(s, *leaning.get(i)?)?,
-                normal_of(s, *leaning.get(j)?)?,
-            )
+            && folds(*normals.get(i)?, *normals.get(j)?)
         {
             folded.extend([i, j]);
         }
@@ -1136,6 +1162,25 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
     Some(Unfold::Moved)
 }
 
+/// Whether two of `normals` (any length) may fold back on each other ([`folds`]), the sides they
+/// share not looked at. Of two that do, one has a component of at least `1/sqrt(3)` of its
+/// length, and they differ from opposite by at most `2 sin(4.06 deg)`, so the other's is under
+/// `-0.43` of its own.
+fn opposed(normals: &[Vec3]) -> bool {
+    const ONE: f64 = 0.57;
+    const OTHER: f64 = 0.43;
+    let (mut lo, mut hi) = ([0.0f64; 3], [0.0f64; 3]);
+    for n in normals {
+        let l = n.length();
+        for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip([n.x, n.y, n.z]) {
+            *lo = lo.min(x / l);
+            *hi = hi.max(x / l);
+        }
+    }
+    let mut ends = lo.iter().zip(&hi);
+    ends.any(|(lo, hi)| (*hi >= ONE && *lo <= -OTHER) || (*lo <= -ONE && *hi >= OTHER))
+}
+
 /// Takes the corners of the `folded` of `leaning` that are on no segment out of `s`. Returns
 /// whether there were any; `None` for an index out of range.
 fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<bool> {
@@ -1155,18 +1200,20 @@ fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<
     Some(true)
 }
 
-/// Keeps in `s.beside` the sides of `leaning` between two of the boundary's points, before any
+/// Keeps in `s.beside` the sides of `leaning` that may be a segment of an edge, before any
 /// inner point has a mesh index. `None` for an index out of range.
-#[cold]
 #[inline(never)]
 fn beside(s: &mut Points, leaning: &[[u32; 3]], flip: bool, face: FaceId) -> Option<()> {
+    s.beside.reserve(leaning.len());
     for &t in leaning {
         let n = normal_of(s, t)?;
         let normal = if flip { -n } else { n };
         for [p, q] in sides(t) {
             if let (Some(p), Some(q)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?) {
                 let side = [p.min(q), p.max(q)];
-                s.beside.push(Beside { side, normal, face });
+                if s.sample(side).is_some() {
+                    s.beside.push(Beside { side, normal, face });
+                }
             }
         }
     }
@@ -1260,7 +1307,11 @@ fn pole_pair(s: &Points, t: [u32; 3]) -> bool {
     same(a, b) || same(b, c) || same(c, a)
 }
 
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "measured: a mesh's triangles lose up to 2% out of line"
+)]
+#[inline(always)]
 pub(crate) fn corners(s: &Points, t: [u32; 3]) -> Option<Corners> {
     let [a, b, c] = t.map(|k| k as usize);
     Some(Corners {
