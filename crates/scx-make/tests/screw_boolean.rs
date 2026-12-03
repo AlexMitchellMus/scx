@@ -563,7 +563,12 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
         to: PI / 3.0,
     };
     let xz = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let sector = revolve(&rect([8.0, 12.0], [-1.0, 1.0]), &xz, turn, &doc);
+    let sector = revolve(
+        &rect([8.0, 12.0], [-1.0, 1.0]),
+        &xz,
+        turn,
+        &mut PlainCx::new().cx(&doc),
+    );
     let axis = ScrewAxis {
         origin: Point3::new(0.0, 0.0, 0.0),
         direction: up,
@@ -581,7 +586,7 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
         &section,
         axis,
         &motion,
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     );
     let cut = run(
         &sector.unwrap().body,
@@ -594,7 +599,9 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
         let circle = Segment::circle(Point2::new(10.0, 0.0), 1.0, Sense::Forward);
         let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
         let at = Frame::new(origin + up * wall, up, start).unwrap();
-        let ramp = screw(&disc, &at, axis, &motion, &doc).unwrap().body;
+        let ramp = screw(&disc, &at, axis, &motion, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
         let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         match boolean(&cut, &ramp, BooleanOp::Subtract, &mut cx) {
