@@ -7,6 +7,7 @@ use scx_num::budget::{Budget, Stop};
 
 use crate::edge::sample_edge_for;
 use crate::error::{TessDefect, TessError, TessRefusal};
+use crate::grid::Grids;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::TessSpec;
 use crate::stats::RefusedEdge;
@@ -29,7 +30,7 @@ pub fn wireframe(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Mesh, TessError> {
-    wire(body, spec, budget, stop).map(|(mesh, _)| mesh)
+    wire(body, spec, &Grids::new(body), budget, stop).map(|(mesh, _)| mesh)
 }
 
 /// [`wireframe`], with each polyline's sample parameters beside it (`params[i]` for
@@ -38,10 +39,11 @@ pub fn wireframe(
 pub(crate) fn wire(
     body: &Brep,
     spec: &TessSpec,
+    grids: &Grids,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, Vec<Vec<f64>>), TessError> {
-    wire_for(body, spec, |_| true, None, budget, stop)
+    wire_for(body, spec, |_| true, grids, None, budget, stop)
 }
 
 /// [`wire`] for the faces `meshed` keeps ([`sample_edge_for`]). With `refused`, an edge that
@@ -51,6 +53,7 @@ pub(crate) fn wire_for(
     body: &Brep,
     spec: &TessSpec,
     meshed: impl Fn(FaceId) -> bool + Copy,
+    grids: &Grids,
     mut refused: Option<&mut Vec<RefusedEdge>>,
     budget: &mut Budget,
     stop: &Stop,
@@ -70,17 +73,18 @@ pub(crate) fn wire_for(
     let mut params = Vec::with_capacity(body.edges().len());
     for e in body.edges() {
         let id = e.id();
-        let sampled = sample_edge_for(e, spec, meshed, budget, stop).and_then(|samples| {
-            let [start, end] = e.ends().map(|v| index.get(v.index()).copied().flatten());
-            let (Some(start), Some(end)) = (start, end) else {
-                return Err(TessError::Defect(TessDefect::Unindexed { edge: id }));
-            };
-            let after = positions.len() + samples.points().len();
-            if u32::try_from(after).is_err() {
-                return Err(too_fine(id, after));
-            }
-            Ok((samples, start, end))
-        });
+        let sampled =
+            sample_edge_for(e, spec, meshed, Some(grids), budget, stop).and_then(|samples| {
+                let [start, end] = e.ends().map(|v| index.get(v.index()).copied().flatten());
+                let (Some(start), Some(end)) = (start, end) else {
+                    return Err(TessError::Defect(TessDefect::Unindexed { edge: id }));
+                };
+                let after = positions.len() + samples.points().len();
+                if u32::try_from(after).is_err() {
+                    return Err(too_fine(id, after));
+                }
+                Ok((samples, start, end))
+            });
         let (samples, start, end) = match (sampled, refused.as_deref_mut()) {
             (Ok(s), _) => s,
             (Err(reason), Some(list)) if !reason.ends_run() => {
