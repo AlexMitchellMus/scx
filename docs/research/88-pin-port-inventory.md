@@ -11971,6 +11971,36 @@ blend replay, Boolean, intersection and slice difftests; in their count files on
 - `bug:oblique-g2-corner-weight`.
 - `bug:tray-fillet-volume-low`.
 
+### PF740 as built (12-03): two pins a resolution apart
+
+Step 1 of PF740 and PF605: two pins under a plate, their walls overlapping by the resolution (1e-5). The stepped boss, PF740's other half, is not in this.
+
+**Cause.** The pins' rims lie in one plane and are within the resolution of each other for a few degrees about the centre line, then part by 0.14. The uv window leaves a short piece of one rim past the crossing. `circle_on_arc` asked whether the two whole circles are within reach, which they never are, so that piece stayed a section with a loose end: `Defect(LooseSpan)`.
+
+**Built.**
+
+- `faceface::circle_on_arc` bounds the piece only, over its whole length and not at samples. `arc_gap` is the closed form of a circle's height off the other's plane and distance from its axis over an interval (`split_faces::distance_range`). The piece's angles on the other circle must lie in the edge's interval, widened by what is left of the reach at that gap; `turns_one_way` proves the angle never turns back. No reach changed.
+- `scx_surface::fit_pcurve`: a curve off the surface by the fit's own aim, to a millionth of it, is `OffSurface` at once, where the search halved to its cap. Two walls overlapping by the resolution meet half of it, the aim, off each. Nearer than that, a straddling bracket is closed to the room the surface leaves.
+
+**Tests.**
+
+- `zone_apart.rs` `two_pins_a_zone_apart_join_a_plate`: 576 unions, at 1e-12 to 1e-2 either side of 0.5, 1 and 2 resolutions, overlapping and apart, as written and turned in space, both operand orders. Each has a clean contract, and the exact volume or one within the overlap.
+- `circle_on_arc_bounds_the_piece_and_not_the_circle`: a piece that leaves the arc inside its span, one past the arc's end, circles in square planes, a 350 degree piece.
+- `a_line_off_a_cylinder_by_the_aim_is_not_searched_to_the_cap`.
+- `a_bottom_moves_past_two_pins_overlapping_by_the_zone` runs again.
+- `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching`: its six loose spans at 1e-5 are one solid. `36 - 1e-5` rounds to an overlap 3e-15 past the resolution, so one solid is the exact answer.
+- Replay `issue24992-pins-overlap-1e-5-bottom-out-0.07`: refused at its input before, now the truth.
+
+**Open, PF605.** Six of the 576 rows, the turned pins one way round within 2e-11 of one resolution, are still `Defect(Loops)`; the test counts them. The shelf at exactly 1e-5 has the same cause and is still `Defect(Trace)`. One gap is measured several ways (a vertex from an edge, the edge from a face, the section), each rounded its own way, and at the resolution they disagree on which side it is. Two rules that make them agree were run over the same tests. Neither is in:
+
+| coincidence limit | sweeps of pins and shelf | made worse |
+|---|---|---|
+| the resolution, less the rounding of a distance | pass; the shelf's cut is refused by name at one resolution | `booleans/20780-clipped-sphere-bore-opens-at-the-rim#0`, `cone_seam_touched_by_a_round_tool_within_the_zone`, `cylinders_overlapping_by_the_tolerance`: bodies at exactly 1e-5 leave the touch that builds |
+| the resolution, plus that rounding (the pin's `zone_reach_3d`) | pass, the cut builds | `20780...#0`, the bottom move past the pins; and it raises a tolerance by the rounding |
+
+**Sampled.** None.
+
+**Cost.** User instructions on one pinned core, main 367e38a5b against the branch before main 12a1b83ee was merged. Booleans 0.999998, fillets 1.00001, blend_replay 0.999985 of main; no case is above +0.5% and no case changed status. scx-boolean's test binaries, the new sweep left out: 23900.07 G against 23900.43 G. The case that newly builds, `issue24992-pins-overlap-1e-5-bottom-out-0.07` (both unions, the bottom's offset and the judging): 0.052 G, the pin 4.463 G.
 ## PF729 as built (12-03)
 
 Branch `pf729`. A body with blend faces was written as the blends' definitions only, and reading built each net again. The net built again was often not the one written, and for five bodies it could not be built at all. A record now keeps the net, and reading proves it.
