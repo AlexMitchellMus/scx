@@ -417,8 +417,9 @@ fn conic_terms(curve: &Curve, o: Point3, n: Vec3) -> Option<(f64, f64, f64)> {
 }
 
 /// The range of the signed distance of `curve` over `t` from the plane through `o` with
-/// unit normal `n`: exact for a line, a circle and an ellipse, `None` for other kinds.
-fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)> {
+/// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle and an
+/// ellipse, `None` for other kinds.
+pub(crate) fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)> {
     let lin = |p: Point3| (p - o).dot(n);
     if let Curve::Line(_) = curve {
         let (a, b) = (lin(curve.point(t.min())), lin(curve.point(t.max())));
