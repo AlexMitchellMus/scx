@@ -6901,3 +6901,64 @@ Builder PF65, branch `pf65` (on main 75977547d, pin 5e7018e9bd). Scope: the pin'
 - The two refusing 21936 cases now stop in planning, before any trace; per-case counts were not taken, but the group total did not rise.
 
 **Checks**: fmt; `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`; nextest `scx-blend` (381 passed); `t_fillets` (blessed; only the two 21936 lines moved) and `t_blend_replay` pass. `xtask lint` passes all but `layers`. That check fails on main too: `scx-pin-record` and `scx-bench` depend on `cad-values`, which is missing from `layers.txt`.
+
+## PF102 as built (12-02)
+
+Builder PF102 (PF67b), branch `pf102` (on main d3f938df3, pin 5e7018e9bd). Scope: the pin's #17346 `TightCorner` bridge (`blend_corner/tight_corner.rs`), the corner left open by PF67's #24283. A round of radius `R` runs along a chain whose middle is the arc of a corner cylinder `Cr` of radius `r < R`, between two plane walls square to a plane base. The ball cannot turn about `Cr`. The pin bridges the arc with one exact rational patch.
+
+**Built** (`scx-blend` `tight.rs` new, `plan.rs`, `leave.rs`, `corner.rs`, `insert.rs`):
+- `tight::Tight` holds the corner's closed form: up `n_F`, axis point `O`, wall normals `n_i`, `r`, `R`. It gives `V_i = O - r n_i`, `V0 = O - (r/c) b`, the pole `P = O + ((R - r)/c) b` and `U_i = V_i + R n_F`. Here `c = |n1 + n2| / 2` and `b` is the bisector. Seams are the quarter ellipses `[U_i, V_i, P]`, weights `[1, 1/sqrt 2, 1]`. The top arc is `[U1, V0 + R n_F, U2]`, weights `[1, c, 1]`. The patch is the 3x3 rational biquadratic with weights `wu[i] wv[j]`. It follows the pin's `TightCornerSpec`, its guards and constants (`MIN_HALF_TURN_COS`, `ORTHO_TOL`, the 3-plane determinant bound).
+- `tight::bridge_at` is the pin's `detect_bridge_for_solver`, read off the body:
+  - the arc is a circle edge between a plane and a cylinder of its radius, square to the plane, with `r < R`;
+  - at each end, one flank (a line between the base and a plane wall square to it) and one upright (a line between the wall and `Cr`, along `n_F`, longer than `R`);
+  - each wall touches `Cr` on the ball's side, and the arc is the minor one;
+  - room: the base's setback is inside both flanks, and the pole `P` is strictly inside the base face (`Face::contains_uv`, as the pin's strict `contact_in_face`).
+
+  Every guard fails closed on NaN.
+- **Plan** (`plan::bridges_in`). Before the chain walk, each asked arc is tested. It must be asked as `Size::Radius` with `Section::Circle`, be linked at both ends to its flanks, and pass `bridge_at`. Its links are then dropped and the arc is marked placed. Each flank chain ends at the arc's vertex as `CornerKind::Bridge`. This deviates from the brief's "hook on TooTight": the predicate is the same, but it is decided from the body before any march. So it is deterministic, and the march that would refuse is never run. The flank runs' leaves are not looked for at a bridged end. There the wall rail is tangent to `Cr` along the upright, and `leaves_in` would report `NoCrossing`.
+- **Corner** (`tight::solve`, routed `CornerEvent::Bridge` once per bridge):
+  - each flank's rails are trimmed (`corner::trim_rail`, now `pub(crate)`) at the plane through `V_i` and `P`, square to the base;
+  - the flank face ends `FaceEnd::Rounded`;
+  - the patch is a `CornerFace` with the two seams as ribs, one `Contact` on `Cr` (the top arc), and `pole` at `P`.
+- **Insert.** `vertex_at` treats a bridge's two vertices as one, since the patch's points sit at both. Before the contact gaps close, the arc's uses leave the loops of the base and of `Cr`. The base then closes at `P` between the flanks' rails, and `Cr` takes the contact. The arc edge is removed.
+
+No Sampled code, no Owed tag, no tolerance raised.
+
+**Moved:**
+- `t_blend_replay`:
+  - `fillets/17346-pocket-floor-round-r4-over-r2-corners`, `-r5-` and `fillets/17346-convex-box-top-round-r5-over-r2-corners` go from refused `plan_trace_trace_too_tight` to built truth. These are the pin's closed-form volumes at 1e-9.
+  - Every other blend_replay line is unchanged, and the fillets count file is unchanged.
+- `scx-blend` `spindle_round`: `past_the_earlier_radius_is_refused` (BL55: a 3.5 round past the r3 cylinder refused, fits 3) is replaced on purpose by `past_the_earlier_radius_bridges_the_corner`. That body is the same bridge, an r3 cylinder between two plane walls on a plane end. It now builds at R 3.5 and 5, at 1e-9 of the closed form `before - (50 - 2R) A(R) - (R/3)(R^2 - A(3))`, which is continuous with the spindle at `R = 3`. The old test held the refusal that the pin's #17346 removed.
+
+**Tests** (`tight.rs`):
+- `right_angle_points`: the 17346 points.
+- `seams_arc_and_patch_are_exact`: the seams, the arc and the patch at several turns, `r` and `R`. Every evaluated point is on its cylinder, plane or ball, to 1e-12.
+- `closed_form_volumes`: the pin's `corner_volume_delta` and `patch_volume_delta`. The 17346 values are `4(12 + pi)/3` and `5(21 + pi)/3`, and `patch_volume` is checked by a Gauss-Legendre divergence integral over the patch.
+
+**Ledger.** 41 rows added for `tight_corner.rs` (rule `PF102`): 17 ported, 2 partial, 22 replaced. The partial rows:
+- `classify_base_quadric`: plane bases only. The pin also takes other quadric bases, and none is in the corpus.
+- `contact_in_face`: only `P` in the base is classified. `U_i` on the wall and the arc's mid on `Cr` follow from the upright being longer than `R`.
+
+The replaced rows are the pin's solver and join plumbing (`set_bridge_join_vertices`, `build_bridge_join_edge`, the pcurve lifts, `from_stored`, orientation flips). scx does that work through the generic corner insert.
+
+**Open.**
+1. Non-plane bases (the pin's quadric `classify_base_quadric`): not in the corpus.
+2. Chamfers and variable or conic sections are not bridged. The pin's `circular_constant_radius` also takes only these.
+3. The pin's `17346-drafted-wall-near-miss-r5-over-r2-refused` is still not a case: scx does not draft an extrude.
+
+**Cost.** `perf stat -e instructions:u`, one pinned core.
+- **Built cases, op only, best of 3.** The scx op is the run that skips only the volume and checks, minus the run that also skips the op (local-only env switches in `t_blend_replay`). The pin op comes from an uncommitted probe that builds the same bodies through the pin's `solidcore-ops` and runs the R round, or skips it.
+
+  | case | pin op | scx op | ratio |
+  |---|---|---|---|
+  | pocket r4 | 0.428e9 | 0.210e9 | 0.49 |
+  | pocket r5 | 0.431e9 | 0.199e9 | 0.46 |
+  | convex box r5 | 1.973e9 | 0.286e9 | 0.15 |
+
+  The probe's volumes match the truths (14,139.952832593157; 14,204.941040741447; 15,341.17978805815).
+- **Main d3f938df3 vs 5089c64b4.**
+  - `scx-blend` test binaries are within +0.1%, except two:
+    - `spindle_round` +1.3%: the refusal test now builds R 3.5 and 5 with their volumes.
+    - the lib unit tests +44e6 (+19%): the new `tight.rs` tests.
+  - Refused cases add `bridges_in`'s check of each asked edge before the walk: a circle and radius test that stops at the first failed check.
+  - Corpus totals before: `fillets_corpus_progress` 3428.757e9, `blend_replay_progress` 214.608e9. The after run was still going at hand-back.
