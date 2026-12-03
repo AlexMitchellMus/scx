@@ -8911,6 +8911,30 @@ Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (e
 
 **Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).
 
+## LP3-E as built (2026-12-03)
+
+Two partial ledger rows finished: `isolated::core::blend::law_pinches` and `spline::solve_banded`.
+
+**law_pinches.** The pin refuses a blend law only when its radius is zero strictly inside (0, 1): a span all of whose control radii are zero, or a knot repeated so that the radius there is a zero control radius. A zero end radius is a law.
+- `scx_surface::blend::Law::new` takes values finite and not below zero, and refuses a piece of all zeros ([`LawError::Pinched`], `law_pinched`). The old `NotPositive` is `LawError::Value` (`law_value`: not finite, or below zero). A piece with a zero end only is zero only at that end (Bernstein convex hull, strictly positive inside).
+- `scx_blend::EdgeLaw::bspline` refuses a zero at an interior break (`SizeError::LawPinched`, `size_law_pinched`): the shared break value is zero exactly when the pin's controls there are all zero.
+- Every caller of a zero-end law: the trace reads `Law::range` over the edge and refuses a bottom not above zero (`SizeError::LawNotPositive`, `law_top`, `law_low`); `law_at_wedge` and the corner setback refuse a value not above zero; `exact::law_cone` needs `r > 0` at its seed; `station` reads a value only inside a traced run. So nothing builds on a zero. A zero-end law is therefore a typed trace refusal in scx where the pin builds the round; building it needs the trace to stop short of a zero end (open, PF535).
+- `blend_with` decides the zero end first (`EdgeLaw::zero_end`: the first value of the first piece or the last of the last), so the refusal costs what the refusal on main cost (the law's construction), not a trace.
+
+**solve_banded.** `scx_num::banded::solve_banded(size, band, rows, right, least_pivot)`: the pin's banded storage, a Doolittle LU over the band with no pivoting, every pivot checked at least `least_pivot` times the largest diagonal number and positive (the pin scales the system so that its `LU_TOL` test is this share; here the test is relative and nothing is scaled), typed `BandedError` (`banded_shape`, `banded_not_finite`, `banded_no_diagonal`, `banded_not_definite`). `size * band^2` work and `size * (2 band + 1)` storage.
+- No scx spline fit called the dense LU: `scx_nurbs::fit` solves its interpolations and least squares by Givens rotations on a band (`fit::band`), which never forms normal equations and is better conditioned. The pin's only caller is the shaft-spline fit of the app, which scx replaces with exact NURBS pieces (ledger `teeth::fit::solve_normal`, replaced). So there was no LU use to replace and no caller moved; moving the Givens fits onto normal equations would make them worse, so it is not done. The solver is the library routine for a caller that holds a banded positive-definite system.
+
+Tests added: `scx_surface::blend::law` `a_zero_end_is_a_law_and_a_zero_piece_is_not`, `bad_laws_are_refused_by_name` (gains `law_value`; `law_not_positive` renamed); `scx-blend` `law` `a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law`; `scx-record` `blend` (`a_law_that_does_not_build_is_refused_with_its_cause` now -1.0 only: a zero last value is a law, a NaN is the reader's `NonFinite`); `scx_num::banded` `it_agrees_with_the_dense_solve`, `a_matrix_that_is_not_positive_definite_is_refused_by_name`, `cells_outside_the_matrix_do_not_count`. No test removed; the two edited tests keep their cases except the zero value of the first (now a built law) and the NaN of the second (refused earlier, by the reader, as before).
+
+**Cost.** `instructions:u`, release, one pinned core.
+- Refused zero-end law, main vs branch, same scaffolding: main refuses in `EdgeLaw::new`; the branch refuses at the entry of `blend` (a loop over the asks, no trace). The two measure within the block build the probe repeats; the entry test itself adds under 1k instructions.
+- Solver, banded `n = 200`, half-width 3, 50 solves less the 0.97M setup: banded 4.6M (93k per solve), dense `solve_linear_system` 1534.8M (30.7M per solve): 0.003x.
+- `scx-blend` `law` test binary: 126.6217G (main) to 126.6239G (branch), +0.002%.
+- Difftest (debug, one core, `t_fillets` and `t_blend_replay`), main to branch: 3231.566G to 3231.648G (+0.003%) and 219.047G to 219.047G (-0.0001%).
+- Test binaries: scx-blend `law` as above; the other touched crates' tests ran green (scx-surface, scx-blend, scx-record, scx-num, and scx-num on wasm32-wasip1, exit 0).
+
+**Open.**
+- PF535: a zero-end law builds in the pin; scx refuses it by name. Needs the trace to march a run that ends short of the zero end (the way an open end is already marched to where the law stays above half its least value) and the station to take a zero offset at the vertex.
 ## PF517 as built (12-03)
 
 NodeCraft N4a (research 90). `Featured<C>` was written four times (scx-prismatic, scx-gears,

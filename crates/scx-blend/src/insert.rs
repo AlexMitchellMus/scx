@@ -814,6 +814,21 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a law that is zero at an end is read down to zero by the edge there: the trace refuses it
+    // (`SizeError::LawNotPositive`), decided here before any trace runs
+    for (ask, a) in asks.iter().enumerate() {
+        if let (crate::Size::Law(law), Some(&edge)) = (&a.size, a.edges.first())
+            && law.zero_end()
+        {
+            return Err(InsertError::Plan(PlanError::Trace {
+                ask,
+                cause: crate::TraceError::Size {
+                    edge,
+                    cause: crate::SizeError::LawNotPositive { edge, low: 0.0 },
+                },
+            }));
+        }
+    }
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
     let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) else {
