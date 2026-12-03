@@ -207,6 +207,15 @@ pub enum NoIdentityCause {
     Size(Size),
 }
 
+impl fmt::Display for NoIdentityCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Section(section) => write!(f, "a {section} section's offset is not that section"),
+            Self::Size(_) => f.write_str("the size's offset is not a size of that blend"),
+        }
+    }
+}
+
 /// Why a blend has no blend for its offset by a distance ([`Blend::offset`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -275,7 +284,7 @@ impl fmt::Display for OffsetBlendError {
             Self::NoIdentity { cause } => {
                 write!(
                     f,
-                    "the blend's offset is no blend on the offset supports ({cause:?})"
+                    "the blend's offset is no blend on the offset supports ({cause})"
                 )
             }
             Self::Collapses { radius, at } => write!(

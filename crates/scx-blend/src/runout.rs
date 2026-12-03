@@ -827,7 +827,7 @@ pub(crate) fn spoke(
 
 /// The unit outward normal of plane face `g` (away from the solid); `None` for any other
 /// surface.
-fn outward(body: &Brep, g: FaceId) -> Option<Vec3> {
+pub(crate) fn outward(body: &Brep, g: FaceId) -> Option<Vec3> {
     let face = body.face(g)?;
     let Surface::Plane(p) = face.surface() else {
         return None;

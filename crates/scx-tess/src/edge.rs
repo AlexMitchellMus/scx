@@ -55,7 +55,7 @@ use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Grid};
-use crate::spec::TessSpec;
+use crate::spec::{Ask, TessSpec};
 
 /// The most segments one edge may have: what a mesh's `u32` indices leave room for, with
 /// the rest of the body beside it.
@@ -191,7 +191,100 @@ pub(crate) fn sample_edge_for(
         least: if start == end { 3 } else { 2 },
     };
 
-    samples(id, curve, interval.min(), interval.max(), &need, budget)
+    let (lo, hi) = (interval.min(), interval.max());
+    let mut out = samples(id, curve, lo, hi, &need, budget)?;
+    if spec.size_field().is_some() {
+        grade(curve, lo, hi, &mut out, &spec.ask(), budget, stop)?;
+    }
+    Ok(out)
+}
+
+/// Splits `samples`' segments, at the middle of their parameters, until none is longer than
+/// the size field asks at its chord's middle (the pin's `bisect_at`). Only adds samples, so
+/// the chord, angle and edge-length bounds the counts proved still hold; the counts are
+/// unchanged where the field asks for nothing or no less.
+fn grade(
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    out: &mut EdgeSamples,
+    ask: &Ask,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    /// A segment halved this often is a billionth of the edge: the zone floor stops it first.
+    const DEPTH: u32 = 40;
+    let mut params = Vec::with_capacity(out.params.len());
+    let mut points = Vec::with_capacity(out.points.len());
+    let mut a = (lo, curve.point(lo));
+    let ends = out.params.iter().copied().zip(out.points.iter().copied());
+    for next in ends.chain([(hi, curve.point(hi))]) {
+        halve(
+            curve,
+            ask,
+            a,
+            next,
+            DEPTH,
+            &mut params,
+            &mut points,
+            budget,
+            stop,
+        )?;
+        a = next;
+        if next.0 < hi {
+            params.push(next.0);
+            points.push(next.1);
+        }
+    }
+    out.params = params;
+    out.points = points;
+    Ok(())
+}
+
+/// Pushes the samples strictly between `a` and `b` that [`grade`] asks.
+#[allow(clippy::too_many_arguments)]
+fn halve(
+    curve: &Curve,
+    ask: &Ask,
+    (ta, pa): (f64, Point3),
+    (tb, pb): (f64, Point3),
+    depth: u32,
+    params: &mut Vec<f64>,
+    points: &mut Vec<Point3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    if depth == 0 || !ask.exceeded_by(pa, pb, 0.0) {
+        return Ok(());
+    }
+    stop.check()?;
+    budget.charge(1)?;
+    let tm = 0.5 * (ta + tb);
+    let m = (tm, curve.point(tm));
+    halve(
+        curve,
+        ask,
+        (ta, pa),
+        m,
+        depth - 1,
+        params,
+        points,
+        budget,
+        stop,
+    )?;
+    params.push(m.0);
+    points.push(m.1);
+    halve(
+        curve,
+        ask,
+        m,
+        (tb, pb),
+        depth - 1,
+        params,
+        points,
+        budget,
+        stop,
+    )
 }
 
 /// The samples of `curve` over `[lo, hi]` holding `need`.

@@ -21,8 +21,10 @@
 //! segments, a ring. The body is laid out by [`scx_make::spline_body`] (the pin's one-face
 //! construction of a strip, PF110 #25235, is its fitted loops). The toes' curves and the
 //! rungs off a plane lie off their faces between the stations: they are recorded sampled to
-//! the fit, owed [`Owed::FootNet`]; the pin's proof of the toes, its certified nets and its
-//! enclosed sagitta bound are not ported.
+//! the fit, owed [`Owed::FootNet`]; the pin's certified nets and its enclosed sagitta bound
+//! are not ported. The toes are proved over each segment before its stations are solved
+//! (row `FB-b`, the [`proof`] module), and every station of the segment solves its feet from
+//! the proved pieces ([`Joint::piece_foot`]).
 //!
 //! The sagitta is read at 32 check stations ([`Joint::check_stations`]): each station's
 //! bound, the least of them, as the pin's `sagitta_fit` reads it. An arc is made only on
@@ -55,6 +57,10 @@ use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::section::{Crown, Legs};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
+mod proof;
+
+use proof::SegmentProof;
+
 const NEWTON_STEPS: usize = 40;
 /// The fit the crown net and the rungs are built to, mm (the pin's `WELD_FIT_TOLERANCE`):
 /// checked at samples, not proved.
@@ -74,6 +80,8 @@ const CORNER_STATIONS: usize = 10;
 
 /// One of the joint's faces as the toes read it.
 struct Support<'a> {
+    /// The part the face is of.
+    body: &'a Brep,
     face: FaceId,
     surface: &'a Surface,
     domain: UvDomain,
@@ -88,6 +96,8 @@ struct Support<'a> {
 
 /// The joint read from the edge.
 struct Joint<'a> {
+    /// The joint's edge; `None` for a joint between two faces ([`bead_between`]).
+    edge: Option<EdgeId>,
     curve: &'a Curve,
     lo: f64,
     hi: f64,
@@ -96,6 +106,8 @@ struct Joint<'a> {
     supports: [Support<'a>; 2],
     /// The interval's ends and the curve's knots between them.
     breaks: Vec<f64>,
+    /// The proof the fitted edges owe.
+    owed: Owed,
 }
 
 /// A station: the joint's point and unit tangent at `t`, each toe and its surface
@@ -123,6 +135,9 @@ enum Miss {
     },
     /// The joint's point did not place on the surface, or its normal is not defined there.
     Stage,
+    /// Solved from a proved piece ([`Joint::piece_foot`]): no piece covers the station, or
+    /// the foot found is not the one the proof holds.
+    NotProved,
 }
 
 /// Newton's end.
@@ -237,30 +252,7 @@ pub(crate) fn bead_along(
             edge: id,
         }));
     };
-    for d in legs {
-        if !d.mm().is_finite() {
-            return Err(refused(BeadRefusal::Size { value: d.mm() }));
-        }
-        if d.mm() <= zone.mm() {
-            return Err(refused(BeadRefusal::BelowResolution {
-                length: d,
-                floor: zone,
-            }));
-        }
-    }
-    let sagitta = match crown {
-        Crown::Flat => 0.0,
-        Crown::Convex(h) | Crown::Concave(h) => {
-            if !(h.mm().is_finite() && h.mm() > zone.mm()) {
-                return Err(refused(BeadRefusal::Crown { sagitta: h }));
-            }
-            if matches!(crown, Crown::Convex(_)) {
-                h.mm()
-            } else {
-                -h.mm()
-            }
-        }
-    };
+    let sagitta = legs_and_sagitta(legs, crown, zone)?;
     let mut supports: Vec<Support<'_>> = Vec::with_capacity(2);
     for u in edge.uses() {
         budget.charge(1)?;
@@ -276,6 +268,7 @@ pub(crate) fn bead_along(
         };
         let surface = face.surface();
         supports.push(Support {
+            body,
             face: face.id(),
             surface,
             domain: surface.domain(),
@@ -298,29 +291,125 @@ pub(crate) fn bead_along(
     first.leg = l1.mm();
     second.leg = l2.mm();
     let (lo, hi) = (interval.min(), interval.max());
-    let closed = edge.start().id() == edge.end().id();
-    let gap = 1e-9 * (hi - lo);
-    let mut breaks = vec![lo];
-    if let Curve::Nurbs(n) = curve {
-        let mut last = lo;
-        for &k in n.knots() {
-            if k > lo + gap && k < hi - gap && k > last {
-                breaks.push(k);
-                last = k;
-            }
-        }
-    }
-    breaks.push(hi);
     let joint = Joint {
+        edge: Some(id),
         curve,
         lo,
         hi,
-        closed,
+        closed: edge.start().id() == edge.end().id(),
         supports: [first, second],
-        breaks,
+        breaks: breaks(curve, lo, hi),
+        owed: Owed::FootNet,
     };
     joint.inside_corner(id, &mut budget, cx)?;
-    joint.check(body, sagitta, &mut budget, cx)?;
+    joint.check(sagitta, &mut budget, cx)?;
+    cx.stop.check()?;
+    joint.build(sagitta, &mut budget, cx)
+}
+
+/// The stations [`bead_between`] reads the joint's sides and its inside corner at: `i / 10`
+/// of the joint, `i` 0 to 10, its ends included (the pin's `of_faces`).
+const SIDE_STATIONS: usize = 10;
+
+/// Whether `t` lies in `domain` (any `t` in a periodic or endless direction).
+fn in_domain(domain: &ParamDomain, t: f64) -> bool {
+    match *domain {
+        ParamDomain::Bounded(e) => t >= e.min() && t <= e.max(),
+        ParamDomain::AtLeast { from, .. } => t >= from,
+        ParamDomain::AtMost { to, .. } => t <= to,
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => t.is_finite(),
+    }
+}
+
+/// The bead between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along `curve` over
+/// `interval`, a piece of the line where the two faces meet (the pin's
+/// `FootBlend::of_faces`, #15130): a bead between two parts, or two faces of one part that
+/// share no edge. The first leg runs along the first face. Both parts are only read.
+///
+/// Each toe's side is read from its own face at the middle of the joint: the side `s` of
+/// `s (n × e)` (`n` the surface's normal, `e` the joint's tangent) along which the face
+/// holds the point [`FIT`] from the joint; where it holds both (the joint runs inside it),
+/// the side heading to the other face's outer side. Then at 11 stations, the ends included,
+/// each face holds its side's step and each toe heads to the other face's outer side past
+/// the angle zero (an inside corner). Read at stations, not proved between them: the bead's
+/// fitted edges are recorded owed [`Owed::FacesJoint`]. A joint whose ends meet within the
+/// resolution's zone is a ring. The joint must lie on each surface within the zone at the
+/// stations.
+///
+/// # Errors
+///
+/// Refused [`BeadRefusal::OtherDocument`], [`BeadRefusal::SameFace`],
+/// [`BeadRefusal::JointCurve`], [`BeadRefusal::NoFace`], [`BeadRefusal::NoOuterSide`],
+/// [`BeadRefusal::JointOffFace`], [`BeadRefusal::FacesNotInsideCorner`]; unsupported
+/// [`BeadUnsupported::FacesLegs`]; then those of the toes' path, as [`bead_along`]'s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bead_between(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    legs: Legs,
+    curve: &Curve,
+    interval: Extent1d,
+    crown: Crown,
+    cx: &Cx<'_>,
+) -> Result<Bead, BeadError> {
+    let refused = |r| BeadError::Refused(r);
+    let res = cx.doc.resolution();
+    if parts.iter().any(|b| b.resolution() != res) {
+        return Err(refused(BeadRefusal::OtherDocument));
+    }
+    let zone = res.zone();
+    let mut budget = cx.budget();
+    let [p1, p2] = parts;
+    if core::ptr::eq(p1, p2) && faces[0] == faces[1] {
+        return Err(refused(BeadRefusal::SameFace { face: faces[0] }));
+    }
+    let Legs::Distances(legs) = legs else {
+        return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
+    };
+    let sagitta = legs_and_sagitta(legs, crown, zone)?;
+    let (lo, hi) = (interval.min(), interval.max());
+    let domain = curve.domain();
+    let inside = lo.is_finite() && hi.is_finite() && lo < hi;
+    if !(inside && in_domain(&domain, lo) && in_domain(&domain, hi)) {
+        return Err(refused(BeadRefusal::JointCurve));
+    }
+    let mut supports: Vec<Support<'_>> = Vec::with_capacity(2);
+    for ((body, id), leg) in parts.into_iter().zip(faces).zip(legs) {
+        budget.charge(1)?;
+        let face = body
+            .face(id)
+            .ok_or_else(|| refused(BeadRefusal::NoFace { face: id }))?;
+        let solid = |side| face.shell(side).region().is_solid();
+        let solid_front = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => return Err(refused(BeadRefusal::NoOuterSide { face: id })),
+        };
+        let surface = face.surface();
+        supports.push(Support {
+            body,
+            face: id,
+            surface,
+            domain: surface.domain(),
+            side: 1.0,
+            solid_front,
+            leg: leg.mm(),
+        });
+    }
+    let [first, second] = <[Support<'_>; 2]>::try_from(supports)
+        .map_err(|_| BeadError::Defect(BeadDefect::Station))?;
+    let mut joint = Joint {
+        edge: None,
+        curve,
+        lo,
+        hi,
+        closed: curve.point(lo).distance(curve.point(hi)) <= zone.mm(),
+        supports: [first, second],
+        breaks: breaks(curve, lo, hi),
+        owed: Owed::FacesJoint,
+    };
+    joint.read_sides(zone.mm(), &mut budget, cx)?;
+    joint.check(sagitta, &mut budget, cx)?;
     cx.stop.check()?;
     joint.build(sagitta, &mut budget, cx)
 }
@@ -424,7 +513,8 @@ impl Joint<'_> {
     }
 
     /// Support `i`'s toe at the leg `z`, from the joint's direction into its face and then
-    /// from `near`'s toe: the toe, its parameters and the root's.
+    /// from `near`'s toe (its root's parameters and the toe's): the toe, its parameters and
+    /// the root's.
     #[allow(clippy::too_many_arguments)]
     fn foot(
         &self,
@@ -432,15 +522,14 @@ impl Joint<'_> {
         root: Point3,
         tangent: Vec3,
         z: f64,
-        near: Option<&Station>,
+        near: Option<(Point2, Point2)>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<(Point3, Point2, Point2), Miss>, BeadError> {
         let Some(s) = self.supports.get(i) else {
             return Ok(Err(Miss::Stage));
         };
-        let near_root = near.and_then(|n| n.root_uv.get(i).copied());
-        let near_foot = near.and_then(|n| n.uv.get(i).copied());
+        let (near_root, near_foot) = (near.map(|n| n.0), near.map(|n| n.1));
         let Some(root_uv) = dropped(s.surface, root, near_root, budget, cx)? else {
             return Ok(Err(Miss::Stage));
         };
@@ -482,12 +571,14 @@ impl Joint<'_> {
         Ok(Err(miss.unwrap_or(Miss::Stage)))
     }
 
-    /// The station at `t` with the legs `legs`, or the first side's miss.
+    /// The station at `t` with the legs `legs`, or the first side's miss; with `proof`, each
+    /// foot solved from its side's proved pieces ([`Joint::piece_foot`]).
     fn try_station(
         &self,
         t: f64,
         legs: [f64; 2],
         near: Option<&Station>,
+        proof: Option<&SegmentProof>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<Station, (usize, Miss)>, BeadError> {
@@ -503,7 +594,14 @@ impl Joint<'_> {
             root_uv: [Point2::new(0.0, 0.0); 2],
         };
         for (i, &z) in legs.iter().enumerate() {
-            match self.foot(i, root, tangent, z, near, budget, cx)? {
+            let near_root = near.and_then(|n| n.root_uv.get(i).copied());
+            let made = if let Some(pieces) = proof.and_then(|p| p.sides.get(i)) {
+                self.piece_foot(i, pieces, root, tangent, t, z, near_root, budget, cx)?
+            } else {
+                let near = near.and_then(|n| Some((*n.root_uv.get(i)?, *n.uv.get(i)?)));
+                self.foot(i, root, tangent, z, near, budget, cx)?
+            };
+            match made {
                 Ok((p, w, r)) => {
                     if let (Some(f), Some(u), Some(q)) =
                         (s.feet.get_mut(i), s.uv.get_mut(i), s.root_uv.get_mut(i))
@@ -523,10 +621,11 @@ impl Joint<'_> {
         t: f64,
         legs: [f64; 2],
         near: Option<&Station>,
+        proof: Option<&SegmentProof>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Station, BeadError> {
-        match self.try_station(t, legs, near, budget, cx)? {
+        match self.try_station(t, legs, near, proof, budget, cx)? {
             Ok(s) => Ok(s),
             Err((i, miss)) => Err(self.refusal(t, i, legs, miss)),
         }
@@ -552,6 +651,7 @@ impl Joint<'_> {
                 step,
                 tolerance,
             }),
+            (Miss::NotProved, _) => BeadError::Defect(BeadDefect::FootOffProof),
             _ => BeadError::Defect(BeadDefect::Station),
         }
     }
@@ -592,6 +692,133 @@ impl Joint<'_> {
         Ok(())
     }
 
+    /// Support `i`'s reading at `root` (tangent `tangent`): the root's parameters on its
+    /// surface, `n × e` there, and the face's outward normal (out of its material); the
+    /// joint off the surface by more than `tol` is refused.
+    #[allow(clippy::too_many_arguments)]
+    fn read_support(
+        &self,
+        i: usize,
+        root: Point3,
+        tangent: Vec3,
+        near: Option<Point2>,
+        tol: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(Point2, Vec3, Vec3), BeadError> {
+        let sup = self
+            .supports
+            .get(i)
+            .ok_or(BeadError::Defect(BeadDefect::Station))?;
+        let off = || BeadError::Refused(BeadRefusal::JointOffFace { face: sup.face });
+        let uv = dropped(sup.surface, root, near, budget, cx)?.ok_or_else(off)?;
+        let (p, du, dv) = partials(sup.surface, uv).ok_or_else(off)?;
+        if p.distance(root) > tol {
+            return Err(off());
+        }
+        let n = du.cross(dv).normalized().ok_or_else(off)?.as_vec();
+        let out = if sup.solid_front { -n } else { n };
+        Ok((uv, n.cross(tangent), out))
+    }
+
+    /// Whether support `i`'s face holds the point of its surface [`FIT`] from `root` along
+    /// `dir` (`uv` the root's parameters there).
+    fn holds(
+        &self,
+        i: usize,
+        root: Point3,
+        uv: Point2,
+        dir: Vec3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, BeadError> {
+        let (Some(sup), Some(step)) = (self.supports.get(i), dir.normalized()) else {
+            return Ok(false);
+        };
+        let point = root + step.as_vec() * FIT;
+        let Some(q) = dropped(sup.surface, point, Some(uv), budget, cx)? else {
+            return Ok(false);
+        };
+        // the drop stops at the surface's domain: a step past its rim lands back on the rim
+        // (on the face's edge, held), so the step must be where it was dropped from
+        let Some((p, _, _)) = partials(sup.surface, q) else {
+            return Ok(false);
+        };
+        Ok(p.distance(point) <= 0.5 * FIT && !Self::toe_off_face(sup, q))
+    }
+
+    /// Reads each support's side from its face at the joint's middle, then checks at the
+    /// side stations that each face holds its side's step and that each toe heads to the
+    /// other face's outer side (the pin's `of_faces`, [`bead_between`]).
+    fn read_sides(&mut self, tol: f64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), BeadError> {
+        let faces = self.supports.each_ref().map(|s| s.face);
+        let off = |i: usize| {
+            BeadError::Refused(BeadRefusal::JointOffFace {
+                face: faces.get(i).copied().unwrap_or(faces[0]),
+            })
+        };
+        let at = |j: usize| self.lo + (self.hi - self.lo) * j as f64 / SIDE_STATIONS as f64;
+        let mid = 0.5 * (self.lo + self.hi);
+        let (root, tangent) = self
+            .root_at(mid)
+            .ok_or(BeadError::Refused(BeadRefusal::JointCurve))?;
+        let r1 = self.read_support(0, root, tangent, None, tol, budget, cx)?;
+        let r2 = self.read_support(1, root, tangent, None, tol, budget, cx)?;
+        let mut sides = [1.0_f64; 2];
+        for (i, (side, ((uv, a, _), (_, _, other)))) in
+            sides.iter_mut().zip([(r1, r2), (r2, r1)]).enumerate()
+        {
+            *side = match (
+                self.holds(i, root, uv, a, budget, cx)?,
+                self.holds(i, root, uv, -a, budget, cx)?,
+            ) {
+                (true, false) => 1.0,
+                (false, true) => -1.0,
+                // the joint runs inside the face: the toe heads to the other face's outer side
+                (true, true) => {
+                    if a.dot(other) < 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                }
+                (false, false) => return Err(off(i)),
+            };
+        }
+        let [mut near1, mut near2] = [Some(r1.0), Some(r2.0)];
+        for j in 0..=SIDE_STATIONS {
+            cx.stop.check()?;
+            let (root, tangent) = self
+                .root_at(at(j))
+                .ok_or(BeadError::Refused(BeadRefusal::JointCurve))?;
+            let r1 = self.read_support(0, root, tangent, near1, tol, budget, cx)?;
+            let r2 = self.read_support(1, root, tangent, near2, tol, budget, cx)?;
+            (near1, near2) = (Some(r1.0), Some(r2.0));
+            for (i, (side, ((uv, a, _), (_, _, other)))) in
+                sides.iter().zip([(r1, r2), (r2, r1)]).enumerate()
+            {
+                let into = a * *side;
+                if !self.holds(i, root, uv, into, budget, cx)? {
+                    return Err(off(i));
+                }
+                // the sine of the toe's heading off the other face, out of its material
+                let rise = into
+                    .normalized()
+                    .zip(other.normalized())
+                    .map(|(a, m)| a.as_vec().dot(m.as_vec()));
+                if !rise.is_some_and(|r| r > EFF_ZERO_RAD) {
+                    return Err(BeadError::Refused(BeadRefusal::FacesNotInsideCorner {
+                        faces,
+                    }));
+                }
+            }
+        }
+        for (sup, side) in self.supports.iter_mut().zip(sides) {
+            sup.side = side;
+        }
+        Ok(())
+    }
+
     /// The stations the sagitta and the toes are checked at: at least [`CHECK_STATIONS`]
     /// over the joint and 4 between each two breaks.
     fn check_stations(&self) -> Vec<f64> {
@@ -609,24 +836,18 @@ impl Joint<'_> {
     /// At the check stations: each toe on its face (refused only where it is outside the
     /// face's trim at every period shift), and for an arc, the supports' proof of the arc
     /// ([`Self::arc_unproved`]) and the least bound on the sagitta ([`Self::station_bound`]).
-    fn check(
-        &self,
-        body: &Brep,
-        sagitta: f64,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<(), BeadError> {
+    fn check(&self, sagitta: f64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), BeadError> {
         let legs = self.legs();
         let mut least = f64::INFINITY;
         let mut near: Option<Station> = None;
         for t in self.check_stations() {
             cx.stop.check()?;
-            let s = self.station(t, legs, near.as_ref(), budget, cx)?;
+            let s = self.station(t, legs, near.as_ref(), None, budget, cx)?;
             for (i, sup) in self.supports.iter().enumerate() {
                 let (Some(&uv), Some(&at)) = (s.uv.get(i), s.feet.get(i)) else {
                     continue;
                 };
-                if Self::toe_off_face(body, sup, uv) {
+                if Self::toe_off_face(sup, uv) {
                     return Err(BeadError::Refused(BeadRefusal::ToeOffFace {
                         face: sup.face,
                         leg: Length::from_mm(sup.leg),
@@ -657,8 +878,8 @@ impl Joint<'_> {
 
     /// Whether the toe at `uv` lies outside `sup`'s face at every whole-period shift of a
     /// periodic surface's parameters.
-    fn toe_off_face(body: &Brep, sup: &Support<'_>, uv: Point2) -> bool {
-        let Some(face) = body.face(sup.face) else {
+    fn toe_off_face(sup: &Support<'_>, uv: Point2) -> bool {
+        let Some(face) = sup.body.face(sup.face) else {
             return false;
         };
         let shifts = |d: &ParamDomain| match d {
@@ -778,10 +999,11 @@ impl Joint<'_> {
         t: f64,
         sagitta: f64,
         near: Option<&Station>,
+        proof: &SegmentProof,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(Row, Station), BeadError> {
-        let s = self.station(t, self.legs(), near, budget, cx)?;
+        let s = self.station(t, self.legs(), near, Some(proof), budget, cx)?;
         let [a, b] = s.feet;
         if sagitta == 0.0 {
             return Ok((vec![[a.x, a.y, a.z, 1.0], [b.x, b.y, b.z, 1.0]], s));
@@ -792,16 +1014,8 @@ impl Joint<'_> {
         Ok((arc.rows(), s))
     }
 
-    /// The crown's net over `[a, b]` and its two sides, the toes' curves: stations doubled
-    /// until the net holds to [`FIT`] at the midpoints.
-    fn segment(
-        &self,
-        a: f64,
-        b: f64,
-        sagitta: f64,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<(NurbsSurface<3>, [NurbsCurve<3>; 2]), BeadError> {
+    /// `a..b` split at the joint's breaks inside it, ends included.
+    fn segment_breaks(&self, a: f64, b: f64) -> Vec<f64> {
         let gap = 1e-9 * (b - a);
         let mut breaks = vec![a];
         breaks.extend(
@@ -811,6 +1025,22 @@ impl Joint<'_> {
                 .filter(|&x| x > a + gap && x < b - gap),
         );
         breaks.push(b);
+        breaks
+    }
+
+    /// The crown's net over `[a, b]` and its two sides, the toes' curves: stations doubled
+    /// until the net holds to [`FIT`] at the midpoints, each solved from the segment's
+    /// proved feet `proof`.
+    fn segment(
+        &self,
+        a: f64,
+        b: f64,
+        sagitta: f64,
+        proof: &SegmentProof,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(NurbsSurface<3>, [NurbsCurve<3>; 2]), BeadError> {
+        let breaks = self.segment_breaks(a, b);
         let spans = breaks.len().saturating_sub(1).max(1);
         // at least four stations, the cubic's least
         let mut count = 3_usize.div_ceil(spans).max(1);
@@ -818,17 +1048,12 @@ impl Joint<'_> {
         let mut made = 0;
         for _ in 0..REFINEMENTS {
             cx.stop.check()?;
-            let mut ts = Vec::with_capacity(spans * count + 1);
-            for pair in breaks.windows(2) {
-                let &[lo, hi] = pair else { continue };
-                ts.extend((0..count).map(|i| lo + (hi - lo) * i as f64 / count as f64));
-            }
-            ts.push(b);
+            let ts = spread(&breaks, count);
             made = ts.len();
             let mut rows = Vec::with_capacity(ts.len());
             let mut solved: Vec<Station> = Vec::with_capacity(ts.len());
             for &t in &ts {
-                let (row, s) = self.section_rows(t, sagitta, solved.last(), budget, cx)?;
+                let (row, s) = self.section_rows(t, sagitta, solved.last(), proof, budget, cx)?;
                 rows.push(row);
                 solved.push(s);
             }
@@ -838,7 +1063,7 @@ impl Joint<'_> {
             for (j, pair) in ts.windows(2).enumerate() {
                 let &[lo, hi] = pair else { continue };
                 let u = 0.5 * (lo + hi);
-                let (row, _) = self.section_rows(u, sagitta, solved.get(j), budget, cx)?;
+                let (row, _) = self.section_rows(u, sagitta, solved.get(j), proof, budget, cx)?;
                 let point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
                 let (Some(first), Some(last)) = (row.first(), row.last()) else {
                     continue;
@@ -896,7 +1121,7 @@ impl Joint<'_> {
             for k in 1..=count {
                 let share = k as f64 / count as f64;
                 let legs = self.legs().map(|z| z * share);
-                let s = self.station(t, legs, Some(full), budget, cx)?;
+                let s = self.station(t, legs, Some(full), None, budget, cx)?;
                 points.push(s.feet.get(i).copied().ok_or_else(|| net.clone())?);
             }
             let mut params = Vec::with_capacity(points.len());
@@ -948,16 +1173,25 @@ impl Joint<'_> {
             .collect();
         // the distinct cuts: a ring's last is its first
         let distinct = if self.closed { pieces } else { pieces + 1 };
-        let built = built()?;
+        let built = built(self.owed)?;
+        // the feet proved over each segment first: every station is solved from them
+        let mut proofs = Vec::with_capacity(pieces);
+        for pair in cuts.windows(2) {
+            let &[a, b] = pair else { continue };
+            cx.stop.check()?;
+            proofs.push(self.prove_segment(a, b, budget, cx)?);
+        }
         let mut points: Vec<Point3> = Vec::with_capacity(3 * distinct);
         let mut edges: Vec<SplineEdge> = Vec::new();
         // per distinct cut: its station, and its rung and section edges' indices
         let mut stations: Vec<Station> = Vec::with_capacity(distinct);
         let mut cut_edges: Vec<[usize; 3]> = Vec::with_capacity(distinct);
         let mut near: Option<Station> = None;
-        for &t in cuts.iter().take(distinct) {
+        for (c, &t) in cuts.iter().take(distinct).enumerate() {
             cx.stop.check()?;
-            let s = self.station(t, self.legs(), near.as_ref(), budget, cx)?;
+            // a cut starts its segment; an open joint's last ends the last one
+            let proof = proofs.get(c.min(pieces - 1)).ok_or_else(net_defect)?;
+            let s = self.station(t, self.legs(), near.as_ref(), Some(proof), budget, cx)?;
             let base = points.len();
             points.extend([s.root, s.feet[0], s.feet[1]]);
             let mut rungs = [0_usize; 2];
@@ -996,7 +1230,8 @@ impl Joint<'_> {
             else {
                 return Err(net_defect());
             };
-            let (net, [foot1, foot2]) = self.segment(a, b, sagitta, budget, cx)?;
+            let proof = proofs.get(j).ok_or_else(net_defect)?;
+            let (net, [foot1, foot2]) = self.segment(a, b, sagitta, proof, budget, cx)?;
             let p = |cut: usize, k: usize| 3 * cut + k;
             let root = edges.len();
             edges.push(SplineEdge {
@@ -1141,6 +1376,17 @@ impl Joint<'_> {
     }
 }
 
+/// The stations over `breaks`: each stretch split evenly into `count`, and the last break.
+fn spread(breaks: &[f64], count: usize) -> Vec<f64> {
+    let mut ts = Vec::with_capacity(breaks.len() * count + 1);
+    for pair in breaks.windows(2) {
+        let &[lo, hi] = pair else { continue };
+        ts.extend((0..count).map(|i| lo + (hi - lo) * i as f64 / count as f64));
+    }
+    ts.extend(breaks.last().copied());
+    ts
+}
+
 /// The station's section edge from toe 1 to toe 2: the chord, or the arc as an exact
 /// circle.
 fn section_edge(s: &Station, sagitta: f64) -> Option<(Curve, Extent1d)> {
@@ -1214,13 +1460,59 @@ fn net_through_rows(
 }
 
 /// The accuracy recorded on a fitted edge, a toe's curve or a rung off a plane: the fit it
-/// was built to, checked at samples, owed the foot net's proof.
-fn built() -> Result<Arc<Recorded>, BeadError> {
+/// was built to, checked at samples, owed `owed`'s proof ([`Owed::FootNet`] along an edge,
+/// [`Owed::FacesJoint`] between faces).
+fn built(owed: Owed) -> Result<Arc<Recorded>, BeadError> {
     let acc = Accuracy::new(Length::from_mm(FIT)).ok_or(BeadError::Defect(BeadDefect::Net))?;
     Ok(Arc::new(Recorded {
         acc,
-        basis: Basis::Sampled {
-            owed: Owed::FootNet,
-        },
+        basis: Basis::Sampled { owed },
     }))
+}
+
+/// The legs checked (finite, above the resolution's `zone`) and the crown as a signed
+/// sagitta, positive convex.
+fn legs_and_sagitta(legs: [Length; 2], crown: Crown, zone: Length) -> Result<f64, BeadError> {
+    let refused = |r| BeadError::Refused(r);
+    for d in legs {
+        if !d.mm().is_finite() {
+            return Err(refused(BeadRefusal::Size { value: d.mm() }));
+        }
+        if d.mm() <= zone.mm() {
+            return Err(refused(BeadRefusal::BelowResolution {
+                length: d,
+                floor: zone,
+            }));
+        }
+    }
+    Ok(match crown {
+        Crown::Flat => 0.0,
+        Crown::Convex(h) | Crown::Concave(h) => {
+            if !(h.mm().is_finite() && h.mm() > zone.mm()) {
+                return Err(refused(BeadRefusal::Crown { sagitta: h }));
+            }
+            if matches!(crown, Crown::Convex(_)) {
+                h.mm()
+            } else {
+                -h.mm()
+            }
+        }
+    })
+}
+
+/// The interval's ends and `curve`'s knots strictly between them.
+fn breaks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+    let gap = 1e-9 * (hi - lo);
+    let mut out = vec![lo];
+    if let Curve::Nurbs(n) = curve {
+        let mut last = lo;
+        for &k in n.knots() {
+            if k > lo + gap && k < hi - gap && k > last {
+                out.push(k);
+                last = k;
+            }
+        }
+    }
+    out.push(hi);
+    out
 }

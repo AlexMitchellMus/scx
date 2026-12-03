@@ -796,7 +796,11 @@ mod tests {
 
     impl core::fmt::Display for TestErr {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            write!(f, "{self:?}")
+            match self {
+                Self::Sm(status) => write!(f, "upstream status {status}"),
+                Self::Unported => f.write_str("unported"),
+                Self::Solve(_) => f.write_str("a solver error inside an evaluation"),
+            }
         }
     }
 

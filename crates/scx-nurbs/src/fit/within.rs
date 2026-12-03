@@ -202,6 +202,17 @@ pub enum Ended {
     NoRoom,
 }
 
+impl core::fmt::Display for Ended {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Within => "every span is within the aim",
+            Self::Cap => "the next fit would need more control points than the cap",
+            Self::Floor => "no fit can be proved within the aim",
+            Self::NoRoom => "a middle or a sample had no floating-point room inside its span",
+        })
+    }
+}
+
 /// A fit and its certificate ([`fit_within`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fitted<const D: usize> {

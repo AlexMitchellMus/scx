@@ -37,6 +37,16 @@ pub enum VolumeAxis {
     W,
 }
 
+impl fmt::Display for VolumeAxis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::U => "u",
+            Self::V => "v",
+            Self::W => "w",
+        })
+    }
+}
+
 impl VolumeAxis {
     /// The three, in order.
     pub const ALL: [Self; 3] = [Self::U, Self::V, Self::W];
@@ -87,7 +97,7 @@ pub enum VolumeError {
 impl fmt::Display for VolumeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Knots { axis, .. } => write!(f, "the {axis:?} knots cannot carry a volume"),
+            Self::Knots { axis, .. } => write!(f, "the {axis} knots cannot carry a volume"),
             Self::LatticeSize { expected, got } => {
                 write!(
                     f,
@@ -96,8 +106,16 @@ impl fmt::Display for VolumeError {
             }
             Self::NotFinite { index } => write!(f, "control point {index} is not finite"),
             Self::BadWeight { index } => write!(f, "weight {index} is not positive and finite"),
-            Self::OutsideDomain { uvw } => write!(f, "{uvw:?} lies outside the volume's domain"),
-            Self::Overflow { uvw } => write!(f, "the volume's point at {uvw:?} overflows"),
+            Self::OutsideDomain { uvw } => write!(
+                f,
+                "the point ({}, {}, {}) lies outside the volume's domain",
+                uvw[0], uvw[1], uvw[2]
+            ),
+            Self::Overflow { uvw } => write!(
+                f,
+                "the volume's point at ({}, {}, {}) overflows",
+                uvw[0], uvw[1], uvw[2]
+            ),
         }
     }
 }

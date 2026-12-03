@@ -55,6 +55,9 @@ pub struct AngleLine2 {
     sense: Sense,
     other: f64,
     rate: f64,
+    /// The parameter of a single arc's middle ([`Arcs::mobius`]), added to the arc map;
+    /// zero on the quarter arcs (their map is absolute).
+    offset: f64,
 }
 
 impl AngleLine2 {
@@ -64,7 +67,9 @@ impl AngleLine2 {
     /// # Errors
     ///
     /// [`CurveError::NotFinite`] when `start` or `other` ([`Part::Origin`]) or `rate`
-    /// ([`Part::Direction`]) is not finite.
+    /// ([`Part::Direction`]) is not finite, or ([`Part::Period`]) for the arcs of a single
+    /// arc, whose middle's parameter only [`AngleLine2::on_arc`] takes (so an edit that
+    /// rebuilds a line through `new` fails on one rather than dropping the middle).
     pub fn new(
         arcs: Arcs,
         axis: AngleAxis,
@@ -72,6 +77,47 @@ impl AngleLine2 {
         sense: Sense,
         other: f64,
         rate: f64,
+    ) -> crate::Result<Self> {
+        if arcs.is_mobius() {
+            return Err(CurveError::NotFinite(Part::Period));
+        }
+        Self::build(arcs, axis, start, sense, other, rate, 0.0)
+    }
+
+    /// The line whose `axis` coordinate is `offset` plus the parameter of the angle
+    /// `start + s t` on the single arc `arcs` ([`Arcs::mobius`]), `offset` the parameter of
+    /// the arc's middle, and whose other coordinate is `other`: a conic arc of any extent
+    /// in its own parameter, `t` the circle's angle.
+    ///
+    /// # Errors
+    ///
+    /// As [`AngleLine2::new`], with `offset` ([`Part::Origin`]) too, and
+    /// [`CurveError::NotFinite`] ([`Part::Period`]) for arcs that are not a single arc.
+    pub fn on_arc(
+        arcs: Arcs,
+        offset: f64,
+        axis: AngleAxis,
+        start: f64,
+        sense: Sense,
+        other: f64,
+    ) -> crate::Result<Self> {
+        if !arcs.is_mobius() {
+            return Err(CurveError::NotFinite(Part::Period));
+        }
+        if !offset.is_finite() {
+            return Err(CurveError::NotFinite(Part::Origin));
+        }
+        Self::build(arcs, axis, start, sense, other, 0.0, offset)
+    }
+
+    fn build(
+        arcs: Arcs,
+        axis: AngleAxis,
+        start: f64,
+        sense: Sense,
+        other: f64,
+        rate: f64,
+        offset: f64,
     ) -> crate::Result<Self> {
         if !start.is_finite() || !other.is_finite() {
             return Err(CurveError::NotFinite(Part::Origin));
@@ -86,7 +132,15 @@ impl AngleLine2 {
             sense,
             other,
             rate,
+            offset,
         })
+    }
+
+    /// The parameter of a single arc's middle added to the arc map ([`AngleLine2::on_arc`]),
+    /// zero for the quarter arcs.
+    #[must_use]
+    pub const fn offset(&self) -> f64 {
+        self.offset
     }
 
     /// The angle direction.
@@ -169,6 +223,7 @@ impl AngleLine2 {
     pub fn jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet2<D, T> {
         let l = T::lift;
         let (a, da) = angle_jet::<T, D>(self.arcs, self.start, self.sense, t, side);
+        let a = a + l(self.offset);
         let b = l(self.other) + l(self.rate) * t;
         let mut d = [Vec2::new(l(0.0), l(0.0)); D];
         for (n, (out, &da)) in d.iter_mut().zip(da.iter()).enumerate() {
@@ -204,10 +259,13 @@ fn angle_domain(arcs: Arcs, start: f64, sense: Sense) -> ParamDomain {
         return ParamDomain::Unbounded;
     }
     let s = sense.sign();
-    let ends = [
-        (-core::f64::consts::FRAC_PI_2 - start) * s,
-        (core::f64::consts::FRAC_PI_2 - start) * s,
-    ];
+    // The half turn's angles run to `pi/2`; the single arc's map is finite short of `pi`.
+    let reach = if arcs.is_mobius() {
+        core::f64::consts::PI
+    } else {
+        core::f64::consts::FRAC_PI_2
+    };
+    let ends = [(-reach - start) * s, (reach - start) * s];
     Extent1d::spanning(ends[0], ends[1]).map_or(ParamDomain::Unbounded, ParamDomain::Bounded)
 }
 
@@ -268,6 +326,10 @@ impl AngleWave2 {
         amp_cos: f64,
         amp_sin: f64,
     ) -> crate::Result<Self> {
+        // A single arc's map needs its middle's parameter, which only a line holds.
+        if arcs.is_mobius() {
+            return Err(CurveError::NotFinite(Part::Period));
+        }
         if !start.is_finite() || !mean.is_finite() {
             return Err(CurveError::NotFinite(Part::Origin));
         }
@@ -389,6 +451,30 @@ impl AngleWave2 {
 
 #[cfg(test)]
 mod tests {
+
+    /// A single arc's line carries its middle's parameter, which only `on_arc` takes: `new`
+    /// refuses the arcs (a rebuild through it fails rather than dropping the middle), and
+    /// `on_arc` refuses the quarter arcs.
+    #[test]
+    fn a_single_arc_line_is_built_with_its_middle() {
+        let one = Arcs::mobius(0.7).unwrap();
+        let line = |offset: f64| {
+            AngleLine2::on_arc(one, offset, AngleAxis::V, 0.2, Sense::Forward, 1.5).unwrap()
+        };
+        assert!(AngleLine2::new(one, AngleAxis::V, 0.2, Sense::Forward, 1.5, 0.0).is_err());
+        assert!(
+            AngleLine2::on_arc(Arcs::half(), 1.0, AngleAxis::V, 0.0, Sense::Forward, 0.0).is_err()
+        );
+        assert!(AngleLine2::on_arc(one, f64::NAN, AngleAxis::V, 0.0, Sense::Forward, 0.0).is_err());
+        // The offset moves the angle coordinate and nothing else; the other stays fixed.
+        let (a, b) = (line(0.0), line(3.0));
+        for t in [-0.3, 0.0, 0.4] {
+            let (p, q) = (a.point(t), b.point(t));
+            assert!((q.y - p.y - 3.0).abs() < 1e-15 && q.x == p.x && p.x == 1.5);
+        }
+        assert_eq!(b.offset(), 3.0);
+        assert_eq!(b.reversed().offset(), 3.0);
+    }
     use super::*;
     use core::f64::consts::{FRAC_PI_2, PI};
     use scx_num::interval::Ivl;

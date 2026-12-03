@@ -193,7 +193,13 @@ pub enum MeshRefusal {
         /// The shell's least triangle.
         triangle: TriangleId,
     },
-    /// More triangles than reconstruction and the shoulder-parts search take (their bound).
+    /// A facet corner whose index is past the positions given.
+    IndexOutOfRange {
+        /// The corner.
+        at: Corner,
+    },
+    /// More triangles than reconstruction, the shoulder-parts search and the display levels take
+    /// (their bounds).
     TooManyTriangles {
         /// The mesh's triangle count.
         triangles: usize,
@@ -238,6 +244,7 @@ impl MeshError {
             Self::Refused(MeshRefusal::ShellsMeet { .. }) => "shells_meet",
             Self::Refused(MeshRefusal::InsideOut { .. }) => "inside_out",
             Self::Refused(MeshRefusal::TooManyTriangles { .. }) => "too_many_triangles",
+            Self::Refused(MeshRefusal::IndexOutOfRange { .. }) => "index_out_of_range",
             Self::Unsupported(MeshCause::FlatTriangle { .. }) => "flat_triangle",
             Self::Unsupported(MeshCause::FoldedFace { .. }) => "folded_face",
             Self::Defect(MeshDefect::FitExceeded { .. }) => "fit_exceeded",
@@ -327,6 +334,9 @@ impl fmt::Display for MeshError {
                     f,
                     "the shell of {triangle}: faces the wrong way for its nesting"
                 )
+            }
+            Self::Refused(MeshRefusal::IndexOutOfRange { at }) => {
+                write!(f, "{at}: the vertex index is past the positions")
             }
             Self::Refused(MeshRefusal::TooManyTriangles { triangles }) => {
                 write!(f, "{triangles} triangles: more than reconstruction takes")
