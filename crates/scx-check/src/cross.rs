@@ -119,7 +119,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
-use scx_curve::{Curve, Curve2, CurveError};
+use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -774,7 +774,8 @@ fn unshared(
 }
 
 /// Whether every sample of `c` over `[a, b]` lies within `tol` of `bd`'s edge; the middle
-/// first, as the ends may be the edge's own.
+/// first, as the ends may be the edge's own. A foot past the edge's ends (an analytic curve
+/// is inverted whole) is no point of the edge: such a sample is measured to the ends.
 fn runs_along(
     c: &Curve,
     (a, b): (f64, f64),
@@ -786,15 +787,18 @@ fn runs_along(
     let mid = FOLLOW_SAMPLES / 2;
     for i in core::iter::once(mid).chain((0..FOLLOW_SAMPLES).filter(|&i| i != mid)) {
         let t = a + (b - a) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
-        match bd
-            .curve
-            .invert_within(c.point(t), Some(&bd.over), budget, stop)
-        {
-            Ok(inv) if inv.foot().distance <= tol => {}
-            Ok(_) => return Ok(false),
+        let p = c.point(t);
+        let near = match bd.curve.invert_within(p, Some(&bd.over), budget, stop) {
+            Ok(Inversion::Inside(foot)) => foot.distance <= tol,
+            Ok(Inversion::Outside(_)) => [bd.over.min(), bd.over.max()]
+                .iter()
+                .any(|&t| (bd.curve.point(t) - p).length() <= tol),
             Err(CurveError::Exhausted(_)) => return Err(Halt::Exhausted),
             Err(CurveError::Stopped) => return Err(Halt::Cancelled),
-            Err(_) => return Ok(false),
+            Err(_) => false,
+        };
+        if !near {
+            return Ok(false);
         }
     }
     Ok(true)
