@@ -180,9 +180,7 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     }
     let collapsed = match surface {
         // a line not decided is taken as a pole
-        Surface::Nurbs(n) => n
-            .collapse([nearest.x, nearest.y], budget)
-            .map_or(true, |c| c != Collapse::Neither),
+        Surface::Nurbs(n) => n.collapse([nearest.x, nearest.y], budget) != Ok(Collapse::Neither),
         _ => at_pole(surface, surface.point(uv), budget),
     };
     if collapsed {
