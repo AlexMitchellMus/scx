@@ -8943,3 +8943,31 @@ Refusals: `SheetRegions` is new. The existing refusal paths are unchanged apart 
 - `scx-make`'s `sweep_solid.rs` keeps its own copy of the face-to-region reader, because `face_region_reading` is crate-private to `scx-boolean`. Making one public reader is a follow-up; it is not touched here.
 - The difftest groups `t_slice` and `t_slice7` fail their work baselines on main and the branch alike (`s7-all-intersect-3-cubes` +16%, `s7-all-subtract-2-cubes` +11%). This is not from this branch.
 - `scx-boolean`'s `nurbs_faces_reach_their_stage` fails on main `ff91f4b3` as well as on this branch: the bicylinder and tpipe NURBS cases are refused `Unsupported(Nurbs)`. This is not from this branch.
+
+## PF43/PF45 as built (12-03)
+
+Builder PF43/PF45, branch `pf4345`. Rows PF45 (#23956) and PF43 (#23920, #23106) from research 80 `PM1-5-c`. No kernel code changed: two fixes are already right in scx and their tests are moved; #23106 is deferred (PF645, PF646) with its tests ignored. New test file `scx-offset/tests/pin_move_pm1_5c.rs`.
+
+**#23956 already right, past the pin.** The pin certifies a rounded offset's rim tubes regular by `|k|` (a ring torus where the rim's normals are not enclosed) and so builds the napkin ring (ball r 5 less a bore r 3) grown by 1 and by 2.9, refusing past the rim's radius 3. scx rounds by a rolling ball on the extended faces (`round.rs`), which has no tube certificate to fail: it builds the ring at 1 and 2.9 to the pin's closed form, and at 3.5 and 4, where the pin refuses, to the exact Pappus volume of the meridian section grown by the disc and cut at the axis (the rim's sector runs to `acos(-3/d)` plus the triangle to the axis), within 1e-9 (5e-16 at 3.5). Truth over pin: those two cases build. `tube_regularity`/`tube_bounds` stay not-ported (PT401): scx's round never meets them.
+
+**#23920 already right.** The pin's `wall_room` sampled the walls on a grid too coarse for a 1.5 wide shell rim and refused moving it in 0.2 as a wall too thick. scx reads wall room from the offset's exact collapse (`shell::wall`), never by sampling; the rim moves in to `shelled - 0.2 x area` within 1e-9 on main.
+
+**#23106 open (PF645, PF646).** A cylinder's rim round cut by a notch, a hole, or #18277's small hole, its top moved up: offset's blend follow calls `delete_faces` on the round, which refuses. Notch: `Junction` at the cylinder's seam vertex on the round's rail (an off-gap edge inside a run, the run face's own seam); the 4-run collapse is otherwise in reach and needs the seam vertex carried up its line (PF645). Holes: `MixedLoops`: the top rail is broken by the hole wall's arcs, the round's seam meeting the hole's seam; the pin extends top, cylinder and hole wall till they meet (FeatureExecutive, group of one, own seam allowed, `grows_exactly` taking cones); scx needs a ring closure whose second rail runs over two faces, the hole wall rising to an inner loop of the top (PF646). The three tests carry the closed-form volumes (Pappus with a midpoint integral for the round's dip under the notch or hole) and are ignored, naming their row.
+
+**Pin tests.** #23956: `a_napkin_ring_grows_by_its_rims_ring_tori` ported (with 3.5 and 4 added); `the_napkin_rings_rim_tubes_are_regular_short_of_its_radius_only` not portable (asserts the pin's tube certificate, which scx has no counterpart of; its cases are covered by the build test). #23920: `a_thin_rim_moves_in` ported; the app-layer message tests (engine hole callout, kernel modify history, offset backend wording) not portable (SolidCraft messages). #23106: `a_rim_round_a_notch_cuts_follows_the_top`, `a_rim_round_a_hole_cuts_follows_the_top`, `a_small_hole_into_the_rim_round_follows_the_top_up` ported, ignored (PF645, PF646).
+
+**Ledger.** No rows change: `tube_regularity`/`tube_bounds` stay not-ported (PT401), `wall_room` stays ported (`shell::shell`), `grows_exactly` stays ported (`blends::follow`); the lone-blend closure is PF645/PF646.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op run minus skip run on each side; pin from the pin tree at 08ddd4cd09 through `solidcore-ops` and `solidcore`, scx through a local-only probe). No kernel code changed, so every refused case and every existing test binary costs what main does.
+
+| Case | Pin op | scx op (main = branch) | |
+|---|---|---|---|
+| napkin ring grown 1, rounded (#23956) | 2.964G | 0.0109G | 0.004x pin |
+| grown 2.9 | 3.829G | 0.0109G | 0.003x pin |
+| grown 3.5 | refused, 1.102G | 0.0414G built | pin refuses |
+| thin rim moved in 0.2 (#23920) | 1.514G | 0.0026G | 0.002x pin |
+| notch / hole / small hole, top moved (#23106) | 22.45G / 11.66G / 8.45G | refused (PF645, PF646), as main | |
+
+Test binaries: the new `pin_move_pm1_5c` (scx-offset) runs 1.2005G, main has none; no other binary changes.
+
+**Checks.** fmt; clippy `-p scx-offset --all-targets -D warnings`; nextest scx-offset; xtask lint. No difftest group is affected (tests only).
