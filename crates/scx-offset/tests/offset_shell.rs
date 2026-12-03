@@ -707,6 +707,7 @@ fn a_cone_open_at_its_base_runs_to_its_moved_apex() {
     );
 }
 
+/// The pin bridges the split dome (`bug:capsule-shell-bridges-split-dome`).
 #[test]
 fn a_capsule_open_at_its_dome() {
     // A cylinder of radius 5 and height 10 under a half ball: the dome open, wall 1. The

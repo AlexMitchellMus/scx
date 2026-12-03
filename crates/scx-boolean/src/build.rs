@@ -8,7 +8,8 @@
 //! - **Merge.** Two kept faces meeting at an edge only they bound are one face where they
 //!   are pieces of one operand face (a cut the selection left with one face each side, or
 //!   a seam the trace crossed), or lie on one surface with their material on one side
-//!   (coplanar faces of the two operands). The edges inside a merged face go: its loops
+//!   (coplanar faces of the two operands, a flat NURBS face beside a plane it is proved to
+//!   lie in among them, the plane staying). The edges inside a merged face go: its loops
 //!   are walked across them. A merged face of one operand face keeps its pcurves; one of
 //!   two surfaces has its loops written exact on the survivor's.
 //! - **Vertices.** An edge no kept face bounds goes, and a vertex no edge ends at; a
@@ -545,52 +546,67 @@ fn merge(
             continue;
         };
         let (s0, s1) = (v0.surface(), v1.surface());
-        if core::mem::discriminant(s0) != core::mem::discriminant(s1) {
-            continue;
-        }
-        if s0 == s1 {
+        // On one surface, the material lies on one side where the natural normals agree and
+        // the faces are turned alike, or they are opposite and the faces turned against each
+        // other (a subtraction's turned piece beside a face of `a`, §14.35).
+        let one_side = || {
+            let normal = |f: scx_brep::Face<'_, _>| {
+                let u = f.uses().find(|u| u.record().edge == e)?;
+                let uv = use_mid(u.geom())?;
+                f.surface().normal(uv, [Approach::Above, Approach::Above])
+            };
+            let (Some(n0), Some(n1)) = (normal(v0), normal(v1)) else {
+                return false;
+            };
+            let dot = n0.as_vec().dot(n1.as_vec());
+            dot.abs() >= PARALLEL && (dot < 0.0) == turned
+        };
+        let one = match (s0, s1) {
             // One surface, so one natural normal: turned faces have material either side.
             // Faces of two operand faces on one procedural surface (a screw wall's pieces)
             // stay as the operand had them: their joined loops would need pcurves no
             // closed form writes and the fitter has no chart for (BO32).
-            if turned || matches!(s0, Surface::Procedural(_)) {
-                continue;
+            _ if s0 == s1 => !turned && !matches!(s0, Surface::Procedural(_)),
+            // A flat NURBS face beside a plane of the other operand it lies in (PF687). An
+            // operand's own such edge stays, as the pin keeps every edge with no mate in the
+            // other operand. The net's test comes first: it ends at the first control point
+            // off the plane, so it costs a pair at an angle a few products.
+            (Surface::Plane(plane), Surface::Nurbs(net))
+            | (Surface::Nurbs(net), Surface::Plane(plane))
+                if k0.side != k1.side =>
+            {
+                let (flat, on) = if matches!(s0, Surface::Plane(_)) {
+                    (v1, s0)
+                } else {
+                    (v0, s1)
+                };
+                plane.holds(net, ops.a.resolution().zone()) && one_side() && {
+                    stop.check()?;
+                    budget.charge(1)?;
+                    takes_boundary(m, flat, on, doc)
+                }
             }
-        } else {
-            // On one surface, the material lies on one side where the natural normals
-            // agree and the faces are turned alike, or they are opposite and the faces
-            // turned against each other (a subtraction's turned piece beside a face of
-            // `a`, §14.35). Coincident surfaces have parallel normals where they meet, so
-            // the normals, read first, also spare the surface test for faces at an angle.
-            let n = |f: FaceId| -> Option<scx_num::vector3d::UnitVec3> {
-                let face = m.draft.face(f)?;
-                let u = face.uses().find(|u| u.record().edge == e)?;
-                let uv = use_mid(u.geom())?;
-                face.surface()
-                    .normal(uv, [Approach::Above, Approach::Above])
-            };
-            let (Some(n0), Some(n1)) = (n(f0.face), n(f1.face)) else {
-                continue;
-            };
-            let dot = n0.as_vec().dot(n1.as_vec());
-            if dot.abs() < PARALLEL || (dot < 0.0) != turned {
-                continue;
+            // Coincident surfaces have parallel normals where they meet, so the normals, read
+            // first, also spare the surface test for faces at an angle.
+            _ if core::mem::discriminant(s0) == core::mem::discriminant(s1) => {
+                one_side() && {
+                    let key = (k0.side, k0.of, k1.side, k1.of);
+                    if let Some(&on) = same_surface.get(&key) {
+                        on
+                    } else {
+                        stop.check()?;
+                        budget.charge(1)?;
+                        let on = coincide(ops, k0, k1);
+                        same_surface.insert(key, on);
+                        on
+                    }
+                }
             }
-            let key = (k0.side, k0.of, k1.side, k1.of);
-            let on = if let Some(&on) = same_surface.get(&key) {
-                on
-            } else {
-                stop.check()?;
-                budget.charge(1)?;
-                let on = coincide(ops, k0, k1);
-                same_surface.insert(key, on);
-                on
-            };
-            if !on {
-                continue;
-            }
+            _ => false,
+        };
+        if one {
+            set.join(f0.face, f1.face);
         }
-        set.join(f0.face, f1.face);
     }
     let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &f in kept.keys() {
@@ -599,11 +615,18 @@ fn merge(
     let mut absorbed = Absorbed::new();
     for faces in groups.into_values().filter(|g| g.len() > 1) {
         stop.check()?;
+        // A plane before a NURBS face lying in it, then a face of `a`, then the first.
         let survivor = faces
             .iter()
             .copied()
-            .find(|f| kept.get(f).is_some_and(|k| k.side == Side::A))
-            .or_else(|| faces.first().copied())
+            .min_by_key(|f| {
+                let plane = m
+                    .draft
+                    .face(*f)
+                    .is_some_and(|v| matches!(v.surface(), Surface::Plane(_)));
+                let of_a = kept.get(f).is_some_and(|k| k.side == Side::A);
+                (!plane, !of_a)
+            })
             .ok_or_else(defect)?;
         let loops = splice(m, &faces, survivor, kept, doc, budget, stop)?;
         for &f in &faces {
@@ -643,6 +666,34 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> bool {
         ),
         Closed::Solved(Intersection::Coincident(_))
     )
+}
+
+/// Whether the loops of the flat NURBS face `f` can be written on `plane`, without the
+/// collapsed edges a plane has no pole for ([`spliced`] drops them too). An edge may stand
+/// off the patch by its own accuracy, so past the plane's reach though the patch is not: the
+/// faces then stay apart, as a face with a seam does (an edge used both ways, which would be
+/// a slit in the plane).
+fn takes_boundary(
+    m: &Imprint,
+    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+    plane: &Surface,
+    doc: Document,
+) -> bool {
+    let loops: Vec<Vec<(EdgeId, Sense)>> = f
+        .record()
+        .loops
+        .iter()
+        .map(|l| {
+            l.uses
+                .iter()
+                .filter(|u| !is_collapsed(m, u.edge))
+                .map(|u| (u.edge, u.sense))
+                .collect()
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    loops.iter().flatten().all(|&(e, _)| seen.insert(e))
+        && m.draft.exact_loops(plane, &loops, &doc).is_ok()
 }
 
 /// The middle of a use's pcurve.
@@ -916,13 +967,20 @@ fn spliced(
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<_, _>>()?;
+    let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+    // A plane has no pole: a collapsed edge a NURBS face merged into it brought (a side of its
+    // net that is one point) goes. A lone vertex's loop is its one collapsed use, and stays.
+    if matches!(surface, Surface::Plane(_)) {
+        for seq in seqs.iter_mut().filter(|s| s.len() > 1) {
+            seq.retain(|&(e, _)| !is_collapsed(m, e));
+        }
+    }
     let mut seen = BTreeSet::new();
     for (edge, sense) in seqs.iter_mut().flatten() {
         if is_collapsed(m, *edge) {
             *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
         }
     }
-    let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
     let loops = match m.draft.exact_loops(&surface, &seqs, &doc) {
         Ok(loops) => loops,
         // An edge with no exact pcurve on the survivor's surface (a section of two curved

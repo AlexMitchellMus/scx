@@ -20,7 +20,9 @@ with the date, who decided, and the evidence; status changes go in `05-status.md
 | [08-glossary.md](08-glossary.md) | One meaning per word: the body types, entities and uses (with the radial-edge picture), today's loose terms and the architecture's terms |
 | [09-tolerances.md](09-tolerances.md) | Tolerances today and against solidcore's own spec; accuracy per entity and resolution per operation; certificates as data; legitimate raises; migration and what moves |
 | [05-status.md](05-status.md) | Merged work, parked drafts, issues, local branches, clean-up owed, how to resume |
+| [12-solidcore-bugs.md](12-solidcore-bugs.md) | Every solidcore bug found, each with its input, the true answer, the size of the error and what scx does; also where scx differs on purpose, and suspected bugs |
 | [13-slower-than-solidcore.md](13-slower-than-solidcore.md) | Cases built correctly but at more than 1.5 times solidcore's cost, accepted on purpose: costs, where the time goes, what to try next |
+| [14-missing-from-solidcore.md](14-missing-from-solidcore.md) | What solidcore can do that scx can't yet, by capability, with sizes and rows |
 | [research/](research/README.md) | 47 investigation reports with an index that says which to trust, plus reviews, issue texts and earlier plans |
 
 ## The plan in eight lines

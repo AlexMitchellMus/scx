@@ -131,7 +131,7 @@ fn a_chain_of_real_edits_round_trips_in_both_encodings() {
     let h = history_from(&bodies[0], &changes);
     let bytes = round_trips(&h);
     assert_eq!(&bytes[..4], b"SCXH");
-    assert_eq!(&bytes[4..6], &[2, 0]);
+    assert_eq!(&bytes[4..6], &[3, 0]);
     // Every prefix of every history of the chain too (the start alone, then each step).
     for n in 0..=changes.len() {
         round_trips(&history_from(&bodies[0], &changes[..n]));
@@ -197,9 +197,9 @@ fn the_start_keeps_ids_not_positions() {
 fn the_empty_history_is_the_header_and_empty_tables() {
     let h = History::default();
     let bytes = round_trips(&h);
-    // SCXH, version 2, three empty tables, no steps.
+    // SCXH, version 3, three empty tables, no steps.
     let mut want = b"SCXH".to_vec();
-    want.extend_from_slice(&[2, 0]);
+    want.extend_from_slice(&[3, 0]);
     want.extend_from_slice(&[0; 16]);
     assert_eq!(bytes, want);
 }
@@ -366,15 +366,18 @@ fn a_wrong_magic_a_newer_version_and_version_zero_are_refused() {
         ReadCause::BadMagic
     );
     let mut newer = bytes.clone();
-    newer[4] = 3;
+    newer[4] = 4;
     let err = History::from_bytes(&newer, limits()).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Unsupported);
-    assert_eq!(read_cause(err), ReadCause::BadVersion { found: 3 });
-    // A history written before the sweep kind (version 1) still loads, as the same history.
-    let mut old = bytes.clone();
-    old[4] = 1;
-    let h = History::from_bytes(&old, limits()).unwrap();
-    assert_eq!(h.to_bytes().unwrap(), bytes);
+    assert_eq!(read_cause(err), ReadCause::BadVersion { found: 4 });
+    // A history written before the sweep kind (version 1) or before the stored blend nets
+    // (version 2) still loads, as the same history.
+    for version in [1, 2] {
+        let mut old = bytes.clone();
+        old[4] = version;
+        let h = History::from_bytes(&old, limits()).unwrap();
+        assert_eq!(h.to_bytes().unwrap(), bytes);
+    }
     let mut zero = bytes;
     zero[4] = 0;
     let err = History::from_bytes(&zero, limits()).unwrap_err();
@@ -400,7 +403,8 @@ fn every_truncation_and_any_trailing_byte_is_refused() {
 
 #[test]
 fn no_flipped_byte_reads_as_anything_but_itself() {
-    // Canonical: whatever still reads re-encodes to the very bytes it was read from.
+    // Canonical: whatever still reads re-encodes to the very bytes it was read from, an older
+    // version's as this one's.
     let (_, _, bytes) = bytes_of_chain();
     let (mut read, mut refused) = (0, 0);
     for at in 0..bytes.len() {
@@ -409,6 +413,9 @@ fn no_flipped_byte_reads_as_anything_but_itself() {
             b[at] ^= flip;
             match History::from_bytes(&b, limits()) {
                 Ok(h) => {
+                    if at == 4 {
+                        b[4] = bytes[4];
+                    }
                     assert_eq!(h.to_bytes().unwrap(), b, "byte {at}");
                     read += 1;
                 }
@@ -424,7 +431,7 @@ fn text_and_binary_are_the_same_record() {
     let (_, _, bytes) = bytes_of_chain();
     let h = History::from_bytes(&bytes, limits()).unwrap();
     let text = h.to_text().unwrap();
-    assert!(text.starts_with("SCXH 2"), "{}", &text[..20]);
+    assert!(text.starts_with("SCXH 3"), "{}", &text[..20]);
     assert_eq!(
         History::from_text(&text, limits())
             .unwrap()
