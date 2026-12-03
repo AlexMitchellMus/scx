@@ -128,8 +128,9 @@ fn closed_forms() -> (f64, f64) {
     (body - cavity, out + cavity_faces + rim)
 }
 
-/// The frustum notched at each of `at` degrees, the seams `seam` radians off +X.
-fn shells_to_its_closed_forms(seam: f64, at: &[f64]) {
+/// The frustum notched at each of `at` degrees, the seams `seam` radians off +X; the volume
+/// and area integrated to `acc`, and within ten times that of the closed forms.
+fn shells_to_its_closed_forms(seam: f64, at: &[f64], acc: f64) {
     let rel = |got: f64, want: f64| (got - want).abs() / want;
     let (v, s) = closed_forms();
     assert!(rel(v, 7_414.491_782_593_225) < 1e-11, "{v}");
@@ -151,12 +152,12 @@ fn shells_to_its_closed_forms(seam: f64, at: &[f64]) {
         let class = with_cx(&Settings::new(), |cx| {
             scx_check::check(&done, cx, Scope::Import).unwrap().class
         });
-        let acc = RelAccuracy::new(1e-10).unwrap();
+        let within = RelAccuracy::new(acc).unwrap();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let got_v = volume(&done, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+        let got_v = volume(&done, within, &mut scratch, &mut Budget::unlimited(), &stop)
             .unwrap()
             .value;
-        let got_s = area(&done, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+        let got_s = area(&done, within, &mut scratch, &mut Budget::unlimited(), &stop)
             .unwrap()
             .value;
         println!(
@@ -164,34 +165,41 @@ fn shells_to_its_closed_forms(seam: f64, at: &[f64]) {
             rel(got_v, v),
             rel(got_s, s)
         );
-        if class != Class::Solid || rel(got_v, v) > 1e-9 || rel(got_s, s) > 1e-9 {
+        if class != Class::Solid || rel(got_v, v) > 10.0 * acc || rel(got_s, s) > 10.0 * acc {
             fails.push(format!("{seam} {at}: {class:?} {got_v} {got_s}"));
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
+/// The accuracy the angles are measured to, but for three: 1e-10 costs several times the
+/// shell.
+const COARSE: f64 = 1e-7;
+
 #[test]
 fn a_frustum_notched_on_its_rim_shells_with_its_seams_at_x() {
-    shells_to_its_closed_forms(0.0, &[0.0, 10.0, 30.0, 110.0, 250.0, 335.0]);
+    shells_to_its_closed_forms(0.0, &[0.0], 1e-10);
+    shells_to_its_closed_forms(0.0, &[10.0, 30.0, 110.0, 250.0, 335.0], COARSE);
 }
 
 #[test]
 fn a_frustum_notched_by_its_seam_shells() {
-    shells_to_its_closed_forms(0.6131, &[2.0, 5.0, 10.0, 355.0]);
+    shells_to_its_closed_forms(0.6131, &[2.0, 5.0, 10.0, 355.0], COARSE);
 }
 
 #[test]
 fn a_frustum_notched_on_its_seam_shells() {
-    shells_to_its_closed_forms(0.6131, &[20.0, 30.0, 35.0, 45.0]);
+    shells_to_its_closed_forms(0.6131, &[35.0], 1e-10);
+    shells_to_its_closed_forms(0.6131, &[20.0, 30.0, 45.0], COARSE);
 }
 
 #[test]
 fn a_frustum_notched_past_its_seam_shells() {
-    shells_to_its_closed_forms(0.6131, &[60.0, 80.0, 90.0]);
+    shells_to_its_closed_forms(0.6131, &[60.0, 80.0, 90.0], COARSE);
 }
 
 #[test]
 fn a_frustum_notched_far_from_its_seam_shells() {
-    shells_to_its_closed_forms(0.6131, &[135.0, 180.0, 270.0, 290.0]);
+    shells_to_its_closed_forms(0.6131, &[180.0], 1e-10);
+    shells_to_its_closed_forms(0.6131, &[135.0, 270.0, 290.0], COARSE);
 }

@@ -45,7 +45,8 @@
 //! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
 //! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. A side is also
 //! kept whole on a face with no loop and across a closed direction the box spans a whole
-//! period of. A face wholly in its strips has nothing deeper to cross with.
+//! period of, where the box is cut to one period (it is an outward enclosure, longer by its
+//! rounding). A face wholly in its strips has nothing deeper to cross with.
 //!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
@@ -72,7 +73,8 @@
 //! `scx_surface::point_curve_gap`'s bracket, edges taken nearest box first and skipped once
 //! their box is past the nearest distance found. The spans of a curve that follow an edge
 //! the pair shares are not scored: there the faces meet along their common boundary, and
-//! whether that edge lies on both faces is the gap check's question (`CF2a`).
+//! whether that edge lies on both faces is the gap check's question (`CF2a`). A traced curve
+//! is cut where it crosses a seam, so it may follow an edge that runs on past its end.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -695,7 +697,8 @@ fn span_of(f: Face<'_>) -> f64 {
 /// The parts of `span` of the intersection curve `c` that follow none of the `shared` edges:
 /// an edge is followed where all of its samples lie within `tol` of `c`, over the span of
 /// `c`'s parameter their feet run through (unwrapped by whole turns on a circle or an
-/// ellipse). A NURBS curve's feet are its certified search's ([`Curve::invert_within`]),
+/// ellipse), or where all the samples of a part left over lie within `tol` of the edge
+/// ([`runs_along`]). A NURBS curve's feet are its certified search's ([`Curve::invert_within`]),
 /// charged to `budget`; an analytic curve's are closed forms and charge nothing.
 fn unshared(
     c: &Curve,
@@ -1418,6 +1421,7 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use scx_brep::Document;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
@@ -1448,5 +1452,47 @@ mod tests {
         let cut = inner(face, long, 1e-9, 1e-9);
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
+    }
+    /// A traced curve cut at a seam is shorter than the edge it follows: none of it is left
+    /// to score, and where the edge ends first, the part past the edge's end is (#24728).
+    #[test]
+    fn a_curve_inside_a_shared_edge_follows_it() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let rims = body.faces().find_map(bounds);
+        let Some(mut rim) = rims.and_then(|r| r.into_iter().next()) else {
+            panic!("a cylinder has a rim")
+        };
+        let (t0, len) = (rim.over.min(), rim.over.max() - rim.over.min());
+        let part = |a: f64, b: f64| {
+            Extent1d::new(t0 + a * len, t0 + b * len).unwrap_or_else(|| panic!("a part"))
+        };
+        let Curve::Circle(circle) = rim.curve else {
+            panic!("a rim is a circle")
+        };
+        // The quarter of the rim from a quarter of it on, as a quadratic arc.
+        let (p, q) = (
+            rim.curve.point(t0 + 0.25 * len),
+            rim.curve.point(t0 + 0.5 * len),
+        );
+        let corner = p + (q - circle.frame().origin());
+        let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).and_then(|k| {
+            let points = [p, corner, q].map(|p| [p.x, p.y, p.z]).to_vec();
+            NurbsCurve::new(k, points, Some(vec![1.0, 0.5_f64.sqrt(), 1.0]))
+        });
+        let Ok(arc) = arc else { panic!("an arc") };
+        let (span, c) = (arc.domain(), Curve::Nurbs(arc.into()));
+        let left = |rim: &Bound<'_>| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            unshared(&c, span, &[rim], 1e-7, &mut budget, &stop).ok()
+        };
+        assert_eq!(left(&rim).map(|l| l.len()), Some(0));
+        rim.over = part(0.25, 0.375);
+        let past = left(&rim).unwrap_or_default();
+        assert_eq!(past.len(), 1);
+        assert!(past.iter().all(|&(a, b)| a > span.min() && b == span.max()));
     }
 }
