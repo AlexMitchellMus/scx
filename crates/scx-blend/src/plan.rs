@@ -586,6 +586,20 @@ pub(crate) fn plan_past(
     .0
 }
 
+/// The face [`plan_past`] continues for a chain whose trace starts off `face`: the one its
+/// links all border (the crease trim's scope), which need not be the one the first failing
+/// link is off; `face` itself where there is no such face.
+fn along_the_chain(body: &Brep, chain: &Chain, face: FaceId) -> FaceId {
+    let along = |f: FaceId| crate::insert::along_every_link(body, chain, f);
+    if along(face) {
+        return face;
+    }
+    let first = chain.links().first().and_then(|l| body.edge(l.edge()));
+    first
+        .and_then(|e| e.fins().map(|f| f.face).find(|&f| along(f)))
+        .unwrap_or(face)
+}
+
 /// Row `BL16u`: [`plan`] across smooth seams. Each chain is traced with
 /// [`crate::trace_across_seams`]; each run's leaves also read the crossings of a smooth (G1)
 /// seam onto an analytic face (a double root of the face's form, read across the seam's
@@ -860,7 +874,7 @@ fn plan_body(
                 &a.size,
                 a.section,
                 tolerance,
-                &[face],
+                &[along_the_chain(body, &chain, face)],
                 &rims,
                 budget,
                 stop,

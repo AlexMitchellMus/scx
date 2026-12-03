@@ -61,7 +61,9 @@ use scx_num::vector3d::sqrt;
 use scx_nurbs_surface::{About, Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use crate::curved::{CLEAR, Corners, Points, ROW, SIDE, SLACK, enclosing_squared, inside, middle};
+use crate::curved::{
+    CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
+};
 use crate::spec::{Ask, TessSpec};
 use scx_nurbs::Approach;
 
@@ -771,11 +773,11 @@ impl Grid {
 
     /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
     /// and needs a point inside.
-    pub(crate) fn bound(&self, surface: &Surface, t: &Corners) -> Option<f64> {
+    pub(crate) fn bound(&self, surface: &Surface, t: &Corners) -> Option<Held> {
         self.bound_in(surface, t).ok()
     }
 
-    fn bound_in(&self, surface: &Surface, t: &Corners) -> Result<f64, &'static str> {
+    fn bound_in(&self, surface: &Surface, t: &Corners) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
@@ -783,9 +785,14 @@ impl Grid {
             .normal(g, [Approach::Above; 2])
             .ok_or("normal")?
             .as_vec();
-        if n.dot(ns) <= 0.0 {
+        let up = n.dot(ns);
+        if up <= 0.0 {
             return Err("fold");
         }
+        let held = |sag| Held {
+            sag,
+            leans: leans(up, n),
+        };
         if let Some(e) = self.edge {
             let longest = [(b - a), (c - b), (a - c)]
                 .iter()
@@ -807,7 +814,7 @@ impl Grid {
         if let Some(sag) = self.sag(cells, self.delta, r2)
             && self.turns(cells, long2)
         {
-            return Ok(sag);
+            return Ok(held(sag));
         }
         // The cells' bounds are too loose for this triangle: its own box's.
         let (net, delta) = match self.snapped.as_deref() {
@@ -818,7 +825,7 @@ impl Grid {
         let bend = bend_over(net, lo, hi, self.scale, turn, &self.poles).ok_or("bend")?;
         let sag = self.sag(bend, delta, r2).ok_or("sag")?;
         if self.turns(bend, long2) {
-            return Ok(sag);
+            return Ok(held(sag));
         }
         Err("turn")
     }

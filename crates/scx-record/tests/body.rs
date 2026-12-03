@@ -235,7 +235,7 @@ fn the_record_frame_refuses_what_is_not_this_record() {
     other[3] = b'X';
     assert_eq!(dec(&other).unwrap_err().cause, ReadCause::BadMagic);
     let mut newer = bytes.clone();
-    newer[4] = 3;
+    newer[4] = 4;
     let e = dec(&newer).unwrap_err();
     assert_eq!((e.at, e.kind()), (4, ErrorKind::Unsupported));
     let mut longer = bytes.clone();

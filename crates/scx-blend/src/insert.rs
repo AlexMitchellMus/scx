@@ -1615,11 +1615,163 @@ fn off_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 /// continued support (`round-slot-back-wall-across-a-rounded-groove-r0-9#25`: a ball of
 /// 0.9 in a groove round of 1, its centre on an ellipse 0.2 across, stalled after the
 /// trace's whole span budget).
-fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
+pub(crate) fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
     chain.links().iter().all(|l| {
         body.edge(l.edge())
             .is_some_and(|x| x.fins().any(|f| f.face == face))
     })
+}
+
+/// Row `BL63d`: the chain of a plan of several chains that [`off_not_line`] would take
+/// alone: `e` is the crease's `NotLine` refusal, the plan's one `Off` overflow is that chain's,
+/// the chain is convex and the face it runs off is a face of every link of it.
+fn off_among(body: &Brep, plan: &Plan, e: &InsertError) -> Option<usize> {
+    if plan.chains().len() < 2
+        || !matches!(
+            e,
+            InsertError::Unrolled {
+                why: RollWhy::NotLine { .. },
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let mut offs = plan.overflows().iter().filter_map(|o| match o {
+        Overflow::Off { chain, face, .. } => Some((*chain, *face)),
+        _ => None,
+    });
+    let (chain, face) = offs.next()?;
+    if offs.next().is_some() {
+        return None;
+    }
+    let one = plan.chains().get(chain)?;
+    (one.bend() == Bend::Convex && along_every_link(body, one.chain(), face)).then_some(chain)
+}
+
+/// Row `BL63d`: the pin traces and trims every chain of one blend at once
+/// (`trim_at_creases`); here the chains other than `off` are blended first, as their own
+/// plan, and `off` is then traced past its face and trimmed ([`trimmed`]) on that body. The
+/// other pass keeps `off`'s edges (an insert keeps the ids of what it does not take), so
+/// `off` is asked by the same edges. `None` where the other pass refuses, `off`'s edges or
+/// the faces it made do not survive as they were, or the trim does not take it: the caller
+/// keeps its refusal.
+#[allow(clippy::too_many_arguments)]
+fn others_then_trimmed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    off: usize,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    choice: &mut Choice,
+    budget: &mut Budget,
+) -> Result<Option<Blended>, InsertError> {
+    let Some(round) = plan.chains().get(off) else {
+        return Ok(None);
+    };
+    let Some(ask) = asks.get(round.ask()) else {
+        return Ok(None);
+    };
+    let edges: Vec<EdgeId> = round
+        .chain()
+        .links()
+        .iter()
+        .map(crate::chain::Link::edge)
+        .collect();
+    let mut others = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let rest: Vec<EdgeId> = plan
+            .chains()
+            .iter()
+            .enumerate()
+            .filter(|&(c, x)| c != off && x.ask() == i)
+            .flat_map(|(_, x)| x.chain().links().iter().map(crate::chain::Link::edge))
+            .collect();
+        if !rest.is_empty() {
+            others.push(BlendAsk {
+                edges: rest,
+                size: a.size.clone(),
+                section: a.section,
+            });
+        }
+    }
+    let first = match blend_once(body, &others, opts, cx, choice) {
+        Ok(b) => b,
+        Err(e) if e.kind() == ErrorKind::Unsupported => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // the round's links as they were: the same edges between the same faces
+    let kept = edges.iter().all(|&e| {
+        let faces = |b: &Brep| {
+            b.edge(e).map(|x| {
+                let mut f: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+                f.sort_unstable();
+                f
+            })
+        };
+        faces(body).is_some() && faces(body) == faces(&first.done.body)
+    });
+    if !kept {
+        return Ok(None);
+    }
+    let alone = [BlendAsk {
+        edges,
+        size: ask.size.clone(),
+        section: ask.section,
+    }];
+    let faces: Vec<FaceId> = first
+        .made
+        .iter()
+        .map(|m| m.face)
+        .chain(first.fills.iter().flat_map(|m| m.faces.iter().copied()))
+        .collect();
+    let Some((out, changes, made, fills)) = unroomed(
+        &first.done.body,
+        &alone,
+        &faces,
+        cx.doc.resolution().approx(),
+        budget,
+        cx,
+    )?
+    else {
+        return Ok(None);
+    };
+    // the first pass's faces are kept by the trim's Boolean, or the pass is not taken; asked
+    // before the room check, which a pass not taken need not pay
+    let gone = |f: FaceId| {
+        out.face(f).is_none()
+            || changes.faces.removed.contains(&f)
+            || changes.faces.split_of(f).is_some()
+    };
+    if faces.iter().any(|&f| gone(f)) {
+        return Ok(None);
+    }
+    crate::room::room(&out, &changes, &made, &fills, budget, cx.stop)?;
+    let changes = first.done.changes.then(changes, &out, |o| o);
+    let mut all = first.made;
+    all.extend(made);
+    // name each face by the chain and the ask of the plan the caller asked
+    for m in &mut all {
+        if let Some((chain, c)) = plan
+            .chains()
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == m.edge))
+        {
+            m.chain = chain;
+            m.ask = c.ask();
+        }
+    }
+    all.sort_by_key(|m| m.chain);
+    let mut every = first.fills;
+    every.extend(fills);
+    let report = reported(&out, budget.used() + first.done.report.work);
+    Ok(Some(Blended {
+        done: Done::new(out, changes, report),
+        made: all,
+        fills: every,
+    }))
 }
 
 /// Row `BL63c`: the chain traced past its face ([`crate::plan::plan_past`]) and cut at the
@@ -1632,6 +1784,23 @@ fn trimmed(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
+    let Some(made) = unroomed(body, asks, &[], tolerance, budget, cx)? else {
+        return Ok(None);
+    };
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+    Ok(Some(made))
+}
+
+/// [`trimmed`] before its room check ([`crate::room::room`]), not taken where it cuts a face
+/// of `kept` ([`crate::crease_trim`]).
+fn unroomed(
+    body: &Brep,
+    asks: &[BlendAsk],
+    kept: &[FaceId],
+    tolerance: Length,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
     let past = match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop) {
         Ok(p) => p,
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
@@ -1639,11 +1808,7 @@ fn trimmed(
         }
         Err(_) => return Ok(None),
     };
-    let Some(made) = crate::crease_trim::crease_trim(body, &past, budget, cx)? else {
-        return Ok(None);
-    };
-    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
-    Ok(Some(made))
+    crate::crease_trim::crease_trim(body, &past, kept, budget, cx)
 }
 
 /// Row `BL63b`: a plan with a rail whose crossing does not settle
@@ -1855,7 +2020,27 @@ fn blend_once(
                     None => return Err(e),
                 }
             }
-            made => made?,
+            // row BL63d: the same round with other chains apart from it: they are blended
+            // first, then the round is trimmed on that body
+            Err(e) => {
+                let Some(off) = off_among(body, &plan, &e) else {
+                    return Err(e);
+                };
+                return match others_then_trimmed(
+                    body,
+                    &plan,
+                    asks,
+                    off,
+                    opts,
+                    cx,
+                    choice,
+                    &mut budget,
+                )? {
+                    Some(b) => Ok(b),
+                    None => Err(e),
+                };
+            }
+            Ok(made) => made,
         };
         return Ok(Blended {
             done: {
