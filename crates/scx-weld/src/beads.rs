@@ -267,7 +267,10 @@ pub fn beads(
     {
         return Err(BeadsError::TwiceListed { part, edge });
     }
-    if let Some((at, joints)) = corner(parts, joints) {
+    // a corner needs two joints: one joint's ends meet only each other
+    if joints.len() > 1
+        && let Some((at, joints)) = corner(parts, joints)
+    {
         return Err(BeadsError::Corner { at, joints });
     }
     let mut made = Vec::with_capacity(joints.len());
