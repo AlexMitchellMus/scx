@@ -574,6 +574,35 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
         self.at
     }
 
+    /// The homogeneous partial `H^(a,b)(m)` of the piece at the expansion's point `m`, not
+    /// divided by `a! b!`: the coordinates (less `o w` where the expansion was taken about a
+    /// point `o`) and the weight. Each interval holds the exact partial at `m` (A2.3's basis
+    /// derivatives at the double `m` in intervals, the net exact). A polynomial surface's
+    /// weight is exactly 1 at `(0, 0)` and 0 elsewhere.
+    ///
+    /// `None` for an order past the degree in a direction, or past `N` in a direction the
+    /// expansion is one point wide in (it holds those orders only).
+    #[must_use]
+    pub fn homogeneous(&self, a: usize, b: usize) -> Option<([Ivl; D], Ivl)> {
+        let held = |deg: usize, flat: bool| if flat { deg.min(N) } else { deg };
+        let [flat_u, flat_v] = self.flat;
+        if a > held(self.lay.p, flat_u) || b > held(self.lay.q, flat_v) {
+            return None;
+        }
+        let st = D + 1;
+        let at = (a * (self.lay.q + 1) + b) * st;
+        let h = self.hm.slice(self.lay.hm).get(at..at + st)?;
+        let x: [Ivl; D] = core::array::from_fn(|e| get(h, e));
+        let w = if self.surface.is_rational() {
+            get(h, D)
+        } else if a == 0 && b == 0 {
+            Ivl::from(1.0)
+        } else {
+            IZ
+        };
+        Some((x, w))
+    }
+
     /// The partials `S^(a,b)`, `a + b <= N`, of the piece over the box `uv`, enclosed by the
     /// Taylor form about the expansion's point (any box: the form is exact for a
     /// polynomial). A range one point wide at `m` takes no Taylor term past order 0.

@@ -1517,7 +1517,7 @@ fn a_many_knot_edge_off_a_nurbs_plane_is_its_height() {
 /// curve's second hodograph instead, and the allowance is proved at once.
 #[test]
 fn a_pcurve_along_a_degree_one_kink_is_bounded_piece_by_piece() {
-    use scx_curve::Curve2;
+    use Curve2;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     let o = [50.0, -30.0, 40.0];
@@ -1577,4 +1577,151 @@ fn a_pcurve_along_a_degree_one_kink_is_bounded_piece_by_piece() {
     );
     assert_eq!(b.map(|b| b.exceeds(allowance)), Ok(Some(false)));
     assert!(budget.used() < 5_000, "{} points", budget.used());
+}
+
+/// The probe's sheet (PF109): degree two by one, `x = 2u`, `y = 2v`, `z` quadratic in `u`.
+fn sheet(weights: Option<Vec<f64>>, u_knots: Vec<f64>) -> Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let rows = u_knots.len() - 3;
+    let pts: Vec<[f64; 3]> = (0..rows)
+        .flat_map(|i| {
+            let x = 2.0 * i as f64 / (rows - 1) as f64;
+            let z = [0.0, 0.5, -0.2, 0.3, 0.1][i % 5];
+            [[x, 0.0, z], [x, 2.0, 0.4 - z]]
+        })
+        .collect();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, u_knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(rows, 2, pts).unwrap(),
+            weights.map(|w| Net::new(rows, 2, w).unwrap()),
+        )
+        .unwrap(),
+    ))
+}
+
+/// A cubic pcurve through `ends`, its inner points moved off the line by `bend`.
+fn cubic2(ends: [[f64; 2]; 2], bend: f64) -> Curve2 {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let [a, b] = ends;
+    let at = |s: f64, k: f64| [a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1]) + k];
+    Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                at(0.0, 0.0),
+                at(1.0 / 3.0, bend),
+                at(2.0 / 3.0, -bend),
+                at(1.0, 0.0),
+            ],
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The cubic `S(p(t))` where `p` is a line in uv and `S` the polynomial sheet: degree two
+/// plus one, so it is a cubic exactly, here by its values interpolated at four parameters.
+fn made_on(s: &Surface, p: &Curve2) -> Curve {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    // Bezier points from the values at 0, 1/3, 2/3, 1 (the inverse of the sampling matrix).
+    let f: Vec<Point3> = (0..4)
+        .map(|i| s.point(p.point(f64::from(i) / 3.0)))
+        .collect();
+    let m = [
+        [1.0, 0.0, 0.0, 0.0],
+        [-5.0 / 6.0, 3.0, -1.5, 1.0 / 3.0],
+        [1.0 / 3.0, -1.5, 3.0, -5.0 / 6.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let pts: Vec<[f64; 3]> = m
+        .iter()
+        .map(|r| {
+            let mut q = [0.0; 3];
+            for (k, w) in r.iter().enumerate() {
+                q[0] += w * f[k].x;
+                q[1] += w * f[k].y;
+                q[2] += w * f[k].z;
+            }
+            q
+        })
+        .collect();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            pts,
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The largest `|S(p(t)) - C(t)|` at 4001 parameters over `[0, 1]`: a lower bound of the
+/// gap, within about `1e-7` of it on these curves.
+fn sampled_gap(s: &Surface, p: &Curve2, c: &Curve) -> f64 {
+    (0..=4000)
+        .map(|i| {
+            let t = f64::from(i) / 4000.0;
+            (s.point(p.point(t)) - c.point(t)).length()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_curve_made_on_a_nurbs_sheet_is_bounded_in_closed_form_at_once() {
+    let s = sheet(None, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let p = cubic2([[0.0, 0.2], [1.0, 0.7]], 0.0);
+    let c = made_on(&s, &p);
+    let mut budget = Budget::new(1_000_000);
+    let b = fitted_pcurve_gap(
+        &s,
+        &p,
+        &c,
+        &over(0.0, 1.0),
+        Aim::Against(1e-12),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    // The interpolation's own rounding, and no subdivision: the first cuts' points alone.
+    assert!(b.upper() < 1e-12, "{b:?}");
+    assert!(
+        budget.used() <= FIRST as u64 + 1,
+        "{} points",
+        budget.used()
+    );
+}
+
+#[test]
+fn the_closed_form_gap_holds_the_sampled_gap_on_rational_pieces() {
+    // Rational, with a knot at u = 0.5 the pcurve crosses: the pieces inside one cell are
+    // in closed form, the ones across it take the jets.
+    let w = vec![1.0, 1.3, 0.7, 1.1, 1.2, 0.9, 1.0, 1.4];
+    let s = sheet(Some(w), vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
+    let line = cubic2([[0.05, 0.1], [0.95, 0.8]], 0.0);
+    let c = made_on(&s, &line);
+    for bend in [0.0, 1e-4, 3e-3] {
+        let p = cubic2([[0.05, 0.1], [0.95, 0.8]], bend);
+        let truth = sampled_gap(&s, &p, &c);
+        let mut budget = Budget::new(10_000_000);
+        let b = fitted_pcurve_gap(
+            &s,
+            &p,
+            &c,
+            &over(0.0, 1.0),
+            Aim::Width(1e-9),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        // The samples are a lower bound: the bracket holds them, as tight as asked.
+        assert!(truth <= b.upper(), "{bend}: {truth} above {b:?}");
+        assert!(
+            b.upper() - b.lower() <= 1e-9,
+            "{bend}: {b:?} wider than asked"
+        );
+        assert!(b.upper() - truth < 1e-7, "{bend}: {truth} far below {b:?}");
+    }
 }

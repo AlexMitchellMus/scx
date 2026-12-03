@@ -23,10 +23,13 @@
 //! axis, from the regions its sections sweep in the plane (the `sweep_turn` module).
 
 use core::fmt;
+use std::borrow::Cow;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, FinishCause, TransformError};
+use scx_brep::op::{Cx, Outcome};
+use scx_brep::{
+    Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId, FinishCause, TransformError,
+};
 use scx_curve::Curve;
 use scx_hlr::{HlrError, Lean, sweep_rim};
 use scx_num::error::ErrorKind;
@@ -125,6 +128,21 @@ pub struct Swept {
     pub route: Route,
     /// The number of solids united with the body.
     pub pieces: usize,
+}
+
+impl Outcome for Swept {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// Why the input is wrong.

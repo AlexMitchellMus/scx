@@ -134,6 +134,7 @@ mod surface;
 mod tangent_field;
 mod to_nurbs;
 mod torus;
+mod trim_image;
 mod trough;
 mod volume_map;
 
@@ -195,6 +196,7 @@ pub use sphere::Sphere;
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
+pub use trim_image::{ImageBound, ImageRefusal, certify_image};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
     BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,

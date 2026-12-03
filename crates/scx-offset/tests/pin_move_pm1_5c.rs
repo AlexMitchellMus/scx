@@ -1,0 +1,333 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset scenarios of the pin moves of research 80 `PM1-5-c` rows `PF43` and `PF45`
+//! (`PF43+PF45 as built`), each against its closed form:
+//!
+//! - #23956 (solidcraft#23493): the napkin ring (the ball of radius 5 less the cylinder of
+//!   radius 3 along z) grown with rounded joins. Each rim's tube is part of a ring torus
+//!   while the distance is below the rim's radius 3, so it builds.
+//! - #23920: the rim of a block shelled open at its top, a ring 1.5 wide, moved in 0.2.
+//! - #23106: a cylinder's rounded top rim cut by a notch, a hole, or a small hole reaching
+//!   into the round; the top moved up, the round following.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_faces, shell};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
+}
+
+fn close(what: &str, got: f64, want: f64, rel: f64) {
+    assert!(
+        (got - want).abs() <= rel * want.abs(),
+        "{what}: {got} vs {want}"
+    );
+}
+
+fn up(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
+    scx_make::block(&up(o), s.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
+    scx_make::cylinder(&up(o), mm(r), mm(h), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
+}
+
+/// The plane face square to z through `(0, 0, z)`.
+fn flat_at(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                let n = s.frame().z().as_vec();
+                n.z.abs() > 1.0 - 1e-12 && (s.frame().origin().z - z).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+// ------------------------------------------------------------------- #23956
+
+/// The napkin ring: the ball of radius 5 about the origin less the cylinder of radius 3
+/// along z.
+fn napkin_ring() -> Brep {
+    let ball = scx_make::sphere(&Frame::WORLD, mm(5.0), &Document::default())
+        .unwrap()
+        .body;
+    op(
+        &ball,
+        &cylinder([0.0, 0.0, -6.0], 3.0, 12.0),
+        BooleanOp::Subtract,
+    )
+}
+
+/// The napkin ring grown by `d`, by Pappus. The ring is revolved about z and a point's
+/// nearest point of it lies in its own meridian half-plane, so the grown ring is the meridian
+/// section `S = {r >= 3, r^2 + z^2 <= 25}` grown by the disc of radius `d`, cut at the axis
+/// `r >= 0`: `S` (first moment 128/3), the band `max(3 - d, 0) <= r <= 3` along the hole
+/// (`4 (9 - max(3 - d, 0)^2)`), the band `5 <= rho <= 5 + d` along the ball for
+/// `|z| <= rho 4/5` (`((5 + d)^3 - 125) / 3 2 (4/5)`), and at each rim `(3, +-4)` the
+/// sector of radius `d` from the outward normal `(3, +-4) / 5` (angle `t0 = atan(4/3)` off
+/// the axis' normal) round to `(-1, 0)`, or, past `d = 3`, to the axis at angle
+/// `tm = acos(-3/d)`: the sector's moment `3 d^2 (tm - t0) / 2 + d^3 (sin tm - sin t0) / 3`
+/// and, past 3, the triangle between it and the axis, `3 d sin tm / 2`. The volume is
+/// `2 pi` times the sum; at `d = 1` it is `2 pi (332/3 + 3 (pi - t0))`, the pin test's.
+fn grown_napkin_ring_volume(d: f64) -> f64 {
+    let t0 = fmath::atan2(4.0, 3.0);
+    let tm = if d > 3.0 { fmath::acos(-3.0 / d) } else { PI };
+    let inner = (3.0 - d).max(0.0);
+    let hole = 4.0 * (9.0 - inner * inner);
+    let ball = (fmath::powi(5.0 + d, 3) - 125.0) * 8.0 / 15.0;
+    let sector = 1.5 * d * d * (tm - t0) + d * d * d * (fmath::sin(tm) - fmath::sin(t0)) / 3.0;
+    let triangle = 1.5 * d * fmath::sin(tm);
+    2.0 * PI * (128.0 / 3.0 + hole + ball + 2.0 * (sector + triangle))
+}
+
+/// #23956 (solidcraft#23493): the napkin ring grown with rounded joins, by 1 (the issue's),
+/// by 2.9 (just short of the rim's radius, where the pin's rim tube is still a ring torus),
+/// and by 3.5 and 4 (past it, where the pin refuses the folded spindle tube): each builds
+/// solid, at its closed form. scx rounds by a rolling ball, which trims what folds past the
+/// axis, so it has no tube certificate to fail and builds the truth the pin refuses.
+#[test]
+fn a_napkin_ring_grows_by_its_rims_ring_tori() {
+    let ring = napkin_ring();
+    close("the ring", vol(&ring), 4.0 * PI * 64.0 / 3.0, 1e-9);
+    close(
+        "the pin's closed form",
+        grown_napkin_ring_volume(1.0),
+        2.0 * PI * (332.0 / 3.0 + 3.0 * (PI - fmath::atan2(4.0, 3.0))),
+        1e-14,
+    );
+    close(
+        "the closed form across the rim's radius",
+        grown_napkin_ring_volume(3.0 + 1e-9),
+        grown_napkin_ring_volume(3.0),
+        1e-9,
+    );
+    for d in [1.0, 2.9, 3.5, 4.0] {
+        let asks: Vec<(FaceId, Length)> = ring.faces().map(|f| (f.id(), mm(d))).collect();
+        let got = with_cx(|cx| offset_faces(&ring, &asks, Join::Round, cx))
+            .unwrap_or_else(|e| panic!("grown by {d}: {e:?}"))
+            .body;
+        assert_eq!(class(&got), Class::Solid, "grown by {d}");
+        close(
+            &format!("grown by {d}"),
+            vol(&got),
+            grown_napkin_ring_volume(d),
+            1e-9,
+        );
+    }
+}
+
+// ------------------------------------------------------------------- #23920
+
+/// #23920: the block 30 x 20 x 10 shelled open at its top by 1.5 leaves a rim face 1.5
+/// wide; moved in 0.2 it takes `0.2` times the rim's area off, the wall below it 8.5 deep.
+#[test]
+fn a_thin_rim_moves_in() {
+    let b = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let top = flat_at(&b, 10.0);
+    let cup = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx))
+        .unwrap()
+        .body;
+    let shelled = vol(&cup);
+    close("shelled", shelled, 6000.0 - 27.0 * 17.0 * 8.5, 1e-9);
+    let rim = flat_at(&cup, 10.0);
+    let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-0.2))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("rim moved in 0.2: {e:?}"))
+        .body;
+    assert_eq!(class(&got), Class::Solid);
+    let area = 30.0 * 20.0 - 27.0 * 17.0;
+    close("rim moved in 0.2", vol(&got), shelled - 0.2 * area, 1e-9);
+}
+
+// ------------------------------------------------------------------- #23106
+
+/// The edges whose curve's points at a few parameters all satisfy `on`.
+fn edges(b: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=4).all(|i| {
+                let t = interval.min() + interval.length() * f64::from(i) / 4.0;
+                on(curve.point(t))
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A cylinder of radius `radius` and height `height` on the xy plane, its top rim rounded
+/// `round`.
+fn rim_rounded(radius: f64, height: f64, round: f64) -> Brep {
+    let b = cylinder([0.0; 3], radius, height);
+    let rim = edges(&b, |p| {
+        (p.z - height).abs() < 1e-7 && (fmath::hypot(p.x, p.y) - radius).abs() < 1e-7
+    });
+    assert!(!rim.is_empty(), "the top rim");
+    let ask = BlendAsk {
+        edges: rim,
+        section: Section::Circle,
+        size: Size::Radius(mm(round)),
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+/// A rim-rounded cylinder's volume: the round leaves out the `r x r` square at the rim (its
+/// centroid at `R - r/2`) less the quarter disc of the round's section (its centroid at
+/// `R - r + 4r/(3 pi)`), each turned about the axis (Pappus).
+fn rim_rounded_volume(radius: f64, height: f64, round: f64) -> f64 {
+    let (big, r) = (radius, round);
+    PI * big * big * height
+        - 2.0
+            * PI
+            * (r * r * (big - r / 2.0) - (PI * r * r / 4.0) * (big - r + 4.0 * r / (3.0 * PI)))
+}
+
+/// What a rim round of radius `round` on a cylinder of radius `radius` leaves out under its
+/// top plane, over the part of a region whose angular width at radius `rho` is `width(rho)`:
+/// the integral over `rho` in `[lo, hi]` (within the round) of
+/// `(r - sqrt(r^2 - (rho - (R - r))^2)) width(rho) rho`, by the midpoint rule after
+/// `rho = hi - (hi - lo) u^2` (which takes the square-root end at `hi` out of the integrand).
+fn round_gap(radius: f64, round: f64, lo: f64, hi: f64, width: impl Fn(f64) -> f64) -> f64 {
+    let inner = radius - round;
+    let n = 200_000;
+    let mut sum = 0.0;
+    for i in 0..n {
+        let u = (f64::from(i) + 0.5) / f64::from(n);
+        let rho = hi - (hi - lo) * u * u;
+        let drho = 2.0 * (hi - lo) * u / f64::from(n);
+        let gap = round
+            - (round * round - (rho - inner) * (rho - inner))
+                .max(0.0)
+                .sqrt();
+        sum += gap * width(rho) * rho * drho;
+    }
+    sum
+}
+
+/// `body`'s top plane at `z` moved up `d`, solid.
+fn top_moved(body: &Brep, z: f64, d: f64, case: &str) -> Brep {
+    let top = flat_at(body, z);
+    let got = with_cx(|cx| offset_faces(body, &[(top, mm(d))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+        .body;
+    assert_eq!(class(&got), Class::Solid, "{case}");
+    got
+}
+
+/// #23106 (#22810): a cylinder r 20, 60 high, its rim rounded r 2, with a 4 wide notch cut
+/// through the rim at +y down to z 50 (x in [-2, 2], y from 16 out), its top moved up 2.
+/// The result is the part modelled 2 taller: the rounded cylinder 62 high less the notch,
+/// 12 deep inside the round's contact circle (rho 18) and down to the round outside it.
+#[test]
+#[ignore = "Open: PF645, the round's closure stops at the cylinder's seam vertex on its rail"]
+fn a_rim_round_a_notch_cuts_follows_the_top() {
+    let part = rim_rounded(20.0, 60.0, 2.0);
+    let notch = block([-2.0, 16.0, 50.0], [4.0, 6.0, 11.0]);
+    let body = op(&part, &notch, BooleanOp::Subtract);
+    let got = top_moved(&body, 60.0, 2.0, "notch");
+    // the notch's footprint in the disc: x in [-2, 2], 16 <= y <= sqrt(400 - x^2)
+    let footprint = 2.0 * 396f64.sqrt() + 400.0 * fmath::asin(0.1) - 64.0;
+    let gap = round_gap(20.0, 2.0, 18.0, 20.0, |rho| 2.0 * fmath::asin(2.0 / rho));
+    let want = rim_rounded_volume(20.0, 62.0, 2.0) - (12.0 * footprint - gap);
+    close("notch", vol(&got), want, 1e-9);
+}
+
+/// #23106 (#22810): the same cylinder with a hole r 2 at x 17 down to z 50, its wall cutting
+/// the round (rho 15 to 19 across the contact circle at 18), the top moved up 2: the rounded
+/// cylinder 62 high less the hole, 12 deep but where the round dips under the top.
+#[test]
+#[ignore = "Open: PF646, a ring whose one rail runs over the top and a hole's wall"]
+fn a_rim_round_a_hole_cuts_follows_the_top() {
+    let part = rim_rounded(20.0, 60.0, 2.0);
+    let body = op(
+        &part,
+        &cylinder([17.0, 0.0, 50.0], 2.0, 11.0),
+        BooleanOp::Subtract,
+    );
+    let got = top_moved(&body, 60.0, 2.0, "hole");
+    // the hole's angular width at rho: rho^2 + 17^2 - 34 rho cos(phi) <= 4
+    let gap = round_gap(20.0, 2.0, 18.0, 19.0, |rho| {
+        2.0 * fmath::acos(((rho * rho + 285.0) / (34.0 * rho)).clamp(-1.0, 1.0))
+    });
+    let want = rim_rounded_volume(20.0, 62.0, 2.0) - (PI * 4.0 * 12.0 - gap);
+    close("hole", vol(&got), want, 1e-9);
+}
+
+/// #23106 (#18277's script): a cylinder r 1, 3 high, its rim rounded r 0.1, a hole r 0.12
+/// at x 0.85 down to z 2 reaching into the round (rho 0.73 to 0.97, the contact circle at
+/// 0.9), the top moved up 0.8.
+#[test]
+#[ignore = "Open: PF646, a ring whose one rail runs over the top and a hole's wall"]
+fn a_small_hole_into_the_rim_round_follows_the_top_up() {
+    let part = rim_rounded(1.0, 3.0, 0.1);
+    let (c, h) = (0.85, 0.12);
+    let body = op(&part, &cylinder([c, 0.0, 2.0], h, 1.5), BooleanOp::Subtract);
+    let got = top_moved(&body, 3.0, 0.8, "small hole");
+    let gap = round_gap(1.0, 0.1, 0.9, c + h, |rho| {
+        2.0 * fmath::acos(((rho * rho + c * c - h * h) / (2.0 * c * rho)).clamp(-1.0, 1.0))
+    });
+    let want = rim_rounded_volume(1.0, 3.8, 0.1) - (PI * h * h * 1.8 - gap);
+    close("small hole", vol(&got), want, 1e-9);
+}

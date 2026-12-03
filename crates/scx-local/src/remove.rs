@@ -25,11 +25,13 @@
 //!
 //! **Why not heal.** The gap is left open on purpose; closing it is `delete_faces` (LO5).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
-    Brep, Draft, EdgeId, Face, FaceId, Region, RegionId, Shell, ShellId, ShellRecord, VertexId,
+    Brep, Changes, Draft, EdgeId, Face, FaceId, Region, RegionId, Shell, ShellId, ShellRecord,
+    VertexId,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -45,6 +47,20 @@ pub struct Removal {
     pub done: Done<NoItems>,
     /// The open edges, ascending: the edges that bounded both a removed face and a face left.
     pub open: Vec<EdgeId>,
+}
+
+impl Outcome for Removal {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// The sheet of `body` less `faces`, built in `body.edit()`.

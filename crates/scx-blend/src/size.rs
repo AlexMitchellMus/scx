@@ -146,8 +146,9 @@ impl EdgeLaw {
     /// # Errors
     ///
     /// [`SizeError::LawKnots`] for a degree, knot count or knot vector not as above,
-    /// [`SizeError::LawPieces`] for more than [`LAW_PIECES`] spans, and [`SizeError::Law`]
-    /// for a piece's values a [`Law`] does not take (one not above zero).
+    /// [`SizeError::LawPieces`] for more than [`LAW_PIECES`] spans, [`SizeError::Law`]
+    /// for a piece's values a [`Law`] does not take (one below zero, or a piece of all zeros), and
+    /// [`SizeError::LawPinched`] for a zero strictly inside the edge.
     pub fn bspline(
         measure: Measure,
         round: LawRound,
@@ -215,6 +216,10 @@ impl EdgeLaw {
         for j in 0..pieces {
             let piece = pts.get(j * p..=j * p + p).ok_or(bad)?.to_vec();
             out.put(j, &piece)?;
+        }
+        // zero is a pin's allowed end radius, and a pinch only strictly inside the edge
+        if let Some(at) = (1..pieces).find(|&j| out.values(j).first() == Some(&0.0)) {
+            return Err(SizeError::LawPinched { at });
         }
         // pieces on one line are the one line: a single piece, so the edge is not cut
         if pieces > 1 && out.is_line() {
@@ -321,6 +326,17 @@ impl EdgeLaw {
         let dl = n * (ll - lp) / (b1 - b0);
         let dr = n * (r1 - r0) / (b2 - b1);
         (dl - dr).abs() > CORNER_SHARE * (1.0 + dl.abs() + dr.abs())
+    }
+
+    /// Whether the law is zero at one of its ends (the pin allows it): the first value of
+    /// the first piece, or the last of the last. The edge there reads the law's range down
+    /// to zero, so the trace refuses it ([`SizeError::LawNotPositive`]); [`crate::blend`]
+    /// asks first, to refuse at the cost of a refusal.
+    #[must_use]
+    pub fn zero_end(&self) -> bool {
+        let first = self.values(0).first();
+        let last = self.values(self.pieces.saturating_sub(1)).last();
+        first == Some(&0.0) || last == Some(&0.0)
     }
 
     /// The vertex the first value is at.
@@ -751,6 +767,12 @@ pub enum SizeError {
         /// The range's bottom, millimetres.
         low: f64,
     },
+    /// A B-spline law is zero strictly inside its edge, at its `break`th interior break (the
+    /// pin's `law_pinches`: a zero is allowed at an end only).
+    LawPinched {
+        /// The interior break, from 1.
+        at: usize,
+    },
     /// A B-spline law's degree, knot count or knots are not a clamped law's
     /// ([`EdgeLaw::bspline`]).
     LawKnots {
@@ -835,6 +857,7 @@ impl SizeError {
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
             Self::LawNotPositive { .. } => "size_law_not_positive",
+            Self::LawPinched { .. } => "size_law_pinched",
             Self::LawKnots { .. } => "size_law_knots",
             Self::LawPieces { .. } => "size_law_pieces",
             Self::LawBreaks { .. } => "size_law_breaks",
@@ -906,6 +929,9 @@ impl fmt::Display for SizeError {
                 "a B-spline law of degree {degree} with {knots} knots and {values} values is \
                  not a clamped law of degree 1 to 3"
             ),
+            Self::LawPinched { at } => {
+                write!(f, "the size law is zero at its interior break {at}")
+            }
             Self::LawPieces { pieces } => write!(
                 f,
                 "a B-spline law of {pieces} spans has more than {LAW_PIECES} pieces"

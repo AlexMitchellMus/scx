@@ -53,4 +53,6 @@ switches: both get harder as the API grows.
 
 N4a is built: see research 88, "PF517 as built (12-03)".
 
+N4b is built: see research 88, "PF518 as built (12-03)".
+
 N2 is built: see research 88, "PF515 as built (12-03)".

@@ -21,7 +21,8 @@
 //!   the fit: the curve's knots of low continuity and, on a NURBS face, where the curve
 //!   crosses the face's knot lines of low continuity or its seam. Each piece is fitted on
 //!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`).
-//! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`], the
+//! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`] (each
+//!   piece inside one polynomial piece of everything first bounded in closed form), the
 //!   distance in 3-D between the surface's point at the fit and the edge's point at the
 //!   same parameter, to the aim. A fit is returned only when every span is within it
 //!   ([`Ended::Within`]); otherwise [`PcurveFitError::Missed`] holds the last fit made.
@@ -44,6 +45,8 @@
 //! caller splits there; an end on the seam takes the copy of the seam nearest the rest of
 //! the curve, and an end on a degenerate edge (a pole) takes the coordinate the curve tends
 //! to there. A procedural face is [`PcurveFitError::ProceduralFace`], as its gap is.
+//!
+//! [`pcurve_edge_gap`]: crate::pcurve_edge_gap
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -65,7 +68,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::common::Axes;
-use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
+use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, fitted_pcurve_gap};
 use crate::nurbs_invert::{invert, local_foot};
 use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
 use crate::{Surface, SurfaceError};
@@ -381,6 +384,8 @@ pub fn fit_pcurve(
 /// [`PcurveFitError::Missed`] when the search stops short of the aim;
 /// [`PcurveFitError::Fit`] for the fit's own causes; [`PcurveFitError::Defect`] where a
 /// search inside fails; [`PcurveFitError::Exhausted`] and [`PcurveFitError::Stopped`].
+///
+/// [`pcurve_edge_gap`]: crate::pcurve_edge_gap
 pub fn spline_pcurve(
     curve: &Curve,
     surface: &Surface,
@@ -1397,7 +1402,8 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                 continue;
             };
             *slot =
-                match pcurve_edge_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop) {
+                match fitted_pcurve_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop)
+                {
                     Ok(b) => Certified {
                         bound: b.upper(),
                         lower: b.lower(),

@@ -27,19 +27,25 @@
 //!
 //! **Rim strips.** The general method resolves crossings inside its boxes, not ones along
 //! their rims, and two adjacent faces meet exactly along a rim. So each face's box is first
-//! cut by a strip at each side whose image is at most [`RIM`]` allowed / 3` wide (a
-//! certified bound on the speed over the box, from [`Surface::along`]). A point of the face
-//! in a strip reaches the region's boundary within that width along the iso-line to the
-//! side, so it lies within `RIM allowed` of a boundary edge (or within `RIM allowed / 3` of
-//! one, plus the edge's distance from its pcurve, at most the face's accuracy): its `sd`
-//! is at most that, and the strip holds nothing deeper than `allowed (1 + RIM)`, inside the
-//! band the verdict leaves to [`Why::AtAllowance`]. A side is kept whole where the boundary
-//! near it need not be a curve edge: on a face with no loop, across a closed direction the
-//! box spans a whole period of, and where a collapsed edge's point or a seam comes within
-//! the strip. A seam running from side to side no wider across than the other direction's
-//! strip (a cylinder's or cone's) keeps neither: a strip point reaching it first is within
-//! `2 RIM allowed / 3` along it of its end, a vertex of curve edges. A face wholly in its
-//! strips has nothing deeper to cross with.
+//! cut by a strip at each side (a certified bound on the speed over the box, from
+//! [`Surface::along`], turns an image width into a uv one). A point of the face in a strip
+//! reaches the region's boundary within the strip's image along the iso-line to the side.
+//! Where that boundary is a curve edge, it lies within the strip's width plus the face's
+//! accuracy (the edge's distance from its pcurve) of an edge. So on a pair that shares an
+//! edge the faces part from at second order (a smooth joint, [`Fold::Apart`], or a fold
+//! whose bends part) the strip is cut **wide**,
+//! `allowed - acc`: every point in it has `sd` at most `allowed`, and nothing there
+//! crosses (row `PF81`: such faces are otherwise searched along their whole common rim,
+//! where they part more slowly than the tolerance resolves). Other pairs cut every strip
+//! narrow, since a wider cut only moves the search's cell edges there. A side
+//! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
+//! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
+//! seam running from side to side no wider across than the other direction's narrow strip
+//! (a cylinder's or cone's): a point of a narrow strip reaching it first is within
+//! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
+//! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. A side is also
+//! kept whole on a face with no loop and across a closed direction the box spans a whole
+//! period of. A face wholly in its strips has nothing deeper to cross with.
 //!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
@@ -152,9 +158,9 @@ const UV_CELLS: usize = 64;
 /// clean and one at twice it still found.
 pub(crate) const WITHIN: f64 = 1.0 / 16.0;
 
-/// The width of the rim strips the general intersector is not asked about, as a share of
-/// the allowance (module doc): [`NEAR`], the width the verdict already leaves to
-/// [`Why::AtAllowance`].
+/// Three times the width of the narrow rim strips (beside a seam or a collapsed point) the
+/// general intersector is not asked about, as a share of the allowance (module doc):
+/// [`NEAR`], the width the verdict already leaves to [`Why::AtAllowance`].
 pub(crate) const RIM: f64 = NEAR;
 
 /// Every crossing of two faces of `body` (see the module doc). Never a false finding, and
@@ -299,6 +305,8 @@ fn pair(
         .map(|x| x.edge)
         .collect();
     let mut apart = false;
+    // A shared edge the faces part from slowly (module doc, rim strips).
+    let mut slow = false;
     for &e in &shared {
         let Some(edge) = body.edge(e) else {
             continue;
@@ -307,8 +315,11 @@ fn pair(
             continue;
         }
         match fold(edge, zone) {
-            Some(Fold::Apart) => apart = true,
-            Some(Fold::Parted) => {}
+            Some(Fold::Apart { smooth }) => {
+                apart = true;
+                slow |= smooth;
+            }
+            Some(Fold::Parted) => slow = true,
             Some(Fold::Tied) | None => {
                 out.undecided.push(Undecided::FacesTangent {
                     a: ia,
@@ -341,8 +352,18 @@ fn pair(
             out.undecided.push(open(Why::Exhausted));
             return Ok(());
         }
-        let strip = allowed * RIM;
-        let (Some(ea), Some(eb)) = (inner(a, ea, strip), inner(b, eb, strip)) else {
+        let narrow = allowed * RIM / 3.0;
+        // Wide strips only beside a slow parting, where the faces part too slowly for the
+        // search to separate them at the narrow strip's rim (module doc).
+        let wide = accs.map(|acc| {
+            if slow {
+                allowed - acc.length().mm()
+            } else {
+                narrow
+            }
+        });
+        let (Some(ea), Some(eb)) = (inner(a, ea, narrow, wide[0]), inner(b, eb, narrow, wide[1]))
+        else {
             // A face wholly within its strips scores within them everywhere.
             return Ok(());
         };
@@ -499,14 +520,27 @@ fn pair(
     Ok(())
 }
 
-/// `uv` less a strip at each side the face's region may be cut at whose image is at most
-/// `w` wide (module doc): `None` when nothing is left (every point of the face lies in a
-/// strip). A side is kept whole where the region's boundary near it need not be a curve
-/// edge: a face with no loop, a closed direction the box spans a whole period of, and a
-/// side a seam's pcurve or a collapsed edge's point comes within the strip of. The strip's
-/// width in uv is `w` over a certified bound on the speed `|S_u|` (or `|S_v|`) over `uv`
-/// ([`Surface::along`] on the three axes); `uv` whole when that bound is not finite.
-fn inner(face: Face<'_>, uv: Extent2d, w: f64) -> Option<Extent2d> {
+/// How a side of a face's box is cut (module doc, rim strips).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// By the wide strip: no seam or collapsed point comes within it.
+    Wide,
+    /// By the narrow strip only: a seam runs through it from side to side.
+    Narrow,
+    /// Not at all.
+    Whole,
+}
+
+/// `uv` less a strip at each side the face's region may be cut at (module doc): `None`
+/// when nothing is left (every point of the face lies in a strip). A side is cut by a strip
+/// whose image is at most `wide` wide when no seam's pcurve or collapsed edge's point comes
+/// within it, by one at most `narrow` wide when a seam runs through that one from side to
+/// side no wider across than the other direction's narrow strip, and else kept whole, as
+/// it is on a face with no loop and across a closed direction the box spans a whole period
+/// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
+/// `|S_v|`) over `uv` ([`Surface::along`] on the three axes); `uv` whole when that bound is
+/// not finite.
+fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2d> {
     let s = face.surface();
     let axes = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -521,17 +555,25 @@ fn inner(face: Face<'_>, uv: Extent2d, w: f64) -> Option<Extent2d> {
         speed[0] += a.du.mag() * a.du.mag();
         speed[1] += a.dv.mag() * a.dv.mag();
     }
-    // Rounded down: the strip is never wider than `w / 3` in space.
-    let narrow = 1.0 - 8.0 * f64::EPSILON;
-    let h = speed.map(|q| {
-        let h = w / 3.0 / q.sqrt() * narrow;
-        if h.is_finite() { h } else { 0.0 }
-    });
+    // Rounded down: a strip's image is never wider than asked.
+    let down = 1.0 - 8.0 * f64::EPSILON;
+    let width = |w: f64| {
+        speed.map(|q| {
+            let h = w / q.sqrt() * down;
+            if h.is_finite() { h } else { 0.0 }
+        })
+    };
+    let (hn, hw) = (width(narrow), width(wide.max(narrow)));
     let spans = [uv.x_interval(), uv.y_interval()];
     let domain = s.domain();
-    // Per direction, whether its low and high sides may be cut: never on a face with no
-    // loop, nor across a closed direction the box spans a whole period of.
-    let mut sides = [[face.loops().len() > 0; 2]; 2];
+    // Per direction, how its low and high sides may be cut: never on a face with no loop,
+    // nor across a closed direction the box spans a whole period of.
+    let start = if face.loops().len() > 0 {
+        Cut::Wide
+    } else {
+        Cut::Whole
+    };
+    let mut sides = [[start; 2]; 2];
     for (dom, (side, x)) in [domain.u, domain.v]
         .iter()
         .zip(sides.iter_mut().zip(&spans))
@@ -540,15 +582,15 @@ fn inner(face: Face<'_>, uv: Extent2d, w: f64) -> Option<Extent2d> {
             .period()
             .is_some_and(|p| x.max() - x.min() >= p * (1.0 - 1e-9))
         {
-            *side = [false; 2];
+            *side = [Cut::Whole; 2];
         }
     }
-    // The seams' pcurves and the collapsed edges' points keep the sides they come within a
-    // strip of, but for a seam running from one side to the other of a direction no wider
-    // across it than the other direction's strip: a point of a strip of that direction
-    // reaching the seam first is within `w / 3` of it, the seam point within `2 w / 3` of
-    // the seam's end in that strip, and that end is a vertex of curve edges (module doc).
-    let [hu, hv] = h;
+    // The seams' pcurves and the collapsed edges' points narrow the sides whose wide strip
+    // they come within, and keep whole those whose narrow strip they come within, but for a
+    // seam running from one side to the other of a direction no wider across it than the
+    // other direction's narrow strip: a point of a narrow strip of that direction reaching
+    // the seam first is within `narrow` of it, the seam point within `2 narrow` of the
+    // seam's end in that strip, and that end is a vertex of curve edges (module doc).
     for l in face.loops() {
         for u in l.uses() {
             let (bx, by, ends) = match u.geom() {
@@ -566,10 +608,18 @@ fn inner(face: Face<'_>, uv: Extent2d, w: f64) -> Option<Extent2d> {
                 return Some(uv);
             }
             let ends = ends.map(|[p, q]| [(p.x, q.x), (p.y, q.y)]);
-            let dirs = [(bx, by, hu, hv), (by, bx, hv, hu)];
-            for (d, ((side, x), (along, across, h, h_across))) in
+            let [hn_u, hn_v] = hn;
+            let [hw_u, hw_v] = hw;
+            let dirs = [(bx, by, hw_u, hn_u, hn_v), (by, bx, hw_v, hn_v, hn_u)];
+            for (d, ((side, x), (along, across, w, h, h_across))) in
                 sides.iter_mut().zip(&spans).zip(dirs).enumerate()
             {
+                let near = |h: f64| [along.lo <= x.min() + h, along.hi >= x.max() - h];
+                for (cut, wide_near) in side.iter_mut().zip(near(w)) {
+                    if wide_near && *cut == Cut::Wide {
+                        *cut = Cut::Narrow;
+                    }
+                }
                 let at_low = |i: Ivl| i.hi <= x.min() + h;
                 let at_high = |i: Ivl| i.lo >= x.max() - h;
                 let through = ends
@@ -578,20 +628,25 @@ fn inner(face: Face<'_>, uv: Extent2d, w: f64) -> Option<Extent2d> {
                 if through && across.hi - across.lo <= h_across {
                     continue;
                 }
-                let [low, high] = side;
-                if along.lo <= x.min() + h {
-                    *low = false;
-                }
-                if along.hi >= x.max() - h {
-                    *high = false;
+                for (cut, narrow_near) in side.iter_mut().zip(near(h)) {
+                    if narrow_near {
+                        *cut = Cut::Whole;
+                    }
                 }
             }
         }
     }
     let mut out = [(0.0, 0.0); 2];
-    for (o, ((x, h), [low, high])) in out.iter_mut().zip(spans.iter().zip(h).zip(sides)) {
-        let a = if low { x.min() + h } else { x.min() };
-        let b = if high { x.max() - h } else { x.max() };
+    for (o, ((x, [low, high]), (w, h))) in out
+        .iter_mut()
+        .zip(spans.iter().zip(sides).zip(hw.into_iter().zip(hn)))
+    {
+        let by = |c: Cut| match c {
+            Cut::Wide => w,
+            Cut::Narrow => h,
+            Cut::Whole => 0.0,
+        };
+        let (a, b) = (x.min() + by(low), x.max() - by(high));
         if a > b {
             return None;
         }
