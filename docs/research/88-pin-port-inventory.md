@@ -9655,6 +9655,37 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
 
+## N1d as built (12-03)
+
+Builder N1d, branch `n1d`. NodeCraft N1, the straight edge on a curved NURBS patch. The row read corpus case `booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16` as an edge grazing the patch. **It does not graze: the edge is the patch's own straight end.** The flank of a helical channel is rational quadratic along the helix and straight across it, and the edge is its end `u = 0`, held as a NURBS curve of degree 1 with two points.
+
+**Moved.** `scx_surface::nurbs_hits::along_linear_boundary` answered a `Curve::Line` on a straight boundary span as an overlap with no search; the same segment held as a NURBS curve went to the box search, which cannot separate it from the patch and ended undecided. It now takes both (`is_segment`: degree 1, two points, no weights, the range inside its domain). Same certificate: both ends enclosed within the tolerance of the span's segment, so the whole piece is. Nothing is sampled, so there is no Sampled answer and no new `Owed`.
+
+**Grazing.** A segment or a line tangent to a curved patch, just missing it and just crossing it was already answered by main's search; the new truth tests hold it there.
+
+**The case still refuses** (`unsupported nurbs`). On main it stops before this edge, at the NURBS edge foot (N1a+b). With that foot lifted for the experiment only, it passes this edge and stops at the coincidence exit of `intersect_core`, on a NURBS arc across the channel's end at `z = 94`. With N1c's branch merged as well, the one exit left in `nurbs_hits` is a whole helix edge (rational quadratic, 15 spans, `[0, 2 pi]`) that the coincidence check reads as lying on a patch over `[0, 2 pi] x [0, 1]` and N1c's exact iso and own-edge answers do not take. Why they do not was not looked into. No corpus case changes outcome by this row alone.
+
+**Tests** (`crates/scx-surface/tests/nurbs_curve_hits.rs`):
+- `a_nurbs_segment_on_a_patchs_straight_end_overlaps_it_with_no_search`: either way round, over a part, budget 0; lifted off, no overlap. Fails without the change.
+- `a_segment_grazing_a_curved_patch_touches_misses_or_crosses_it`: the rational unit cylinder at gaps 0, half a tolerance either way, +2 and -20 tolerances and -1e-3, against the closed form. The tangent and near-miss part of the pin's `a_cylinder_is_touched_by_a_tangent_and_a_near_miss`. Passes without the change.
+- `a_segment_touches_the_crown_of_a_dome_and_overlaps_its_straight_side`: the pin's `the_foot_rule_types_b_spline_tangencies` dome; its side of degree 2, which the pin's pass leaves undecided, is one overlap here. Not run without the change.
+- Not ported: the pin's line passing within a tolerance above a rim (in the test gaps list).
+
+**Ledger.** No rows change: the pin's line paths were already mapped to `nurbs_hits`.
+
+**Cost** (`instructions:u`, one pinned core, main `ea393dea8` vs the change `1d030c2d9`; `nurbs_hits.rs` is the same on the merged tip, so not run again after the merges):
+
+| what | main | branch |
+|---|---:|---:|
+| fillets, booleans and blend replay corpora, 969 cases, one run a side | 9852.2 G | 9852.2 G |
+| booleans corpus, one run a side | 6496.236 G | 6496.225 G |
+| worst refused case of 138 (`011-crossing-pleated-loft-skins-joined`), one run a side | 16.4781 G | 16.4954 G (+0.10%) |
+| 13462, both calls, one run a side | 0.7067 G | 0.7065 G |
+| scx-surface test binaries (46, new tests skipped), best of 3 | 1150.334 G | 1150.332 G |
+| overlap test, whole process, one run | fails | 954,072 |
+| built cases, pin op vs scx op | no case newly builds | not measured |
+
+**Checks** on the branch with main `19c80c9a9` merged: fmt, clippy over the workspace with all targets, nextest scx-surface (736), xtask lint, the booleans difftest group (393 calls, none worse than its record).
 ## PF50 as built (12-03)
 
 Builder PF50/PF51, branch `pf5051`. The pin's #24064 (#24058): a screw seated flush on a plate interferes where its shank stands off its hole, and only touches where flush. Main answered the flush seat, refused the overlap at 3.92e-4 to 4e-3 as `Defect(Seeds)`, and built 6e-3 and 8.5e-3.
