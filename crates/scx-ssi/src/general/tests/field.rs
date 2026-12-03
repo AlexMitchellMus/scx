@@ -15,6 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
+use scx_algo::bernstein::Bernstein2;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -23,7 +24,8 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net as PointNet, NurbsSurface};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::rat::Rat;
 use scx_testkit::ssi_truth::{
@@ -130,7 +132,7 @@ fn casteljau(c: &[Rat], t: &Rat) -> Rat {
 
 /// A tensor polynomial's value at `(s, t)`, exactly: its coefficients `c[i (dv + 1) + j]`
 /// read as exact rationals.
-fn exact_value(f: &scx_algo::bernstein::Bernstein2, s: &Rat, t: &Rat) -> Rat {
+fn exact_value(f: &Bernstein2, s: &Rat, t: &Rat) -> Rat {
     let (_, dv) = f.degrees();
     let rows: Vec<Rat> = f
         .coefficients()
@@ -718,6 +720,199 @@ fn a_parallel_plane_is_coincident_only_within_the_accuracy() {
     assert!(t.branches.is_empty());
     let far = [(a, ae), nurbs(&flat([0.0, 0.0, 3.0 * ACC]), be)];
     assert!(trace(&far, &mut Budget::unlimited()).unwrap().is_empty());
+}
+
+// --- a patch beside the plane's extent --------------------------------------------------
+
+/// A one-span patch in the plane `z = 0` with control points `rows[i][j]` (`i` along u) and
+/// their weights, over `[0, 1]^2`.
+fn in_plane<const M: usize>(rows: &[[[f64; 2]; M]], w: Option<Vec<f64>>) -> (Surface, Extent2d) {
+    let knots = |n: usize| {
+        let mut k = vec![0.0; n];
+        k.resize(2 * n, 1.0);
+        KnotVector::new(n - 1, k).unwrap()
+    };
+    let pts = rows.iter().flatten().map(|&[x, y]| [x, y, 0.0]).collect();
+    let n = NurbsSurface::new(
+        knots(rows.len()),
+        knots(M),
+        PointNet::new(rows.len(), M, pts).unwrap(),
+        w.map(|w| PointNet::new(rows.len(), M, w).unwrap()),
+    )
+    .unwrap();
+    (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, 1.0, 1.0))
+}
+
+/// The coincident parts of the plane over `[-1, 1]^2` and the patch, each as the plane's
+/// uv and the patch's, the same in both operand orders; `None` where both orders refuse.
+fn parts(patch: &(Surface, Extent2d)) -> Option<Vec<[Vec<Point2>; 2]>> {
+    let plane = (flat([0.0; 3]), rect(-1.0, -1.0, 1.0, 1.0));
+    let run = |pair: [(Surface, Extent2d); 2]| match trace(&pair, &mut Budget::unlimited()) {
+        Ok(t) => {
+            assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+            Some(t.coincident)
+        }
+        Err(SsiError::Unresolved { .. }) => None,
+        Err(e) => panic!("{e:?}"),
+    };
+    let ab = run([plane.clone(), patch.clone()]);
+    let ba = run([patch.clone(), plane]);
+    let ab = ab.map(|v| v.into_iter().map(|o| [o.on_a, o.on_b]).collect::<Vec<_>>());
+    let ba = ba.map(|v| v.into_iter().map(|o| [o.on_b, o.on_a]).collect::<Vec<_>>());
+    assert_eq!(ab, ba, "the operand order");
+    if let Some(v) = &ab {
+        for [on_plane, on_patch] in v {
+            assert_eq!(on_plane.len(), on_patch.len());
+            for (p, q) in on_plane.iter().zip(on_patch) {
+                let d = dist(Point3::new(p.x, p.y, 0.0), patch.0.point(*q));
+                assert!(d <= zone().mm(), "{p:?} {q:?}: {d}");
+            }
+        }
+    }
+    ab
+}
+
+/// The quadrilateral with a side on `y = y0` from `x0` to `x1` and the other from `far[0]`
+/// to `far[1]`, not affine in its uv.
+fn quad(
+    y0: f64,
+    [x0, x1]: [f64; 2],
+    far: [[f64; 2]; 2],
+    w: Option<Vec<f64>>,
+) -> (Surface, Extent2d) {
+    let [f0, f1] = far;
+    in_plane(&[[[x0, y0], f0], [[x1, y0], f1]], w)
+}
+
+const FAR: [[f64; 2]; 2] = [[-0.2, 2.0], [0.3, 2.2]];
+
+fn one(v: Option<Vec<[Vec<Point2>; 2]>>) -> [Vec<Point2>; 2] {
+    let v = v.expect("answered");
+    let [p] = v.as_slice() else {
+        panic!("one part: {v:?}")
+    };
+    p.clone()
+}
+
+/// A patch not affine in its uv that touches a side of the plane's extent: one part of no
+/// width over the stretch they share, cut at the extent's corner where it runs past it.
+#[test]
+fn a_patch_touching_a_side_is_a_part_of_no_width() {
+    let [on, uv] = one(parts(&quad(1.0, [-0.5, 0.5], FAR, None)));
+    assert_eq!(
+        corners(&on),
+        corners(&[Point2::new(-0.5, 1.0), Point2::new(0.5, 1.0)])
+    );
+    assert_eq!(
+        corners(&uv),
+        corners(&[Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)])
+    );
+    let [on, uv] = one(parts(&quad(1.0, [0.5, 1.5], FAR, None)));
+    assert_eq!(
+        corners(&on),
+        corners(&[Point2::new(0.5, 1.0), Point2::new(1.0, 1.0)])
+    );
+    assert_eq!(uv[0], Point2::new(0.0, 0.0));
+    assert!((uv[1] - Point2::new(0.5, 0.0)).length() < 1e-6, "{uv:?}");
+}
+
+/// A patch that touches the side with one corner: one part of one vertex.
+#[test]
+fn a_patch_touching_at_a_corner_is_one_point() {
+    let kite = in_plane(&[[[0.0, 1.0], [-0.4, 2.0]], [[0.4, 2.1], [0.0, 3.0]]], None);
+    let [on, uv] = one(parts(&kite));
+    assert_eq!(corners(&on), corners(&[Point2::new(0.0, 1.0)]));
+    assert_eq!(corners(&uv), corners(&[Point2::new(0.0, 0.0)]));
+}
+
+/// The slack is the coincidence in the plane's uv: a gap under it is a touch and one over it
+/// nothing; a reach into the extent under it is a touch, and over it an overlap with width,
+/// which a patch not affine in its uv is refused for.
+#[test]
+fn the_slack_tells_a_touch_from_a_gap_and_an_overlap() {
+    let r = zone().mm();
+    let at = |y: f64| parts(&quad(y, [-0.5, 0.5], FAR, None));
+    assert_eq!(at(1.0 + 1.1 * r), Some(Vec::new()));
+    assert_eq!(one(at(1.0 + 0.9 * r))[0].len(), 2);
+    assert_eq!(one(at(1.0 - 0.9 * r))[0].len(), 2);
+    assert_eq!(at(1.0 - 1.1 * r), None);
+}
+
+/// The patch within the slack of the side may run past the stretch of its own side by the
+/// slack and no more: with far points 3.5 past it, 8 off the side is a touch and a hundredth
+/// off it is refused.
+#[test]
+fn a_shallow_patch_that_spreads_along_the_side_is_refused() {
+    let wide = |d: f64| {
+        parts(&quad(
+            1.0,
+            [-0.5, 0.5],
+            [[-4.0, 1.0 + d], [4.0, 1.0 + d]],
+            None,
+        ))
+    };
+    assert_eq!(one(wide(8.0))[0].len(), 2);
+    for d in [1e-2, 1e-4, 1e-5] {
+        assert_eq!(wide(d), None, "{d}");
+    }
+}
+
+/// The stretch's bound carries the ratio of the weights: far points 0.3 past the side's ends
+/// and 1 off it are a part with weights 1 and 2, and not with 1 and 8. The rim's own answer
+/// then stands for the latter: the shared stretch as one curve, between its ends.
+#[test]
+fn uneven_weights_are_in_the_stretch() {
+    let with = |w: f64| {
+        let far = [[-0.8, 2.0], [0.8, 2.0]];
+        quad(1.0, [-0.5, 0.5], far, Some(vec![1.0, w, 1.0, w]))
+    };
+    assert_eq!(one(parts(&with(2.0)))[0].len(), 2);
+    let plane = (flat([0.0; 3]), rect(-1.0, -1.0, 1.0, 1.0));
+    for pair in [[plane.clone(), with(8.0)], [with(8.0), plane]] {
+        let t = trace(&pair, &mut Budget::unlimited()).unwrap();
+        assert!(t.coincident.is_empty() && t.touches.is_empty());
+        assert_eq!(t.branches.len(), 1);
+        let pts = t.branches[0].curve.points();
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for &[x, y, z] in pts {
+            assert!((y - 1.0).abs() <= ACC && z.abs() <= ACC, "{x} {y} {z}");
+            (lo, hi) = (lo.min(x), hi.max(x));
+        }
+        assert!(
+            (lo + 0.5).abs() <= ACC && (hi - 0.5).abs() <= ACC,
+            "{lo} {hi}"
+        );
+    }
+}
+
+/// A weight that is not positive takes the patch out of its control points' hull: nothing is
+/// read from them. (A `NurbsSurface` refuses such a weight, and `Net::of` one that comes from
+/// the arithmetic, so the net is made by hand.)
+#[test]
+fn a_weight_not_positive_is_not_read_by_its_hull() {
+    let (patch, uv) = quad(1.0, [-0.5, 0.5], FAR, None);
+    let mut net = Net::of(&patch, &uv).unwrap();
+    let plane = Implicit::of(&flat([0.0; 3])).unwrap();
+    assert_eq!(plane.local_points(&net).unwrap().len(), 4);
+    for w in [0.0, -0.1, f64::NAN] {
+        net.w = Bernstein2::new(1, 1, vec![1.0, 1.0, 1.0, w]).unwrap_or_else(|_| panic!("{w}"));
+        assert!(plane.local_points(&net).is_none(), "{w}");
+    }
+}
+
+/// A patch with a curved side that overlaps the extent with width is refused (PF686): its
+/// overlap is no polygon.
+#[test]
+fn a_curved_patch_that_overlaps_is_refused() {
+    let bulged = in_plane(
+        &[
+            [[-0.5, 1.0], [-0.5, 2.0]],
+            [[0.0, 0.0], [0.0, 2.0]],
+            [[0.5, 1.0], [0.5, 2.0]],
+        ],
+        None,
+    );
+    assert_eq!(parts(&bulged), None);
 }
 
 // --- the rim ----------------------------------------------------------------------------

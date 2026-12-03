@@ -1,0 +1,460 @@
+// Written for solidcorex. Apache-2.0.
+//! The parting of a touch (row `PF741`, the pin's `vertex_fans::split_moved_face_pinches`):
+//! where walls of a body touch along an edge or at a vertex and a replacement moves one off
+//! the other, the one edge and vertex cannot stand for both walls any more.
+//!
+//! [`replace_open`](crate::replace::replace_open) runs the replacement on the body as it is
+//! first. A vertex two fans of faces share is one point of all their new surfaces when the
+//! replacement places it (a face sliding along two pins that touch), and the touch stays:
+//! that is the pin's `walls_meet`. Only a replacement refused at a touch has it parted, so a
+//! body without one, or whose touch holds, is replaced as before.
+//!
+//! - **Edges.** An edge of four fins or more on a replaced face becomes one edge for each
+//!   pair of them. The fins stand in radial order, material and void in turn between them. A
+//!   wall that draws back leaves the material on each side of the touch whole, so the fins
+//!   are paired across their material; one that moves out leaves the voids whole (two holes
+//!   that touch, one made smaller). How the walls move is the sum of their moves at the
+//!   edge's middle, along their outward normals.
+//! - **Vertices.** Each is split into one for each fan of faces: the edge ends there, joined
+//!   through the corners of the faces they bound. A face whose loops pass the vertex more
+//!   than once, not at a seam's end, has no say in that (its corners may join either way),
+//!   and its loops are joined again within each fan: one loop through the vertex twice
+//!   becomes two.
+//!
+//! The split changes no geometry. The replacement then moves each side on its own, and every
+//! face that held a parted vertex is proved to bound a region ([`Judge::Proved`]): walls that
+//! stand within the zone of each other still, or cross, are refused.
+//!
+//! [`Judge::Proved`]: crate::replace::Judge::Proved
+//!
+//! A touch that parts into two bodies, or whose sides meet as one (walls moved into each
+//! other), is not parted here: the replacement's own refusal stands.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::op::Cx;
+use scx_brep::{
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, Fin, LoopRecord,
+    Origin, UseGeom, VertexId,
+};
+use scx_num::frame::Sense;
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+use crate::draft::out_side;
+
+/// A body with the touches of its replaced faces parted.
+pub(crate) struct Parted {
+    /// The body, its geometry as it was.
+    pub(crate) body: Brep,
+    /// How it came from the one it was made of.
+    pub(crate) changes: Changes,
+    /// The faces that hold two vertices parted from one.
+    pub(crate) shared: BTreeSet<FaceId>,
+}
+
+/// One end of an edge: the edge, and whether it is the start (`0`) or the end (`1`).
+type End = (EdgeId, usize);
+
+/// A face's uses while its loops are joined again: which use follows each.
+struct Ring {
+    uses: Vec<EdgeUse>,
+    /// The edge each use was on.
+    was: Vec<EdgeId>,
+    next: Vec<usize>,
+    /// The loop each use came from.
+    from: Vec<usize>,
+    cut: bool,
+}
+
+/// The end of its edge a use starts (`true`) or stops at.
+const fn end_of(u: &EdgeUse, start: bool) -> End {
+    let first = matches!(u.sense, Sense::Forward) == start;
+    (u.edge, if first { 0 } else { 1 })
+}
+
+/// The pairs of `e`'s fins that stay together, one for each edge it parts into (module docs),
+/// as the faces' surfaces become `new`. `None` where the walls do not move clear of the zone:
+/// each wall has two fins here, so the sum is twice the gap between them, and `xsect` is two
+/// zones.
+fn pairs(
+    body: &Brep,
+    e: EdgeId,
+    new: &BTreeMap<FaceId, Surface>,
+    cx: &Cx<'_>,
+) -> Option<Vec<[Fin; 2]>> {
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let s = interval.mid();
+    let at = curve.point(s);
+    let mut grows = 0.0;
+    for u in edge.uses() {
+        let f = u.face().id();
+        let (Some(to), UseGeom::Pcurve { curve: pc, .. }) = (new.get(&f), u.geom()) else {
+            continue;
+        };
+        let n = u
+            .face()
+            .surface()
+            .normal(pc.point(s), [Approach::Above; 2])?
+            .as_vec()
+            * out_side(body, f).ok()??;
+        let foot = to
+            .invert(at, None, None, &mut cx.budget(), cx.stop)
+            .ok()?
+            .foot()
+            .at;
+        grows += (to.point(foot) - at).dot(n);
+    }
+    if grows.abs() <= body.resolution().xsect().mm() {
+        return None;
+    }
+    let fins: Vec<Fin> = edge.fins().collect();
+    let mut out = Vec::new();
+    for (i, &fin) in fins.iter().enumerate() {
+        let next = *fins.get((i + 1) % fins.len())?;
+        // The sector a fin turns into: a forward use's front, a reversed use's back.
+        let side = match fin.sense {
+            Sense::Forward => FaceSide::Front,
+            Sense::Reversed => FaceSide::Back,
+        };
+        let material = body.face(fin.face)?.shell(side).region().is_solid();
+        if material == (grows < 0.0) {
+            out.push([fin, next]);
+        }
+    }
+    let whole: BTreeSet<_> = out
+        .iter()
+        .flatten()
+        .map(|f| (f.face, f.sense == Sense::Forward))
+        .collect();
+    (2 * out.len() == fins.len() && whole.len() == fins.len()).then_some(out)
+}
+
+/// `body` with the touches parted that a replacement of its faces by `new` takes apart;
+/// `None` where it has none, or none that parts (module docs).
+pub(crate) fn part(body: &Brep, new: &BTreeMap<FaceId, Surface>, cx: &Cx<'_>) -> Option<Parted> {
+    let mut touching: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut at: BTreeSet<VertexId> = BTreeSet::new();
+    for &f in new.keys() {
+        for u in body.face(f)?.uses() {
+            at.insert(u.start().id());
+            if u.edge().fins().len() > 2 {
+                touching.insert(u.record().edge);
+            }
+        }
+    }
+    let mut draft = None;
+    // The edge each use is on, and the ends of every edge at the vertices.
+    let mut on: BTreeMap<(FaceId, EdgeId, bool), EdgeId> = BTreeMap::new();
+    let mut ends: BTreeMap<EdgeId, [VertexId; 2]> = BTreeMap::new();
+    if touching.is_empty() {
+        at = passed_twice(body, &at)?;
+        if at.is_empty() {
+            return None;
+        }
+    } else {
+        at.clear();
+    }
+    for &e in &touching {
+        let geom = body.edge(e)?.geometry();
+        at.extend(geom.ends);
+        for (i, pair) in pairs(body, e, new, cx)?.into_iter().enumerate() {
+            let id = if i == 0 {
+                e
+            } else {
+                let draft = draft.get_or_insert_with(|| body.edit());
+                let mut piece = EdgeGeom::new(geom.shape.clone(), geom.ends);
+                piece.accuracy.clone_from(&geom.accuracy);
+                let id = draft.add_edge(piece).ok()?;
+                draft.derive(id, Origin::Edge(e)).ok()?;
+                id
+            };
+            ends.insert(id, geom.ends);
+            for fin in pair {
+                on.insert((fin.face, e, fin.sense == Sense::Forward), id);
+            }
+        }
+    }
+    let mut rings: BTreeMap<FaceId, Ring> = BTreeMap::new();
+    for &v in &at {
+        for e in body.vertex(v)?.edges() {
+            ends.entry(e.id()).or_insert_with(|| e.geometry().ends);
+            for fin in e.fins() {
+                if let std::collections::btree_map::Entry::Vacant(slot) = rings.entry(fin.face) {
+                    slot.insert(Ring::of(body.face(fin.face)?.record(), fin.face, &on));
+                }
+            }
+        }
+    }
+    let mut split: Vec<Vec<VertexId>> = Vec::new();
+    for &v in &at {
+        let fans = fans(v, &ends, &mut rings)?;
+        if fans.len() < 2 {
+            continue;
+        }
+        let draft = draft.get_or_insert_with(|| body.edit());
+        let mut made = vec![v];
+        for fan in fans.iter().skip(1) {
+            let mut record = scx_brep::VertexRecord::new(body.vertex(v)?.point());
+            record
+                .accuracy
+                .clone_from(&body.vertex(v)?.record().accuracy);
+            let w = draft.add_vertex(record).ok()?;
+            draft.derive(w, Origin::Vertex(v)).ok()?;
+            for &(e, k) in fan {
+                *ends.get_mut(&e)?.get_mut(k)? = w;
+            }
+            made.push(w);
+        }
+        split.push(made);
+    }
+    if split.is_empty() {
+        return None;
+    }
+    let mut draft = draft?;
+    for (&e, &to) in &ends {
+        if draft.edge(e)?.geometry().ends != to {
+            draft.edge_mut(e)?.ends = to;
+        }
+    }
+    let mut shared = BTreeSet::new();
+    for (&f, ring) in &rings {
+        let held: BTreeSet<VertexId> = ring
+            .uses
+            .iter()
+            .filter_map(|u| {
+                let (e, k) = end_of(u, true);
+                ends.get(&e)?.get(k).copied()
+            })
+            .collect();
+        if split
+            .iter()
+            .any(|s| s.iter().filter(|w| held.contains(w)).count() > 1)
+        {
+            shared.insert(f);
+        }
+        ring.write(body, &mut draft, f)?;
+    }
+    if shared.is_empty() {
+        return None;
+    }
+    let (body, changes) = draft.finish(cx.doc).ok()?;
+    Some(Parted {
+        body,
+        changes,
+        shared,
+    })
+}
+
+/// Those of `at` that a face passes more than once, not at a seam's end: no other holds two
+/// fans a face shares.
+fn passed_twice(body: &Brep, at: &BTreeSet<VertexId>) -> Option<BTreeSet<VertexId>> {
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    for &v in at {
+        let v = body.vertex(v)?;
+        // Each pass takes two edge ends of its own.
+        let ends = v
+            .edges()
+            .map(|e| e.geometry().ends.iter().filter(|&&w| w == v.id()).count());
+        if ends.sum::<usize>() < 4 {
+            continue;
+        }
+        for e in v.edges() {
+            faces.extend(e.fins().map(|f| f.face));
+        }
+    }
+    let mut twice = BTreeSet::new();
+    let mut starts: Vec<VertexId> = Vec::new();
+    for f in faces {
+        let face = body.face(f)?;
+        starts.clear();
+        starts.extend(
+            face.uses()
+                .filter(|u| u.edge().fins().filter(|g| g.face == f).count() == 1)
+                .map(|u| u.start().id()),
+        );
+        starts.sort_unstable();
+        twice.extend(
+            starts
+                .windows(2)
+                .filter_map(|w| (w.first() == w.last()).then(|| w.first().copied())?)
+                .filter(|v| at.contains(v)),
+        );
+    }
+    Some(twice)
+}
+
+/// The fans of faces at `v`, each the edge ends they hold (module docs), the first edge's
+/// first. The loops of a face that passes `v` in more than one of them are joined again
+/// within each. `None` where such a face's passes do not pair up in a fan.
+fn fans(
+    v: VertexId,
+    ends: &BTreeMap<EdgeId, [VertexId; 2]>,
+    rings: &mut BTreeMap<FaceId, Ring>,
+) -> Option<Vec<Vec<End>>> {
+    let all: Vec<End> = ends
+        .iter()
+        .flat_map(|(&e, at)| [(e, 0), (e, 1)].into_iter().zip(at))
+        .filter(|&(_, &w)| w == v)
+        .map(|(end, _)| end)
+        .collect();
+    let mut fan: Vec<usize> = (0..all.len()).collect();
+    let find = |end: End| all.iter().position(|&x| x == end);
+    let mut join = |a: End, b: End| -> Option<()> {
+        let (a, b) = (*fan.get(find(a)?)?, *fan.get(find(b)?)?);
+        for f in &mut fan {
+            if *f == a.max(b) {
+                *f = a.min(b);
+            }
+        }
+        Some(())
+    };
+    // Each face's passes through the vertex: a use that stops there and the one after it.
+    let mut pinched: Vec<(FaceId, Vec<usize>)> = Vec::new();
+    for (&f, ring) in rings.iter() {
+        let passes = ring.passes(v, ends);
+        let mut met: BTreeSet<End> = BTreeSet::new();
+        let mut seam = false;
+        for &i in &passes {
+            let (a, b) = (ring.uses.get(i)?, ring.uses.get(*ring.next.get(i)?)?);
+            // A seam's end is an edge end the face meets twice.
+            seam |= !met.insert(end_of(a, false));
+            seam |= !met.insert(end_of(b, true));
+        }
+        if passes.len() > 1 && !seam {
+            pinched.push((f, passes));
+            continue;
+        }
+        for i in passes {
+            let (a, b) = (ring.uses.get(i)?, ring.uses.get(*ring.next.get(i)?)?);
+            join(end_of(a, false), end_of(b, true))?;
+        }
+    }
+    let fan_of = |end: End| fan.get(find(end)?).copied();
+    for (f, passes) in pinched {
+        let ring = rings.get_mut(&f)?;
+        let mut into: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut out: BTreeMap<usize, usize> = BTreeMap::new();
+        for &i in &passes {
+            let to = *ring.next.get(i)?;
+            let a = fan_of(end_of(ring.uses.get(i)?, false))?;
+            let b = fan_of(end_of(ring.uses.get(to)?, true))?;
+            if into.insert(a, i).is_some() || out.insert(b, to).is_some() {
+                return None;
+            }
+        }
+        if !into.keys().eq(out.keys()) {
+            return None;
+        }
+        for (i, to) in into.into_values().zip(out.into_values()) {
+            let next = ring.next.get_mut(i)?;
+            ring.cut |= *next != to;
+            *next = to;
+        }
+    }
+    let mut by: BTreeMap<usize, Vec<End>> = BTreeMap::new();
+    for (&end, &f) in all.iter().zip(&fan) {
+        by.entry(f).or_default().push(end);
+    }
+    Some(by.into_values().collect())
+}
+
+impl Ring {
+    /// The uses of `face`, each on the edge `on` puts it.
+    fn of(
+        face: &scx_brep::FaceRecord,
+        id: FaceId,
+        on: &BTreeMap<(FaceId, EdgeId, bool), EdgeId>,
+    ) -> Self {
+        let mut ring = Self {
+            uses: Vec::new(),
+            was: Vec::new(),
+            next: Vec::new(),
+            from: Vec::new(),
+            cut: false,
+        };
+        for (l, lp) in face.loops.iter().enumerate() {
+            let first = ring.uses.len();
+            for (i, u) in lp.uses.iter().enumerate() {
+                let mut u = u.clone();
+                ring.was.push(u.edge);
+                if let Some(&e) = on.get(&(id, u.edge, u.sense == Sense::Forward)) {
+                    ring.cut |= e != u.edge;
+                    u.edge = e;
+                }
+                ring.uses.push(u);
+                ring.next.push(first + (i + 1) % lp.uses.len());
+                ring.from.push(l);
+            }
+        }
+        ring
+    }
+
+    /// The uses that stop at `v`.
+    fn passes(&self, v: VertexId, ends: &BTreeMap<EdgeId, [VertexId; 2]>) -> Vec<usize> {
+        let stops = |u: &EdgeUse| {
+            let (e, k) = end_of(u, false);
+            ends.get(&e).and_then(|at| at.get(k)) == Some(&v)
+        };
+        self.uses
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| stops(u))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Writes the loops to `face` where they changed, the outer one first: of the pieces of
+    /// an outer loop cut up, the widest. `None` where a face not on a plane has its first
+    /// loop cut up.
+    fn write(&self, body: &Brep, draft: &mut Draft, face: FaceId) -> Option<()> {
+        if !self.cut {
+            return Some(());
+        }
+        let mut seen = vec![false; self.uses.len()];
+        let mut loops: Vec<(usize, Vec<usize>)> = Vec::new();
+        for first in 0..self.uses.len() {
+            let mut lp = Vec::new();
+            let mut i = first;
+            while !std::mem::replace(seen.get_mut(i)?, true) {
+                lp.push(i);
+                i = *self.next.get(i)?;
+            }
+            if !lp.is_empty() {
+                loops.push((*self.from.get(first)?, lp));
+            }
+        }
+        let outer = loops.iter().filter(|(l, _)| *l == 0).count();
+        if outer > 1 {
+            if !matches!(body.face(face)?.surface(), Surface::Plane(_)) {
+                return None;
+            }
+            let width = |lp: &[usize]| -> Option<f64> {
+                let mut whole: Option<scx_num::extent3d::Extent3d> = None;
+                for &i in lp {
+                    let b = body.edge(*self.was.get(i)?)?.bounding_box()?;
+                    whole = Some(whole.map_or(b, |w| w.union(b)));
+                }
+                whole.map(|w| w.min().distance(w.max()))
+            };
+            let mut widest = (0, f64::NEG_INFINITY);
+            for (k, (_, lp)) in loops.iter().take(outer).enumerate() {
+                let w = width(lp)?;
+                if w > widest.1 {
+                    widest = (k, w);
+                }
+            }
+            loops.swap(0, widest.0);
+        }
+        let mut record = Vec::with_capacity(loops.len());
+        for (_, lp) in loops {
+            let uses: Option<Vec<EdgeUse>> =
+                lp.iter().map(|&i| self.uses.get(i).cloned()).collect();
+            record.push(LoopRecord::new(uses?));
+        }
+        draft.edit_face(face, |r| r.loops = record)
+    }
+}
