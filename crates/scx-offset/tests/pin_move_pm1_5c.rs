@@ -488,3 +488,146 @@ fn a_rim_round_two_notches_cut_follows_the_top() {
     let want = rim_rounded_volume(20.0, 62.0, 2.0) - 2.0 * (12.0 * footprint - gap);
     close("two notches", vol(&got), want, 1e-9);
 }
+
+// ------------------------------------------------------------------- PF735
+
+/// The block `size` with its four top edges rounded 2 and mitred, `cuts` taken off.
+fn mitred(size: [f64; 3], cuts: &[Brep]) -> Brep {
+    let b = block([0.0; 3], size);
+    let ask = BlendAsk {
+        edges: edges(&b, |p| (p.z - size[2]).abs() < 1e-7),
+        section: Section::Circle,
+        size: Size::Radius(mm(2.0)),
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    cuts.iter().fold(b, |b, c| op(&b, c, BooleanOp::Subtract))
+}
+
+/// Its volume uncut: at `t` under the top each side is in by `w = r - sqrt(2 r t - t^2)`, so
+/// `a b c - 2 (a + b) int w + 4 int w^2` with `int w = r^2 (1 - pi/4)` and
+/// `int w^2 = r^3 (5/3 - pi/2)`.
+fn mitred_volume([a, b, c]: [f64; 3]) -> f64 {
+    a * b * c - 2.0 * (a + b) * off(2.0) + 32.0 * (5.0 / 3.0 - PI / 2.0)
+}
+
+/// A block's four mitred rounds cut by a notch in one side follow the top: the rounds are one
+/// chain from one wall of the notch round to the other. The notch takes off its footprint to the
+/// top less what the round had taken already.
+#[test]
+fn mitred_rounds_a_notch_cuts_follow_the_top() {
+    let size = [40.0, 30.0, 20.0];
+    for (x, w) in [(18.0, 4.0), (2.5, 4.0), (3.0, 34.0), (30.0, 7.0)] {
+        let notch = block([x, -1.0, 12.0], [w, 5.0, 30.0]);
+        let body = mitred(size, &[notch]);
+        for d in [2.0, -1.0, 15.0] {
+            let want = mitred_volume([40.0, 30.0, 20.0 + d]) - w * (4.0 * (8.0 + d) - off(2.0));
+            let got = both_ways(&body, 20.0, d).unwrap();
+            close(&format!("{x} {w} {d}"), got, want, 1e-12);
+        }
+    }
+    // No notch, and the sides moved out under a top that stays.
+    let plain = mitred(size, &[]);
+    let got = both_ways(&plain, 20.0, 2.0).unwrap();
+    close("plain", got, mitred_volume([40.0, 30.0, 22.0]), 1e-9);
+    let sides: Vec<_> = plain
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() < 0.5))
+        .map(|f| (f.id(), mm(1.0)))
+        .collect();
+    assert_eq!(sides.len(), 4);
+    let got = with_cx(|cx| offset_faces(&plain, &sides, Join::Extend, cx)).unwrap();
+    assert_eq!(class(&got.body), Class::Solid);
+    close(
+        "sides",
+        vol(&got.body),
+        mitred_volume([42.0, 32.0, 20.0]),
+        1e-12,
+    );
+}
+
+/// Bites that touch, overlap or lean: each is the part made taller, or refused.
+#[test]
+fn notches_that_touch_overlap_or_lean_are_exact_or_refused() {
+    let size = |h: f64| [40.0, 30.0, h];
+    let at = |x: f64, y: f64, z: f64, w: f64, l: f64| block([x, y, z], [w, l, 40.0]);
+    // A notch with its inner corner at `y`, one wall along `(dx, -1)` from there.
+    let lean = |y: f64, dx: f64, w: f64| {
+        let o = Point3::new(20.0, y, 12.0);
+        let frame = Frame::new(o, Vec3::Z, Vec3::new(dx, -1.0, 0.0)).unwrap();
+        with_cx(|cx| scx_make::block(&frame, [20.0, w, 40.0].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let cases: Vec<(&str, bool, Vec<Brep>)> = vec![
+        (
+            "stepped",
+            true,
+            vec![
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+                at(20.0, -1.0, 12.0, 4.0, 8.0),
+            ],
+        ),
+        (
+            "stepped floor",
+            true,
+            vec![
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+                at(20.0, -1.0, 15.0, 4.0, 5.0),
+            ],
+        ),
+        (
+            "side by side",
+            true,
+            vec![
+                at(14.0, -1.0, 12.0, 4.0, 5.0),
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+            ],
+        ),
+        (
+            "two in one side",
+            true,
+            vec![
+                at(8.0, -1.0, 12.0, 4.0, 5.0),
+                at(24.0, -1.0, 12.0, 4.0, 5.0),
+            ],
+        ),
+        (
+            "two sides",
+            true,
+            vec![
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+                at(-1.0, 10.0, 12.0, 5.0, 4.0),
+            ],
+        ),
+        ("a corner", true, vec![at(-1.0, -1.0, 12.0, 5.0, 5.0)]),
+        (
+            "round notch",
+            true,
+            vec![cylinder([20.0, 0.0, 12.0], 4.0, 40.0)],
+        ),
+        ("askew", true, vec![lean(4.0, 0.3, 5.0)]),
+        ("point in", true, vec![lean(6.0, -1.0, 20.0)]),
+        (
+            "touch at an edge",
+            false,
+            vec![
+                at(14.0, -1.0, 12.0, 4.0, 5.0),
+                at(18.0, 4.0, 12.0, 4.0, 5.0),
+            ],
+        ),
+        ("near a corner", false, vec![at(1.0, -1.0, 12.0, 5.0, 5.0)]),
+        (
+            "short of the side",
+            false,
+            vec![at(18.0, 1.0, 12.0, 4.0, 5.0)],
+        ),
+        ("hole", false, vec![cylinder([20.0, 2.5, 12.0], 1.5, 40.0)]),
+    ];
+    for (what, builds, cuts) in cases {
+        let body = mitred(size(20.0), &cuts);
+        match both_ways(&body, 20.0, 2.0) {
+            Ok(v) => close(what, v, vol(&mitred(size(22.0), &cuts)), 1e-12),
+            Err(e) => assert!(!builds, "{what}: {e:?}"),
+        }
+    }
+}
