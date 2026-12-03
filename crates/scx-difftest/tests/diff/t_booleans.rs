@@ -78,6 +78,41 @@ use crate::pin_cache::{self, Dec, Pins};
 const BLESS: &str = "SCX_BLESS_BOOLEANS";
 const COUNT: &str = include_str!("booleans_count.txt");
 const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/booleans_count.txt");
+/// Case files whose recorded `volume_mm3` is off: case, recorded, true. The files are copies
+/// of the pin's (`cargo xtask sync-pin-cases --check`), so they are corrected here.
+///
+/// `3850-hole-through-wall-after-cross-cut` is the cross-cut body less the hole, with no
+/// volume code of either kernel (tanh-sinh at 50 digits, the same at two steps):
+/// - the cross-cut body: `V0 = Int_{-25}^{25} w(y) (50 - h(y)) dy`, with
+///   `w = 2 sqrt(625 - y^2) - 25 [|y| < 12.5]` and `h = 2 sqrt(400 - y^2)` for `|y| < 20`, else
+///   0, split at 12.5 and 20: 32897.506004279837.
+/// - the hole: `H = Int over x^2 + w^2 <= 25 of sqrt(625 - x^2) - sqrt(400 - w^2)`
+///   = 395.201538294041. `sqrt(400 - w^2)` is at least 19.36 there, so the 12.5 of the file's
+///   `max` is never taken.
+/// - `V0 - H = 32502.304465985796`.
+///
+/// The file's 32502.3067 is its `method`'s `32897.506 - 395.1993`: the same integrals and the
+/// right `V0`, but a hole of "395.199 (python quadrature)", 2.2e-3 too small. That figure could
+/// not be reproduced: the rule used is not recorded, and midpoint grids of 200 to 2000 cells a
+/// side over the same integral do not give it.
+const CORRECTED: [(&str, f64, f64); 1] = [(
+    "3850-hole-through-wall-after-cross-cut",
+    32_502.306_7,
+    32_502.304_465_985_796,
+)];
+
+/// The true volume of case `name`, whose file records `recorded` ([`CORRECTED`]).
+fn true_volume(name: &str, recorded: f64) -> f64 {
+    let Some((_, was, v)) = CORRECTED.iter().find(|c| c.0 == name) else {
+        return recorded;
+    };
+    assert_eq!(
+        recorded, *was,
+        "{name}: the file changed, check its correction"
+    );
+    *v
+}
+
 /// The rig's relative volume tolerance where a case names none.
 const DEFAULT_REL: f64 = 1e-3;
 /// The relative accuracy both sides' volumes and areas are asked for.
@@ -472,7 +507,7 @@ fn calls_of(wanted: impl Fn(&str) -> bool) -> Vec<Call> {
             }
             let truth = match (one_result.as_deref(), e["volume_mm3"].as_f64()) {
                 (Some(r), Some(v)) if outs.iter().any(|o| o == r) => {
-                    Some((v, e["tolerance"].clone()))
+                    Some((true_volume(&name, v), e["tolerance"].clone()))
                 }
                 _ => None,
             };
