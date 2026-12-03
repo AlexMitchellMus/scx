@@ -61,7 +61,8 @@ pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use pcurve::{
-    ExactLoop, FitCause, FittedUse, Given, PcurveWriteError, Projected, Written, chart_gap,
+    ExactLoop, FitCause, FittedUse, Given, KeptUses, PcurveWriteError, Projected, Written,
+    chart_gap,
 };
 pub use proof::{Contacts, ContractProof};
 pub use record::{

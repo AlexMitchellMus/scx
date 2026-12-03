@@ -7762,3 +7762,39 @@ Test binaries and the difftest group, main to branch:
 - `scx-gears`: `shaft_spline`, `toothed` and the lib are within 0.001%.
 - difftest `t_step_replay`: 562.573G to 562.573G (+0.00003%).
 
+
+## PF34 as built (12-03)
+
+Task PF34 (origin: 80 PF21, the modelled M100 thread). The union took 21.9 s and the import check 17.0 s at 16 turns, and both grew faster than the turns.
+
+**Case.** A pitch-6 trapezoid (0.8 to 5 mm across, from r 47 to r 50) swept `turns` turns about z by `sweep_helix`, united with a Ø95 shaft (`scx_make::cylinder`), then `scx_check::check` at `Scope::Import`. Every size is a valid Solid with 8 faces, before and after.
+
+**Causes** (perf, frame-pointer build, `instructions:u`):
+- The check: the screw wall's intersection edges run along a row of the wall's net. That row is a rational arc row on the shaft's cylinder, or a reversed row of the thread wall's padded procedural net. `pcurve_edge_gap`'s first pass took only polynomial curves on a chart (`self_gap`) and forward boundary rows (`row_gap`). So each such edge fell to the search, which grows with the edge's spans. That cost 93,596 check units at 16 turns.
+- The union: `join_edges` joins one edge pair at a time. Each `apply_join` rewrote every use of the faces it touched (`exact_loops` over all their loops), which is O(E²) in the edges per face. Each use's `nurbs_iso` also bounded the iso against the whole helix curve (`deviation::distance`), not the use's range, which is O(N) per use.
+
+**Fixes** (no tolerance changed; results bit-identical where both decide):
+- `scx-surface` `gap/chart.rs`: `self_gap` takes rational curves (positive weights). It reads their homogeneous points: `|rho - r| = |rhõ² - r² w²| / (w² (rho + r))`, taken coefficient by coefficient before the hull, so an exact arc of radius `r` bounds to rounding.
+- `scx-surface` `gap/nurbs.rs`: `iso_row_gap` bounds an interior row, or a reversed one (knots negated and reversed), including through a procedural surface's padded net. `gap.rs`'s first pass tries `row_gap`, then `iso_row_gap`.
+- `scx-nurbs` `deviation::distance_within(a, b, [from, to])`: the largest bound over the common spans that meet `[from, to]`. Over the whole domain it equals `distance` bit for bit. `scx-surface` `pcurve::nurbs_iso` uses it over the use's range.
+- `scx-brep` `Draft::exact_loops_kept` with `KeptUses`: a face keeps its uses' exact items from its last write. `scx-boolean` `join_edges` forgets only the joined edge's uses per join (and all of a face's cache for that edge on an `Unsupported` revert). It is the same sequential join with the same results. A batched join was tried first and fell back on every face: a loop-level `NeedsFit` from shifting an `OnChart` pcurve.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; op = the stage less the stage before it; pin `ca720fa791` op by the same differencing):
+
+| Measure | Main | Pin op | Branch |
+|---|---|---|---|
+| M100 union, 16 turns | 73.6G op | 8.37G | 9.31G op (1.11x pin) |
+| M100 union, 8 turns | 14.8G op | 3.82G | 4.02G op (1.05x pin) |
+| M100 import check, 16 turns | 330.6G op (93,596 units) | 4.59G | 0.87G op (0.19x pin; 18,296 units) |
+| M100 import check, 8 turns | 158.0G op | 2.33G | 0.29G op (0.12x pin) |
+| `case-cost.sh` fillets, booleans, blend_replay (953 cases) | 9980.1G | | 9855.1G (0.987); no case over 1.20; the 128 refused, unsupported, setback and input cases are within 0.0% (max ratio 1.000), with no status change |
+| booleans thread cases | | | `2822-modelled-thread-in-filleted-cube` 0.885x, `002-external-m10x1-fine` 0.904x, `2552-thread-groove-...` 0.911x, `1395-long-external-m6-thread-24-turns` 0.915x |
+| touched crates' test binaries (126 of 145 so far) | 2836.43G | | 2835.89G (0.9998); none over +0.25% except `scx-nurbs` `curve_tp` (+18k on 2.0M, the process start) |
+
+Main for M100 is `09ba07a09` (before the merge); the rest is main `47a0c7f02` against the branch tip. Wall times at the tip (release, 16 turns): union 0.78 s, check 0.064 s (were 21.9 s and 17.0 s in 80 PF21).
+
+**Tests.** New `scx-paths` `tests/thread_union.rs`: a 2-turn thread on its shaft is one clean Solid (8 faces, no findings) with the check's work held at ≤ 3000 units (2512; main 11922). A 16-turn variant is in the slow tier (`#[ignore]`, ≤ 21000 units; 18296; main 93596). New unit tests: `deviation` `within_a_range_the_bound_is_the_largest_of_the_spans_meeting_it_bit_for_bit`; `gap` `an_interior_row_of_its_net_is_bounded_by_the_row_there`, `a_rational_arc_on_its_cylinder_is_decided_by_the_first_pass`, `a_bowed_rational_arc_is_bounded_from_above_and_closely` and `a_rational_arc_on_a_plane_bounds_the_height`. No test removed.
+
+**Ledger.** No pin fn is ported here (scx-side cost only); no ledger row changes.
+
+**Open.** The check still leaves about 6 enclosures a turn undecided (`RadialOrder`; 100 at 16 turns). They are cheap but not proved clean, which is a candidate PF row.
