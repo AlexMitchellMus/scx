@@ -64,6 +64,12 @@
 //! - [`Finding::SurfaceFlaw`]: the surface is a point or a curve, has an internal pole or a
 //!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
 //!   not proved bounds, and say so in their `basis`.
+//!
+//! and, under [`Scope::Full`], by the shape of each NURBS UV trim on its face
+//! ([`crate::trims`], `R10K1`, tests 11 and 13 of the pin's `SmBSplineCurve::AssertValid`):
+//!
+//! - [`Finding::TrimShape`]: the trim is slow or turns sharply where it is read, and the
+//!   certified bound on its image does not clear it. Sampled, as `basis` says.
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId};
@@ -82,6 +88,7 @@ use crate::gaps;
 use crate::health;
 use crate::radial;
 use crate::structure::{Class, classify, pinched};
+use crate::trims;
 use crate::tube;
 
 /// How much of the check to run. Every scope runs the structure part and the gaps; the
@@ -105,8 +112,8 @@ pub enum Scope {
     Stitched,
     /// Everything: as [`Scope::Import`], the ratio limit of results of our own operations
     /// ([`Finding::WideVertex`] past twice it, a vertex from once to twice it held by its
-    /// clearance; [`Finding::WideEdge`]) and faces crossing
-    /// ([`Finding::FacesCross`], `CF3`).
+    /// clearance; [`Finding::WideEdge`]), faces crossing ([`Finding::FacesCross`], `CF3`)
+    /// and the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`).
     Full,
 }
 
@@ -270,6 +277,40 @@ pub enum Finding {
         /// How far the verdict is proved.
         basis: Basis,
     },
+    /// A NURBS UV trim of the face moves too slowly or turns too sharply where it is read, and
+    /// the certified bound on its image on the face's surface does not clear it (row
+    /// `R10K1`, tests 11 and 13 of the pin's `SmBSplineCurve::AssertValid` run on each edge
+    /// use's trim; [`crate::trims`], under [`Scope::Full`]). The readings are samples, so
+    /// `basis` is [`Basis::Sampled`], owed [`Owed::TrimShape`](scx_num::cert::Owed::TrimShape).
+    TrimShape {
+        /// The face.
+        face: FaceId,
+        /// The edge the trim is a use of.
+        edge: EdgeId,
+        /// Which test it fails.
+        fault: TrimFault,
+        /// The trim's parameter at the worst reading.
+        at: f64,
+        /// The speed or radius read there, in `(u, v)` or the mapped trim's units.
+        value: f64,
+        /// The tolerance it is below.
+        tol: f64,
+        /// How far the verdict is proved.
+        basis: Basis,
+    },
+}
+
+/// Which shape test a UV trim fails ([`Finding::TrimShape`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TrimFault {
+    /// Test 11: the trim's speed in `(u, v)` is below the tolerance away from its ends, and
+    /// its image's speed on the surface is not proved to clear the mapped tolerance.
+    Slow,
+    /// Test 13: the radius of curvature of the trim mapped by its surface's metric is below
+    /// the tolerance outside its zero-speed end stretches, and its image's radius on the
+    /// surface is not proved to clear it.
+    Sharp,
 }
 
 /// Why a gap is undecided.
@@ -289,6 +330,18 @@ pub enum Why {
     /// Two faces leave an edge in one direction (within their spread): the order is past
     /// first order and no enclosure of the bends is built.
     Tangent,
+}
+
+impl core::fmt::Display for Why {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Exhausted => "the budget ran out",
+            Self::Precision => "the pieces that keep the bracket open cannot be cut finer",
+            Self::AtAllowance => "the gap is the allowance, to the width the bracket closed to",
+            Self::Enclosure => "the enclosure cannot be made tighter by its own cuts",
+            Self::Tangent => "two faces leave the edge in one direction",
+        })
+    }
 }
 
 /// A question the check could not decide: the bracket reached, the allowance and why.
@@ -603,6 +656,7 @@ pub fn check_proved(
         let crossed = cross::run(body, &mut budget, cx.stop)?;
         list.extend(crossed.list);
         undecided.extend(crossed.undecided);
+        list.extend(trims::run(body, &mut budget, cx.stop)?);
     }
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);

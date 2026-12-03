@@ -174,7 +174,7 @@ pub enum Profiles3dError {
 impl core::fmt::Display for Profiles3dError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Plane(e) => write!(f, "tracing a plane's edges failed: {e:?}"),
+            Self::Plane(e) => write!(f, "tracing a plane's edges failed: {e}"),
         }
     }
 }
@@ -791,6 +791,30 @@ pub enum CornerRefusal {
     /// The lines barely turn: the arc would be too slight for its three points to say what
     /// circle it is on.
     TooSlight,
+}
+
+impl core::fmt::Display for CornerRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NoLength => f.write_str("a line of no length has no corner to round"),
+            Self::Straight => f.write_str("the lines continue each other in one straight line"),
+            Self::OnEachOther => f.write_str("the lines lie on each other"),
+            Self::BadRadius => f.write_str("the radius is not finite and positive"),
+            Self::OutOfRange => f.write_str("the radius is out of range for the corner"),
+            Self::TooLarge {
+                needs,
+                which,
+                length,
+            } => write!(
+                f,
+                "the round needs {needs} of each line, but line {} is only {length} long",
+                which + 1
+            ),
+            Self::TooSlight => f.write_str(
+                "the lines barely turn: the arc would be too slight to say what circle it is on",
+            ),
+        }
+    }
 }
 
 /// The arc of radius `r` that rounds the corner at `corner` between the lines running to

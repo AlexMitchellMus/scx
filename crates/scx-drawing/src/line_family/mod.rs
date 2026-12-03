@@ -359,6 +359,30 @@ pub enum Progress {
     Stroke,
 }
 
+impl fmt::Display for Cap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InputPieces => "input pieces",
+            Self::CandidateLines => "candidate lines",
+            Self::Events => "events",
+            Self::DashSteps => "dash steps",
+            Self::Marks => "marks",
+        })
+    }
+}
+
+impl fmt::Display for Progress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Spacing => "one member's offset to the next",
+            Self::DashInCycle => "a dash's end within its cycle",
+            Self::Cycle => "one cycle's start to the next on a line",
+            Self::Dash => "a dash or gap on its line",
+            Self::Stroke => "a stroke's ends in the plane",
+        })
+    }
+}
+
 /// Why [`clip`] gave no marks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -439,15 +463,15 @@ impl fmt::Display for HatchError {
             Self::TooManyFamilies { count } => {
                 write!(f, "{count} line families, more than {MAX_FAMILIES}")
             }
-            Self::OutOfRange { at } => write!(f, "segment {at:?} reaches beyond {MAX_LENGTH}"),
-            Self::Boundary { at } => write!(f, "segment {at:?} is not a hatch boundary here"),
+            Self::OutOfRange { .. } => write!(f, "a segment reaches beyond {MAX_LENGTH}"),
+            Self::Boundary { .. } => f.write_str("a segment is not a hatch boundary here"),
             Self::EccentricHole => f.write_str("the circle hole is not concentric"),
             Self::Undecided => f.write_str("a boundary contact is not decided"),
             Self::Envelope => f.write_str("an exact phase exceeds its integer envelope"),
             Self::Index => f.write_str("a member or cycle index is not exactly representable"),
-            Self::Progress(p) => write!(f, "{p:?} loses numeric progress"),
+            Self::Progress(p) => write!(f, "{p} loses numeric progress"),
             Self::OutputRange => write!(f, "an output point lies beyond {MAX_LENGTH}"),
-            Self::Cap(c) => write!(f, "the {c:?} cap ran out"),
+            Self::Cap(c) => write!(f, "the {c} cap ran out"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("stopped"),
         }

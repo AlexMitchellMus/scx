@@ -606,143 +606,129 @@ impl fmt::Display for InsertError {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
             Self::Plan(cause) => write!(f, "{cause}"),
-            Self::LoopSense { face } => write!(
+            Self::LoopSense { .. } => write!(
                 f,
-                "a loop on {face:?} turns no way its certified area shows (research 80, EC2)"
+                "a loop on the face turns no way its certified area shows (research 80, EC2)"
             ),
-            Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
-            Self::Unrolled { overflow, why } => {
-                write!(
-                    f,
-                    "the overflow {overflow:?} is not built: {why} (row BL16)"
-                )
+            Self::Overflow(o) => write!(f, "a rail leaves its face early: {o} (row BL16)"),
+            Self::Unrolled { why, .. } => {
+                write!(f, "the overflow is not built: {why} (row BL16)")
             }
-            Self::Corner { vertex, kind } => write!(
+            Self::Corner { kind, .. } => write!(
                 f,
-                "the corner at {vertex:?} is {kind:?} (row {})",
+                "the corner at the vertex is {kind} (row {})",
                 self.row().unwrap_or("BL9")
             ),
-            Self::SplitApex { vertex } => write!(
+            Self::SplitApex { .. } => write!(
                 f,
-                "four or more equal rounds meet at {vertex:?}, where no one ball touches every face: the corner splits (row BL29c)"
+                "four or more equal rounds meet at the vertex, where no one ball touches every face: the corner splits (row BL29c)"
             ),
-            Self::RailsCross {
-                vertex,
-                edges: [a, b],
-            } => write!(
+            Self::RailsCross { .. } => write!(
                 f,
-                "the blends of {a:?} and {b:?} leave {vertex:?} along one tangent, one convex \
+                "the blends of two edges leave the vertex along one tangent, one convex \
                  and one concave: their rails cross before the corner, which is not built \
                  (research 80, BL35j)"
             ),
-            Self::MixedRounds {
-                vertex,
-                edges: [a, b],
-            } => write!(
+            Self::MixedRounds { .. } => write!(
                 f,
-                "the convex and concave rounds of {a:?} and {b:?} run into each other at \
-                 {vertex:?}, where their common face narrows to zero width: the corner they \
+                "the convex and concave rounds of two edges run into each other at \
+                 the vertex, where their common face narrows to zero width: the corner they \
                  need there is not built, so neither round is made (row PT15f)"
             ),
-            Self::TurnRefused { vertex, why } => write!(f, "at {vertex:?}: {why}"),
-            Self::Crowded { vertex } => write!(
+            Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
+            Self::Crowded { .. } => write!(
                 f,
-                "the chain ends on a face at {vertex:?}, a vertex of more than three edges (row BL14g)"
+                "the chain ends on a face at the vertex, a vertex of more than three edges (row BL14g)"
             ),
-            Self::ViaSetback { vertex, event, why } => write!(
+            Self::ViaSetback { event, why, .. } => write!(
                 f,
-                "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?}, a hole the fill does not take yet (row BL14g)"
+                "the corner at the vertex is {event}, for the vertex blend: {why}, a hole the fill does not take yet (row BL14g)"
             ),
-            Self::WrapSeam { vertex } => write!(
+            Self::WrapSeam { .. } => write!(
                 f,
-                "the wrap's link at {vertex:?} has a seam leaving the section plane, which the \
+                "the wrap's link at the vertex has a seam leaving the section plane, which the \
                  wrap does not take (row PT67f)"
             ),
-            Self::Fill { vertex, cause } => {
-                write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
+            Self::Fill { cause, .. } => {
+                write!(f, "the setback corner at the vertex is not filled: {cause}")
             }
-            Self::EndFaces { vertex, cause } => write!(
+            Self::EndFaces { cause, .. } => write!(
                 f,
-                "the round ending on two end faces at {vertex:?} (row BL14h) is not built: {cause}"
+                "the round ending on two end faces at the vertex (row BL14h) is not built: {cause}"
             ),
-            Self::CornerSolve { vertex, cause } => {
-                write!(f, "the corner at {vertex:?} does not close: {cause}")
+            Self::CornerSolve { cause, .. } => {
+                write!(f, "the corner at the vertex does not close: {cause}")
             }
-            Self::Mitre { vertex, cause } => {
+            Self::Mitre { cause, .. } => {
                 write!(
                     f,
-                    "the mitre of two nets at {vertex:?} is not traced: {cause}"
+                    "the mitre of two nets at the vertex is not traced: {cause}"
                 )
             }
             Self::Geom { chain, cause } => write!(f, "chain {chain}'s faces: {cause}"),
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
             }
-            Self::Flatten { vertex, cause } => write!(
+            Self::Flatten { cause, .. } => write!(
                 f,
-                "the NURBS planes at the corner at {vertex:?} are not put on their planes: {cause} (row BL60)"
+                "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
             ),
-            Self::Unbounded { edge, face } => write!(
+            Self::Unbounded { .. } => {
+                write!(f, "the rail of the edge on the face has no certified bound")
+            }
+            Self::AtSeam { .. } => write!(
                 f,
-                "the rail of edge {edge:?} on face {face:?} has no certified bound"
+                "a closed edge's rail on the face meets its seam with no crossing found"
             ),
-            Self::AtSeam { seam, face } => write!(
+            Self::Trim { .. } => write!(
                 f,
-                "a closed edge's rail on face {face:?} meets its seam {seam:?} with no crossing found"
+                "the edge at the vertex cannot be trimmed back to a rail's end"
             ),
-            Self::Trim { edge, vertex } => write!(
+            Self::PastFace { .. } => {
+                write!(f, "the edge does not reach the rib cut past the end face")
+            }
+            Self::Consumed { loops, .. } => {
+                write!(f, "the face is consumed to a strip but has {loops} loops")
+            }
+            Self::Ring { .. } => write!(
                 f,
-                "edge {edge:?} at {vertex:?} cannot be trimmed back to a rail's end"
+                "the face is left a ring of no width between two closed edges"
             ),
-            Self::PastFace { edge, face } => write!(
+            Self::OneCurve { .. } => write!(
                 f,
-                "edge {edge:?} does not reach the rib cut past end face {face:?}"
-            ),
-            Self::Consumed { face, loops } => write!(
-                f,
-                "support {face:?} is consumed to a strip but has {loops} loops"
-            ),
-            Self::Ring { face } => write!(
-                f,
-                "support {face:?} is left a ring of no width between two closed edges"
-            ),
-            Self::OneCurve { face } => write!(
-                f,
-                "whether two edges of support {face:?} lie on one curve is not decided \
+                "whether two edges of the face lie on one curve is not decided \
                  (research 80, EC2b)"
             ),
-            Self::Rib { vertex } => write!(f, "a rib at {vertex:?} ends at no rail's end"),
-            Self::Loop { face } => write!(f, "a loop of face {face:?} does not close"),
-            Self::Side { edge } => write!(f, "the side of edge {edge:?}'s face is not decided"),
+            Self::Rib { .. } => write!(f, "a rib at the vertex ends at no rail's end"),
+            Self::Loop { .. } => write!(f, "a loop of the face does not close"),
+            Self::Side { .. } => write!(f, "the side of the edge's face is not decided"),
             Self::Finish(cause) => write!(f, "the blended draft is not a body: {cause}"),
             Self::Full => write!(f, "an id table is full"),
-            Self::Lineage(cause) => write!(f, "{cause:?}"),
+            Self::Lineage(cause) => write!(f, "{cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend was stopped"),
-            Self::BreaksThrough(b) => write!(
+            Self::BreaksThrough(b) => match b.fit() {
+                Some(fit) => write!(
+                    f,
+                    "{} breaks through the wall behind it; the largest radius that fits is {} mm",
+                    b.by(),
+                    fit.mm()
+                ),
+                None => write!(f, "{} breaks through the wall behind it", b.by()),
+            },
+            Self::TooLarge { fits, .. } => write!(
                 f,
-                "{:?} breaks through the wall behind it at {:?} (fit {:?})",
-                b.by(),
-                b.at(),
-                b.fit()
-            ),
-            Self::TooLarge { edge, fits } => write!(
-                f,
-                "the size asked along edge {edge:?} is too large; it builds up to {fits} mm \
+                "the size asked along the edge is too large; it builds up to {fits} mm \
                  (rows BL42, BL43)"
             ),
-            Self::TooSmall { edge, fits } => write!(
+            Self::TooSmall { fits, .. } => write!(
                 f,
-                "the size asked along edge {edge:?} is too small to change the part; it builds \
+                "the size asked along the edge is too small to change the part; it builds \
                  from {fits} mm (row BL42)"
             ),
-            Self::NearStraight {
-                vertex,
-                sine,
-                drift,
-            } => write!(
+            Self::NearStraight { sine, drift, .. } => write!(
                 f,
-                "the rounds at {vertex:?} turn by a sine of {sine:e}, too near straight to place \
+                "the rounds at the vertex turn by a sine of {sine:e}, too near straight to place \
                  their mitre: it may drift {drift:e} mm along them (row BL39)"
             ),
         }
@@ -889,7 +875,8 @@ fn blend_placed(
 }
 
 /// [`blend_with`] on a body whose asked laws are each one piece on its edge: in two turns
-/// where equal chamfers turn over ([`turned_over_in_turns`]), else at once ([`blend_seams`]).
+/// where equal chamfers turn over ([`turned_over_in_turns`]) or their Ends meet across an
+/// edge not asked ([`crossing_ends_in_turns`]), else at once ([`blend_seams`]).
 fn blend_uncut(
     body: &Brep,
     asks: &[BlendAsk],
@@ -897,6 +884,9 @@ fn blend_uncut(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     if let Some(made) = turned_over_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
         return Ok(made);
     }
     match blend_seams(body, asks, opts, cx) {
@@ -1157,6 +1147,59 @@ fn turned_over_in_turns(
     else {
         return Ok(None);
     };
+    in_turns(body, asks, &turns, budget.used(), opts, cx)
+}
+
+/// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
+/// edge not asked ([`crate::crossing_ends::passes`]: a box's top edges after its upright
+/// edges were chamfered past the upright chamfers' short top edges) built in two turns, no
+/// two meeting edges in one turn, each turn as [`blend_seams`] builds it: a chamfer between
+/// planes keeps a half-space near the corner, and intersections commute. The changes and
+/// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
+///
+/// `None` where no two asked edges meet that way, a setback is asked, or a turn is refused
+/// or fails (the chamfers are then built together, as before). The turns are decided from
+/// the geometry before anything is built.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the decision or a turn.
+fn crossing_ends_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if !opts.setbacks.is_empty() {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let Some(turns) = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop)
+        .map_err(InsertError::Plan)?
+    else {
+        return Ok(None);
+    };
+    in_turns(body, asks, &turns, budget.used(), opts, cx)
+}
+
+/// `turns` of `asks` built one after another, each on what the one before left, as
+/// [`blend_seams`] builds it, `work` spent before. A later turn's edges are carried through
+/// the turns before: an edge kept is itself, an edge split is its pieces. The changes are
+/// the turns' composed ([`Changes::then`]); each [`MadeFace`] names its ask in `asks`, its
+/// chain numbered on from the turns before. `None` where a turn is refused or fails, or an
+/// edge of a later turn is gone.
+///
+/// # Errors
+///
+/// A spent budget or a stop in a turn.
+fn in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    turns: &[Vec<BlendAsk>],
+    mut work: u64,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     // each turn's asks' places in `asks`
     let place = |a: &BlendAsk| {
         asks.iter()
@@ -1166,9 +1209,32 @@ fn turned_over_in_turns(
     let mut changes: Option<Changes> = None;
     let (mut made, mut fills) = (Vec::new(), Vec::new());
     let mut chains = 0;
-    let mut work = budget.used();
-    for turn in &turns {
-        let done = match blend_seams(&at, turn, opts, cx) {
+    for turn in turns {
+        let carried = match &changes {
+            None => turn.clone(),
+            Some(before) => {
+                let mut carried = Vec::with_capacity(turn.len());
+                for a in turn {
+                    let mut edges = Vec::with_capacity(a.edges.len());
+                    for &e in &a.edges {
+                        if let Some(split) = before.edges.split_of(e) {
+                            edges.extend(split.pieces.iter().copied());
+                        } else if at.edge(e).is_some() {
+                            edges.push(e);
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    carried.push(BlendAsk {
+                        edges,
+                        size: a.size.clone(),
+                        section: a.section,
+                    });
+                }
+                carried
+            }
+        };
+        let done = match blend_seams(&at, &carried, opts, cx) {
             Ok(done) => done,
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Err(_) => return Ok(None),

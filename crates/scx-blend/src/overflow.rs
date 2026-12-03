@@ -193,46 +193,43 @@ impl fmt::Display for RollWhy {
             Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
             Self::Chain => write!(f, "the chain is more than one edge"),
             Self::Concave => write!(f, "the chain is concave"),
-            Self::NotPlane { face } => write!(f, "face {face:?} is not a plane"),
-            Self::NotLine { edge } => write!(f, "edge {edge:?} is not a line"),
-            Self::NotStrip { face } => write!(f, "face {face:?} is not a strip along the edge"),
-            Self::Crowded { vertex } => {
-                write!(f, "the vertex {vertex:?} is not a corner of three edges")
+            Self::NotPlane { .. } => write!(f, "the face is not a plane"),
+            Self::NotLine { .. } => write!(f, "the edge is not a line"),
+            Self::NotStrip { .. } => write!(f, "the face is not a strip along the edge"),
+            Self::Crowded { .. } => {
+                write!(f, "the vertex is not a corner of three edges")
             }
             Self::NoCrossing => write!(f, "the ball does not cross the face across once"),
-            Self::Blocked { face } => write!(f, "the new boundary on face {face:?} is blocked"),
+            Self::Blocked { .. } => write!(f, "the new boundary on the face is blocked"),
             Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
             Self::NotExact => write!(f, "the round is not its cylinder"),
             Self::Section => write!(f, "the ask is not a circular round of a radius"),
-            Self::Corner { vertex } => {
+            Self::Corner { .. } => {
                 write!(
                     f,
-                    "the corner at {vertex:?} is no turn of two rounds or end face"
+                    "the corner at the vertex is no turn of two rounds or end face"
                 )
             }
-            Self::NotMirror { vertex } => {
+            Self::NotMirror { .. } => {
                 write!(
                     f,
-                    "the rounds at {vertex:?} are not mirror images in their mitre"
+                    "the rounds at the vertex are not mirror images in their mitre"
                 )
             }
-            Self::Cap { vertex } => {
+            Self::Cap { .. } => {
+                write!(f, "a rail does not end on the end face at the vertex")
+            }
+            Self::Short { .. } => write!(f, "the edge is too short for its end planes"),
+            Self::Rollover { .. } => {
                 write!(
                     f,
-                    "a rail does not end on the end face at vertex {vertex:?}"
+                    "the face the round is off runs on smoothly across the edge"
                 )
             }
-            Self::Short { edge } => write!(f, "edge {edge:?} is too short for its end planes"),
-            Self::Rollover { edge } => {
+            Self::Folds { .. } => {
                 write!(
                     f,
-                    "the face the round is off runs on smoothly across edge {edge:?}"
-                )
-            }
-            Self::Folds { face } => {
-                write!(
-                    f,
-                    "the ball is larger than the cylinder {face:?} it rolls over onto"
+                    "the ball is larger than the cylinder face it rolls over onto"
                 )
             }
         }

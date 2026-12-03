@@ -218,6 +218,19 @@ pub enum Short {
     Defect(&'static str),
 }
 
+impl fmt::Display for Short {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => f.write_str("the caller stopped the search"),
+            Self::Precision => f.write_str(
+                "the pieces that keep the bracket open cannot be cut finer in floating point",
+            ),
+            Self::Defect(what) => write!(f, "the search failed inside: {what}"),
+        }
+    }
+}
+
 /// Why a gap has no bracket that meets its aim.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -505,6 +518,45 @@ fn distance(r: Result<(Bracket, f64), GapError>) -> Result<Bracket, GapError> {
 
 /// `[lo, hi]` cut at the given breaks strictly inside it, each part in [`FIRST`].
 fn cuts_of(lo: f64, hi: f64, breaks: &[f64]) -> Vec<f64> {
+    cuts_in(lo, hi, breaks, |_, _| FIRST)
+}
+
+/// `[lo, hi]` cut at a polynomial edge's C1 breaks strictly inside it, each part in
+/// [`FIRST`]; but where the edge has [`MANY`] parts or more there (a traced curve), a part
+/// across which it is a chord, its middle within [`CHORD`] of `reach` of the middle of its
+/// ends, starts as one piece. A chord's bound is not widened by a second hodograph, and the
+/// search cuts a piece further wherever its bound needs it; so such an edge starts from
+/// its corners alone, not from four times as many points. An edge of few parts, or a
+/// curved part, starts as before: there the four pieces are fewer tests than the search
+/// splitting one piece down. Which cuts start the search is a choice of method only: the
+/// bracket meets the aim either way.
+fn cuts_at_breaks(lo: f64, hi: f64, breaks: &[f64], curve: &Curve, reach: f64) -> Vec<f64> {
+    let inside = breaks.iter().filter(|&&k| k > lo && k < hi).count();
+    if inside + 1 < MANY {
+        return cuts_of(lo, hi, breaks);
+    }
+    cuts_in(lo, hi, breaks, |a, b| {
+        let (pa, pb) = (curve.point(a), curve.point(b));
+        let chord = pa + (pb - pa) * 0.5;
+        if curve.point(a + (b - a) * 0.5).distance(chord) <= reach * CHORD {
+            1
+        } else {
+            FIRST
+        }
+    })
+}
+
+/// Parts of a range from which [`cuts_at_breaks`] starts its chord parts as one piece.
+const MANY: usize = 16;
+
+/// The share of the aim's reach within which a part of an edge is read as a chord
+/// ([`cuts_at_breaks`]): a traced curve's chord pieces are straight to rounding, while a
+/// curved part within the reach still needs its four pieces.
+const CHORD: f64 = 1e-3;
+
+/// `[lo, hi]` cut at the given breaks strictly inside it, each part `[a, b]` in `each(a, b)`
+/// equal pieces.
+fn cuts_in(lo: f64, hi: f64, breaks: &[f64], each: impl Fn(f64, f64) -> usize) -> Vec<f64> {
     let mut ends = vec![lo];
     ends.extend(breaks.iter().copied().filter(|&k| k > lo && k < hi));
     ends.push(hi);
@@ -512,11 +564,12 @@ fn cuts_of(lo: f64, hi: f64, breaks: &[f64]) -> Vec<f64> {
     ends.dedup();
     let mut out = vec![lo];
     for (&a, &b) in ends.iter().zip(ends.iter().skip(1)) {
-        for i in 1..=FIRST {
-            let x = if i == FIRST {
+        let each = each(a, b).max(1);
+        for i in 1..=each {
+            let x = if i == each {
                 b
             } else {
-                a + (b - a) * (i as f64 / FIRST as f64)
+                a + (b - a) * (i as f64 / each as f64)
             };
             if x > *out.last().unwrap_or(&lo) {
                 out.push(x);
@@ -1473,6 +1526,36 @@ pub fn pcurve_edge_gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bracket, GapError> {
+    edge_gap(surface, pcurve, curve, over, aim, budget, stop, false)
+}
+
+/// As [`pcurve_edge_gap`], for a fit's span being certified (PF109): on a NURBS surface each
+/// piece of the search inside one polynomial piece of the pcurve, the curve and the surface
+/// is first bounded in closed form ([`compose`]), which closes on a fit's own error with no
+/// jets. Other callers keep the search's own bounds.
+pub(crate) fn fitted_pcurve_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
+    edge_gap(surface, pcurve, curve, over, aim, budget, stop, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+    closed: bool,
+) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
     let (net, pad) = match surface {
@@ -1517,8 +1600,10 @@ pub fn pcurve_edge_gap(
             curve,
             net: pad,
             kept: nurbs::kept_in(n, pcurve),
+            closed: closed && compose::composes(pcurve, curve),
         };
-        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
+        let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
+        return distance(search(&field, &cuts, aim, budget, stop));
     }
     // A first pass for a pcurve that is the edge's curve through the surface's own plane or
     // cylinder chart: a Bernstein bound per span, no search (74 §109).
@@ -1966,6 +2051,7 @@ pub fn seam_angle(
 }
 
 mod chart;
+mod compose;
 mod nurbs;
 mod seam;
 

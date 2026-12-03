@@ -34,7 +34,7 @@ Settled 12-03:
 | N3 | Every maker takes `Cx` (stop flag and work budget): `extrude`, `revolve`, `sweep`, `scx_taper::extrude`, the primitives, and any other maker that takes only `&Document` | Idiom: one signature per op | Medium, mechanical, Sonnet | PF516 |
 | N4a | One `Featured`: it is defined four times (scx-prismatic, scx-gears, scx-plastic, scx-surfacing), and the prismatic copy already differs. Move it to scx-check beside `Proved`; the family crates re-export it. | One implementation per behaviour | Small, Sonnet | PF517 |
 | N4b | One trait, `Outcome`, in scx-brep: `body() -> &Brep`, `changes() -> Changes` (for `Made`, "everything is new"), `into_body()`. Implemented by `Done`, `Made`, `Featured`, `Blended`, `Sides`, `Removal` and the other result wrappers. Each family keeps its typed records. | API | Short design pass, then mechanical | PF518 |
-| N5 | Error `Display` text has no `{:?}` output and is worded at the level of the operation. Entity ids stay as typed fields, and the user-facing wording stays the app's. | Idiom sweep | Small, Sonnet | PF519 |
+| N5 | Error `Display` text has no `{:?}` output and is worded at the level of the operation. Entity ids stay as typed fields, and the user-facing wording stays the app's. | Idiom sweep | Built (12-03), see 88 PF519 as built | PF519 |
 | N6 | Joining histories at a Boolean, with each change tagged by the operand it came from. The Boolean already knows both operands' ids, so the join belongs in the kernel. | Design note first | Design | After N4b |
 | N7 | A memo that sibling evaluations can share | Deferred | — | Planned separately |
 
@@ -50,3 +50,5 @@ A single struct for every result would break two rulings:
 
 A trait gives an app one adapter and keeps the types honest. N3 and N4 should land before any app
 switches: both get harder as the API grows.
+
+N4a is built: see research 88, "PF517 as built (12-03)".

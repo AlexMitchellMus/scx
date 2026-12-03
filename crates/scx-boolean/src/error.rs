@@ -692,6 +692,9 @@ impl fmt::Display for BooleanError {
                 SectionUnsupported::TouchBesideSheet => f.write_str(
                     "the plane crosses the solid and touches it apart from the sheet: a sheet with wires beside it is not built yet",
                 ),
+                SectionUnsupported::SheetRegions => {
+                    f.write_str("a sheet's section is a wire: it bounds no regions")
+                }
             },
             Self::Refused(BooleanRefusal::Split(c)) => match c {
                 SplitRefusal::NotSolid => f.write_str("the body to split is not solids"),
@@ -781,7 +784,7 @@ impl fmt::Display for BooleanError {
                     surface,
                 } => write!(
                     f,
-                    "chain {} curve {} dropped onto {face} ({surface:?}): a {curve:?} has no closed drop",
+                    "chain {} curve {} dropped onto {face} ({surface}): a {curve} has no closed drop",
                     source.chain, source.curve
                 ),
             },
@@ -794,7 +797,7 @@ impl fmt::Display for BooleanError {
                 ),
                 InterferenceUnsupported::Unsettled { a, b, why } => write!(
                     f,
-                    "operand 0 {a} and operand 1 {b} may lie flush and it is not settled: {why:?}"
+                    "operand 0 {a} and operand 1 {b} may lie flush and it is not settled: {why}"
                 ),
                 InterferenceUnsupported::Query(u) => write!(f, "{}", BodyqError::Unsupported(u)),
             },

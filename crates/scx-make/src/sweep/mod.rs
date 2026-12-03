@@ -273,20 +273,20 @@ impl fmt::Display for LawFault {
             Self::LeastSine(s) => write!(f, "the least sine {s} is outside [0, 1)"),
             Self::Crossing { stop } => write!(
                 f,
-                "the path crosses the parallel profile's plane by no more than the least angle at {stop:?}"
+                "the path crosses the parallel profile's plane by no more than the least angle at {stop}"
             ),
             Self::AlongDirection { stop } => {
                 write!(
                     f,
-                    "the path runs along the orientation's direction at {stop:?}"
+                    "the path runs along the orientation's direction at {stop}"
                 )
             }
             Self::Rail { rail, stop, fault } => {
-                write!(f, "rail {rail} {} at {stop:?}", fault.says())
+                write!(f, "rail {rail} {} at {stop}", fault.says())
             }
             Self::RailsMeet { stop } => write!(
                 f,
-                "a rail meets the path, or the two rails meet, at {stop:?}: the profile shrinks to nothing"
+                "a rail meets the path, or the two rails meet, at {stop}: the profile shrinks to nothing"
             ),
         }
     }

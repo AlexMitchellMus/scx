@@ -443,6 +443,15 @@ pub enum Stop {
     Corner(usize),
 }
 
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At(u) => write!(f, "the fraction {u} of the path"),
+            Self::Corner(j) => write!(f, "the mitre of corner {j}"),
+        }
+    }
+}
+
 /// A station: a point of the path, its tangent and the rotation of the frame from the
 /// path's start.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -530,6 +539,16 @@ pub enum PieceFault {
     Radius,
 }
 
+impl fmt::Display for PieceFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Line => "a line is not finite or not longer than the resolution",
+            Self::Angle => "an angle is not positive or turns too far",
+            Self::Radius => "a curved piece is not finite or starts on its axis",
+        })
+    }
+}
+
 /// Why no frames were made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -575,7 +594,7 @@ impl fmt::Display for FrameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pieces(n) => write!(f, "a path of {n} pieces (1 to {MAX_PIECES} are taken)"),
-            Self::Piece(p) => write!(f, "a piece that is not valid: {p:?}"),
+            Self::Piece(p) => write!(f, "a piece that is not valid: {p}"),
             Self::Gap { index, gap } => {
                 write!(f, "piece {index} starts {gap} mm from the end of the last")
             }

@@ -110,8 +110,8 @@ impl RoleError {
 impl fmt::Display for RoleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FaceTwice { face, had } => write!(f, "{face:?} already has the role {had:?}"),
-            Self::RoleTwice { role, had } => write!(f, "{role:?} is already held by {had:?}"),
+            Self::FaceTwice { .. } => write!(f, "the face already has a role"),
+            Self::RoleTwice { .. } => write!(f, "the role is already held by another face"),
             Self::TooMany => write!(f, "more walls than a role number holds"),
         }
     }

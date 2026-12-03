@@ -46,13 +46,27 @@ pub enum OutlineFault {
     Undecided,
 }
 
+impl core::fmt::Display for OutlineFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("it has no segments"),
+            Self::Seg(s) => write!(f, "a segment is not valid: {s}"),
+            Self::Open => f.write_str("a segment does not start where the one before it ends"),
+            Self::Undecided => f.write_str("which way the loop runs is not decided"),
+        }
+    }
+}
+
 impl core::fmt::Display for OutlineError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{:?} loop", self.in_loop)?;
+        match self.in_loop {
+            LoopId::Outer => f.write_str("outer loop")?,
+            LoopId::Hole(i) => write!(f, "hole {i} loop")?,
+        }
         if let Some(i) = self.at {
             write!(f, ", segment {i}")?;
         }
-        write!(f, ": {:?}", self.fault)
+        write!(f, ": {}", self.fault)
     }
 }
 
