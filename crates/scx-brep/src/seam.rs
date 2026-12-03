@@ -38,8 +38,8 @@
 //! between two arcs of one circle about the axis, its end vertex slides along them: one arc
 //! grows, the other shrinks by the same angle, and every id stays. The rim's other edges are
 //! in the region's hull and cover the rest of the turn, so a gap always lies over the two
-//! arcs. A seam that ends on any other broken rim, or that would have to leave its two arcs,
-//! is refused ([`SeamError::SeamShape`]).
+//! arcs. A seam that ends on any other broken rim is refused ([`SeamError::SeamShape`]), and
+//! so is one that would have to leave its two arcs (that, or [`SeamError::Crossing`]).
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

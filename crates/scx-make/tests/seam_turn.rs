@@ -244,12 +244,12 @@ fn a_seam_on_a_notched_rim_slides_clear_of_the_notch_and_back() {
         valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
         agree(&measure(&b).unwrap(), &measure(&turned).unwrap(), 0.0, true)
             .unwrap_or_else(|e| panic!("{what}: {e}"));
-        assert!(b.edges().map(|e| e.id()).eq(turned.edges().map(|e| e.id())));
-        assert!(
-            b.vertices()
-                .map(|v| v.id())
-                .eq(turned.vertices().map(|v| v.id()))
-        );
+        let ids = |b: &Brep| {
+            let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+            let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+            (edges, vertices)
+        };
+        assert_eq!(ids(&b), ids(&turned), "{what}");
         // The seam, its two ends' arcs and the closed bottom circle.
         assert_eq!(t.edges().len(), 4, "{what}");
         for (id, ..) in t.edges() {

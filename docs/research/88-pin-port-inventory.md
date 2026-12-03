@@ -9759,6 +9759,22 @@ Builder PF610, branch `pf610`. The first class of the pin's #23976 (PF44 left it
 
 **Tests.** The pin's #23976 test was ported by PF44; its ignored half now runs. Added in `pin_fix_pf44.rs`: `a_notch_at_each_degree_beside_the_seam_shells_alike`, `notches_round_the_seam_and_at_both_its_ends_shell_to_their_closed_forms`, `notches_grown_into_each_other_are_refused_wherever_the_seam_is`, `a_shell_that_turned_its_seam_keeps_the_input_seam`. In `scx-make/tests/seam_turn.rs`: `a_seam_on_a_notched_rim_slides_clear_of_the_notch_and_back`, `a_seam_is_not_slid_past_the_arcs_it_ends_between`. Swept by hand, not kept: 54 notch angles at seams 0 and 0.6131, all 108 to the closed form within 1e-9.
 
-@@COST@@
+**Cost** (instructions:u, one pinned core, best of 3; main is the branch's base `853affd54`). The shell alone, in millions. scx is the workspace's test profile, the pin is its release build, with the input body's cost taken off.
 
-**Open.** The notched frustum (#24728, row PF87) still refuses at some angles, for other causes: `TopologyChanges` (seam 0.6131, notch at 10 and 45) and `Section { Unresolved }` (seam 0, notch at 110 and 250). With the notch centred on the seam (0.6131, 35) its shell had not finished after 7 minutes on main.
+| Seam (rad), notches from the seam (degrees) | main | PF610 | pin | PF610 / pin |
+|---|---|---|---|---|
+| 0, 9 | 1.26 refused | 381.7 | 28,499 (one run) | 0.013 |
+| 0, 10 | 1.33 refused | 368.1 | 27,947 | 0.013 |
+| 0, -10 | 1.33 refused | 369.6 | 28,137 | 0.013 |
+| 0.6131, -10.13 | 1.37 refused | 1,047.8 | 32,918 | 0.032 |
+| 0, 10 and -16 | 2.18 refused | 1,189.7 | 24,286 | 0.049 |
+| 0, 90 (no retry) | 137.9 | 137.9 | 12,819 | 0.011 |
+| 0, 192 and 168 (no retry) | 631.4 | 631.4 | 16,234 | 0.039 |
+
+Still refused, notches grown into each other: +0.15% to +0.22% over main in six placements (8 and -8, 11.5 and -11.5, 188 and 172, 100 and 115, 5 and 20, 8 and -15). With the retry on any `Winds` they cost up to 2.7 times main, which is why `SeamPassed` exists.
+
+The touched crates' own tests, without the new ones, summed over 135 test binaries: scx-brep +0.000%, scx-local +0.001%, scx-make -0.007%, scx-offset +0.014%; the replay group `t_offset_replay` +0.002% (best of 3). A binary was counted once, and again pinned (best of 3, all but `offset_round_curved`, once) where the first counts differed by over 0.2%. The largest single rise is `offset_apex`, +0.10%, from one count each.
+
+**Open.** The notched frustum (#24728, row PF87) still refuses at some angles, for other causes (read on this branch before `SeamPassed`, when the retry ran on any `Winds`; not read again): `TopologyChanges` (seam 0.6131, notch at 10 and 45) and `Section { Unresolved }` (seam 0, notch at 110 and 250). With the notch centred on the seam (0.6131, 35) its shell had not finished after 7 minutes on main.
+
+**Checks.** fmt; clippy on scx-brep, scx-local, scx-offset, scx-make and scx-difftest with all targets; nextest on the first four (1219 passed); `t_offset_replay`; xtask lint and pin-ledger.
