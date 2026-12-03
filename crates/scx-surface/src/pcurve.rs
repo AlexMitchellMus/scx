@@ -66,7 +66,7 @@ use scx_num::frame::{Frame2, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::chart_check::{Verdict, certify};
@@ -746,13 +746,31 @@ fn conic_iso(
     if axes.is_empty() {
         return None;
     }
-    let on = |axis: ParamAxis, f: f64| {
-        let iso = surface.iso(axis, f).ok()?;
-        arc_pcurve(circle, &iso, axis, f, over, tol)
+    // The row of the net at a side of the domain (the iso curve there, a clamped end), its
+    // three points and weights.
+    let row = |axis: ParamAxis, hi: bool| -> Option<([[f64; 3]; 3], [f64; 3])> {
+        let kv = surface.knot_vector(axis);
+        if !kv.is_clamped() {
+            return None;
+        }
+        let i = if hi { kv.point_count() - 1 } else { 0 };
+        let (net, w) = (surface.points(), surface.weights()?);
+        let at = |k: usize| match axis {
+            ParamAxis::U => net.get(i, k).copied().zip(w.get(i, k).copied()),
+            ParamAxis::V => net.get(k, i).copied().zip(w.get(k, i).copied()),
+        };
+        let [(p0, w0), (p1, w1), (p2, w2)] = [at(0)?, at(1)?, at(2)?];
+        Some(([p0, p1, p2], [w0, w1, w2]))
+    };
+    let on = |axis: ParamAxis, hi: bool| {
+        let (pts, w) = row(axis, hi)?;
+        let kv = surface.knot_vector(other(axis));
+        let sides = surface.knot_vector(axis).domain();
+        let f = if hi { sides.max() } else { sides.min() };
+        arc_pcurve(circle, (&pts, &w), kv, (axis, f), over, tol)
     };
     for &axis in &axes {
-        let sides = surface.knot_vector(axis).domain();
-        match (on(axis, sides.min()), on(axis, sides.max())) {
+        match (on(axis, false), on(axis, true)) {
             // A seam: the use's side decides, not the curve (as `nurbs_iso`).
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
@@ -765,21 +783,20 @@ fn conic_iso(
     None
 }
 
-/// [`conic_iso`] for the iso curve `iso` of `surface` at `f` along `axis`.
+/// [`conic_iso`] for the side iso curve of the control row `(points, weights)` on the knots
+/// `kv`, at `f` along `axis`.
 fn arc_pcurve(
     circle: &Circle,
-    iso: &NurbsCurve<3>,
-    axis: ParamAxis,
-    f: f64,
+    (pts, w): (&[[f64; 3]; 3], &[f64; 3]),
+    kv: &KnotVector,
+    (axis, f): (ParamAxis, f64),
     over: Extent1d,
     tol: f64,
 ) -> Option<Curve2> {
-    let (pts, w) = (iso.points(), iso.weights()?);
-    let knots = iso.knots();
-    let [p0, p2] = [*pts.first()?, *pts.get(2)?];
-    let [w0, _, w2] = [*w.first()?, *w.get(1)?, *w.get(2)?];
-    let (s0, s1) = (*knots.first()?, *knots.last()?);
-    if s0 >= s1 || knots.len() != 6 || iso.degree() != 2 || (w2 / w0 - 1.0).abs() > 1e-9 {
+    let [p0, _, p2] = *pts;
+    let [w0, _, w2] = *w;
+    let (s0, s1) = (kv.knots().first().copied()?, kv.knots().last().copied()?);
+    if s0 >= s1 || kv.knots().len() != 6 || kv.degree() != 2 || (w2 / w0 - 1.0).abs() > 1e-9 {
         return None;
     }
     let (o, fx, sy) = (
@@ -815,8 +832,9 @@ fn arc_pcurve(
         [p.x, p.y, p.z]
     };
     // The circle's own standard-form arc over the iso's parameters, at the iso's weights.
+    let iso = NurbsCurve::new(kv.clone(), pts.to_vec(), Some(w.to_vec())).ok()?;
     let reference = NurbsCurve::new(
-        iso.knot_vector().clone(),
+        kv.clone(),
         vec![
             on_circle(t0, 1.0),
             on_circle(mid, 1.0 / half),
@@ -825,7 +843,7 @@ fn arc_pcurve(
         Some(vec![w0, w0 * half, w0]),
     )
     .ok()?;
-    if scx_nurbs::deviation::distance(iso, &reference).ok()? > tol {
+    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
         return None;
     }
     // The angle's start: whole turns so the interval's middle is nearest the arc's.
