@@ -9308,6 +9308,78 @@ Builder R10K7, branch `r10k7`. The bicubic Coons patch with derivatives across i
 
 The angle test is a sign test with one `sin` and one `cos` per call (no `atan2`), and an unweighted across of four or more points is borrowed, not copied. Test binaries, main beside branch (instructions:u): `patch` 3694755646 / 3694882648 (+0.003%), `patch_curvature` 755649256 / 755653742 (~0), `patch_tangent` 45577646 / 45604449 (+0.06%). No difftest group reaches `scx_make::patch`. Checks: fmt, clippy `-p scx-make -p scx-difftest --all-targets -D warnings`, nextest scx-make, xtask lint, `xtask pin-ledger --check`.
 
+## PF48/PF49 as built (12-03)
+
+Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #23829, #24065, #24077 and #22459. PF49 is its intersect tolerance fixes #22458 and #24029.
+
+**Already carried.** scx already builds #23829, #24065, #24077 and #22459 correctly on main, so for those four only the tests were ported.
+
+**Cause (#22458).** A shelf shifted by `d` against a pocket wall. For `d` in (1e-5, 8/7·1e-5], main refused the join as `Defect(Piece)`. `faceface::judge` samples a lying piece at 1/8..7/8 and never at its ends. The piece here is a stub from a shelf corner the merge kept apart from the wall (beyond coincidence) to a point on the wall's rim edge. Every sample was within coincidence of the edge, so `judge` took the stub as running Along it, and imprint found no matching piece on the other side.
+
+**Fix** (`scx-boolean` `faceface.rs`).
+- After `judge` picks the nearest held edge, it checks both ends of the piece (`on_rim`).
+- An end is on the rim when it is within the edge's coincidence of either end point of the edge (the vertex's own coincidence), or of its foot on the edge.
+- If an end is off the rim, that end is placed against the faces (`settled`). Inside every face gives Keep, outside one gives Drop, and a boundary or near reading leaves the piece Along.
+- The end-point test is needed because a foot at the edge's end is outside its interval. A first version without it broke `pin_move_2b`'s coil cut and `sweep_solid`'s far-map coaxial sweeps.
+- No tolerance raised, no Sampled code, no Owed tag.
+
+**Truth over pin.** The pin merges the shelf up to d = 2e-5: its volume is 3968 at every probed d from 1.01e-5 to 2e-5, and `3968 − 36d` at 2.01e-5. scx keeps a gap past the coincidence (1e-5) as a gap: volume `3968 − 36d`, 15 faces, 36 edges, 24 vertices. This is the exact solid. At d 0 and 7e-6 both give 3968 (scx: 16 faces).
+
+**Tests.** The table lists each pin test and its status.
+
+| Pin test | Status |
+|---|---|
+| #23829 rounded cone notch | ported: `scx-make/tests/pf48_rounded_cone_notch.rs` `a_round_notch_beside_a_rounded_cone_rims_seam_is_cut` |
+| #24065 box filling a trough | ported: `scx-boolean/tests/pf48_49.rs` `a_box_filling_a_trough_that_touches_the_bottom_joins` |
+| #24077 `flush_box_join_keeps_a_separate_extruded_cylinder_solid` | ported as `a_flush_box_join_keeps_a_separate_cylinder_solid` |
+| #22459 `coplanar_pocket_with_narrow_gap_cuts_cleanly_across_record_roundtrip` | ported as `a_coplanar_pocket_with_a_narrow_gap_cuts_across_a_record_round_trip` |
+| #22458 `shifted_shelf_join_succeeds_across_coincidence_tolerance_window` | ported as `a_shifted_shelf_joins_across_the_coincidence_window`, except d = 1e-5 (PF605) |
+| #22458 golden `boolean_distance_1.99e-05` | not ported; line in the test-gaps list |
+| #24029 `a_vertex_near_an_edge_end_inside_the_end_vertex_tolerance_unions` | ported; it accepts the typed `Unsupported(Pcurve)` refusal (PF606), else validates |
+
+The shelf test checks d = 0, 4.9e-6, 5e-6, 7e-6 and 9.9e-6 within the coincidence. It checks 1.000001e-5, 1.01e-5, 1.1e-5, 1.3169768e-5, 1.9e-5, 1.99e-5, 2e-5 and 2.01e-5 apart. Every case must be one proved solid, with its volume within 1e-9.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3). The op cost is the op run less the build-only run. The pin's op is measured the same way, with make_box and boolean at the pin.
+
+| Case | Main | Branch op | Pin op |
+|---|---|---|---|
+| d 0 | built, 8.048M | built, 8.066M (+0.22%) | 29.89M (0.27x pin) |
+| d 7e-6 | built, 7.314M | built, 7.332M (+0.24%) | 35.84M (0.20x pin) |
+| d 1.01e-5 | refused, 3.364M | built, 5.785M | 347.3M (0.017x pin) |
+| d 1.1e-5 | refused, 3.363M | built, 5.783M | 348.8M (0.017x pin) |
+| d 2.01e-5 | built, 4.487M | built, 4.492M (+0.12%) | 26.39M (0.17x pin) |
+
+`case-cost.sh b5567fe2 d82d79bf` ran 957 cases. None was over threshold and no status changed. None of the 126 refused cases rose more than 0.5%. Group totals (G): booleans 6549.834 → 6549.794; fillets 2813.206 → 2813.193; blend_replay 196.355 → 196.357.
+
+Five of `scx-boolean`'s test binaries, main → branch (one test thread, best of 3):
+
+| Binary | Main | Branch |
+|---|---|---|
+| ops_cases | 623.381G | 623.389G (+0.001%) |
+| api_cases | 96.545G | 96.545G (+0.001%) |
+| merge | 5.3482G | 5.3490G (+0.01%) |
+| imprint | 150.352M | 150.356M (+0.003%) |
+| pf48_49 (new) | 381.5M (the shelf test stops at its first failure) | 460.7M |
+
+The other `scx-boolean` binaries and all of `scx-make`'s were not measured. These costs and the case-cost run are from before the last merge of main.
+
+**Ledger.**
+- `merge::p1::seams_at` changes from unmapped to replaced by `scx_boolean::points::merge` (PF48).
+- `query::face::p2::curve_on_classify_mut_with_seams_and_own_edge` changes from unmapped to replaced by `scx_boolean::faceface::face_face` (PF48).
+- Notes added on `topology_intersector::p2::coincident_line_edges` (PF49, the #22458 end check) and `split_edges_at_vertices` (PF49, the #24029 refusal, PF606).
+
+**Open.**
+- PF605: at exactly d = 1e-5 (1e-5 plus a rounding), one shelf corner merges onto the rim edge and its twin, at the same distance, does not. The result is `Defect(Trace)`.
+- PF606: #24029 is refused `Unsupported(Pcurve)`. The merged corner's new edges need a written accuracy, where the pin grows the tolerance.
+
+**Checks.**
+- fmt.
+- clippy on the workspace (all targets, `-D warnings`).
+- nextest (release) on `scx-boolean` and `scx-make`, with PF516 merged: 1090 of 1090 pass, 19 skipped.
+- `booleans_corpus_progress`, all 393 rows, before PF516 was merged. Two rows moved. `sweeps/561-extrude-the-start-face-of-a-coil#6` went from `built truth+pin` to `built sampled owed=NurbsEdgeFoot`; that is PF46's debt, which PF660 drops. `booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6` went from `unsupported ssi_pair` to `built sampled owed=NurbsEdgeFoot`, which main does without this branch.
+- The same two rows with PF516 and PF660 merged: 561#6 lands `built truth+pin`, and 4829#6 `built sampled owed=NurbsEdgeFoot` at the pin's volume and area.
+- `xtask lint` and `pin-ledger --check`.
+- case-cost over the booleans, fillets and blend_replay groups.
 ## FB-c as built (12-03)
 
 Builder FB-c, branch `fbc`, off main `ed815bdb`. The rest of the pin's foot blend after LP1a and FB-b (#15129, #23931): spans, shaped ends (taper and round), their leg laws and `ends_fit`. It extends `scx-weld` `foot.rs`; there is still one foot implementation.
