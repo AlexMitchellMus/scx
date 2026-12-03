@@ -1741,7 +1741,7 @@ impl core::fmt::Display for ScxError {
         match self {
             ScxError::Frame => write!(f, "a frame that is not orthonormal"),
             ScxError::Make(e) => write!(f, "{e}"),
-            ScxError::Boolean(e) => write!(f, "{e:?}"),
+            ScxError::Boolean(e) => write!(f, "{e}"),
         }
     }
 }
