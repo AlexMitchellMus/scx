@@ -466,6 +466,41 @@ fn a_law_off_the_edge_is_refused_by_name() {
     assert_eq!(size_cause(err).name(), "size_law_not_on_edge");
 }
 
+/// The pin's `law_pinches`: a law may be zero at an end, so it builds as a law and the trace
+/// refuses it by name (its range over the edge is not above zero); a zero strictly inside the
+/// edge is a pinch, refused when the law is made.
+#[test]
+fn a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law() {
+    let (_, v0) = top_front(&block());
+    let v = |a: &[f64]| a.iter().map(|&x| mm(x)).collect::<Vec<_>>();
+    let knots = [0.0, 0.0, 0.5, 1.0, 1.0];
+    let line = EdgeLaw::bspline(
+        Measure::Radius,
+        LawRound::CrossSection,
+        1,
+        &knots,
+        &v(&[0.0, 1.0, 2.0]),
+        v0,
+    )
+    .unwrap();
+    let err = run(&block(), &[ask(&Size::law(line), Section::Circle)]).unwrap_err();
+    assert_eq!(size_cause(err).name(), "size_law_not_positive");
+    let zero = law(Measure::Radius, &[0.0, 2.0], v0);
+    let err = run(&block(), &[ask(&zero, Section::Circle)]).unwrap_err();
+    assert_eq!(size_cause(err).name(), "size_law_not_positive");
+    let pinched = EdgeLaw::bspline(
+        Measure::Radius,
+        LawRound::CrossSection,
+        1,
+        &knots,
+        &v(&[1.0, 0.0, 2.0]),
+        v0,
+    );
+    assert_eq!(pinched.unwrap_err().name(), "size_law_pinched");
+    let flat = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &v(&[0.0, 0.0]), v0);
+    assert_eq!(flat.unwrap_err().name(), "size_law");
+}
+
 #[test]
 fn an_equal_area_smooth_section_removes_the_circles_area() {
     let r = 1.5;
