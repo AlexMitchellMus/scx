@@ -11757,6 +11757,14 @@ Every ledger row noted "new at pin" was read in the pin and looked for in scx, f
 
 **What is missing, by size.** The loft with placed connectors, runs, open sections and end handles (PF123) is the largest, then Forms (PF858), the corner where two weld beads meet (PF530) and walls that pass through each other (PT500). The helper functions of SolidCraft's tools in `solidcore-ops` are many and small.
 
+## PF854 as built (12-03)
+
+**What was wrong.** `lying` in `scx-boolean` took two cuts on an edge for one, and a cut past a span's end for that end, when seven points between them stayed within reach. An edge that leaves and comes back between the points lost the loop.
+
+**What it does now.** `Curve::stays_within` proves the whole piece within reach on the hull of its control points, as the pin's `speck_on_vertex` does. It halves a piece whose hull is past reach, so a conic is decided too, where the pin has no hull and keeps the definition. A piece not proved keeps both cuts.
+
+**Tests.** The pin's two (a curve that leaves between samples; a speck proved), a circle against its own distance rather than its hull's, a line, a single parameter and a NaN, in `scx-curve/tests/stays_within.rs`. No body with such a loop was built: no Boolean corpus case has one that is known.
+
 ## PF856 as built: the kernel functions new since the pin moved
 
 The 1,382 `unmapped` rows of the crates `solidcore-kernel` and `solidcore` are decided; none is left unmapped. Only these rows changed, each with rule `PF856`. Before, every area below was all unmapped.
@@ -12121,3 +12129,43 @@ Test binaries of scx-surface, scx-offset, scx-local, scx-deform, scx-plastic and
 |---|---|
 | PF810 | The accepted round of a certified fit. The dome's takes 5.8 boxes for each of its 7,700 cells, and its point checks are 33G of the 72G |
 | PF811 | The pin makes and proves the dome's net in 19G: it bounds the error's numerator as a Bernstein form in f64 with a running error bound. That form as the proof of the final net, the boxes left for the cells it does not settle |
+
+## PF821 as built (12-03)
+
+Builder PF821, branch `pf821`. A wrong solid: `851-fillet-arc-and-upright#3`, built with the cylinder's loop crossing itself 1.9e-3 below the top.
+
+**The fault.** A round along a curved top edge (a torus) and one down the upright (a cylinder) leave the curved support onto two faces whose shared edge, the sharp edge, stays. `turn::exact_side_turn` let only a cylinder be the deeper round, the one that runs on. In 851 the torus is. The upright's front rail then ran to the cylinder's crossing with the torus's *continuation*, past the torus's own rail, and the mitre crossed that rail.
+
+**The fix** (`scx-blend` `turn.rs`).
+- The deeper round is the one whose side rail reaches the sharp edge further from the vertex. The reason is beside the code: the nearer end is in the material the other round takes, so its rail comes out through the other's cut and stops there; the further end is not, so its rail isn't cut. The order the rounds are given in doesn't matter.
+- Ends no further apart along the edge than the zone are neither order, and refused (`CornerError::Apart`). Rails that meet at one point never get here: `exact_mitre` closes them in one mitre.
+- A torus is cut by a plane through its axis in its meridian circle (`side_cut`). Any other plane cuts it in no closed form: `Apart`. Row PF825 is the cut there.
+- `between_rails`: the stopped rail must end on the arc of the deeper round between its rails, or the turn is refused (`Apart`). This is the fact that was missing, checked directly. Past a rail it passes only while the surface has left the face it is tangent to, `r (1 - cos)`, by no more than the zone.
+- The other order is tried only where the right one has no closed cut. The same check passes it only near the tie, where the two orders' solids agree within the zone.
+
+**The truth for 851.** The mitre's end is (39.253788, -21, 9.998102), on the plane's circle about (41.246212, -19.173913, 8). It is 1.9e-3 below the top rail's end (39.166667, -21, 10). The pin's body has exactly this.
+
+**What moves.** `851-fillet-arc-and-upright#3` only, still built and Sampled; its self-crossing is gone. Every other body of the fillets and blend_replay corpora, the other 22 `RibTangentEnd` rows with them, is the same to the bit, and no count moves.
+
+**Against main on other sizes.** Walls of radius 10, rounds of 0.5 to 3, the front plane at several distances from the arc's axis.
+
+| Shape | Main | Branch |
+|---|---|---|
+| material outside the arc, front through the axis | wrong: no vertex at the mitre's end | right |
+| material inside the arc, front through the axis | right | right, same volume |
+| the cylinder deeper, front off the axis | right | right, same volume |
+| the torus deeper by more than the zone, front off the axis | wrong, all ten tried (no vertex at the mitre's end) | refused, `Apart` |
+| the torus deeper by less (radius 1: the front within about 0.04 of the tie) | right within the zone: vertices 4e-9 to 6e-6 off | the same to the bit |
+| both rails end together | one mitre | the same |
+
+**Tests** (`scx-blend/tests/arc_upright_turn.rs`, seven). Radii 1, 2 and 3 against the corner's closed forms, with the volume against a separate quadrature (1e-7) and the mitre inside all four rails; both orders; a mirrored and a turned copy; the tie and 1e-3 to each side of it; the refusal. A fault put in by hand, the order reversed with no second one tried, was refused by `between_rails` on every part outside the tie, so the check stands on its own.
+
+**Sampled.** No new site. `turn.rs` `march_rounds`, `Owed::RibTangentEnd`: `851-fillet-arc-and-upright#3` still lands on it. Solidcore bugs: none.
+
+**Cost** (instructions, one core, best of 3, main 02a8c547a against the branch on it).
+
+| | Main | Branch | Pin |
+|---|---|---|---|
+| `851-fillet-arc-and-upright#3`, the op alone | 711.3M | 587.6M | 2758.4M |
+| fillets | 1840.50G | 1840.36G | |
+| blend_replay | 659.82G | 659.74G | |

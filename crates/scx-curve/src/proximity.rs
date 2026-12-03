@@ -297,6 +297,37 @@ pub(crate) fn hull_points(curve: &Curve, a: f64, b: f64) -> Option<(Vec<Point3>,
     Some((points, rounding))
 }
 
+/// How often [`Curve::stays_within`] halves a piece. A piece's hull overshoots its curve by
+/// a quarter at each halving, so this resolves a millionth of the piece's own size.
+const BALL_HALVINGS: u32 = 10;
+
+/// [`Curve::stays_within`] over `[a, b]`, whose ends are `near`.
+fn stays(
+    curve: &Curve,
+    (a, b): (f64, f64),
+    p: Point3,
+    reach: f64,
+    halvings: u32,
+    near: &impl Fn(f64) -> bool,
+) -> bool {
+    let mid = 0.5 * (a + b);
+    // The middle first: it decides most curves that leave without reading their hull.
+    if !near(mid) {
+        return false;
+    }
+    let Some((points, _)) = hull_points(curve, a, b) else {
+        return false;
+    };
+    if points.iter().all(|q| q.distance(p) <= reach) {
+        return true;
+    }
+    halvings > 0
+        && a < mid
+        && mid < b
+        && stays(curve, (a, mid), p, reach, halvings - 1, near)
+        && stays(curve, (mid, b), p, reach, halvings - 1, near)
+}
+
 /// The tube of `curve`'s piece over `[a, b]`.
 fn tube(curve: &Curve, a: f64, b: f64) -> Option<Tube> {
     let (points, rounding) = hull_points(curve, a, b)?;
@@ -773,6 +804,24 @@ impl Curve {
         let size = t.a.to_vec().length() + t.b.to_vec().length();
         let radius = (half + t.rho + gamma(4) * size) * (1.0 + gamma(4));
         radius.is_finite().then_some((centre, radius))
+    }
+
+    /// Whether the whole piece between `a` and `b` (either order) is proved within `reach` of
+    /// `p`: it lies in the hull of its control points, and the distance from `p` is convex,
+    /// so its largest over those points is its largest over the piece. A piece whose hull
+    /// passes `reach` is halved, up to [`BALL_HALVINGS`] deep; one with a point past `reach`,
+    /// with no hull or not decided by then is not proved. The comparison is on the computed
+    /// distance, as a vertex captures an end. The pin's `speck_on_vertex`, which does not
+    /// halve and has no hull for a conic.
+    #[must_use]
+    pub fn stays_within(&self, a: f64, b: f64, p: Point3, reach: f64) -> bool {
+        // A NaN distance is past it.
+        let near = |t: f64| self.point(t).distance(p) <= reach;
+        if !(near(a) && near(b)) {
+            return false;
+        }
+        let over = (a.min(b), a.max(b));
+        a == b || stays(self, over, p, reach, BALL_HALVINGS, &near)
     }
 
     /// How far along `edge` the crossing of this curve with it is known, enclosed. This

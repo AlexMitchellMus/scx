@@ -8,7 +8,7 @@ Part 1 (88, "PF845 as built") lists the results that do say `Basis::Sampled`. Th
 library code that accepts a result from points, with no `Owed` kind, no `Unproven`, and no bound.
 Samples that only choose a start for a proof, or size something, are not findings.
 
-**18 places.** Ordered by how much a wrong answer would matter; the first ten matter most. "Kind" is
+**18 places, 17 left** (a row leaves this table when it is proved or tagged: 14 by `PF854`). Ordered by how much a wrong answer would matter; the first ten matter most. "Kind" is
 whether an existing `Owed` kind fits. Pin paths are under `solidcore/crates` unless they start with
 `crates/`; "none found" means a search by name found no counterpart, not that there is none.
 
@@ -27,7 +27,6 @@ whether an existing `Owed` kind fits. Pin paths are under `solidcore/crates` unl
 | 11 | `scx-offset/src/smooth.rs` `carry` (69), `scx-offset/src/revolved.rs` (322); 9 points | A whole-body offset's edges are on both new surfaces. `carry` takes only lines and circles on analytic faces, so 9 points leave little room; the revolved one was not narrowed the same way | As row 8 | None found | None fits |
 | 12 | `scx-offset/src/thicken.rs` (757), `scx-offset/src/spline_rim.rs` `plane` (213) | A thickened sheet's side wall is a plane when the sheet's normal has one direction at 4 parameters along the rim (3 places on a closed rim). The rim curve itself is checked by its control points | A flat wall where the sheet's normal turns and comes back: the wall is off the offset sheet's rim | Not looked up | None fits |
 | 13 | `scx-blend/src/insert.rs` `crossing` (7309; 32), `runout.rs` (281) and `on_surface` (435), `turn.rs` (1609; 64) | The crossing taken is the one between two samples of opposite sign. It is a real root; that it is the only one, or the right one, is not shown | Two crossings in one spacing are missed and the round ends at another | Not looked up | None fits (`MixedCorner` covers `mixed/round.rs` only) |
-| 14 | `scx-boolean/src/faceface.rs` (2985, 2998) | Two cuts on an edge are one, or a cut is the span's end, when 7 inner points stay within reach | A small loop of the edge is lost | Not looked up | None fits (`CoincidentRange` is a curve on a surface) |
 | 15 | `scx-weld/src/foot.rs` side stations (from 816) | Each toe heads onto its face at stations. The inside corner, also read at stations (730), is proved later by `prove_rise` | A bead's toe off its face between stations | The pin's proof `prove_chain` is not ported, as `foot/proof.rs` says | `FootNet` or `FacesJoint`, if their text names it |
 | 16 | `scx-bodyq/src/comb.rs` `comb_edge_near` (241) | Only the 8 edges nearest by 32 samples are measured exactly; one whose exact foot is refused keeps its sampled distance, as a plain number | The comb goes on a neighbouring edge | `crates/kernel/src/curvature_comb.rs` `comb_edge_near`: the same 8, but it drops an edge it cannot measure | None: a pick, not a result |
 | 17 | `scx-surface/src/ruled_strip.rs` `strip_folds` (101), `strays` (120) | A strip neither folds nor strays, from 64 parameters; a plain `bool`. The docs say so. No library caller | None today; a caller would take it as decided | `solidcore-kernel/src/surface/ruled_strip.rs` (69, 98) | None fits |
