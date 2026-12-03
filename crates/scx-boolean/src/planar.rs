@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord,
-    Origin, RegionId, ShellRecord, VertexId, VertexRecord,
+    FaceSide, Origin, RegionId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -43,7 +43,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean};
 use scx_surface::{Plane, Surface};
 
@@ -147,6 +147,65 @@ fn read(
     Ok(out)
 }
 
+/// A planar face of a body lying in a plane, as [`planar_faces_on`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanarFaceOn {
+    /// The face.
+    pub face: FaceId,
+    /// Its outward unit normal: the side away from the body's material; `None` for a face
+    /// with material on both sides or neither (a sheet's face, a face inside a solid).
+    pub outward: Option<Vec3>,
+    /// The face as a region of the plane's frame, holes included.
+    pub region: Region,
+}
+
+/// Every planar face of `body` lying in `plane` (every vertex and every circle's or
+/// ellipse's frame within the body's resolution zone of it), with its outward normal and its
+/// region in the plane's `x, y` coordinates, in the body's face order. Nothing is changed.
+/// The pin's ops `planar_faces_on` (LP3-C), at the body's resolution in place of a
+/// tolerance.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::PlanarEdge`] for an edge of such a face that is not a line, a circle
+/// or an ellipse, and [`BooleanRefusal::BadProfile`] for one whose loops are no region at the
+/// resolution.
+pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, BooleanError> {
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let frame = plane.frame();
+    let mut out = Vec::new();
+    for face in body.faces() {
+        let Surface::Plane(own) = face.surface() else {
+            continue;
+        };
+        if face
+            .uses()
+            .any(|u| local(frame, u.start().point()).1.abs() > zone)
+        {
+            continue;
+        }
+        let region = match face_region_reading(face, Side::A, frame, res, Reads::WithEllipses) {
+            Ok(r) => r,
+            Err(BooleanError::Refused(BooleanRefusal::NotCoplanarSheet { .. })) => continue,
+            Err(e) => return Err(e),
+        };
+        let solid = |side| face.shell(side).region().is_solid();
+        let natural = *own.frame().z();
+        let outward = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => Some(natural),
+            (true, false) => Some(-natural),
+            _ => None,
+        };
+        out.push(PlanarFaceOn {
+            face: face.id(),
+            outward,
+            region,
+        });
+    }
+    Ok(out)
+}
+
 /// `face` of `side` as a region of the plane `frame`: each loop's uses as lines and
 /// circular arcs, each in the plane within the zone.
 pub(crate) fn face_region(
@@ -154,6 +213,27 @@ pub(crate) fn face_region(
     side: Side,
     frame: &Frame,
     res: Resolution,
+) -> Result<Region, BooleanError> {
+    face_region_reading(face, side, frame, res, Reads::LinesAndCircles)
+}
+
+/// The edge curves [`face_region_reading`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// Lines and circles: what the planar Boolean and the imprint cut.
+    LinesAndCircles,
+    /// Lines, circles and ellipses: a section's regions (an ellipse arc is a region's
+    /// [`Segment::Ellipse`], a whole ellipse two of them).
+    WithEllipses,
+}
+
+/// [`face_region`] taking the curves `reads` names.
+pub(crate) fn face_region_reading(
+    face: scx_brep::Face<'_>,
+    side: Side,
+    frame: &Frame,
+    res: Resolution,
+    reads: Reads,
 ) -> Result<Region, BooleanError> {
     let zone = res.zone().mm();
     let id = face.id();
@@ -212,6 +292,39 @@ pub(crate) fn face_region(
                     } else {
                         Segment::arc(centre, s, e, sense)
                     });
+                }
+                Curve::Ellipse(el) if reads == Reads::WithEllipses => {
+                    let f = el.frame();
+                    let (a, b) = (el.semi_x().mm(), el.semi_y().mm());
+                    let (centre, hc) = local(frame, f.origin());
+                    let (px, hx) = local(frame, f.origin() + *f.x() * a);
+                    let (_, hy) = local(frame, f.origin() + *f.y() * b);
+                    if hc.abs() > zone || hx.abs() > zone || hy.abs() > zone {
+                        return Err(off(id));
+                    }
+                    // As a circle's: the parameter rises counter-clockwise about the frame's z
+                    // when an even number of these turn it.
+                    let flips = [
+                        el.sense() == Sense::Reversed,
+                        u.sense() == Sense::Reversed,
+                        f.z().dot(*frame.z()) < 0.0,
+                    ];
+                    let ccw = flips.into_iter().filter(|&b| b).count() % 2 == 0;
+                    let sense = if ccw { Sense::Forward } else { Sense::Reversed };
+                    let major = px - centre;
+                    let ratio = b / a;
+                    let [e0, e1] = edge.ends();
+                    if e0 == e1 && interval.max() - interval.min() > TAU - 1e-9 {
+                        // a whole ellipse is two arcs, met at the point half a turn on
+                        let (m, hm) = local(frame, curve.point(interval.mid()));
+                        if hm.abs() > zone {
+                            return Err(off(id));
+                        }
+                        segs.push(Segment::ellipse(centre, major, ratio, [s, m], sense));
+                        segs.push(Segment::ellipse(centre, major, ratio, [m, e], sense));
+                    } else {
+                        segs.push(Segment::ellipse(centre, major, ratio, [s, e], sense));
+                    }
                 }
                 _ => return Err(unsupported(edge.id())),
             }

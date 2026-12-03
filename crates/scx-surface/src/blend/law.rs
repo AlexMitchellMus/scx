@@ -8,8 +8,12 @@
 //! the definition: `origin` and `scale` are the stored `f64`s, and an interval or series
 //! evaluation of it encloses the exact law at every point.
 //!
-//! Every value `b_i` is above zero, so the law is above zero over `s ∈ [0, 1]` by the
-//! convex hull of the Bernstein basis, and at most the largest value there. Past `[0, 1]`
+//! Every value `b_i` is finite and not below zero, and not all of them zero, so the law is
+//! not below zero over `s ∈ [0, 1]` by the convex hull of the Bernstein basis, at most the
+//! largest value there, and above zero strictly inside `(0, 1)`: it can be zero only at an
+//! end (the pin's allowed zero end radius; a law all of whose values are zero pinches the
+//! whole piece, [`LawError::Pinched`]). A reader that divides by the law, or needs it above
+//! zero over a run, reads [`Law::range`] and refuses a run that reaches a zero end. Past `[0, 1]`
 //! the polynomial runs on (a trace reaches past an open end, WR-609); [`Law::range`] gives a
 //! certified enclosure of the law over any run of `t`, which the trace reads to march past
 //! an open end only as far as the law stays above zero.
@@ -86,7 +90,9 @@ impl Law {
     /// # Errors
     ///
     /// [`LawError::Count`] for fewer than two or more than four values,
-    /// [`LawError::NotPositive`] for a value not finite and above zero, and
+    /// [`LawError::Value`] for a value not finite or below zero, [`LawError::Pinched`] for
+    /// values that are all zero (the law is zero inside the piece; a zero at an end is
+    /// allowed), and
     /// [`LawError::Map`] for an `origin` not finite or a `scale` not finite and nonzero.
     pub fn new(
         measure: Measure,
@@ -101,10 +107,13 @@ impl Law {
         }
         let mut v = [0.0; LAW_VALUES];
         for (slot, &x) in v.iter_mut().zip(values) {
-            if !(x.is_finite() && x > 0.0) {
-                return Err(LawError::NotPositive { value: x });
+            if !(x.is_finite() && x >= 0.0) {
+                return Err(LawError::Value { value: x });
             }
             *slot = x;
+        }
+        if values.iter().all(|&x| x == 0.0) {
+            return Err(LawError::Pinched);
         }
         if !(origin.is_finite() && scale.is_finite() && scale != 0.0) {
             return Err(LawError::Map { origin, scale });
@@ -250,11 +259,14 @@ pub enum LawError {
         /// The values given.
         count: usize,
     },
-    /// A value is not finite and above zero.
-    NotPositive {
+    /// A value is not finite, or is below zero.
+    Value {
         /// The value.
         value: f64,
     },
+    /// Every value is zero, so the law is zero inside the piece (a zero at an end alone is
+    /// allowed).
+    Pinched,
     /// The map from the spine parameter is not finite, or its scale is zero.
     Map {
         /// The origin given.
@@ -276,7 +288,8 @@ impl LawError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Count { .. } => "law_count",
-            Self::NotPositive { .. } => "law_not_positive",
+            Self::Value { .. } => "law_value",
+            Self::Pinched => "law_pinched",
             Self::Map { .. } => "law_map",
         }
     }
@@ -288,9 +301,10 @@ impl fmt::Display for LawError {
             Self::Count { count } => {
                 write!(f, "a law takes two to {LAW_VALUES} values, not {count}")
             }
-            Self::NotPositive { value } => {
-                write!(f, "the law's value {value} is not finite and above zero")
+            Self::Value { value } => {
+                write!(f, "the law's value {value} is not finite and at least zero")
             }
+            Self::Pinched => f.write_str("the law's values are all zero"),
             Self::Map { origin, scale } => write!(
                 f,
                 "the law's map (origin {origin}, scale {scale}) is not finite with a nonzero \
@@ -345,6 +359,35 @@ mod tests {
         assert!(lo - r.lo < 2e-2 && r.hi - hi < 2e-2, "{r:?} {lo} {hi}");
     }
 
+    /// The pin's `law_pinches`: a zero end radius is a law (zero only at the end), a piece of
+    /// all zeros is not; and a zero end is a zero lower bound, so a reader needing the law
+    /// above zero sees it.
+    #[test]
+    fn a_zero_end_is_a_law_and_a_zero_piece_is_not() {
+        let l = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[0.0, 2.0],
+            0.0,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(l.at(0.0), 0.0);
+        assert!(l.at(0.25) > 0.0);
+        assert!(l.range(0.0, 1.0).unwrap().lo <= 0.0);
+        assert!(l.range(0.25, 1.0).unwrap().lo > 0.0);
+        assert!(
+            Law::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[1.0, 0.0, 0.0, 1.0],
+                0.0,
+                1.0
+            )
+            .is_ok()
+        );
+    }
+
     #[test]
     fn bad_laws_are_refused_by_name() {
         let name = |r: Result<Law, LawError>| r.unwrap_err().name();
@@ -362,11 +405,21 @@ mod tests {
             name(Law::new(
                 Measure::Radius,
                 LawRound::CrossSection,
-                &[1.0, 0.0],
+                &[0.0, 0.0],
                 0.0,
                 1.0
             )),
-            "law_not_positive"
+            "law_pinched"
+        );
+        assert_eq!(
+            name(Law::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[1.0, -0.5],
+                0.0,
+                1.0
+            )),
+            "law_value"
         );
         assert_eq!(
             name(Law::new(

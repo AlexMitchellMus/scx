@@ -64,5 +64,7 @@ pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, exten
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces};
-pub use replace::{ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces};
+pub use replace::{
+    ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
+};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
