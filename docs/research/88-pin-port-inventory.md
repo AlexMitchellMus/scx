@@ -7494,3 +7494,64 @@ The L prism's op is measured with `bbench` (pin `5ef0aba802`), side-channel only
 **Ledger.** `classify_swept` and `FilletSession::set_turns` notes: scx's default is Auto (the pin's Mitre).
 
 **Open.** (1) `every-pocket-rim-edges-r5-as-deep-as-pocket` keeps the mitre (V 20415.560239, cost unchanged): its rim rounds reach the pocket floor, so the turn does not take the torus; the torus would add about 4 · 125 · (1 − π/4)(5/3 − π/2) = 10.29. Not yet found why. (2) The fillets corpus's hand truths for the pocket r2 cases are the mitre's; they should be re-derived with the torus.
+## PF102 as built (12-02)
+
+Builder PF102 (PF67b), branch `pf102` (on main d3f938df3, pin 5e7018e9bd). Scope: the pin's #17346 `TightCorner` bridge (`blend_corner/tight_corner.rs`), the corner left open by PF67's #24283. A round of radius `R` runs along a chain whose middle is the arc of a corner cylinder `Cr` of radius `r < R`, between two plane walls square to a plane base. The ball cannot turn about `Cr`. The pin bridges the arc with one exact rational patch.
+
+**Built** (`scx-blend` `tight.rs` new, `plan.rs`, `leave.rs`, `corner.rs`, `insert.rs`):
+- `tight::Tight` holds the corner's closed form: up `n_F`, axis point `O`, wall normals `n_i`, `r`, `R`. It gives `V_i = O - r n_i`, `V0 = O - (r/c) b`, the pole `P = O + ((R - r)/c) b` and `U_i = V_i + R n_F`. Here `c = |n1 + n2| / 2` and `b` is the bisector. Seams are the quarter ellipses `[U_i, V_i, P]`, weights `[1, 1/sqrt 2, 1]`. The top arc is `[U1, V0 + R n_F, U2]`, weights `[1, c, 1]`. The patch is the 3x3 rational biquadratic with weights `wu[i] wv[j]`. It follows the pin's `TightCornerSpec`, its guards and constants (`MIN_HALF_TURN_COS`, `ORTHO_TOL`, the 3-plane determinant bound).
+- `tight::bridge_at` is the pin's `detect_bridge_for_solver`, read off the body:
+  - the arc is a circle edge between a plane and a cylinder of its radius, square to the plane, with `r < R`;
+  - at each end, one flank (a line between the base and a plane wall square to it) and one upright (a line between the wall and `Cr`, along `n_F`, longer than `R`);
+  - each wall touches `Cr` on the ball's side, and the arc is the minor one;
+  - room: the base's setback is inside both flanks, and the pole `P` is strictly inside the base face (`Face::contains_uv`, as the pin's strict `contact_in_face`).
+
+  Every guard fails closed on NaN.
+- **Plan** (`plan::bridges_in`). Before the chain walk, each asked arc is tested. It must be asked as `Size::Radius` with `Section::Circle`, be linked at both ends to its flanks, and pass `bridge_at`. Its links are then dropped and the arc is marked placed. Each flank chain ends at the arc's vertex as `CornerKind::Bridge`. This deviates from the brief's "hook on TooTight": the predicate is the same, but it is decided from the body before any march. So it is deterministic, and the march that would refuse is never run. The flank runs' leaves are not looked for at a bridged end. There the wall rail is tangent to `Cr` along the upright, and `leaves_in` would report `NoCrossing`.
+- **Corner** (`tight::solve`, routed `CornerEvent::Bridge` once per bridge):
+  - each flank's rails are trimmed (`corner::trim_rail`, now `pub(crate)`) at the plane through `V_i` and `P`, square to the base;
+  - the flank face ends `FaceEnd::Rounded`;
+  - the patch is a `CornerFace` with the two seams as ribs, one `Contact` on `Cr` (the top arc), and `pole` at `P`.
+- **Insert.** `vertex_at` treats a bridge's two vertices as one, since the patch's points sit at both. Before the contact gaps close, the arc's uses leave the loops of the base and of `Cr`. The base then closes at `P` between the flanks' rails, and `Cr` takes the contact. The arc edge is removed.
+
+No Sampled code, no Owed tag, no tolerance raised.
+
+**Moved:**
+- `t_blend_replay`:
+  - `fillets/17346-pocket-floor-round-r4-over-r2-corners`, `-r5-` and `fillets/17346-convex-box-top-round-r5-over-r2-corners` go from refused `plan_trace_trace_too_tight` to built truth. These are the pin's closed-form volumes at 1e-9.
+  - Every other blend_replay line is unchanged, and the fillets count file is unchanged.
+- `scx-blend` `spindle_round`: `past_the_earlier_radius_is_refused` (BL55: a 3.5 round past the r3 cylinder refused, fits 3) is replaced on purpose by `past_the_earlier_radius_bridges_the_corner`. That body is the same bridge, an r3 cylinder between two plane walls on a plane end. It now builds at R 3.5 and 5, at 1e-9 of the closed form `before - (50 - 2R) A(R) - (R/3)(R^2 - A(3))`, which is continuous with the spindle at `R = 3`. The old test held the refusal that the pin's #17346 removed.
+
+**Tests** (`tight.rs`):
+- `right_angle_points`: the 17346 points.
+- `seams_arc_and_patch_are_exact`: the seams, the arc and the patch at several turns, `r` and `R`. Every evaluated point is on its cylinder, plane or ball, to 1e-12.
+- `closed_form_volumes`: the pin's `corner_volume_delta` and `patch_volume_delta`. The 17346 values are `4(12 + pi)/3` and `5(21 + pi)/3`, and `patch_volume` is checked by a Gauss-Legendre divergence integral over the patch.
+
+**Ledger.** 41 rows added for `tight_corner.rs` (rule `PF102`): 17 ported, 2 partial, 22 replaced. The partial rows:
+- `classify_base_quadric`: plane bases only. The pin also takes other quadric bases, and none is in the corpus.
+- `contact_in_face`: only `P` in the base is classified. `U_i` on the wall and the arc's mid on `Cr` follow from the upright being longer than `R`.
+
+The replaced rows are the pin's solver and join plumbing (`set_bridge_join_vertices`, `build_bridge_join_edge`, the pcurve lifts, `from_stored`, orientation flips). scx does that work through the generic corner insert.
+
+**Open.**
+1. Non-plane bases (the pin's quadric `classify_base_quadric`): not in the corpus.
+2. Chamfers and variable or conic sections are not bridged. The pin's `circular_constant_radius` also takes only these.
+3. The pin's `17346-drafted-wall-near-miss-r5-over-r2-refused` is still not a case: scx does not draft an extrude.
+
+**Cost.** `perf stat -e instructions:u`, one pinned core. Measured on the branch merged with main 09ba07a09, against main 09ba07a09; pin ops at 5ef0aba802.
+- **Built cases, op only, best of 3.** The scx op is the run that builds the last round and skips the checks and volume, minus the run that skips that round too (local-only env switch in `t_blend_replay`'s `blend`). The pin op comes from an uncommitted probe that builds the same bodies through the pin's `solidcore-ops` and runs the R round, or skips it.
+
+  | case | pin op | scx op | ratio |
+  |---|---|---|---|
+  | pocket r4 | 0.389e9 | 0.572e9 | 1.47 |
+  | pocket r5 | 0.393e9 | 0.554e9 | 1.41 |
+  | convex box r5 | 1.900e9 | 0.977e9 | 0.51 |
+
+  The probe's volumes match the truths (14,139.952832593157; 14,204.941040741447; 15,341.17978805815). These replace an earlier table (0.49 / 0.46 / 0.15) whose scx side was mismeasured. With the branch merged onto main commits from its base d3f938df3 to 09ba07a09, the scx op is flat to 0.1%: the cost is the branch's own, not a later main change (PF511, closed).
+- **Refused cases, one run per case** (the 25 `blend_replay` and 8 `fillets` cases recorded `refused`): all within 0.5% of main. The largest is `tangent_rollover` 3_1_2.5 +0.38% (+35e3); every other one is within ±0.32%. The added work is `bridges_in`'s check of each asked edge before the walk, a circle and radius test that stops at the first failed check.
+- **Corpus totals:** `fillets_corpus_progress` 3233.877e9 to 3233.518e9 (−0.01%). `blend_replay_progress` 215.747e9 to 218.791e9 (+1.41%): all +3.04e9 is the three 17346 cases now building (pocket r4 0.036 to 0.844e9, pocket r5 0.036 to 0.822e9, box r5 0.049 to 1.502e9, each with its checks and volume).
+- **`scx-blend` test binaries:** all within ±0.10%, except two:
+  - `spindle_round` +1.23%: the refusal test now builds R 3.5 and 5 with their volumes.
+  - the lib unit tests +45e6 (+19%): the new `tight.rs` tests.
+
+**Open (cost).** The pocket rounds cost 1.41–1.47x the pin's op. The profile puts most of it in the flanks' net evaluation (`scx_num::interval::product` alone 35%, with interval `blend_about` and the `Ser` products), not the closed-form bridge. It is inside the guard, so no perf row is open for it.
