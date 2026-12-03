@@ -7494,3 +7494,37 @@ The L prism's op is measured with `bbench` (pin `5ef0aba802`), side-channel only
 **Ledger.** `classify_swept` and `FilletSession::set_turns` notes: scx's default is Auto (the pin's Mitre).
 
 **Open.** (1) `every-pocket-rim-edges-r5-as-deep-as-pocket` keeps the mitre (V 20415.560239, cost unchanged): its rim rounds reach the pocket floor, so the turn does not take the torus; the torus would add about 4 · 125 · (1 − π/4)(5/3 − π/2) = 10.29. Not yet found why. (2) The fillets corpus's hand truths for the pocket r2 cases are the mitre's; they should be re-derived with the torus.
+
+## LP1-NG2 as built (12-03)
+
+Builder LP1-NG2, branch `lp1ng2`. It ports the pin's edge support (PF66, its edge-support commit series): a concave round wider than the face it rolls off, whose far edge is sharp and convex, rolls on that edge.
+
+**Design.** The pin rolls its ball solver on a pipe (an offset surface about the far edge, clipped to the edge's fan and at the pipe's fold). scx builds the same round in closed form in `scx_blend::on_edge`, with no solver and no offset surface:
+- In the section across the edge (a line edge) or through the axis (a closed circle edge), the kept face is a line through the edge's point `P` and the far edge is a point `Q`. The centre `C` is on the kept face's offset by the ball, at `r` from `Q` (`centre_on_edge`, the larger root).
+- The gates are the pin's: one chain of one concave edge, off a plane face; the far edge convex (`d . n_onto < 0` for `d` from `Q` along the face rolled off) and sharp, the ball's direction `C - Q` in the fan of the two faces' outward normals (`in_fan`, the pin's form, angle tolerance 1e-9); a circle's swept arc clear of the axis (`folds`, the pin's `clip_at_fold`). Outward normals are read from each face (`outward_at`, the pin's `void_faceuse`).
+- The region `P F (arc) Q` is turned a whole turn (circle) or extruded along the edge (line; the strip must end on planes square to it) and added by one Boolean union, which may reach only the kept face, the face rolled off, the face across and the strip's ends. This is the same build as the concave Roll-over (`rollover::concave`).
+- The definition (`MadeFace::blend`) is the round between the kept face and the surface tangent to the ball along the far edge (a plane for a line; a coaxial cone, cylinder or plane for a circle). Its exact round is checked to be the cylinder or torus about `C` built; otherwise the plan is left to the routed path.
+- A plan the gates do not take is left to the routed path, whose answer is unchanged.
+
+**Behaviour change.** A concave strip round wider than its wall, whose wall's far edge is sharp and convex, was built by the cliff overflow (the round continued past the edge and the top run on to the crossing). It now rolls on the edge, which is the rolling-ball truth and the pin's newest answer. `a_concave_round_taller_than_its_wall_runs_the_top_on` is renamed `..._rolls_on_the_wall_s_sharp_rim`, and its truth is now the closed form of the edge roll.
+
+**Tests.**
+- Unit tests (`on_edge`): `a_direction_between_two_normals_is_in_their_fan` (from the pin's `in_fan` use), `the_ball_on_a_step_s_rim_is_where_its_offset_meets_the_rim_circle` (the pin's step centre `(15.5, 10 + sqrt(27.75))`), `an_arc_through_the_axis_folds_and_one_clear_of_it_does_not` (from the pin's fold tests).
+- `tests/overflow.rs`: `a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim`, with a Pappus truth that matches the pin's `3535.251934799158`, and the torus `(15.5, 10)`. The changed strip test above.
+- Difftest blend_replay (`onto_sharp_rims`): the pin's three ops cases (step, counterbore floor, strip), each with a closed-form Pappus or section truth.
+
+The pin's `edge_support.rs` unit tests on the pipe (circle and line pipes over the fan, the line pipe along the edge, an ellipse arc's refusal, the fold clip, the 180-degree short arc) test the pipe surface, which scx does not build. Their content is in the fan, fold and centre tests above. The pin's `fillet_exact` collapsed-quadric tests (a Line, Point or Circle offset to a Cylinder, Sphere or Torus) test the pipe's offset, which scx does not need; the closed-form centre is the same answer.
+
+**Ledger.** 16 rows: 10 `ported` to `scx_blend::on_edge::{in_fan, folds, outward_at, touch, roll, definition, Sect}`, and 6 `replaced` (the ball solver's pipe jet, the solver's guess, and the rail-on-edge proof, which holds by construction).
+
+**NG3.** No NG3 row is covered. The tangent roll-over (a far edge that is smooth) is still BL25's.
+
+**Cost** (`instructions:u`, one pinned core, best of 3; the whole case less an empty run, so the body build and the checks are in both columns). The pin's test process against the scx difftest case:
+
+| Case | Pin | scx | scx / pin |
+|---|---|---|---|
+| step | 1.303e9 | 0.066e9 | 0.05 |
+| counterbore floor | 2.028e9 | 0.094e9 | 0.05 |
+| strip | 0.747e9 (refused, test ignored) | 0.031e9 | 0.04 |
+
+The fillets corpus count file is unchanged; blend_replay gains the three cases above as `built truth`.

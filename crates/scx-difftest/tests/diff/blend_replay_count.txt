@@ -237,6 +237,9 @@ tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss
 tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#r30 built truth -
 tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#r38_refused unsupported BL16:_blend_unrolled_Concave
 tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#r40_refused unsupported BL16:_blend_unrolled_Concave
+tangent_rollover.rs::a_round_wider_than_a_counterbore_floor_rolls_on_the_hole_s_sharp_rim built truth -
+tangent_rollover.rs::a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim built truth -
+tangent_rollover.rs::a_round_wider_than_a_strip_rolls_on_the_strip_s_sharp_rim built truth -
 tangent_rollover.rs::controls_build_exactly#3_0_2 built truth -
 tangent_rollover.rs::controls_build_exactly#3_2_0.5 built truth -
 tangent_rollover.rs::controls_build_exactly#3_2_1 built truth -
