@@ -202,10 +202,45 @@ pub(crate) fn sample_edge_for(
 
     let (lo, hi) = (interval.min(), interval.max());
     let mut out = samples(id, curve, lo, hi, &need, budget)?;
+    if let (Some(a), Some(b)) = (out.points.first(), out.points.last()) {
+        let zone = spec.resolution().zone().mm();
+        let (a, b) = (*a, *b);
+        let on = |v: Point3, p: Point3| (p - v).dot(p - v) <= zone * zone;
+        let (v, w) = (edge.start().point(), edge.end().point());
+        if on(v, a) || on(w, b) {
+            let head = out.points.iter().take_while(|&&p| on(v, p)).count();
+            let tail = out.points.iter().rev().take_while(|&&p| on(w, p)).count();
+            trim(&mut out, head, tail, need.least, zone);
+        }
+    }
     if spec.size_field().is_some() {
         grade(curve, lo, hi, &mut out, &spec.ask(), budget, stop)?;
     }
     Ok(out)
+}
+
+/// Drops the first `head` and the last `tail` samples, each within the resolution's `zone` of
+/// the edge's own end vertex: the vertex is that point, and a triangle between the two is one
+/// of no width (a break at an end a curve only nearly reaches, where the vertex lies off it).
+/// Never below `least` segments, and the chord grows by what moving a segment's end to the
+/// vertex can add, the zone. Dropped here, on the edge, so each of its faces sees one list.
+fn trim(out: &mut EdgeSamples, head: usize, tail: usize, least: u64, zone: f64) {
+    let spare = out.params.len().saturating_sub(
+        usize::try_from(least)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(1),
+    );
+    let head = head.min(spare);
+    let tail = tail.min(spare - head);
+    if head + tail == 0 {
+        return;
+    }
+    let keep = out.params.len() - tail;
+    out.params.truncate(keep);
+    out.points.truncate(keep);
+    out.params.drain(..head);
+    out.points.drain(..head);
+    out.chord = out.chord + Length::from_mm(zone);
 }
 
 /// Splits `samples`' segments, at the middle of their parameters, until none is longer than
@@ -1463,6 +1498,34 @@ mod tests {
             matches!(e, TessError::Refused(TessRefusal::TooFine { .. })),
             "{e}"
         );
+    }
+
+    #[test]
+    fn trimmed_samples_keep_the_least_segments_and_widen_the_chord() {
+        // (head, tail, least) on five samples, and which of them stay.
+        for (head, tail, least, kept) in [
+            (0, 0, 1, 0..5),
+            (1, 0, 1, 1..5),
+            (0, 2, 1, 0..3),
+            (1, 1, 1, 1..4),
+            (5, 5, 1, 5..5),
+            (2, 2, 4, 2..5),
+            (1, 1, 6, 0..5),
+        ] {
+            let params: Vec<f64> = (1..6).map(f64::from).collect();
+            let points: Vec<Point3> = params.iter().map(|&t| Point3::new(t, 0., 0.)).collect();
+            let mut s = EdgeSamples {
+                chord: Length::from_mm(0.25),
+                params: params.clone(),
+                points: points.clone(),
+            };
+            trim(&mut s, head, tail, least, 1e-6);
+            let label = format!("{head} {tail} {least}");
+            assert_eq!(s.params, params[kept.clone()], "{label}");
+            assert_eq!(s.points, points[kept.clone()], "{label}");
+            let grown = if kept.len() < 5 { 0.25 + 1e-6 } else { 0.25 };
+            assert!((s.chord.mm() - grown).abs() < 1e-15, "{label}");
+        }
     }
 
     #[test]
