@@ -11,6 +11,7 @@
     clippy::too_many_lines
 )]
 
+mod acme;
 mod common;
 mod harness;
 mod knuckle;

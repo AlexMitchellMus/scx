@@ -77,6 +77,12 @@ pub enum Sought {
     ClassToleranceAtPitch,
     /// A diameter range of ISO 965-1's tables 4 and 5.
     Iso965DiameterRange,
+    /// An Acme thread with that diameter and threads per inch.
+    AcmeThread,
+    /// An Acme thread of a designation.
+    AcmeDesignation,
+    /// A class of a thread.
+    ClassOfThread,
     /// A knuckle thread of DIN 405 with that diameter and pitch.
     KnuckleThread,
     /// A knuckle thread of a designation.
@@ -114,6 +120,9 @@ impl Sought {
             }
             Self::ClassToleranceAtPitch => "ISO 965-1 tolerance of that class at this pitch",
             Self::Iso965DiameterRange => "diameter range of ISO 965-1",
+            Self::AcmeThread => "Acme thread of that diameter and pitch",
+            Self::AcmeDesignation => "Acme thread of that designation",
+            Self::ClassOfThread => "class of this thread",
             Self::KnuckleThread => "knuckle thread of DIN 405",
             Self::KnuckleDesignation => "knuckle thread of that designation",
             Self::TrapezoidalDesignation => "trapezoidal thread of that designation",
@@ -154,6 +163,12 @@ pub enum Broken {
     DeviationFOffTable,
     /// The rule gives the deviation e only from pitch 1 mm.
     DeviationEBelow1,
+    /// The pitch is too coarse for the diameter: the minor diameter would not be above zero (an inch thread).
+    PitchTooCoarseForDiameter,
+    /// The class is not one of the series.
+    ClassNotInSeries,
+    /// The centralizing classes begin at 1/2 in.
+    CentralizingBelowHalfInch,
     /// The diameter is not a whole number of micrometres.
     DiameterNotWholeMicrometres,
     /// The diameter is outside the range the standard gives the class for.
@@ -184,6 +199,9 @@ impl Broken {
                 "ISO 965-1 gives the deviation f only for the pitches of its table"
             }
             Self::DeviationEBelow1 => "the deviation e is not given by the rule below pitch 1 mm",
+            Self::PitchTooCoarseForDiameter => "the pitch is too coarse for the diameter",
+            Self::ClassNotInSeries => "the class is not one of the series",
+            Self::CentralizingBelowHalfInch => "the centralizing classes begin at 1/2 in",
             Self::DiameterNotWholeMicrometres => {
                 "the diameter is not a whole number of micrometres"
             }
