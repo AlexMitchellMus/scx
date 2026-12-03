@@ -36,6 +36,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
     Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
+    intersect_curve_ranged,
 };
 
 const TOL: f64 = 1e-6;
@@ -315,6 +316,10 @@ fn a_nurbs_line_along_a_ruling_of_a_bilinear_patch_overlaps_it() {
 /// The plane `z = 0` over `[0, 3] x [0, 3]` as a biquadratic surface of three by three
 /// patches.
 fn flat() -> NurbsSurface<3> {
+    flat_with(false)
+}
+
+fn flat_with(rational: bool) -> NurbsSurface<3> {
     let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap();
     // The control points of the identity at these knots (Greville abscissae).
     let g = [0.0, 0.5, 1.5, 2.5, 3.0];
@@ -324,7 +329,8 @@ fn flat() -> NurbsSurface<3> {
             points.push([x, y, 0.0]);
         }
     }
-    NurbsSurface::new(k(), k(), Net::new(5, 5, points).unwrap(), None).unwrap()
+    let weights = rational.then(|| Net::new(5, 5, vec![1.0; 25]).unwrap());
+    NurbsSurface::new(k(), k(), Net::new(5, 5, points).unwrap(), weights).unwrap()
 }
 
 #[test]
@@ -373,4 +379,86 @@ fn a_cubic_spline_crosses_a_plane_patch_where_its_height_changes_sign() {
             "{t} vs {w}"
         );
     }
+}
+
+/// `flat()` with every weight 1: the same plane as a rational surface.
+fn flat_rational() -> NurbsSurface<3> {
+    flat_with(true)
+}
+
+/// A circle lying in the plane patch `flat()` over part of its length (80 `BO23m`): the pin's
+/// coincidence check reads it as lying on the surface, [`intersect_curve`] leaves that
+/// undecided, and [`intersect_curve_ranged`] gives the stretch inside the patch, the pin's
+/// `coincident_drop`, flagged sampled. The circle of radius 1 about (3, 1.5, 0) is inside
+/// `x <= 3` for the angles `[pi/2, 3 pi/2]`. A NURBS curve, or a polynomial patch, keeps the
+/// undecided answer.
+#[test]
+fn a_circle_lying_in_a_rational_plane_patch_is_answered_by_the_stretch_inside_it() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 3.0, 3.0).unwrap();
+    let f = Frame::new(
+        Point3::new(3.0, 1.5, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let ce = Extent1d::new(0.0, 2.0 * core::f64::consts::PI).unwrap();
+    let run = |s: &Surface| {
+        intersect_curve_ranged(
+            &c,
+            &ce,
+            s,
+            &se,
+            zone(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let rational = Surface::from(flat_rational());
+    assert!(
+        matches!(
+            intersect_curve(
+                &c,
+                &ce,
+                &rational,
+                &se,
+                zone(),
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
+            Err(SurfaceError::Undecided { .. })
+        ),
+        "undecided where the pin's check reads it coincident"
+    );
+    let (got, sampled) = run(&rational).unwrap();
+    assert!(sampled);
+    let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    // the stretch ends where the circle leaves the patch, within the tolerance beyond it
+    let half = core::f64::consts::FRAC_PI_2;
+    assert!((t.min() - half).abs() <= 2.0 * TOL, "{t:?}");
+    assert!((t.max() - 3.0 * half).abs() <= 2.0 * TOL, "{t:?}");
+    // the polynomial plane is left undecided
+    assert!(matches!(
+        run(&Surface::from(flat())),
+        Err(SurfaceError::Undecided { .. })
+    ));
+    // a curve crossing the plane, not lying in it, is the search's answer, not sampled
+    let up = nurbs_segment([1.0, 1.0, -1.0], [1.0, 1.0, 1.0], 1);
+    let (got, sampled) = intersect_curve_ranged(
+        &up,
+        &domain(&up),
+        &rational,
+        &se,
+        zone(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!sampled);
+    assert!(
+        matches!(got.as_slice(), [CurveSurfaceHit::Point { .. }]),
+        "{got:?}"
+    );
 }

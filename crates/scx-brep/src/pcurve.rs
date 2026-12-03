@@ -65,6 +65,7 @@ use crate::error::Absent;
 use crate::id::{EdgeId, FaceId};
 use crate::op::Raise;
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
+use crate::use_proof::{OnSurface, UseProof};
 
 /// Why the writer gave no pcurves. Nothing is written when it errs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -293,7 +294,7 @@ impl Draft {
         let out = loops
             .iter()
             .enumerate()
-            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact))
+            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[])))
             .collect::<Result<Vec<_>, _>>()?;
         placed(surface, out)
     }
@@ -339,7 +340,7 @@ impl Draft {
         uses: &[(EdgeId, Sense)],
         doc: &Document,
     ) -> Result<ExactLoop, PcurveWriteError> {
-        self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact)
+        self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact(&[]))
     }
 
     /// Writes every use of `face` with its exact pcurve from its edge, as
@@ -667,6 +668,7 @@ impl Draft {
         let mut sum = Vec2::ZERO;
         let mut out = Vec::with_capacity(n);
         let mut projected = Vec::with_capacity(n);
+        let mut proofs = Vec::with_capacity(n);
         for (item, p) in items.iter().zip(placed) {
             let Some((geom, [s, _])) = p else { continue };
             sum += Vec2::new(s.x, s.y);
@@ -682,12 +684,17 @@ impl Draft {
                     ..
                 }
             ));
+            proofs.push(match item.kind {
+                Kind::Curve { proof, .. } => proof,
+                Kind::Collapsed { .. } => None,
+            });
         }
         let centre = Point2::new(sum.x / n as f64, sum.y / n as f64);
         Ok(ExactLoop {
             record: LoopRecord::new(out),
             centre,
             projected,
+            proofs,
         })
     }
 
@@ -732,16 +739,25 @@ impl Draft {
                     (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g),
                     _ => None,
                 };
-                let (pc, projected, bound) = if let Some(g) = kept {
-                    (g.pcurve.clone(), false, g.bound.clone())
+                let (pc, projected, bound, proof) = if let Some(g) = kept {
+                    (g.pcurve.clone(), false, g.bound.clone(), None)
                 } else {
                     let exact = pcurve_of(curve, surface, interval, res);
                     match (exact, mode) {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
-                        (Ok(pc), _) => {
+                        (Ok(pc), mode) => {
                             let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
-                            (pc, false, bound)
+                            // A curve proved near the surface: its exact form's gap is the
+                            // chart's of that distance. A recorded edge's use has its bound.
+                            let proof = bound
+                                .is_none()
+                                .then(|| mode.near())
+                                .into_iter()
+                                .flatten()
+                                .find_map(|n| n.bound_for(curve, &interval, surface))
+                                .and_then(|off| chart_gap(surface, off));
+                            (pc, false, bound, proof)
                         }
                         (
                             Err(
@@ -755,7 +771,7 @@ impl Draft {
                             let within = Length::from_mm(*within);
                             let pc = pcurve_of_projection(curve, surface, interval, res, within)
                                 .map_err(|cause| refusal(edge, cause, re))?;
-                            (pc, true, None)
+                            (pc, true, None, None)
                         }
                         (Err(cause), Mode::Fit(fitter)) => {
                             // Only what the exact writer would call `NeedsFit` is fitted.
@@ -763,13 +779,12 @@ impl Draft {
                                 return Err(refusal(edge, cause, re));
                             };
                             if let Some(g) = given {
-                                (g.pcurve, false, g.bound)
+                                (g.pcurve, false, g.bound, None)
                             } else {
                                 let rec = view.accuracy().map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
-                                let (pc, bound) =
-                                    fitter.fit(edge, curve, surface, interval, res, target)?;
-                                (pc, false, bound)
+                                let f = fitter.fit(edge, curve, surface, interval, res, target)?;
+                                (f.pc, false, f.recorded, f.proof)
                             }
                         }
                         (Err(cause), _) => return Err(refusal(edge, cause, re)),
@@ -780,6 +795,7 @@ impl Draft {
                     interval,
                     projected,
                     bound,
+                    proof,
                 }
             }
             EdgeShape::Collapsed => {
@@ -795,6 +811,7 @@ impl Draft {
                         interval: g.interval,
                         projected: false,
                         bound: g.bound,
+                        proof: None,
                     },
                     _ => Kind::Collapsed { pole },
                 }
@@ -831,12 +848,14 @@ struct Item {
 enum Kind {
     /// An edge with a curve: its pcurve as `pcurve_of` gives it, in the base window, or
     /// (`projected`) as `pcurve_of_projection` does, or as the fitting writer fitted it,
-    /// with the `bound` it records on the use.
+    /// with the `bound` it records on the use, and the gap the writer proved of `pc`
+    /// ([`UseProof`]) where it proved one.
     Curve {
         pc: Curve2,
         interval: Extent1d,
         projected: bool,
         bound: Option<Arc<Recorded>>,
+        proof: Option<Length>,
     },
     /// A collapsed edge, at `pole` when its vertex is one of the surface's.
     Collapsed { pole: Option<Pole> },
@@ -1390,6 +1409,8 @@ pub struct ExactLoop {
     centre: Point2,
     /// Which uses (in the record's order) carry a projection's pcurve.
     projected: Vec<bool>,
+    /// The gap the writer proved of each use's pcurve (in the record's order), if any.
+    proofs: Vec<Option<Length>>,
 }
 
 impl ExactLoop {
@@ -1531,12 +1552,36 @@ fn moved(geom: &UseGeom, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<UseGe
 
 /// How [`Draft::loop_uses`] treats a use with no exact pcurve.
 enum Mode<'a> {
-    /// It refuses ([`PcurveWriteError::NeedsFit`]).
-    Exact,
+    /// It refuses ([`PcurveWriteError::NeedsFit`]). An exact form of a curve that one of
+    /// these proves near the surface gets a [`UseProof`].
+    Exact(&'a [OnSurface]),
     /// It projects a curve within this distance (mm), [`Draft::write_pcurves_projecting`].
     Project(f64),
     /// It fits, [`Draft::fitted_loops`].
     Fit(Fitter<'a>),
+}
+
+impl Mode<'_> {
+    /// The curves proved near the surface, for the exact forms.
+    fn near(&self) -> &[OnSurface] {
+        match self {
+            Self::Exact(near) => near,
+            Self::Fit(f) => f.near,
+            Self::Project(_) => &[],
+        }
+    }
+}
+
+/// What a writer wrote of a face's loops ([`Draft::exact_loops_proved`],
+/// [`Draft::fitted_loops_proved`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    /// The loop records, for [`Draft::add_face`].
+    pub records: Vec<LoopRecord>,
+    /// The edges fitted, as [`Draft::fitted_loops`] reports them.
+    pub fitted: Vec<FittedUse>,
+    /// What the writer proved of the uses it wrote, for the body's check.
+    pub proofs: Vec<UseProof>,
 }
 
 /// The fitting writer's state over one face: the budget, the fits made so far (an edge
@@ -1545,8 +1590,19 @@ struct Fitter<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     given: &'a [Given],
-    done: Vec<(EdgeId, Curve2, Option<Arc<Recorded>>)>,
+    /// As [`Mode::Exact`]'s, for the uses with an exact form.
+    near: &'a [OnSurface],
+    done: Vec<(EdgeId, Fit)>,
     out: Vec<FittedUse>,
+}
+
+/// One edge's fit on the face: its pcurve, the bound recorded on the use, and the bound
+/// proved where every span came within the aim.
+#[derive(Clone)]
+struct Fit {
+    pc: Curve2,
+    recorded: Option<Arc<Recorded>>,
+    proof: Option<Length>,
 }
 
 /// D10's parts for one edge (mm): the zone, the edge's reach (its recorded accuracy or
@@ -1573,9 +1629,9 @@ impl Fitter<'_> {
         interval: Extent1d,
         res: Resolution,
         t: Target,
-    ) -> Result<(Curve2, Option<Arc<Recorded>>), PcurveWriteError> {
-        if let Some((_, pc, bound)) = self.done.iter().find(|d| d.0 == edge) {
-            return Ok((pc.clone(), bound.clone()));
+    ) -> Result<Fit, PcurveWriteError> {
+        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+            return Ok(done.clone());
         }
         let fail = |cause| PcurveWriteError::Fit { edge, cause };
         let aim = t.zone / 2.0 + t.rec.unwrap_or(0.0);
@@ -1641,8 +1697,15 @@ impl Fitter<'_> {
             fits: fit.fits,
             raise,
         });
-        self.done.push((edge, pc.clone(), recorded.clone()));
-        Ok((pc, recorded))
+        // A proved fit's bound is the use's proof, recorded or not.
+        let proof = proved.then(|| Length::from_mm(bound));
+        let fit = Fit {
+            pc,
+            recorded,
+            proof,
+        };
+        self.done.push((edge, fit.clone()));
+        Ok(fit)
     }
 }
 
@@ -1858,6 +1921,89 @@ impl Draft {
         Ok((placed(surface, alone)?, fitted))
     }
 
+    /// As [`Draft::fitted_loops`], with the proofs of the uses written ([`UseProof`]): a
+    /// proved fit's, and an exact form's of a curve one of `near` proves near `surface`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::fitted_loops`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn fitted_loops_proved(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
+        near: &[OnSurface],
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Written, PcurveWriteError> {
+        let (alone, fitted) =
+            self.fitted_loops_near(surface, loops, given, near, *doc, budget, stop)?;
+        self.placed_proved(surface, alone, fitted)
+    }
+
+    /// As [`Draft::exact_loops`], with the proofs of the uses written ([`UseProof`]): an
+    /// exact form's of a curve one of `near` proves near `surface`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::exact_loops`].
+    pub fn exact_loops_proved(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        near: &[OnSurface],
+        doc: &Document,
+    ) -> Result<Written, PcurveWriteError> {
+        let res = doc.resolution();
+        let alone = loops
+            .iter()
+            .enumerate()
+            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(near)))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.placed_proved(surface, alone, Vec::new())
+    }
+
+    /// [`placed`] of `alone`, with a proof of each use the writer proved, bound to the values
+    /// it was written with.
+    fn placed_proved(
+        &self,
+        surface: &Surface,
+        alone: Vec<ExactLoop>,
+        fitted: Vec<FittedUse>,
+    ) -> Result<Written, PcurveWriteError> {
+        // Of each use as written, before placing: a loop that placing moves by a period
+        // has new pcurves, which the proofs do not answer, so the check proves them.
+        let mut proofs = Vec::new();
+        for l in &alone {
+            for (u, gap) in l.record.uses.iter().zip(&l.proofs) {
+                let (Some(gap), UseGeom::Pcurve { curve: pc, .. }) = (gap, &u.geom) else {
+                    continue;
+                };
+                let Some(EdgeShape::Curve { curve, interval }) =
+                    self.edge(u.edge).and_then(super::view::Edge::shape)
+                else {
+                    continue;
+                };
+                proofs.push(UseProof::new(
+                    u.edge,
+                    surface.clone(),
+                    curve.clone(),
+                    *interval,
+                    pc.clone(),
+                    *gap,
+                ));
+            }
+        }
+        let records = placed(surface, alone)?;
+        Ok(Written {
+            records,
+            fitted,
+            proofs,
+        })
+    }
+
     /// Each of `loops` written alone, as [`Draft::exact_loop`] writes one, except that a
     /// use with no exact pcurve is fitted as [`Draft::fitted_loops`] fits it; an edge used
     /// in several of the loops (a cut both pieces of a face run along) is fitted once.
@@ -1876,11 +2022,27 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
+        self.fitted_loops_near(surface, loops, given, &[], *doc, budget, stop)
+    }
+
+    /// [`Draft::fitted_loops_alone`], an exact form proved where `near` proves its curve.
+    #[allow(clippy::too_many_arguments)]
+    fn fitted_loops_near(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
+        near: &[OnSurface],
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
         let res = doc.resolution();
         let mut mode = Mode::Fit(Fitter {
             budget,
             stop,
             given,
+            near,
             done: Vec::new(),
             out: Vec::new(),
         });

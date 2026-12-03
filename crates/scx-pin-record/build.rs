@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Refuses to build the recorder against anything but the pin: the solidcore checkout it
-//! links (`../../../sc-wt/scx-pin-5e7018e9bd`) must be at commit
-//! 5e7018e9bdb9f8fb7fbea3df337564ef302199c9 (or have the same `solidcore/` tree) with no
+//! links (`../../../sc-wt/scx-pin-5ef0aba802`) must be at commit
+//! 5ef0aba802002972bf4d690a70a82b026808406c (or have the same `solidcore/` tree) with no
 //! change to a tracked or untracked file. Reruns when the checkout's HEAD or index changes or
 //! a file under solidcore's crate directory does (cargo scans a directory named by
 //! `rerun-if-changed` recursively). Also writes the pin's `geom/krawczyk.rs` items, made
@@ -19,7 +19,7 @@ use difftest::PIN;
 
 /// The tree of `solidcore/` at [`PIN`]. A checkout rebuilt from the public mirror (CI) has a
 /// different commit hash and this same tree, which is the same content.
-const PIN_TREE: &str = "d598da82fb02d9c8602ae4748d7a7ab22c75327d";
+const PIN_TREE: &str = "a9659b64b8dcdce7145d056f8bfc37d59009f5f1";
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
@@ -41,7 +41,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 fn check() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
-    let pin = manifest.join("../../../sc-wt/scx-pin-5e7018e9bd");
+    let pin = manifest.join("../../../sc-wt/scx-pin-5ef0aba802");
     // Rerun when the checkout moves or its index changes.
     for what in ["HEAD", "index"] {
         let path = git(&pin, &["rev-parse", "--git-path", what])?;
@@ -84,8 +84,9 @@ fn check() -> Result<(), String> {
 /// Every other line is the pin's, unchanged.
 fn pin_krawczyk() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
-    let src = manifest
-        .join("../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/solidcore/src/geom/krawczyk.rs");
+    let src = manifest.join(
+        "../../../sc-wt/scx-pin-5ef0aba802/solidcore/crates/solidcore-kernel/src/geom/krawczyk.rs",
+    );
     let text = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let body = text.split("#[cfg(test)]").next().unwrap_or("");
     let out: Vec<String> = body

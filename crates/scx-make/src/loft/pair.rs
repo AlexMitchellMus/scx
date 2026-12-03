@@ -52,6 +52,7 @@
 use core::f64::consts::TAU;
 use core::fmt;
 
+use super::free::Free;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -452,15 +453,18 @@ enum Seg {
         from: f64,
         sweep: f64,
     },
+    /// An elliptical arc or a cubic, on its own parameter.
+    Free(Free),
 }
 
 impl Seg {
-    /// The segment, or why it cannot be read: `None` when it has no length.
+    /// The segment, or why it cannot be read: `None` when it has no length, `Err` for a
+    /// kind not read yet.
     fn of(s: &Segment) -> Result<Option<Self>, ()> {
-        match *s {
+        Ok(match *s {
             Segment::Line { start, end } => {
                 let (a, b) = (vec(start), vec(end));
-                Ok((a != b).then_some(Self::Line { a, b }))
+                (a != b).then_some(Self::Line { a, b })
             }
             Segment::Arc {
                 centre,
@@ -483,18 +487,18 @@ impl Seg {
                     Sense::Forward => turned(u, w),
                     Sense::Reversed => -turned(w, u),
                 };
-                Ok(Some(Self::Arc {
+                Some(Self::Arc {
                     c,
                     r,
                     from: fmath::atan2(u.y, u.x),
                     sweep,
-                }))
+                })
             }
             Segment::Circle {
                 centre,
                 radius,
                 sense,
-            } => Ok((radius > 0.0).then_some(Self::Arc {
+            } => (radius > 0.0).then_some(Self::Arc {
                 c: vec(centre),
                 r: radius,
                 from: 0.0,
@@ -502,15 +506,18 @@ impl Seg {
                     Sense::Forward => TAU,
                     Sense::Reversed => -TAU,
                 },
-            })),
-            _ => Err(()),
-        }
+            }),
+            Segment::Ellipse { start, end, .. } if start == end => None,
+            Segment::Ellipse { .. } | Segment::Cubic { .. } => Free::of(s).map(Self::Free),
+            _ => return Err(()),
+        })
     }
 
     fn point(&self, t: f64) -> Vec2 {
         match *self {
             Self::Line { a, b } => a + (b - a) * t,
             Self::Arc { c, r, from, sweep } => c + unit_at(from + sweep * t) * r,
+            Self::Free(ref f) => vec(f.point(t)),
         }
     }
 
@@ -522,6 +529,26 @@ impl Seg {
                 d / d.length()
             }
             Self::Arc { from, sweep, .. } => perp(unit_at(from + sweep * t)) * sweep.signum(),
+            Self::Free(ref f) => f.tangent(t),
+        }
+    }
+
+    /// Its point nearest `q` and the unit tangent there (an arc's from one direction).
+    #[inline]
+    fn closest(&self, q: Vec2) -> (Vec2, Vec2) {
+        match *self {
+            Self::Line { a, b } => {
+                let (d, t) = (b - a, self.nearest(q));
+                (a + d * t, d / d.length())
+            }
+            Self::Arc { c, r, from, sweep } => {
+                let u = unit_at(from + sweep * self.nearest(q));
+                (c + u * r, perp(u) * sweep.signum())
+            }
+            Self::Free(ref f) => {
+                let (at, tangent) = f.closest(q.to_point());
+                (vec(at), tangent)
+            }
         }
     }
 
@@ -529,6 +556,7 @@ impl Seg {
         match *self {
             Self::Line { a, b } => (b - a).length(),
             Self::Arc { r, sweep, .. } => r * sweep.abs(),
+            Self::Free(ref f) => f.length(),
         }
     }
 
@@ -539,6 +567,7 @@ impl Seg {
             Self::Arc { c, r, sweep, .. } => {
                 0.5 * (r * r * sweep + cross(c, self.point(1.0) - self.point(0.0)))
             }
+            Self::Free(ref f) => 0.5 * f.green().0,
         }
     }
 
@@ -567,10 +596,15 @@ impl Seg {
                 let to = from + sweep;
                 (0.5 * (fx(to) - fx(from)), 0.5 * (fy(to) - fy(from)))
             }
+            Self::Free(ref f) => {
+                let (_, mx, my) = f.green();
+                (0.5 * mx, 0.5 * my)
+            }
         }
     }
 
     /// The parameter of its point nearest `p`.
+    #[inline]
     fn nearest(&self, p: Vec2) -> f64 {
         match *self {
             Self::Line { a, b } => {
@@ -593,6 +627,7 @@ impl Seg {
                     1.0
                 }
             }
+            Self::Free(ref f) => f.nearest(p.to_point()),
         }
     }
 
@@ -609,6 +644,9 @@ impl Seg {
                 from,
                 sweep,
             },
+            Self::Free(ref f) => {
+                Self::Free(f.mapped(|p| ((vec(p) - centre) / scale).to_point(), |v| v / scale))
+            }
         }
     }
 }
@@ -640,6 +678,20 @@ impl Loop {
                 Segment::Circle { centre, radius, .. } => {
                     [centre.x, centre.y, radius].iter().all(|x| x.is_finite())
                 }
+                Segment::Ellipse {
+                    centre,
+                    major,
+                    ratio,
+                    start,
+                    end,
+                    ..
+                } => [centre.x, centre.y, major.x, major.y, ratio]
+                    .into_iter()
+                    .chain([start.x, start.y, end.x, end.y])
+                    .all(f64::is_finite),
+                Segment::Cubic { start, c1, c2, end } => [start, c1, c2, end]
+                    .iter()
+                    .all(|p| p.x.is_finite() && p.y.is_finite()),
                 _ => true,
             };
             if !finite {
@@ -768,9 +820,8 @@ impl Grid {
             return f64::INFINITY;
         };
         let q = x.at(i);
-        let t = s.nearest(q);
-        let tangent = s.tangent(t);
-        (q - s.point(t)).length()
+        let (at, tangent) = s.closest(q);
+        (q - at).length()
             + TURN * 0.5 * (turn(x.before(i), tangent) + turn(x.after(i), tangent))
             + UNPAIRED
     }

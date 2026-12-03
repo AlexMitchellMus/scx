@@ -6,8 +6,11 @@
 //! section is a rational quadratic with a double knot at each vertex: a line is the quadratic
 //! of its ends and middle (unit weights), an arc is cut into equal arcs of at most a quarter
 //! turn, each the conic of its ends and the meeting point of their tangents, of weight the
-//! cosine of half its turn (The NURBS Book §7.5). Each piece starts where the one before
-//! ends, the last ending at the first's start, bit for bit.
+//! cosine of half its turn (The NURBS Book §7.5); an ellipse arc likewise, as the affine image
+//! of a circular arc. When a piece of any section is a cubic every section is of degree 3, a
+//! triple knot at each span's end: a cubic is itself, and lines and conic spans are raised
+//! (task PF19-a3). Each piece starts where the one before ends, the last ending at the
+//! first's start, bit for bit.
 
 use core::f64::consts::FRAC_PI_2;
 
@@ -17,10 +20,11 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 
 use super::error::LoftError;
+use super::free::Free;
 use super::section::{Piece, Placed};
 
 /// The sections as compatible curves: of degree 1 when every piece is a line, else the
-/// rational quadratics. Given an `apex`, the last section is then collapsed onto it (task
+/// rational quadratics, or cubics when a piece is a cubic. Given an `apex`, the last section is then collapsed onto it (task
 /// `CO32b`, the pin's `loft_to_point_through`): the last curve with every control point on the
 /// apex, its knots and weights kept, so a skin's row there is the point and each wall's
 /// rulings run straight to it where the skin is of degree 1 across.
@@ -31,9 +35,25 @@ pub(super) fn curves(
     let lines = placed
         .iter()
         .all(|p| p.pieces.iter().all(|q| matches!(q, Piece::Line { .. })));
+    let cubics = placed.iter().any(|p| {
+        p.pieces.iter().any(|q| {
+            matches!(
+                q,
+                Piece::Free {
+                    f: Free::Cubic { .. },
+                    ..
+                }
+            )
+        })
+    });
+    let degree = if cubics { 3 } else { 2 };
     let mut out = Vec::with_capacity(placed.len() + usize::from(apex.is_some()));
     for p in placed {
-        out.push(if lines { linear(p)? } else { conic(p)? });
+        out.push(if lines {
+            linear(p)?
+        } else {
+            rational(p, degree)?
+        });
     }
     if let (Some(a), Some(last)) = (apex, out.last()) {
         let points = vec![xyz(a); last.points().len()];
@@ -65,19 +85,33 @@ fn linear(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
     Ok(NurbsCurve::new(KnotVector::new(1, knots)?, points, None)?)
 }
 
-/// The section as a rational quadratic.
-fn conic(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
-    let mut knots = vec![0.0; 3];
-    let mut points: Vec<[f64; 3]> = Vec::new();
-    let mut weights: Vec<f64> = Vec::new();
+/// The section as a rational curve of `degree` 2 or 3 (3 when a piece of any section is a
+/// cubic): each piece's Bézier spans, a knot of multiplicity `degree` at each span's end.
+/// At degree 3 a line is its cubic of its ends and thirds, and a conic span `P0, P1, P2` of
+/// middle weight `w` is raised to `P0, (P0 + 2w P1) / (1 + 2w), (2w P1 + P2) / (1 + 2w), P2`
+/// of weights `1, (1 + 2w) / 3, (1 + 2w) / 3, 1` (The NURBS Book §5.5).
+fn rational(p: &Placed, degree: usize) -> Result<NurbsCurve<3>, LoftError> {
+    let mut b = Spans {
+        cubic: degree == 3,
+        knots: vec![0.0; degree + 1],
+        points: Vec::new(),
+        weights: Vec::new(),
+    };
     for (j, piece) in p.pieces.iter().enumerate() {
+        let next = p
+            .pieces
+            .get(j + 1)
+            .or_else(|| p.pieces.first())
+            .map_or_else(|| piece.end(), Piece::start);
         let j = j as f64;
         match *piece {
-            Piece::Line { a, b } => {
-                points.push(xyz(p.world(a)));
-                points.push(xyz(p.world(a + (b - a) * 0.5)));
-                weights.extend([1.0, 1.0]);
-                knots.extend([j + 1.0, j + 1.0]);
+            Piece::Line { a, b: end } => {
+                let d = end - a;
+                if b.cubic {
+                    b.polynomial(p, &[a, a + d / 3.0, a + d * (2.0 / 3.0)], j + 1.0);
+                } else {
+                    b.polynomial(p, &[a, a + d * 0.5], j + 1.0);
+                }
             }
             Piece::Arc {
                 c,
@@ -88,7 +122,7 @@ fn conic(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
                 ..
             } => {
                 // Equal arcs of at most a quarter turn, the count from the turn's size.
-                let m = (sweep.abs() / FRAC_PI_2 - 1e-9).ceil().max(1.0);
+                let m = quarters(sweep);
                 let step = sweep / m;
                 let half = step / 2.0;
                 let w = fmath::cos(half);
@@ -96,19 +130,68 @@ fn conic(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
                 for k in 0..count {
                     let t0 = from + step * k as f64;
                     let start = if k == 0 { a } else { at(c, r, t0) };
+                    // The span's end is needed only to raise it to degree 3.
+                    let end = if !b.cubic || k + 1 == count {
+                        next
+                    } else {
+                        at(c, r, t0 + step)
+                    };
                     let (s, co) = fmath::sin_cos(t0 + half);
                     let apex = Point2::new(c.x + r / w * co, c.y + r / w * s);
-                    points.push(xyz(p.world(start)));
-                    points.push(xyz(p.world(apex)));
-                    weights.extend([1.0, w]);
-                    let u = j + (k + 1) as f64 / m;
-                    let u = if k + 1 == count { j + 1.0 } else { u };
-                    knots.extend([u, u]);
+                    b.conic(p, [start, apex, end], w, span_end(j, k, m));
                 }
+            }
+            Piece::Free {
+                f:
+                    Free::Ellipse {
+                        c,
+                        u,
+                        v,
+                        from,
+                        sweep,
+                    },
+                a,
+                ..
+            } => {
+                // As an arc: the ellipse is the circle's affine image, weights and all.
+                let m = quarters(sweep);
+                let step = sweep / m;
+                let half = step / 2.0;
+                let w = fmath::cos(half);
+                let count = m as usize;
+                for k in 0..count {
+                    let t0 = from + step * k as f64;
+                    let start = if k == 0 {
+                        a
+                    } else {
+                        Free::ellipse_at(c, u, v, t0)
+                    };
+                    let end = if !b.cubic || k + 1 == count {
+                        next
+                    } else {
+                        Free::ellipse_at(c, u, v, t0 + step)
+                    };
+                    let (s, co) = fmath::sin_cos(t0 + half);
+                    let apex = c + (u * co + v * s) / w;
+                    b.conic(p, [start, apex, end], w, span_end(j, k, m));
+                }
+            }
+            Piece::Free {
+                f: Free::Cubic { p: [_, p1, p2, _] },
+                a,
+                ..
+            } => {
+                b.polynomial(p, &[a, p1, p2], j + 1.0);
             }
         }
     }
-    // The double knot at the end is the clamp's: one more.
+    // The end knot of multiplicity `degree` is the clamp's: one more.
+    let Spans {
+        mut knots,
+        mut points,
+        mut weights,
+        ..
+    } = b;
     knots.push(p.pieces.len() as f64);
     let first = points.first().copied();
     if let Some(first) = first {
@@ -116,10 +199,60 @@ fn conic(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
         weights.push(1.0);
     }
     Ok(NurbsCurve::new(
-        KnotVector::new(2, knots)?,
+        KnotVector::new(degree, knots)?,
         points,
         Some(weights),
     )?)
+}
+
+/// A section's spans as they are laid down: each span's control points but its last (the
+/// next span's first), their weights, and its end knot `degree` times.
+struct Spans {
+    cubic: bool,
+    knots: Vec<f64>,
+    points: Vec<[f64; 3]>,
+    weights: Vec<f64>,
+}
+
+impl Spans {
+    /// A polynomial span ending at knot `u`: its control points but the last, unit weights.
+    fn polynomial(&mut self, p: &Placed, q: &[Point2], u: f64) {
+        self.points.extend(q.iter().map(|&q| xyz(p.world(q))));
+        self.weights.extend(q.iter().map(|_| 1.0));
+        self.knots.extend(q.iter().map(|_| u));
+    }
+
+    /// The conic span `[start, apex, end]` of middle weight `w` ending at knot `u`, raised to
+    /// degree 3 when the section is.
+    fn conic(&mut self, p: &Placed, [start, apex, end]: [Point2; 3], w: f64, u: f64) {
+        if self.cubic {
+            let k = 1.0 + 2.0 * w;
+            let lean =
+                |q: Point2| Point2::new((q.x + 2.0 * w * apex.x) / k, (q.y + 2.0 * w * apex.y) / k);
+            self.points
+                .extend([start, lean(start), lean(end)].map(|q| xyz(p.world(q))));
+            self.weights.extend([1.0, k / 3.0, k / 3.0]);
+            self.knots.extend([u; 3]);
+        } else {
+            self.points.extend([start, apex].map(|q| xyz(p.world(q))));
+            self.weights.extend([1.0, w]);
+            self.knots.extend([u; 2]);
+        }
+    }
+}
+
+/// How many equal conic spans of at most a quarter turn an arc of `sweep` is cut into.
+fn quarters(sweep: f64) -> f64 {
+    (sweep.abs() / FRAC_PI_2 - 1e-9).ceil().max(1.0)
+}
+
+/// The knot ending span `k` of `m` of piece `j`.
+fn span_end(j: f64, k: usize, m: f64) -> f64 {
+    if k + 1 == m as usize {
+        j + 1.0
+    } else {
+        j + (k + 1) as f64 / m
+    }
 }
 
 fn at(c: Point2, r: f64, t: f64) -> Point2 {
