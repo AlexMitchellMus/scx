@@ -21,8 +21,10 @@
 //! segments, a ring. The body is laid out by [`scx_make::spline_body`] (the pin's one-face
 //! construction of a strip, PF110 #25235, is its fitted loops). The toes' curves and the
 //! rungs off a plane lie off their faces between the stations: they are recorded sampled to
-//! the fit, owed [`Owed::FootNet`]; the pin's proof of the toes, its certified nets and its
-//! enclosed sagitta bound are not ported.
+//! the fit, owed [`Owed::FootNet`]; the pin's certified nets and its enclosed sagitta bound
+//! are not ported. The toes are proved over each segment before its stations are solved
+//! (row `FB-b`, the [`proof`] module), and every station of the segment solves its feet from
+//! the proved pieces ([`Joint::piece_foot`]).
 //!
 //! The sagitta is read at 32 check stations ([`Joint::check_stations`]): each station's
 //! bound, the least of them, as the pin's `sagitta_fit` reads it. An arc is made only on
@@ -55,6 +57,10 @@ use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::section::{Crown, Legs};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
+mod proof;
+
+use proof::SegmentProof;
+
 const NEWTON_STEPS: usize = 40;
 /// The fit the crown net and the rungs are built to, mm (the pin's `WELD_FIT_TOLERANCE`):
 /// checked at samples, not proved.
@@ -88,6 +94,8 @@ struct Support<'a> {
 
 /// The joint read from the edge.
 struct Joint<'a> {
+    /// The joint's edge.
+    edge: EdgeId,
     curve: &'a Curve,
     lo: f64,
     hi: f64,
@@ -123,6 +131,9 @@ enum Miss {
     },
     /// The joint's point did not place on the surface, or its normal is not defined there.
     Stage,
+    /// Solved from a proved piece ([`Joint::piece_foot`]): no piece covers the station, or
+    /// the foot found is not the one the proof holds.
+    NotProved,
 }
 
 /// Newton's end.
@@ -312,6 +323,7 @@ pub(crate) fn bead_along(
     }
     breaks.push(hi);
     let joint = Joint {
+        edge: id,
         curve,
         lo,
         hi,
@@ -424,7 +436,8 @@ impl Joint<'_> {
     }
 
     /// Support `i`'s toe at the leg `z`, from the joint's direction into its face and then
-    /// from `near`'s toe: the toe, its parameters and the root's.
+    /// from `near`'s toe (its root's parameters and the toe's): the toe, its parameters and
+    /// the root's.
     #[allow(clippy::too_many_arguments)]
     fn foot(
         &self,
@@ -432,15 +445,14 @@ impl Joint<'_> {
         root: Point3,
         tangent: Vec3,
         z: f64,
-        near: Option<&Station>,
+        near: Option<(Point2, Point2)>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<(Point3, Point2, Point2), Miss>, BeadError> {
         let Some(s) = self.supports.get(i) else {
             return Ok(Err(Miss::Stage));
         };
-        let near_root = near.and_then(|n| n.root_uv.get(i).copied());
-        let near_foot = near.and_then(|n| n.uv.get(i).copied());
+        let (near_root, near_foot) = (near.map(|n| n.0), near.map(|n| n.1));
         let Some(root_uv) = dropped(s.surface, root, near_root, budget, cx)? else {
             return Ok(Err(Miss::Stage));
         };
@@ -482,12 +494,14 @@ impl Joint<'_> {
         Ok(Err(miss.unwrap_or(Miss::Stage)))
     }
 
-    /// The station at `t` with the legs `legs`, or the first side's miss.
+    /// The station at `t` with the legs `legs`, or the first side's miss; with `proof`, each
+    /// foot solved from its side's proved pieces ([`Joint::piece_foot`]).
     fn try_station(
         &self,
         t: f64,
         legs: [f64; 2],
         near: Option<&Station>,
+        proof: Option<&SegmentProof>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<Station, (usize, Miss)>, BeadError> {
@@ -503,7 +517,14 @@ impl Joint<'_> {
             root_uv: [Point2::new(0.0, 0.0); 2],
         };
         for (i, &z) in legs.iter().enumerate() {
-            match self.foot(i, root, tangent, z, near, budget, cx)? {
+            let near_root = near.and_then(|n| n.root_uv.get(i).copied());
+            let made = if let Some(pieces) = proof.and_then(|p| p.sides.get(i)) {
+                self.piece_foot(i, pieces, root, tangent, t, z, near_root, budget, cx)?
+            } else {
+                let near = near.and_then(|n| Some((*n.root_uv.get(i)?, *n.uv.get(i)?)));
+                self.foot(i, root, tangent, z, near, budget, cx)?
+            };
+            match made {
                 Ok((p, w, r)) => {
                     if let (Some(f), Some(u), Some(q)) =
                         (s.feet.get_mut(i), s.uv.get_mut(i), s.root_uv.get_mut(i))
@@ -523,10 +544,11 @@ impl Joint<'_> {
         t: f64,
         legs: [f64; 2],
         near: Option<&Station>,
+        proof: Option<&SegmentProof>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Station, BeadError> {
-        match self.try_station(t, legs, near, budget, cx)? {
+        match self.try_station(t, legs, near, proof, budget, cx)? {
             Ok(s) => Ok(s),
             Err((i, miss)) => Err(self.refusal(t, i, legs, miss)),
         }
@@ -552,6 +574,7 @@ impl Joint<'_> {
                 step,
                 tolerance,
             }),
+            (Miss::NotProved, _) => BeadError::Defect(BeadDefect::FootOffProof),
             _ => BeadError::Defect(BeadDefect::Station),
         }
     }
@@ -621,7 +644,7 @@ impl Joint<'_> {
         let mut near: Option<Station> = None;
         for t in self.check_stations() {
             cx.stop.check()?;
-            let s = self.station(t, legs, near.as_ref(), budget, cx)?;
+            let s = self.station(t, legs, near.as_ref(), None, budget, cx)?;
             for (i, sup) in self.supports.iter().enumerate() {
                 let (Some(&uv), Some(&at)) = (s.uv.get(i), s.feet.get(i)) else {
                     continue;
@@ -778,10 +801,11 @@ impl Joint<'_> {
         t: f64,
         sagitta: f64,
         near: Option<&Station>,
+        proof: &SegmentProof,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(Row, Station), BeadError> {
-        let s = self.station(t, self.legs(), near, budget, cx)?;
+        let s = self.station(t, self.legs(), near, Some(proof), budget, cx)?;
         let [a, b] = s.feet;
         if sagitta == 0.0 {
             return Ok((vec![[a.x, a.y, a.z, 1.0], [b.x, b.y, b.z, 1.0]], s));
@@ -792,16 +816,8 @@ impl Joint<'_> {
         Ok((arc.rows(), s))
     }
 
-    /// The crown's net over `[a, b]` and its two sides, the toes' curves: stations doubled
-    /// until the net holds to [`FIT`] at the midpoints.
-    fn segment(
-        &self,
-        a: f64,
-        b: f64,
-        sagitta: f64,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<(NurbsSurface<3>, [NurbsCurve<3>; 2]), BeadError> {
+    /// `a..b` split at the joint's breaks inside it, ends included.
+    fn segment_breaks(&self, a: f64, b: f64) -> Vec<f64> {
         let gap = 1e-9 * (b - a);
         let mut breaks = vec![a];
         breaks.extend(
@@ -811,6 +827,22 @@ impl Joint<'_> {
                 .filter(|&x| x > a + gap && x < b - gap),
         );
         breaks.push(b);
+        breaks
+    }
+
+    /// The crown's net over `[a, b]` and its two sides, the toes' curves: stations doubled
+    /// until the net holds to [`FIT`] at the midpoints, each solved from the segment's
+    /// proved feet `proof`.
+    fn segment(
+        &self,
+        a: f64,
+        b: f64,
+        sagitta: f64,
+        proof: &SegmentProof,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(NurbsSurface<3>, [NurbsCurve<3>; 2]), BeadError> {
+        let breaks = self.segment_breaks(a, b);
         let spans = breaks.len().saturating_sub(1).max(1);
         // at least four stations, the cubic's least
         let mut count = 3_usize.div_ceil(spans).max(1);
@@ -818,17 +850,12 @@ impl Joint<'_> {
         let mut made = 0;
         for _ in 0..REFINEMENTS {
             cx.stop.check()?;
-            let mut ts = Vec::with_capacity(spans * count + 1);
-            for pair in breaks.windows(2) {
-                let &[lo, hi] = pair else { continue };
-                ts.extend((0..count).map(|i| lo + (hi - lo) * i as f64 / count as f64));
-            }
-            ts.push(b);
+            let ts = spread(&breaks, count);
             made = ts.len();
             let mut rows = Vec::with_capacity(ts.len());
             let mut solved: Vec<Station> = Vec::with_capacity(ts.len());
             for &t in &ts {
-                let (row, s) = self.section_rows(t, sagitta, solved.last(), budget, cx)?;
+                let (row, s) = self.section_rows(t, sagitta, solved.last(), proof, budget, cx)?;
                 rows.push(row);
                 solved.push(s);
             }
@@ -838,7 +865,7 @@ impl Joint<'_> {
             for (j, pair) in ts.windows(2).enumerate() {
                 let &[lo, hi] = pair else { continue };
                 let u = 0.5 * (lo + hi);
-                let (row, _) = self.section_rows(u, sagitta, solved.get(j), budget, cx)?;
+                let (row, _) = self.section_rows(u, sagitta, solved.get(j), proof, budget, cx)?;
                 let point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
                 let (Some(first), Some(last)) = (row.first(), row.last()) else {
                     continue;
@@ -896,7 +923,7 @@ impl Joint<'_> {
             for k in 1..=count {
                 let share = k as f64 / count as f64;
                 let legs = self.legs().map(|z| z * share);
-                let s = self.station(t, legs, Some(full), budget, cx)?;
+                let s = self.station(t, legs, Some(full), None, budget, cx)?;
                 points.push(s.feet.get(i).copied().ok_or_else(|| net.clone())?);
             }
             let mut params = Vec::with_capacity(points.len());
@@ -949,15 +976,24 @@ impl Joint<'_> {
         // the distinct cuts: a ring's last is its first
         let distinct = if self.closed { pieces } else { pieces + 1 };
         let built = built()?;
+        // the feet proved over each segment first: every station is solved from them
+        let mut proofs = Vec::with_capacity(pieces);
+        for pair in cuts.windows(2) {
+            let &[a, b] = pair else { continue };
+            cx.stop.check()?;
+            proofs.push(self.prove_segment(a, b, budget, cx)?);
+        }
         let mut points: Vec<Point3> = Vec::with_capacity(3 * distinct);
         let mut edges: Vec<SplineEdge> = Vec::new();
         // per distinct cut: its station, and its rung and section edges' indices
         let mut stations: Vec<Station> = Vec::with_capacity(distinct);
         let mut cut_edges: Vec<[usize; 3]> = Vec::with_capacity(distinct);
         let mut near: Option<Station> = None;
-        for &t in cuts.iter().take(distinct) {
+        for (c, &t) in cuts.iter().take(distinct).enumerate() {
             cx.stop.check()?;
-            let s = self.station(t, self.legs(), near.as_ref(), budget, cx)?;
+            // a cut starts its segment; an open joint's last ends the last one
+            let proof = proofs.get(c.min(pieces - 1)).ok_or_else(net_defect)?;
+            let s = self.station(t, self.legs(), near.as_ref(), Some(proof), budget, cx)?;
             let base = points.len();
             points.extend([s.root, s.feet[0], s.feet[1]]);
             let mut rungs = [0_usize; 2];
@@ -996,7 +1032,8 @@ impl Joint<'_> {
             else {
                 return Err(net_defect());
             };
-            let (net, [foot1, foot2]) = self.segment(a, b, sagitta, budget, cx)?;
+            let proof = proofs.get(j).ok_or_else(net_defect)?;
+            let (net, [foot1, foot2]) = self.segment(a, b, sagitta, proof, budget, cx)?;
             let p = |cut: usize, k: usize| 3 * cut + k;
             let root = edges.len();
             edges.push(SplineEdge {
@@ -1139,6 +1176,17 @@ impl Joint<'_> {
             section: None,
         })
     }
+}
+
+/// The stations over `breaks`: each stretch split evenly into `count`, and the last break.
+fn spread(breaks: &[f64], count: usize) -> Vec<f64> {
+    let mut ts = Vec::with_capacity(breaks.len() * count + 1);
+    for pair in breaks.windows(2) {
+        let &[lo, hi] = pair else { continue };
+        ts.extend((0..count).map(|i| lo + (hi - lo) * i as f64 / count as f64));
+    }
+    ts.extend(breaks.last().copied());
+    ts
 }
 
 /// The station's section edge from toe 1 to toe 2: the chord, or the arc as an exact
