@@ -35,6 +35,7 @@ mod protect;
 mod quadric;
 
 use core::cmp::Reverse;
+use core::ops::ControlFlow;
 use std::collections::BinaryHeap;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
@@ -47,7 +48,7 @@ use crate::distance::{Aim, Proof, mesh_hausdorff};
 use crate::error::{Corner, MeshError, MeshRefusal};
 use crate::mesh::{TriMesh, TriangleId, VertexId};
 
-use guard::{Tri, conflicts};
+use guard::{Facet, Tri};
 use protect::{FaceNormal, protected, same_direction};
 use quadric::Quadric;
 
@@ -102,9 +103,9 @@ pub struct Reduced {
 /// Reduce `mesh` towards `target` by endpoint collapses under the guards of the module.
 /// `normals`, when given, holds each triangle's three corner normals.
 ///
-/// Charges `budget` one unit for each vertex taken from the queue and one for each exact
-/// pair test, and polls `stop` as often; [`Report::Deviation`]'s proof then runs on what is
-/// left. The result does not depend on the budget unless it runs out.
+/// Charges `budget` one unit for each vertex taken from the queue and one for each pair of
+/// triangles tested, and polls `stop` as often; [`Report::Deviation`]'s proof then runs on
+/// what is left. The result does not depend on the budget unless it runs out.
 ///
 /// # Errors
 ///
@@ -195,13 +196,23 @@ type Entry = Reverse<(u16, u64, u32)>;
 /// A candidate collapse's rank: cost bits, squared length bits, the kept vertex.
 type Rank = (u64, u64, u32);
 
-/// One changed triangle of a candidate collapse.
+/// A face of the star being collapsed, as it is or as a candidate changes it.
 #[derive(Debug, Clone, Copy)]
 struct Change {
     id: u32,
-    face: [u32; 3],
-    points: Tri,
+    facet: Facet,
     bounds: Extent3d,
+}
+
+/// A vertex's place in the link last loaded, if it is on it.
+#[derive(Debug, Clone, Copy, Default)]
+struct OnLink {
+    /// The load that put it there; on the loaded link when it is the last.
+    load: u64,
+    /// The candidate that last counted it as a common neighbour.
+    counted: u64,
+    /// The vertex after it round the link.
+    next: u32,
 }
 
 /// The mesh as reduction edits it.
@@ -209,6 +220,8 @@ struct Work<'a> {
     positions: &'a [Point3],
     origin: Point3,
     faces: Vec<Option<[u32; 3]>>,
+    /// Each face's normal.
+    face_normals: Vec<Option<FaceNormal>>,
     /// Each vertex's faces, in no order.
     incident: Vec<Vec<u32>>,
     /// Where each face's corner sits in its vertex's `incident` list.
@@ -226,13 +239,17 @@ struct Work<'a> {
     queued: Vec<Queued>,
     ticket: u64,
     remaining: usize,
-    /// The link of the vertex being collapsed: per face, the next and the last corner after
-    /// it, sorted by the next.
-    link: Vec<(u32, u32)>,
+    /// The link of the vertex being collapsed, in its faces' order.
+    link: Vec<u32>,
+    /// Each vertex's place in that link.
+    on_link: Vec<OnLink>,
+    /// The loads so far, and the candidates: the stamps of [`OnLink`].
+    loads: u64,
+    candidates: u64,
     /// The candidate collapse's changed triangles, in `incident` order.
     fan: Vec<Change>,
-    /// The candidate's common neighbours.
-    common: Vec<u32>,
+    /// The faces of the star being collapsed not yet found clear.
+    unclear: Vec<Change>,
 }
 
 /// Whether a collapse may go ahead, and the corner normal the merged corners take.
@@ -252,7 +269,11 @@ impl<'a> Work<'a> {
             .first()
             .copied()
             .unwrap_or(Point3::new(0.0, 0.0, 0.0));
-        let mut kept = protected(positions, &faces, normals);
+        let face_normals: Vec<Option<FaceNormal>> = faces
+            .iter()
+            .map(|f| corners(positions, *f).and_then(FaceNormal::of))
+            .collect();
+        let mut kept = protected(positions.len(), &faces, &face_normals, normals);
         let mut quadrics = vec![Quadric::default(); positions.len()];
         let mut incident: Vec<Vec<u32>> = vec![Vec::new(); positions.len()];
         let mut slot = Vec::with_capacity(faces.len());
@@ -296,6 +317,7 @@ impl<'a> Work<'a> {
             positions,
             origin,
             faces: faces.into_iter().map(Some).collect(),
+            face_normals,
             incident,
             slot,
             normals: normals.map(<[_]>::to_vec),
@@ -309,8 +331,11 @@ impl<'a> Work<'a> {
             ticket: 0,
             remaining: n,
             link: Vec::new(),
+            on_link: vec![OnLink::default(); positions.len()],
+            loads: 0,
+            candidates: 0,
             fan: Vec::new(),
-            common: Vec::new(),
+            unclear: Vec::new(),
         };
         for v in (0_u32..).take(positions.len()) {
             if work.kept.get(v as usize).copied().unwrap_or(true) || !work.load_interior(v) {
@@ -386,6 +411,8 @@ impl<'a> Work<'a> {
     /// (an interior vertex of the manifold).
     fn load_interior(&mut self, v: u32) -> bool {
         self.link.clear();
+        self.loads += 1;
+        let load = self.loads;
         let Some(ids) = self.incident.get(v as usize) else {
             return false;
         };
@@ -396,32 +423,31 @@ impl<'a> Work<'a> {
             let Some(f) = self.faces.get(id as usize).copied().flatten() else {
                 return false;
             };
-            match f {
-                [a, b, c] if a == v => self.link.push((b, c)),
-                [a, b, c] if b == v => self.link.push((c, a)),
-                [a, b, _] => self.link.push((a, b)),
+            let (from, next) = match f {
+                [a, b, c] if a == v => (b, c),
+                [a, b, c] if b == v => (c, a),
+                [a, b, _] => (a, b),
+            };
+            let Some(at) = self.on_link.get_mut(from as usize) else {
+                return false;
+            };
+            // Two faces leave `v` by one edge.
+            if at.load == load {
+                return false;
             }
+            at.load = load;
+            at.next = next;
+            self.link.push(from);
         }
-        self.link.sort_unstable();
-        if self
-            .link
-            .windows(2)
-            .any(|w| matches!(w, [x, y] if x.0 == y.0))
-        {
-            return false;
-        }
-        let Some(&(start, _)) = self.link.first() else {
+        let Some(&start) = self.link.first() else {
             return false;
         };
         let mut next = start;
         for step in 1..=self.link.len() {
-            let Ok(i) = self.link.binary_search_by_key(&next, |&(a, _)| a) else {
+            let Some(at) = self.on_link.get(next as usize).filter(|l| l.load == load) else {
                 return false;
             };
-            let Some(&(_, after)) = self.link.get(i) else {
-                return false;
-            };
-            next = after;
+            next = at.next;
             if next == start {
                 return step == self.link.len();
             }
@@ -431,9 +457,7 @@ impl<'a> Work<'a> {
 
     /// The ranks of collapsing `from` into each vertex of the loaded link.
     fn link_ranks(&self, from: u32) -> impl Iterator<Item = Rank> + '_ {
-        self.link
-            .iter()
-            .filter_map(move |&(to, _)| self.rank(from, to))
+        self.link.iter().filter_map(move |&to| self.rank(from, to))
     }
 
     fn rank(&self, from: u32, to: u32) -> Option<Rank> {
@@ -487,7 +511,8 @@ impl<'a> Work<'a> {
         stop: &Stop,
     ) -> Result<Option<Collapse>, MeshError> {
         // Topology: exactly the two neighbours across the edge in common.
-        self.common.clear();
+        self.candidates += 1;
+        let mut common = 0;
         for &id in self
             .incident
             .get(to as usize)
@@ -497,14 +522,17 @@ impl<'a> Work<'a> {
                 return Ok(None);
             };
             for v in f {
-                if v != to && v != from && self.link.binary_search_by_key(&v, |&(a, _)| a).is_ok() {
-                    self.common.push(v);
+                if let Some(at) = self.on_link.get_mut(v as usize)
+                    && at.load == self.loads
+                    && at.counted != self.candidates
+                    && v != to
+                {
+                    at.counted = self.candidates;
+                    common += 1;
                 }
             }
         }
-        self.common.sort_unstable();
-        self.common.dedup();
-        if self.common.len() != 2 {
+        if common != 2 {
             return Ok(None);
         }
         // Normals: each endpoint's corners point one way.
@@ -534,110 +562,125 @@ impl<'a> Work<'a> {
                 continue;
             }
             let face = f.map(|v| if v == from { to } else { v });
-            let (Some(old), Some(new)) =
-                (corners(self.positions, f), corners(self.positions, face))
-            else {
+            let Some(new) = corners(self.positions, face) else {
                 return Ok(None);
             };
-            let turned = FaceNormal::of(old)
-                .zip(FaceNormal::of(new))
-                .is_none_or(|(n, m)| !n.within(m, FOLD_COS));
+            let old = self.face_normals.get(id as usize).copied().flatten();
+            let normal = FaceNormal::of(new);
+            let turned = old.zip(normal).is_none_or(|(n, m)| !n.within(m, FOLD_COS));
             let Some(b) = bounds(new).filter(|_| !turned) else {
                 return Ok(None);
             };
             self.fan.push(Change {
                 id,
-                face,
-                points: new,
+                facet: Facet {
+                    ids: face,
+                    points: new,
+                    normal,
+                },
                 bounds: b,
             });
         }
         let Some(patch) = self.fan.iter().map(|c| c.bounds).reduce(Extent3d::union) else {
             return Ok(None);
         };
+        // No crossing erased: the star, once, against every other face.
+        if !self.clear_star(from, budget, stop)? {
+            return Ok(None);
+        }
         // Crossings: each changed triangle against every face outside `from`'s star.
-        let near = self.tree.overlapping_in(&patch, 0.0, &mut self.space);
-        for &other in near {
-            let Some(g) = u32::try_from(other)
-                .ok()
-                .and_then(|o| self.faces.get(o as usize).copied().flatten())
-            else {
-                continue;
-            };
-            if g.contains(&from) {
-                continue;
-            }
-            let Some(gp) = corners(self.positions, g) else {
-                return Ok(None);
-            };
-            let Some(gb) = bounds(gp) else {
-                return Ok(None);
-            };
-            for c in &self.fan {
-                if c.bounds.are_disjoint(&gb, 0.0) {
-                    continue;
-                }
-                stop.check()?;
-                budget.charge(1)?;
-                if conflicts(c.face, c.points, g, gp) {
-                    return Ok(None);
-                }
-            }
+        let mesh = Mesh {
+            positions: self.positions,
+            faces: &self.faces,
+            normals: &self.face_normals,
+        };
+        let crossed = self
+            .tree
+            .visit(&patch, 0.0, &mut self.space, |other, near| {
+                let Some(ids) = mesh.ids(other).filter(|ids| !ids.contains(&from)) else {
+                    return ControlFlow::Continue(());
+                };
+                against(&self.fan, near, || mesh.facet(other, ids), budget, stop)
+            });
+        if blocked(crossed)? {
+            return Ok(None);
         }
         for (i, c) in self.fan.iter().enumerate() {
             for d in self.fan.iter().take(i) {
-                if c.bounds.are_disjoint(&d.bounds, 0.0) {
-                    continue;
-                }
-                budget.charge(1)?;
-                if conflicts(c.face, c.points, d.face, d.points) {
+                if !c.bounds.are_disjoint(&d.bounds, 0.0)
+                    && blocked(pair(&c.facet, &d.facet, budget, stop))?
+                {
                     return Ok(None);
                 }
-            }
-        }
-        // No crossing erased: each face of the star, once, against every other face.
-        for i in 0..self.incident(from).len() {
-            let Some(&id) = self.incident(from).get(i) else {
-                return Ok(None);
-            };
-            if self.clear.get(id as usize).copied().unwrap_or(false) {
-                continue;
-            }
-            let Some(f) = self.face(id) else {
-                return Ok(None);
-            };
-            let Some(fp) = corners(self.positions, f) else {
-                return Ok(None);
-            };
-            let Some(fb) = bounds(fp) else {
-                return Ok(None);
-            };
-            let near = self.tree.overlapping_in(&fb, 0.0, &mut self.space);
-            for &other in near {
-                let Some(g) = u32::try_from(other)
-                    .ok()
-                    .filter(|&o| o != id)
-                    .and_then(|o| self.faces.get(o as usize).copied().flatten())
-                else {
-                    continue;
-                };
-                let Some(gp) = corners(self.positions, g) else {
-                    return Ok(None);
-                };
-                if bounds(gp).is_none_or(|gb| fb.are_disjoint(&gb, 0.0)) {
-                    continue;
-                }
-                stop.check()?;
-                budget.charge(1)?;
-                if conflicts(f, fp, g, gp) {
-                    return Ok(None);
-                }
-            }
-            if let Some(c) = self.clear.get_mut(id as usize) {
-                *c = true;
             }
         }
         Ok(Some(Collapse { normal }))
+    }
+
+    /// Whether the faces of `from`'s star cross nothing. Each is checked once: a face found
+    /// clear stays so.
+    fn clear_star(
+        &mut self,
+        from: u32,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, MeshError> {
+        let mesh = Mesh {
+            positions: self.positions,
+            faces: &self.faces,
+            normals: &self.face_normals,
+        };
+        self.unclear.clear();
+        for &id in self
+            .incident
+            .get(from as usize)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            if self.clear.get(id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some((facet, bounds)) = mesh
+                .ids(id as usize)
+                .and_then(|ids| mesh.facet(id as usize, ids))
+                .and_then(|f| Some((f, bounds(f.points)?)))
+            else {
+                return Ok(false);
+            };
+            self.unclear.push(Change { id, facet, bounds });
+        }
+        let Some(star) = self
+            .unclear
+            .iter()
+            .map(|c| c.bounds)
+            .reduce(Extent3d::union)
+        else {
+            return Ok(true);
+        };
+        let crossed = self.tree.visit(&star, 0.0, &mut self.space, |other, near| {
+            // A clear face crosses none of these either.
+            if self.clear.get(other).copied().unwrap_or(false) {
+                return ControlFlow::Continue(());
+            }
+            let Some(ids) = mesh.ids(other) else {
+                return ControlFlow::Continue(());
+            };
+            // Two faces of the star are one pair, tested from the lower.
+            let in_star = ids.contains(&from);
+            let others = self
+                .unclear
+                .iter()
+                .filter(|c| !in_star || (c.id as usize) < other);
+            against(others, near, || mesh.facet(other, ids), budget, stop)
+        });
+        if blocked(crossed)? {
+            return Ok(false);
+        }
+        for c in &self.unclear {
+            if let Some(clear) = self.clear.get_mut(c.id as usize) {
+                *clear = true;
+            }
+        }
+        Ok(true)
     }
 
     /// Removes face `id` from `v`'s list, at the slot of `id`'s corner `corner`.
@@ -721,7 +764,10 @@ impl<'a> Work<'a> {
                     *c = n;
                 }
                 if let Some(slot) = self.faces.get_mut(id as usize) {
-                    *slot = Some(change.face);
+                    *slot = Some(change.facet.ids);
+                }
+                if let Some(slot) = self.face_normals.get_mut(id as usize) {
+                    *slot = change.facet.normal;
                 }
                 if !self.tree.refit(id as usize, change.bounds) {
                     return Err(MeshError::Refused(MeshRefusal::NotFinite {
@@ -785,6 +831,85 @@ impl<'a> Work<'a> {
             }
         }
         Ok((TriMesh::checked(positions, triangles)?, normals))
+    }
+}
+
+/// The live faces as the guards read them.
+#[derive(Clone, Copy)]
+struct Mesh<'a> {
+    positions: &'a [Point3],
+    faces: &'a [Option<[u32; 3]>],
+    normals: &'a [Option<FaceNormal>],
+}
+
+impl Mesh<'_> {
+    /// The corners of face `id`, unless it is gone.
+    fn ids(&self, id: usize) -> Option<[u32; 3]> {
+        self.faces.get(id).copied().flatten()
+    }
+
+    /// Face `id`, whose corners are `ids`.
+    fn facet(&self, id: usize, ids: [u32; 3]) -> Option<Facet> {
+        Some(Facet {
+            ids,
+            points: corners(self.positions, ids)?,
+            normal: self.normals.get(id).copied().flatten(),
+        })
+    }
+}
+
+/// Why a search for crossings ended early.
+enum Halt {
+    /// A pair conflicts.
+    Conflict,
+    /// The caller's budget or stop flag.
+    Error(MeshError),
+}
+
+/// Tests the changes whose boxes meet `near` against the face in that box, which `face`
+/// loads when the first one does.
+fn against<'a>(
+    changes: impl IntoIterator<Item = &'a Change>,
+    near: &Extent3d,
+    face: impl Fn() -> Option<Facet>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> ControlFlow<Halt> {
+    let mut loaded = None;
+    for c in changes {
+        if c.bounds.are_disjoint(near, 0.0) {
+            continue;
+        }
+        if loaded.is_none() {
+            loaded = face();
+        }
+        if let Some(g) = &loaded {
+            pair(&c.facet, g, budget, stop)?;
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// Tests one pair of triangles: charged, and broken off at a conflict.
+fn pair(a: &Facet, b: &Facet, budget: &mut Budget, stop: &Stop) -> ControlFlow<Halt> {
+    if let Err(e) = stop.check() {
+        return ControlFlow::Break(Halt::Error(e.into()));
+    }
+    if let Err(e) = budget.charge(1) {
+        return ControlFlow::Break(Halt::Error(e.into()));
+    }
+    if a.conflicts(b) {
+        return ControlFlow::Break(Halt::Conflict);
+    }
+    ControlFlow::Continue(())
+}
+
+/// Whether a search ended at a conflict.
+fn blocked(search: ControlFlow<Halt>) -> Result<bool, MeshError> {
+    match search {
+        ControlFlow::Continue(()) => Ok(false),
+        ControlFlow::Break(Halt::Conflict) => Ok(true),
+        ControlFlow::Break(Halt::Error(e)) => Err(e),
     }
 }
 

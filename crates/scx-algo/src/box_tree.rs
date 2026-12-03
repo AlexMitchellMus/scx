@@ -13,14 +13,17 @@
 //! placed, and add nothing to a union.
 //!
 //! The answer is a sorted `Vec` of item indices, or for [`BoxTree::overlapping_in`] a
-//! sorted slice held in a caller's [`Overlaps`], reused across queries. It does not depend
-//! on the tree's shape, and the shape depends only on the boxes and their order. The build splits each node at
-//! the median of its items' centres, on the axis where the centres spread most, with ties
-//! broken by item index. The median is found by selection, not a full sort: the key is a
-//! strict total order, so the halves hold the same items either way. A half that becomes a
-//! leaf is sorted, and so is a half whose union has a zero bound its items hold with both
+//! sorted slice held in a caller's [`Overlaps`], reused across queries. [`BoxTree::visit`]
+//! hands the same items to a caller one by one, in the tree's order, and stops when told to.
+//! An answer does not depend on the tree's shape, and the shape depends only on the boxes
+//! and their order. The build splits each node at the median of its items' centres, on the
+//! axis where the centres spread most, with ties broken by item index. The median is found
+//! by selection, not a full sort: the key is a strict total order, so the halves hold the
+//! same items either way. A half that becomes a leaf is sorted, and so is a half whose union has a zero bound its items hold with both
 //! signs (the one case where the union's bits depend on the order), so the tree is the one a
 //! full sort per node builds, bit for bit.
+
+use core::ops::ControlFlow;
 
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -400,7 +403,8 @@ impl<B: Bounds> BoxTree<B> {
     /// Replaces item `item`'s box by `b`, keeping the tree's shape: its leaf's box and every
     /// ancestor's are taken again, so the contract holds for the new boxes (an answer is
     /// exact; only the work to find it depends on how far boxes moved from where the tree
-    /// was built). O(depth) a refit, after one O(n) pass on the first.
+    /// was built). It stops at the first ancestor whose box does not change, as no box above
+    /// it can: at most O(depth) a refit, after one O(n) pass on the first.
     ///
     /// Returns `false`, changing nothing, when `item` is not an item or `b` has a NaN bound
     /// (which no extent holds; a union cannot hold it).
@@ -429,6 +433,12 @@ impl<B: Bounds> BoxTree<B> {
                 None => union_of(&self.boxes, self.order.get(n.start..n.end).unwrap_or(&[])),
             };
             if let (Some(bounds), Some(n)) = (bounds, self.nodes.get_mut(k)) {
+                if B::AXES
+                    .iter()
+                    .all(|&a| n.bounds.lo(a) == bounds.lo(a) && n.bounds.hi(a) == bounds.hi(a))
+                {
+                    break;
+                }
                 n.bounds = bounds;
             }
             k = links.parent.get(k).copied().unwrap_or(NONE);
@@ -528,10 +538,6 @@ impl<B: Bounds> BoxTree<B> {
         self.order.get(n.start..n.end).unwrap_or(&[])
     }
 
-    fn meets(&self, i: usize, q: &B, tol: f64) -> bool {
-        self.boxes.get(i).is_some_and(|b| !b.are_disjoint(q, tol))
-    }
-
     /// `a` is not disjoint from item `j`'s box (`a` tested against it).
     fn met_by(&self, j: usize, a: &B, tol: f64) -> bool {
         self.boxes.get(j).is_some_and(|b| !a.are_disjoint(b, tol))
@@ -556,28 +562,66 @@ impl<B: Bounds> BoxTree<B> {
     /// The query: `space.found` cleared and filled with the answer, ascending.
     fn walk(&self, q: &B, tol: f64, space: &mut Overlaps) {
         let Overlaps { stack, found } = space;
-        stack.clear();
         found.clear();
-        if !self.nodes.is_empty() {
-            stack.push(0);
-        }
-        while let Some(k) = stack.pop() {
-            let Some(n) = self.nodes.get(k) else {
-                continue;
-            };
-            if n.bounds.are_disjoint(q, tol) {
-                continue;
-            }
-            match n.children {
-                Some((a, b)) => {
-                    stack.push(b);
-                    stack.push(a);
-                }
-                None => found.extend(self.items(n).iter().filter(|&&i| self.meets(i, q, tol))),
-            }
-        }
-        found.extend(self.unplaced.iter().filter(|&&i| self.meets(i, q, tol)));
+        let _: ControlFlow<()> = self.descend(q, tol, stack, |i, _| {
+            found.push(i);
+            ControlFlow::Continue(())
+        });
         found.sort_unstable();
+    }
+
+    /// Calls `visit` with each item whose box is not disjoint from `q` within `tol`, and
+    /// that box, until it breaks; returns its break. The items are
+    /// [`overlapping`](Self::overlapping)'s, in an order that depends only on the boxes the
+    /// tree was built over: for a question whose answer does not depend on the order, asked
+    /// without collecting and sorting the items.
+    pub fn visit<T>(
+        &self,
+        q: &B,
+        tol: f64,
+        space: &mut Overlaps,
+        visit: impl FnMut(usize, &B) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        self.descend(q, tol, &mut space.stack, visit)
+    }
+
+    /// The one descent behind every query of a box.
+    fn descend<T>(
+        &self,
+        q: &B,
+        tol: f64,
+        stack: &mut Vec<usize>,
+        mut visit: impl FnMut(usize, &B) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        let mut offer = |i: usize| match self.boxes.get(i) {
+            Some(b) if !b.are_disjoint(q, tol) => visit(i, b),
+            _ => ControlFlow::Continue(()),
+        };
+        let met = |k: usize| self.nodes.get(k).filter(|n| !n.bounds.are_disjoint(q, tol));
+        stack.clear();
+        let mut at = met(0);
+        // `at` is a node whose box meets the query, the stack the second children still to
+        // test: a first child is gone into without passing through it.
+        while let Some(n) = at {
+            at = if let Some((a, b)) = n.children {
+                let first = met(a);
+                if first.is_some() {
+                    stack.push(b);
+                    first
+                } else {
+                    met(b)
+                }
+            } else {
+                self.items(n).iter().try_for_each(|&i| offer(i))?;
+                None
+            };
+            while at.is_none()
+                && let Some(k) = stack.pop()
+            {
+                at = met(k);
+            }
+        }
+        self.unplaced.iter().try_for_each(|&i| offer(i))
     }
 
     /// The pairs `(i, j)` of an item of `self` and an item of `other` whose boxes are not
@@ -985,6 +1029,29 @@ mod tests {
                 for q in &queries {
                     let want = brute(&boxes, q, 0.0);
                     assert_eq!(tree.overlapping_in(q, 0.0, &mut space), want.as_slice());
+                    let mut seen = Vec::new();
+                    let end: ControlFlow<()> = tree.visit(q, 0.0, &mut space, |i, b| {
+                        assert_eq!(*b, boxes[i]);
+                        seen.push(i);
+                        ControlFlow::Continue(())
+                    });
+                    assert_eq!(end, ControlFlow::Continue(()));
+                    // A break ends the visit at the item it was given for.
+                    let mut calls = 0;
+                    let first = tree.visit(q, 0.0, &mut space, |i, _| {
+                        calls += 1;
+                        ControlFlow::Break(i)
+                    });
+                    assert_eq!(first.break_value(), seen.first().copied());
+                    assert_eq!(calls, seen.len().min(1));
+                    seen.sort_unstable();
+                    assert_eq!(seen, want);
+                }
+                // Every node's box is the union of its items', so none is left too large or
+                // too small by a refit that stopped early.
+                for node in &tree.nodes {
+                    let union = union_of(&tree.boxes, tree.items(node)).unwrap();
+                    assert_eq!(node.bounds, union, "n {n} round {round}");
                 }
                 let selfp: Vec<_> = brute_pairs(&boxes, &boxes, 0.0)
                     .into_iter()

@@ -86,7 +86,6 @@ pub fn levels(
         }));
     }
     let mut out: Vec<Level> = Vec::new();
-    let mut from: Option<TriMesh> = None;
     let mut previous = count;
     let mut bound = Length::ZERO;
     for &target in targets {
@@ -94,7 +93,7 @@ pub fn levels(
             continue;
         }
         let reduced = reduce(
-            from.as_ref().unwrap_or(mesh),
+            out.last().map_or(mesh, |level| &level.mesh),
             None,
             Target::Triangles(target),
             Report::Nothing,
@@ -117,7 +116,6 @@ pub fn levels(
                 Proof::Exceeds { .. } | Proof::Unproven { .. } => None,
             },
         };
-        from = Some(reduced.clone());
         out.push(Level {
             mesh: reduced,
             deviation,
