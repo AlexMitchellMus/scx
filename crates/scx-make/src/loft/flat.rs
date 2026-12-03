@@ -121,7 +121,7 @@ fn corners(p: &Placed) -> Option<Vec<Point3>> {
         .iter()
         .map(|q| match *q {
             Piece::Line { a, .. } => Some(p.world(a)),
-            Piece::Arc { .. } => None,
+            Piece::Arc { .. } | Piece::Free { .. } => None,
         })
         .collect()
 }

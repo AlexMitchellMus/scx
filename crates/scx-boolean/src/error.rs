@@ -662,9 +662,13 @@ impl fmt::Display for BooleanError {
                 }
             },
             Self::Unsupported(BooleanUnsupported::Cut(c)) => match c {
-                CutUnsupported::Surface(face) => write!(f, "{face} is not a plane"),
-                CutUnsupported::Curve(i) => {
-                    write!(f, "curve {i} is neither a line nor a circle")
+                CutUnsupported::Surface(face) => write!(f, "{face} is procedural"),
+                CutUnsupported::Curve(i) => write!(f, "curve {i} is not read on this face"),
+                CutUnsupported::Pcurve(i) => {
+                    write!(f, "curve {i} has no pcurve in one piece on the face")
+                }
+                CutUnsupported::Undecided(i) => {
+                    write!(f, "where curve {i} meets the face is not decided")
                 }
                 CutUnsupported::Touching([i, j]) => {
                     write!(f, "circles {i} and {j} touch on the face, which is not traced yet")
