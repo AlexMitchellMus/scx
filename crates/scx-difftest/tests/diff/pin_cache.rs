@@ -203,7 +203,9 @@ impl Pins {
     ) -> T {
         let path = &self.path;
         let redo = if self.retired {
-            format!("it is retired at {RETIRED_AT} and cannot be regenerated; keep the case's inputs")
+            format!(
+                "it is retired at {RETIRED_AT} and cannot be regenerated; keep the case's inputs"
+            )
         } else {
             format!("regenerate it with `{}`", regen(&self.name))
         };

@@ -176,7 +176,6 @@ fn dec_counts(d: &mut Dec<'_>) -> Result<Counts, String> {
     Ok((n(d)?, n(d)?, n(d)?, d.f()?))
 }
 
-
 #[test]
 fn t_cell_grid() {
     let res = Resolution::new(Length::from_mm(1e-7)).expect("resolution");

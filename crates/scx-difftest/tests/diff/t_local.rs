@@ -535,7 +535,9 @@ fn cases() -> Vec<Case> {
             wants: vec![both("volume", a * b * c + 2.0 / 3.0 * a * b * 4.0)],
             kind: Kind::Solid,
             scx: scx_dome_top,
-            pin: Err("the pin's dome is the app's since the restructure (#25327), not in solidcore-ops"),
+            pin: Err(
+                "the pin's dome is the app's since the restructure (#25327), not in solidcore-ops",
+            ),
         },
         Case {
             name: "delete-boss",
