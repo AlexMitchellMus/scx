@@ -30,7 +30,7 @@ Settled 12-03:
 | # | Task | Kind | Size | Queue |
 |---|---|---|---|---|
 | N1 | Booleans read NURBS and procedural faces wherever the operands meet (`BooleanUnsupported::Nurbs`) | Parity: solidcore does these | Large, Opus | Already port work (boolean and ssi areas). Rank it within the boolean area by the refused-as-NURBS count. |
-| N2 | Tessellator: the three remaining refusals: a NURBS edge whose speed may vanish; a pole whose turn is unproved under an angle bound; a C0 crease crossed between samples | Fix row | Small to medium | PF515 |
+| N2 | Tessellator: the three remaining refusals: a NURBS edge whose speed may vanish; a pole whose turn is unproved under an angle bound; a C0 crease crossed between samples | Fix row | Built (12-03), see 88 PF515 as built | PF515 |
 | N3 | Every maker takes `Cx` (stop flag and work budget): `extrude`, `revolve`, `sweep`, `scx_taper::extrude`, the primitives, and any other maker that takes only `&Document` | Idiom: one signature per op | Medium, mechanical, Sonnet | PF516 |
 | N4a | One `Featured`: it is defined four times (scx-prismatic, scx-gears, scx-plastic, scx-surfacing), and the prismatic copy already differs. Move it to scx-check beside `Proved`; the family crates re-export it. | One implementation per behaviour | Small, Sonnet | PF517 |
 | N4b | One trait, `Outcome`, in scx-brep: `body() -> &Brep`, `changes() -> Changes` (for `Made`, "everything is new"), `into_body()`. Implemented by `Done`, `Made`, `Featured`, `Blended`, `Sides`, `Removal` and the other result wrappers. Each family keeps its typed records. | API | Short design pass, then mechanical | PF518 |
@@ -50,6 +50,8 @@ A single struct for every result would break two rulings:
 
 A trait gives an app one adapter and keeps the types honest. N3 and N4 should land before any app
 switches: both get harder as the API grows.
+
+N2 is built: see research 88, "PF515 as built (12-03)".
 
 N4a is built: see research 88, "PF517 as built (12-03)".
 

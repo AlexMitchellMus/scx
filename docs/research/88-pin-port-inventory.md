@@ -9404,3 +9404,45 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 **Callers.** Where the caller has a `Cx` it passes it. Callers that hold only a document, a budget and a stop (scx-blend `fill`/`mixed`, scx-repair `patch`) build one with `PlainCx::with_budget(budget.remaining()).cx_stopping(&doc, stop)`; they read the work back through `PlainCx::metered` / `Cx::metered` (the loft and patch makers note it in the scratch), so work counts are unchanged. Giving those ops a `Cx` is the follow-up. `PlainCx` (scx-brep `op`) is the owned pieces for a caller with none, and `Cx::under` is a context under other settings. Tests and benches use `PlainCx::new().cx(&doc)`.
 
 **Cost.** Test binaries of the 21 touched crates (294 binaries), `instructions:u`, one P-core each, main vs branch: total 14965.43G vs 14965.53G (+0.001%); every crate within 0.01%, including scx-make 1254.27G vs 1254.24G and scx-taper `general` 1150.72G vs 1150.75G. Refused cases cost the same (a stop poll is one atomic load). No difftest group calls these makers differently. Checks: fmt; clippy --workspace and with scx-difftest, `-D warnings`, clean; nextest 2435 on the touched crates (one failure, the G2 work count, fixed by the metering above, then scx-blend/repair/paths/surfacing/make 1114 passed); `xtask lint` passes.
+
+## PF515 as built (12-03)
+
+Builder PF515, branch `pf515`. NodeCraft N2 (research 90): the three tessellator refusals left by PT-tess2. Beyond the pin: the pin samples these cases and relaxes its angle, so it has no proved equivalent; truth decides.
+
+**Built.**
+- *A NURBS edge whose speed vanishes at a clamped end* (`edge.rs`). Where the end's first two control points are equal, `C'(t0) = 0` exactly (rational too), so `C'(t) = (t - t0) m(t)`, `m` a mean of `C''` over `[t0, t]`, inside the `C''` box `jet_over` already encloses. Where that box clears the origin every tangent lies within `asin(ρ/|c|)` of its centre `c` (`ρ` its half-diagonal), so the turn is at most `2 asin(ρ/|c|)` (`fan`, outward rounded). `Bound` carries that `turn`; joined pieces add turns while one side has a speed bound, and two speedless pieces joined have no turn bound (they could meet at a cusp). No new enclosure. An interior cusp, or an end where `C''` vanishes too, is still refused `NoBound`.
+- *A C0 crease crossed between samples* (`grid.rs`). `crease_params` isolates each crossing of a C0 knot line by interval root isolation (`crossings`): a piece whose enclosure clears the line, or stays within `SNAP` of it, has none of its own (neighbouring ones are one stretch, crossed once where the curve leaves it on the other side, as at an inflection on the line); a piece whose derivative across the line clears zero is monotone and is decided by its end enclosures and bisection; any other piece is halved, up to 20 times. A piece still undecided refuses the face (`FaceKind`) in `sample_edge_for`, before any of it is meshed. This replaces 64 even steps, which missed two crossings inside one step. A crease not kept as edges now refuses under the chord alone too (both bounds are unproved across C0); `Grid::angled` went.
+- *A pole whose turn was unproved* (`grid.rs`). Every corpus case was a clamped NURBS side that is a pole to rounding only (the fillets' collapsed ends, rows 3.5e-15 to 7e-15 across), so `poles_of`'s exact test missed it and `pole_turn` never ran. Under an angle bound, `snap_poles` takes a side that `NurbsSurface::boundary_collapsed` certifies within the zone (the pin's poles take a reach too, `mesher/poles.rs`), moves its control points onto its first, and adds the zone to `delta`: with positive weights each surface point is the same convex combination before and after, so the surface moves at most the zone. Every bound then reads that owned net (`Grid::snapped`, also in `Grid::bound`), so `pole_turn` proves the turn. The angle bound holds for the surface within the zone of the face's, as every bound here holds for the stored entity to its resolution; the chord bound keeps the move in `2 delta`.
+
+**Idiom.** No Owed; every decision certified. One pole test (`poles_of`), one side walk (`sides`), one collapse test (scx-nurbs-surface's).
+
+**Moved** (t_fillets corpus, 538 spec runs compared by case, main's tessellator beside this one): two lines differ, both display spec, both now meshed whole. `22186-free-caps-on-a-through-opening` 0: 4 `face_kind` faces (0, 14, 17, 18). `22186-inside-round-in-a-hexagonal-socket` 0: 8 (1, 5, 9, 16, 19, 25, 29, 34). No face that meshed is refused. Speed and crease refusals are 0 before and after (the corpus has none; the tests below exercise them).
+
+**A twin point, found on the way.** `report-drafted-peg-front-round-r2` 3, face 8, chord spec, meshed on main and was refused `duplicate` by an earlier tip of this branch, every run. Its crease ends at a vertex at `v = 1 + 2^-52`, and `constrain` also cut the crease at the cells' last line `v = 1`: two points one rounding apart, so triangles with one centroid, added twice. Main has the same cut and was spared by an extra edge sample 4e-8 from the vertex. A cut within `SNAP` of a crease stretch's end is now that end. (Its display spec is refused `duplicate` on main and still is: centroids piling up along an edge 1e-12 from the crease.)
+
+**Tests.** No pin PR (beyond the pin); truth tests added:
+- `edge.rs`: `a_stationary_nurbs_end_bounds_the_chord_and_a_turn` (replaces `..._but_not_a_turn`: a cubic still at its start, and mirrored at its end, meshes under angles 0.5, 0.2, 0.05, every segment's sampled tangent turn within the angle and the chord held); `a_nurbs_cusp_has_no_turning_bound` (an interior cusp, and `P0 = P1 = P2`, still refused).
+- `grid.rs`: `two_crossings_inside_one_even_step_are_both_found`, `a_line_crosses_once_and_one_along_the_crease_never`, `a_touch_within_the_snap_is_no_crossing`, `an_inflection_on_the_crease_is_one_crossing`, `a_crossing_within_the_snap_of_an_end_is_the_end`, `a_cut_a_rounding_from_a_creases_end_is_that_end` (fails without the twin-point fix).
+- `tests/nurbs.rs`: `an_angle_bound_holds_at_the_poles_of_a_nurbs_sphere` now also runs the sphere with its pole rows spread 5e-15 (refused `FaceKind` without `snap_poles`): oracle-clean, chord held, every side's true normals within the angle, corner normals within 1e-9 of the sphere's.
+
+**Cost.** `instructions:u`, one pinned core, `RAYON_NUM_THREADS=1`; base is main `fc0691ab2`'s scx-tess in the same tree.
+
+| Binary or group | Base | Branch | Change |
+|---|---|---|---|
+| difftest `t_mesh` | 109,661,206,838 | 109,660,660,300 | 0.000% |
+| difftest `t_slice::` | 202,982,732,038 | 202,989,550,203 | +0.003% |
+| `curved` | 44,881,302,596 | 44,893,249,419 | +0.027% |
+| `face` | 487,017,384 | 489,568,565 | +0.52% |
+| `nurbs`, the sphere test skipped | 36,855,998,629 | 36,857,079,440 | +0.003% |
+| `nurbs`, sphere test (exact; branch adds the spread sphere) | 36,115,748,887 | 72,246,519,891 | spread case 36.13G, 1.00x the exact pole's |
+| `plan` | 1,989,261,308 | 1,988,700,656 | -0.03% |
+| `shape` | 6,506,393,728 | 6,508,656,659 | +0.03% |
+| `size_field`, `truth`, `wire` | | | within 0.005% |
+| `scx_tess` (unit), tests outside `grid` and the still ends | 308,173,162 | 308,327,920 | +0.05% |
+| `scx_tess` (unit), all | 309,543,217 | 354,370,224 | the new tests, 45M |
+
+No refused case costs more: a speedless or uncrossable case is refused where it was, after the same enclosures; the crease isolation is cheaper than 64 steps on a piece that clears the line. Built cases have no pin equivalent (the pin samples and relaxes the angle); the near-pole sphere costs the same as the exact-pole sphere.
+
+**Deferred.** PF630: a procedural face's near-pole side (7 display `face_kind` in t_fillets: a degree (3,2) net, its `u` row 5.3e-15 across), the net's `delta` already nonzero there, so snapping needs the procedural net's own bound. PF631: the 10 procedural display faces refused at `MAX_CELLS` (`cells`).
+
+**Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest scx-tess 99 pass; difftest `t_mesh` 1 pass, `t_slice` 2 pass; xtask lint; pin-ledger `--check` (the 7 `mesher::poles` rows now also name `snap_poles`).
