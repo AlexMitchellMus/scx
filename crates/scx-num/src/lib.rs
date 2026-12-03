@@ -25,6 +25,7 @@
 //! certify `2^-42`), and that
 //! [`predicates::orient3d`] and [`predicates::orient3d_exact`] are new.
 
+pub mod banded;
 pub mod budget;
 pub mod cert;
 pub mod certified;

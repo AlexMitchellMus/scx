@@ -72,7 +72,9 @@ use scx_surface::{
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::replace::{ReplaceRefusal, Trace, Work, absent, is_analytic, loops_hold, replace_open};
+use crate::replace::{
+    Known, ReplaceRefusal, Trace, Work, absent, is_analytic, loops_hold, replace_open,
+};
 use crate::roof::roof_draft;
 
 /// The largest `|n . p|` of a planar face that holds the pull.
@@ -312,7 +314,7 @@ pub fn draft_faces(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
-    let (replaced, touched) = match replace_open(body, &with, None, cx) {
+    let (replaced, touched) = match replace_open(body, &with, Known::default(), cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
         Err(
             e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
@@ -540,6 +542,7 @@ fn break_through(
         stop: cx.stop,
         calls: 0,
         carry: None,
+        given: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),

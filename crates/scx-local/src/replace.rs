@@ -35,6 +35,13 @@
 //! all of whose faces it moves is the old point under the map, with no intersection. A body
 //! moved whole is the moved body to the bit, and a blend moved with its tangent sides keeps
 //! its tangent edges without meeting them again.
+//!
+//! **Given edges (row `PF81`).** [`replace_faces_given`] takes the new curves of some changed
+//! edges from its caller, who has put each on both its faces' new surfaces (an offset's smooth
+//! edge: the edge moved along the normal its two faces share, as the pin's tangent sectors
+//! are extended, not met). Such an edge is not met again, and its curve is a vertex's
+//! candidate as a carried one is. Two surfaces tangent along an edge have no transverse
+//! section there, and a trace of them never closes.
 //! 4. Every edge of a moved vertex gets its interval between its new ends, its curve turned
 //!    to run as the old one did (where the turn is square to the old direction, as along a
 //!    tangent meet, by the arc nearer the old edge's middle); a closed edge takes a full turn.
@@ -237,7 +244,32 @@ pub fn replace_faces(
 ) -> Result<Done<Replaced>, LocalError> {
     // No loop check here: a caller such as offset meets faces through crossing loops and
     // judges the result itself; the edit stages check ([`replace_carrying`], draft).
-    replace_open(body, with, None, cx).map(|(done, _)| done)
+    replace_open(body, with, Known::default(), cx).map(|(done, _)| done)
+}
+
+/// [`replace_faces`], with the new curve of each edge of `given` taken as it is instead of
+/// met again (module docs, row `PF81`). Each curve must run as its old edge did and lie on
+/// both its faces' new surfaces; an edge the replacement does not change ignores its entry.
+///
+/// # Errors
+///
+/// As [`replace_faces`].
+pub fn replace_faces_given(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    let known = Known { carry: None, given };
+    replace_open(body, with, known, cx).map(|(done, _)| done)
+}
+
+/// What the caller knows of the new geometry: the rigid carry ([`Carry`]) and the given
+/// edges ([`replace_faces_given`]).
+#[derive(Default)]
+pub(crate) struct Known {
+    pub(crate) carry: Option<Carry>,
+    pub(crate) given: BTreeMap<EdgeId, Curve>,
 }
 
 /// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
@@ -260,7 +292,11 @@ pub(crate) fn replace_carrying(
     carry: Option<Carry>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    let (done, touched) = replace_open(body, with, carry, cx)?;
+    let known = Known {
+        carry,
+        given: BTreeMap::new(),
+    };
+    let (done, touched) = replace_open(body, with, known, cx)?;
     loops_hold(&done.body, &touched)?;
     Ok(done)
 }
@@ -272,7 +308,7 @@ pub(crate) fn replace_carrying(
 pub(crate) fn replace_open(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    carry: Option<Carry>,
+    known: Known,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let replaced: BTreeSet<FaceId> = with
@@ -281,12 +317,12 @@ pub(crate) fn replace_open(
         .map(|(f, _)| *f)
         .collect();
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
-        return replace_core(body, with, carry, cx);
+        return replace_core(body, with, known, cx);
     }
     match crate::seams::clear(body, &replaced, cx) {
-        None => replace_core(body, with, carry, cx),
+        None => replace_core(body, with, known, cx),
         Some(cleared) => {
-            let (done, touched) = replace_core(&cleared.body, with, carry, cx)?;
+            let (done, touched) = replace_core(&cleared.body, with, known, cx)?;
             Ok((crate::seams::back(cleared, done, cx), touched))
         }
     }
@@ -296,7 +332,7 @@ pub(crate) fn replace_open(
 fn replace_core(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    carry: Option<Carry>,
+    Known { carry, given }: Known,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let res = cx.doc.resolution();
@@ -314,6 +350,7 @@ fn replace_core(
         stop: cx.stop,
         calls: 0,
         carry,
+        given,
         wide: BTreeMap::new(),
         no_wide: false,
         feet: Feet::default(),
@@ -601,6 +638,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) calls: u64,
     /// The faces moved by one rigid map, if any.
     pub(crate) carry: Option<Carry>,
+    /// The new curves the caller gives ([`replace_faces_given`]).
+    pub(crate) given: BTreeMap<EdgeId, Curve>,
     /// The NURBS surfaces of the faces round the change continued past their domains
     /// (LO1's [`extend`]): the same surface on the old domain, so the new edges and vertices
     /// can lie past it.
@@ -687,6 +726,8 @@ pub(crate) enum NewCurve {
     Seam(Curve),
     /// The old curve under the carry's map, and its interval moved onto the image.
     Carried(Curve, Extent1d),
+    /// The caller's curve ([`replace_faces_given`]), running as the old one did.
+    Given(Curve),
     /// The surfaces are one.
     Coincident,
 }
@@ -896,6 +937,15 @@ impl Work<'_, '_> {
             }
             if let Some(c) = self.carried(e)? {
                 curves.insert(e, c);
+            }
+        }
+        for &e in &changed {
+            if let Some(c) = self.given.get(&e)
+                && !curves.contains_key(&e)
+                && !seams.contains(&e)
+                && !collapsed.contains(&e)
+            {
+                curves.insert(e, NewCurve::Given(c.clone()));
             }
         }
         let needs_box = changed
@@ -1530,13 +1580,13 @@ impl Work<'_, '_> {
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-        // Candidates in order: unchanged edges, carried edges, seams, new sections.
+        // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         let mut cands: Vec<(u8, Curve, [FaceId; 2])> = Vec::new();
         for e in vx.edges() {
             let id = e.id();
             let fins = self.fins(id)?;
             faces.extend(fins);
-            if let Some(NewCurve::Carried(c, _)) = curves.get(&id) {
+            if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
                 cands.push((1, c.clone(), fins));
                 continue;
             }
@@ -1788,6 +1838,7 @@ impl Work<'_, '_> {
                 }
                 (c.clone(), false)
             }
+            Some(NewCurve::Given(c)) => (c.clone(), false),
             Some(NewCurve::Coincident) => return Err(gap(faces).into()),
             Some(NewCurve::Pieces(ps, only_points)) => {
                 let through: Vec<&IntersectionCurve> = ps
