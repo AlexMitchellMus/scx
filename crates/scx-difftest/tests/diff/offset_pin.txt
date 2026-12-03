@@ -46,6 +46,10 @@ issue1502-equator-cap-shell--1-open-flat d12906ea5815027e truth 1
 issue1502-equator-cap-shell-1-open-flat eb8383a87f2f8433 truth 1
 issue1502-poles-cap-shell--1-open-flat df85942afb957842 truth 1
 issue1502-poles-cap-shell-1-open-flat 7f7b7210220b5117 truth 1
+issue24992-pins-overlap-1e-5-bottom-out-0.07 5c4a23c34c4cee11 truth 1
+issue24992-pins-overlap-2e-6-bottom-out-0.07 0c5921c80b27762c truth 1
+issue25355-pins-touch-bottom-in-0.05 0494153f8bf00e4f refused Argument
+issue25355-pins-touch-bottom-out-0.07 7fd932e846087430 refused Argument
 issue25614-round-ended-plate-shell-in-0.375-open-side 8ecfb17a25f9c5aa truth 1
 issue25614-round-ended-plate-shell-in-1.5-open-side 70e7e8c41b4ebdbb truth 1
 issue460-rounded-box-r3-shell-in-2-closed f5189f57d78aedbb truth 1

@@ -1726,6 +1726,47 @@ fn cases_tail(v: &mut Vec<Case>) {
         Truth::Vol(want - PI * 2.5 * 2.5 * 3.0),
     ));
     cases_round_ended(v);
+    cases_two_pins(v);
+}
+
+/// #25285 and #25417 (research 80 `PM1-8a-c`, `PF111`): the bottom of the block
+/// `[-2, 2]^2 x [0, 1]` moved by `d` past two pins of radius 0.07 hanging to `z = -0.14`
+/// about `(1.5, -+y)`: overlapping by exactly the resolution (the pin's corpus case), by less,
+/// and touching. The volume is the block's `16 (1 + d)` and the pins' `0.14 - d` of two discs
+/// less their lens.
+fn cases_two_pins(v: &mut Vec<Case>) {
+    const R: f64 = 0.07;
+    for (name, y, d) in [
+        (
+            "issue24992-pins-overlap-1e-5-bottom-out-0.07",
+            0.069_995,
+            0.07,
+        ),
+        (
+            "issue24992-pins-overlap-2e-6-bottom-out-0.07",
+            0.069_999,
+            0.07,
+        ),
+        ("issue25355-pins-touch-bottom-out-0.07", R, 0.07),
+        ("issue25355-pins-touch-bottom-in-0.05", R, -0.05),
+    ] {
+        let lens = 2.0 * R * R * (y / R).acos() - 2.0 * y * (R * R - y * y).sqrt();
+        v.push(case(
+            name,
+            un(
+                un(
+                    bx([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]),
+                    cyl([1.5, -y, -0.14], R, 0.14),
+                ),
+                cyl([1.5, y, -0.14], R, 0.14),
+            ),
+            Act::Move {
+                faces: vec![z_at(0.0)],
+                d,
+            },
+            Truth::Vol(16.0 * (1.0 + d) + (0.14 - d) * (2.0 * PI * R * R - lens)),
+        ));
+    }
 }
 
 /// #25614 (research 80 `PM1-8c-d`, `PF119`): a 45 x 25 plate 27.5 tall with its end at

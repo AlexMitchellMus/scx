@@ -8063,7 +8063,7 @@ Builder PF119, branch `pf119` (on main b1df3f63a; the costs below are main 73bd6
 **#25205 (already built; test only).** A square pad turned on a slab, shelled at a wall of exactly half its width at several placements: `a_turned_square_pad_at_half_its_width_stays_solid_wherever_it_stands` holds each to its closed-form volume and `Class::Solid`.
 
 **Open.**
-- #25417 (a face moved past two pins that touch exactly) builds on PF111's #25285, which has not landed. `a_bottom_moves_past_two_pins_that_touch` is an ignored test with its truth; `reach::two_parallel` stays `unmapped`.
+- #25417 (a face moved past two pins that touch exactly): done since, with #25285, in PF111b ("PF111b as built"); its test runs.
 - #25243 (a slab with a turned pad overhanging its edge, shelled, split or not): scx-boolean cannot build the input (the pad's union with the slab, `Defect(Build)`, as PM1-4c's #23122). `a_slab_with_a_turned_pad_overhanging_its_edge_shells_split_or_not` is an ignored test with its truth.
 
 **Cost** (op = nocheck − noop, `instructions:u` best of 3, one pinned core, one thread; main refuses both cases with `TopologyChanges`):
@@ -8077,7 +8077,7 @@ Groups, main vs branch (best of 3): `t_offset_replay::offset_replay` 139060.18M 
 
 **Checks**: fmt; `xtask lint` (clippy `-p scx-offset -p scx-difftest --all-targets -D warnings`); nextest `scx-offset`; `t_offset_replay`, `t_offset`, `t_local`.
 
-**Ledger.** `p2::OffsetExecutive::opening_tube` and `build_opening_tube` are `ported` (`scx_offset::regions::tubes`, `Side::Tubed` in `intersect`); `offset_faces::lies_on_offset` is `replaced`; `reach::two_parallel` stays `unmapped` (#25417 Open).
+**Ledger.** `p2::OffsetExecutive::opening_tube` and `build_opening_tube` are `ported` (`scx_offset::regions::tubes`, `Side::Tubed` in `intersect`); `offset_faces::lies_on_offset` is `replaced`; `reach::two_parallel` is `replaced` by PF111b's `touches_hold`.
 ## LP2-A4 as built (12-03)
 
 Builder LP2-A4, branch `lp2a4`, on the main of LP2-A2. The Whitworth and pipe thread families of `scx-threads` (PF97, #23155): `whitworth` (British Standard Whitworth BSW, Fine BSF and British Association BA) and `pipe` (the ISO threads G, R, Rc and Rp, and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI, with `pipe::iso` and `pipe::american`). Hose, tap drills, the catalogue and the custom thread (A5, A6) are not touched.
@@ -10170,3 +10170,55 @@ The search for a normal that is not finite was rewritten as one `find_map`: the 
 | `difftest t_ssi` | 148419.196M | 148427.823M | +0.006% |
 
 **Checks.** With main a5e6474d2 merged in: fmt; clippy `-D warnings` on every target of scx-mesh, scx-algo, scx-paths, scx-step and scx-difftest; nextest on scx-mesh, scx-algo and scx-paths (426 passed, 1 skipped); difftest `t_btree`, `t_mesh`, `t_slice`, `t_ssi` and `t_sheet` (all pass; on 19c80c9a9 `t_slice` failed with and without this change on a work count that main has since fixed); `xtask lint`; the pin-ledger check.
+
+## PF111b as built (12-03)
+
+Builder PF111b, branch `pf111b`: the offset, shell and move-face half of PF111 (#25159, #25230, #25171, #25285), with PF119's open case #25417.
+
+**Already on main; tests only.** #25159 (a stepped boss inset by half its width or more) and #25230 (a cube on a cylinder thinner than twice the wall): `planar_offset`'s winding resolution drops the vanished columns the pin looks for by name.
+
+**#25285 and #25417, built.** A block's bottom moved past two pins that overlap by less than the zone, or touch. Main refused both: the replacement took exactly two fins at an edge, and the moved bottom's loops pass a vertex more than once, which `Region` reads as a crossing.
+- `scx_local::replace`: `around` takes any number of fins, so the touching walls keep their one shared edge and vertex. The pin splits and rejoins them.
+- `replace::touches_hold` and `loops::Lobes`: a plane face whose loops pass a vertex more than once is judged with each corner there cut off by a short chord. The cut grows until the corners stand clear, or are `TOUCH_SPREAD` (4) zones apart and still cross. What the cut can hide is a crossing a few zones deep at the touch.
+- `scx_offset::join`'s gate on plane faces asks the same check (`touching_loops_hold`). Without it `offset_faces` refused what `move_faces` built.
+
+No tolerance raised, no Sampled code, no `Owed` tag.
+
+**Wrong loops still refused** (`loops.rs`, `wrong_loops_on_a_face_whose_loops_touch_are_refused`):
+
+| loops beside the touching lobes | answer |
+|---|---|
+| a hole across a lobe; in a lobe; round both; a hair inside a lobe | `LoopsCross` |
+| a hole outside the outer loop, or across it; the outer loop shifted across the lobes | `LoopsCross` |
+| two loops that cross at the vertex they share | `LoopsCross` |
+| a lobe too small to cut (radius 2e-5) | `LoopsUnchecked` |
+| a hole clear of both lobes | holds |
+
+On bodies: `a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused` (a spike that would run into a touching pin: `LoopsCross` from the move, an error from `offset_faces`; built where it stays clear) and `a_touching_pins_side_moved_off_the_touch_is_refused_by_name` (`NonManifold`).
+
+**Tests** (`crates/scx-offset/tests/pin_move_pm1_8c.rs`, closed-form volumes; a move and an `offset_faces` for each pin case):
+- Ported and running: #25159's stepped boss, #25230's cube, #25285's bottom moves. PF119's ignored `a_bottom_moves_past_two_pins_that_touch` now runs.
+- Ported and ignored: the zone-high step and the pins at y = 0.069995 (PF740), the parted pins of #25285's review (PF741), #25171's shell (PF742) and its smooth seam (passes, slow: PF743).
+- Not portable: `closed_seam_rows_are_equalised_only_within_the_fit_tolerance`, a unit test of the pin's skinned solver, which scx does not have.
+- Replay rows: four added, no other row moved. Three land `truth` (the pin refuses both exactly touching ones); `issue24992-pins-overlap-1e-5-bottom-out-0.07` is refused at its Boolean input (PF740).
+
+**Cost** (`instructions:u`, best of 3, one pinned core; op = run less the same run without the op; the branch's two crates before its last merges of main, against the main it was then on):
+
+| case | main | branch | pin |
+|---|---:|---:|---:|
+| pins overlapping 2e-6, out 0.07 | refused, 0.064 M | 2135.9 M | 4119.2 M |
+| pins touching, out 0.07 | refused, 0.062 M | 3.61 M | 5.95 M, refuses |
+| pins touching, in 0.05 | refused, 0.062 M | 3.59 M | 5.96 M, refuses |
+| no touching loops: round-ended plate, shell 0.375 | 24.368 M | 24.357 M | 6742.5 M |
+| no touching loops: two-holed plate | 61.937 M | 61.922 M | 4985.4 M |
+| no touching loops: block shelled 2, open top | 4.3175 M | 4.3173 M | 977.5 M |
+
+The 2.1 G of the first case is existing interval work under `scx_surface::gap`, not the loop check. Faces whose loops do not touch pay one look at their vertices.
+
+Groups: `t_offset::offset_point` 2.8896 M to 2.8906 M, `t_local::t_local` 96.21 M to 96.29 M (+0.09%), `t_offset_replay::offset_replay` 138.98 G to 141.19 G (+1.6%, 2.1 G of it the first case above, which main refuses). The 54 test binaries of scx-local and scx-offset on main, best of 3: each within 0.1% but scx-local's unit tests (5.3 M to 18.3 M), which gained the two loop tests.
+
+**Ledger.** `reach::two_parallel` and both `is_kept_pinch` are `replaced` by `touches_hold`; the extinct-column functions by `planar_offset`; the functions that part a pinch are `not-ported` (PF741).
+
+**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; main does the same).
+
+**Checks.** fmt; clippy on scx-local, scx-offset and scx-difftest with all targets; nextest scx-local and scx-offset; the `t_offset` and `t_local` difftest groups; xtask lint; pin-ledger.
