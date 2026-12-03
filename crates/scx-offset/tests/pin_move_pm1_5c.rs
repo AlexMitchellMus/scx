@@ -665,15 +665,44 @@ fn radial_volume(y: f64, r: f64) -> f64 {
         * (2.0 * PI / f64::from(n))
 }
 
+/// What two drills `radial([10, 0, z], r, _)` turned `turn` from each other both take out of
+/// the cylinder r 20: at the height `r sin t` each is a strip `w = r cos t` to each side of its
+/// axis, and half of what the strips share (the half past the line midway) is under the circle,
+/// under the far side of the other strip and over the other drill's end.
+fn shared_radial_volume(r: f64, turn: f64) -> f64 {
+    let (s, c) = (fmath::sin(0.5 * turn), fmath::cos(0.5 * turn));
+    let n = 200_000;
+    let mut sum = 0.0;
+    for i in 0..n {
+        let w = r * fmath::cos(PI * ((f64::from(i) + 0.5) / f64::from(n) - 0.5));
+        let end = w * c - 10.0 * s;
+        if end <= 0.0 {
+            continue;
+        }
+        // from the midway line to `arc` the circle bounds it, from there to `end` the strip
+        let arc = (20.0 * fmath::sin(fmath::asin(w / 20.0) - 0.5 * turn)).max(0.0);
+        let disc = 0.5 * (arc * (400.0 - arc * arc).sqrt() + 400.0 * fmath::asin(arc / 20.0));
+        let under = (10.0 * arc + 0.5 * arc * arc * s) / c;
+        let height = (w - arc * c) / s - (10.0 + arc * s) / c;
+        sum += 2.0 * (disc - under + 0.5 * (end - arc) * height) * w;
+    }
+    sum * PI / f64::from(n)
+}
+
 /// #23106 for holes across the side: a cylinder r 20, 60 high, its rim rounded r 2, drilled
 /// square to its axis through the round alone (z 59) or across its lower rail (z 58), the top
 /// moved up 2. The round is then above z 60 and each hole comes out on the cylinder. The holes
-/// lie on the cylinder's seam, off it, with their own seam on it, and beside and above each
-/// other.
+/// lie on the cylinder's seam, off it, with their own seam on it, beside and above each other,
+/// and overlapping (PF676: the edges the walls meet in run on with them).
 #[test]
 fn radial_holes_into_a_rim_round_follow_the_top() {
     let hole =
         |z: f64, r: f64, angle: f64| (radial([10.0, 0.0, z], r, angle), radial_volume(0.0, r));
+    // one that overlaps the hole of its size 0.03 before it
+    let next = |z: f64, r: f64, angle: f64| {
+        let (d, v) = hole(z, r, angle);
+        (d, v - shared_radial_volume(r, 0.03))
+    };
     let cases = [
         ("on the seam", vec![hole(59.0, 0.5, 0.0)]),
         ("off the seam", vec![hole(59.0, 0.5, 2.0)]),
@@ -702,6 +731,14 @@ fn radial_holes_into_a_rim_round_follow_the_top() {
             "across the rail and beside",
             vec![hole(58.0, 0.8, 0.0), hole(59.0, 0.5, 2.0)],
         ),
+        (
+            "overlapping",
+            vec![hole(59.0, 0.5, 2.0), next(59.0, 0.5, 2.03)],
+        ),
+        (
+            "overlapping on the seam",
+            vec![hole(59.0, 0.5, -0.015), next(59.0, 0.5, 0.015)],
+        ),
     ];
     for (what, holes) in cases {
         let body = holes
@@ -721,8 +758,45 @@ fn radial_holes_into_a_rim_round_follow_the_top() {
     }
 }
 
+/// #23106 for two holes that overlap, down to z 50 across the top's rail of a cylinder r 20
+/// rounded r 2, drilled from below and from above, the top moved up 2 (PF676): both walls run
+/// on, and the edge they meet in with them.
+#[test]
+fn two_holes_that_overlap_in_a_rim_round_follow_the_top() {
+    let turn = PI / 18.0;
+    // each 2 to each side of its middle, 17 out
+    let d = 34.0 * fmath::sin(0.5 * turn);
+    let lens = 8.0 * fmath::acos(0.25 * d) - 0.5 * d * (16.0 - d * d).sqrt();
+    let gap = round_gap(20.0, 2.0, 18.0, 19.0, |rho| {
+        let wide = 2.0 * fmath::acos(((rho * rho + 285.0) / (34.0 * rho)).clamp(-1.0, 1.0));
+        wide + wide.min(turn)
+    });
+    let down = |a: f64, z: Vec3| {
+        let (s, c) = (fmath::sin(a), fmath::cos(a));
+        let from = if z.z > 0.0 { 50.0 } else { 80.0 };
+        let at = Frame::new(Point3::new(17.0 * c, 17.0 * s, from), z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::cylinder(&at, mm(2.0), mm(30.0), cx))
+            .unwrap()
+            .body
+    };
+    let want = rim_rounded_volume(20.0, 62.0, 2.0) - 12.0 * (8.0 * PI - lens) + gap;
+    for (what, z, a) in [
+        ("from below", Vec3::Z, 0.2),
+        ("from above", -Vec3::Z, 2.0),
+        ("across the seam", Vec3::Z, -0.1),
+    ] {
+        let body = [a, a + turn]
+            .iter()
+            .fold(rim_rounded(20.0, 60.0, 2.0), |b, a| {
+                op(&b, &down(*a, z), BooleanOp::Subtract)
+            });
+        let got = both_ways(&body, 60.0, 2.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        close(what, got, want, 1e-9);
+    }
+}
+
 /// Holes into a rim round with the top moved by `d`: the part made again at its new height, or
-/// refused. `builds` says which; the pin refuses the two marked.
+/// refused. `builds` says which; the pin refuses those marked.
 #[test]
 fn holes_into_a_rim_round_are_exact_or_refused() {
     let side = |z: f64, r: f64, angle: f64| radial([10.0, 0.0, z], r, angle);
@@ -766,6 +840,39 @@ fn holes_into_a_rim_round_are_exact_or_refused() {
             false,
             2.0,
             vec![side(58.0, 0.8, 0.0), side(58.0, 0.8, 0.05)],
+        ),
+        (
+            "two of two sizes down the top's rail that overlap",
+            true,
+            2.0,
+            vec![down(16.7, 2.9, 2.0), down(16.1, 5.2, 1.5)],
+        ),
+        (
+            "two that overlap down the top's rail and one across",
+            true,
+            2.0,
+            vec![
+                down(16.7, 2.9, 2.0),
+                down(16.0, 5.8, 2.0),
+                side(59.0, 0.5, 2.0),
+            ],
+        ),
+        // the pin builds this one, and refuses the next
+        (
+            "three down the top's rail that overlap",
+            false,
+            2.0,
+            vec![
+                down(16.7, 2.9, 2.0),
+                down(16.0, 5.8, 2.0),
+                down(14.7, 8.5, 2.0),
+            ],
+        ),
+        (
+            "two that overlap, one of them out through the side",
+            false,
+            2.0,
+            vec![down(16.7, 2.9, 2.0), down(17.4, 6.3, 2.0)],
         ),
         // the new round is to be cut by a hole that does not reach its rails
         (

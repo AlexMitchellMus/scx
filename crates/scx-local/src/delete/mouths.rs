@@ -7,11 +7,15 @@
 //! **The gap's cycles** ([`read`]). `A` and `T` each have one: the whole rail of the round
 //! ([`rail_of`]), or the rail *bitten* by a hole whose mouth lies across it, partly on the
 //! face already. Every other cycle is a hole *pierced* through the round between the rails.
+//! Two holes that overlap are one cycle with a wall of each, along the edges the walls meet in.
 //!
 //! **The mouths** ([`lay`]). A pierced hole's wall carries its seam on to the first of `A` and
 //! `T` it meets; its mouth there is the closed section of the two surfaces through that point,
 //! which must go once round the wall. A bitten mouth keeps the edges it has and takes the
-//! section's arc across the gap, between the junctions, which lie on it and stay.
+//! section's arc across the gap, between the junctions, which lie on it and stay. Where two
+//! walls share a mouth, the edge they meet in runs on to the face, and each wall's section ends
+//! at the corners found there: a pierced pair has two, a pair that bites the top one, the mouth
+//! edges it keeps running on along their own curves to it.
 //!
 //! **The side's seam** ([`seam_crossings`]). `A` is slit along its seam, which now runs up to
 //! the sharp rim. A mouth on it is cut where the seam meets it, and the side's loop goes round
@@ -20,9 +24,10 @@
 //!
 //! **What is proved.** The mouths on `A` lie between the old rail's plane and `T`, by the
 //! control points of their traced curves; a bitten one's new arc meets that plane at its
-//! junctions alone. The walls' new parts lie in the hulls of their old and new mouths, shown
-//! apart by a plane between each two. `T`'s loops are read as a region once built. What is not
-//! shown leaves the gap refused as before.
+//! junctions alone. The arcs of a mouth of two walls meet at its corners alone, by the exact
+//! meetings of each with the other's wall. The walls' new parts lie in the hulls of their old
+//! and new mouths, shown apart by a plane between each two. `T`'s loops are read as a region
+//! once built. What is not shown leaves the gap refused as before.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -41,7 +46,7 @@ use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve
 use super::{
     Bound, Carry, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, box_corners,
     closed_near, cut_at, enclose, extend, nth, open_arc, out_reversed, own_seam, placed, rail_of,
-    rail_sense, runs_of, shared_ok, spoke_growth, within,
+    rail_sense, runs_of, shared_ok, span_of, spoke_growth, within,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent, is_analytic};
@@ -455,8 +460,8 @@ fn read(
                 };
                 free.then(|| Rail::Whole(*b, rest.clone()))
             }
-            None if i == at_top => bitten(work, gone, c, on, Some(side))?.map(Rail::Bitten),
-            None if i == at_side => bitten(work, gone, c, on, None)?.map(Rail::Bitten),
+            None if i == at_top => bitten(work, gone, c, on, Some(side), plan)?.map(Rail::Bitten),
+            None if i == at_side => bitten(work, gone, c, on, None, plan)?.map(Rail::Bitten),
             _ => {
                 let Some(m) = pierced(work, gone, c, [side, top], plan)? else {
                     return Ok(None);
@@ -530,63 +535,81 @@ fn hole_wall(body: &Brep, f: FaceId) -> Result<bool, LocalError> {
 }
 
 /// The hole that bites the face `on` (a plane, or the side): the cycle runs along `on` and
-/// then across the round on the hole's wall, from junction to junction on edges of the two,
-/// which do not move. `other` is the rail's face, for a mouth across the sharp rim to be
-/// refused before any list is made.
+/// then across the round on the hole's wall, or on a plane on the walls of two holes that
+/// overlap, from junction to junction on edges of the face and the wall, which do not move.
+/// `other` is the rail's face, for a mouth across the sharp rim to be refused before any list
+/// is made.
 fn bitten(
     work: &Work<'_, '_>,
     gone: &BTreeSet<FaceId>,
     c: &[Bound],
     on: FaceId,
     other: Option<FaceId>,
+    plan: &Plan,
 ) -> Result<Option<Mouth>, LocalError> {
     let body = work.body;
-    let mut ends = run_ends(c);
-    let (Some(x), Some(y), None) = (ends.next(), ends.next(), ends.next()) else {
-        return Ok(None);
+    // The last bounds of the runs, from that of the face on: one wall, or two that overlap.
+    let mut ends: Vec<&Bound> = run_ends(c).take(4).collect();
+    if let Some(i) = ends.iter().position(|b| b.face == on) {
+        ends.rotate_left(i);
+    }
+    let (run, first, last) = match ends[..] {
+        [run, wall] => (run, wall, wall),
+        [run, first, last] if other.is_some() && first.face != last.face => (run, first, last),
+        _ => return Ok(None),
     };
-    let (run, wall) = if x.face == on { (x, y) } else { (y, x) };
-    if run.face != on || wall.face == on || other == Some(wall.face) {
+    if run.face != on
+        || [first, last]
+            .iter()
+            .any(|w| w.face == on || other == Some(w.face))
+    {
         return Ok(None);
     }
+    let two = first.face != last.face;
     let ok = |f: FaceId| {
         surface(body, f)
             .is_some_and(|s| is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
     };
-    if !ok(wall.face)
+    if !ok(first.face)
         || other.is_some_and(|f| !ok(f))
-        || (other.is_none() && !hole_wall(body, wall.face)?)
+        || ((other.is_none() || two) && !hole_wall(body, first.face)?)
+        || (two && !hole_wall(body, last.face)?)
     {
         return Ok(None);
     }
     // The junctions: each on one edge of the face and the wall, which does not move. On the
     // side the wall's own seam may end there too.
-    let mouth_at = |v: VertexId| -> Result<Option<EdgeId>, LocalError> {
+    let mouth_at = |v: VertexId, wall: FaceId| -> Result<Option<EdgeId>, LocalError> {
         let mut found = None;
         for e in off_gap(body, gone, v)? {
             let f = work.fins(e)?;
-            if f == [on, wall.face] || f == [wall.face, on] {
+            if f == [on, wall] || f == [wall, on] {
                 if found.replace(e).is_some() {
                     return Ok(None);
                 }
-            } else if other.is_some() || f != [wall.face; 2] {
+            } else if other.is_some() || f != [wall; 2] {
                 return Ok(None);
             }
         }
         Ok(found)
     };
-    let Some(at_end) = mouth_at(run.to)? else {
+    let Some(at_end) = mouth_at(run.to, first.face)? else {
         return Ok(None);
     };
     if other.is_some_and(|rail| mouth_crosses(body, at_end, rail, on, work.tol)) {
         return Ok(None);
     }
-    let Some(at_start) = mouth_at(wall.to)? else {
+    let Some(at_start) = mouth_at(last.to, last.face)? else {
         return Ok(None);
     };
-    let Some(runs) = runs_of(c) else {
+    if two && other.is_some_and(|rail| mouth_crosses(body, at_start, rail, on, work.tol)) {
+        return Ok(None);
+    }
+    let Some(mut runs) = runs_of(c) else {
         return Ok(None);
     };
+    let at = runs.iter().position(|r| r.face == on);
+    runs.rotate_left(at.ok_or(LocalDefect::Boundary)?);
     let (mut bite, mut walls) = (None, Vec::new());
     for r in runs {
         if r.face == on {
@@ -606,12 +629,40 @@ fn bitten(
     let Some(inner) = inner_seams(work, gone, &walls)? else {
         return Ok(None);
     };
+    let Some(corners) = wall_corners(work, gone, walls.windows(2), plan)? else {
+        return Ok(None);
+    };
     Ok(Some(Mouth {
         bite,
         walls,
         inner,
-        corners: Vec::new(),
+        corners,
     }))
+}
+
+/// The edge each pair of walls that follow each other meet in, at the first one's end; `None`
+/// where that is not all that ends there.
+fn wall_corners<'r>(
+    work: &Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    pairs: impl Iterator<Item = &'r [Run]>,
+    plan: &Plan,
+) -> Result<Option<Vec<Carry>>, LocalError> {
+    let mut out = Vec::new();
+    for (i, w) in pairs.enumerate() {
+        let [a, b] = w else {
+            return Err(LocalDefect::Boundary.into());
+        };
+        match off_gap(work.body, gone, a.junction)?[..] {
+            [e] if [[a.face, b.face], [b.face, a.face]].contains(&work.fins(e)?)
+                && shared_ok(work.body, plan, e, a.junction)? =>
+            {
+                out.push(own_seam(work.body, i, a.bounds.len() - 1, a.junction, e)?);
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(out))
 }
 
 /// The walls' own seams inside their runs; `None` where anything else ends there.
@@ -636,7 +687,7 @@ fn inner_seams(
 }
 
 /// The hole through the round between its rails: the whole cycle on one hole wall, a
-/// cylinder, from its seam round to it.
+/// cylinder, from its seam round to it, or on those of two holes that overlap.
 fn pierced(
     work: &Work<'_, '_>,
     gone: &BTreeSet<FaceId>,
@@ -646,7 +697,10 @@ fn pierced(
 ) -> Result<Option<Mouth>, LocalError> {
     let body = work.body;
     let face = nth(c, 0)?.face;
-    if c.iter().any(|b| b.face != face) || rails.contains(&face) || !hole_wall(body, face)? {
+    if c.iter().any(|b| b.face != face) {
+        return two_pierced(work, gone, c, rails, plan);
+    }
+    if rails.contains(&face) || !hole_wall(body, face)? {
         return Ok(None);
     }
     let mut seam = None;
@@ -677,6 +731,46 @@ fn pierced(
             junction: first.from,
         }],
         inner: Vec::new(),
+    }))
+}
+
+/// [`pierced`], of two holes that overlap: a run on each wall, between the two edges the walls
+/// meet in.
+fn two_pierced(
+    work: &Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    c: &[Bound],
+    rails: [FaceId; 2],
+    plan: &Plan,
+) -> Result<Option<Mouth>, LocalError> {
+    let ends: Vec<FaceId> = run_ends(c).take(3).map(|b| b.face).collect();
+    let [a, b] = ends[..] else {
+        return Ok(None);
+    };
+    if a == b || rails.contains(&a) || rails.contains(&b) {
+        return Ok(None);
+    }
+    if !hole_wall(work.body, a)? || !hole_wall(work.body, b)? {
+        return Ok(None);
+    }
+    let Some(walls) = runs_of(c) else {
+        return Ok(None);
+    };
+    let [x, y] = &walls[..] else {
+        return Ok(None);
+    };
+    let round = [x.clone(), y.clone(), x.clone()];
+    let Some(corners) = wall_corners(work, gone, round.windows(2), plan)? else {
+        return Ok(None);
+    };
+    let Some(inner) = inner_seams(work, gone, &walls)? else {
+        return Ok(None);
+    };
+    Ok(Some(Mouth {
+        bite: None,
+        walls,
+        inner,
+        corners,
     }))
 }
 
@@ -766,13 +860,13 @@ fn heal(
     // The mouths, then where the side's seam crosses those on it.
     let mut places = Places::default();
     let bite = match gap.top.mouth() {
-        Some(m) => {
+        Some(m) if m.corners.is_empty() => {
             let Some(b) = TopBite::of(work, m, &plane, &corners, &mut places)? else {
                 return Ok(None);
             };
             Some(b)
         }
-        None => None,
+        _ => None,
     };
     let Some(mut laid) = lay(work, gap, [rail.face, crown.face], &corners, &mut places)? else {
         return Ok(None);
@@ -954,7 +1048,10 @@ fn heal(
     run.extend(down);
     write.replace(&side, rail.pos, run);
     for (i, (l, e)) in laid.iter().zip(&new).enumerate() {
-        if crossed.iter().all(|x| x.mouth != i) {
+        if let Some((r, mouth)) = l.mouth.bite.as_ref().filter(|_| l.on == crown.face) {
+            write.replace(&r.bounds, nth(&r.bounds, 0)?.pos, e.against());
+            write.plan.open.extend(mouth);
+        } else if crossed.iter().all(|x| x.mouth != i) {
             write.plan.loops.push(NewLoop {
                 face: l.on,
                 first: false,
@@ -1110,7 +1207,8 @@ fn lay<'m>(
     places: &mut Places,
 ) -> Result<Option<Vec<Laid<'m>>>, LocalError> {
     let mut out = Vec::new();
-    if gap.side.mouth().is_none() && gap.pierced.is_empty() {
+    let pair = gap.top.mouth().filter(|m| !m.corners.is_empty());
+    if gap.side.mouth().is_none() && gap.pierced.is_empty() && pair.is_none() {
         return Ok(Some(out));
     }
     let Some(shaft) = gap.shaft else {
@@ -1118,6 +1216,12 @@ fn lay<'m>(
     };
     if let Some(m) = gap.side.mouth() {
         match bite_side(work, m, faces[0], &shaft, corners, places)? {
+            Some(l) => out.push(l),
+            None => return Ok(None),
+        }
+    }
+    if let Some(m) = pair {
+        match bite_top(work, m, faces[1], corners, places)? {
             Some(l) => out.push(l),
             None => return Ok(None),
         }
@@ -1183,38 +1287,227 @@ fn pierce<'m>(
         on = Some(f);
         places.moved.insert(c.vertex, q);
     }
-    let (Some(on), [wall], [c]) = (on, &m.walls[..], &m.corners[..]) else {
+    let Some(on) = on else {
         return Ok(None);
     };
-    let q = places.at(body, Node::Old(c.vertex))?;
-    let Some(curve) = mouth_curve(work, wall, on, q)? else {
-        return Ok(None);
-    };
-    let Some(Surface::Cylinder(s)) = surface(body, wall.face) else {
-        return Ok(None);
-    };
-    // The wall's uses run anticlockwise about the way out of the hole.
-    let axis = s.frame().z().as_vec();
-    let (origin, out) = (s.frame().origin(), way_out(body, c.seam, c.vertex)?);
-    let axis = if out.dot(axis) < 0.0 { -axis } else { axis };
-    let curve = match once_round(&curve, q, origin, axis)? {
-        Some(true) => curve,
-        Some(false) => curve.reversed(),
-        None => return Ok(None),
-    };
-    let Some([a, b]) = turn_from(&curve, q)? else {
-        return Ok(None);
-    };
-    let v = Node::Old(c.vertex);
-    Ok(Some(Laid {
-        mouth: m,
-        on,
-        arcs: vec![Arc1 {
-            wall: 0,
+    // Each wall from its own corner, the one its run starts at, to the next one's.
+    let mut arcs = Vec::with_capacity(m.walls.len());
+    for (i, wall) in m.walls.iter().enumerate() {
+        let start = nth(&wall.bounds, 0)?.from;
+        let (Some(c), Some(Surface::Cylinder(s))) = (
+            m.corners.iter().find(|c| c.vertex == start),
+            surface(body, wall.face),
+        ) else {
+            return Ok(None);
+        };
+        let [from, to] = [Node::Old(start), Node::Old(wall.junction)];
+        let [p, q] = [places.at(body, from)?, places.at(body, to)?];
+        let Some(curve) = mouth_curve(work, m, i, on, p)? else {
+            return Ok(None);
+        };
+        // The wall's uses run anticlockwise about the way out of the hole.
+        let axis = s.frame().z().as_vec();
+        let (origin, out) = (s.frame().origin(), way_out(body, c.seam, c.vertex)?);
+        let lean = out.normalized().map_or(0.0, |d| d.dot(axis));
+        if lean.abs() < LEAN {
+            return Ok(None);
+        }
+        let axis = if lean < 0.0 { -axis } else { axis };
+        let curve = match once_round(&curve, p, origin, axis)? {
+            Some(true) => curve,
+            Some(false) => curve.reversed(),
+            None => return Ok(None),
+        };
+        let Some([a, mut b]) = turn_from(&curve, p)? else {
+            return Ok(None);
+        };
+        if to != from {
+            let end = foot(work, &curve, q)?;
+            b = within(&curve, a, end.at);
+            if end.distance > work.tol || b <= a {
+                return Ok(None);
+            }
+        }
+        let mut arc = Arc1 {
+            wall: i,
             curve,
-            stops: vec![(a, v, 0), (b, v, 0)],
-        }],
-    }))
+            stops: vec![(a, from, 0), (b, to, 0)],
+        };
+        if !cut_at_seams(work, m, on, &mut arc, corners, places)? {
+            return Ok(None);
+        }
+        arcs.push(arc);
+    }
+    let laid = Laid { mouth: m, on, arcs };
+    Ok(only_corners(work, &laid, places)?.then_some(laid))
+}
+
+/// The least cosine between a hole's axis and the edge at its corner, for that to say which
+/// way the hole goes out.
+const LEAN: f64 = 0.5;
+
+/// Cuts a wall's new arc on the face `on` at the wall's own seams inside its run, carried on
+/// to it. `false` where one does not come to it in its place.
+fn cut_at_seams(
+    work: &mut Work<'_, '_>,
+    m: &Mouth,
+    on: FaceId,
+    arc: &mut Arc1,
+    corners: &[Point3; 8],
+    places: &mut Places,
+) -> Result<bool, LocalError> {
+    let s = work.surface_of(on)?.clone();
+    for c in m.inner.iter().filter(|c| c.run == arc.wall) {
+        let from = place(work.body, c.vertex)?;
+        let Some(q) = work.hit(&c.curve, &s, from, corners)? else {
+            return Ok(false);
+        };
+        let foot = foot(work, &arc.curve, q)?;
+        let last = arc.stops.len() - 1;
+        let (a, b) = (nth(&arc.stops, 0)?.0, nth(&arc.stops, last)?.0);
+        let before = nth(&arc.stops, last - 1)?.0;
+        let t = within(&arc.curve, a, foot.at);
+        if foot.distance > work.tol || t <= before || t >= b {
+            return Ok(false);
+        }
+        arc.stops
+            .insert(last, (t, Node::Old(c.vertex), c.after + 1));
+        places.moved.insert(c.vertex, q);
+    }
+    Ok(true)
+}
+
+/// Whether the walls of a mouth of two holes meet on its face at its corners alone: each
+/// wall's arc meets the other wall nowhere else.
+fn only_corners(
+    work: &mut Work<'_, '_>,
+    laid: &Laid<'_>,
+    places: &Places,
+) -> Result<bool, LocalError> {
+    let [x, y] = &laid.arcs[..] else {
+        return Ok(laid.arcs.len() == 1);
+    };
+    let mut at = Vec::with_capacity(laid.mouth.corners.len());
+    for c in &laid.mouth.corners {
+        at.push(places.at(work.body, Node::Old(c.vertex))?);
+    }
+    for (arc, other) in [(x, y), (y, x)] {
+        let wall = work
+            .surface_of(nth(&laid.mouth.walls, other.wall)?.face)?
+            .clone();
+        let around = Extent3d::hull(arc.hull()?).ok_or(LocalDefect::NoBox)?;
+        let Ok(corners) = <[Point3; 8]>::try_from(box_corners(&around)) else {
+            return Err(LocalDefect::NoBox.into());
+        };
+        let over = work.extent(&wall, &corners)?;
+        let (Some(a), Some(b)) = (arc.stops.first(), arc.stops.last()) else {
+            return Err(LocalDefect::Boundary.into());
+        };
+        let span = Extent1d::new(a.0, b.0).ok_or(LocalDefect::Boundary)?;
+        work.calls += 1;
+        let hits = intersect_curve(
+            &arc.curve,
+            &span,
+            &wall,
+            &over,
+            work.res,
+            work.budget,
+            work.stop,
+        )?;
+        let here = |h: &CurveSurfaceHit| match h {
+            CurveSurfaceHit::Point { point, contact, .. } => {
+                *contact == Crossing::Crossing && at.iter().any(|p| p.distance(*point) <= work.tol)
+            }
+            CurveSurfaceHit::Overlap { .. } => false,
+        };
+        if !hits.iter().all(here) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The mouth of two holes that overlap, across the top's old rail: the edges it has run on
+/// along their curves to the corner, where the edge the walls meet in comes to the top.
+fn bite_top<'m>(
+    work: &mut Work<'_, '_>,
+    m: &'m Mouth,
+    top: FaceId,
+    corners: &[Point3; 8],
+    places: &mut Places,
+) -> Result<Option<Laid<'m>>, LocalError> {
+    let body = work.body;
+    let (Some((run, mouth)), [_, last], [c]) = (&m.bite, &m.walls[..], &m.corners[..]) else {
+        return Ok(None);
+    };
+    let plane = work.surface_of(top)?.clone();
+    let Some(q) = work.hit(&c.curve, &plane, place(body, c.vertex)?, corners)? else {
+        return Ok(None);
+    };
+    places.moved.insert(c.vertex, q);
+    let corner = Node::Old(c.vertex);
+    let mut arcs = Vec::with_capacity(2);
+    for (wall, v) in [run.junction, last.junction].into_iter().enumerate() {
+        let edge = *nth(mouth, wall)?;
+        let edge = body.edge(edge).ok_or_else(|| absent(edge.into()))?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        // The walls run from the top's junction to the corner and on to the last one. The
+        // edge at the first one ends there along that way, and the one at the last starts.
+        let Some(per) = curve.domain().period() else {
+            return Ok(None);
+        };
+        let stops = match edge.geometry().ends {
+            [a, b] if a == b => return Ok(None),
+            [a, _] if a == v => false,
+            [_, b] if b == v => true,
+            _ => return Ok(None),
+        };
+        let (curve, was) = if stops == (wall == 0) {
+            (curve.clone(), *interval)
+        } else {
+            let back = curve.reversed();
+            let Some(was) = span_of(
+                &back,
+                curve.point(interval.max()),
+                curve.point(interval.min()),
+            )?
+            else {
+                return Ok(None);
+            };
+            (back, was)
+        };
+        let foot = foot(work, &curve, q)?;
+        if foot.distance > work.tol {
+            return Ok(None);
+        }
+        let node = Node::Old(v);
+        let stops = if wall == 0 {
+            let t = within(&curve, was.max(), foot.at);
+            if t <= was.max() || t >= was.min() + per {
+                return Ok(None);
+            }
+            vec![(was.max(), node, 0), (t, corner, 0)]
+        } else {
+            let t = within(&curve, was.max(), foot.at) - per;
+            if t <= was.max() - per || t >= was.min() {
+                return Ok(None);
+            }
+            vec![(t, corner, 0), (was.min(), node, 0)]
+        };
+        let mut arc = Arc1 { wall, curve, stops };
+        if !cut_at_seams(work, m, top, &mut arc, corners, places)? {
+            return Ok(None);
+        }
+        arcs.push(arc);
+    }
+    let laid = Laid {
+        mouth: m,
+        on: top,
+        arcs,
+    };
+    Ok(only_corners(work, &laid, places)?.then_some(laid))
 }
 
 /// The whole turn of a closed curve from its point `q` on.
@@ -1282,7 +1575,7 @@ fn bite_side<'m>(
     };
     let ends = [nth(&wall.bounds, 0)?.from, wall.junction];
     let [p, q] = [place(body, ends[0])?, place(body, ends[1])?];
-    let Some(there) = mouth_curve(work, wall, side, p)? else {
+    let Some(there) = mouth_curve(work, m, 0, side, p)? else {
         return Ok(None);
     };
     let mut found = None;
@@ -1310,22 +1603,8 @@ fn bite_side<'m>(
         stops: vec![(a, Node::Old(ends[0]), 0), (b, Node::Old(ends[1]), 0)],
         curve,
     };
-    let s = work.surface_of(side)?.clone();
-    for c in &m.inner {
-        let from = place(body, c.vertex)?;
-        let Some(q) = work.hit(&c.curve, &s, from, corners)? else {
-            return Ok(None);
-        };
-        let foot = foot(work, &arc.curve, q)?;
-        let t = within(&arc.curve, a, foot.at);
-        let last = arc.stops.len() - 1;
-        let before = arc.stops.get(last - 1).map_or(a, |s| s.0);
-        if foot.distance > work.tol || t <= before || t >= b {
-            return Ok(None);
-        }
-        arc.stops
-            .insert(last, (t, Node::Old(c.vertex), c.after + 1));
-        places.moved.insert(c.vertex, q);
+    if !cut_at_seams(work, m, side, &mut arc, corners, places)? {
+        return Ok(None);
     }
     Ok(Some(Laid {
         mouth: m,
@@ -1334,19 +1613,21 @@ fn bite_side<'m>(
     }))
 }
 
-/// The closed curve through `at` that the wall of the run `r` and the face `on` meet in; a
+/// The closed curve through `at` that the mouth's wall number `i` and the face `on` meet in; a
 /// traced one starts there.
 fn mouth_curve(
     work: &mut Work<'_, '_>,
-    r: &Run,
+    m: &Mouth,
+    i: usize,
     on: FaceId,
     at: Point3,
 ) -> Result<Option<Curve>, LocalError> {
     let body = work.body;
     let mut points = vec![at];
-    for b in &r.bounds {
+    for b in m.walls.iter().flat_map(|r| &r.bounds) {
         points.extend(bound_hull(body, b)?);
     }
+    let r = nth(&m.walls, i)?;
     let around = Extent3d::hull(points).ok_or(LocalDefect::NoBox)?;
     let Ok(corners) = <[Point3; 8]>::try_from(box_corners(&around)) else {
         return Err(LocalDefect::NoBox.into());
