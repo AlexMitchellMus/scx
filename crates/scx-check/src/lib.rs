@@ -686,8 +686,13 @@ fn radial(edge: Edge<'_>, zone: f64) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fold {
     /// The faces leave the edge in directions more than `TIED` apart: a crease or a smooth
-    /// joint, the faces meeting along the edge and nowhere near it.
-    Apart,
+    /// joint, the faces meeting along the edge and nowhere near it. `smooth` where they leave
+    /// in nearly opposite directions (within [`SMOOTH`] of a straight angle): a smooth joint,
+    /// along which the faces part from each other only at second order.
+    Apart {
+        /// Whether the edge is a smooth joint.
+        smooth: bool,
+    },
     /// The faces leave in one direction (a fold), and their bends part by more than both
     /// slacks: they separate at second order.
     Parted,
@@ -706,13 +711,19 @@ pub(crate) fn fold(edge: Edge<'_>, zone: f64) -> Option<Fold> {
     };
     let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d));
     Some(if theta.abs() > TIED {
-        Fold::Apart
+        Fold::Apart {
+            smooth: theta.abs() >= core::f64::consts::PI - SMOOTH,
+        }
     } else if (b.bend - a.bend).abs() > a.slack + b.slack {
         Fold::Parted
     } else {
         Fold::Tied
     })
 }
+
+/// How far, in radians, from a straight angle two faces' leaving directions may be for
+/// their edge to be a smooth joint ([`Fold::Apart`]): about 6 degrees.
+pub(crate) const SMOOTH: f64 = 0.1;
 
 /// Each fin's [`Leaving`] at the middle of `edge`'s interval, in the edge's order, with the
 /// unit tangent there; `None` where one cannot be read.

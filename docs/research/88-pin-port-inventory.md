@@ -7420,6 +7420,42 @@ Corpora (`case-cost.sh`, fillets, blend replay and booleans): 9980.2G to 9623.4G
 **Open.** (1) The scx op is still 1.2x to 1.4x the pin's: the second pass's march. (2) PF22-d (above).
 
 
+## PF81 as built (12-03)
+
+Branch `pf81` (on main 6dfa604f). Scope: the closed shell of a spline prism and the offset of its top (#23003) did not finish (over 7 min; the test was ignored). A profile found four costs, and each is fixed where it lies.
+
+**Built.**
+- scx-offset/scx-local: a net's tangent edges are carried, not intersected. The offsets of two faces sharing a tangent plane along a line or circle edge touch along the moved edge and have no transverse section. `smooth::tangent_edges` gives the moved curve, checked on both new surfaces. `replace_faces_given` takes it as the edge's new curve (`NewCurve::Given`).
+- scx-ssi general (`loops.rs`, "Apart before the solve"): on a pair with no valley, the critical solve first runs on its own budget of `TRIAL` = 256 boxes. Every crossing pair in the tests but 5 of about 1,300 finishes inside it and is answered as before. A pair that does not finish (offset nets a constant distance apart: parallel tangent planes, no isolated roots) is halved at most `APART_NODES` = 64 times, across the pieces' common tangent plane (the bisector of their normal cones' axes taken out), and stops before a split it has no tries left for. A pair proved apart gets no plan; otherwise the full solve runs. The answer never depends on the trial. Halving before the trial was tried and dropped: it cost the survey tests 0.7% and gave the shell little once the gap search below was in.
+- scx-check cross: a pair that shares a smooth joint (`smooth_joint`: leaving directions within 0.1 rad of opposite) or a fold whose bends part is cut by **wide** rim strips, `allowed - acc`. Every point there has `sd` at most `allowed`. Beside a seam or a collapsed point the narrow strip stays. Every other pair is cut exactly as before.
+- scx-surface gap (`cuts_at_breaks`): the certified pcurve gap of a polynomial edge started every part between its breaks as four pieces. A traced rim has about 100 chord parts in the shell's range, so the search tested four times the points it needed. Where an edge has `MANY` = 16 parts or more, a part across which the edge is straight (its middle within `CHORD` = 1e-3 of the aim's reach of its ends' middle) now starts as one piece; the search still cuts any piece its bound needs. Edges of few parts, curved parts and every other caller start as before. The bracket meets the aim either way. Starting every caller from its breaks was tried first and slowed scx-local 11 to 14%; reading a part as a chord within the whole reach slowed `pin_move_pm1_4c` 3.4%.
+- Pin comparison: the pin's fix (#23003, fixing #22806) skips kept untouched faces (`is_kept_offset_face`, `is_kept_extension_restored`, `choose_extended_domain_for_face`). scx never rebuilds unmoved faces, so there is no port; the ledger notes say so.
+
+**Tests.** `pin_move_pm1_3b::a_shelled_spline_prisms_top_offset_moves_by_its_area` is un-ignored. Its volume change is judged against certified `enclose_volume` bounds at width 2e-2 (the estimate's own error on this body is about 1e-4):
+- d = 2: [3124.2456, 3124.2592] holds d·area 3124.2525;
+- d = -0.5: [-781.0692, -781.0574] holds -781.0631.
+
+The pin's own tests: its engine test (the same body and moves) is ported into this one: the result keeps the hollow's shells, regions and faces, the void stays empty and the moved top wall is solid. Its unit test of `kept_extension_restored` skipping crossing loops is not portable: scx keeps unmoved faces as they are and has no such record.
+
+No test was removed, and no tolerance was changed.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3 for the ops). The pin's op is read at 08ddd4cd09's case file run; scx's is the probe's run less its build-only run.
+
+| Case | Pin | Main | Branch |
+|---|---|---|---|
+| closed shell of the spline prism | 30.15 G | does not finish | 65.14 G (2.16x pin) |
+| offset of its top by 2 | 28.53 G | does not finish | 33.03 G (1.16x pin) |
+| offset of its top by -0.5 | 34.28 G | does not finish | 32.28 G (0.94x pin) |
+
+Against main 6dfa604f, the touched binaries (one pinned core, the shell's own test skipped):
+- all 127 binaries 5937.11 G → 5878.14 G (-0.99%): scx-offset -2.12%, scx-local -0.72%, scx-ssi -0.04%, scx-check +0.005%, scx-surface +0.011%, offset difftest group 57.189 G → 57.193 G (+0.006%);
+- faces_cross_nurbs' refusing case 45.572 G → 45.574 G (+0.004%); survey 41.41 → 41.34 G; `pin_move_pm1_4c` +0.38% (the trial solve); `pin_move_pm1_8c_d` -28%, relations -4.4%, move_faces -1.8%;
+- over +0.5% only binaries under 0.5 G whose few million instructions move with the build: surface_health (62 M) +1.0%, nurbs_feet +0.5%, plane_patch_tp (2 M) +2.4%.
+
+**Open.**
+- The shell is 2.16x the pin. Four pairs of the shell's survey fail the halving and each sweeps about 3,900 boxes to find nothing; a cheaper proof of their apartness is row PF525.
+- The enclosure width: 1e-3 hits CellCap near 1e-2, so the bound is at 2e-2.
+
 ## PF46 as built (12-03)
 
 Builder PF46, branch `pf46`. The pin's #23685 (two cylinders overlapping by the tolerance unite as touching), ported in scx's design. Main refused it as `Unsupported(Pcurve)` at 5e-6.

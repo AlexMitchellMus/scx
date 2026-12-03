@@ -313,6 +313,7 @@ pub fn delete_faces_within(
         stop: cx.stop,
         calls: 0,
         carry: None,
+        given: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),
