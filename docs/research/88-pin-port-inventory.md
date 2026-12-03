@@ -543,8 +543,8 @@ Builder PT13g, from the PT13c findings above (tangent touch, 3897). No new Owed 
 
 **Cost.**
 - Per-case check against main 5d64fcb4c, on 952 cases: total 1.000.
-- 3897 refused at 0.130 G on main; it now builds at 1.40 G. The pin's op-only cost: COSTPIN.
-- 851-fillet-arc-top-edge-9-5 and -full-wall-height still refuse, at +0.7% (0.2 M instructions). The pin builds both; op-only PIN851. This is accepted under the 12-03 rule.
+- 3897 refused at 0.130 G on main; it now builds at 1.40 G. The op alone is 1.394 G against the pin's 4.662 G (0.30x).
+- 851-fillet-arc-top-edge-9-5 and -full-wall-height still refuse, at +0.7% (0.2 M instructions). The pin builds 9-5, with an op-only cost of 10.48 G against scx's 0.026 G refusal, so the rise is accepted under the 12-03 rule.
 - A first form tried the rim strip on every square. It cost those two cases +2.7%, so it is now tried only at the depth floor.
 
 **Tests.** `a_torus_touches_a_cylinder_along_their_common_rim` (scx-ssi tangent.rs) covers both paths. Over all three forms, the rim is traced as Seam-joined branches of total length 5π on the truth, and each branch refits under `TangentContact`. On main it was `Unresolved`.
