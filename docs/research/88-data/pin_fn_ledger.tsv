@@ -32197,28 +32197,28 @@ solidcore::sweep::rotational_sweep_geometry::ends_on_axis	solidcore-kernel	sweep
 solidcore::sweep::rotational_sweep_geometry::control_reach	solidcore-kernel	sweep/rotational_sweep_geometry.rs	575	12	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::rotational_sweep_geometry::RotationalSweepGeometry::set_omitted_corner_scale	solidcore-kernel	sweep/rotational_sweep_geometry.rs	756	3	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::rotational_sweep_geometry::RotationalSweepGeometry::axis_reach	solidcore-kernel	sweep/rotational_sweep_geometry.rs	762	6	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::item	solidcore-sweep	sweep/screw/overlap.rs	27	5	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::slot	solidcore-sweep	sweep/screw/overlap.rs	34	5	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Frame::zr	solidcore-sweep	sweep/screw/overlap.rs	86	3	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Frame::zr_dir	solidcore-sweep	sweep/screw/overlap.rs	90	3	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::<Unnamed as SolutionObject>::kind	solidcore-sweep	sweep/screw/overlap.rs	100	3	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::section_form	solidcore-sweep	sweep/screw/overlap.rs	119	29	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::tangent	solidcore-sweep	sweep/screw/overlap.rs	150	8	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::within	solidcore-sweep	sweep/screw/overlap.rs	160	3	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::polish	solidcore-sweep	sweep/screw/overlap.rs	170	50	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::coincidence_at	solidcore-sweep	sweep/screw/overlap.rs	222	4	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::coincident_class	solidcore-sweep	sweep/screw/overlap.rs	229	23	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::ordered	solidcore-sweep	sweep/screw/overlap.rs	255	7	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::copy_of	solidcore-sweep	sweep/screw/overlap.rs	264	6	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::arrange	solidcore-sweep	sweep/screw/overlap.rs	280	204	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Section::arcs	solidcore-sweep	sweep/screw/overlap.rs	493	3	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Section::class	solidcore-sweep	sweep/screw/overlap.rs	499	16	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Section::exposed	solidcore-sweep	sweep/screw/overlap.rs	519	18	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Section::cap	solidcore-sweep	sweep/screw/overlap.rs	540	42	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Section::closes	solidcore-sweep	sweep/screw/overlap.rs	586	18	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::overlap::Section::count_at	solidcore-sweep	sweep/screw/overlap.rs	606	30	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
+solidcore::sweep::screw::overlap::item	solidcore-sweep	sweep/screw/overlap.rs	27	5	make	not-needed		JUDGED	PF656	#24205: slices are read with `get`
+solidcore::sweep::screw::overlap::slot	solidcore-sweep	sweep/screw/overlap.rs	34	5	make	not-needed		JUDGED	PF656	#24205: slices are read with `get`
+solidcore::sweep::screw::overlap::Frame::zr	solidcore-sweep	sweep/screw/overlap.rs	86	3	make	not-needed		JUDGED	PF656	#24205: the region is already in the half-plane frame
+solidcore::sweep::screw::overlap::Frame::zr_dir	solidcore-sweep	sweep/screw/overlap.rs	90	3	make	not-needed		JUDGED	PF656	#24205: the region is already in the half-plane frame
+solidcore::sweep::screw::overlap::<Unnamed as SolutionObject>::kind	solidcore-sweep	sweep/screw/overlap.rs	100	3	make	not-needed		JUDGED	PF656	#24205: a solver tag; scx has no solution objects
+solidcore::sweep::screw::overlap::section_form	solidcore-sweep	sweep/screw/overlap.rs	119	29	make	not-needed		JUDGED	PF656	#24205: a region holds lines, arcs and circles, cut in closed form
+solidcore::sweep::screw::overlap::tangent	solidcore-sweep	sweep/screw/overlap.rs	150	8	make	not-needed		JUDGED	PF656	#24205: the side is read by winding, not by a tangent
+solidcore::sweep::screw::overlap::within	solidcore-sweep	sweep/screw/overlap.rs	160	3	make	not-needed		JUDGED	PF656	#24205: no curve parameters are kept
+solidcore::sweep::screw::overlap::polish	solidcore-sweep	sweep/screw/overlap.rs	170	50	make	replaced	scx_planar::boolean::cut_pairs	JUDGED	PF656	#24205: certified crossings of lines and arcs
+solidcore::sweep::screw::overlap::coincidence_at	solidcore-sweep	sweep/screw/overlap.rs	222	4	make	ported	scx_planar::stack::Stack::group	JUDGED	PF656	#24205: strands on one another are one
+solidcore::sweep::screw::overlap::coincident_class	solidcore-sweep	sweep/screw/overlap.rs	229	23	make	ported	scx_planar::stack::Stack::sides	JUDGED	PF656	#24205: the cover of each side of a strand
+solidcore::sweep::screw::overlap::ordered	solidcore-sweep	sweep/screw/overlap.rs	255	7	make	not-needed		JUDGED	PF656	#24205: strands are found by their two points
+solidcore::sweep::screw::overlap::copy_of	solidcore-sweep	sweep/screw/overlap.rs	264	6	make	ported	scx_planar::stack::moved_segment	JUDGED	PF656	#24205: a segment a step higher
+solidcore::sweep::screw::overlap::arrange	solidcore-sweep	sweep/screw/overlap.rs	280	204	make	ported	scx_planar::stack::Stack::new	JUDGED	PF656	#24205: the region cut against its copies
+solidcore::sweep::screw::overlap::Section::arcs	solidcore-sweep	sweep/screw/overlap.rs	493	3	make	ported	scx_planar::stack::Stack::strands	JUDGED	PF656	#24205: the strands of a range of copies
+solidcore::sweep::screw::overlap::Section::class	solidcore-sweep	sweep/screw/overlap.rs	499	16	make	ported	scx_planar::stack::Stack::sides	JUDGED	PF656	#24205: the cover of each side of a strand
+solidcore::sweep::screw::overlap::Section::exposed	solidcore-sweep	sweep/screw/overlap.rs	519	18	make	ported	scx_make::screw::meeting::Meeting::exposed	JUDGED	PF656	#24205: one side covered, the other not
+solidcore::sweep::screw::overlap::Section::cap	solidcore-sweep	sweep/screw/overlap.rs	540	42	make	ported	scx_make::screw::meeting::Meeting::decide_caps	JUDGED	PF656	#24205: what one side of a plane covers and the other does not
+solidcore::sweep::screw::overlap::Section::closes	solidcore-sweep	sweep/screw/overlap.rs	586	18	make	ported	scx_make::screw::meeting::Meeting::decide_walls	JUDGED	PF656	#24205: more than two exposed strands at a point: a touch
+solidcore::sweep::screw::overlap::Section::count_at	solidcore-sweep	sweep/screw/overlap.rs	606	30	make	ported	scx_make::screw::meeting::Meeting::decide_walls	JUDGED	PF656	#24205: more than two exposed strands at a point: a touch
 solidcore::sweep::screw::unit_axis	solidcore-sweep	sweep/screw.rs	647	10	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::screw_sweep_with_walls	solidcore-sweep	sweep/screw.rs	866	37	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
+solidcore::sweep::screw::screw_sweep_with_walls	solidcore-sweep	sweep/screw.rs	866	37	make	ported	scx_make::screw::screw	JUDGED	PF656	#24205: `ScrewFaces.walls` lists the faces by loop and segment
 solidcore::sweep::screw::at	solidcore-sweep	sweep/screw.rs	905	5	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::screw::axis_reach	solidcore-sweep	sweep/screw.rs	913	15	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::screw::holds_axis	solidcore-sweep	sweep/screw.rs	937	11	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
@@ -32228,12 +32228,12 @@ solidcore::sweep::screw::halve	solidcore-sweep	sweep/screw.rs	1060	18	make	unmap
 solidcore::sweep::screw::on_axis	solidcore-sweep	sweep/screw.rs	1085	8	make	ported	scx_make::screw::screw	JUDGED	PF47	#24205: a profile line on the axis (within the resolution, no law) sweeps no face; the walls and caps beside it meet along one run of axis edges (88 PF47 as built)
 solidcore::sweep::screw::plane_nearest	solidcore-sweep	sweep/screw.rs	1096	16	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::screw::span_width	solidcore-sweep	sweep/screw.rs	1115	12	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::wall_face	solidcore-sweep	sweep/screw.rs	1130	27	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::arc_curve	solidcore-sweep	sweep/screw.rs	1161	16	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::moved_copy	solidcore-sweep	sweep/screw.rs	1180	10	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::sweep_meeting_turns	solidcore-sweep	sweep/screw.rs	1199	120	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::sweep_pieces	solidcore-sweep	sweep/screw.rs	1324	119	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore::sweep::screw::screw_sweep_walls	solidcore-sweep	sweep/screw.rs	1562	16	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
+solidcore::sweep::screw::wall_face	solidcore-sweep	sweep/screw.rs	1130	27	make	ported	scx_make::screw::swept	JUDGED	PF656	#24205: the procedural sweep of one wall
+solidcore::sweep::screw::arc_curve	solidcore-sweep	sweep/screw.rs	1161	16	make	ported	scx_planar::stack::Stack::segment	JUDGED	PF656	#24205: a strand is its own segment
+solidcore::sweep::screw::moved_copy	solidcore-sweep	sweep/screw.rs	1180	10	make	ported	scx_planar::stack::Stack::at	JUDGED	PF656	#24205: a point a number of steps higher
+solidcore::sweep::screw::sweep_meeting_turns	solidcore-sweep	sweep/screw.rs	1199	120	make	ported	scx_make::screw::meeting::Meeting::new	JUDGED	PF656	#24205: the union of turns that meet
+solidcore::sweep::screw::sweep_pieces	solidcore-sweep	sweep/screw.rs	1324	119	make	ported	scx_make::screw::screw	JUDGED	PF656	#24205: turns apart, broken at the half turns and the law
+solidcore::sweep::screw::screw_sweep_walls	solidcore-sweep	sweep/screw.rs	1562	16	make	ported	scx_make::screw::screw	JUDGED	PF656	#24205: `ScrewFaces.walls` lists the faces by loop and segment
 solidcore::sweep::segments::Carried::along	solidcore-sweep	sweep/segments.rs	149	24	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::segments::Carried::turned	solidcore-sweep	sweep/segments.rs	176	10	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore::sweep::segments::Witness::along	solidcore-sweep	sweep/segments.rs	206	18	make	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)

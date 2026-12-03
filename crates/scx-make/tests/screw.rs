@@ -904,6 +904,12 @@ fn meeting_turns_on_the_axis_build_their_union() {
     let turns = 3.0 + zone / TAU;
     let e = refusal(&rectangle, &motion(1.5, turns, &[], Walls::Pieces));
     assert_eq!(e, ScrewFault::Meeting(MeetingFault::LastTurn));
+    // Half of it, cut along a diagonal: `2 - r/2` tall at `r`, over its neighbour to r = 1.
+    let half = [polygon(&[[0.0, -1.0], [4.0, -1.0], [0.0, 1.0]])];
+    assert_union(&half, 1.0, 1.5, 3.0, TAU * 95.0 / 6.0);
+    // On the axis at a corner only: `r/2` tall, over its neighbour from r = 3.
+    let corner = [polygon(&[[0.0, 0.0], [4.0, -1.0], [4.0, 1.0]])];
+    assert_union(&corner, 1.0, 1.5, 3.0, TAU * 181.0 / 6.0);
     // Far from the origin, its axes along no coordinate direction.
     let b = make(&rectangle, &tilted(), &motion(1.5, 2.6, &[], Walls::Pieces));
     assert_volume(&b, &tilted(), 16.0 * PI * 4.4, "tilted");
@@ -971,6 +977,10 @@ fn meeting_hollow_sections_build_their_union() {
         vec![Seg::Circle([20.0, 0.0], 2.0, true)],
         vec![Seg::Circle([20.0, 0.0], 0.4, false)],
     ];
+    // Its bore clear of the neighbours at pitch 3.5: three discs less two lenses and three bores.
+    let lens = 8.0 * fmath::acos(0.875) - 1.75 * 3.75_f64.sqrt();
+    let area = 12.0 * PI - 2.0 * lens - 3.0 * 0.16 * PI;
+    assert_union(&pipe, 1.0, 3.5, 3.0, 40.0 * PI * area);
     assert_eq!(
         refusal(&pipe, &motion(1.0, 1.5, &[], Walls::Pieces)),
         ScrewFault::Meeting(MeetingFault::Hollow)

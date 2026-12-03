@@ -2015,7 +2015,7 @@ code of the pin's `kernel` crate (88 §Flags 1; in scope by 04, 12-02).
 - pin `lip.rs::LipRefusal` and the `fail(..)` strings -> `LipCause` (typed: Size, NotOneShell, NoFace, NotARim, ZeroEdge, OffsetClosesArc, ParallelEdges, ArcAtCorner, ArcOffPlane, RimCurve, BandFillsRim, BandCrossesRim, Placement, Profile, Build, Finish).
 - solidcore `prism/placement.rs::{Loop2::placement, seg_distance, candidates, crossings, line_circle, span_on, covered, point_distance, Seg2::distance_to}` -> `scx_planar::placement` and `Segment::distance_to` (whole; `holds` is `scx_planar`'s `winding`, which decides an arc exactly as the pin's does).
 - pin `helix.rs::sweep_helix` and `sweep_helix_radial` -> `sweep_helix` (one function, `Helix::law` empty or not; `continuous_flanks` is `Walls::Joined`) (partial: an axis out of the profile's plane is refused `AxisOutOfPlane`; the screw turns a profile in a plane of its axis).
-- pin `helix.rs::helix_profile` -> `sweep_helix`'s checks and `scx_make::ScrewFault` (partial: the pin's unwound extent along the axis for a profile across the helix is not computed; the in-plane case is `ScrewFault::Coils`, whose message replaces the pin's "section slightly smaller than the pitch" text).
+- pin `helix.rs::helix_profile` -> `sweep_helix`'s checks and `scx_make::ScrewFault` (partial: the pin's unwound extent along the axis for a profile across the helix is not computed; the in-plane case under a law is `ScrewFault::Coils`, whose message replaces the pin's "section slightly smaller than the pitch" text).
 - pin `helix.rs::rot` -> `scx_surface::frames::Rotation::about` (duplicate, not needed).
 - pin `helix.rs::sweep_helix_mesh` -> not built (Open 1).
 - pin `helix.rs::loft_to_point` -> `loft_to_point` (partial: a convex loop with a cone beside a flat wall, the rounded square, is refused `ApexUndecided`: Open 2).
@@ -9022,7 +9022,7 @@ Builder PF47/PF5, branch `pf4705`. The pin's #24205: a coil whose section has an
 
 **Built** (`scx-make` `screw.rs`). With no law offset, a profile in the axis's plane may touch the axis at a vertex or along a line. A vertex on the axis rises along it, and a line on it sweeps no face. The walls and caps beside it meet along one run of axis edges, cut at every height where a path or a cap's edge ends. The profile may touch in one run of vertices joined by lines on the axis. A second run, or an arc or circle that reaches the axis inside it, is still `ScrewFault::Axis`. `scx_paths::sweep_helix` gets the same through `screw`. No new error type and no Owed tag: nothing is Sampled.
 
-**Departures from the pin.** The pin's `on_axis` reads an end as on the axis within 16 eps; scx uses the resolution's zone, as the rest of the screw does. The pin also builds coils whose turns meet (the 4 x 2 rectangle at pitch 1.5), as a union. scx refuses every such coil (`ScrewFault::Coils`). Open, PF656.
+**Departures from the pin.** The pin's `on_axis` reads an end as on the axis within 16 eps; scx uses the resolution's zone, as the rest of the screw does. The pin also builds coils whose turns meet (the 4 x 2 rectangle at pitch 1.5), as a union. scx refused every such coil (`ScrewFault::Coils`) here; built since in PF656 (below).
 
 **Cost** (`instructions:u`, one pinned core, best of 3, op run less skip run, per op; main `94cb807f7`).
 

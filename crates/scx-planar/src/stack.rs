@@ -849,7 +849,7 @@ mod tests {
     fn round_wires_that_overlap_make_their_union() {
         let s = arrange(&disc(20.0, 2.0), 1.0, 6).unwrap().unwrap();
         // The overlap of a disc with those before it, past the first, is that with the next.
-        let lens = 8.0 * (0.25_f64).acos() - 0.5 * 15.0_f64.sqrt();
+        let lens = 8.0 * fmath::acos(0.25) - 0.5 * 15.0_f64.sqrt();
         for n in 1..=7_i64 {
             let (pieces, a) = area(&s, 0..=n - 1);
             assert_eq!(pieces, 1);
@@ -866,7 +866,7 @@ mod tests {
         let s = arrange(&r, 3.5, 3).unwrap().unwrap();
         let (pieces, a) = area(&s, 0..=1);
         assert_eq!(pieces, 1);
-        let lens = 8.0 * (3.5_f64 / 4.0).acos() - 0.5 * 3.5 * (16.0_f64 - 3.5 * 3.5).sqrt();
+        let lens = 8.0 * fmath::acos(3.5 / 4.0) - 0.5 * 3.5 * (16.0_f64 - 3.5 * 3.5).sqrt();
         assert_near(a, 2.0 * (4.0 - 0.25) * PI - lens);
         assert_eq!(s.outlines(&boundary(&s, 0..=1)).unwrap()[0].len(), 3);
     }

@@ -468,9 +468,9 @@ fn build(
     cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
     let doc = cx.doc;
-    let plan = match Plan::new(region, frame, tilt, motion, cx)? {
+    let plan = match Plan::decide(region, frame, tilt, motion, cx)? {
         Planned::Apart(plan) => plan,
-        Planned::Meeting(turns) => return turns.build(doc),
+        Planned::Meeting(turns) => return turns.build(*doc),
     };
     let mut build = Build {
         plan: &plan,
@@ -988,8 +988,9 @@ impl Carry {
 }
 
 impl Plan {
+    /// The screw's checks and its layout, or the layout of turns that meet.
     #[allow(clippy::too_many_lines)]
-    fn new(
+    fn decide(
         region: &Region,
         frame: &Frame,
         tilt: Option<Tilted>,

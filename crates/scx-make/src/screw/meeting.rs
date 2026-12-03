@@ -68,11 +68,10 @@ impl MeetingFault {
     pub const fn kind(self) -> ErrorKind {
         match self {
             Self::Touch | Self::LastTurn => ErrorKind::Refused,
-            Self::Hollow => ErrorKind::Unsupported,
             Self::Planar(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
             Self::Planar(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
             Self::Planar(RegionBooleanError::Defect) => ErrorKind::Defect,
-            Self::Planar(_) => ErrorKind::Unsupported,
+            Self::Hollow | Self::Planar(_) => ErrorKind::Unsupported,
         }
     }
 
@@ -383,8 +382,8 @@ impl Meeting {
     }
 
     /// The solid, with its faces by role.
-    pub(super) fn build(&self, doc: &Document) -> Result<Made<ScrewFaces>, MakeError> {
-        let mut asm = Assembly::new(doc)?;
+    pub(super) fn build(&self, doc: Document) -> Result<Made<ScrewFaces>, MakeError> {
+        let mut asm = Assembly::new(&doc)?;
         let axis = AxisRun::new(self.axis_heights()?, &self.carry, self.zone, &mut asm)?;
         let mut w = Write {
             turns: self,
@@ -509,24 +508,27 @@ impl Meeting {
 /// What the sectors of a plane round a point of it are, front and back.
 #[derive(Default)]
 struct Round {
-    front_mixed: bool,
-    back_mixed: bool,
-    solid_through: bool,
-    void_through: bool,
+    /// Whether the front, and the back, has both solid and void.
+    mixed: [bool; 2],
+    /// Whether some solid, and some void, reaches through the plane.
+    through: [bool; 2],
 }
 
 impl Round {
     fn add(&mut self, f: [bool; 2], b: [bool; 2]) {
-        self.front_mixed |= f[0] != f[1];
-        self.back_mixed |= b[0] != b[1];
-        self.solid_through |= (f[0] && b[0]) || (f[1] && b[1]);
-        self.void_through |= (!f[0] && !b[0]) || (!f[1] && !b[1]);
+        self.mixed[0] |= f[0] != f[1];
+        self.mixed[1] |= b[0] != b[1];
+        self.through[0] |= (f[0] && b[0]) || (f[1] && b[1]);
+        self.through[1] |= (!f[0] && !b[0]) || (!f[1] && !b[1]);
     }
 
     /// Whether the solid or the void round the point is in two parts: front and back each
     /// have some of both, and one of them does not reach through the plane.
     const fn touches(&self) -> bool {
-        self.front_mixed && self.back_mixed && !(self.solid_through && self.void_through)
+        matches!(
+            (self.mixed, self.through),
+            ([true, true], [false, _] | [_, false])
+        )
     }
 }
 
