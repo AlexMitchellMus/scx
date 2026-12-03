@@ -7365,19 +7365,20 @@ The replaced rows are the pin's solver and join plumbing (`set_bridge_join_verti
 2. Chamfers and variable or conic sections are not bridged. The pin's `circular_constant_radius` also takes only these.
 3. The pin's `17346-drafted-wall-near-miss-r5-over-r2-refused` is still not a case: scx does not draft an extrude.
 
-**Cost.** `perf stat -e instructions:u`, one pinned core.
-- **Built cases, op only, best of 3.** The scx op is the run that skips only the volume and checks, minus the run that also skips the op (local-only env switches in `t_blend_replay`). The pin op comes from an uncommitted probe that builds the same bodies through the pin's `solidcore-ops` and runs the R round, or skips it.
+**Cost.** `perf stat -e instructions:u`, one pinned core. Measured on the branch merged with main 09ba07a09, against main 09ba07a09; pin ops at 5ef0aba802.
+- **Built cases, op only, best of 3.** The scx op is the run that builds the last round and skips the checks and volume, minus the run that skips that round too (local-only env switch in `t_blend_replay`'s `blend`). The pin op comes from an uncommitted probe that builds the same bodies through the pin's `solidcore-ops` and runs the R round, or skips it.
 
   | case | pin op | scx op | ratio |
   |---|---|---|---|
-  | pocket r4 | 0.428e9 | 0.210e9 | 0.49 |
-  | pocket r5 | 0.431e9 | 0.199e9 | 0.46 |
-  | convex box r5 | 1.973e9 | 0.286e9 | 0.15 |
+  | pocket r4 | 0.389e9 | 0.572e9 | 1.47 |
+  | pocket r5 | 0.393e9 | 0.554e9 | 1.41 |
+  | convex box r5 | 1.900e9 | 0.977e9 | 0.51 |
 
-  The probe's volumes match the truths (14,139.952832593157; 14,204.941040741447; 15,341.17978805815).
-- **Main d3f938df3 vs 5089c64b4.**
-  - `scx-blend` test binaries are within +0.1%, except two:
-    - `spindle_round` +1.3%: the refusal test now builds R 3.5 and 5 with their volumes.
-    - the lib unit tests +44e6 (+19%): the new `tight.rs` tests.
-  - Refused cases add `bridges_in`'s check of each asked edge before the walk: a circle and radius test that stops at the first failed check.
-  - Corpus totals before: `fillets_corpus_progress` 3428.757e9, `blend_replay_progress` 214.608e9. The after run was still going at hand-back.
+  The probe's volumes match the truths (14,139.952832593157; 14,204.941040741447; 15,341.17978805815). These replace an earlier table (0.49 / 0.46 / 0.15) whose scx side was mismeasured. With the branch merged onto main commits from its base d3f938df3 to 09ba07a09, the scx op is flat to 0.1%: the cost is the branch's own, not a later main change (PF511, closed).
+- **Refused cases, one run per case** (the 25 `blend_replay` and 8 `fillets` cases recorded `refused`): all within 0.5% of main. The largest is `tangent_rollover` 3_1_2.5 +0.38% (+35e3); every other one is within ±0.32%. The added work is `bridges_in`'s check of each asked edge before the walk, a circle and radius test that stops at the first failed check.
+- **Corpus totals:** `fillets_corpus_progress` 3233.877e9 to 3233.518e9 (−0.01%). `blend_replay_progress` 215.747e9 to 218.791e9 (+1.41%): all +3.04e9 is the three 17346 cases now building (pocket r4 0.036 to 0.844e9, pocket r5 0.036 to 0.822e9, box r5 0.049 to 1.502e9, each with its checks and volume).
+- **`scx-blend` test binaries:** all within ±0.10%, except two:
+  - `spindle_round` +1.23%: the refusal test now builds R 3.5 and 5 with their volumes.
+  - the lib unit tests +45e6 (+19%): the new `tight.rs` tests.
+
+**Open (cost).** The pocket rounds cost 1.41–1.47x the pin's op. The profile puts most of it in the flanks' net evaluation (`scx_num::interval::product` alone 35%, with interval `blend_about` and the `Ser` products), not the closed-form bridge. It is inside the guard, so no perf row is open for it.
