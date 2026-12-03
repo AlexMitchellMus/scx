@@ -473,48 +473,34 @@ impl Surface {
         )
     }
 
-    /// For each of `ps`, its distance from the surface: the nearest distance
-    /// ([`Self::invert`]), or where a point of the surface within `within` of it is found
-    /// first, that point's distance (an upper bound of the nearest, itself within `within`).
-    /// So an entry is past `within` exactly where the nearest distance is.
-    ///
-    /// On a NURBS surface each point after the first is tried by Newton from the last one's
-    /// foot, and only a point that does not settle within `within` runs the global search,
-    /// which reaches only the patches near the point. Order
-    /// `ps` so that neighbours are near each other.
+    /// For each of `ps`, the distance of a point of the surface near it: an upper bound of its
+    /// distance from the surface. On a NURBS surface the first is the nearest point
+    /// ([`Self::invert`]) and each after it is found by Newton from the last one's, the global
+    /// search run only where that finds none. Newton can settle on a farther foot, so a
+    /// distance may be overstated and is never understated; order `ps` so that neighbours are
+    /// near each other, and on a smooth surface each is then the nearest. On any other kind
+    /// each is the nearest distance.
     ///
     /// # Errors
     ///
     /// As [`Self::invert`].
-    pub fn distances_within(
+    pub fn distances_along(
         &self,
         ps: &[Point3],
-        within: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<f64>, SurfaceError> {
-        let Self::Nurbs(n) = self else {
-            return ps
-                .iter()
-                .map(|&p| {
-                    let inv = self.invert(p, None, None, budget, stop)?;
-                    Ok((self.point(inv.foot().at) - p).length())
-                })
-                .collect();
-        };
         let mut last: Option<Point2> = None;
         let mut out = Vec::with_capacity(ps.len());
         for &p in ps {
-            if let Some(start) = last
+            if let (Self::Nurbs(n), Some(start)) = (self, last)
                 && let Some((uv, d)) = nurbs_invert::local_foot(n, p, start, budget, stop)?
-                && d <= within
             {
                 last = Some(uv);
                 out.push(d);
                 continue;
             }
-            let inv = nurbs_invert::invert(n, p, None, None, budget, stop)?;
-            let at = inv.foot().at;
+            let at = self.invert(p, None, None, budget, stop)?.foot().at;
             last = Some(at);
             out.push((self.point(at) - p).length());
         }
