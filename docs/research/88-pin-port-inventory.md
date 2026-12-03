@@ -11389,3 +11389,68 @@ Test binaries of scx-boolean, scx-make, scx-ssi and scx-surface, the new tests s
 **Deferred.** PF686 (a coplanar patch with a curved side that overlaps with width), PF687 (the two faces left apart), PF688 (`13462#16`).
 
 **Checks.** On the branch with main 6ca4524a0 merged: fmt; workspace clippy `--all-targets`; xtask lint; nextest scx-surface, scx-boolean, scx-make and scx-ssi (2049 passed, 27 skipped); all difftest groups (578 passed, 1 ignored); pin-ledger. No error type, setter or out-param added; no new Owed tag.
+
+### PF678 as built (2026-12-03)
+
+**Was.** A notch parts an edge in two, and the pieces carry rounds of different sizes between the same two faces. Moving the top was refused (`NoEdge`), since one blend was asked for both pieces.
+
+**Now.** `scx_offset::blends::follow` gives each such round its own piece (`own_piece`). The heal and the move keep the faces that cap a round, so a round's piece is the one whose ends touch them. The pairing must be one round to one piece, or the move is refused as before. Rounds that are all alike still go back with one ask.
+
+**The pin's wrong solid is not ported.** A radial hole (r 0.5 at z 59) through the rim round of a cylinder, its side drafted 0.5 degrees: the pin builds a closed solid of 73,340.867 without the hole, where the part drafted first and drilled after is 73,333.642. scx refuses it (`MixedLoops`), and the test takes only a refusal or the exact volume.
+
+**Tests.**
+- `pin_move_pm1_5c.rs`, against closed forms at 1e-9: `each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp` (six pairs of radii) and `three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds`. The half round notch, whose one wall both pieces end on, is held to the same part made taller.
+- `draft_rounded_rim.rs`: `a_radial_hole_in_the_round_is_never_lost`.
+
+**Open (PF808): the same body turned in space.** Turned about an oblique axis, the body is refused (`Delete(PatchIntersectsFace)`), on main too, where the pin builds it. So are the moves of PF735 and some with one round. The heal's `plan`, `patch_meets` and `clears` test boxes along the axes; research 80, "BL19 as built", item 3, has the oriented box or exact patch check this needs. The tests hold a turned body to the same volume or a refusal.
+
+### PF735 as built (2026-12-03)
+
+**What the pin does.** Of the holes, pockets and notches in a round that the row lists, the pin builds one: a block with its four top edges rounded and mitred, and a notch in one side, under a move of the top and under a draft of the sides. The others it refuses too (below).
+
+**The heal** (`scx_local::delete`, `band_try`). The notch leaves the rounds one open chain, from one of its walls round the block to the other, and the chain comes back to the side it left. An open band took each side once. Its last side may now be its first again, if that is a plane and `follows` proves that the two new edges lie on one line, run one way, and keep apart by more than the tolerance.
+
+**The move** (`scx_offset::blends`, `analytic`). A chain of rounds follows an offset too, not only a draft, when each of its rounds lies on an asked face. Still refused as `Chain`: a chain whose two sides move by one distance, and, before the heal is asked:
+- a ring of rounds that ends on any face, or an open chain that ends on more than two: a hole or a pocket in the rounds;
+- a chain that ends on a round which is not its own, because a wall cuts that round's contact.
+
+**Tests.**
+- `mitred_rounds_a_notch_cuts_follow_the_top`: four notches, the top moved by 2, -1 and 15, closed form at 1e-12; the block with no notch, its top moved and its sides moved.
+- `the_rounds_a_notch_cuts_follow_the_sides_that_lean_in`: closed form, 3 degrees.
+- `notches_that_touch_overlap_or_lean_are_exact_or_refused` (13 cases) and `rounds_cut_by_notches_that_touch_or_overlap_are_exact_or_refused` (10 cases at four angles), against the part made taller, or drafted first and cut after.
+
+**Costs.** Instructions of the one op, best of 3, one core, in millions:
+
+| Case | Main | Now | Pin |
+|---|---|---|---|
+| PF678, radii 1 and 2 | 4.32, `NoEdge` | 9.95, built | 874 |
+| PF735, top moved | 1.50, `Chain` | 20.7, built | 3,304 |
+| PF735, sides drafted 3 degrees | 3.11, `NeighbourCount` | 17.2, built | 2,401 |
+| two notches, top moved | 0.60, `Chain` | 26.0, built | refused |
+| hole in one round, top moved | 1.344, `Chain` | 1.353, `Chain` | refused |
+| hole in one round, sides drafted | 2.751, `MixedLoops` | 2.749, `MixedLoops` | refused |
+| notch near a corner, top moved | 1.318, `Chain` | 1.325, `Chain` | refused |
+| pocket short of the side, top moved | 1.735, `Chain` | 1.742, `Chain` | not made |
+| notch and pocket that touch along an edge | 1.495, `Chain` | 3.428, `MeetsOtherFaces` | not made |
+| PF735 turned in space, top moved | 5.47, `Chain` | 6.28, `PatchIntersectsFace` | built |
+
+- The refused moves cost up to 0.7% more than main: the reading of the chain's neighbours, 7,000 to 10,000 instructions.
+- The last two rows cost more. Their chains look like the one that builds, and only the heal can tell them apart. The turned one is PF808's to build.
+
+The difftest groups and the two crates' test binaries (the tests both sides have), before main's PF741 was merged in, best of 3, one core:
+
+| Group | Main | Now | Change |
+|---|---|---|---|
+| `t_offset_replay` | 141,202,609,477 | 141,206,980,279 | +0.003% |
+| `t_local` | 96,441,000 | 96,440,015 | -0.001% |
+| `t_defeature_replay::defeature_replay_count` | 4,016,452,408 | 4,018,157,763 | +0.042% |
+| 59 test binaries of scx-offset and scx-local | | | -0.020% to +0.044% |
+
+**Checks**, on the branch with main (PF741) merged in: fmt; clippy `-D warnings` on scx-offset and scx-local, every target; nextest on scx-check, scx-offset and scx-local (680 passed); xtask lint and pin-ledger. The three groups pass on the branch before that merge.
+
+**Beyond the pin, recorded and not built.** The pin refuses each of these as well:
+- **Two or more separate holes in one rim round, and an overlapping pair beside a separate hole (PF676).** `ring_bitten` generalises to n bites. The missing piece is the apply step, which must split the plane's bitten loop into n loops.
+- **Two opposite notches, or three at 120 degrees, in a rim round (PF675).** A coplanar wall has to be certified by its own region.
+- **In a cylinder's rim round:** square pockets and an obround one, a radial hole at the round's top edge, two radial holes, and a cylinder notch under a draft.
+- **In a block:** a hole in the round of one edge or of a parted edge, and a hole or a pocket in the four mitred rounds.
+- Two notches in the mitred rounds are refused by the pin, under a move and a draft, and build exactly here.
