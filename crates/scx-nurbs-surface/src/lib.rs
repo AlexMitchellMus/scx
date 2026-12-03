@@ -37,6 +37,8 @@
 //! - [`NurbsSurface::collapse`], [`NurbsSurface::collapsed`]: the directions an iso-line is
 //!   one point along (poles), certified on the control points, and
 //!   [`NurbsSurface::pole_normal`], the normal approached at one (PT64);
+//! - [`sweeps`]: the swung surface, the translational sweep and the derivative strip of a
+//!   vector field, exact nets of curves (R10K5);
 //! - [`NurbsSurface::certify_no_fold`]: a continued surface proved not to fold past its
 //!   natural domain (PT66).
 //!
@@ -72,6 +74,9 @@ pub mod skin;
 #[cfg(test)]
 mod skin_tests;
 mod surface;
+pub mod sweeps;
+#[cfg(test)]
+mod sweeps_tests;
 mod toward;
 
 pub use bernstein::BernsteinForm;
@@ -117,4 +122,5 @@ const _: () = {
     ok::<skin::Skin<3>>();
     ok::<skin::Skinned<3>>();
     ok::<skin::SkinError>();
+    ok::<sweeps::SweepError>();
 };

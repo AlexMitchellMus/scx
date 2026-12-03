@@ -440,6 +440,13 @@ pub enum Owed {
     /// enclosed over the whole trim, and the zero-speed stretches at a tangent end certified
     /// (the pin's `stretch_clears_on_surface`).
     TrimShape,
+    /// A frame carried along a NURBS curve (row `R10K6`, the pin's
+    /// `nurbs::srf_adv::p4::create_b_vectors` and `create_b_vectors_closing`,
+    /// `scx_surface::frames::curve_frames`): the rotation-minimising frame stepped from
+    /// station to station by double reflection, at the stations given only, and on a closed
+    /// curve the closing angle spread evenly. Owed: a bound of the frame's drift from the
+    /// exact rotation-minimising frame between and at the stations.
+    SpineFrame,
     /// A weld bead's shaped end (row `FB-c`, the pin's `FootRamp` and `LegLaw`,
     /// `scx_weld::bead` with a tapered or rounded `BeadEnd`): over a taper's or a round's zone the
     /// legs and the sagitta shrink with the end's share to the tip, each foot is searched by
@@ -452,7 +459,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -491,6 +498,7 @@ impl Owed {
         Self::CrestMarch,
         Self::FacesJoint,
         Self::TrimShape,
+        Self::SpineFrame,
         Self::FootRamp,
     ];
 
@@ -536,6 +544,7 @@ impl Owed {
             Self::CrestMarch => "CrestMarch",
             Self::FacesJoint => "FacesJoint",
             Self::TrimShape => "TrimShape",
+            Self::SpineFrame => "SpineFrame",
             Self::FootRamp => "FootRamp",
         }
     }
@@ -591,6 +600,7 @@ impl Owed {
             Self::CrestMarch => "blend::blend_corner::end::cap_end_whose_rail_misses_side_edge",
             Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
             Self::TrimShape => "nurbs::b_spline_curve::p3 (assert_valid tests 11 and 13)",
+            Self::SpineFrame => "nurbs::srf_adv::p4::create_b_vectors",
             Self::FootRamp => "blend::foot_blend::FootBlend::prove_law",
         }
     }
