@@ -48,6 +48,13 @@
 //! 17 points per edge of every face; the work here is one surface intersection per pair whose
 //! boxes meet plus one curve-surface intersection per edge of the two faces.
 //!
+//! **A wall passed.** Where [`replace_faces`] does not close the gap (or make a section) at a
+//! drafted face and a kept cylinder or cone, such as a notch's wall through the rim, and the
+//! new surface is proved, in interval arithmetic, to pass the wall at their corner (no common
+//! point on the corner's third face, a plane, and none within `clear` of the corner), the
+//! refusal is [`DraftRefusal::MissesWall`], naming both (the pin's #24982). Only a failed
+//! replacement is examined, so a draft that builds does no more work.
+//!
 //! [`replace_faces`]: crate::replace_faces
 
 use core::f64::consts::FRAC_PI_2;
@@ -72,8 +79,10 @@ use scx_surface::{
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::motion::TANGENT_ANGLE;
 use crate::replace::{
-    Known, ReplaceRefusal, Trace, Work, absent, is_analytic, loops_hold, replace_open,
+    Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic, loops_hold,
+    replace_open,
 };
 use crate::roof::roof_draft;
 
@@ -166,6 +175,21 @@ pub enum DraftRefusal {
         /// A certified lower bound on the `|angle|` at which the new surface first reaches
         /// `hole`'s box, when proved: every smaller draft keeps clear of `hole`.
         clear: Option<f64>,
+    },
+    /// The drafted face's new surface passes `wall`, a kept cylinder or cone it crossed at
+    /// `vertex` (a notch through the rim it bounds, passed leaning in or left inside the top
+    /// leaning out): the corner there has no image, and `wall` would have to be cut back or
+    /// closed (the pin's #24982).
+    MissesWall {
+        /// The drafted face.
+        face: FaceId,
+        /// The kept wall.
+        wall: FaceId,
+        /// Their corner.
+        vertex: VertexId,
+        /// A certified distance from `vertex`, mm, within which the new surface and `wall`
+        /// have no common point.
+        clear: f64,
     },
 }
 
@@ -321,9 +345,13 @@ pub fn draft_faces(
                 ..
             })),
         ) => {
-            return roof_draft(body, &with, neutral, pull, cx)?.ok_or(e);
+            return match roof_draft(body, &with, neutral, pull, cx)? {
+                Some(roof) => Ok(roof),
+                None => Err(passed_wall(body, &with, &e)?.map_or(e, LocalError::from)),
+            };
         }
-        r => r?,
+        Err(e) => return Err(passed_wall(body, &with, &e)?.map_or(e, LocalError::from)),
+        Ok(r) => r,
     };
     let checked = break_through(body, &replaced.body, &moves, angle, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
@@ -521,6 +549,248 @@ fn cone_draft(
         s,
     };
     Ok((surface, mv))
+}
+
+/// Enclosed vectors, for [`passed_wall`]'s proofs.
+type Iv3 = Vec3<Ivl>;
+
+/// The surface of a drafted face or of the third face at its corner, enclosed.
+#[derive(Clone, Copy)]
+enum Carrier {
+    /// The points `x` with `n . (x - point) = 0`.
+    Plane {
+        point: Iv3,
+        n: Iv3,
+    },
+    Round(Round),
+}
+
+/// A cylinder or cone, enclosed: the points `x` whose distance from the axis is
+/// `|r + t z|` at the height `z = axis . (x - origin)`.
+#[derive(Clone, Copy)]
+struct Round {
+    origin: Iv3,
+    /// Unit.
+    axis: Iv3,
+    r: Ivl,
+    t: Ivl,
+}
+
+/// `v` over its length.
+fn unit_ivl(v: Iv3) -> Iv3 {
+    v * (Ivl::from(1.0) / v.dot(v).sqrt())
+}
+
+impl Carrier {
+    fn of(s: &Surface) -> Option<Self> {
+        let round = |f: &Frame, sense: Sense, radius: Length, t: Ivl| {
+            Self::Round(Round {
+                origin: f.origin().to_vec().map(Ivl::from),
+                axis: unit_ivl((f.z().as_vec() * sense.sign()).map(Ivl::from)),
+                r: Ivl::from(radius.mm()),
+                t,
+            })
+        };
+        match s {
+            Surface::Plane(p) => Some(Self::Plane {
+                point: p.frame().origin().to_vec().map(Ivl::from),
+                n: p.frame().z().as_vec().map(Ivl::from),
+            }),
+            Surface::Cylinder(c) => Some(round(c.frame(), c.sense(), c.radius(), Ivl::from(0.0))),
+            Surface::Cone(c) => {
+                let t = fmath::tan(c.half_angle());
+                let t = Ivl::new(round_down(round_down(t)), round_up(round_up(t)));
+                Some(round(c.frame(), c.sense(), c.radius(), t))
+            }
+            _ => None,
+        }
+    }
+
+    /// A normal of the surface at `p` on it.
+    fn normal(&self, p: Iv3) -> Iv3 {
+        match self {
+            Self::Plane { n, .. } => *n,
+            Self::Round(q) => {
+                let w = p - q.origin;
+                let z = w.dot(q.axis);
+                w - q.axis * (z + q.t * (q.r + q.t * z))
+            }
+        }
+    }
+}
+
+impl Round {
+    /// The distance from the axis of every point at a height in `z`.
+    fn rho(&self, z: Ivl) -> Ivl {
+        let x = self.r + self.t * z;
+        Ivl::new(x.mig(), x.mag())
+    }
+
+    /// Whether `self` and `other` are proved to have no common point within `reach` of `p` at
+    /// the heights along `self`'s axis within `band` of `p`'s.
+    ///
+    /// At such a point each surface's distance from its own axis line is known, `other`'s up
+    /// to the tilt between the axes; `self`'s circle and `other`'s, about lines `d` apart,
+    /// share no point where `d` is over the sum of the radii or under their difference. With
+    /// the axes within `e` of one line and the point within `l` of `other`'s origin, its
+    /// height along one axis is within `e l` of that along the other, and the squares of its
+    /// distances from the two lines through that origin are within `e l (2 + e) l`.
+    fn apart(&self, other: &Carrier, p: Iv3, band: f64, reach: f64) -> bool {
+        let z = (p - self.origin).dot(self.axis) + Ivl::new(-band, band);
+        let mine = self.rho(z);
+        match other {
+            Carrier::Plane { point, n } => {
+                // n . (x - point), x = origin + z axis + rho w, w unit and square to the axis
+                let along = n.dot(self.axis);
+                let across = *n - self.axis * along;
+                let swing = (Ivl::from(mine.mag()) * across.dot(across).sqrt()).mag();
+                let f = n.dot(self.origin - *point) + along * z + Ivl::new(-swing, swing);
+                f.mig() > 0.0
+            }
+            Carrier::Round(q) => {
+                let Some(sense) = proved_sign(q.axis.dot(self.axis)) else {
+                    return false;
+                };
+                let sense = Ivl::from(sense);
+                let off = q.axis - self.axis * sense;
+                let e = Ivl::from(off.dot(off).sqrt().mag());
+                let from = p - q.origin;
+                let l = Ivl::from((from.dot(from).sqrt() + Ivl::from(reach)).mag());
+                let shift = (e * l).mag();
+                let between = q.origin - self.origin;
+                let height = between.dot(self.axis);
+                let theirs = q.rho((z - height) * sense + Ivl::new(-shift, shift));
+                let lean = (e * l * (Ivl::from(2.0) + e) * l).mag();
+                let (lean, square) = (Ivl::new(-lean, lean), theirs * theirs);
+                let theirs = (square + lean).sqrt();
+                let side = between - self.axis * height;
+                let d = side.dot(side).sqrt();
+                (mine + theirs).hi < d.lo || (mine - theirs).mig() > d.hi
+            }
+        }
+    }
+
+    /// A distance from `p` within which `self` and `other` are proved to have no common
+    /// point: `size` halved until the proof holds, 64 times at most.
+    fn clear(&self, other: &Carrier, p: Iv3, size: f64) -> Option<f64> {
+        core::iter::successors(Some(size), |h| Some(0.5 * h))
+            .take(64)
+            .find(|&h| h.is_finite() && h > 0.0 && self.apart(other, p, h, h))
+    }
+
+    /// Whether `self` and `other` are proved to have no common point on the plane through
+    /// `point` with normal `n`: anywhere, for a plane `other` (the line of the planes misses
+    /// `self`), or within `reach` of `p` where the plane lies square to `self`'s axis.
+    fn apart_on(&self, other: &Carrier, (point, n): (Iv3, Iv3), p: Iv3, reach: f64) -> bool {
+        match other {
+            Carrier::Plane { point: q, n: m } => {
+                // the line's points are q + w0 + s d; `self`'s equation there is
+                // a s^2 + 2 b s + c
+                let d = n.cross(*m);
+                let dd = d.dot(d);
+                if !dd.is_positive() {
+                    return false;
+                }
+                let w0 = m.cross(d) * (n.dot(point - *q) / dd) + (*q - self.origin);
+                let (zd, z0) = (d.dot(self.axis), w0.dot(self.axis));
+                let x0 = self.r + self.t * z0;
+                let a = dd - zd * zd - self.t * zd * (self.t * zd);
+                let b = w0.dot(d) - z0 * zd - x0 * self.t * zd;
+                let c = w0.dot(w0) - z0 * z0 - x0 * x0;
+                (b * b - a * c).hi < 0.0
+            }
+            Carrier::Round(_) => {
+                let Some(sense) = proved_sign(n.dot(self.axis)) else {
+                    return false;
+                };
+                // n . (x - p) = n . (point - p) on the plane, so the height is within this
+                let off = n - self.axis * Ivl::from(sense);
+                let tilt = off.dot(off).sqrt() * Ivl::from(reach);
+                let band = Ivl::from(n.dot(point - p).mag()) + tilt;
+                self.apart(other, p, band.mag(), reach)
+            }
+        }
+    }
+}
+
+/// The refusal where a replacement that failed with `e` failed at a corner the draft has no
+/// image for ([`DraftRefusal::MissesWall`]): a drafted face and a kept cylinder or cone, both
+/// named by `e`, crossing at a vertex of three faces whose third is a plane, where the new
+/// surface and the wall are proved to have no common point on the third face's plane and none
+/// within more than the resolution of the vertex. `None` where that is not shown: `e` stands.
+fn passed_wall(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    e: &LocalError,
+) -> Result<Option<DraftRefusal>, LocalError> {
+    let named: BTreeSet<FaceId> = match e {
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { faces })) => {
+            faces.iter().copied().collect()
+        }
+        LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Section {
+            edge, ..
+        })) => body
+            .edge(*edge)
+            .ok_or_else(|| absent((*edge).into()))?
+            .fins()
+            .map(|f| f.face)
+            .collect(),
+        _ => return Ok(None),
+    };
+    let tol = body.resolution().xsect().mm();
+    let moved = |f: FaceId| with.iter().find(|(g, _)| *g == f).map(|(_, s)| s);
+    let old = |f: FaceId| body.face(f).and_then(|g| Carrier::of(g.surface()));
+    for &wall in &named {
+        let Some(Carrier::Round(round)) = old(wall).filter(|_| moved(wall).is_none()) else {
+            continue;
+        };
+        for &face in &named {
+            let (Some(new), Some(was)) = (moved(face).and_then(Carrier::of), old(face)) else {
+                continue;
+            };
+            for vertex in face_vertices(body, face).intersection(&face_vertices(body, wall)) {
+                let v = body
+                    .vertex(*vertex)
+                    .ok_or_else(|| absent((*vertex).into()))?;
+                let around: BTreeSet<FaceId> = v
+                    .edges()
+                    .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+                    .collect();
+                let mut rest = around.iter().filter(|f| **f != face && **f != wall);
+                let (Some(&third), None) = (rest.next(), rest.next()) else {
+                    continue;
+                };
+                let third = moved(third).map_or_else(|| old(third), Carrier::of);
+                let Some(Carrier::Plane { point, n }) = third else {
+                    continue;
+                };
+                let p = v.point().to_vec().map(Ivl::from);
+                let (a, b) = (was.normal(p), Carrier::Round(round).normal(p));
+                let cross = a.cross(b);
+                let least = Ivl::from(TANGENT_ANGLE * TANGENT_ANGLE) * a.dot(a) * b.dot(b);
+                let crossed = cross.dot(cross).lo > least.hi;
+                let Some(size) = body
+                    .bounding_box()
+                    .map(|b| b.min().distance(b.max()))
+                    .filter(|_| crossed)
+                else {
+                    continue;
+                };
+                if !round.apart_on(&new, (point, n), p, size) {
+                    continue;
+                }
+                if let Some(clear) = round.clear(&new, p, size).filter(|h| *h > tol) {
+                    return Ok(Some(DraftRefusal::MissesWall {
+                        face,
+                        wall,
+                        vertex: *vertex,
+                        clear,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The break-through check on the replaced body `new` (module docs): the work done.
