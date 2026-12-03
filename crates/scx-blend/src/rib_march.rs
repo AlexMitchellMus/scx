@@ -277,8 +277,9 @@ impl Pair<'_> {
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
-    /// the same parameter: the largest of the readings at the ends of its [`PARTS`] parts (its own ends too: a rib's
-    /// last point is the one it was given, not the one solved), with [`ROOM`].
+    /// the same parameter: the largest of the readings at the ends of its [`PARTS`] parts (its
+    /// own ends too: a rib's last point is the one it was given, not the one solved), with
+    /// [`ROOM`].
     /// `None` where a curve or a surface has no value there.
     fn apart(
         &self,
@@ -723,7 +724,8 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
 /// from `cur`'s parameters (so a periodic parameter does not wrap between them), both
 /// pcurves' straight runs must map within the tolerance of the chord at [`PARTS`]
-/// parts, with [`ROOM`], and the chord must leave `cur` within [`TURN`] of the march's tangent `t`.
+/// parts, with [`ROOM`], and the chord must leave `cur` within [`TURN`] of the march's tangent
+/// `t`.
 /// Returns the end with those feet and the largest distance.
 fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, f64)> {
     let c = last.p - cur.p;
