@@ -239,7 +239,7 @@ const RESEED: u16 = 16;
 /// `(sin, cos)` at `from + span k / steps` for `k` in `0..steps` (and `steps` itself when
 /// `closed`). One [`fmath::sin_cos`] gives the step's turn; each later sample is the one
 /// before turned through it, in one fixed order of operations, and every [`RESEED`]th sample
-/// (and the last) is reseeded from [`fmath::sin_cos`] of its offset turning the start's, so
+/// is reseeded from [`fmath::sin_cos`] of its offset turning the start's, so
 /// the rounding stays within a few ulps of the exact angle's. Deterministic, at about one
 /// exact evaluation per sixteen samples.
 fn even_turns(from: f64, span: f64, steps: u16, closed: bool) -> impl Iterator<Item = (f64, f64)> {
@@ -260,7 +260,7 @@ fn even_turns(from: f64, span: f64, steps: u16, closed: bool) -> impl Iterator<I
     (0..=end).map(move |k| {
         last = if k == 0 {
             (sin_f, cos_f)
-        } else if k % RESEED == 0 || k == end {
+        } else if k % RESEED == 0 {
             exact(k)
         } else {
             let (s, c) = last;

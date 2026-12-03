@@ -7589,7 +7589,7 @@ Builder LP2-B1, branch `lp2b1`. Ledger group LP2 "B" (interchange (IFC) source-f
 - Straightness is `Option<Sense>`, arc direction a `Sense`; bounds are `Extent3d`; `relative`, `extent`, `union_bounds` and the sweep's vector helpers are scx's `Point3`/`Vec3`/`Extent3d` operations.
 No Owed tag: every fn is ported at logic level or replaced by an scx primitive.
 
-**Tests.** All 14 pin tests ported under the same names, truths re-derived by hand (e.g. the nested frame's point (3, 2, 4) lands at (9, 15, 48), depth 4 x 5 = 20; the oblique sweep's bounds [94, 200, 292]-[100, 216, 300] and volume (60 - 6) x 8 = 432). Added: `a_sweep_with_no_direction_is_refused`, `a_box_is_found_from_its_eight_corners`, `bad_directions_and_too_few_sides_are_refused_not_defaulted`, `an_opening_a_hair_inside_its_host_reaches_out_past_the_face`, and three for `faces` (the pin has none): `a_flat_band_becomes_one_polygon_with_its_hole`, `a_cube_of_twelve_facets_has_six_square_faces`, `bad_precision_and_coordinates_are_refused_and_bad_indices_dropped`. 22 tests, all pass. No test removed.
+**Tests.** All 14 pin tests ported under the same names, truths re-derived by hand (e.g. the nested frame's point (3, 2, 4) lands at (9, 15, 48), depth 4 x 5 = 20; the oblique sweep's bounds [94, 200, 292]-[100, 216, 300] and volume (60 - 6) x 8 = 432). Added: `a_sweep_with_no_direction_is_refused`, `a_box_is_found_from_its_eight_corners`, `bad_directions_and_too_few_sides_are_refused_not_defaulted`, `an_opening_a_hair_inside_its_host_reaches_out_past_the_face`, and three for `faces` (the pin has none): `a_flat_band_becomes_one_polygon_with_its_hole`, `a_cube_of_twelve_facets_has_six_square_faces`, `bad_precision_and_coordinates_are_refused_and_bad_indices_dropped`, and `turned_samples_stay_within_a_few_ulps_of_the_exact_angle`. 23 tests, all pass. No test removed.
 
 **Cost** (`instructions:u`, release, one pinned P-core, best of 3, each test less the empty-filter run of its own binary; pin `08ddd4cd09` kernel lib tests vs branch `scx-interchange` tests):
 
@@ -7597,11 +7597,11 @@ Op alone (a loop of 1000 calls less the same loop with the call skipped, per cal
 
 | Op | Pin | scx | |
 |---|---|---|---|
-| `spatial_arc_through` (half circle, 20 sides: 11 points) | 2,896 | 6,591 | 2.28x pin |
-| `ProfileExtrusion::to_mesh` (the L outline with a hole) | 20,144 | 17,504 | 0.87x |
-| `triangulate` (a 64-gon of radius 1000 round a square hole) | 203,916 | 204,182 | 1.00x |
+| `spatial_arc_through` (half circle, 20 sides: 11 points) | 2,976 | 3,276 | 1.10x pin |
+| `ProfileExtrusion::to_mesh` (the L outline with a hole) | 17,544 | 17,505 | 1.00x |
+| `triangulate` (a 64-gon of radius 1000 round a square hole) | 203,916 | 204,167 | 1.00x |
 
-The arc is over the 1.5x bar, and the whole gap is the trig: the pin samples with the platform's `sincos` (libm, not the same on every platform), scx with `fmath::sin_cos` (deterministic, exact reduction), as every scx trig call must. The port already shares one reduction per sample (`sin_cos`, not `sin` and `cos`: 7,841 down to 6,591); the rest needs a cheaper `fmath` trig, not a change here.
+The pin samples every point with the platform's `sincos` (libm, not the same on every platform); scx must use the deterministic `fmath`, which costs more per call (sampling each point with `fmath::sin_cos` was 6,591, 2.2x the pin). So evenly spaced samples (`decode::even_turns`, used by `CurvePlane::arc` and `circle_ring`) take one `fmath::sin_cos` for the step and turn each sample from the one before, in a fixed order of operations, reseeding every 16th from the exact offset turning the start (angle addition, so a large start angle is not rounded together with its offset). Deterministic; `turned_samples_stay_within_a_few_ulps_of_the_exact_angle` holds every sample within 8 ulps (worst seen 6.5) of the angle-addition truth across starts up to 7.5e4, spans of both signs and 2 to 1000 steps. The 10% left on this 11-point arc is three fixed `fmath` calls (start, step, plus the two `atan2`s both sides make); longer arcs gain. Measured on the final tip, after merging main.
 
 Pin tests (each less the cheapest, `placement_composes_and_transforms`, in its own binary, since the pin's binary has thousands of tests and an empty filter is not a fair zero):
 
@@ -7612,9 +7612,9 @@ Pin tests (each less the cheapest, `placement_composes_and_transforms`, in its o
 | `touching_edges_and_transitive_corners_are_not_independent` | 136,832 | 86,236 | 0.63x |
 | `a_face_with_aligned_corners_and_holes_is_cut_into_its_own_area` | 76,296 | 59,592 | 0.78x |
 | `a_tilted_face_with_a_hole_keeps_its_points_and_area` | 16,951 | 17,717 | 1.05x |
-| `a_spatial_arc_keeps_its_plane_and_chooses_the_side_through_the_middle_point` | 3,644 | 9,571 | the arc above |
+| `a_spatial_arc_keeps_its_plane_and_chooses_the_side_through_the_middle_point` | 3,644 | 6,788 | see the op above |
 
-The other pin tests are under 13,000 instructions on both sides, or were extended here (the sweep tests), so are not like for like. `scx-interchange` test binary, whole: 72.64M on the branch (new crate; no main side).
+The other pin tests are under 13,000 instructions on both sides, or were extended here (the sweep tests), so are not like for like. `scx-interchange` test binary, whole: 93.9M to 97.4M on the branch (new crate; no main side), 21.1M of it the even-turn accuracy test.
 
 The crate is new, so there is no main-side binary; no other crate's code changed. No case refuses where main built: nothing calls the crate yet.
 
