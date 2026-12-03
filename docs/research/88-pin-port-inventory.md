@@ -7944,6 +7944,47 @@ Each is the whole test: it reads the data file, makes every row of the limits fi
 
 **Open.** The catalogue rows of the families (A6).
 
+## PF108 as built (12-03)
+
+Builder PF108, branch `pf108`. PT700c's curved-seam band: start 0.3 cost 3.80 G to make, against 88 M at start 0.
+
+**Cause.** At start 0.3 the rims are not on the face's chart, so each rim's pcurve is fitted through `InverseSource` and `fit_within_by`. The rim's uv is only C0/C1 at its double knots and where it crosses the face's double-knot lines and seam. A C2 cubic fit there needs shorter and shorter spans around each kink, one halving per round of the whole search. The result was 65 spans in 65 rounds, each round certifying every span again.
+
+**Fix** (`scx-surface::fit_pcurve`, `scx-nurbs::fit`).
+- `fit_by_pieces` cuts the fit at the uv's kinks and fits each piece on its own. The pieces are joined C0 at each kink with a knot of multiplicity the degree. Both pieces share the source's one point at a kink, so every span keeps its own certificate. If a piece's ends differ, or the pieces would need more than `MAX_CONTROL_POINTS`, the whole interval is fitted at once as before.
+- The kinks are:
+  - `curve_kinks`: the curve's knots of low continuity;
+  - `InverseSource::lines`, `kinks` and `crossing`: on a NURBS face, where the curve crosses the face's knot lines of low continuity or its seam.
+  Kinks within `KINK_ROOM` (1e-6 of the interval) of an end or of each other are merged.
+- Kinks are found lazily. When the uv may have any, one span is fitted first with the new `fit_within_most_by(source, aim, most, ...)`; `fit_within_by` now delegates to it. If that one span is within the aim it is kept, which is the search's own first round. So a curve without real kinks fits bit for bit as before: start 0 is unchanged.
+- No tolerance changed. The aim, `within` and the certificate are the same.
+
+**Cost** (`instructions:u`, one pinned core, against main b9409e5e8).
+
+| Case | Main | Branch | Pin op (best of 3) | scx / pin |
+|---|---|---|---|---|
+| make, start 0 | 88.48 M | 88.48 M (−0.01%) | 548.8 M | 0.16 |
+| make, start 0.3 | 3.796 G | 2.009 G (−47.1%) | 760.8 M | 2.64 (main 4.99) |
+
+- **Pin op.** Pin 5ef0aba802: the import with only volume and checks skipped, minus the run that also skips the op.
+- **Test binaries.** The 121 release test binaries of `scx-nurbs`, `scx-surface` and `scx-make` total −0.23%.
+  - The largest rise is `geodesic_offset` +0.33%.
+  - `spline_body` and `drop_truth` drop 34%.
+  - The `scx_surface` lib drops 0.13%; `scx_nurbs` and `scx_make` are unchanged.
+- **Difftest.** Group `t_step_replay`: 562.40 G to 559.38 G (−0.54%); it passes on both sides.
+
+**Where the 0.3 cost is now.** 96% is `pcurve_edge_gap` inside `EdgeGap::certify`.
+- It runs 49 times: 48 rim spans and the seam span. All are final spans, so no round is wasted.
+- Each call takes about 124 interval pops, about 250 field evaluations at about 160 K instructions each. That is about 40 M per span, at `within` 5e-6.
+- Each evaluation splits as: surface `partials::<2>` 30%, the curve's `second_about_middle` 21%, the pcurve's jet 11%, the point evaluations 15%.
+- Reaching 1.5× the pin needs a cheaper certificate per span, filed as PF524. One option is a higher-order or centred bound.
+- An exact construction may also do. On each piece the map looks like a Möbius map, so a rational degree-1 pcurve with v constant may represent it exactly. This is not checked.
+
+**Tests.** `a_circle_on_a_nurbs_cylinder_fits_within_each_aim` now also checks that the fit has a knot of multiplicity the degree within 1e-6 of each quarter, kπ/2 for k = 1..3. No test is removed.
+
+**Ledger.** No pin function was ported; this is a cost fix to scx code, so no ledger row changes.
+
+**Open.** PF524, the cheaper per-span certificate.
 ## LP2-A5 as built (12-03)
 
 Builder LP2-A5, branch `lp2a5`, on the main of LP2-A4. The hose coupling thread families of `scx-threads` (PF97, #23155): `hose` (the American National hose coupling threads NPSH and NH, with the Navy's NH(SPL), nipple and coupling; tables X.1, X.2, X.3 and X.6 of handbook H28). The catalogue's NPSH rows, the tap drills and the custom thread (A6) are not touched.
