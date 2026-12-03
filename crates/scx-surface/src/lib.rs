@@ -164,8 +164,8 @@ pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
 };
 pub use gap::{
-    Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
-    point_curve_gap, seam_angle, vertex_curve_gap,
+    Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, fitted_pcurve_gap,
+    pcurve_edge_gap, point_curve_gap, seam_angle, vertex_curve_gap,
 };
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,

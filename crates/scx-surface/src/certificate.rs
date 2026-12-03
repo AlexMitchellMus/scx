@@ -169,7 +169,7 @@ pub(crate) fn curve_spans(
 
 /// `max_k (|N_k| + err_N) / (D_k - err_D)`, rounded up: a bound of `|N / D|` for forms of
 /// one degree whose `D` coefficients are all positive; `None` where one is not.
-fn max_ratio(num: &Bounded, den: &Bounded) -> Option<f64> {
+pub(crate) fn max_ratio(num: &Bounded, den: &Bounded) -> Option<f64> {
     if !(num.is_finite() && den.is_finite()) {
         return None;
     }

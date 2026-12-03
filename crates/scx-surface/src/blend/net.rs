@@ -800,7 +800,12 @@ fn feet_series(
                 .hi
         })
         .fold(0.0_f64, f64::max);
-    if !(norm < 1.0) {
+    // the same with each unknown measured as the distance it moves its foot: the rows' sums
+    // alone depend on the units the supports' parameters are in
+    let scaled = station::foot_scales(&ov.columns)
+        .map(|d| (d, station::scaled_norm(&e, d)))
+        .filter(|&(_, n)| n < 1.0);
+    if !(norm < 1.0) && scaled.is_none() {
         return None;
     }
     let order = order.clamp(1, K);
@@ -811,11 +816,30 @@ fn feet_series(
         let (f, _) = system_series(blend, homes, &held, spine)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
-        let top = yc.iter().fold(0.0_f64, |m, v| m.max(v.mag()));
-        let rho = (Ivl::from(top) / (Ivl::from(1.0) - Ivl::from(norm))).hi;
-        let ball = Ivl::new(-rho, rho);
+        // `|x_k| <= max_i d_i |yc_i| / (1 - norm) / d_j`, in each norm that contracts
+        let radius = |d: [f64; 4], norm: f64| -> [f64; 4] {
+            let top = yc.iter().zip(d).fold(0.0_f64, |m, (v, di)| {
+                m.max((Ivl::from(v.mag()) * Ivl::from(di)).hi)
+            });
+            let rho = Ivl::from(top) / (Ivl::from(1.0) - Ivl::from(norm));
+            d.map(|dj| (rho / Ivl::from(dj)).hi)
+        };
+        let mut reach = if norm < 1.0 {
+            radius([1.0; 4], norm)
+        } else {
+            [f64::INFINITY; 4]
+        };
+        if let Some((d, n)) = scaled {
+            for (r, s) in reach.iter_mut().zip(radius(d, n)) {
+                *r = r.min(s);
+            }
+        }
+        let ball = reach.map(|r| Ivl::new(-r, r));
         for ((xi, yci), er) in x.iter_mut().zip(yc).zip(&e) {
-            let spread = er.iter().fold(Ivl::from(0.0), |s, &eik| s + eik * ball);
+            let spread = er
+                .iter()
+                .zip(ball)
+                .fold(Ivl::from(0.0), |s, (&eik, b)| s + eik * b);
             let v = -yci + spread;
             if !v.is_finite() {
                 return None;
@@ -1618,12 +1642,20 @@ impl Blend {
         for (k, (b, run)) in regions.iter().zip(&runs).enumerate() {
             // a spine knot within a run end's joint (its crossing found within the joint's
             // parameter range of the end) bounds no span of its own: the span from the end
-            // to it would be narrower than the crossing is known (research 80, `SE1h`)
-            let (first, last) = (k == 0, k == inside.len());
-            let within_end = |t: f64| {
-                (first && at_ends[0].is_some_and(|j| t <= j.ts.hi))
-                    || (last && at_ends[1].is_some_and(|j| t >= j.ts.lo))
+            // to it would be narrower than the crossing is known (research 80, `SE1h`). So
+            // at a joint inside the blend as at one on its ends: a spine whose knot is the
+            // support's (a section carried along an extrusion, PF543) is crossed there
+            let below = match k.checked_sub(1) {
+                Some(i) => inside.get(i).copied(),
+                None => at_ends[0],
             };
+            let above = if k == inside.len() {
+                at_ends[1]
+            } else {
+                inside.get(k).copied()
+            };
+            let within_end =
+                |t: f64| below.is_some_and(|j| t <= j.ts.hi) || above.is_some_and(|j| t >= j.ts.lo);
             let mut ts = cuts(b.spine(), *run);
             let n_ts = ts.len();
             let mut i = 0;
