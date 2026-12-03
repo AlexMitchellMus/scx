@@ -14,6 +14,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 use std::sync::Arc;
 
@@ -109,9 +110,7 @@ fn lofted(
         rails,
         fit,
         Accuracy::new(Length::from_mm(tolerance)).unwrap(),
-        &fine(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&fine()),
     ) {
         Ok(m) => Ok(m),
         Err(MakeError::Loft(e)) => Err(e),

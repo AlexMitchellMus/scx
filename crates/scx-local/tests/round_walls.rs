@@ -8,6 +8,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, with_cx};
 use scx_brep::op::{Done, Scratch};
@@ -94,11 +95,17 @@ fn moved(b: &Brep, faces: &[FaceId], by: Motion, want: f64) -> Done<scx_local::M
 }
 
 fn ball(r: f64) -> scx_make::Made<scx_make::SphereFaces> {
-    scx_make::sphere(&at(Point3::ORIGIN), mm(r), &doc()).unwrap()
+    scx_make::sphere(&at(Point3::ORIGIN), mm(r), &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 fn ring(big: f64, small: f64) -> scx_make::Made<scx_make::TorusFaces> {
-    scx_make::torus(&at(Point3::ORIGIN), mm(big), mm(small), &doc()).unwrap()
+    scx_make::torus(
+        &at(Point3::ORIGIN),
+        mm(big),
+        mm(small),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 fn wall(w: &Wall) -> FaceId {
@@ -121,7 +128,13 @@ fn hemisphere(r: f64) -> (Brep, FaceId, FaceId) {
         doc().resolution(),
     )
     .unwrap();
-    let m = scx_make::revolve(&region, &upright(), Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &upright(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let w = &m.faces.walls[0];
     (m.body, wall(&w[0]), wall(&w[1]))
 }
@@ -144,7 +157,13 @@ fn half_ring(big: f64, small: f64) -> (Brep, FaceId, FaceId) {
         doc().resolution(),
     )
     .unwrap();
-    let m = scx_make::revolve(&region, &upright(), Turn::Full, &doc()).unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &upright(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let w = &m.faces.walls[0];
     (m.body, wall(&w[0]), wall(&w[1]))
 }

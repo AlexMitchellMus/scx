@@ -1,0 +1,263 @@
+// Written for solidcorex. Apache-2.0.
+//! Tests 11 and 13 on UV trims (row `R10K1`): a reading below the tolerance in `(u, v)` is
+//! passed over where the image on the surface clears it, and reported where it does not.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_num::budget::Budget;
+use scx_num::fmath::{cos, sin};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Sphere, Surface};
+
+use super::{Fault, faults, stretch};
+use crate::findings::TrimFault;
+
+/// The bilinear patch over the unit square spanning `x` along u by `y` along v.
+fn patch(x: f64, y: f64) -> Surface {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![[0.0, 0.0, 0.0], [0.0, y, 0.0], [x, 0.0, 0.0], [x, y, 0.0]],
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()))
+}
+
+fn curve(p: usize, knots: &[f64], pts: &[[f64; 2]]) -> NurbsCurve<2> {
+    NurbsCurve::new(
+        KnotVector::new(p, knots.to_vec()).unwrap(),
+        pts.to_vec(),
+        None,
+    )
+    .unwrap()
+}
+
+fn run(trim: &NurbsCurve<2>, s: &Surface) -> Vec<Fault> {
+    faults(trim, s, &mut Budget::unlimited()).unwrap()
+}
+
+/// A polyline 0.8 along u, then 1e-5 along v, each over half the parameter: the second span
+/// moves at 2e-5 in `(u, v)`, below `tol` (8e-5). On a patch whose v is 1e5 long its image
+/// moves at 2 there, and the trim is passed; on the unit square it moves at 2e-5 and is slow.
+#[test]
+fn a_trim_slow_in_uv_is_passed_where_its_image_is_not() {
+    let trim = curve(
+        1,
+        &[0.0, 0.0, 0.5, 1.0, 1.0],
+        &[[0.1, 0.5], [0.9, 0.5], [0.9, 0.500_01]],
+    );
+    assert_eq!(run(&trim, &patch(1.0, 1e5)), []);
+    let got = run(&trim, &patch(1.0, 1.0));
+    let [f] = &got[..] else { panic!("{got:?}") };
+    assert_eq!(f.kind, TrimFault::Slow);
+    assert!((0.5..=1.0).contains(&f.at), "{f:?}");
+    assert!((f.value - 2e-5).abs() < 1e-12 && f.value < f.tol, "{f:?}");
+}
+
+/// A trim that stops at an interior knot (its middle control points coincide) is slow
+/// there on any surface: its image stops too.
+#[test]
+fn a_trim_that_stops_inside_is_slow() {
+    let trim = curve(
+        2,
+        &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+        &[[0.1, 0.2], [0.5, 0.5], [0.5, 0.5], [0.9, 0.8]],
+    );
+    let got = run(&trim, &patch(10.0, 10.0));
+    let [f] = &got[..] else { panic!("{got:?}") };
+    assert_eq!((f.kind, f.at, f.value), (TrimFault::Slow, 0.5, 0.0));
+}
+
+/// The r 6 sphere about the origin, its poles on z.
+fn sphere() -> (Surface, Sphere) {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let s = Sphere::new(f, Length::from_mm(6.0), Sense::Forward).unwrap();
+    (Surface::Sphere(s), s)
+}
+
+fn lon_lat(s: &Sphere, lon: f64, lat: f64) -> [f64; 2] {
+    let p = s.from_step(Point2::new(lon, lat));
+    [p.x, p.y]
+}
+
+/// Up a meridian and onto a latitude circle 0.01 rad from the pole: sharp in `(u, v)` mapped
+/// at the trim's middle, but on the ball the latitude circle's radius is 0.06 and the turn's
+/// at least about 7e-3, so the radius is passed. The same with a corner back down a meridian
+/// at its end, whose radius on the ball is about 5e-6 at t = 0.97, is sharp: mapped, the
+/// corner reads above the tolerance, so (as at the pin's test 13) the reading is the turn at
+/// 0.9, whose pass-over is certified over the whole trim and fails at the corner.
+#[test]
+fn a_turn_near_a_pole_is_passed_and_a_kink_is_sharp() {
+    let (surface, s) = sphere();
+    let top = 0.5 * PI - 0.01;
+    let ll = |lon, lat| lon_lat(&s, lon, lat);
+    let turn = curve(
+        2,
+        &[0.0, 0.0, 0.0, 0.9, 0.95, 1.0, 1.0, 1.0],
+        &[
+            ll(0.0, 0.0),
+            ll(0.0, top - 0.04),
+            ll(0.0, top),
+            ll(2.0, top),
+            ll(2.06, top),
+        ],
+    );
+    let got = run(&turn, &surface);
+    assert!(got.iter().all(|f| f.kind != TrimFault::Sharp), "{got:?}");
+    let kinked = curve(
+        2,
+        &[0.0, 0.0, 0.0, 0.9, 0.95, 0.97, 1.0, 1.0, 1.0],
+        &[
+            ll(0.0, 0.0),
+            ll(0.0, top - 0.04),
+            ll(0.0, top),
+            ll(2.0, top),
+            ll(2.06, top),
+            ll(2.06, top - 0.3),
+        ],
+    );
+    let got = run(&kinked, &surface);
+    assert!(
+        got.iter()
+            .any(|f| f.kind == TrimFault::Sharp && (0.85..=1.0).contains(&f.at)),
+        "{got:?}"
+    );
+}
+
+/// WR-668's `C(t) = (t², t³)`: the Bezier `(0,0) (0,0) (1/3,0) (1,1)` with the knot 5e-5
+/// inserted, its radius growing as `4/3 t` from its zero-speed start; with `back`, run
+/// backwards so that the zero-speed end is the curve's end.
+fn zero_speed_end_curve(back: bool) -> NurbsCurve<2> {
+    let a = 5e-5;
+    let p = [[0.0, 0.0], [0.0, 0.0], [1.0 / 3.0, 0.0], [1.0, 1.0]];
+    let lerp =
+        |x: [f64; 2], y: [f64; 2]| [(1.0 - a) * x[0] + a * y[0], (1.0 - a) * x[1] + a * y[1]];
+    let mut pts = vec![
+        p[0],
+        lerp(p[0], p[1]),
+        lerp(p[1], p[2]),
+        lerp(p[2], p[3]),
+        p[3],
+    ];
+    let mut knots = vec![0.0, 0.0, 0.0, 0.0, a, 1.0, 1.0, 1.0, 1.0];
+    if back {
+        pts.reverse();
+        knots = knots.iter().rev().map(|u| 1.0 - u).collect();
+    }
+    curve(3, &knots, &pts)
+}
+
+/// The stretch is the growth rate's (the pin's `wr_668_radius_stretch_is_the_growth_rate`
+/// and, backwards, `wr_668_zero_speed_tangent_end_at_the_curve_end`): rate
+/// `2 |C''|³ / |C'' x C'''| = 4/3`, so the stretch is `3/4 tol` at the zero-speed end and
+/// none at the regular one.
+#[test]
+fn the_zero_speed_stretch_is_the_growth_rate() {
+    let tol = 1e-4;
+    for (back, end) in [(false, 0), (true, 1)] {
+        let c = zero_speed_end_curve(back);
+        let s = stretch(&c, None, end, tol);
+        assert!((s - tol * 0.75).abs() <= 1e-9 * s, "{s}");
+        assert_eq!(stretch(&c, None, 1 - end, tol), 0.0);
+    }
+}
+
+/// The stretch is read in the end's frame (the pin's
+/// `wr_668_radius_stretch_is_read_in_the_end_frame`, here in (u, v)): the Bezier of
+/// [`zero_speed_end_curve`] moved to (40, 0), at a tolerance whose stretch (7.5e-9) leaves
+/// `C' x C''` under the rounding `C'` carries at those coordinates.
+#[test]
+fn the_zero_speed_stretch_is_read_in_the_end_frame() {
+    let tol = 1e-8;
+    let at = |x: f64, y: f64| [40.0 + x, y];
+    let c = curve(
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &[at(0.0, 0.0), at(0.0, 0.0), at(1.0 / 3.0, 0.0), at(1.0, 1.0)],
+    );
+    let s = stretch(&c, None, 0, tol);
+    assert!((s - tol * 0.75).abs() <= 1e-6 * s, "{s}");
+}
+
+/// The pin's genuine zero-speed end (`a_genuine_zero_speed_end_clears_its_stretch`, the
+/// stretch half): the cubic `(0.2, 0.2) (0.2, 0.2) (0.6, 0.2) (0.6, 0.6)` has the growth
+/// rate 4.8, so its stretch for 1e-3 is `1e-3 / 4.8`; so has the reversed cubic at its far
+/// end, on [0, 1] and on [1000, 1001].
+#[test]
+fn a_genuine_zero_speed_end_has_its_stretch() {
+    let pts = [[0.2, 0.2], [0.2, 0.2], [0.6, 0.2], [0.6, 0.6]];
+    let mut back = pts;
+    back.reverse();
+    let tol = 1e-3;
+    let on = |lo: f64| [lo, lo, lo, lo, lo + 1.0, lo + 1.0, lo + 1.0, lo + 1.0];
+    for (cubic, end) in [
+        (curve(3, &on(0.0), &pts), 0),
+        (curve(3, &on(0.0), &back), 1),
+        (curve(3, &on(1000.0), &back), 1),
+    ] {
+        let s = stretch(&cubic, None, end, tol);
+        assert!((s - tol / 4.8).abs() <= 1e-9 * s, "{s:e}");
+    }
+}
+
+/// Coincident end control points that are no zero-speed end (the pin's
+/// `wr_668_coincident_points_without_curvature_stay_a_fault`): the quartic Bezier
+/// `(0,0) (0,0) (0,0) (1,0) (1,1)` has its second derivative vanish at the start too, so
+/// it has no stretch.
+#[test]
+fn coincident_points_without_curvature_have_no_stretch() {
+    let c = curve(
+        4,
+        &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        &[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+    );
+    assert_eq!(stretch(&c, None, 0, 1e-4), 0.0);
+}
+
+/// The pin's `issue_891_uv_trim_radius_is_measured_on_its_surface` (WR-560): the exact
+/// rational trim of a r 1 circle on a patch spanning 600 x 3 is an ellipse 200 times as long
+/// as it is wide in (u, v), of radius 8.3e-6 at its ends; measured on the patch it is the
+/// circle of radius 1, and is not sharp. On the unit square (the pin's trim read as it is) it is.
+#[test]
+fn a_circle_trim_is_measured_on_its_surface() {
+    let (cx, cy, r, sx, sy) = (300.0, 1.5, 1.0, 600.0, 3.0);
+    let s2 = 2.0_f64.sqrt();
+    let pts: Vec<[f64; 2]> = (0..9_i32)
+        .map(|i| {
+            let t = f64::from(i) * PI / 4.0;
+            let scale = if i % 2 == 1 { s2 } else { 1.0 };
+            [
+                (cx + scale * r * cos(t)) / sx,
+                (cy + scale * r * sin(t)) / sy,
+            ]
+        })
+        .collect();
+    let w = 0.5_f64.sqrt();
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let trim = NurbsCurve::new(
+        KnotVector::new(2, knots).unwrap(),
+        pts,
+        Some(vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0]),
+    )
+    .unwrap();
+    let unit = run(&trim, &patch(1.0, 1.0));
+    assert!(unit.iter().any(|f| f.kind == TrimFault::Sharp), "{unit:?}");
+    let got = run(&trim, &patch(sx, sy));
+    assert!(got.iter().all(|f| f.kind != TrimFault::Sharp), "{got:?}");
+}

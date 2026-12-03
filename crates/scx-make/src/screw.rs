@@ -60,6 +60,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use core::fmt;
+use scx_brep::op::Cx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -295,8 +296,10 @@ pub fn screw(
     plane: &Frame,
     axis: ScrewAxis,
     motion: &Screw,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let zone = doc.resolution().zone().mm();
     let k = axis
         .direction

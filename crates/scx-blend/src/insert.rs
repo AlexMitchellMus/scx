@@ -68,10 +68,11 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report, sampled_warnings};
+use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
@@ -122,6 +123,20 @@ pub struct Blended {
     pub made: Vec<MadeFace>,
     /// The setback corners filled (row `BL14d`), in plan order.
     pub fills: Vec<MadeFill>,
+}
+
+impl Outcome for Blended {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// A setback corner the blend filled (row `BL14d`): the faces of its N-sided fill and the
@@ -814,6 +829,21 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a law that is zero at an end is read down to zero by the edge there: the trace refuses it
+    // (`SizeError::LawNotPositive`), decided here before any trace runs
+    for (ask, a) in asks.iter().enumerate() {
+        if let (crate::Size::Law(law), Some(&edge)) = (&a.size, a.edges.first())
+            && law.zero_end()
+        {
+            return Err(InsertError::Plan(PlanError::Trace {
+                ask,
+                cause: crate::TraceError::Size {
+                    edge,
+                    cause: crate::SizeError::LawNotPositive { edge, low: 0.0 },
+                },
+            }));
+        }
+    }
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
     let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) else {
@@ -2789,6 +2819,14 @@ fn refuse_ends(
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
+                // a crest end's (row NG4): the end face's two edges, one of them the
+                // support's that re-ends where it crosses the cap's plane
+                FaceEnd::Crest { vertex, crest, .. } => {
+                    let others = plan.corner(*vertex).map_or(&[][..], crate::Corner::others);
+                    if !(others.len() == 2 && others.contains(&crest.edge)) {
+                        return Err(InsertError::Crowded { vertex: *vertex });
+                    }
+                }
                 FaceEnd::Join { .. }
                 | FaceEnd::Rounded { .. }
                 | FaceEnd::Seam { .. }
@@ -2816,6 +2854,18 @@ fn spoke_piece(s: &crate::Spoke) -> usize {
 /// A spoke end to build ([`Insert::add_spoke`]): the old vertex, the end face, the shape,
 /// the cut beyond the end face's edge and its pcurve on that face's surface.
 type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
+
+/// A crest end as made (row `NG4`, [`FaceEnd::Crest`]): its vertex, end face, the cut's
+/// edge (with its pcurve on the face and its span), the section's edge and span, the new
+/// vertex `Q` and the cap.
+struct CrestEnd {
+    vertex: VertexId,
+    face: FaceId,
+    cut: OnFace,
+    section: (EdgeId, Extent1d),
+    q: VertexId,
+    crest: crate::Crest,
+}
 
 /// A side edge continued past its corner to a rail's end ([`Insert::extend_past`], row
 /// `TB16`): the new edge from the kept `vertex`, its pcurves on the rail's support and on
@@ -2952,6 +3002,7 @@ impl Insert<'_> {
         let mut cuts = Vec::new();
         let mut capped = Vec::new();
         let mut spokes = Vec::new();
+        let mut crests = Vec::new();
         // the corners whose two end faces' shared edge is not at the vertex (row BL7n-b)
         let mut past: Vec<(VertexId, EdgeId)> = Vec::new();
         for (c, got) in all.iter().enumerate() {
@@ -3058,6 +3109,45 @@ impl Insert<'_> {
                             mitred.push((c, r, k, chain));
                             first.ok_or(InsertError::Rib { vertex: *vertex })?
                         }
+                        // a crest end (row NG4): the end face's cut, then the section to the
+                        // run-out rail's end; `Q`, on the support's edge there, is where that
+                        // edge re-ends (the corner's re-end finds it on the edge)
+                        FaceEnd::Crest {
+                            vertex,
+                            face,
+                            ribs: two,
+                            cut_first,
+                            crest,
+                        } => {
+                            let [cut, section] = &**two;
+                            let id = self.cut_rib(*vertex, cut, &[*face])?;
+                            let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
+                            self.grow(*face, cut)?;
+                            let sec = self.rib(*vertex, section.curve(), section.over())?;
+                            self.sampled(sec, section);
+                            let q = self.vertex_at(*vertex, crest.point, Some(crest.support))?;
+                            if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
+                                && !n.faces.contains(face)
+                            {
+                                n.faces.push(*face);
+                            }
+                            crests.push(CrestEnd {
+                                vertex: *vertex,
+                                face: *face,
+                                cut: (id, on_face.clone(), cut.over()),
+                                section: (sec, section.over()),
+                                q,
+                                crest: crest.as_ref().clone(),
+                            });
+                            let chain = if *cut_first {
+                                vec![id, sec]
+                            } else {
+                                vec![sec, id]
+                            };
+                            let first = chain.first().copied();
+                            mitred.push((c, r, k, chain));
+                            first.ok_or(InsertError::Rib { vertex: *vertex })?
+                        }
                         FaceEnd::Mitred { vertex, ribs } => {
                             let mut chain = Vec::with_capacity(ribs.len());
                             for (s, rib) in ribs {
@@ -3142,6 +3232,10 @@ impl Insert<'_> {
         for s in &spokes {
             budget.charge(1)?;
             self.add_spoke(s, &mut spoke_faces, &mut spoke_edges, budget)?;
+        }
+        for c in &crests {
+            budget.charge(1)?;
+            self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
         }
         // a rail piece handed across a same-surface edge closes its face's gap (row BL9o)
         for (face, piece) in core::mem::take(&mut self.handed) {
@@ -3264,7 +3358,9 @@ impl Insert<'_> {
                 touched.extend(f.rails().iter().map(FaceRail::face));
                 for end in f.ends() {
                     match end {
-                        FaceEnd::Cut { face, .. } | FaceEnd::SideCut { face, .. } => {
+                        FaceEnd::Cut { face, .. }
+                        | FaceEnd::SideCut { face, .. }
+                        | FaceEnd::Crest { face, .. } => {
                             touched.push(*face);
                         }
                         FaceEnd::Cuts { cuts: two, .. } => touched.extend(two.iter().map(|c| c.0)),
@@ -4199,6 +4295,132 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
         Ok(id)
+    }
+
+    /// Builds a crest end's cap (row `NG4`, [`FaceEnd::Crest`]): the line from the run-out
+    /// rail's end `T` to `Q` closes the support's gap, the end face's crossing of the plane
+    /// from `Q` to `D` (the cut's and the section's shared end, [`crate::Crest`]'s `side`)
+    /// with the cut closes the end face's, and the cap face on the plane is bounded by the
+    /// section, the line and the crossing. The two new edges go to `edges` and the faces
+    /// they enter, with the cap, to `faces`.
+    fn add_crest(
+        &mut self,
+        c: &CrestEnd,
+        faces: &mut Vec<FaceId>,
+        edges: &mut Vec<EdgeId>,
+    ) -> Result<(), InsertError> {
+        let bad = InsertError::Rib { vertex: c.vertex };
+        let ends = |me: &Self, id: EdgeId| me.draft.edge(id).map(scx_brep::Edge::ends);
+        let (sec, sec_over) = c.section;
+        let [s0, s1] = ends(self, sec).ok_or_else(|| bad.clone())?;
+        let cut_ends = ends(self, c.cut.0).ok_or_else(|| bad.clone())?;
+        // T, the section's end away from the cut (D, the other, is the cut's)
+        let t = if cut_ends.contains(&s0) {
+            s1
+        } else if cut_ends.contains(&s1) {
+            s0
+        } else {
+            return Err(bad);
+        };
+        let point = |me: &Self, v: VertexId| me.draft.vertex(v).map(scx_brep::Vertex::point);
+        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+        let plane = c.crest.plane.clone();
+        let sec_curve = match &self
+            .draft
+            .edge(sec)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .shape
+        {
+            EdgeShape::Curve { curve, .. } => curve.clone(),
+            EdgeShape::Collapsed => return Err(bad),
+        };
+        let on_cap = pcurve_of(&sec_curve, &plane, sec_over, self.res)
+            .map_err(|_| InsertError::Loop { face: c.face })?;
+        let mut pieces = vec![(sec, [s0, s1], on_cap, sec_over)];
+        // T to Q, the plane's line along the support
+        let (a, b) = (
+            point(self, t).ok_or_else(|| bad.clone())?,
+            point(self, c.q).ok_or_else(|| bad.clone())?,
+        );
+        let line = Curve::Line(Line::through(a, b).map_err(|_| bad.clone())?);
+        let tq = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: line.clone(),
+                interval: unit,
+            },
+            [t, c.q],
+        ))?;
+        self.draft.derive(tq, Origin::Vertex(c.vertex))?;
+        let host = c.crest.support;
+        let surface = self
+            .draft
+            .face(host)
+            .ok_or(InsertError::Loop { face: host })?
+            .record()
+            .surface
+            .clone();
+        let on_host = pcurve_of(&line, &surface, unit, self.res)
+            .map_err(|_| InsertError::Loop { face: host })?;
+        self.close_gap(host, tq, on_host, unit)?;
+        let on_cap = pcurve_of(&line, &plane, unit, self.res)
+            .map_err(|_| InsertError::Loop { face: host })?;
+        pieces.push((tq, [t, c.q], on_cap, unit));
+        edges.push(tq);
+        faces.push(host);
+        // Q to D, the end face's crossing of the plane
+        let side = &c.crest.side;
+        let qd = self.rib(c.vertex, side.curve(), side.over())?;
+        self.sampled(qd, side);
+        let qd_ends = ends(self, qd).ok_or_else(|| bad.clone())?;
+        let on_face = side
+            .on_face()
+            .ok_or(InsertError::Loop { face: c.face })?
+            .clone();
+        self.close_gap_with(c.face, &[c.cut.clone(), (qd, on_face, side.over())])?;
+        pieces.push((qd, qd_ends, side.on_blend().clone(), side.over()));
+        edges.push(qd);
+        faces.push(c.face);
+        // the section, then the lines on from its end back to its start
+        let mut uses = Vec::with_capacity(3);
+        let mut here = None;
+        while !pieces.is_empty() {
+            let k = match here {
+                None => 0,
+                Some(p) => pieces
+                    .iter()
+                    .position(|(_, ends, ..)| ends.contains(&p))
+                    .ok_or_else(|| bad.clone())?,
+            };
+            let (id, [a, b], pc, interval) = pieces.swap_remove(k);
+            let sense = if here.is_none_or(|p| p == a) {
+                here = Some(b);
+                Sense::Forward
+            } else {
+                here = Some(a);
+                Sense::Reversed
+            };
+            uses.push(EdgeUse::new(
+                id,
+                sense,
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ));
+        }
+        if here != Some(s0) {
+            return Err(bad);
+        }
+        turn_outer(&mut uses, &plane, c.face)?;
+        let id = self.draft.add_face(FaceRecord::new(
+            plane,
+            c.crest.sides,
+            vec![LoopRecord::new(uses)],
+        ))?;
+        self.draft.derive(id, Origin::Vertex(c.vertex))?;
+        faces.push(id);
+        Ok(())
     }
 
     /// Builds a spoke end (row `BL35s`, research 80): the support's edge `e_k` on the end
@@ -5611,6 +5833,18 @@ impl Insert<'_> {
                         vec![cut, mitre]
                     } else {
                         vec![mitre, cut]
+                    })
+                }
+                Some(FaceEnd::Crest {
+                    ribs: two,
+                    cut_first,
+                    ..
+                }) => {
+                    let [cut, section] = &**two;
+                    Some(if *cut_first {
+                        vec![cut, section]
+                    } else {
+                        vec![section, cut]
                     })
                 }
                 _ => None,

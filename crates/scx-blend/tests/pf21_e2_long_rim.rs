@@ -14,6 +14,7 @@
 
 use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Size, blend};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -65,9 +66,13 @@ fn prism(n: usize) -> Brep {
         let j = (i + 1) % n;
         rings.push(vec![i, j, n + j, n + i]);
     }
-    scx_make::polyhedron(&corners, &rings, &Document::default())
-        .unwrap()
-        .body
+    scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The top rim of 426 edges, rounded 0.3: the walls, the two caps and one round a rim edge,

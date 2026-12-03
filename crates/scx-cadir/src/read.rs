@@ -28,10 +28,11 @@
 //! and region is read at most once (the owner and once-only checks), and each vertex, edge and
 //! carrier is made once and shared.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::op::{Cx, Outcome};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
 use scx_check::{Findings, Scope};
 use scx_curve::Curve as MadeCurve;
 use scx_num::budget::{Budget, Stop};
@@ -152,6 +153,21 @@ pub struct Loaded {
     pub unread: Vec<(Kind, String)>,
     /// The stitch's report where the region was sewn ([`Gaps::Closing`]).
     pub stitch: Option<StitchReport>,
+}
+
+impl Outcome for Loaded {
+    fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Made from nothing: every entity new ([`Changes::made`]).
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Owned(Changes::made(&self.body))
+    }
+
+    fn into_body(self) -> Brep {
+        self.body
+    }
 }
 
 /// Reads every body of `model`, each region once.

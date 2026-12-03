@@ -11,6 +11,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -113,7 +114,7 @@ fn a_coil_is_the_section_times_the_helix_length() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     near(volume(&b.body), PI * 4.0 * TAU * 20.0 * 3.0, 1e-3, "coil");
@@ -126,7 +127,7 @@ fn a_coil_is_the_section_times_the_helix_length() {
         Point3::new(5.0, 0.0, 0.0),
         z(),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     near(
@@ -147,7 +148,7 @@ fn a_radial_law_integrates_into_the_volume() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 3.0, &[(0.0, 0.0), (3.0, 3.0)]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     near(
@@ -162,7 +163,15 @@ fn a_radial_law_integrates_into_the_volume() {
 fn helical_sweeps_are_refused_by_cause() {
     let r = disc(2.0, (20.0, 0.0));
     let go = |axis: Vec3, h: Helix<'_>| {
-        sweep_helix(&r, &meridian(), Point3::ORIGIN, axis, &h, &doc()).map(|m| m.body)
+        sweep_helix(
+            &r,
+            &meridian(),
+            Point3::ORIGIN,
+            axis,
+            &h,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .map(|m| m.body)
     };
     assert_eq!(
         go(Vec3::new(0.0, 0.0, 0.0), helix(8.0, 3.0, &[])).unwrap_err(),
@@ -192,7 +201,7 @@ fn helical_sweeps_are_refused_by_cause() {
         Point3::new(19.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_err();
     assert_eq!(fault(&e), "around", "{e:?}");
@@ -223,7 +232,7 @@ fn a_coil_with_an_edge_on_the_axis_builds() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 3.0, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
@@ -1091,7 +1100,7 @@ fn a_disc_across_the_axis_sweeps_its_area_times_the_rise() {
         Point3::ORIGIN,
         z(),
         &helix(8.0, 1.5, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     tilted_owed(&m);
@@ -1118,7 +1127,7 @@ fn a_leaning_profile_sweeps_pappus_at_its_centroid() {
             Point3::ORIGIN,
             z(),
             &helix(pitch, turns, &[]),
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
         .unwrap();
         tilted_owed(&m);
@@ -1144,7 +1153,7 @@ fn a_profile_beside_the_axis_sweeps_cylinders_along_it() {
         Point3::ORIGIN,
         z(),
         &helix(6.0, 1.25, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     tilted_owed(&m);
@@ -1180,7 +1189,7 @@ fn a_tilted_screw_rises_its_pitch_a_turn() {
         Point3::ORIGIN,
         z(),
         &helix(pitch, turns, &[]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let approx = doc().resolution().approx().mm();
@@ -1202,7 +1211,7 @@ fn a_tilted_screw_rises_its_pitch_a_turn() {
 #[test]
 fn a_tilted_screw_is_refused_by_cause() {
     let name = |plane: &Frame, r: &Region, o: Point3, h: Helix<'_>| {
-        fault(&sweep_helix(r, plane, o, z(), &h, &doc()).unwrap_err())
+        fault(&sweep_helix(r, plane, o, z(), &h, &mut PlainCx::new().cx(&doc())).unwrap_err())
     };
     // The plane leans so that the motion runs along it: `t . n = -s x + lambda c` is zero at
     // `x = lambda c / s`, inside the disc (lambda = 20 / tan(alpha) puts it at the centre).

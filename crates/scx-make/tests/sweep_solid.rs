@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -101,7 +102,9 @@ const MOTIONS: [Vec3; 5] = [
 /// The box at `frame` moved by `local` (in the frame's axes), and the Minkowski box's volume.
 fn box_case(frame: &Frame, local: Vec3) -> (Result<Swept, SweepSolidError>, f64) {
     let (a, b, c) = BOX;
-    let body = block(frame, [mm(a), mm(b), mm(c)], &doc()).unwrap().body;
+    let body = block(frame, [mm(a), mm(b), mm(c)], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let v = *frame.x() * local.x + *frame.y() * local.y + *frame.z() * local.z;
     let want = a * b * c + local.x.abs() * b * c + local.y.abs() * a * c + local.z.abs() * a * b;
     (sweep(&body, v), want)
@@ -139,10 +142,14 @@ fn two_tilted_blocks_sharing_a_face() {
     let (a, b, c) = BOX;
     let t = tilted();
     let doc = doc();
-    let one = block(&t, [mm(a), mm(b), mm(c)], &doc).unwrap().body;
+    let one = block(&t, [mm(a), mm(b), mm(c)], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     for dx in [1.5, 1.0, 0.5, 0.25, 2.0, 3.0] {
         let at = Frame::new(t.origin() - *t.x() * dx, t.z().as_vec(), t.x().as_vec()).unwrap();
-        let two = block(&at, [mm(dx), mm(b), mm(c)], &doc).unwrap().body;
+        let two = block(&at, [mm(dx), mm(b), mm(c)], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
         for (p, q) in [(&one, &two), (&two, &one)] {
             let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -158,7 +165,9 @@ fn two_tilted_blocks_sharing_a_face() {
 fn sphere_along_lines_is_the_capsule() {
     let r = 3.0;
     let centre = Frame::new(Point3::new(0.5, 1.0, -2.0), Vec3::Z, Vec3::X).unwrap();
-    let body = sphere(&centre, mm(r), &doc()).unwrap().body;
+    let body = sphere(&centre, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     for v in [
         Vec3::new(0.0, 0.0, 5.0),
         Vec3::new(4.0, 0.0, 0.0),
@@ -178,7 +187,9 @@ fn sphere_along_lines_is_the_capsule() {
 #[test]
 fn cylinder_along_its_axis_extends_it() {
     let (r, h, d) = (1.5, 2.0, 3.25);
-    let body = cylinder(&tilted(), mm(r), mm(h), &doc()).unwrap().body;
+    let body = cylinder(&tilted(), mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let s = sweep(&body, *tilted().z() * -d).unwrap();
     assert_eq!(s.route, Route::Planar);
     is_solid(&s.body);
@@ -189,9 +200,13 @@ fn cylinder_along_its_axis_extends_it() {
 /// not the union met the sides at the leading face's prism (the edges are joined after it).
 #[test]
 fn block_along_its_axis_is_a_block_by_count() {
-    let body = block(&tilted(), [mm(2.0), mm(3.0), mm(4.0)], &doc())
-        .unwrap()
-        .body;
+    let body = block(
+        &tilted(),
+        [mm(2.0), mm(3.0), mm(4.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     for k in [1.0, 3.0] {
         let s = sweep(&body, *tilted().z() * (1.5 * k)).unwrap();
         is_solid(&s.body);
@@ -207,7 +222,9 @@ fn block_along_its_axis_is_a_block_by_count() {
 /// A cylinder swept along its axis keeps its seam one edge: 3 faces, 3 edges, 2 vertices.
 #[test]
 fn cylinder_along_its_axis_is_a_cylinder_by_count() {
-    let body = cylinder(&tilted(), mm(1.5), mm(2.0), &doc()).unwrap().body;
+    let body = cylinder(&tilted(), mm(1.5), mm(2.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let s = sweep(&body, *tilted().z() * 3.25).unwrap();
     is_solid(&s.body);
     let counts = (
@@ -221,7 +238,9 @@ fn cylinder_along_its_axis_is_a_cylinder_by_count() {
 #[test]
 fn cylinder_across_its_axis_adds_its_shadow() {
     let (r, h) = (1.5, 2.0);
-    let body = cylinder(&Frame::WORLD, mm(r), mm(h), &doc()).unwrap().body;
+    let body = cylinder(&Frame::WORLD, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let want = |v: Vec3| {
         let len = v.length();
         let (cos, sin) = (v.z.abs() / len, scx_num::fmath::hypot(v.x, v.y) / len);
@@ -252,9 +271,14 @@ fn frustum_along_and_across_its_axis() {
     let own = PI * h / 3.0 * (big * big + big * small + small * small);
     // Along the axis the shadow is the big cap; across it, the trapezoid through the axis.
     for frame in [Frame::WORLD, tilted()] {
-        let body = cone(&frame, [mm(big), mm(small)], mm(h), &doc())
-            .unwrap()
-            .body;
+        let body = cone(
+            &frame,
+            [mm(big), mm(small)],
+            mm(h),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
         // Along its axis it is a body of revolution slid along it (MR1y); across, the union.
         for (v, shadow, route) in [
             (*frame.z() * 2.5, PI * big * big, Route::Revolved),
@@ -288,9 +312,14 @@ fn u_block(h: f64) -> Brep {
         .map(|(&a, &b)| Segment::line(a, b))
         .collect();
     let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
-    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(h)), &doc())
-        .unwrap()
-        .body
+    extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 #[test]
@@ -307,7 +336,9 @@ fn u_block_along_its_opening_closes_the_gap() {
 
 #[test]
 fn a_still_or_unbounded_motion_is_refused() {
-    let body = block(&Frame::WORLD, [mm(1.0); 3], &doc()).unwrap().body;
+    let body = block(&Frame::WORLD, [mm(1.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     for v in [
         Vec3::ZERO,
         Vec3::new(1e-9, 0.0, 0.0),
@@ -329,7 +360,14 @@ fn a_still_or_unbounded_motion_is_refused() {
 #[test]
 fn a_torus_slid_short_of_its_hole_is_not_swept_yet() {
     // Slid square to its axis by less than its hole: the revolved route (CO25) refuses it.
-    let body = torus(&Frame::WORLD, mm(3.0), mm(1.0), &doc()).unwrap().body;
+    let body = torus(
+        &Frame::WORLD,
+        mm(3.0),
+        mm(1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let e = sweep(&body, Vec3::new(1.0, 0.0, 0.0)).unwrap_err();
     assert!(
         matches!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap)),
@@ -342,7 +380,9 @@ fn two_spheres_are_not_swept_yet() {
     // The union of two overlapping balls: a chord between the two spheres has no one plane
     // through its midpoint, so the quadric covering does not hold.
     let doc = doc();
-    let a = sphere(&Frame::WORLD, mm(2.0), &doc).unwrap().body;
+    let a = sphere(&Frame::WORLD, mm(2.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let mut d = a.edit();
     d.transform(&Affine::translation(Vec3::new(2.5, 0.0, 0.0)), &doc)
         .unwrap();
@@ -466,7 +506,9 @@ fn near_cylinder_cone_along_its_axis_is_the_closed_form() {
     let (mut built, mut refused) = (0, 0);
     for e in [1e-3, 1e-4, 2.5e-5, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9] {
         for radii in [[4.0, 4.0 * (1.0 + e)], [4.0 * (1.0 + e), 4.0]] {
-            let body = cone(&f, radii.map(mm), mm(6.0), &doc).unwrap().body;
+            let body = cone(&f, radii.map(mm), mm(6.0), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
             let [r0, r1] = radii;
             let big = r0.max(r1);
             for k in [0.5_f64, 3.0, -2.0] {

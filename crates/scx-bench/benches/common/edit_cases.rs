@@ -19,6 +19,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::{Entity, EntityKind, FaceId};
@@ -42,8 +43,7 @@ use super::shell_cases::{
     Base, deep_name, pin_base, pin_cut, pin_fixes, pin_measure, rev, scx_base, scx_cut, solid,
 };
 use super::{
-    Brep, Budget, Cx, Document, NoTrace, Op, Part, Scratch, Settings, Shape, Stop, mm, placed,
-    world,
+    Brep, Cx, Document, NoTrace, Op, Part, Scratch, Settings, Shape, Stop, mm, placed, world,
 };
 
 type Pt = [f64; 3];
@@ -1154,7 +1154,7 @@ fn swept(prof: &Region, frame: &NFrame, pieces: &[Piece], doc: Document) -> Resu
         frame,
         &path,
         &PathFrame::Shaped(scx_make::Shape::PLAIN),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .map(|m| m.body)
     .map_err(|e| deep_name(&e))
@@ -1269,9 +1269,15 @@ fn coil_with_rod(doc: Document) -> Result<Brep, String> {
         law: Vec::new(),
         walls: Walls::Joined,
     };
-    let coil = screw(&r, &f, scx_make::ScrewAxis::of(&f), &motion, &doc)
-        .map(|m| m.body)
-        .map_err(|e| deep_name(&e))?;
+    let coil = screw(
+        &r,
+        &f,
+        scx_make::ScrewAxis::of(&f),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| m.body)
+    .map_err(|e| deep_name(&e))?;
     let dir = unit3([-1.0, 2.5, 1.0]);
     union_with(coil, &along([2.5, -6.5, 0.5], dir, 2.0, 15.0, doc)?, doc)
 }
@@ -1289,28 +1295,22 @@ fn duct_elbow(doc: Document) -> Result<Brep, String> {
             from: 0.0,
             to: PI / 2.0,
         },
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .map(|m| m.body)
     .map_err(|e| deep_name(&e))
 }
 
 fn loft_two(a: Section, b: Section, doc: Document) -> Result<Brep, String> {
-    loft(
-        &[a, b],
-        &Loft::new(),
-        &doc,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .map(|m| m.body)
-    .map_err(|e| deep_name(&e))
+    loft(&[a, b], &Loft::new(), &mut PlainCx::new().cx(&doc))
+        .map(|m| m.body)
+        .map_err(|e| deep_name(&e))
 }
 
 /// The convex hull of two convex sections on parallel planes: a sheet-metal transition
 /// piece, flat triangles and trapezoids joined by cones (CO32).
 fn hull_two(a: Section, b: Section, doc: Document) -> Result<Brep, String> {
-    loft_hull(&[a, b], &doc)
+    loft_hull(&[a, b], &mut PlainCx::new().cx(&doc))
         .map(|m| m.body)
         .map_err(|e| deep_name(&e))
 }
@@ -1415,7 +1415,7 @@ fn narrowing_bend(doc: Document) -> Result<Brep, String> {
             end_scale: scale,
             ..scx_make::Shape::PLAIN
         });
-        sweep(&r, &start, &path, &shaped, &doc)
+        sweep(&r, &start, &path, &shaped, &mut PlainCx::new().cx(&doc))
             .map(|m| m.body)
             .map_err(|e| deep_name(&e))
     };
@@ -1506,9 +1506,7 @@ fn pinched_slab(doc: Document) -> Result<Brep, String> {
         &rails,
         RailFit::Scale,
         tol,
-        &doc,
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&doc),
     )
     .map(|m| m.body)
     .map_err(|e| deep_name(&e))
@@ -1547,9 +1545,7 @@ fn spiral_loft(base: &[Pt2], h: f64, turn: f64, scale: f64, doc: Document) -> Re
         &spirals,
         RailFit::Scale,
         tol,
-        &doc,
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&doc),
     )
     .map(|m| m.body)
     .map_err(|e| deep_name(&e))

@@ -149,6 +149,16 @@ pub(super) struct Hermite<'a> {
 /// coefficients are its blossom. The border rows and columns take the sides bit for bit,
 /// the corner data being read from the sides' own control points.
 pub(super) fn hermite_net(h: &Hermite<'_>) -> Result<NurbsSurface<3>, PatchError> {
+    hermite_net_on(h, [0.0, 1.0], [0.0, 1.0])
+}
+
+/// [`hermite_net`] with its knots mapped affinely from `[0, 1]` onto `u` and `v` (the data
+/// still given on `[0, 1]`, the derivatives scaled to it): the same net, the ends exact.
+pub(super) fn hermite_net_on(
+    h: &Hermite<'_>,
+    u: [f64; 2],
+    v: [f64; 2],
+) -> Result<NurbsSurface<3>, PatchError> {
     let (ku, [bp, tp, ebp, etp]) = compatible([h.bottom, h.top, h.across_bottom, h.across_top])?;
     let (kv, [lp, rp, dlp, drp]) = compatible([h.left, h.right, h.across_left, h.across_right])?;
     let first = |v: &[H]| v.first().copied().ok_or(defect("a first control point"));
@@ -229,5 +239,27 @@ pub(super) fn hermite_net(h: &Hermite<'_>) -> Result<NurbsSurface<3>, PatchError
             homogeneous.push(s);
         }
     }
+    let (ku, kv) = (mapped(&ku, u)?, mapped(&kv, v)?);
     super::from_net(ku, kv, nu, nv, &homogeneous)
+}
+
+/// `kv` on `[0, 1]` mapped affinely onto `[a, b]`, its ends exactly `a` and `b`.
+fn mapped(kv: &KnotVector, [a, b]: [f64; 2]) -> Result<KnotVector, PatchError> {
+    if a == 0.0 && b == 1.0 {
+        return Ok(kv.clone());
+    }
+    let knots = kv
+        .knots()
+        .iter()
+        .map(|&k| {
+            if k <= 0.0 {
+                a
+            } else if k >= 1.0 {
+                b
+            } else {
+                a + (b - a) * k
+            }
+        })
+        .collect();
+    KnotVector::new(kv.degree(), knots).map_err(PatchError::Compatible)
 }

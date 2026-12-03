@@ -24,6 +24,7 @@
     clippy::or_fun_call
 )]
 
+use scx_brep::op::PlainCx;
 use std::time::Instant;
 
 use scx_boolean::{BooleanOp, Faces, Rule, boolean, boolean_all, merge};
@@ -76,23 +77,32 @@ fn scx_part(p: &Part) -> Option<Brep> {
         Vec3::new(f.x[0], f.x[1], f.x[2]),
     )?;
     match &p.shape {
-        Shape::Block { size } => scx_make::block(&fr, size.map(mm), &doc)
+        Shape::Block { size } => scx_make::block(&fr, size.map(mm), &mut PlainCx::new().cx(&doc))
             .ok()
             .map(|m| m.body),
         Shape::Cylinder { radius, height } => {
-            scx_make::cylinder(&fr, mm(*radius), mm(*height), &doc)
+            scx_make::cylinder(&fr, mm(*radius), mm(*height), &mut PlainCx::new().cx(&doc))
                 .ok()
                 .map(|m| m.body)
         }
-        Shape::Cone { radii, height } => scx_make::cone(&fr, radii.map(mm), mm(*height), &doc)
-            .ok()
-            .map(|m| m.body),
-        Shape::Sphere { radius } => scx_make::sphere(&fr, mm(*radius), &doc)
-            .ok()
-            .map(|m| m.body),
-        Shape::Torus { major, minor } => scx_make::torus(&fr, mm(*major), mm(*minor), &doc)
-            .ok()
-            .map(|m| m.body),
+        Shape::Cone { radii, height } => scx_make::cone(
+            &fr,
+            radii.map(mm),
+            mm(*height),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .ok()
+        .map(|m| m.body),
+        Shape::Sphere { radius } => {
+            scx_make::sphere(&fr, mm(*radius), &mut PlainCx::new().cx(&doc))
+                .ok()
+                .map(|m| m.body)
+        }
+        Shape::Torus { major, minor } => {
+            scx_make::torus(&fr, mm(*major), mm(*minor), &mut PlainCx::new().cx(&doc))
+                .ok()
+                .map(|m| m.body)
+        }
         Shape::Extrusion { .. } => None,
     }
 }

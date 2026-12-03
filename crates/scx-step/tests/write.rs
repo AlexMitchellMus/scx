@@ -15,6 +15,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -68,7 +69,9 @@ fn doc() -> Document {
 }
 
 fn block(o: V, size: V) -> Brep {
-    scx_make::block(&at(o), size.map(mm), &doc()).unwrap().body
+    scx_make::block(&at(o), size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 /// `(volume, area, first moments)` of `b` from the mass integrals, about the origin.
@@ -384,9 +387,14 @@ fn a_box_with_a_cavity_is_written_as_a_void_and_its_signed_volume_is_the_differe
 #[test]
 fn a_plate_with_a_round_hole_turns_faces_whose_normal_points_into_the_material() {
     let plate = block([0.0, 0.0, 0.0], [20.0, 20.0, 4.0]);
-    let pin = scx_make::cylinder(&at([10.0, 10.0, -1.0]), mm(3.0), mm(6.0), &doc())
-        .unwrap()
-        .body;
+    let pin = scx_make::cylinder(
+        &at([10.0, 10.0, -1.0]),
+        mm(3.0),
+        mm(6.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let body = run(|cx| boolean(&plate, &pin, BooleanOp::Subtract, cx))
         .unwrap()
         .body;
@@ -400,7 +408,7 @@ fn a_cylinder_a_cone_a_ball_and_a_torus_keep_their_closed_form_volumes_and_face_
     let cases: Vec<(&str, Brep, f64, V)> = vec![
         (
             "Cylinder",
-            scx_make::cylinder(&frame, mm(2.0), mm(5.0), &doc())
+            scx_make::cylinder(&frame, mm(2.0), mm(5.0), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
             PI * 4.0 * 5.0,
@@ -408,29 +416,41 @@ fn a_cylinder_a_cone_a_ball_and_a_torus_keep_their_closed_form_volumes_and_face_
         ),
         (
             "Frustum",
-            scx_make::cone(&frame, [mm(3.0), mm(1.0)], mm(4.0), &doc())
-                .unwrap()
-                .body,
+            scx_make::cone(
+                &frame,
+                [mm(3.0), mm(1.0)],
+                mm(4.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             PI * 4.0 / 3.0 * (9.0 + 3.0 + 1.0),
             [0.5, -1.0, 3.5],
         ),
         (
             "Cone",
-            scx_make::cone(&frame, [mm(3.0), mm(0.0)], mm(4.0), &doc())
-                .unwrap()
-                .body,
+            scx_make::cone(
+                &frame,
+                [mm(3.0), mm(0.0)],
+                mm(4.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             PI * 9.0 * 4.0 / 3.0,
             [0.5, -1.0, 2.8],
         ),
         (
             "Ball",
-            scx_make::sphere(&frame, mm(2.5), &doc()).unwrap().body,
+            scx_make::sphere(&frame, mm(2.5), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
             4.0 / 3.0 * PI * (2.5_f64 * 2.5 * 2.5),
             [0.5, -1.0, 2.0],
         ),
         (
             "Torus",
-            scx_make::torus(&frame, mm(5.0), mm(1.5), &doc())
+            scx_make::torus(&frame, mm(5.0), mm(1.5), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
             2.0 * PI * PI * 5.0 * 1.5 * 1.5,
@@ -501,9 +521,14 @@ fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity(
 #[test]
 fn one_context_serves_every_body_of_the_document() {
     let a = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
-    let b = scx_make::cylinder(&at([5.0, 0.0, 0.0]), mm(1.0), mm(2.0), &doc())
-        .unwrap()
-        .body;
+    let b = scx_make::cylinder(
+        &at([5.0, 0.0, 0.0]),
+        mm(1.0),
+        mm(2.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let w = run(|cx| {
         write_bodies(
             "p",
@@ -702,9 +727,14 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
 
 #[test]
 fn the_same_body_written_twice_is_the_same_bits() {
-    let b = scx_make::torus(&at([0.0; 3]), mm(5.0), mm(1.5), &doc())
-        .unwrap()
-        .body;
+    let b = scx_make::torus(
+        &at([0.0; 3]),
+        mm(5.0),
+        mm(1.5),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     assert_eq!(written(&b, "T").text, written(&b, "T").text);
 }
 
@@ -719,7 +749,7 @@ fn a_mirrored_body_is_written_with_its_reversed_surfaces_facing_out() {
     let cases: Vec<(&str, Brep, f64, V)> = vec![
         (
             "Cylinder",
-            scx_make::cylinder(&frame, mm(2.0), mm(5.0), &doc())
+            scx_make::cylinder(&frame, mm(2.0), mm(5.0), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
             PI * 4.0 * 5.0,
@@ -727,21 +757,28 @@ fn a_mirrored_body_is_written_with_its_reversed_surfaces_facing_out() {
         ),
         (
             "Frustum",
-            scx_make::cone(&frame, [mm(1.0), mm(3.0)], mm(4.0), &doc())
-                .unwrap()
-                .body,
+            scx_make::cone(
+                &frame,
+                [mm(1.0), mm(3.0)],
+                mm(4.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body,
             PI * 4.0 / 3.0 * (9.0 + 3.0 + 1.0),
             [0.5, -1.0, 4.0],
         ),
         (
             "Ball",
-            scx_make::sphere(&frame, mm(2.5), &doc()).unwrap().body,
+            scx_make::sphere(&frame, mm(2.5), &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body,
             4.0 / 3.0 * PI * (2.5_f64 * 2.5 * 2.5),
             [0.5, -1.0, 2.0],
         ),
         (
             "Torus",
-            scx_make::torus(&frame, mm(5.0), mm(1.5), &doc())
+            scx_make::torus(&frame, mm(5.0), mm(1.5), &mut PlainCx::new().cx(&doc()))
                 .unwrap()
                 .body,
             2.0 * PI * PI * 5.0 * 1.5 * 1.5,
@@ -775,9 +812,14 @@ fn a_mirrored_body_is_written_with_its_reversed_surfaces_facing_out() {
 #[test]
 fn a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area() {
     // SP9: the writer gives a DEGENERATE_TOROIDAL_SURFACE, the reader the horn torus.
-    let b = scx_make::torus(&at([0.0; 3]), mm(2.0), mm(2.0), &doc())
-        .unwrap()
-        .body;
+    let b = scx_make::torus(
+        &at([0.0; 3]),
+        mm(2.0),
+        mm(2.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     let w = written(&b, "horn");
     assert!(w.text.contains("DEGENERATE_TOROIDAL_SURFACE"));
     assert!(!w.text.contains("=TOROIDAL_SURFACE"));

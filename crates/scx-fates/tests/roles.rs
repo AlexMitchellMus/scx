@@ -13,6 +13,7 @@
 )]
 
 use core::f64::consts::FRAC_PI_2;
+use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -22,7 +23,7 @@ use scx_fates::{
 };
 use scx_make::loft::{Loft, Section, loft};
 use scx_make::{Path, PathFrame, Piece, Shape, Span, Turn, Wall, extrude, revolve, sweep};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -103,7 +104,7 @@ fn an_extrusions_walls_and_caps_are_where_the_profile_put_them() {
         &r,
         &level(0.0),
         Span::new(Length::from_mm(1.0), Length::from_mm(8.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let f = &m.faces;
@@ -150,7 +151,7 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
             from: 0.0,
             to: FRAC_PI_2,
         },
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let rows = |w: &[Vec<Wall>]| -> Vec<Vec<SegmentFaces>> {
@@ -188,7 +189,7 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
         polygon(&[[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]]),
         vec![],
     );
-    let m = revolve(&r, &level(0.0), Turn::Full, &doc()).unwrap();
+    let m = revolve(&r, &level(0.0), Turn::Full, &mut PlainCx::new().cx(&doc())).unwrap();
     let roles = Roles::revolved(&rows(&m.faces.walls), m.faces.start, m.faces.end).unwrap();
     partitions(&m.body, &roles);
     assert!(roles.face(Role::Cap(End::Start)).is_none());
@@ -209,7 +210,13 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
         ),
         Segment::line(Point2::new(rad, -rad), Point2::new(rad, rad)),
     ];
-    let m = revolve(&region(p, vec![]), &level(0.0), Turn::Full, &doc()).unwrap();
+    let m = revolve(
+        &region(p, vec![]),
+        &level(0.0),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let Wall::Split { before, after } = m.faces.walls[0][0] else {
         panic!("not split");
     };
@@ -249,7 +256,7 @@ fn a_sweeps_walls_by_piece_and_its_caps() {
         &level(0.0),
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let f = &m.faces;
@@ -300,14 +307,7 @@ fn a_lofts_sides_and_caps() {
         Section::new(level(0.0), square(5.0)),
         Section::new(level(20.0), square(3.0)),
     ];
-    let m = loft(
-        &sections,
-        &Loft::new(),
-        &doc(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    let m = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc())).unwrap();
     let f = &m.faces;
     let roles = Roles::skinned(&f.walls, f.start, f.end).unwrap();
     partitions(&m.body, &roles);
@@ -366,7 +366,7 @@ fn roles_are_recorded_with_the_step_that_made_the_faces() {
         &r,
         &level(0.0),
         Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     let f = &m.faces;
@@ -392,7 +392,7 @@ fn roles_are_recorded_with_the_step_that_made_the_faces() {
         )
         .unwrap(),
         [2.0, 12.0, 4.0].map(Length::from_mm),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;

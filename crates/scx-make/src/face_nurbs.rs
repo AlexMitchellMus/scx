@@ -16,6 +16,7 @@
 //! the surface collapses to a point (a pole, as a cone's apex or a dome's) is accepted: its
 //! two ends are one vertex and the edge between them is collapsed.
 
+use scx_brep::op::Cx;
 use std::sync::Arc;
 
 use scx_brep::{
@@ -60,8 +61,10 @@ const fn meets_itself() -> MakeError {
 pub fn nurbs_sheet(
     surface: NurbsSurface<3>,
     trim: Option<&Bound>,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<FaceId>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     let whole = Bound::Box(surface.domain());
     let bound = trim.unwrap_or(&whole);
     let nurbs = Arc::new(surface);

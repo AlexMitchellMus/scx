@@ -24,9 +24,10 @@
 //! with a collapsed edge), and there is no end cap.
 
 use core::f64::consts::TAU;
+use scx_brep::op::Cx;
 use std::collections::BTreeMap;
 
-use scx_brep::{Document, EdgeId, FaceId, VertexId};
+use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_curve::{Circle, Curve};
 use scx_make::{Defect, Made, Span};
 use scx_num::extent1d::Extent1d;
@@ -106,8 +107,10 @@ pub fn extrude(
     frame: &Frame,
     span: Span,
     taper: Taper,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<TaperFaces>, TaperError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
     if region.resolution() != doc.resolution() {
         return Err(TaperError::Refused(TaperRefusal::Resolution {
             region: region.resolution(),

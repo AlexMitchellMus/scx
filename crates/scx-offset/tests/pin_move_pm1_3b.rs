@@ -19,13 +19,15 @@
 )]
 
 use core::f64::consts::{PI, SQRT_2};
+use scx_brep::op::PlainCx;
 
+use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, Settle, VolumeEnclosure, enclose_volume, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -76,9 +78,13 @@ fn up(o: [f64; 3]) -> Frame {
 }
 
 fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
-    scx_make::block(&up(o), s.map(mm), &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
@@ -151,7 +157,7 @@ fn a_boss_tangent_to_the_rim_stays_solid_when_shelled_closed() {
                 &up([30.0 - r - inside, 0.0, 25.0]),
                 mm(r),
                 mm(h),
-                &Document::default(),
+                &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap()
             .body;
@@ -235,7 +241,6 @@ fn bezier_area(spans: &[[[f64; 2]; 4]]) -> f64 {
 /// closed by 1, then its outer top face offset by +2 and by -0.5: the body gains the offset
 /// times the outline's area, and stays solid with its cavity.
 #[test]
-#[ignore = "Open (80 PM1-3b-bce): the closed shell of the spline prism does not finish (over 7 minutes, debug); the top's offset is never reached"]
 fn a_shelled_spline_prisms_top_offset_moves_by_its_area() {
     let pts = [
         [50.0, 0.0],
@@ -258,13 +263,18 @@ fn a_shelled_spline_prisms_top_offset_moves_by_its_area() {
         &region(outline),
         &up([0.0; 3]),
         Span::new(mm(0.0), mm(10.0)),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
     close_to("prism", vol(&prism), 10.0 * area);
     let hollow = shelled(&prism, &[], -1.0).unwrap();
-    let base = vol(&hollow);
+    // Outside, the solid wall and the closed void.
+    assert_eq!(hollow.regions().len(), 3);
+    // The estimate's own error on this body is about 1e-4 (it moves by that much when the
+    // body is only translated), so the move is judged against certified enclosures.
+    let width = 2e-2;
+    let before = enclosed(&hollow, width);
     let mut cases = Vec::new();
     for d in [2.0, -0.5] {
         let case = format!("offset {d}");
@@ -273,11 +283,53 @@ fn a_shelled_spline_prisms_top_offset_moves_by_its_area() {
         cases.push(match got {
             Err(e) => Err(format!("{case}: {e:?}")),
             Ok(done) if class(&done.body) != Class::Solid => Err(format!("{case}: not solid")),
-            Ok(done) => near(&case, vol(&done.body), base + d * area, 1e-9),
+            // The pin's test (#23003): the outer shell and the closed void, each face kept,
+            // the void still empty and the moved top wall solid.
+            Ok(done)
+                if done.body.shells().len() != hollow.shells().len()
+                    || done.body.regions().len() != hollow.regions().len() =>
+            {
+                Err(format!("{case}: shells"))
+            }
+            Ok(done) if done.body.faces().count() != hollow.faces().count() => {
+                Err(format!("{case}: faces"))
+            }
+            Ok(done) if solid_at(&done.body, [0.0, 0.0, 5.0]) => {
+                Err(format!("{case}: the void is filled"))
+            }
+            Ok(done) if !solid_at(&done.body, [0.0, 0.0, 10.0 + d - 0.25]) => {
+                Err(format!("{case}: the top wall is not solid"))
+            }
+            Ok(done) => {
+                let after = enclosed(&done.body, width);
+                let (lo, hi) = (after.lo - before.hi, after.hi - before.lo);
+                if lo <= d * area && d * area <= hi {
+                    Ok(())
+                } else {
+                    Err(format!("{case}: moved by [{lo}, {hi}], want {}", d * area))
+                }
+            }
         });
     }
     let failed = failures(cases);
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Whether `p` lies in a solid region of `b`, away from its boundary.
+fn solid_at(b: &Brep, p: [f64; 3]) -> bool {
+    let q = Point3::new(p[0], p[1], p[2]);
+    match classify_point(b, q, &mut Budget::unlimited(), &Stop::new()).unwrap() {
+        PointClass::In(r) => b.region(r).is_some_and(scx_brep::Region::is_solid),
+        PointClass::On(e) => panic!("{p:?} on {e:?}"),
+        _ => panic!("{p:?}: unknown class"),
+    }
+}
+
+/// The certified enclosure of `b`'s volume, narrowed to `width`.
+fn enclosed(b: &Brep, width: f64) -> VolumeEnclosure {
+    let e = enclose_volume(b, width, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(e.settle, Settle::Reached, "{e:?}");
+    e
 }
 
 fn close_to(what: &str, got: f64, want: f64) {
@@ -303,7 +355,7 @@ fn chamfered_rib() -> (Brep, Vec<FaceId>) {
         &region(outline),
         &f,
         Span::new(mm(0.0), mm(20.0)),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     (made.body, made.faces.walls[0].clone())

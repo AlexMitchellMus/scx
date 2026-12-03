@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
@@ -98,9 +99,14 @@ fn profile() -> Region {
 /// The oblate spheroid of semi-axes `A, A, C` about y.
 fn spheroid() -> Brep {
     let axis = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    scx_make::revolve(&profile(), &axis, Turn::Full, &doc())
-        .unwrap()
-        .body
+    scx_make::revolve(
+        &profile(),
+        &axis,
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
 }
 
 /// A cube of side 20 about the origin with the spheroid as a cavity.
@@ -110,7 +116,7 @@ fn cavity() -> Brep {
         [Length::from_mm(20.0); 3],
         &profile(),
         &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body
@@ -155,7 +161,9 @@ fn nurbs_ball(r: f64) -> Brep {
         Some(Net::new(9, 5, ws).unwrap()),
     )
     .unwrap();
-    scx_make::nurbs_solid(s, &doc()).unwrap().body
+    scx_make::nurbs_solid(s, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 /// The volume inside the spheroid's offset by `d` along its outward normal: `pi` times the

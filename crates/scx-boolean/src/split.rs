@@ -21,10 +21,11 @@
 //!
 //! The body is operand 0 of the result's lineage, the tool operand 1.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Document, Entity, FaceId, FaceSide, Operand, Origin, RegionId};
+use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::{Brep, Changes, Document, Entity, FaceId, FaceSide, Operand, Origin, RegionId};
 use scx_num::budget::Budget;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface, SurfaceKind};
@@ -63,6 +64,20 @@ pub struct Sides {
     pub front: Vec<RegionId>,
     /// The regions behind it, ascending.
     pub back: Vec<RegionId>,
+}
+
+impl Outcome for Sides {
+    fn body(&self) -> &Brep {
+        &self.done.body
+    }
+
+    fn changes(&self) -> Cow<'_, Changes> {
+        Cow::Borrowed(&self.done.changes)
+    }
+
+    fn into_body(self) -> Brep {
+        self.done.body
+    }
 }
 
 /// Why a split is refused.

@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -46,7 +47,12 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// a tube r 15 about (35, 35) gathered beside them: one sheet body, two shells.
 fn tube_sheet(circle: bool) -> Brep {
     let doc = Document::default();
-    let square = block(&Frame::WORLD, [mm(80.0), mm(80.0), mm(10.0)], &doc).unwrap();
+    let square = block(
+        &Frame::WORLD,
+        [mm(80.0), mm(80.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     with_cx(|cx| {
         let walls =
             scx_local::remove_faces(&square.body, &[square.faces.bottom, square.faces.top], cx)
@@ -62,7 +68,7 @@ fn tube_sheet(circle: bool) -> Brep {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap();
-        let round = cylinder(&frame, mm(15.0), mm(10.0), &doc).unwrap();
+        let round = cylinder(&frame, mm(15.0), mm(10.0), &mut PlainCx::new().cx(&doc)).unwrap();
         let tube = scx_local::remove_faces(&round.body, &[round.faces.bottom, round.faces.top], cx)
             .unwrap()
             .done

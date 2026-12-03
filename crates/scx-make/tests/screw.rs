@@ -23,6 +23,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::{LawPoint, MakeError, Refusal, Screw, ScrewAxis, ScrewFault, Walls, screw};
@@ -172,7 +173,7 @@ fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
         frame,
         ScrewAxis::of(frame),
         m,
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -193,7 +194,7 @@ fn refusal(loops: &[Vec<Seg>], m: &Screw) -> ScrewFault {
         &plain(),
         ScrewAxis::of(&plain()),
         m,
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     ) {
         Err(MakeError::Refused(Refusal::Screw(f))) => f,
         other => panic!("{other:?}"),
@@ -479,7 +480,7 @@ fn a_line_along_the_axis_sweeps_its_cylinder() {
         &plain(),
         ScrewAxis::of(&plain()),
         &motion(2.0, 2.0, &[], Walls::Joined),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let kind = |id| match m.body.face(id).unwrap().surface() {
@@ -792,7 +793,7 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
         &plain(),
         ScrewAxis::of(&plain()),
         &motion(8.0, 3.0, &[], Walls::Joined),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let pieces: Vec<usize> = m.faces.walls[0].iter().map(Vec::len).collect();
@@ -808,7 +809,7 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
         &plain(),
         axis,
         &motion(8.0, 3.0, &[], Walls::Pieces),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;

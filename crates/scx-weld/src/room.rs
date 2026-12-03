@@ -219,6 +219,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_brep::Document;
+    use scx_brep::op::PlainCx;
     use scx_make::{Span, extrude};
     use scx_num::frame::Sense;
     use scx_num::units::Length;
@@ -259,7 +260,7 @@ mod tests {
             &region,
             &Frame::WORLD,
             Span::new(Length::ZERO, Length::from_mm(3.0)),
-            &doc,
+            &mut PlainCx::new().cx(&doc),
         )
         .unwrap();
         let cap = made.body.face(made.faces.start).unwrap();

@@ -8,6 +8,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image_over};
 use scx_boolean::{BooleanOp, boolean};
@@ -109,7 +110,7 @@ fn block_at(lo: [f64; 3], size: [f64; 3]) -> scx_make::Made<scx_make::BlockFaces
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::block(&f, size.map(mm), &doc()).unwrap()
+    scx_make::block(&f, size.map(mm), &mut PlainCx::new().cx(&doc())).unwrap()
 }
 
 fn cube() -> scx_make::Made<scx_make::BlockFaces> {
@@ -134,7 +135,13 @@ fn holed(size: f64, h: f64, at: [f64; 2], r: f64) -> scx_make::Made<scx_make::Ex
         Sense::Reversed,
     )];
     let region = Region::new(outer, vec![hole], doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap()
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
 }
 
 fn plane_of(b: &Brep, f: FaceId) -> Plane {
@@ -232,7 +239,7 @@ fn a_face_that_is_no_side_is_refused() {
         refusal(draft(&b.body, &[side], &along, unit(1e-7, 0.0, 1.0), t)),
         DraftRefusal::HingeAlongPull { face: side }
     );
-    let ball = scx_make::sphere(&plain(), mm(5.0), &doc()).unwrap();
+    let ball = scx_make::sphere(&plain(), mm(5.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let f = ball.faces.face;
     assert_eq!(
         refusal(draft(&ball.body, &[f], &floor(), up(), t)),
@@ -273,7 +280,8 @@ fn bad_calls_are_refused() {
 fn a_pin_narrows_and_a_hole_widens() {
     let t = 5.0 * DEG;
     let k = fmath::tan(t);
-    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let pin =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let wall = pin.faces.wall;
     let done = drafted(
         &pin.body,
@@ -302,7 +310,8 @@ fn a_pin_narrows_and_a_hole_widens() {
 #[test]
 fn a_pin_pulled_against_its_axis() {
     let t = 5.0 * DEG;
-    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let pin =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let want = frustum(10.0, 5.0, 5.0 + 10.0 * fmath::tan(t));
     drafted(&pin.body, &[pin.faces.wall], &floor(), -up(), t, want);
 }
@@ -311,7 +320,8 @@ fn a_pin_pulled_against_its_axis() {
 /// pulled either way.
 #[test]
 fn a_drafted_cylinder_keeps_its_source_axis() {
-    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let pin =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let wall = pin.faces.wall;
     let Surface::Cylinder(src) = pin.body.face(wall).unwrap().surface() else {
         panic!("not a cylinder");
@@ -343,7 +353,13 @@ fn a_drafted_cylinder_keeps_its_source_axis() {
 /// atan(-0.1) - 5 degrees; drafted by its own half-angle it becomes the cylinder r 10.
 #[test]
 fn a_cone_about_the_pull_turns_its_generators() {
-    let made = scx_make::cone(&plain(), [mm(10.0), mm(8.0)], mm(20.0), &doc()).unwrap();
+    let made = scx_make::cone(
+        &plain(),
+        [mm(10.0), mm(8.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let wall = made.faces.wall;
     let t = 5.0 * DEG;
     let k = fmath::tan(fmath::atan(-0.1) - t);
@@ -379,7 +395,13 @@ fn a_cone_about_the_pull_turns_its_generators() {
 /// at 15 (radius 2.5) the cone drafts about its circle there.
 #[test]
 fn a_cone_about_a_plane_at_or_past_its_apex_is_refused_as_such() {
-    let made = scx_make::cone(&plain(), [mm(10.0), mm(5.0)], mm(10.0), &doc()).unwrap();
+    let made = scx_make::cone(
+        &plain(),
+        [mm(10.0), mm(5.0)],
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let wall = made.faces.wall;
     let t = 5.0 * DEG;
     for z in [25.0, 21.0, 20.0] {
@@ -402,7 +424,8 @@ fn a_cone_about_a_plane_at_or_past_its_apex_is_refused_as_such() {
 
 #[test]
 fn a_cylinder_off_the_pull_is_refused() {
-    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let pin =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let wall = pin.faces.wall;
     let t = 5.0 * DEG;
     let x = neutral([0.0; 3], [1.0, 0.0, 0.0]);
@@ -599,7 +622,13 @@ fn square_holed(x0: f64, y0: f64) -> (Brep, FaceId, Vec<FaceId>) {
         [x0 + 2.0, y0],
     ]);
     let region = Region::new(outer, vec![hole], doc().resolution()).unwrap();
-    let m = scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(20.0)), &doc()).unwrap();
+    let m = scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(20.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let side = m.faces.walls[0][1];
     let walls = m.faces.walls[1].clone();
     (with_nurbs_images(&m.body, &walls, 0.0), side, walls)
@@ -739,7 +768,13 @@ fn a_draft_through_a_nurbs_hole_under_a_nurbs_top_is_refused_naming_both() {
 /// about 114.3, past the top, and it builds the frustum of radii 10 and 10 - 100 tan 5.
 #[test]
 fn a_cylinder_that_closes_before_its_top_is_refused() {
-    let tall = scx_make::cylinder(&plain(), mm(10.0), mm(100.0), &doc()).unwrap();
+    let tall = scx_make::cylinder(
+        &plain(),
+        mm(10.0),
+        mm(100.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let wall = tall.faces.wall;
     // scx refuses it where its replace step finds the top's vertices past the new apex.
     assert!(matches!(

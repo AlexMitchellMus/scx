@@ -40,6 +40,7 @@
 use scx_bench::Case;
 use scx_bodyq::classify_point;
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
 use scx_check::{Scope, check};
@@ -139,19 +140,27 @@ fn scx_segment(s: &Seg) -> scx_planar::Segment {
 fn scx_part(p: &Part, doc: Document) -> Option<Brep> {
     let f = scx_frame(p)?;
     match &p.shape {
-        Shape::Block { size } => scx_make::block(&f, size.map(mm), &doc).ok().map(|m| m.body),
+        Shape::Block { size } => scx_make::block(&f, size.map(mm), &mut PlainCx::new().cx(&doc))
+            .ok()
+            .map(|m| m.body),
         Shape::Cylinder { radius, height } => {
-            scx_make::cylinder(&f, mm(*radius), mm(*height), &doc)
+            scx_make::cylinder(&f, mm(*radius), mm(*height), &mut PlainCx::new().cx(&doc))
                 .ok()
                 .map(|m| m.body)
         }
-        Shape::Cone { radii, height } => scx_make::cone(&f, radii.map(mm), mm(*height), &doc)
+        Shape::Cone { radii, height } => {
+            scx_make::cone(&f, radii.map(mm), mm(*height), &mut PlainCx::new().cx(&doc))
+                .ok()
+                .map(|m| m.body)
+        }
+        Shape::Sphere { radius } => scx_make::sphere(&f, mm(*radius), &mut PlainCx::new().cx(&doc))
             .ok()
             .map(|m| m.body),
-        Shape::Sphere { radius } => scx_make::sphere(&f, mm(*radius), &doc).ok().map(|m| m.body),
-        Shape::Torus { major, minor } => scx_make::torus(&f, mm(*major), mm(*minor), &doc)
-            .ok()
-            .map(|m| m.body),
+        Shape::Torus { major, minor } => {
+            scx_make::torus(&f, mm(*major), mm(*minor), &mut PlainCx::new().cx(&doc))
+                .ok()
+                .map(|m| m.body)
+        }
         Shape::Extrusion {
             outer,
             holes,
@@ -167,7 +176,7 @@ fn scx_part(p: &Part, doc: Document) -> Option<Brep> {
             )
             .ok()?;
             let span = scx_make::Span::new(mm(0.0), mm(*height));
-            scx_make::extrude(&region, &f, span, &doc)
+            scx_make::extrude(&region, &f, span, &mut PlainCx::new().cx(&doc))
                 .ok()
                 .map(|m| m.body)
         }

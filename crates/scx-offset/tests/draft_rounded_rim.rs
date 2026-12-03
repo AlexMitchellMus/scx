@@ -22,6 +22,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -69,13 +70,18 @@ fn vol(b: &Brep) -> f64 {
 fn rounded(top: f64) -> Brep {
     let doc = Document::default();
     let body = if top == R {
-        scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), &doc)
+        scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), &mut PlainCx::new().cx(&doc))
             .unwrap()
             .body
     } else {
-        scx_make::cone(&Frame::WORLD, [mm(R), mm(top)], mm(H), &doc)
-            .unwrap()
-            .body
+        scx_make::cone(
+            &Frame::WORLD,
+            [mm(R), mm(top)],
+            mm(H),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
     };
     let rim = body
         .edges()
@@ -177,7 +183,7 @@ fn a_cones_side_drafts_further_under_its_rounded_rim() {
 fn a_plain_side_still_drafts_as_before() {
     // No blend on the side: the draft is the local operation alone.
     let doc = Document::default();
-    let b = scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), &doc)
+    let b = scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     let s = side(&b);

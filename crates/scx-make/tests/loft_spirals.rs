@@ -10,6 +10,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -62,9 +63,7 @@ fn spirals_loft(
         spirals,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
 }
 
