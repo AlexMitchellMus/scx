@@ -3472,27 +3472,32 @@ fn window_tool(d: f64) -> Brep {
     let body = SplineBody {
         points,
         edges,
+        collapsed: Vec::new(),
         faces: vec![
             // the walls' natural normals point into the window: the outside is behind
             SplineFace {
                 surface: wall(right),
                 front: r,
                 loops: vec![vec![(0, f), (5, f), (2, r), (4, r)]],
+                pcurves: Vec::new(),
             },
             SplineFace {
                 surface: wall(left),
                 front: r,
                 loops: vec![vec![(1, f), (4, f), (3, r), (5, r)]],
+                pcurves: Vec::new(),
             },
             SplineFace {
                 surface: cap(y0, -1.0),
                 front: f,
                 loops: vec![vec![(0, f), (1, f)]],
+                pcurves: Vec::new(),
             },
             SplineFace {
                 surface: cap(y1, 1.0),
                 front: f,
                 loops: vec![vec![(2, r), (3, r)]],
+                pcurves: Vec::new(),
             },
         ],
         kind: BodyKind::Solid,
