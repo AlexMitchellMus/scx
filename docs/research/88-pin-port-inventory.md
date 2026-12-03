@@ -7880,6 +7880,59 @@ Each is the whole test: it reads the data file, makes every row of the limits fi
 
 **Open.** The catalogue rows of the families (A6).
 
+## LP2-A5 as built (12-03)
+
+Builder LP2-A5, branch `lp2a5`, on the main of LP2-A4. The hose coupling thread families of `scx-threads` (PF97, #23155): `hose` (the American National hose coupling threads NPSH and NH, with the Navy's NH(SPL), nipple and coupling; tables X.1, X.2, X.3 and X.6 of handbook H28). The catalogue's NPSH rows, the tap drills and the custom thread (A6) are not touched.
+
+**Idiom.** One `ThreadError`; `error.rs` grew only typed variants (`Quantity` 3, `Sought` 6, `Broken` 3), no text.
+- Units are typed: every length in and out is `Inches` (`HoseSize::inches`, `limits(Inches, tpi, Inches, class)`, `find(Inches, tpi)`, `Tolerances`, `Basic`, `Limits<Inches>`). The coupling's basic size, a tuple in the pin, is `CouplingBasic`. The pin's `ClassLimits.side` is `ClassLimits::side()`.
+- No failing defaults. `Thread::service` was `map_or(PipeConnections, ..)` over a table row that an NPSH thread over 2 in does not have, and `Thread::start` read the nipple's major diameter back from the row and refused with an arithmetic error when it was missing. A thread holds both, found when it is made (`Nipple::{MajorMax, PipeE1}` in `TableRow`), so both are total. `tolerance_of` gives the exact tolerance or the typed refusal at one place.
+- Printed text beside its value: the kept cell is `KeptAsPrinted` (printed `"1.8457"`, value 1.8457, construction 1.8456), used exactly through `Ratio::from_f64_repr` of its value, not a parse of its text; a test reads the text back to the value, and the cross-check of the handbook's rules (`the_handbooks_rules`) holds the constants to the printed 0.649519, 0.7939 p and p/24.
+- The exact fraction is A4's `Ratio` and its chain `Q`; no second one. A chain reads as its formula (`q(11, 9) * h`), `done` applies the failure once. `Ratio::int`, `numerator` and `denominator` are test-only in A4, so `HoseSize::parse` and the threads-per-inch reader test for a whole number with `coefficient` and an equal `Ratio`.
+- Error words: `ThreadError::NotFound`/`NotAThread` name the case; the pin's `Invalid` for a negative allowance and for a diameter that would not be positive are `Broken::AllowanceNegative` and the existing `PitchTooCoarseForDiameter`.
+
+**Tests** (17 new, 292 in the crate, all pass). `tests/data/threads/all/limits-hose.csv` is copied (8868 bytes) and in `DATA_FILES`.
+- Every row and every column: `limits-hose.csv` 36 rows x 21 cells (the oracle `hose/oracle.rs`, test-only, writes the database's rows with A1's `Row` and `Cell`; millimetres through `Limits::to_mm_as_written`, an error not an empty cell where it fails).
+- Cross-checks against files already copied: `tables-all.csv` `hose_coupling_limits`, the handbook's table X.2, X.3 and X.6 as read, 17 rows x 18 cells from the library; `hose_coupling_rules`, the four rules (form, nipple, coupling, tolerance) against the constants and against every thread's limits (the new `the_handbooks_rules`).
+- By name: the kept cell (1.8457, and the coupling's 1.8577 and 1.8799 that follow), NPSH on the NPT E1 (1 in: 1.2386, 1.2951, 1.1821; 4 in with no limits; an allowance of one's own), table X.6's lead and half angle (4 per inch: 0.0072, 1 deg 55 min; 7 1/2: 0.0046, 2 deg 17 min), the series and every spelling of every designation (the handbook's and the database's), hostile numbers, integers and text.
+- Properties (`properties.rs`): every thread and class, and the free constructions over the whole accepted range (the pin's grid, 120 diameters x 7 pitches x 6 allowances, and every NPT size), ordered, fitting, no jump.
+- The standards' worked values the pin cites: handbook H28 section X (tables X.1 to X.3 and X.6, 2.3's form, par. 4 (a) to (h)) and, through the NPSH threads, table VII.2's E1 (A4 holds E0, E1, L2 of the NPT sizes).
+
+Not ported from the pin's tests, by A1's rule: `catalogue_selection_is_the_hose_family`, `catalogue_npsh_rows`, `catalogue_grades_follow_the_table` (and the oracle's `catalogue_rows`), and the hose part of the cross-crate sweep `hostile::hose`, which belong to LP2-A6.
+
+**Cost** (`instructions:u`, test profile, `cpu_core`, one pinned core, `--test-threads=1`, best of 3; main `b9409e5e`).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | 65.865 G | 66.615 G (+0.75 G, +1.1%: the 17 new tests) |
+
+No crate depends on `scx-threads`, so no other crate's tests and no difftest group change; no kernel op or case is touched, so there is no refused case and no built case of an op. Each test against its pin twin (the same test of the pin's kernel test binary built at opt-level 2; each is the whole test, in both trees):
+
+| Test | Pin | scx | Ratio |
+|---|---|---|---|
+| `hose::limits_file_every_row` | 6.62 M | 4.52 M | 0.68 |
+| `hose::the_handbooks_table_as_read` | 75.64 M | 71.39 M | 0.94 |
+| `hose::the_kept_cell` | 3.84 M | 1.80 M | 0.47 |
+| `hose::npsh_takes_the_npt_e1` | 3.30 M | 1.34 M | 0.40 |
+| `hose::series_and_designations` | 3.91 M | 2.09 M | 0.54 |
+| `hose::tolerances_by_name` | 3.23 M | 1.27 M | 0.39 |
+| `hose::sweep_of_sizes` | 185.6 M | 161.5 M | 0.87 |
+| `hose::hostile_numbers_never_panic` | 92.6 M | 73.8 M | 0.80 |
+| `hose::hostile_integers_never_panic` | 3.29 M | 1.32 M | 0.40 |
+| `hose::hostile_text_never_panics` | 3.68 M | 1.71 M | 0.46 |
+| `hose::tests::the_npsh_tpi_are_those_of_npt` | 3.20 M | 1.25 M | 0.39 |
+| `hose::tests::the_kept_minor_is_worked_from_the_major` | 3.21 M | 1.26 M | 0.39 |
+| `properties::hose_every_thread_and_class` | 5.15 M | 3.01 M | 0.58 |
+| `properties::hose_beyond_the_tables` | 381.6 M | 347.1 M | 0.91 |
+
+The pin binary's empty run costs 3.18 M and scx's about 1.2 M; the small tests are mostly that. New in scx: `the_handbooks_rules` 70.6 M (it reads the 1 MB `tables-all.csv`), `spellings_read_back` 1.64 M.
+
+**Ledger.** 52 rows of `threads/hose.rs`, all `ported` to `scx_threads::hose::...` (rule R8, one target each; `Thread::service` and `Thread::start` noted as total).
+
+**Also.** A4's `pipe/oracle.rs` lacked the solidcorex header that `cargo xtask lint` requires; the line is added.
+
+**Open.** The catalogue's NPSH rows (A6).
+
 ## PF37 as built (12-02)
 
 Builder PF37, branch `pf37` (from main 06aae1d8, pin 5e7018e9bd; merged main 773a94f6, 09ba07a0 and 10d4ac2e). Scope: the pin's #24197, case `7770` call 8. A disc r 50 x 10 has a through hole r 5 about (35, 0), whose top rim is chamfered 6 (out to r 11, reaching x = 46). The disc's top rim is then chamfered 6 (in to r 44), so the two chamfer cones cross. The pin builds it; scx refused it `blend_crease` (`Crease { chain: 0, cause: Boolean(Defect(Build)) }`).
@@ -7960,3 +8013,36 @@ The seven fillet fixes of the pin move PM1-8c (research 80), each with a truth t
 | scx-blend `pin_move_pm1_8c` (new; the notch volumes' 20000-step integrals dominate) | | | 1234.5G | new |
 
 No difftest case changes status; the largest refused-case rise is 1.002x (`blend_hollow` a_hollow_running_on_past_the_inside_round_is_refused), within noise. The new path runs only after `blend_seams` refuses, and `full_round_shorts` decides it by forms before either turn.
+## LP1-NG2 as built (12-03)
+
+Builder LP1-NG2, branch `lp1ng2`. It ports the pin's edge support (PF66, its edge-support commit series): a concave round wider than the face it rolls off, whose far edge is sharp and convex, rolls on that edge.
+
+**Design.** The pin rolls its ball solver on a pipe (an offset surface about the far edge, clipped to the edge's fan and at the pipe's fold). scx builds the same round in closed form in `scx_blend::on_edge`, with no solver and no offset surface:
+- In the section across the edge (a line edge) or through the axis (a closed circle edge), the kept face is a line through the edge's point `P` and the far edge is a point `Q`. The centre `C` is on the kept face's offset by the ball, at `r` from `Q` (`centre_on_edge`, the larger root).
+- The gates are the pin's: one chain of one concave edge, off a plane face; the far edge convex (`d . n_onto < 0` for `d` from `Q` along the face rolled off) and sharp, the ball's direction `C - Q` in the fan of the two faces' outward normals (`in_fan`, the pin's form, angle tolerance 1e-9); a circle's swept arc clear of the axis (`folds`, the pin's `clip_at_fold`). Outward normals are read from each face (`outward_at`, the pin's `void_faceuse`).
+- The region `P F (arc) Q` is turned a whole turn (circle) or extruded along the edge (line; the strip must end on planes square to it) and added by one Boolean union, which may reach only the kept face, the face rolled off, the face across and the strip's ends. This is the same build as the concave Roll-over (`rollover::concave`).
+- The definition (`MadeFace::blend`) is the round between the kept face and the surface tangent to the ball along the far edge (a plane for a line; a coaxial cone, cylinder or plane for a circle). Its exact round is checked to be the cylinder or torus about `C` built; otherwise the plan is left to the routed path.
+- A plan the gates do not take is left to the routed path, whose answer is unchanged.
+
+**Behaviour change.** A concave strip round wider than its wall, whose wall's far edge is sharp and convex, was built by the cliff overflow (the round continued past the edge and the top run on to the crossing). It now rolls on the edge, which is the rolling-ball truth and the pin's newest answer. `a_concave_round_taller_than_its_wall_runs_the_top_on` is renamed `..._rolls_on_the_wall_s_sharp_rim`, and its truth is now the closed form of the edge roll.
+
+**Tests.**
+- Unit tests (`on_edge`): `a_direction_between_two_normals_is_in_their_fan` (from the pin's `in_fan` use), `the_ball_on_a_step_s_rim_is_where_its_offset_meets_the_rim_circle` (the pin's step centre `(15.5, 10 + sqrt(27.75))`), `an_arc_through_the_axis_folds_and_one_clear_of_it_does_not` (from the pin's fold tests).
+- `tests/overflow.rs`: `a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim`, with a Pappus truth that matches the pin's `3535.251934799158`, and the torus `(15.5, 10)`. The changed strip test above.
+- Difftest blend_replay (`onto_sharp_rims`): the pin's three ops cases (step, counterbore floor, strip), each with a closed-form Pappus or section truth.
+
+The pin's `edge_support.rs` unit tests on the pipe (circle and line pipes over the fan, the line pipe along the edge, an ellipse arc's refusal, the fold clip, the 180-degree short arc) test the pipe surface, which scx does not build. Their content is in the fan, fold and centre tests above. The pin's `fillet_exact` collapsed-quadric tests (a Line, Point or Circle offset to a Cylinder, Sphere or Torus) test the pipe's offset, which scx does not need; the closed-form centre is the same answer.
+
+**Ledger.** 16 rows: 10 `ported` to `scx_blend::on_edge::{in_fan, folds, outward_at, touch, roll, definition, Sect::flat}`, and 6 `replaced` (the ball solver's pipe jet, the solver's guess, and the rail-on-edge proof, which holds by construction).
+
+**NG3.** No NG3 row is covered. The tangent roll-over (a far edge that is smooth) is still BL25's.
+
+**Cost** (`instructions:u`, one pinned core, best of 3; the whole case less an empty run, so the body build and the checks are in both columns). The pin's test process against the scx difftest case:
+
+| Case | Pin | scx | scx / pin |
+|---|---|---|---|
+| step | 1.303e9 | 0.066e9 | 0.05 |
+| counterbore floor | 2.028e9 | 0.094e9 | 0.05 |
+| strip | 0.747e9 (refused, test ignored) | 0.031e9 | 0.04 |
+
+The fillets corpus count file is unchanged; blend_replay gains the three cases above as `built truth`.

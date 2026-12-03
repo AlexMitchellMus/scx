@@ -2025,6 +2025,17 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
+    // the ball rolls on that edge (row LP1-NG2), built whole
+    if plan
+        .overflows()
+        .iter()
+        .any(|o| matches!(o, Overflow::Off { .. }))
+        && let Some(made) = crate::on_edge::roll(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     // a concave chain along a plane's whole boundary on a cylinder, ending where the
     // cylinder runs on into rounds at a rim (research 80 `BL15r`): built whole, where the
     // routed path refuses its ends

@@ -70,6 +70,12 @@ pub enum Quantity {
     OutsideDiameter,
     /// The hand-tight engagement of a taper pipe thread.
     HandTightEngagement,
+    /// A nominal size of hose.
+    HoseSize,
+    /// The largest major diameter of a hose coupling nipple.
+    NippleMajorDiameter,
+    /// A dimension of a hose coupling thread.
+    HoseDimension,
 }
 
 impl Quantity {
@@ -104,6 +110,9 @@ impl Quantity {
             Self::PipeSize => "nominal pipe size",
             Self::OutsideDiameter => "pipe outside diameter",
             Self::HandTightEngagement => "hand-tight engagement",
+            Self::HoseSize => "hose size",
+            Self::NippleMajorDiameter => "nipple major diameter",
+            Self::HoseDimension => "a hose coupling thread dimension",
         }
     }
 }
@@ -224,6 +233,18 @@ pub enum Sought {
     NpsmSize,
     /// A straight pipe thread.
     StraightPipeThread,
+    /// A hose coupling thread of a designation.
+    HoseDesignation,
+    /// A hose coupling thread of that hose size and threads per inch.
+    HoseThreadBySizeAndTpi,
+    /// A hose coupling thread with that number of threads per inch (a whole or half number).
+    HoseThreadsPerInch,
+    /// The limits of a hose coupling thread beyond the handbook's tables (NPSH over 2 in).
+    HoseLimits,
+    /// The tolerances of a hose coupling thread beyond the handbook's tables (NPSH over 2 in).
+    HoseTolerances,
+    /// A pitch diameter tolerance of table X.6 for a number of threads per inch.
+    HoseTolerancePitch,
 }
 
 impl Sought {
@@ -299,6 +320,18 @@ impl Sought {
             Self::StraightPipeThreadAndClass => "straight pipe thread and class",
             Self::NpsmSize => "NPSM size",
             Self::StraightPipeThread => "straight pipe thread",
+            Self::HoseDesignation => "hose coupling thread of that designation",
+            Self::HoseThreadBySizeAndTpi => {
+                "hose coupling thread of that hose size and threads per inch"
+            }
+            Self::HoseThreadsPerInch => "hose coupling thread with that number of threads per inch",
+            Self::HoseLimits => {
+                "limits for this hose thread (tables X.2 and X.3 stop at 2 in for NPSH)"
+            }
+            Self::HoseTolerances => "tolerances for this hose thread",
+            Self::HoseTolerancePitch => {
+                "pitch diameter tolerance for this number of threads per inch (table X.6 has 4, 6, 7 1/2, 8, 9, 11 1/2 and 14)"
+            }
         }
     }
 }
@@ -364,6 +397,12 @@ pub enum Broken {
     ParallelHasNoTaper,
     /// The pitch diameter at the small end of a taper pipe thread would not be above zero.
     E0NotPositive,
+    /// The allowance is negative.
+    AllowanceNegative,
+    /// The tolerance on the nipple's major and the coupling's minor diameter would not be above zero.
+    MajorMinorToleranceNotPositive,
+    /// The deviation in lead would not be above zero.
+    LeadDeviationNotPositive,
 }
 
 impl Broken {
@@ -430,6 +469,11 @@ impl Broken {
                 "a parallel pipe thread has limits of size, not a taper tolerance (Thread::limits)"
             }
             Self::E0NotPositive => "the pitch diameter at the small end is not positive",
+            Self::AllowanceNegative => "the allowance is negative",
+            Self::MajorMinorToleranceNotPositive => {
+                "the major and minor diameter tolerance would not be above zero"
+            }
+            Self::LeadDeviationNotPositive => "the lead deviation would not be above zero",
         }
     }
 }
