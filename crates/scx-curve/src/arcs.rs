@@ -426,9 +426,6 @@ impl Arcs {
     /// The span index of the arc that angle `phi` is on, as [`Self::parameter`] picks it,
     /// from `side` at a break.
     fn arc_of_angle(self, phi: f64, side: Approach) -> i64 {
-        if self.is_mobius() {
-            return 0;
-        }
         let rel = phi - self.start();
         let x = (rel / FRAC_PI_2).floor();
         let mut k = if x.is_finite() { x as i64 } else { 0 };
@@ -456,6 +453,10 @@ impl Arcs {
     pub fn parameter_jet<T: Trig, const D: usize>(self, phi: T, side: Approach) -> (T, [T; D]) {
         /// Past this many arcs an interval's enclosure is the whole line.
         const MAX_ARCS: i64 = 8;
+        // The single arc's one formula, whatever the angle.
+        if let Sweep::Mobius { centre } = self.sweep {
+            return self.arc_jet(phi, centre);
+        }
         let (lo, hi) = phi.ends();
         let (first, last) = if lo == hi {
             let k = self.arc_of_angle(lo, side);
@@ -502,16 +503,19 @@ impl Arcs {
             };
             phi.clip(lo, hi)
         };
-        let psi = if self.is_mobius() {
-            phi
-        } else {
-            (phi - l(self.start())) - l(k as f64 * FRAC_PI_2 + FRAC_PI_4)
-        };
+        let psi = (phi - l(self.start())) - l(k as f64 * FRAC_PI_2 + FRAC_PI_4);
+        self.arc_jet(psi, (k as f64 + 0.5) * self.span)
+    }
+
+    /// The parameter `middle + tau / rate` and its derivatives in the angle, `tau` the
+    /// tangent of half `psi`, the angle from the arc's middle (an arc's formula, whole).
+    fn arc_jet<T: Trig, const D: usize>(self, psi: T, middle: f64) -> (T, [T; D]) {
+        let l = T::lift;
         let (s, c) = psi.sin_cos();
         let one = l(1.0);
         let tau = s / (one + c);
         let rate = l(self.rate());
-        let value = l(self.mid_param(k)) + tau / rate;
+        let value = l(middle) + tau / rate;
         // tau^(n) for n = 1..=D, in d[n - 1].
         let mut d = [l(0.0); D];
         for n in 0..D {
