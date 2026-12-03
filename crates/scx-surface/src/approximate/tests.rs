@@ -446,25 +446,130 @@ fn a_cell_surely_past_the_aim_is_measured_to_the_end_when_the_search_stops() {
         v: (first.uv.y_min(), first.uv.y_max()),
         spans: [3, 3],
     };
-    let mut measure = |effort| {
-        source
-            .cell(
-                &a.surface,
-                cell,
-                within,
-                effort,
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .expect("measures")
+    let mut measure = |efforts: &[Effort]| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = source
+            .cell(&a.surface, cell, within, &mut budget, &stop)
+            .expect("measures");
+        for &e in efforts {
+            source
+                .tighten(&a.surface, cell, &mut m, within, e, &mut budget, &stop)
+                .expect("measures");
+        }
+        m
     };
-    let (decided, tight) = (measure(Effort::Decide), measure(Effort::Tighten));
-    assert!(decided.early && !tight.early);
+    let (decided, tight) = (measure(&[Effort::Decide]), measure(&[Effort::Tighten]));
+    // Taken up again, the branch and bound ends where one run to the end does.
+    let resumed = measure(&[Effort::Decide, Effort::Tighten]);
+    assert_eq!(
+        resumed.bound.value().to_bits(),
+        tight.bound.value().to_bits()
+    );
+    assert!(decided.past && decided.open.is_some() && tight.open.is_none());
     assert!(tight.bound.value() <= decided.bound.value());
     assert!(tight.bound.value() > within);
     // The same rank, so the same knots; the reported bound the tightened one.
     assert_eq!(decided.rank.to_bits(), tight.rank.to_bits());
     assert_eq!(first.bound.value().to_bits(), tight.bound.value().to_bits());
+}
+
+/// A measure whose cells end at the given bounds, and which notes the order they are finished.
+struct Scripted {
+    ends: Vec<f64>,
+    finished: Vec<usize>,
+}
+
+impl Measure<3> for Scripted {
+    fn domain(&self) -> Extent2d {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).expect("a box")
+    }
+
+    fn joints(&self, _: ParamAxis) -> &[f64] {
+        &[]
+    }
+
+    fn sample(&self, _: f64, _: f64) -> [f64; 3] {
+        [0.0; 3]
+    }
+
+    fn floor(&self, _: &Extent2d) -> Option<f64> {
+        None
+    }
+
+    fn cell(
+        &mut self,
+        _: &NurbsSurface<3>,
+        _: Cell,
+        _: f64,
+        _: &mut Budget,
+        _: &Stop,
+    ) -> Result<Measured, ApproximateError> {
+        unreachable!("the cells are given")
+    }
+
+    fn tighten(
+        &mut self,
+        _: &NurbsSurface<3>,
+        cell: Cell,
+        measured: &mut Measured,
+        _: f64,
+        _: Effort,
+        _: &mut Budget,
+        _: &Stop,
+    ) -> Result<(), ApproximateError> {
+        self.finished.push(cell.spans[0]);
+        measured.bound = certified(self.ends[cell.spans[0]]);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_round_is_over_at_the_first_cell_past_the_aim() {
+    let plane = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).expect("knots"),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).expect("knots"),
+        Net::new(2, 2, vec![[0.0; 3]; 4]).expect("a net"),
+        None,
+    )
+    .expect("a net");
+    let finished = |ends: [f64; 4], past: Option<usize>, width: f64| {
+        let mut cells: Vec<(Cell, Measured)> = [2.0, 5.0, 5.0, 3.0]
+            .iter()
+            .enumerate()
+            .map(|(k, &rank)| {
+                let cell = Cell {
+                    u: (0.0, 1.0),
+                    v: (0.0, 1.0),
+                    spans: [k, k],
+                };
+                let m = Measured {
+                    bound: certified(rank),
+                    rank,
+                    eu: 1.0,
+                    ev: 1.0,
+                    width,
+                    past: past == Some(k),
+                    open: None,
+                };
+                (cell, m)
+            })
+            .collect();
+        let mut source = Scripted {
+            ends: ends.to_vec(),
+            finished: Vec::new(),
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        decide(&mut source, &plane, &mut cells, 1.0, &mut budget, &stop).expect("decides");
+        source.finished
+    };
+    // All within the aim: every cell, the largest rank first, the first in order of a tie.
+    assert_eq!(finished([0.5; 4], None, 0.0), [1, 2, 3, 0]);
+    // The second of them past it: the others stay open.
+    assert_eq!(finished([0.5, 0.5, 1.5, 0.5], None, 0.0), [1, 2]);
+    // One surely past it from its first boxes: none is finished.
+    assert_eq!(finished([0.5; 4], Some(3), 0.0), [0_usize; 0]);
+    // Near the rounding every cell is, whatever the others give.
+    assert_eq!(finished([1.5; 4], Some(3), 0.1), [0, 1, 2, 3]);
 }
 
 #[test]

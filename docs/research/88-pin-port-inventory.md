@@ -10860,7 +10860,7 @@ The dome, whole run: 595G instructions with the joints alone, about 160G with al
 | dome | 69,723 | 155,768 | 2.23 |
 | dome cut in three | 117,147 | 153,350 | 1.31 |
 
-The dome is 2.23 times the pin, above the 1.5 asked for. Nearly all of it is the certified fit (a net of 238 by 38 control points, certified to 5e-6). The profile is flat: interval products and the fit's own pieces. Open, PF719. The cut dome is 1.31 times the pin.
+The dome is 2.23 times the pin, above the 1.5 asked for. Nearly all of it is the certified fit (a net of 238 by 38 control points, certified to 5e-6). The profile is flat: interval products and the fit's own pieces. The cut dome is 1.31 times the pin. Since `PF719`: 1.04 and 0.62 times (PF719 as built).
 
 | Refused case | main | branch | branch / main |
 |---|---|---|---|
@@ -10889,7 +10889,7 @@ Test binaries, main against the branch (test profile; 95 entries: the binaries o
 | scx-surface unit tests | 559,862 | 498,049 | 0.890 |
 | scx-offset `ec3_matrix` | 209,823 | 153,881 | 0.733 |
 
-The one rise is one test, `a_shelled_spline_prisms_top_offset_moves_by_its_area` (817.1G to 830.0G). No reach from 0 to 16 changes it. Order-4 partials from a cell's first box bring that binary to 810.6G, but put 9% to 11% on `offset_sheets` and the NURBS face test of `offset_faces`, so they are not taken there. The cause of the rise was not found.
+The one rise is one test, `a_shelled_spline_prisms_top_offset_moves_by_its_area` (817.1G to 830.0G). No reach from 0 to 16 changes it. Order-4 partials from a cell's first box bring that binary to 810.6G, but put 9% to 11% on `offset_sheets` and the NURBS face test of `offset_faces`, so they are not taken there. The cause was the first joint rule, which the follow-up below replaced: with it the test is 0.7% under its cost before this branch (PF719 as built).
 
 The costs are of the branch before its last merge of main (branch point d303911af, also the main measured).
 
@@ -10917,7 +10917,7 @@ Added in `thicken_spline.rs`: the trough's closed form; the saddle; the trough u
 | PF716 | `thicken` of a sheet on a procedural surface with no exact net, such as an offset (`SheetWhy::Net`) |
 | PF717 | Stitching three pieces of the dome fails with `Defect(Pcurve { LoopOpen { gap: 16 } })` at the closed NURBS seam. Likely a pcurve on the seam's other side; not looked into |
 | PF718 | `thicken` of a spline face trimmed off its iso lines (`SheetWhy::Edge`): the edge's image is then a curve lifted from the offset net |
-| PF719 | The certified offset fit's cost on a large net: the dome is 2.23 times the pin |
+| PF719 | The certified offset fit's cost on a large net: the dome is 2.23 times the pin. Built: PF719 as built |
 
 **Follow-up (12-03): a wall test PF655 broke, and the joints.** After the merge `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius` (scx-local `move_faces`) was refused with `ssi_unresolved`. PF655's checks had not run scx-local, which builds on these nets.
 - *The joints.* The multiplicity of a knot only says that a partial may step there. A base continued past its ends has a knot of its degree's multiplicity at each old end and one polynomial on both sides. The net was cut there, on the face's old edge, where the cap runs. `SurfaceFn::joints` now takes the knots where a partial of order 1 to 3 does step (`NurbsSurface::steps`).
@@ -12044,3 +12044,80 @@ The corruption suite:
 **Checks.** With main merged, PF106 included: fmt; clippy `-D warnings` on scx-surface, scx-record, scx-fates, scx-blend and scx-difftest, every target; `cargo xtask lint`; `pin-ledger --check`; nextest on the first four (1350 passed, 19 skipped); the round trips again; `t_mesh`, `t_slice`, `t_blend_replay`, `t_fillets`, `t_booleans`. The costs were taken before PF687 and PF106 were merged in.
 
 Sampled: none added. Solidcore bugs: none.
+
+## PF719 as built (12-03)
+
+Branch `pf719`. The thickened dome cost 2.23 times the pin, nearly all of it the certified fit of its offset. scx-surface's `approximate` alone.
+
+**Cause.** The fit is a search: a net is made, every cell's error is bounded, and the cells past the aim give the next knots. Only the last round is accepted. A round that is not needs to know that one cell is past the aim, and each cell's rank, which is its first boxes' bound. It took every cell's branch and bound to its end instead, one after the other, whatever the others had shown.
+
+**Built.**
+- *First boxes first.* `Measure::cell` takes a cell's first boxes; `Measure::tighten` goes on from where it stood. Nothing is measured twice. A cell that had stopped early used to be taken again from the start when the search ended past its aim.
+- *A round ends when it is decided* (`decide`): at once if a cell is surely past the aim, else the cells are finished from the largest rank down, ties in cell order, up to the first that ends past the aim.
+- *Surely past* is a proof from below: the lower end of `|g|` at one point of the cell is above the aim and above the rounding (`surely_past`). No upper bound is read as one.
+- *Ended past the aim* is the cell's branch and bound used up, with its bound past the aim. The fit would have been refused for it.
+- *Near the rounding every cell is finished* (`NEAR_FLOOR`), as a finished cell's bound may end the search there.
+- *Where the search stops past the aim,* every open cell is finished, so a reported bound is the full one.
+
+**What the next knots read.** The rank and its split between the directions, both from the first boxes, as before. The accepted round finishes every cell. So the knots, the net and the recorded bound are the same bits.
+
+**What moved.** Nothing. Every fit was logged with a hash of its knots, net and bound: 783 fits in the 198 test binaries and difftests below, and those of the cases below, all equal to main's, in the same order.
+
+**Cost** (`instructions:u`, one pinned core, release, the op alone). Main is 8ec5c962a.
+
+| Built case | pin, M | main, M | branch, M | branch / main | branch / pin |
+|---|---|---|---|---|---|
+| trough, 1 towards the focus | 2,306 | 223 | 175 | 0.78 | 0.08 |
+| trough, 3.9 | 2,846 | 787 | 731 | 0.93 | 0.26 |
+| saddle, 2 | 18,467 | 9,018 | 5,352 | 0.59 | 0.29 |
+| open loop, 1.5 | 8,622 | 3,761 | 2,056 | 0.55 | 0.24 |
+| closed loft, 3 | 17,945 | 11,085 | 7,504 | 0.68 | 0.42 |
+| dome | 69,723 | 155,738 | 72,267 | 0.46 | 1.04 |
+| dome cut in three | 117,147 | 153,332 | 72,990 | 0.48 | 0.62 |
+
+| Refused case | main | branch | branch / main |
+|---|---|---|---|
+| trough at 4.1 | 268,375 | 268,420 | 1.000 |
+| open loop at 1.55 | 668,622 | 668,508 | 1.000 |
+| open loop at 3 | 708,259 | 708,067 | 1.000 |
+| twisted rim | 139,164 | 139,205 | 1.000 |
+| mixed kinds | 9,508 | 9,497 | 0.999 |
+
+Runs of one binary on the short cases differ by up to 8%, so the lines for the open loop at 3 and the twisted rim are the least of several runs on each side.
+
+Test binaries of scx-surface, scx-offset, scx-local, scx-deform, scx-plastic and scx-taper, and difftest's `t_offset`, `t_offset_replay`, `t_local`, `t_taper` and `t_ssi`: 126 entries, 8,290G to 7,904G (-4.7%). Those of scx-make and scx-paths, by the path sweep: 72 entries, 1,840G to 1,830G (-0.5%). Those that make a fit:
+
+| Entry | Main, M | Branch, M | Change |
+|---|---|---|---|
+| scx-offset `thicken_spline` | 367,022 | 190,471 | -48.1% |
+| scx-make `sweep_along` | 26,298 | 16,298 | -38.0% |
+| scx-surface `approximate_exact` | 1,259 | 838 | -33.5% |
+| scx-surface `offset_definition` | 24,935 | 21,192 | -15.0% |
+| scx-taper `general` | 442,449 | 376,554 | -14.9% |
+| scx-offset `offset_faces` | 52,257 | 46,312 | -11.4% |
+| scx-local `move_faces` | 948,191 | 854,891 | -9.8% |
+| scx-offset `pin_move_pm1_3a` | 49,527 | 45,948 | -7.2% |
+| scx-offset `offset_sheets` | 383.2 | 359.2 | -6.3% |
+| scx-surface unit tests (one more) | 730,269 | 698,589 | -4.3% |
+| scx-offset `offset_nurbs` | 43,738 | 42,074 | -3.8% |
+| scx-deform `wrap` | 64,483 | 62,432 | -3.2% |
+| scx-plastic `emboss_wrap` | 18,025 | 17,672 | -2.0% |
+| scx-offset `ec3_matrix` | 182,515 | 180,119 | -1.3% |
+| scx-offset `pin_move_pm1_8c_d` | 154,567 | 152,830 | -1.1% |
+
+*Entries that rise by more than 0.5%.* None of them makes a fit. `invert` takes 14,282M on main and 14,431M here (+1.0%, the least of three runs on each side); its extra instructions are in functions this branch does not touch, `Torus::point` the largest, so it is taken to be a difference in generated code. `slant_cut_round` takes 263.7G and 265.4G (+0.6%, one run each). Of the small ones, the least of three runs: `blend_tp` 1,284M and 1,293M (+0.7%), `offset_executive` 353.8M and 357.0M (+0.9%), `draft_roof` 42.3M and 42.8M (+1.2%), `offset_closes` 119.5M and 121.3M (+1.5%), `remove` 105.0M and 106.9M (+1.8%), `tp_kernel_untrim` 136.6M and 139.1M (+1.9%). The cause of these and of `slant_cut_round` was not looked into beyond that they make no fit. Entries of 3M to 45M moved by -7% to +9% in single runs; the two repeated are equal.
+
+**The +1.6% of `a_shelled_spline_prisms_top_offset_moves_by_its_area`** (PF655 as built). The prism's walls are single pieces continued past their ends, so each has a knot of multiplicity 3 at both old ends. The first joint rule cut the net there and the fits took up to 17 rounds. The rule that asks whether a partial does step, on main since PF655's follow-up, does not: 13, 7, 7, 13, 12, 7, 7 and 12 rounds, the nets of the fits without joints to the bit, and 781.9G against 787.1G before PF655. The cost is gone without giving back anything on `offset_sheets`.
+
+**The dome's net, 238 by 38 or 262 by 41.** One input gives one net. 238 by 38 is main's and this branch's: 18 fits, 7,700 cells in the last. 262 by 41 is the net of a state of the PF655 branch before the order-4 partials: with those turned off, today's code gives it again (19 fits, 9,272 cells). Looser boxes rank the cells differently, and so cut elsewhere.
+
+**Tests.** The pin has no PR here. Added: `approximate::tests` `a_round_is_over_at_the_first_cell_past_the_aim`, on the order, the ties, the cells left open and those near the rounding. None removed.
+
+**Checks.** On the branch before it took in main's later work: nextest of scx-surface, scx-offset, scx-local, scx-deform, scx-plastic and scx-taper, 1408 passed; the difftests named above and scx-make's tests in the cost runs, no failure. On the branch with main: fmt; clippy on scx-surface; `xtask lint`; `pin-ledger --check`; nextest of scx-surface and scx-paths, 806 passed. Not run: the suites of crates that use these only through a body (scx-blend and others).
+
+**Follow-up rows.**
+
+| Row | What is left |
+|---|---|
+| PF810 | The accepted round of a certified fit. The dome's takes 5.8 boxes for each of its 7,700 cells, and its point checks are 33G of the 72G |
+| PF811 | The pin makes and proves the dome's net in 19G: it bounds the error's numerator as a Bernstein form in f64 with a running error bound. That form as the proof of the final net, the boxes left for the cells it does not settle |
