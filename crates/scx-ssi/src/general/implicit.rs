@@ -281,6 +281,33 @@ impl Implicit {
         }
     }
 
+    /// The local coordinates `M (x - O)` of `net`'s control points, row by row, each a box
+    /// about what the net states. `None` when a weight is not positive: the points' hull then
+    /// does not hold the patch.
+    pub(crate) fn local_points(&self, net: &Net) -> Option<Vec<[Ivl; 3]>> {
+        let [hx, hy, hz] = &net.h;
+        hx.coefficients()
+            .iter()
+            .zip(hy.coefficients())
+            .zip(hz.coefficients())
+            .zip(net.w.coefficients())
+            .map(|(((x, y), z), w)| {
+                if !w.is_finite() || *w <= 0.0 {
+                    return None;
+                }
+                let w = Ivl::from(*w);
+                let p = Vec3::new(Ivl::from(*x) / w, Ivl::from(*y) / w, Ivl::from(*z) / w);
+                Some(self.local(p, 0.0))
+            })
+            .collect()
+    }
+
+    /// How much a distance in space grows as a local coordinate: a row of `M` is no longer
+    /// than `sqrt(1 + eta)`.
+    pub(crate) fn local_length(&self, r: f64) -> f64 {
+        up(r * (1.0 + 2.0 * self.eta))
+    }
+
     /// The local coordinates `M (x - O)` of every point within `r` of `net`'s patch, as a
     /// box: the hull of its control points' images, each component grown by `r (1 + 2 eta)`.
     /// A rational patch with positive weights lies in its control points' hull, `M (x - O)`
@@ -290,28 +317,11 @@ impl Implicit {
     /// the map's wrapping take in points the piece is nowhere near, such as a cylinder's
     /// axis, where the gradient vanishes. `None` when not finite or a weight is not positive.
     pub(crate) fn local_hull(&self, net: &Net, r: f64) -> Option<[Ivl; 3]> {
-        let [hx, hy, hz] = &net.h;
-        let mut out: Option<[Ivl; 3]> = None;
-        for (((x, y), z), w) in hx
-            .coefficients()
-            .iter()
-            .zip(hy.coefficients())
-            .zip(hz.coefficients())
-            .zip(net.w.coefficients())
-        {
-            // The hull holds the patch only for positive weights.
-            if !w.is_finite() || *w <= 0.0 {
-                return None;
-            }
-            let w = Ivl::from(*w);
-            let p = Vec3::new(Ivl::from(*x) / w, Ivl::from(*y) / w, Ivl::from(*z) / w);
-            let [b1, b2, b3] = self.local(p, 0.0);
-            out = Some(match out {
-                None => [b1, b2, b3],
-                Some([a1, a2, a3]) => [a1.hull(b1), a2.hull(b2), a3.hull(b3)],
-            });
-        }
-        let grow = up(r * (1.0 + 2.0 * self.eta));
+        let out = self
+            .local_points(net)?
+            .into_iter()
+            .reduce(|[a1, a2, a3], [b1, b2, b3]| [a1.hull(b1), a2.hull(b2), a3.hull(b3)]);
+        let grow = self.local_length(r);
         let out = out?.map(|c| c + Ivl::new(-grow, grow));
         out.iter()
             .all(|c| c.lo.is_finite() && c.hi.is_finite())

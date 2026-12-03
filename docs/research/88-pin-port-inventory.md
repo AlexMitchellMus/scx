@@ -11253,3 +11253,64 @@ Another 114 cases of 0.13G or less read up to 3% higher, by about 1M or less eac
 - **A knot strictly inside a net span.** Where a spine's knot lies within the parameters a support's crossing is known to, the net has no span end at it, and the proof takes the span as smooth. Four spans of blend_replay have one. All four are under their bound when sampled, and none is proved. PF791 closes it.
 
 **Checks.** On the merge with main d6b1273eb: nextest on scx-surface's blend tests (72), clippy with warnings denied on scx-surface and scx-blend, every target, fmt and `cargo xtask lint`. `fillets_corpus_progress` and `blend_replay_progress` pass with the records unchanged.
+## N1a as built (12-03)
+
+Builder N1, branch `n1a`. NodeCraft N1 (research 90): `sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6`, a pin=built union refused `unsupported nurbs`. It needed three pieces, and none of them builds it without the other two.
+
+**N1a, a line in the plane of a flat NURBS patch** (`scx-surface` `nurbs_hits::flat::along_flat_patch`). The box search followed such a line down to the floor where it crosses a side of the patch and ended undecided. It is now answered by the places where it passes the patch's sides in that plane. Certified: the net and the line lie within the tolerance of one plane (intervals), the projection's Jacobian keeps one sign, so the line can enter or leave only at a side, and the foot of each stretch's middle says whether it is covered. Whatever is not decided goes to the search, as before.
+
+**N1b, a vertex on a curved NURBS edge** (`scx-boolean` `contact::in_plane_at`). The pin's `drop_point` places it; scx did so only for a conic arc. It now also does where the edge lies in the plane of a face at the vertex (a test on the control points), Sampled under Owed 74 `NurbsEdgeFoot`. Any other such vertex is refused at the edge as before: lifting them all cost refused rows 2x to 2700x (80 `BO23m`).
+
+**C, a flat patch beside a plane's extent** (`scx-ssi` `general/field.rs` `beside`, `touch`, `keeps_to`). A planar patch that is not affine in its uv, coplanar with a plane face it only touches, was refused `Unresolved`. It is now answered from its control points' hull, and only with positive weights:
+- Every point more than the slack clear of one side of the extent: nothing is shared.
+- No point past a side by more than the slack, and the points within the slack of it being one row of the rim, or one corner: a part of no width, of two vertices or one.
+- Anything else is left as it was. A patch that overlaps with width and has a curved side is still refused (PF686).
+
+The slack `r` is the one the affine path already uses. No new tolerance.
+
+**How far past the stretch.** A part of two vertices is wrong if the patch comes within `r` of the side well beyond them. Let far control point `i` stop `d_i` short of the side and lie `x_i` past the stretch, and let the near ones reach `e <= r` past the side. A point of the patch within `r` of the side has shares with `sum s_i d_i <= r + e`, so its excess is at most `(r + e) max(x_i / d_i)`. That must be at most `r`. This is the ruling's `2r/d` times the net's length with each point's own excess and depth in place of the net's, so it accepts more than the ruling's words do, and it is proved. **Rational patches are kept:** the bound is multiplied by the largest weight over the smallest. (1391's weights are 1 within 2e-16, so a test for equal weights would refuse it.)
+
+**`clear_of`, a box proved clear of a patch before its foot is sought** (`scx-surface` `nurbs_hits`). With the three pieces 1391's operation cost 1.82 times the pin's. Circles of radius 78 running about 3 mm beside its bent walls took most of the search. A box is now dropped when the difference of curve and surface, along the patch's normal `m` at the box's middle, is proved by intervals (mean-value form) to stay farther than the tolerance from 0. The middle is evaluated only where the box's own enclosure says it can pay; that choice affects time only. A first version without that choice raised `1615-crossed-lofted-tubes` by 1.72% and `5037-sweep-wall-round-rounded-rectangle-rim` by 0.61%; with it both are below main. Test: a circle 3 mm beside a sphere patch is answered clear for 11 to 13.6 thousand work units, 21 to 22 thousand without it.
+
+**Moved.** One row of the count file: 1391, from `unsupported nurbs` to `built sampled owed=NurbsEdgeFoot`. Volume 203903.448103766 and area 70547.933870633; the pin has 203903.448103765 and the same area.
+
+**12 faces, the pin has 10** (edges 26 and 24, both 16 vertices). Two flat NURBS loft walls stay apart from the coplanar flange planes beside them (op A's face 2 with op B's face 4, op A's face 5 with op B's face 5), because `build::merge` skips faces of different surface kinds. The solid is the same. The face-count condition was waived for this case; PF687 names the pin's path, which was read and not stepped through on 1391. The test asserts 12 so that the fix has to change it.
+
+**Withdrawn.** An experiment earlier in this row had 1391 "built sampled" with N1a and N1b alone. It reported an overlap that is not there, so it is no evidence for anything. Without C the row refuses `ssi_pair`.
+
+**Tests.**
+- `scx-surface/tests/nurbs_hits.rs`, against a quarter annulus's closed form: a line covered in one or two stretches, cut by the extent, touching the arc, leaving from a side, along a straight side, and out of the plane or on a bent patch (searched as before).
+- `scx-make/tests/vertex_on_spline_rim.rs`: a wedge's corner on a cubic rim in its own plane joins to the closed-form volume in both orders; the same corner tilted out of the plane is refused `Nurbs`.
+- `scx-ssi` `general/tests/field.rs`, every pair in both operand orders: a touch along a side (and cut at the extent's corner), a touch at one corner, a gap and a reach of 0.9 and 1.1 of the slack, small `d` (far points 3.5 past the stretch: 1e-2, 1e-4 and 1e-5 off the side are refused, 8 off is a touch), uneven weights (ratio 2 a part, 8 not), and a curved patch that overlaps (refused, PF686). Where C gives no answer for a deeper patch (far points 0.1 to 2 off, or the ratio of 8) the pair goes on to the existing rim path, which returns the shared stretch as a curve along the rim, correctly.
+- A weight that is not positive cannot reach C through a surface: `NurbsSurface` refuses it. The test gives `local_points` a net with such a weight by hand.
+- Difftest `a_flange_flush_on_a_loft_end_builds_with_its_walls_apart`: 1391's volume, area and 12 faces.
+- The pin's tests of `drop_point`: `drop_point_with_guess` and `drop_point_without_guess_uses_the_global_solve` are covered by `scx-curve`'s `a_line_foot_is_the_exact_projection`; `drop_with_prefilled_cache_slot_matches_fresh_slot_per_drop` tests a cache scx does not have.
+
+**Cost** (instructions, one core, best of 3 for the rows, main 6ca4524a0 against the branch with it merged).
+
+| Row | Main | Branch | Change |
+|---|---|---|---|
+| booleans group | 6475.49G | 6448.12G | -0.42% |
+| `011-crossing-pleated-loft-skins-joined` | 16.651G | 8.226G | -50.60% |
+| `4305-sweep-cut-groove-round-rounded-pocket-wall` | 0.857G | 0.611G | -28.75% |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 3.421G | 2.813G | -17.79% |
+| `4726-fine-pitch-m48x0.75-thread-25-mm` | 15.044G | 14.216G | -5.50% |
+| `5037-sweep-wall-round-rounded-rectangle-rim` | 1.2350G | 1.2055G | -2.39% |
+| `3604-cut-with-g2-swept-tool-along-projected-edge` | 18.762G | 18.454G | -1.64% |
+| `13462-rod-cut-by-two-counter-wound-channel-coils` | 0.7077G | 0.7002G | -1.05% |
+| `1615-crossed-lofted-tubes` | 0.2896G | 0.2887G | -0.31% |
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.2255G | 0.2254G | -0.05% |
+| `968-loft-hollow-elbow-90deg-10sections` | 13.811G | 13.809G | -0.05% |
+| `2891-twisted-sweep-cut-through-a-tube` | 84.413G | 84.377G | -0.04% |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | 3.7003G | 3.7007G | +0.01% |
+| 1391, main refuses and the branch builds | 0.044G | 1.212G | |
+
+1391's operation alone: pin 0.834G, scx 1.198G, 1.44 times.
+
+A sweep ran every one of the 353 booleans cases once on each side. Apart from 1391 no case that runs a boolean rose by more than 0.5%. Nine cases run none, because their operand is refused first (`unsupported operand`: four of `23057-sweep-circle-round-a-bend-tighter-than-it`, four of `23570-sector-groove-cut-by-screwed-disc`, and `fragmented-hemisphere-cut-at-hex-corners`); net of the binary's start-up they read below zero on both sides, so their ratios mean nothing.
+
+Test binaries of scx-boolean, scx-make, scx-ssi and scx-surface, the new tests skipped: none rose by more than 0.5%. The largest rises are `scx-make` `sweep_along` +0.50% (0.4998%), `scx-surface` `nurbs_curve_hits` +0.38% and `scx-make` `loft_spirals` +0.22%; their causes were not traced. The largest falls are `nurbs_hits` -31.0%, `line_nurbs_truth` -14.8% and `intersect_nurbs` -6.0%.
+
+**Deferred.** PF686 (a coplanar patch with a curved side that overlaps with width), PF687 (the two faces left apart), PF688 (`13462#16`).
+
+**Checks.** On the branch with main 6ca4524a0 merged: fmt; workspace clippy `--all-targets`; xtask lint; nextest scx-surface, scx-boolean, scx-make and scx-ssi (2049 passed, 27 skipped); all difftest groups (578 passed, 1 ignored); pin-ledger. No error type, setter or out-param added; no new Owed tag.

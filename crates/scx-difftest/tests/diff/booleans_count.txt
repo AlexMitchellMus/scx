@@ -281,7 +281,7 @@ shell/391-deboss-text-on-flange-of-filleted-shelled-body#6 built sampled owed=Nu
 shell/745-offset-face-then-cut-boss-away#6 built truth+pin pin=built
 sweeps/1093-circular-pattern-of-a-lofted-join-blade#27 built truth+pin pin=built
 sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 unsupported nurbs pin=built
-sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6 unsupported nurbs pin=built
+sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/1411-coil-intersected-with-a-cylinder-holding-it#6 built truth+pin pin=built
 sweeps/1490-loft-joined-into-a-window-of-a-wall-that-it-overhangs#6 built truth+pin pin=built
 sweeps/1669-mirrored-window-and-loft-on-a-hollow-case#6 built truth+pin pin=built
