@@ -321,7 +321,7 @@ pub(crate) fn replace_carrying(
 pub(crate) fn replace_open(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    known: Known,
+    mut known: Known,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let replaced: BTreeSet<FaceId> = with
@@ -330,22 +330,68 @@ pub(crate) fn replace_open(
         .map(|(f, _)| *f)
         .collect();
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
-        return replace_core(body, with, known, cx);
+        return replace_core(body, with, &mut known, cx);
     }
     match crate::seams::clear(body, &replaced, cx) {
-        None => replace_core(body, with, known, cx),
+        None => replace_parting(body, with, &mut known, cx),
         Some(cleared) => {
-            let (done, touched) = replace_core(&cleared.body, with, known, cx)?;
+            let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
             Ok((crate::seams::back(cleared, done, cx), touched))
         }
     }
 }
 
-/// [`replace_open`] past its seam step.
+/// [`replace_open`] past its seam step: where the replacement is refused at walls that touch,
+/// it runs again with the touch parted ([`crate::part`]).
+fn replace_parting(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+    let refused = match replace_core(body, with, known, cx) {
+        Err(
+            e @ (LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NonManifold {
+                ..
+            }))
+            | LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+                ..
+            }))),
+        ) => e,
+        other => return other,
+    };
+    let new: BTreeMap<FaceId, Surface> = with
+        .iter()
+        .filter(|(f, s)| body.face(*f).is_some_and(|g| g.surface() != s))
+        .cloned()
+        .collect();
+    let Some(parted) = crate::part::part(body, &new, cx) else {
+        return Err(refused);
+    };
+    // A curve given for a touch is none of its pieces'.
+    known
+        .given
+        .retain(|&e, _| body.edge(e).is_some_and(|e| e.fins().len() <= 2));
+    let held = replace_core(&parted.body, with, known, cx).and_then(|(done, touched)| {
+        judge_loops(&done.body, &parted.shared, Judge::Proved)?;
+        loops_hold(&done.body, &touched)?;
+        Ok((done, touched))
+    });
+    match held {
+        Ok((done, touched)) => {
+            let changes = parted.changes.then(done.changes, &done.body, |o| o);
+            Ok((Done::new(done.body, changes, done.report), touched))
+        }
+        Err(e @ (LocalError::Refused(_) | LocalError::Stopped)) => Err(e),
+        Err(_) => Err(refused),
+    }
+}
+
+/// One run of [`replace_open`] on the body as it is.
 fn replace_core(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    Known { carry, given }: Known,
+    known: &mut Known,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let res = cx.doc.resolution();
@@ -362,8 +408,8 @@ fn replace_core(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
-        carry,
-        given,
+        carry: known.carry.take(),
+        given: std::mem::take(&mut known.given),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: Feet::default(),
@@ -385,7 +431,7 @@ fn replace_core(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok((Done::new(same, changes, Report::empty(0)), BTreeSet::new()));
     }
-    let plan = match work.plan() {
+    let planned = match work.plan() {
         // A continued surface far from its patch can be too loose to certify a trace there (a
         // fitted net's polynomial continuation, say): the sections are cut over the surfaces'
         // own domains instead, and a hit past them is the gap refusal.
@@ -396,10 +442,14 @@ fn replace_core(
             work.wide.clear();
             work.no_wide = true;
             work.sampled = Some(Sampled::default());
-            work.plan()?
+            work.plan()
         }
-        other => other?,
+        other => other,
     };
+    // Given back for another run.
+    known.carry = work.carry.take();
+    known.given = std::mem::take(&mut work.given);
+    let plan = planned?;
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
     let Sampled {
@@ -607,6 +657,30 @@ const LOOP_BOX_PAD: f64 = 8.0;
 /// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
 /// vertex more than once is judged with those corners cut ([`touches_hold`]).
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+    judge_loops(made, faces, Judge::Seen)
+}
+
+/// What [`judge_loops`] takes for a region where it cannot tell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judge {
+    /// A face not seen to fail: the replacement kept its loops' order, so they are apart
+    /// unless something says otherwise.
+    Seen,
+    /// Only a face proved to be one, for loops that stood on each other before
+    /// ([`crate::part`]); any other is [`ReplaceRefusal::LoopsUnchecked`].
+    Proved,
+}
+
+/// [`loops_hold`], with what is taken of a face it cannot read or decide.
+pub(crate) fn judge_loops(
+    made: &Brep,
+    faces: &BTreeSet<FaceId>,
+    bar: Judge,
+) -> Result<(), LocalError> {
+    let unsure = |f: FaceId| match bar {
+        Judge::Seen => Ok(()),
+        Judge::Proved => Err(LocalError::from(ReplaceRefusal::LoopsUnchecked { face: f })),
+    };
     let zone = made.resolution().zone().mm();
     for &f in faces {
         let Some(face) = made.face(f) else {
@@ -619,7 +693,9 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
             uv_loops(face, zone)
         };
         let Some(mut loops) = read else {
-            if !plane {
+            if plane {
+                unsure(f)?;
+            } else {
                 match uv_boxes_apart(face, zone) {
                     BoxVerdict::Apart => {}
                     BoxVerdict::Near => {
@@ -657,7 +733,8 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
             Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) if plane => {
                 return Err(ReplaceRefusal::LoopsCross { face: f }.into());
             }
-            _ => {}
+            Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => {}
+            Err(_) => unsure(f)?,
         }
     }
     Ok(())
@@ -1121,7 +1198,10 @@ impl Work<'_, '_> {
             let c = if seams.contains(&e) {
                 NewCurve::Seam(self.seam(a, e)?)
             } else {
-                self.section(e, a, b, &boxed(&corners)?)?
+                match self.section(e, a, b, &boxed(&corners)?)? {
+                    NewCurve::Coincident => self.ruling(e, a, b)?,
+                    c => c,
+                }
             };
             curves.insert(e, c);
         }
@@ -1519,6 +1599,47 @@ impl Work<'_, '_> {
         }
     }
 
+    /// The new curve of `e` between two faces of one surface that still are after the
+    /// replacement (a wall in pieces, as between two others that touch it): a straight edge's
+    /// line through the feet of its ends, where the old middle's foot is on it too. Any other
+    /// is [`NewCurve::Coincident`], which closes no gap.
+    fn ruling(&mut self, e: EdgeId, a: FaceId, b: FaceId) -> Result<NewCurve, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve {
+            curve: curve @ Curve::Line(_),
+            interval,
+        } = &edge.geometry().shape
+        else {
+            return Ok(NewCurve::Coincident);
+        };
+        let s = self.surface_of(a)?.clone();
+        if s != *self.surface_of(b)? || matches!(s, Surface::Plane(_)) || !is_analytic(&s) {
+            return Ok(NewCurve::Coincident);
+        }
+        let mut feet = [Point3::ORIGIN; 3];
+        for (foot, t) in feet
+            .iter_mut()
+            .zip([interval.min(), interval.mid(), interval.max()])
+        {
+            *foot = s.point(self.foot(&s, curve.point(t))?.0);
+        }
+        let [from, mid, to] = feet;
+        let Ok(line) = Line::through(from, to) else {
+            return Ok(NewCurve::Coincident);
+        };
+        let line = Curve::from(line);
+        let off = self
+            .feet
+            .invert(&line, mid, None, self.budget, self.stop)?
+            .foot()
+            .distance;
+        Ok(if off <= self.tol {
+            NewCurve::Given(line)
+        } else {
+            NewCurve::Coincident
+        })
+    }
+
     /// Where the new surfaces of `a` and `b` meet over the work box.
     pub(crate) fn section(
         &mut self,
@@ -1801,7 +1922,19 @@ impl Work<'_, '_> {
         let p = match found.or(touch) {
             Some(p) => p,
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
-            None => return Err(gap(all).into()),
+            // A vertex partway along one section, with no curve to cross it: its nearest
+            // point there.
+            None => match (all.as_slice(), cands.first()) {
+                ([_, _], Some((3, c, _))) => {
+                    let t = self
+                        .feet
+                        .invert(c, old, None, self.budget, self.stop)?
+                        .foot()
+                        .at;
+                    c.point(t)
+                }
+                _ => return Err(gap(all).into()),
+            },
         };
         let mut apex = Vec::new();
         // A cone's other nappe first: a point there is off the cone's surface, but the
@@ -2029,8 +2162,26 @@ impl Work<'_, '_> {
             .foot()
             .at;
         if may_turn {
-            let dir = curve.jet::<1>(t0, Approach::Above).d[0];
-            let cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
+            let mut dir = curve.jet::<1>(t0, Approach::Above).d[0];
+            let mut cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
+            // A closed edge may start at another place round its curve than it did (its
+            // face's seam put back at the period's start): its runs are compared where the
+            // old one started.
+            if closed && cos < STARTS_ALIKE {
+                let t = self
+                    .feet
+                    .invert(
+                        &curve,
+                        old.point(old_ivl.min()),
+                        None,
+                        self.budget,
+                        self.stop,
+                    )?
+                    .foot()
+                    .at;
+                dir = curve.jet::<1>(t, Approach::Above).d[0];
+                cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
+            }
             let turn = if closed || cos.abs() > SQUARE || !cos.is_finite() {
                 dir.dot(old_dir) < 0.0
             } else {
@@ -2135,6 +2286,9 @@ const TRACE_ASK: f64 = 0.25;
 /// Below this cosine the old and new normals, or an edge's old and new runs, are taken as
 /// square to each other.
 const SQUARE: f64 = 1.0e-3;
+
+/// Above this cosine a closed edge's old and new runs at their starts are the same way round.
+const STARTS_ALIKE: f64 = 0.9;
 
 /// How a curve meets a surface at a hit.
 type HitContact = scx_surface::Contact;
