@@ -352,6 +352,12 @@ impl Blend {
         self.size
     }
 
+    /// Whether its size is a law that is zero at an end ([`Law::zero_end`]): the section
+    /// there is one point.
+    fn vanishes(&self) -> bool {
+        matches!(self.size, Size::Law(law) if law.zero_end())
+    }
+
     /// The section.
     #[must_use]
     pub const fn section(&self) -> Section {

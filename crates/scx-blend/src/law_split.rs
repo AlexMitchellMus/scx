@@ -35,10 +35,16 @@ use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
+use scx_curve::Curve;
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::LawRound;
+use scx_surface::blend::{LawRound, Section};
 
+use crate::corner::{CornerEvent, SetbackWhy};
 use crate::error::{PlanError, TraceError};
+use crate::geom::{BlendFace, FaceEnd, FaceRail};
+use crate::plan::{CornerKind, EndKind, Plan};
 use crate::{BlendAsk, InsertError, Size, SizeError};
 
 /// The body with the asked law edges cut at their laws' breaks.
@@ -164,6 +170,167 @@ pub(crate) fn cut(
         asks: out,
         back,
     }))
+}
+
+/// Where a law runs to zero at an end of its chain, the round has no width at the vertex
+/// there and its rails meet on it. That is built where every other asked edge at the vertex
+/// runs to zero there too: a round of some width beside one of none is not. Decided before
+/// any trace runs.
+///
+/// # Errors
+///
+/// [`SizeError::LawNotPositive`], naming the law's edge: at a vertex shared with a round of
+/// some width, on a closed chain (its ends are one vertex), and under a [`Section::Smooth`]
+/// (its control points are read over the wedge of its size, which is not one at no width).
+pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertError> {
+    let ends = |e: EdgeId| body.edge(e).map(|g| g.ends());
+    // the chains' vertices where a law is zero, each with its ask and its edge there
+    let mut zeros: Vec<(usize, EdgeId, VertexId)> = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let Size::Law(law) = &a.size else { continue };
+        let Some(&first) = a.edges.first().filter(|_| law.zero_end()) else {
+            continue;
+        };
+        if matches!(a.section, Section::Smooth { .. }) {
+            return Err(not_positive(i, first));
+        }
+        let at: Vec<(EdgeId, VertexId)> = a
+            .edges
+            .iter()
+            .flat_map(|&e| ends(e).into_iter().flatten().map(move |v| (e, v)))
+            .collect();
+        let known = zeros.len();
+        for &(e, v) in &at {
+            let open = at.iter().filter(|(_, w)| *w == v).count() == 1;
+            if open && law.zero_at_end(v == law.from()) {
+                zeros.push((i, e, v));
+            }
+        }
+        let asked = [true, false].into_iter().filter(|&k| law.zero_at_end(k));
+        if zeros.len() - known != asked.count() {
+            return Err(not_positive(i, first));
+        }
+    }
+    for &(i, edge, v) in &zeros {
+        let beside = asks.iter().enumerate().any(|(j, a)| {
+            a.edges
+                .iter()
+                .any(|&e| ends(e).is_some_and(|x| x.contains(&v)) && !zeros.contains(&(j, e, v)))
+        });
+        if beside {
+            return Err(not_positive(i, edge));
+        }
+    }
+    Ok(())
+}
+
+/// Where rounds run to zero at one vertex ([`zero_ends`]), two that share a face must keep
+/// their rails apart on it: their cones from the vertex, in the plane of the two edges'
+/// tangents there, are proved to have no direction in common. Rails that cross would need a
+/// corner between the two rounds, however narrow.
+///
+/// # Errors
+///
+/// [`InsertError::ViaSetback`] of [`SetbackWhy::SizeNotRadius`], the corner of two rounds of
+/// laws, where the cones are not proved apart.
+pub(crate) fn apart_at_zeros(
+    body: &Brep,
+    plan: &Plan,
+    all: &[Vec<BlendFace>],
+) -> Result<(), InsertError> {
+    for c in plan.corners() {
+        let kind = CornerKind::End(EndKind::Vanishes);
+        if c.kind() != kind || c.blended().len() < 2 {
+            continue;
+        }
+        let v = c.vertex();
+        let ends_here = |f: &&BlendFace| {
+            f.ends()
+                .iter()
+                .any(|e| matches!(e, FaceEnd::Corner { vertex } if *vertex == v))
+        };
+        let faces: Vec<&BlendFace> = all.iter().flatten().filter(ends_here).collect();
+        let apart = faces.iter().enumerate().all(|(i, f)| {
+            faces
+                .iter()
+                .skip(i + 1)
+                .all(|g| rails_apart(body, v, f, g) == Some(true))
+        });
+        if !apart {
+            return Err(InsertError::ViaSetback {
+                vertex: v,
+                event: CornerEvent::End(EndKind::Vanishes),
+                why: SetbackWhy::SizeNotRadius,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether the rails of `f` and `g` on each face they share leave `v` in cones with no
+/// direction in common; `None` where that is not read.
+fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option<bool> {
+    let p = body.vertex(v)?.point();
+    let least = body.resolution().approx().mm();
+    let (a, b) = (leaving(body, f.edge(), v)?, leaving(body, g.edge(), v)?);
+    let n = a.cross(b).normalized()?.as_vec();
+    let between = fmath::atan2(a.cross(b).length(), a.dot(b));
+    // the least and greatest angle of a rail's hull from `x`, turning about `m`
+    let cone = |rail: &FaceRail, x: Vec3, m: Vec3| -> Option<[f64; 2]> {
+        let ends = [rail.over().min(), rail.over().max()];
+        let hull: Vec<Point3> = match rail.curve() {
+            Curve::Line(_) => ends.map(|t| rail.curve().point(t)).to_vec(),
+            Curve::Nurbs(n) => n.points().iter().map(|&q| Point3::from_array(q)).collect(),
+            _ => return None,
+        };
+        let y = m.cross(x);
+        Some(
+            hull.iter()
+                .map(|&q| q - p)
+                .filter(|d| d.length() > least)
+                .map(|d| fmath::atan2(d.dot(y), d.dot(x)))
+                .fold([0.0, 0.0], |[lo, hi], t| [t.min(lo), t.max(hi)]),
+        )
+    };
+    for r in f.rails() {
+        for s in g.rails().iter().filter(|s| s.face() == r.face()) {
+            let ([a0, a1], [b0, b1]) = (cone(r, a, n)?, cone(s, b, -n)?);
+            let inner = a1 + b1 < between - ANGLE_SLACK;
+            let outer = -a0 - b0 < core::f64::consts::TAU - between - ANGLE_SLACK;
+            if !(inner && outer) {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// The angle two rails' cones must keep between them, in radians: the rounding of the angles.
+const ANGLE_SLACK: f64 = 1e-9;
+
+/// The unit tangent of edge `e` away from its end `v`.
+fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let [a, _] = edge.ends();
+    let d = if a == v {
+        curve.jet::<1>(interval.min(), Approach::Above).d[0]
+    } else {
+        -curve.jet::<1>(interval.max(), Approach::Below).d[0]
+    };
+    Some(d.normalized()?.as_vec())
+}
+
+fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
+    InsertError::Plan(PlanError::Trace {
+        ask,
+        cause: TraceError::Size {
+            edge,
+            cause: SizeError::LawNotPositive { edge, low: 0.0 },
+        },
+    })
 }
 
 /// One edge of a law's chain.
