@@ -2989,6 +2989,132 @@ fn shallow_kink_corner(cs: &mut Vec<Case>) {
     );
 }
 
+/// The pin's `window_plate` as scx draws it: a 240 x 10 x 160 plate with a window through it,
+/// its outline two cubics in (x, z) whose joins at `x = 0` turn by `atan(d / 107)` (tangent at
+/// `d = 0`), each split at its middle (de Casteljau) so a region's piece turns less than a half
+/// turn. The pin's own outline, two clamped uniform cubic B-splines of 9 points each, adds
+/// smooth joins between spans along each half; scx's plan trace stalls running on past them
+/// (`trace_stalled`, about 550 G instructions a case), so this case leaves them out.
+fn window_spans(d: f64) -> Vec<[(f64, f64); 4]> {
+    let halves = |c: [(f64, f64); 4]| {
+        let mid = |a: (f64, f64), b: (f64, f64)| (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+        let (p01, p12, p23) = (mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[3]));
+        let (p012, p123) = (mid(p01, p12), mid(p12, p23));
+        let m = mid(p012, p123);
+        [[c[0], p01, p012, m], [m, p123, p23, c[3]]]
+    };
+    let right = halves([(0.0, -40.0), (107.0, -40.0), (107.0, 60.0), (0.0, 60.0)]);
+    let left = halves([
+        (0.0, 60.0),
+        (-107.0, 60.0 + d),
+        (-107.0, -40.0 + d),
+        (0.0, -40.0),
+    ]);
+    right.into_iter().chain(left).collect()
+}
+
+/// The window's point and velocity on span `c` at `t`.
+fn bezier(c: &[(f64, f64); 4], t: f64) -> ((f64, f64), (f64, f64)) {
+    let s = 1.0 - t;
+    let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+    let dw = [
+        -3.0 * s * s,
+        3.0 * s * s - 6.0 * s * t,
+        6.0 * s * t - 3.0 * t * t,
+        3.0 * t * t,
+    ];
+    let mix = |w: [f64; 4]| {
+        (0..4).fold((0.0, 0.0), |a, i| {
+            (a.0 + w[i] * c[i].0, a.1 + w[i] * c[i].1)
+        })
+    };
+    (mix(w), mix(dw))
+}
+
+fn window_rim(cs: &mut Vec<Case>) {
+    // a_window_rim_round_runs_through_its_near_tangent_joins (#23151): the rounds of the
+    // window's front rim meet at its joins at a slight angle, the trims there proved. One
+    // turn of the pin's six (`d` 0 to 0.2): each case costs about 23 G instructions while
+    // scx's plan trace refuses it
+    {
+        let d = 0.02;
+        let name = "a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins";
+        case(cs, format!("blend.rs::{name}#d{d}"), move || {
+            go(|| {
+                let spans = window_spans(d);
+                let doc = Document::default();
+                // the profile in (x, z), drawn on the plane y = 30 and cut back to y = -10
+                let p = |q: (f64, f64)| Point2::new(q.0, q.1);
+                let segs: Vec<Segment> = spans
+                    .iter()
+                    .map(|c| Segment::cubic(p(c[0]), p(c[1]), p(c[2]), p(c[3])))
+                    .collect();
+                let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+                let on = Frame::new(
+                    Point3::new(0.0, 30.0, 0.0),
+                    Vec3::new(0.0, -1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap();
+                let cut = scx_make::extrude(&region, &on, Span::new(mm(0.0), mm(40.0)), &doc)
+                    .unwrap()
+                    .body;
+                let b = minus(&bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]), &cut);
+                // the outline's length and area, by 64 x 5-point Gauss on each span
+                let (gx, gw) = (
+                    [
+                        0.0,
+                        -0.538_469_310_105_683,
+                        0.538_469_310_105_683,
+                        -0.906_179_845_938_664,
+                        0.906_179_845_938_664,
+                    ],
+                    [
+                        0.568_888_888_888_889,
+                        0.478_628_670_499_366,
+                        0.478_628_670_499_366,
+                        0.236_926_885_056_189,
+                        0.236_926_885_056_189,
+                    ],
+                );
+                let (mut length, mut area) = (0.0, 0.0);
+                for c in &spans {
+                    for k in 0..64 {
+                        for (x, w) in gx.iter().zip(gw) {
+                            let t = (f64::from(k) + 0.5 * (1.0 + x)) / 64.0;
+                            let (q, v) = bezier(c, t);
+                            length += w * 0.5 / 64.0 * v.0.hypot(v.1);
+                            area += w * 0.5 / 64.0 * 0.5 * (q.0 * v.1 - q.1 * v.0);
+                        }
+                    }
+                }
+                let at: Vec<[f64; 3]> = spans
+                    .iter()
+                    .map(|c| {
+                        let (q, _) = bezier(c, 0.5);
+                        [q.0, 0.0, q.1]
+                    })
+                    .collect();
+                // the boolean's rim edges are its fits of the spans: the nearest
+                let es = at
+                    .iter()
+                    .map(|p| edge_near(&b, *p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let r = 1.0;
+                let off = (1.0 - PI / 4.0) * r * r * length
+                    + 2.0 * PI * (5.0 / 6.0 - PI / 4.0) * r.powi(3);
+                let before = 240.0 * 10.0 * 160.0 - 10.0 * area.abs();
+                Ok(blend(
+                    &b,
+                    &[round(&es, r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(before - off, 1e-6 * off / (before - off)),
+                ))
+            })
+        });
+    }
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     blend_rs(&mut cs);
@@ -3010,6 +3136,7 @@ fn all_cases() -> Vec<Case> {
     box_diff_cyl(&mut cs);
     tight_corners(&mut cs);
     shallow_kink_corner(&mut cs);
+    window_rim(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }
