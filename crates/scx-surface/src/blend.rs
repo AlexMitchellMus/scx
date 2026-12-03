@@ -54,7 +54,7 @@ use scx_num::vector3d::Point3;
 use crate::Surface;
 
 pub use close::TangentClose;
-pub use exact::ExactRound;
+pub use exact::{ExactRound, linear};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
@@ -350,6 +350,12 @@ impl Blend {
     #[must_use]
     pub const fn size(&self) -> Size {
         self.size
+    }
+
+    /// Whether its size is a law that is zero at an end ([`Law::zero_end`]): the section
+    /// there is one point.
+    fn vanishes(&self) -> bool {
+        matches!(self.size, Size::Law(law) if law.zero_end())
     }
 
     /// The section.

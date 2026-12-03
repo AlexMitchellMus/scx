@@ -90,6 +90,7 @@ fn march_past(
         scale: 0.0,
         entry: None,
         vanish: [None, None],
+        zeros: [None, None],
         past: [true, true],
         unrolled: [None, None],
         sampled: run.sampled,

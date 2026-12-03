@@ -8063,7 +8063,7 @@ Builder PF119, branch `pf119` (on main b1df3f63a; the costs below are main 73bd6
 **#25205 (already built; test only).** A square pad turned on a slab, shelled at a wall of exactly half its width at several placements: `a_turned_square_pad_at_half_its_width_stays_solid_wherever_it_stands` holds each to its closed-form volume and `Class::Solid`.
 
 **Open.**
-- #25417 (a face moved past two pins that touch exactly) builds on PF111's #25285, which has not landed. `a_bottom_moves_past_two_pins_that_touch` is an ignored test with its truth; `reach::two_parallel` stays `unmapped`.
+- #25417 (a face moved past two pins that touch exactly): done since, with #25285, in PF111b ("PF111b as built"); its test runs.
 - #25243 (a slab with a turned pad overhanging its edge, shelled, split or not): scx-boolean cannot build the input (the pad's union with the slab, `Defect(Build)`, as PM1-4c's #23122). `a_slab_with_a_turned_pad_overhanging_its_edge_shells_split_or_not` is an ignored test with its truth.
 
 **Cost** (op = nocheck − noop, `instructions:u` best of 3, one pinned core, one thread; main refuses both cases with `TopologyChanges`):
@@ -8077,7 +8077,7 @@ Groups, main vs branch (best of 3): `t_offset_replay::offset_replay` 139060.18M 
 
 **Checks**: fmt; `xtask lint` (clippy `-p scx-offset -p scx-difftest --all-targets -D warnings`); nextest `scx-offset`; `t_offset_replay`, `t_offset`, `t_local`.
 
-**Ledger.** `p2::OffsetExecutive::opening_tube` and `build_opening_tube` are `ported` (`scx_offset::regions::tubes`, `Side::Tubed` in `intersect`); `offset_faces::lies_on_offset` is `replaced`; `reach::two_parallel` stays `unmapped` (#25417 Open).
+**Ledger.** `p2::OffsetExecutive::opening_tube` and `build_opening_tube` are `ported` (`scx_offset::regions::tubes`, `Side::Tubed` in `intersect`); `offset_faces::lies_on_offset` is `replaced`; `reach::two_parallel` is `replaced` by PF111b's `touches_hold`.
 ## LP2-A4 as built (12-03)
 
 Builder LP2-A4, branch `lp2a4`, on the main of LP2-A2. The Whitworth and pipe thread families of `scx-threads` (PF97, #23155): `whitworth` (British Standard Whitworth BSW, Fine BSF and British Association BA) and `pipe` (the ISO threads G, R, Rc and Rp, and the American NPT, NPTF, NPSM, NPSL, NPSC, NPSF and NPSI, with `pipe::iso` and `pipe::american`). Hose, tap drills, the catalogue and the custom thread (A5, A6) are not touched.
@@ -8918,7 +8918,7 @@ Two partial ledger rows finished: `isolated::core::blend::law_pinches` and `spli
 **law_pinches.** The pin refuses a blend law only when its radius is zero strictly inside (0, 1): a span all of whose control radii are zero, or a knot repeated so that the radius there is a zero control radius. A zero end radius is a law.
 - `scx_surface::blend::Law::new` takes values finite and not below zero, and refuses a piece of all zeros ([`LawError::Pinched`], `law_pinched`). The old `NotPositive` is `LawError::Value` (`law_value`: not finite, or below zero). A piece with a zero end only is zero only at that end (Bernstein convex hull, strictly positive inside).
 - `scx_blend::EdgeLaw::bspline` refuses a zero at an interior break (`SizeError::LawPinched`, `size_law_pinched`): the shared break value is zero exactly when the pin's controls there are all zero.
-- Every caller of a zero-end law: the trace reads `Law::range` over the edge and refuses a bottom not above zero (`SizeError::LawNotPositive`, `law_top`, `law_low`); `law_at_wedge` and the corner setback refuse a value not above zero; `exact::law_cone` needs `r > 0` at its seed; `station` reads a value only inside a traced run. So nothing builds on a zero. A zero-end law is therefore a typed trace refusal in scx where the pin builds the round; building it needs the trace to stop short of a zero end (open, PF535).
+- Every caller of a zero-end law: the trace reads `Law::range` over the edge and refuses a bottom not above zero (`SizeError::LawNotPositive`, `law_top`, `law_low`); `law_at_wedge` and the corner setback refuse a value not above zero; `exact::law_cone` needs `r > 0` at its seed; `station` reads a value only inside a traced run. So nothing built on a zero in LP3-E: a zero-end law was a typed trace refusal where the pin builds the round. PF535 has since built it (see "PF535 as built").
 - `blend_with` decides the zero end first (`EdgeLaw::zero_end`: the first value of the first piece or the last of the last), so the refusal costs what the refusal on main cost (the law's construction), not a trace.
 
 **solve_banded.** `scx_num::banded::solve_banded(size, band, rows, right, least_pivot)`: the pin's banded storage, a Doolittle LU over the band with no pivoting, every pivot checked at least `least_pivot` times the largest diagonal number and positive (the pin scales the system so that its `LU_TOL` test is this share; here the test is relative and nothing is scaled), typed `BandedError` (`banded_shape`, `banded_not_finite`, `banded_no_diagonal`, `banded_not_definite`). `size * band^2` work and `size * (2 band + 1)` storage.
@@ -8934,7 +8934,7 @@ Tests added: `scx_surface::blend::law` `a_zero_end_is_a_law_and_a_zero_piece_is_
 - Test binaries: scx-blend `law` as above; the other touched crates' tests ran green (scx-surface, scx-blend, scx-record, scx-num, and scx-num on wasm32-wasip1, exit 0).
 
 **Open.**
-- PF535: a zero-end law builds in the pin; scx refuses it by name. Needs the trace to march a run that ends short of the zero end (the way an open end is already marched to where the law stays above half its least value) and the station to take a zero offset at the vertex.
+- PF535, since built (see "PF535 as built"): a zero-end law builds in the pin; here it was refused by name.
 ## PF517 as built (12-03)
 
 NodeCraft N4a (research 90). `Featured<C>` was written four times (scx-prismatic, scx-gears,
@@ -10216,3 +10216,237 @@ The search for a normal that is not finite was rewritten as one `find_map`: the 
 | `difftest t_ssi` | 148419.196M | 148427.823M | +0.006% |
 
 **Checks.** With main a5e6474d2 merged in: fmt; clippy `-D warnings` on every target of scx-mesh, scx-algo, scx-paths, scx-step and scx-difftest; nextest on scx-mesh, scx-algo and scx-paths (426 passed, 1 skipped); difftest `t_btree`, `t_mesh`, `t_slice`, `t_ssi` and `t_sheet` (all pass; on 19c80c9a9 `t_slice` failed with and without this change on a work count that main has since fixed); `xtask lint`; the pin-ledger check.
+
+## PF111b as built (12-03)
+
+Builder PF111b, branch `pf111b`: the offset, shell and move-face half of PF111 (#25159, #25230, #25171, #25285), with PF119's open case #25417.
+
+**Already on main; tests only.** #25159 (a stepped boss inset by half its width or more) and #25230 (a cube on a cylinder thinner than twice the wall): `planar_offset`'s winding resolution drops the vanished columns the pin looks for by name.
+
+**#25285 and #25417, built.** A block's bottom moved past two pins that overlap by less than the zone, or touch. Main refused both: the replacement took exactly two fins at an edge, and the moved bottom's loops pass a vertex more than once, which `Region` reads as a crossing.
+- `scx_local::replace`: `around` takes any number of fins, so the touching walls keep their one shared edge and vertex. The pin splits and rejoins them.
+- `replace::touches_hold` and `loops::Lobes`: a plane face whose loops pass a vertex more than once is judged with each corner there cut off by a short chord. The cut grows until the corners stand clear, or are `TOUCH_SPREAD` (4) zones apart and still cross. What the cut can hide is a crossing a few zones deep at the touch.
+- `scx_offset::join`'s gate on plane faces asks the same check (`touching_loops_hold`). Without it `offset_faces` refused what `move_faces` built.
+
+No tolerance raised, no Sampled code, no `Owed` tag.
+
+**Wrong loops still refused** (`loops.rs`, `wrong_loops_on_a_face_whose_loops_touch_are_refused`):
+
+| loops beside the touching lobes | answer |
+|---|---|
+| a hole across a lobe; in a lobe; round both; a hair inside a lobe | `LoopsCross` |
+| a hole outside the outer loop, or across it; the outer loop shifted across the lobes | `LoopsCross` |
+| two loops that cross at the vertex they share | `LoopsCross` |
+| a lobe too small to cut (radius 2e-5) | `LoopsUnchecked` |
+| a hole clear of both lobes | holds |
+
+On bodies: `a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused` (a spike that would run into a touching pin: `LoopsCross` from the move, an error from `offset_faces`; built where it stays clear) and `a_touching_pins_side_moved_off_the_touch_is_refused_by_name` (`NonManifold`).
+
+**Tests** (`crates/scx-offset/tests/pin_move_pm1_8c.rs`, closed-form volumes; a move and an `offset_faces` for each pin case):
+- Ported and running: #25159's stepped boss, #25230's cube, #25285's bottom moves. PF119's ignored `a_bottom_moves_past_two_pins_that_touch` now runs.
+- Ported and ignored: the zone-high step and the pins at y = 0.069995 (PF740), the parted pins of #25285's review (PF741), #25171's shell (PF742) and its smooth seam (passes, slow: PF743).
+- Not portable: `closed_seam_rows_are_equalised_only_within_the_fit_tolerance`, a unit test of the pin's skinned solver, which scx does not have.
+- Replay rows: four added, no other row moved. Three land `truth` (the pin refuses both exactly touching ones); `issue24992-pins-overlap-1e-5-bottom-out-0.07` is refused at its Boolean input (PF740).
+
+**Cost** (`instructions:u`, best of 3, one pinned core; op = run less the same run without the op; the branch's two crates before its last merges of main, against the main it was then on):
+
+| case | main | branch | pin |
+|---|---:|---:|---:|
+| pins overlapping 2e-6, out 0.07 | refused, 0.064 M | 2135.9 M | 4119.2 M |
+| pins touching, out 0.07 | refused, 0.062 M | 3.61 M | 5.95 M, refuses |
+| pins touching, in 0.05 | refused, 0.062 M | 3.59 M | 5.96 M, refuses |
+| no touching loops: round-ended plate, shell 0.375 | 24.368 M | 24.357 M | 6742.5 M |
+| no touching loops: two-holed plate | 61.937 M | 61.922 M | 4985.4 M |
+| no touching loops: block shelled 2, open top | 4.3175 M | 4.3173 M | 977.5 M |
+
+The 2.1 G of the first case is existing interval work under `scx_surface::gap`, not the loop check. Faces whose loops do not touch pay one look at their vertices.
+
+Groups: `t_offset::offset_point` 2.8896 M to 2.8906 M, `t_local::t_local` 96.21 M to 96.29 M (+0.09%), `t_offset_replay::offset_replay` 138.98 G to 141.19 G (+1.6%, 2.1 G of it the first case above, which main refuses). The 54 test binaries of scx-local and scx-offset on main, best of 3: each within 0.1% but scx-local's unit tests (5.3 M to 18.3 M), which gained the two loop tests.
+
+**Ledger.** `reach::two_parallel` and both `is_kept_pinch` are `replaced` by `touches_hold`; the extinct-column functions by `planar_offset`; the functions that part a pinch are `not-ported` (PF741).
+
+**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; main does the same).
+
+**Checks.** fmt; clippy on scx-local, scx-offset and scx-difftest with all targets; nextest scx-local and scx-offset; the `t_offset` and `t_local` difftest groups; xtask lint; pin-ledger.
+## PF535 as built (2026-12-03)
+
+Branch `pf535`. A variable round whose law is zero at an end of its chain builds; main refused every one as `SizeError::LawNotPositive`. The round closes to a point on the vertex.
+
+**What the pin does.** It refuses a law only where it is zero inside the edge (`law_pinches`). It builds a zero at the start, the end or both, and two or three rounds that all run to zero at one vertex.
+
+**Built.**
+- `trace.rs`: the march ends at the law's own zero end (`Law::zero_at`) with the existing `TraceEnd::Vanishes`. The other end is still held above half the law's least value. Near the zero end a rail's exit from its face is read by halves of what is left, until the foot is at the vertex to the tolerance.
+- `blend/net.rs` `apex_by_normals`: a section of a law with a zero end is read by the supports' unit normals, so the radius divides nothing. Other laws keep their old path.
+- `blend/exact.rs`: a linear rolling-ball law between planes is its exact cone, read from two stations inside the run. Its apex is the vertex.
+- `enclose.rs` `control_hull`: at a knot as often as the degree, the hull is that one row of control points. `gaps.rs` `image_over`: a line pcurve's constant coordinate is exact. With both, the check reads a collapsed side as its vertex.
+
+**Still refused, each by a typed cause.**
+- A zero inside a law (`LawPinched`), and a negative value, as before.
+- `LawNotPositive`: a zero end beside a round of some width (PF712; the pin builds it), under a `Section::Smooth` (PF710), and on a closed chain, whose ends are one vertex.
+- `ViaSetback` (`SizeNotRadius`): two rounds that run to zero at one vertex whose rails are not proved apart on a shared face. Their cones from the vertex must have no direction in common. The pin returns a body of no volume for [0,6,3] on two edges of a block.
+- `BlendError::RollingBallLaw`: a curved rolling-ball law, as for a positive one. The pin builds these.
+- `EndFaces`: a law steeper at the wedge's tip than its top face closes.
+
+**Two different rounds.** The pin always rolls a ball: its volumes are those of the envelope of the balls. scx names the round (`LawRound`). `RollingBall` is the pin's, and builds here for a linear law between planes, also one written as a B-spline whose values lie on a line. `CrossSection` puts a circle of the law's radius in each plane across the edge, and is a little larger. So the pin's curved laws (the wedge's taper and [0,1,0]) build here only as `CrossSection`; as `RollingBall` they stay refused, as a positive curved law is. The two columns below are not the same body, and neither is wrong.
+
+**Truth** (volume removed, mm³). scx is held to its own round's closed form or Gauss sum, to 1e-6 and the measured error:
+
+| Case | scx round | scx truth | Pin (rolling ball) |
+|---|---|---|---|
+| block 10 x 20 x 30, 4 to 0, and 0 to 4 | RollingBall | 22.594877 | 22.5948765 |
+| taper closing on a wedge's tip, cubic, 8 spans | CrossSection | 776.9252 | 754.2765 |
+| 10 mm block, [0,2] | RollingBall | 2.82436 | 2.82436 |
+| the same | CrossSection | 2.8613578 | 2.82436 |
+| [0,1,0], zero at both ends | CrossSection | 0.2861358 | 0.2855885 |
+| cubic B-spline of two spans, 0 to 4 on a line | RollingBall | 10.88665 | 10.88665 |
+| the same | CrossSection | 11.44543 | 10.88665 |
+| [0,0,0,2] | CrossSection | 1.2262963 | fails its own check |
+| two, three rounds of [0,2] at one vertex | CrossSection | 2 and 3 times 2.8613578 | 5.64872, 8.47308 |
+
+The rolling-ball rows are the exact cone's closed form. A direct union of balls gives 0.28550 for [0,1,0] (a coarse sum), which is the pin's. The pin's own test puts the wedge's union of balls at about 754.28. The half disc's rim, [0,2] and [2,0], is held to its Pappus integral.
+
+**Idiom.** No new error type, setter or out-param, and no tolerance raised. The nets are certified, so there is no Owed tag.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, the op alone). Main `2447f4ae1`, branch `af6f08cd3`; the pin's figures were taken once. Rows marked rolling ball are the pin's own surface; the others set scx's cross-section round against the pin's rolling ball.
+
+| Case | Pin | Main | Branch | Ratio |
+|---|---|---|---|---|
+| block 4 to 0, rolling ball (built) | 1434.0M | refused | 63.9M | 0.045 of pin |
+| [0,2], rolling ball (built) | 150.1M | refused | 61.8M | 0.41 of pin |
+| [0,2] (built) | 150.1M | refused | 67.5M | 0.45 of pin |
+| wedge taper (built) | 5113.6M | refused | 2478.4M | 0.48 of pin |
+| B-spline (built) | 184.5M | refused | 68.0M | 0.37 of pin |
+| [0,1,0] (built) | 664.1M | refused | 69.1M | 0.10 of pin |
+| two rounds (built) | 303.8M | refused | 137.2M | 0.45 of pin |
+| three rounds (built) | 477.6M | refused | 210.0M | 0.44 of pin |
+| [0,0,0,2] (built) | fails its check | refused | 134.8M | |
+| [1,2], positive | 471.7M | 257.10M | 257.20M | 1.0004 of main |
+| [1,0,1], positive | | 427.93M | 428.10M | 1.0004 of main |
+| [1,2] on two edges, refused | | 123.68M | 123.75M | 1.0006 of main |
+| [1,2,1] rolling ball, refused | | 138370 | 138369 | 1.0000 of main |
+| wedge [9,13,1], refused | | 2271.33M | 2271.58M | 1.0001 of main |
+| zero beside some width, refused | | 94 | 1229 | |
+| Smooth, refused | | 83 | 168 | |
+| curved rolling ball with a zero end, refused | | 97 | 249 | |
+| [0,6,3] on two edges, refused | | 94 | 6288 | |
+| [0,3.2,9,0.5] on two edges, refused | | 108 | **156.4M** | |
+| wedge [9,13,0], refused | | 121 | **99.6M** | |
+| wedge [9,10.1,0], refused | | 92 | **132.9M** | |
+
+**Bar missed.** Main refused every zero end in about 100 instructions, so any case that is still refused costs more here. Most are decided before a trace: `zero_ends` reads the asks, the vertices' edges and, for two rounds at one vertex, the directions their rails leave in (`cross_at`, line edges between planes). The three in bold are known only from the rails: they leave the vertex apart and cross later, or leave the end face near the tip.
+
+Corpus (`case-cost.sh d1671b7c3 ffac50c12`, the main merged before the last one; 969 cases): no status change and no case over the script's thresholds. Group totals (G): booleans 6480.11 to 6480.01, fillets 2804.18 to 2804.24, blend_replay 555.140 to 555.163. The script's net ratios are above 1.005 for 104 small cases, at most 1.025, each by about 0.5M. It subtracts an empty run, and that run is 0.61M cheaper on the branch (82.41M to 81.80M; why is not traced). Three of them run again whole, six times a side: the worst built one 115.20M to 115.39M (+0.17%), two refused ones 110.73M to 110.67M and 106.84M to 106.66M.
+
+Test binaries of scx-surface, scx-check and scx-blend on the same two commits, the new and changed tests left out: 7581.686G on both (1.000000). The largest rise is +0.25% (`plane_patch_tp`, a 2.3M binary), the largest fall `horn`, -12%.
+
+**Pin tests.**
+- Ported in shape, not in surface: the wedge's `the_wedge_round_keeps_its_volume` and `collapsed_taper_mesh_stays_accurate_as_tolerance_decreases` (at the pin's four chords, closed and manifold too), in `a_taper_closing_to_a_point_rounds_the_wedge`. The law is the pin's taper written out, as scx has no `taper`, on the cross-section round: it is held to that round's 776.925, not to the pin's ball volume of 754.28, which needs the curved rolling-ball envelope.
+- Already covered: the four `law_pinches` cases, in `a_zero_inside_a_law_is_refused_by_name` and the zero-end tests.
+- Changed: `a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law` is now `a_zero_inside_a_law_is_refused_by_name`. Its two zero-end refusals are gone on purpose: those laws build, and are held to their closed forms.
+
+**Checks.** fmt; clippy on scx-surface, scx-check, scx-blend, scx-record and scx-difftest, all targets; nextest on the first four, 1379 passed; difftest `t_fillets` and `t_blend_replay`; xtask lint; pin-ledger `--check`.
+
+**Ledger.** Both `law_pinches` rows are ported.
+
+**Open.**
+- BL56c step 2, already open: the rolling-ball envelope of a curved law, zero-ended or not (`blend_rolling_ball_law`): the pin's own taper and [0,1,0] rounds need it.
+- PF710: a zero end under a Smooth section.
+- PF711: on main too. Two separate rounds whose rails cross on a shared face away from a vertex are not detected.
+- PF712: a zero end beside a round of some width.
+- PF713: on main too. The mesher refuses some chords on a cone face that ends in an ellipse. This takes in the rolling-ball cone of a zero end (4 to 0 is refused at 0.002, 0.0005 and 0.0002) and that of a positive law ([4,0.5]). The net faces mesh.
+
+## PF111 (draft) as built (12-03)
+
+Builder PF111a, branch `pf111a`. The draft half of PF111: the pin's #24982 and #25136. PF116 (#25360) builds on it and has its own section below. Nothing is sampled, so there is no new `Owed`.
+
+**Main built a wrong solid.** A part whose top edge is rounded, a boss on the top with its foot across the round, the sides drafted inwards. The cylinder r 20 x 60 with round 2 and a boss r 2.4 x 4.8 at rho 17, drafted 3 degrees: main built 65444.985, the truth is 64173.503 (the closed form, and the pin). The body check passes it as a solid.
+
+**Cause.** The boss's underside lies on the top's plane past the round's contact. The round then has an extra neighbour and is not read as a round, so the draft extended it as an ordinary face and left it beside the new side.
+
+**How far it reaches.** 548 drafts with a boss, main against the part drafted with no boss, plus the boss: main 115 wrong, 14 right, 419 refused; the branch 0 wrong, 498 right, 50 refused, all 50 refused on main too. These answers change:
+
+| part | wrong on main | not wrong on main |
+|---|---|---|
+| cylinder r 20 x 60, round 2, boss r 2.4 | boss at rho 15.7 to 20 (every position tried), leaning in 0.5, 1 and 3 degrees, seams 0, 0.6131, 90 and 180 degrees and 4.0 rad, boss at 0, 90 degrees and 1.0 rad | rho 15.5 and less, 21 and more; leaning out 1, 3, 5; leaning in 5 and 10 (all refused) |
+| block 60 x 40 x 25, one top edge rounded 2, that side drafted | boss at x 26 to 30, leaning in 1 and 3 degrees | x 25.5 and less (right or refused), x 31; 10 degrees; leaning out |
+| the same block, all four top edges rounded | none | refused throughout (`Chain`) |
+
+The edges of the wrong region lie between the points tried (3 degrees is wrong, 5 refused). At seams other than 0 only +-3 degrees were tried, and directions other than 0 only at seams 0 and 0.6131. The error grows with the angle: 73606.80 for 73427.73 at 0.5 degrees, 71901.72 for 71509.85 at 1.
+
+**Built.**
+- scx-local `draft.rs` `passed_wall` (#24982): where the replacement fails at a drafted face and a kept cylinder or cone, and the new surface is proved in interval arithmetic to pass that wall at their corner, the refusal is `DraftRefusal::MissesWall { face, wall, vertex, clear }`. It runs only after the replacement failed.
+- scx-offset `standing.rs` (#25136): what stands on the top comes off with a block on the top's plane (two Booleans), the sides draft, and it goes back by a union. Where it does not come apart from the rest, `BlendWhy::Standing` names the round. The lineage names the body's own faces, never the block's.
+- scx-offset `blends.rs`: the rounds of a chain that meet in mitres (a block's four top edges) follow a draft together, in one ask; main refused them as `Chain`. A chain is read once for all its rounds.
+
+**Moved.** `GapDoesNotClose` to `MissesWall` for the notched parts; wrong to right for the table above; refused to built for the block with four mitred rounds, with a boss (x 0 to 30), without one, and with a slot through them (the pin refuses the slot; 56266.932863 is the closed form).
+
+**Two lumps.** With the boss at rho 17.6 and 3 degrees the drafted top ends at rho 14.96, short of the boss's foot from rho 15.2, so the result is two separate lumps. The pin builds the same.
+
+**Tests.** The pin's: `a_cylinders_and_a_blocks_sides_drafted_past_a_notch_in_their_rims_are_refused_naming_it` is `scx-local/tests/draft.rs` `a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall` (with a frustum, and the bound against its closed form); `a_boss_on_a_rounded_top_edge_stays_on_the_top_while_the_sides_under_it_draft` is in `scx-offset/tests/draft_standing.rs` under the same name. Added:
+- `a_boss_over_a_round_never_leaves_the_old_round_behind`: the wrong solids, seven points over rho, angle, seam, direction and the one-edge block;
+- `a_blocks_mitred_rounds_follow_its_drafted_sides`, `a_slot_through_the_mitred_rounds_leaves_two_chains_that_follow` (one slot, and two, which leave a middle piece no mitre ends);
+- `what_stands_over_a_round_and_is_not_apart_is_refused_naming_the_round`;
+- `a_draft_beside_a_notched_side_still_builds`.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, the draft alone, in millions; PF116's cases are in the same table).
+
+| built case, 3 degrees in | pin | main | branch |
+|---|---:|---:|---:|
+| cylinder, no round, no boss | not run | 0.666 | 0.669 |
+| cylinder, round, no boss | 2215.1 | 76.032 | 75.901 |
+| cylinder, boss at rho 17 | 21190.0 | 44.152, **wrong** | 254.705 |
+| cylinder, boss at rho 17.6 | 21666.5 | 44.046, **wrong** | 221.355 |
+| cylinder, boss at rho 15 | 28814.2, refused | refused 71.372 | 274.540 |
+| cylinder, boss at rho 14 | 28475.3, refused | refused 71.372 | 185.162 |
+| cylinder, boss at rho 5 | 14209.7, refused | refused 71.372 | 156.920 |
+| block, four rounds, no boss | 1619.1 | refused 1.206 | 12.553 |
+| block, four rounds, boss at x 26 | 2204.7 | refused 1.344 | 29.802 |
+| block, four rounds, boss at x 27 | 2051.8 | refused 1.343 | 30.018 |
+| block, four rounds, boss at x 27.6 | 2224.6 | refused 1.346 | 30.059 |
+| block, four rounds, boss at x 25 | 1882.5 | refused 1.206 | 30.047 |
+| block, four rounds, boss at x 0 | 1851.7 | refused 1.206 | 12.898 |
+| block, one round, boss at x 26 | 795.5 | 1.907, **wrong** | 20.114 |
+| cylinder / block with a notch the draft does not pass | not run | 2.754 / 1.571 | 2.759 / 1.586 |
+| block, four rounds and a slot | 1009.0, refused | refused 0.907 | 19.584 |
+
+Every built case run on the pin is at most 0.035x the pin.
+
+| refused case | main | branch | |
+|---|---:|---:|---:|
+| notched cylinder, in / out | 735.141 / 835.345 | 735.220 / 835.601 | +0.01% / +0.03% |
+| notched frustum, in / out | 1107.413 / 664.608 | 1106.451 / 668.698 | -0.1% / **+0.6%** |
+| notched block, in / out | 0.653 / 0.640 | 0.695 / 0.682 | **+6.4% / +6.6%** |
+| rounded cylinder, notch / hole / pocket in the top | 71.702 / 71.493 / 71.509 | 71.772 / 71.498 / 71.377 | +0.1% / 0 / -0.2% |
+| rounded cylinder, boss, 25 degrees | 71.372 | 71.393 | 0 |
+| block, four rounds, one side drafted | 1.203 | 1.211 | **+0.7%** |
+| block, one round, boss past the edge (x 31) | 1.827 | 1.894 | **+3.6%** |
+| block, four rounds, hole / box notch / drilled notch in a round | 1.353 / 1.507 / 1.487 | 2.774 / 3.131 / 3.189 | **2.1x** each |
+| block, four rounds, 50 degrees, no boss / boss | 1.206 / 1.206 | 2.670 / 2.422 | **2.2x / 2.0x** |
+
+**Bar missed** where bold. The notched block pays 0.04M for the proof that names the wall. The rows at 2x are chains main refused unread: they are now taken off before the deletion or the draft refuses them, for 1.2M to 1.7M more. No exact early test was found for them that would not also refuse the slot. The 25 degree row has one (`Standing::closed_below`: the side closes to its apex below the boss's plane) and was 2.1x without it.
+
+Test binaries of scx-offset and scx-local, one thread each, the new tests left out: 54 binaries, main to branch -0.002% over them and the difftests, the largest single change +0.04% (the scx-offset unit tests, 1.002M to 1.003M). Difftest: `offset_replay` 153311.6M to 153314.9M, `t_local` 118.361M to 118.360M. No difftest drives a draft.
+
+**Ledger.** The rows of the functions the three PRs added go from unmapped to ported, `round_reaches` to replaced.
+
+**Open.** PF735 (holes, pockets and notches across or beside the round), PF736 (some of the sides under a mitred chain), PF737 (a boss that hangs over the side itself); two lines in the test gaps list.
+
+## PF116 as built (12-03)
+
+Same branch. The pin's #25360 (#25310): the boss is clear of the round, and only leaning in brings the round under it.
+
+**Cause.** Main refused it, by three routes: taking the round off extends the top past the boss's foot (`PatchIntersectsFace`), the side drafted sharp passes the boss (`BreaksThrough`), or the round made again runs into the foot (`Reblend`).
+
+**Built.** scx-offset `draft.rs`: on one of those three refusals, what stands on the top comes off, the draft is done again and it goes back (`standing::holding`, `without`). The pin measures beforehand whether the round will reach the foot (`round_reaches`, `reached_features`); here the refusal says it, so a draft that builds pays only a walk over the rounds' edges. If the draft fails without the boss too, the first refusal stands.
+
+**Moved.** Refused to built: the block at x 25, the cylinder at rho 15 and 14, at both seams. **The pin refuses the cylinders at 15, 14 and 5** (`BlendsNotFollowed`); scx builds them, and the volume agrees with the closed form (64173.502785) and the body check passes.
+
+**Tests.** The pin's `a_boss_the_round_reaches_only_once_the_sides_lean_in_stays_on_the_top` and `a_boss_the_round_never_reaches_stays_on_the_top_as_before` are in `scx-offset/tests/draft_standing.rs`, against the closed forms. Added: `a_side_that_closes_below_the_boss_is_refused_as_it_was`.
+
+**Cost, ledger, open.** In the PF111 section.
+
+**Checks (both rows).** nextest of scx-offset and scx-local, clippy with warnings denied, fmt, xtask lint, `pin-ledger --check`, difftest `offset_replay` and `t_local`. All on main a5e6474d2 merged; the 548 drafts read the same there as on main 633a421e5.
+
+**Merged with PF645 (main 2447f4ae1).** In `follow`, blends on the same supports are still checked alike and the later ones skipped first; then every edge `made_between` a round's supports goes into its chain's ask, and one piece in a chain puts all of them there. The tables above are from before this merge. Counted again (M, the op alone; before the merge / main / merged): boss at rho 17, 254.078 / 44.056 wrong / 253.861; block with four rounds, 12.564 / refused 1.207 / 13.597; #23106's notched rim, top up 2, refused 79.639 / 1178.557 / 1178.547; with two notches, refused 86.265 / 2189.043 / 2188.876. The four rounds' +1.03M is the touching-rails search `scx_blend::touch` (LP1-NG7) that every blend ask now runs (by symbol, 0.65M in it and most of the rest in the curve points it reads), not `follow`.
+
+**Checks on the merge.** nextest of scx-offset and scx-local (513 passed, 21 skipped), clippy on both, fmt, xtask lint, `pin-ledger --check`, difftest `offset_replay`, `t_local` and `t_local_controls`.

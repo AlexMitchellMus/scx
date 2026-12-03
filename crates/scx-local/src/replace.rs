@@ -85,7 +85,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_planar::{PlanarError, Region};
+use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, OnSurface};
@@ -96,7 +96,7 @@ use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 mod cap;
 mod reach;
 use crate::feet::Feet;
-use crate::loops::{BoxVerdict, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
+use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +150,8 @@ pub enum ReplaceRefusal {
         /// The face.
         face: FaceId,
     },
-    /// A curved face's loops could not be told apart in its uv within the check's budget:
+    /// A plane face whose loops touch at a vertex could not be judged there, or a curved
+    /// face's loops could not be told apart in its uv within the check's budget:
     /// the enclosures of its pcurves still meet after
     /// it has cut them into as many pieces as it holds, while no two pieces are yet as
     /// small as the zone (task `CO29d`). Refused where
@@ -603,7 +604,8 @@ const LOOP_BOX_PAD: f64 = 8.0;
 /// round it, loops are also told apart a whole period on. A plane face with an edge its
 /// reader does not take, or one whose region the planar check leaves undecided, is not
 /// checked here. Faces whose loops' boxes and joints stand apart
-/// ([`loops_apart`]) are cleared without the exact check.
+/// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
+/// vertex more than once is judged with those corners cut ([`touches_hold`]).
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
     let zone = made.resolution().zone().mm();
     for &f in faces {
@@ -636,6 +638,10 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
         if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
             continue;
         }
+        if plane && let Some(lobes) = Lobes::of(face, &loops) {
+            touches_hold(f, &lobes, made.resolution())?;
+            continue;
+        }
         let outer = loops.remove(0);
         match Region::new(outer, loops, made.resolution()) {
             Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
@@ -655,6 +661,66 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
         }
     }
     Ok(())
+}
+
+/// Whether plane face `f` still bounds a region where its loops pass a vertex more than once,
+/// as where walls standing on it touch along an edge: no segment crosses another away from
+/// those vertices, and no hole lies outside the outer loop or in another. `None` for a face
+/// not on a plane, one with an edge other than a line, an arc or a circle, and one whose
+/// loops pass every vertex once, which its region judges as it is.
+#[must_use]
+pub fn touching_loops_hold(body: &Brep, f: FaceId) -> Option<bool> {
+    let face = body.face(f)?;
+    let loops = plane_loops(face)?;
+    let lobes = Lobes::of(face, &loops)?;
+    Some(touches_hold(f, &lobes, body.resolution()).is_ok())
+}
+
+/// How far apart, in zones, the cut corners at a touch may come to stand before the touch is
+/// taken for a crossing ([`touches_hold`]).
+const TOUCH_SPREAD: f64 = 4.0;
+
+/// Plane face `f`, whose loops pass a vertex more than once, still bounds a region: with each
+/// corner there cut off by a short chord ([`Lobes::cut`]), no segment crosses or touches
+/// another and no hole lies outside the outer loop or in another. The walls at such a vertex
+/// meet within the tolerance of it, so their sections run within the zone of each other there
+/// (an arc's length of it, for walls tangent along an edge) and may cross inside it. The cut
+/// grows until they stand clear; corners still not clear where they are [`TOUCH_SPREAD`]
+/// zones apart cross, so a crossing hidden by the cut is a few zones deep at most.
+pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<(), LocalError> {
+    let zone = res.zone().mm();
+    let mut s = LOOP_BOX_PAD * zone;
+    let mut why = ReplaceRefusal::LoopsUnchecked { face: f };
+    while let Some((mut segs, apart)) = lobes.cut(s) {
+        let outer = segs.remove(0);
+        let one_loop = |a: LoopId, b: LoopId| {
+            let from = |l: LoopId| match l {
+                LoopId::Outer => lobes.from.first(),
+                LoopId::Hole(i) => lobes.from.get(i + 1),
+            };
+            from(a) == from(b)
+        };
+        why = match Region::new(outer, segs, res) {
+            Ok(_) => return Ok(()),
+            Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
+                if one_loop(a.in_loop, b.in_loop) =>
+            {
+                ReplaceRefusal::LoopCrossesItself { face: f }
+            }
+            Err(
+                PlanarError::Crossing { .. }
+                | PlanarError::Touching { .. }
+                | PlanarError::HoleOutside { .. }
+                | PlanarError::HoleInHole { .. },
+            ) => ReplaceRefusal::LoopsCross { face: f },
+            Err(_) => ReplaceRefusal::LoopsUnchecked { face: f },
+        };
+        if apart > TOUCH_SPREAD * zone {
+            break;
+        }
+        s *= 2.0;
+    }
+    Err(why.into())
 }
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
@@ -845,8 +911,7 @@ impl Work<'_, '_> {
         if self.carry.is_none() {
             return Ok(false);
         }
-        let [a, b] = self.fins(e)?;
-        Ok(self.carries_face(a) && self.carries_face(b))
+        Ok(self.around(e)?.iter().all(|&f| self.carries_face(f)))
     }
 
     /// Whether the carry moves every face round vertex `v`.
@@ -911,14 +976,15 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The faces of the edge's fins: one for a collapsed edge (a pole), else as [`Self::fins`].
+    /// The faces of the edge's fins: one for a collapsed edge (a pole), two, or four and more
+    /// where walls touch along the edge.
     fn around(&self, e: EdgeId) -> Result<Vec<FaceId>, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        match fins.len() {
-            1 | 2 => Ok(fins),
-            _ => Err(ReplaceUnsupported::NonManifold { edge: e }.into()),
+        if fins.is_empty() {
+            return Err(ReplaceUnsupported::NonManifold { edge: e }.into());
         }
+        Ok(fins)
     }
 
     fn plan(&mut self) -> Result<Plan, LocalError> {
@@ -1682,11 +1748,11 @@ impl Work<'_, '_> {
         let old = vx.point();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
-        let mut cands: Vec<(u8, Curve, [FaceId; 2])> = Vec::new();
+        let mut cands: Vec<(u8, Curve, Vec<FaceId>)> = Vec::new();
         for e in vx.edges() {
             let id = e.id();
-            let fins = self.fins(id)?;
-            faces.extend(fins);
+            let fins = self.around(id)?;
+            faces.extend(&fins);
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
                 cands.push((1, c.clone(), fins));
                 continue;
@@ -1935,7 +2001,7 @@ impl Work<'_, '_> {
             }
         };
         let (p0, p1) = (place(v0)?, place(v1)?);
-        let faces: Vec<FaceId> = self.fins(e)?.to_vec();
+        let faces = self.around(e)?;
         let closed = v0 == v1;
         let (mut curve, may_turn) = match new {
             None => (old.clone(), false),
