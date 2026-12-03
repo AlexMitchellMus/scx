@@ -103,6 +103,7 @@ mod runout;
 mod setback;
 mod size;
 mod tight;
+mod touch;
 mod trace;
 mod turn;
 mod unroll;

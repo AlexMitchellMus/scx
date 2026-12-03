@@ -8075,3 +8075,31 @@ The pin's `edge_support.rs` unit tests on the pipe (circle and line pipes over t
 | strip | 0.747e9 (refused, test ignored) | 0.031e9 | 0.04 |
 
 The fillets corpus count file is unchanged; blend_replay gains the three cases above as `built truth`.
+
+## LP1-NG7/NG10 as built (12-03)
+
+Builder LP1-NG7/NG10, branch `lp1ng7`. It ports the pin's touching rails (NG7, tangency-labs/solidcraft#23835): two rounds whose rails meet at one point on a support they share.
+
+**Design.** `scx_blend::touch::meetings` finds, for every pair of rails of different blend faces on one support, where they meet within a vertex's reach: 32 samples per rail screen the pair, then a nested golden-section search finds the nearest point. A stretch where the rails run together is not a meeting. A closed rail whose seam is at the touch is searched on both sides of its seam. `Insert::touch_knots` turns each meeting into a vertex:
+- at an end of one rail, it is that end's vertex, and only the other rail is split;
+- at an end of both rails, nothing is split;
+- otherwise both rails are split there.
+
+`Insert::rails` cuts the rails at these knots, together with the crossings. `Insert::pinch` then joins the support's two loops through the touch vertex into one, the pin's one loop through the touch twice. Before this port, the floor was left with two loops that touched in space but shared no vertex.
+
+**Tests.** `tests/touching_rails.rs`: `a_boss_round_touching_the_pocket_floor_round_builds_on_every_side` is the pin's test. It covers r 1 and 0.5; touching and 1e-5 apart; all four sides; and the boss seam away from the touch, at it, and at 0.6131. Each case asserts:
+- three faces at the touch, each with one loop;
+- no vertex on two loops of a face;
+- an empty full check, with only the checker's SsiRefused left undecided, between the two rounds at their tangent point;
+- the contract;
+- the volume against the pin's closed form, relative error under 1e-9.
+
+**NG10** (band cuts: `open_ends`, `keeps_somewhere`, `band_sections`, `band_kept_beyond`, `leaving`) is replaced by design. scx's `room::room` judges the built faces and refuses a band kept beyond a run-on by cause. `leaving` is `runout::leaving`. Case 21937 stays BL16 NotLine.
+
+**Ledger.** 11 rows: `split_touching_rails` is ported to `scx_blend::touch::meetings`. Ten are replaced: the two access shims and `foot` by `touch::meetings`, `rail_side` and `insert_rail_pieces_after` by `insert::Insert::rails`, and NG10 as above.
+
+**Open.**
+- The touch search is sampled. It claims no bound, so it carries no Owed tag. It finds one meeting per pair: rails that cross twice overlap, and room refuses that.
+- The pin's third gap, the bands overlapping by 1e-5, is not built yet. The meeting is put at the nearest point, which there is one of the two crossings, about 0.01 from the touch. The middle of the run within reach fixes that case but moved the seam-at-the-touch case off the touch; it was backed out.
+- The pin's `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` is not ported yet.
+- NG10 has no truth test of its own yet (planned: a stadium hollow with a 2 mm wall; r 7 refused `blend_breaks_through`, r 5 built, Pappus).
