@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_blend::{BlendAsk, Size as AskSize};
 use scx_brep::Changes;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised, RoundKind};
 use scx_num::units::Length;
@@ -376,17 +376,35 @@ fn follow<K>(
         }
     };
     let mut blend_asks = Vec::with_capacity(carried.len());
-    for c in carried {
+    for (i, c) in carried.iter().enumerate() {
+        let no_edge = || unsupported(c.face, BlendWhy::NoEdge);
+        // Blends between the same two faces left their edges there together: one blend goes on
+        // all of them, so they must be alike.
+        let mut alike = carried.iter().enumerate().filter(|(_, o)| {
+            o.supports == c.supports || o.supports == [c.supports[1], c.supports[0]]
+        });
+        if alike
+            .clone()
+            .any(|(_, o)| o.size != c.size || o.section != c.section || o.route != c.route)
+        {
+            return Err(no_edge());
+        }
+        if alike.next().is_some_and(|(first, _)| first != i) {
+            continue;
+        }
         let size = match c.route {
             Route::Reblend => c.size.clone(),
             Route::Exact(Some(r)) => AskSize::Radius(r),
             // The round collapses: the edge stays sharp.
             Route::Exact(None) => continue,
         };
-        let edge =
-            between(&moved, c.supports).ok_or_else(|| unsupported(c.face, BlendWhy::NoEdge))?;
+        let edges = made_between(body, &moved, &changes, c.supports);
+        // A law runs along one edge.
+        if edges.is_empty() || (edges.len() > 1 && matches!(size, AskSize::Law(_))) {
+            return Err(no_edge());
+        }
         blend_asks.push(BlendAsk {
-            edges: vec![edge],
+            edges,
             size,
             section: c.section,
         });
@@ -403,17 +421,24 @@ fn follow<K>(
     Ok(Done::new(done.body, changes, Report::empty(work)))
 }
 
-/// The one edge between the two faces, where they now meet.
-fn between(body: &Brep, [a, b]: [FaceId; 2]) -> Option<EdgeId> {
-    let face = body.face(a)?;
-    let mut found = None;
-    for u in face.uses() {
+/// The edges of `moved` between the two faces that taking the blends off `body` made: several
+/// where a cut or a carried seam leaves the meeting in pieces (#23106 marks each sharp). An edge
+/// the faces already met in, or one that came from such an edge, had no blend and is left out.
+fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2]) -> Vec<EdgeId> {
+    let was = |e: EdgeId| {
+        body.edge(e)
+            .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
+    };
+    let mut found = Vec::new();
+    for u in moved.face(a).into_iter().flat_map(scx_brep::Face::uses) {
         let e = u.edge();
-        if e.fins().any(|n| n.face == b) {
-            if found.is_some_and(|x| x != e.id()) {
-                return None;
-            }
-            found = Some(e.id());
+        let old = was(e.id())
+            || changes
+                .edges
+                .origins(e.id())
+                .is_some_and(|o| o.iter().any(|o| matches!(o, Origin::Edge(x) if was(*x))));
+        if !old && e.fins().any(|n| n.face == b) && !found.contains(&e.id()) {
+            found.push(e.id());
         }
     }
     found

@@ -428,9 +428,9 @@ fn a_nurbs_gap_is_the_same_each_call() {
 /// search's, and holds `h`.
 #[test]
 fn a_row_of_its_net_is_bounded_by_its_control_points() {
+    use NurbsCurve;
     use scx_curve::Line2;
     use scx_num::vector2d::Vec2;
-    use scx_nurbs::NurbsCurve;
     use scx_nurbs_surface::ParamAxis;
     let f = tilted();
     let s = nurbs_of(&sphere(f, 2.0), (0.0, 0.0, 1.0, 1.0));
@@ -1396,7 +1396,7 @@ fn many_knots<const D: usize>(
     spans: u32,
     kink: bool,
     at: impl Fn(f64) -> [f64; D],
-) -> scx_nurbs::NurbsCurve<D> {
+) -> NurbsCurve<D> {
     use scx_nurbs::{KnotVector, NurbsCurve};
     let mut knots = vec![0.0; 4];
     for i in 1..spans {
@@ -1460,7 +1460,7 @@ fn a_many_knot_cubics_second_hodograph_holds_its_second_derivative() {
     assert_eq!(nurbs::breaks_c1(&c).unwrap(), vec![0.0, 1.0]);
     let kinked = Curve::Nurbs(Arc::new(many_knots(spans, true, |s| [s, s * s, 0.0])));
     assert_eq!(nurbs::breaks_c1(&kinked).unwrap(), vec![0.0, 0.5, 1.0]);
-    let quarter = scx_nurbs::NurbsCurve::new(
+    let quarter = NurbsCurve::new(
         scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
         vec![
             [1.0, 0.0, 0.0],
@@ -1724,4 +1724,170 @@ fn the_closed_form_gap_holds_the_sampled_gap_on_rational_pieces() {
         );
         assert!(b.upper() - truth < 1e-7, "{bend}: {truth} far below {b:?}");
     }
+}
+
+/// The circle of radius 3 in `f` as a rational quadratic, cut to `4 n` spans.
+fn rational_circle(f: &Frame, n: usize) -> NurbsCurve<3> {
+    let half = 0.5_f64.sqrt();
+    let corner = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let points = corner
+        .iter()
+        .map(|&(x, y)| at(f, 3.0 * x, 3.0 * y, 0.0).to_array())
+        .collect();
+    let weights = (0..9)
+        .map(|i| if i % 2 == 0 { 1.0 } else { half })
+        .collect();
+    let knots = vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+    let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+    let mut c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+    for i in (1..4 * n).filter(|i| i % n != 0) {
+        c = c.insert_knot(i as f64 / n as f64, 1).unwrap();
+    }
+    c
+}
+
+/// A closed cubic of `n` spans whose control points run twice round an oval with ripples,
+/// the same under a half turn about z (so a point on the z axis has tied nearest points).
+fn rippled_loop(n: usize) -> NurbsCurve<3> {
+    let count = n + 3;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..n).map(|i| i as f64));
+    knots.extend([n as f64; 4]);
+    let points = (0..count)
+        .map(|i| {
+            let t = TAU * i as f64 / (count - 1) as f64;
+            let r = 1.0 + 0.1 * fmath::cos(6.0 * t);
+            [5.0 * r * fmath::cos(t), 3.0 * r * fmath::sin(t), 0.2 * r]
+        })
+        .collect();
+    let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+    NurbsCurve::new(knots, points, None).unwrap()
+}
+
+/// The nearest of `p` by the search over every span, and by [`nearest`], which drops the
+/// far spans; each with its work.
+fn both_ways(p: Point3, c: &Curve, o: (f64, f64), w: f64) -> [(Bracket, u64); 2] {
+    let q = [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)];
+    let stop = Stop::new();
+    let (mut all, mut few) = (Budget::unlimited(), Budget::unlimited());
+    let field = Nearest { p: q, curve: c };
+    let cuts = cuts_of(o.0, o.1, &knots3(c));
+    let a = nearest_from(&field, &[cuts], None, o.0, w, &mut all, &stop).unwrap();
+    let b = nearest(q, c, o, w, None, &mut few, &stop).unwrap();
+    assert!(b.1 >= o.0 && b.1 <= o.1);
+    [(a.0, all.used()), (b.0, few.used())]
+}
+
+#[test]
+fn dropping_far_spans_keeps_the_nearest_of_a_rational_circle() {
+    let f = tilted();
+    let n = rational_circle(&f, 64);
+    assert_eq!(n.span_tree().spans().len(), 256);
+    let c = Curve::Nurbs(n.into());
+    let w = 1e-9;
+    // Off it, on it, at a knot, at its closing point, at its centre and on its axis (every
+    // point tied), and near the centre.
+    for (x, y, z) in [
+        (5.0, 1.0, 0.5),
+        (0.2, -0.7, 2.0),
+        (3.0 * fmath::cos(1.0), 3.0 * fmath::sin(1.0), 0.0),
+        (0.0, 3.0, 0.0),
+        (3.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0),
+        (0.0, 0.0, 4.0),
+        (1e-7, 0.0, 0.0),
+        (400.0, -300.0, 20.0),
+    ] {
+        let truth = fmath::hypot(fmath::hypot(x, y) - 3.0, z);
+        for (b, _) in both_ways(at(&f, x, y, z), &c, (0.0, 4.0), w) {
+            holds_within(b, truth, w.max(4e-12));
+        }
+    }
+    // Over a quarter and a bit, the ends inside spans: the nearest of the far side's points
+    // is the range's nearer end.
+    let end = c.point(1.003);
+    let p = at(&f, -2.0, 3.5, 0.0);
+    let truth = p.distance(end);
+    for (b, _) in both_ways(p, &c, (0.001, 1.003), w) {
+        holds_within(b, truth, w);
+    }
+}
+
+#[test]
+fn dropping_far_spans_keeps_the_nearest_of_a_closed_spline() {
+    let c = Curve::Nurbs(rippled_loop(400).into());
+    let w = 1e-9;
+    for p in [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(0.0, 0.0, 7.0),
+        Point3::new(1e-9, 0.0, 0.0),
+        Point3::new(6.0, 2.0, 1.0),
+        Point3::new(-2.5, -2.5, 0.3),
+        Point3::new(0.0, 60.0, -10.0),
+        c.point(0.0),
+        c.point(200.0),
+        c.point(133.37),
+    ] {
+        for o in [(0.0, 400.0), (17.3, 18.9), (90.5, 310.25)] {
+            let [(a, _), (b, _)] = both_ways(p, &c, o, w);
+            assert!(a.width() <= w && b.width() <= w, "{p:?} {o:?}: {a:?} {b:?}");
+            assert!(
+                a.lower() <= b.upper() && b.lower() <= a.upper(),
+                "{p:?} {o:?}: {a:?} {b:?}"
+            );
+            // No point of the curve is nearer than the lower end.
+            for i in 0..=4000 {
+                let t = o.0 + (o.1 - o.0) * f64::from(i) / 4000.0;
+                assert!(c.point(t).distance(p) >= b.lower() - 1e-14, "{p:?} {t}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nearest_is_the_same_before_and_after_the_span_tree_is_built() {
+    let built = rippled_loop(400);
+    let fresh = rippled_loop(400);
+    assert_eq!(built.span_tree().spans().len(), 400);
+    let p = Point3::new(6.0, 2.0, 1.0);
+    let run = |n: NurbsCurve<3>| {
+        let mut budget = Budget::unlimited();
+        let c = Curve::Nurbs(n.into());
+        let o = over(0.0, 400.0);
+        let b = point_curve_gap(p, &c, &o, Aim::Width(1e-9), &mut budget, &Stop::new());
+        (b.unwrap(), budget.used())
+    };
+    assert_eq!(run(built), run(fresh));
+}
+
+/// PF756: an arc against an edge of many spans paid for every span at each of its points
+/// (the shelled frustum's gate: minutes). The work now hardly grows with the spans.
+#[test]
+fn the_work_of_an_arc_against_a_many_span_edge_does_not_grow_with_the_spans() {
+    let arc = circle(&tilted(), (0.0, 0.0, 0.5), 3.0);
+    let work = |n: usize| {
+        let edge = Curve::Nurbs(rational_circle(&tilted(), n).into());
+        let mut budget = Budget::unlimited();
+        let (a, b) = (over(0.3, 0.5), over(0.0, 4.0));
+        let aim = Aim::Decide {
+            allowance: 1e-5,
+            width: 1e-6,
+        };
+        let r = curve_curve_gap(&arc, &a, &edge, &b, aim, &mut budget, &Stop::new());
+        assert!(r.unwrap().exceeds(1e-5).unwrap());
+        budget.used()
+    };
+    let (few, many) = (work(16), work(512));
+    println!("work {few} on 64 spans, {many} on 2048");
+    assert!(many < 2000 && many < 3 * few, "{few} {many}");
 }
