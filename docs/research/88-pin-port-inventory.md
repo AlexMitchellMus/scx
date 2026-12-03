@@ -12408,6 +12408,55 @@ None removed.
 |---|---|
 | PF857 | `from_tangent_end` turns away an exact torus's rib: it asks that the rib's ends lie on the domain's two sides, and the torus's box reaches it padded (0.1875 to 0.5625 for rails at 0.25 and 0.5), so the rib is marched. The pin's test is the same but on the surface's own domain: `tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs:705`), its `across` on `natural_uv_domain_with_nurb`, else `ENDS_NOT_ON_RAILS` |
 
+## The fillet cases solidcore builds and scx refuses (2026-12-04)
+
+Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). Nineteen had a row already: nine basin rims (PF835 to PF837) and ten peg and concave-arc cases (PF840). This section covers the other 26: what refuses each one, the solidcore function that builds it, and the groups they fall into.
+
+**How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
+
+| Group | Cases | scx refusal | Solidcore function | Nearest scx code | Size | Row |
+|---|---|---|---|---|---|---|
+| 1. Cone ring ends | 20531 10 degrees #3, 30 degrees #3 | `RibTrace`, e10 on f4: a region of size 0 at (-3.999, 103.982, 1.921), on the cylinder of radius 104 | `fillet_geom/p3.rs:610`, its FilletXSideFace arm (inf) | geom.rs `cut_pieces` | S to M | PF894 |
+| 2. A torus sheet touching a plane | 851 arc top edge 9-5 #3, full wall height #3 | `Crease`, the Boolean's torus and plane: `Unresolved`, size 0.029, at (62.162, 0, 0.507) and (62.162, 0, 0.007) | `session/trim_at_creases.rs:2212 trim_sheet_into`; `fillet_overflow.rs:147, 207` | scx-ssi `analytic/section.rs` and `general` | M | PF895 |
+| 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896 |
+| 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
+| 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stops first at `End(AtSmooth e11)`, v8 | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
+| 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
+| 7. Tangent rollover | round slot r0-9 #25 | `Unrolled NotLine`, e23 | `session/tangent_rollover.rs:200, 808` | `overflow::plan_overflow` | M | |
+| 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` takes planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | M to L | |
+| 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
+| 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
+| 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | trace.rs | M | |
+| 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `session/two_offsets.rs`; `fillet_geom/tangent_end_rib.rs:606` (inf) | `runout.rs crossing` | M | |
+| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 23831: PF528 |
+| 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
+| 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (inf) | corner.rs | L | |
+| 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs` (inf) | insert.rs | L | |
+| Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891; PF110 |
+
+PF822, PF823, PF824, PF830, PF857 and PF872 describe none of these refusals.
+
+**Solidcore's answers.** Five have no independent volume: 12034, 16654, 22151, 4143 and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
+
+### The 23831 chamfer over the cove
+
+Solidcore's volume is 33218.773340. The case's own figure is 33218.622695, so solidcore removes 0.1506 mm³ less, 1.1% of the 13.28 mm³. **The solid is right by solidcore's stated definition. The case's figure uses another one.**
+
+- *The definition.* `surface/procedural_blend/chamfer.rs` says that the sizes are turned into two offsets at the chain's wedge, and the offsets are kept along the edge, not the setbacks. The wedge is that of the chain's edges between planes. Past the fold, the chain is the cove on the step face and the wall above it. The wall meets the step at 90 degrees, so 1 mm gives offsets 1 and 1. The setback is solved at each station only where planar edges of a chain have different wedges (`two_offsets.rs`, `stationwise`). This chain has one.
+- *What it does here.* The step face is x + z = 43 and the cove is a cylinder of radius 5 along x. Their wedge opens from 90 degrees at the wall to 97.8 at the fold. With the offsets held at 1, the setback falls from 1 to 0.87 mm.
+- *The check.* The chamfer surface is the chord between the two feet of a point 1 mm from both faces: P = (x, c_y + 6 cos t, c_z + 6 sin t) on x + z = 43 - √2, with feet P + (1, 0, 1)/√2 on the step and (x, c_y + 5 cos t, c_z + 5 sin t) on the cove, where c = (-9.9, 29 + 5 tan(atan(0.4)/2)). The volume removed was integrated over the wall's strip in the depth and the angle, by Gauss rules split at the fold, with the side face's chamfer x = 13 + d mitred against it and the cut capped by z = 9 and x = 10.
+
+| Definition over the step's cove | Removed | Volume |
+|---|---|---|
+| Offsets held at 1 (solidcore's) | 13.1302071 | **33218.7733397** |
+| Setbacks held at 1 in the local wedge | 13.3000715 | 33218.6034753 |
+| The case file's d + s < 1 | 13.2808480 | 33218.6226988 |
+| Solidcore's solid | 13.1302072 | 33218.7733396 |
+
+The first row meets solidcore's solid to 1e-7. The case file's formula is a third definition: it holds the sum of the normal distances, which is neither the offsets nor the setbacks.
+
+scx already follows the offset definition (`wedge.rs`, `chain::measure_chain`), so it would give the first row's volume. That is the truth to check a port against.
+
 
 ## PF560 as built (12-03)
 
