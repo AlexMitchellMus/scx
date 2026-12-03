@@ -179,7 +179,7 @@ fn a_boss_base_swept_is_four_horn_tori_and_the_closed_form() {
             "{turn:?}: {v}"
         );
     }
-    // the mitre stays the default
+    // the mitre, asked (the default is Auto, row PF505)
     let b = run(&boss(), &BASE, TurnChoice::Mitre).unwrap().done.body;
     assert_eq!(b.faces().count(), 15);
     assert!(rel(vol(&b), 12500.0 + 40.0 * A + 8.0 * M) < 1e-9);
