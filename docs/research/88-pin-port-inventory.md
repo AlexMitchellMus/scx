@@ -19981,6 +19981,19 @@ The pin's arithmetic-range errors do not arise (`Expansion` has no exponent limi
 - `planar_bands::interval::* -> scx_blend::planar_bands::interval::*` (whole; the exact helpers fold into `Expansion`)
 - `planar_bands::opposing::* -> scx_blend::planar_bands::opposing::*` (whole, except `overlap_candidate_prepared` and `scale_at`)
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers off a plane; the face and point named)
+## blend-exec port slice 4 as built (12-04): equal chamfers off a plane fit by their ball
+
+Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_meet` asks `fit_size::bands_meet_at` for every pair that is not two planar chamfer bands, chamfer solvers included; scx's `bands_fit` took rounds only, so chamfers on hole rims and boss feet went to `refit`.
+
+**Built.** `insert::bands_fit` rolls a chamfer whose two offsets are one (at the edge's measured wedge) as the ball of that offset, and names the radius found in the chamfer's own size by their ratio. A pair of chamfer bands on a plane they share is skipped there (the pin: a planar contact never falls back to the search) and fitted by `chamfer_bands_fit`. The chamfer reads (`chamfered_edges`) are shared by both.
+
+**Differs from the pin.** A chamfer with unequal offsets off a plane names no fit (the trial builds answer): scx's `bands_meet_at` rolls a ball, not a section of two offsets. Pairs of different radii are skipped, as in slice 2.
+
+**Results.** Two hole rims 9.5 apart chamfered 2 name 1.75 (refit gave 1.74998) and a boss foot 6 from an edge 1.5, each to a rounding (the radius is read back through the offset at the measured wedge), and each builds.
+
+**Mapping.**
+- `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
+
 ## curve port slice 3 as built (12-04): the pin's length bracket
 
 Area port, curve. 31 ledger rows (1218 pin lines): 17 `ported` (819), 4 `replaced` (87), 10 `duplicate` (312). The ten `length_bound` rows that slice 2 set back to `partial` are now ported (coordinator 12-04).

@@ -139,7 +139,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the traced rib from the exact intersection of the two surfaces (a Krawczyk box per station and a span bound between them), and over each whole step a bound of each pcurve, on its surface, from the rib's curve at the same parameter.
 - Pin method: `solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs:1961`)
-- Sites: 4: `scx-blend/src/geom.rs:3675 (marched_rib)`, `scx-blend/src/insert.rs:7341 (continuation)`, `scx-blend/src/turn.rs:919 (marched_mitre)`, `scx-blend/src/turn.rs:2067 (march_rounds)`
+- Sites: 4: `scx-blend/src/geom.rs:3675 (marched_rib)`, `scx-blend/src/insert.rs:7381 (continuation)`, `scx-blend/src/turn.rs:919 (marched_mitre)`, `scx-blend/src/turn.rs:2067 (march_rounds)`
 - Cases: 12: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16, fillets_count: 23831-chamfer-chain-folds-onto-a-step-over-a-cove#9, fillets_count: 4365-fillet-top-outline-chain-ending-at-boss#3, fillets_count: 4369-fillet-boss-base-arc-running-out-at-outer-wall#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-curvature#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3
 
 ### `OverflowNotLine`
@@ -437,14 +437,14 @@ place leaves that table in the change that does.
 
 - Proof owed: every meeting of the two rails enclosed, a touch's included, and the rails proved apart beside it.
 - Pin method: `solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails` (`solidcore-blend/src/blend/fillet_executive/session/touching_rails.rs:95`)
-- Sites: 2: `scx-blend/src/insert.rs:5192 (touch_knots)`, `scx-blend/src/insert.rs:5238 (touch_knots)`
+- Sites: 2: `scx-blend/src/insert.rs:5232 (touch_knots)`, `scx-blend/src/insert.rs:5278 (touch_knots)`
 - Cases: none
 
 ### `RailEnd`
 
 - Proof owed: the rail's crossings isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
 - Pin method: `solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops` (`solidcore-blend/src/blend/fillet_solver/p3.rs:1427`)
-- Sites: 4: `scx-blend/src/insert.rs:3866 (open_run_outs)`, `scx-blend/src/insert.rs:5011 (rails)`, `scx-blend/src/insert.rs:5033 (rails)`, `scx-blend/src/turn.rs:2538 (exact_side_turn)`
+- Sites: 4: `scx-blend/src/insert.rs:3906 (open_run_outs)`, `scx-blend/src/insert.rs:5051 (rails)`, `scx-blend/src/insert.rs:5073 (rails)`, `scx-blend/src/turn.rs:2538 (exact_side_turn)`
 - Cases: 6: blend_replay_count: blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge49, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.2, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.3, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.5, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge49.5, fillets_count: report-peg-concave-round-r3-then-front-round-r1-5#3
 
 ### `MovedRound`
