@@ -21934,3 +21934,17 @@ The common normals of two curves (row `PT410`, the pin's `global_curve_solve` wi
 - Known limit: curves with a family of common normals (concentric coplanar circles, parallel stretches) have a line of answers no pair can isolate, and the search runs out of its budget. The pin returns whatever its Newton solves land on there. This is tested as `concentric_circles_run_out_of_budget`.
 - Cost: halvings at tol 1e-9 on the truth cases: 0 (two segments), 18 (circle and line), 484 (cubic and line).
 - Mapping only: `set_intersection_curve_through_point` is replaced by `scx_boolean::points::merge`, which replaces its only callers.
+
+## curve port slice 13 as built
+
+Slice 12's common normals become one search for every two-equation set of the pin's `FindCcNormalEnfo`: `Curve::pair_zeros(over, other, other_over, PairEquations, tol, budget, stop) -> Result<Vec<PairZero>, PropertyError>`. The equation sets are:
+
+- `Normal(Seen)`: `W·A′ = W·B′ = 0`. With `Seen::Along(n)`, the gap's shadow `n × W × n` is used (the projected min/max sets).
+- `AtDistance(d)`: `W·B′ = 0`, `|W|² = d²`.
+- `Directed { normal, along }`: `(A′ × N)·B′ = 0`, `W·(along × N) = 0`.
+
+The Jacobian comes from one dual-number evaluation of the equations (a value with its `s` and `t` derivatives, enclosed), so each set is its equations only. `Curve::common_normals` and `CommonNormal` are gone; `pair_zeros` with `PairEquations::Normal(Seen::Whole)` is that call.
+
+The pin's view scale is now kept: `Seen::Along(Vec3)` measures `|n × d × n|`, which is the shadow distance scaled by `|n|²`, and a nought view gives 0 (the pin's scale test is ported whole). `pair_zeros` refuses a nought view or direction, and a direction along the view, as `PropertyError::Parallel`. It refuses a negative or non-finite distance as `PropertyError::Tolerance`.
+
+Left of `FindCcNormalEnfo`: ProjectedTangency, SignedPivotMinimize and SurfaceProjectedIntersect. Its curvature nudge for a near-zero gap is not needed, because the search does not iterate from guesses. `All` for min/max is slice 14.
