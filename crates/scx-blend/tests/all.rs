@@ -75,6 +75,7 @@ mod query;
 mod rails_along;
 mod rails_cross;
 mod relations;
+mod remove_nurbs;
 mod rim_full_width;
 mod ring_end;
 mod roll_on;

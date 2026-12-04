@@ -20560,3 +20560,31 @@ Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the f
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** One site: `Source::fit` (`GuidedFit`, wire 110). The fit is accepted once its two-way distance, read at stations (`Source::measure`, the pin's method), is within tolerance. Owed: that distance enclosed over the whole trim. `singular_corner` is a flag that the docs say certifies nothing, and the regularity proof's candidate directions are only proposed; outward Bernstein bounds decide. **Solidcore bugs.** None.
+
+## blend-removal port slice 1 as built (2026-12-04): rounds off NURBS, sphere and torus neighbours
+
+Area port (blend-removal, from the blend-exec slice notes above). The pin's fillet removal (`blend/fillet_removal.rs`) takes a four-sided fillet off whatever its neighbours are: every SMLib surface is an `SmBSplineSurface`, so `intersect_tangent_surfaces` traces the two tangent faces' meet on out-of-bounds copies, and `grow_face` grows each face's domain to the new edge (`expand_relative(2.0)`, `ExpandBoundarySpan`, `UpdateAnalyticalDomain`). scx's `delete_faces` collapse refused any neighbour that was not a plane, cylinder or cone (`DeleteUnsupported::Surface`). This slice lifts that refusal for NURBS, sphere and torus neighbours. Procedural neighbours are still refused.
+
+**What changed (scx-local).**
+- **NURBS neighbours.** `collapse` continues each NURBS neighbour before its meets are sought. `continue_nurbs` grows the domain by twice its length each way (the pin's 2.0) and runs the end pieces' polynomials on over the growth (`scx_surface::extend`, exact). The continued surface lives in `Work::wide`. The meets are traced on it, and `apply` sets it on the face. A refused extension leaves the surface as it was.
+- **Feet on NURBS curves.** The run helpers (`piece_through`, `span_of`, `arc`, `arc_through`, `cut_at`, and `meet_edge`'s other-spoke check) took a foot with `Curve::invert`, which refuses NURBS curves. They now go through `Work::foot_on`: the `Feet` cache with the operation's budget for a NURBS curve, closed form for any other.
+- **Pcurves.** Edges on a continued or non-analytic surface, or on a NURBS curve, take fitted pcurves (`write_pcurves_fitting`). Their degree raises are reported in the operation's `Report`. Analytic faces keep exact pcurves.
+- **The patch box.** For a periodic spoke, the patch box now takes the spoke's new interval in the same period as its old one. Before, it was one period off, so a torus neighbour's box covered nearly a whole turn and the face was refused as `PatchEnclosesFace`. Only spokes on closed curves were affected, and before this slice those were refused earlier.
+- **Sphere and torus carriers.** `Carrier` gains the torus distance. The removal branch of the patch-meets check, which drops faces the patch encloses, now runs only when every neighbour is analytic. With a NURBS neighbour the box check stands.
+
+**Mapping.**
+- `blend::fillet_removal::out_of_bounds_copy -> scx_local::delete::continue_nurbs` (whole: `Work::wide`).
+- `blend::fillet_removal::grow_face -> scx_local::delete::continue_nurbs` + `apply` (whole).
+- `blend::fillet_removal::expand_boundary_span` is replaced by `scx_surface::extend`. The ledger had it as `delete::close`.
+- `blend::fillet_removal::update_analytical_domain` is not needed: scx analytic surfaces carry no domain.
+- `blend::fillet_removal::continue_plane` is not needed: scx planes are unbounded.
+- `blend::fillet_removal::{intersect_tangent_surfaces, find_side_edge_extensions, calc_new_corner_vertices, do_removal, ...}` stay partial. scx covers chains of rounds on analytic or NURBS neighbours. Still open: the pin's ridge, ball-corner, strip and mixed-loop cases (PT14), and a NURBS round whose two NURBS neighbours' continued domains meet at one corner (below).
+
+**Open.** With the top and front of a block both NURBS, the round between them is still refused as `Replace(Section { cause: Unresolved })`. The two continued surfaces have the same parameter box, so their continued boundaries meet where the trace starts. A candidate fix is to continue only toward the gap.
+
+**Tests.**
+- New, scx-local `round_on_curved`: a round between a plane and a sphere, and between a plane and a torus, comes off to the quarter ball and to the sharp rim. Each checks the exact volume, the face count, `Class::Solid` and the same bytes on a second run.
+- New, scx-blend `remove_nurbs`: a round on a NURBS top, a round ending on a NURBS face, and a round on a NURBS cylinder. Each round is made by `blend`, then identified and removed, and the result checks against the body before blending (volume to 1e-9, faces, `Class::Solid`, same bytes).
+- Removed: none.
+
+**Sampled.** None. The extension is exact, and the traced sections are on `delete`'s certified path, with `Work::sampled` set to `None`. **Solidcore bugs.** None.
