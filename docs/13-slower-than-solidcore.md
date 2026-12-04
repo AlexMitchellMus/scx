@@ -185,6 +185,28 @@ prisms with a crossing face it is at most 21% at 8 sides, and 4% to 7% at 2048.
 **Follow-up:** PF819 and PF820, which build the two bodies right, so that they mesh and these refusals are not
 reached. The measurements are in research 88, "PF560 as built".
 
+### Holes in a rim round whose top moves (PF677, 2026-12-04)
+
+Instructions, best of 3, one core, main against branch `pf677` before its last merges. The first two are the
+one op on a cylinder with a rounded rim, its top moved; the third is the whole test.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| a hole down the round, clear of the top's rail | 71.2M | 86.5M | +21% |
+| the same with a radial hole in the round | 71.2M | 393M | 5.5 times |
+| `draft_rounded_rim.rs::a_radial_hole_in_the_round_is_never_lost` | 418M | 1,749M | 4.2 times |
+
+solidcore builds the first two, the first at 14,100M. In the third it loses the hole
+(`bug:drafted-cylinder-loses-radial-hole`).
+
+**Where the time goes.** Taking the round off used to be refused at once. It now succeeds, and making the round
+again is what is refused: it swallows the mouth of the hole down the round (`Consumed`), or meets the side's
+seam (`AtSeam`).
+
+**Ideas left.** None known that tells these from the radial holes that now build, before the round is made again.
+
+**Follow-up:** PF809, which would build the first two. The measurements are in research 88, "PF677 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
