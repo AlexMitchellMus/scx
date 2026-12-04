@@ -251,6 +251,28 @@ are closed forms.
 
 **Follow-up:** none filed; the speed work comes after parity.
 
+### A round down the end of a smaller round (PF840, 2026-12-04)
+
+Instructions of the operation alone, user mode, release, one pinned core, main 145098129 against branch `pf840`.
+solidcore is 08ddd4cd09. The case was refused before. Measured as in the entry above, with
+`SCX_FILLETS_ONLY=report-peg-front-round-r1-5-then-concave-round-r3`.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-peg-front-round-r1-5-then-concave-round-r3#3` | 7.107G | refused | 13.778G | 1.94 |
+
+The same shape with both rounds at r 2 is at 1.14 times solidcore.
+
+**Where the time goes.** 95% is the march of the round's rails, and 91% the certificate of each span at a knot
+(`knot_at_once`), in a profile taken before the saving below.
+
+**What was tried.** Each link was traced twice, once for the first plan and once for the plan across seams. The
+second now keeps every run that starts where it did. That took 2.9G off.
+
+**Ideas left.** None tried on the march itself. Fewer spans for the same proven bound come first.
+
+**Follow-up:** PF840d, post-parity. The measurements are in research 88, "PF840 as built".
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
@@ -518,8 +540,6 @@ Instructions of the operation alone, main 6c01f1025 against branch `pf791`.
 | `cov-fillet-exact-cylinders-touching-at-a-point-r1#3` | 1.665G | 1.892G | +13.6% | 16.019G | 0.12 |
 | `report-peg-front-chamfer-d1-then-concave-chamfer-d2#3` | 0.708G | 0.715G | +0.9% | 0.806G | 0.89 |
 | `cov-junction-boss-tilt-20-root-round#3` | 1.321G | 1.330G | +0.7% | 0.239G | 5.6 |
-| `report-peg-front-round-then-concave-round-r2#3` | 4.043G | 4.064G | +0.5% | 10.150G | 0.40 |
-| `report-fillet-edge-tangent-at-one-end-into-cylinder#3` | 4.073G | 4.093G | +0.5% | 11.026G | 0.37 |
 
 **Where the time goes.** A rail's certified span no longer runs across a knot of the spine, where its bound
 did not hold. The march stops at each knot, and the span after it starts from a series of its own side. The
@@ -528,7 +548,8 @@ first case makes 349 steps where it made 326; the others make 1 to 6 more.
 **Ideas left.** Prove one span across several knots of a spine that is smooth enough there.
 
 **Follow-up:** PF792 for that, PF755 for a cheaper certificate. The measurements are in research 88, "PF791 as
-built".
+built". Two more cases rose by 0.5%, `report-peg-front-round-then-concave-round-r2#3` and
+`report-fillet-edge-tangent-at-one-end-into-cylinder#3`. PF840 builds both.
 
 ### A refused closed saddle, marched knot by knot (PF791, 2026-12-04)
 

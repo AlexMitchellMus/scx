@@ -12756,6 +12756,10 @@ The op itself costs more wherever a rib is marched. The rows with one, each with
 
 Ten rows cost more than 1.5 times the pin. All ten did on main, and no row crosses that line by this change. The added cost is the readings in the march (a step evaluates its surfaces about 20 times, main's 22) and, more, the pcurves of degree 2 in the later pass: their boxes (`scx_curve::hull`) and their coefficients in the volume.
 
+The two largest rises, by a profile of each case on both sides (added later, with PF840):
+- *`12060-round-circular-shoulder-between-tangent-walls#0`, +12.5%.* The extra work is the volume's enclosure of the faces beside the two marched ribs: their pcurves are of degree 2 where they were straight, so each strip takes the curve's derivatives to order 4 in intervals. `scx_mass` and the interval arithmetic under it are 0.40G of the 0.48G; the march itself is 0.01G.
+- *`arc_upright_turn`, +7.3%.* The same enclosures, over more bodies: interval arithmetic on degree 2 pcurves is 6.0G of the 9.1G, `scx_mass`'s own code 1.3G and the pcurves' boxes (`scx_curve::hull`) 0.8G; the march costs no more than main's.
+
 Four rows refused on both sides cost more: `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` 1.010G to 1.052G (+4.2%), and `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base (`-solver-residues#5`) 3.242G to 3.300G (+1.8%), 1.944G to 1.983G (+2.0%) and 3.558G to 3.603G (+1.3%). Their ribs are marched before the refusal. PF791's branch reports that it refuses the last three sooner; not measured here.
 
 **Sampled.** No new site and no new kind. `Owed::RibTrace` (marched ribs, insert continuations, marched mitres) and `Owed::RibTangentEnd` are as listed in `05-status.md`, which gains the rows above. Proof owed: a bound of the pcurves against the cut over each whole step. Pin methods: `srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs`) and `tangent_end_rib_with` (`tangent_end_rib.rs`), both sampled.
@@ -15639,6 +15643,79 @@ Five corpus calls the pin builds were refused with `ssi_pair`. This is the first
 **Sampled.** No new site. 5037 is built under `Owed::NurbsEdgeFoot`, as its NURBS edges' feet already are. Solidcore bugs: none.
 
 **Open.** 4305 (PF907b). The curvature fillet (group 2), on the side function of PF693. Cones, spheres and tori written as nets are not read.
+
+## PF840 as built (12-04)
+
+Branch `pf840`, part 1: the peg's front edge rounded, then its concave arc with the first round's end arc. Three calls solidcore builds and scx refused. Of the row's ten, three more (both edges together with the solver's residues) were built by "PF901 group 8 as built", and four are left (below).
+
+**Cause.** The second round's chain runs along the arc and on down the first round's end arc. On the recorded bodies that end arc is a fitted spline whose end derivative stands 1.8e-4 to 2.0e-4 rad off the edge's true direction. `chain::continues` holds a smooth joint to 1e-9, so the chain ended at the joint and the round was refused (`End(RunsOut)`). scx's own peg has an exact arc there and was built before.
+
+**Built** (`scx-blend` `chain.rs`, two lines in `trace.rs`, and a saving in `plan.rs`).
+- *The joint* (`fitted_joint`). Where the curves part by more than the pin's `PARALLEL_ANGLE_RAD` nothing changes. Nearer than that, a NURBS edge answers the direction its two faces' normals cross in at the joint, an analytic one its own, and the two are held to the same 1e-9 as before. No tolerance is raised, and a joint of two exact edges is read as it was, to the bit.
+- *The spine* (`turned_spine`). The fitted end's second control point is turned onto that direction, so both runs' sections at the joint lie in one plane. One point moves: 2.69e-5 mm over a leg of 0.152 mm, or 3.53e-5 mm over 0.178 mm, according to the case. Without the turn the three calls fail in `blend_loop`. The body's edge is not changed. The spine places the stations and nothing else: the ball is held by its supports, so the surface is the same.
+
+- *Where the faces say nothing more.* The direction is read from the normals only where both faces of the fitted edge are analytic: a fitted face's normal is only as good as its own fit, so it says no more than the fitted edge does. This is a rule on the kind of geometry, and it leaves two calls refused where main refuses them, at main's cost:
+  - The concave round first, then the front (two calls). The joint's faces there are nets. Joined, the net has 4139 and 3203 spans, the last 383 and 289 of them unproven near the vanishing end, so the calls were refused `blend_unbounded` at 46 to 140 times main's cost then.
+- *One trace, not two* (`plan_run_out`, `Trace::same_across_seams`). A blend whose rail leaves past its end face is planned twice, and the second plan traced each chain again with the same inputs. It now keeps the first plan's trace where every link traced from its middle on its own faces, as the plan across seams does (PF22-e). Where some link was started off its middle, the plan across seams kept nothing. It now keeps each link that starts where it did before: its middle, or the same later station once the earlier ones have been tried across seams. A neighbour face is asked only where a station does not trace on the link's own, so it is the same run, and no body changes.
+
+**An edge that runs on between two other faces** (`plan.rs` `end_at`, `geom.rs` `crossed`). With fitted joints read as smooth, `bend_ends` lost a blend main builds: the bar's rim, where the side turns into the round end (R 10) and the top bends down (R 30) at one vertex.
+- *The angles.* The spline past the vertex leaves 3.48e-4 rad off the rim. Its two faces' normals are along y and z exactly, so they cross along the rim: the edge does run on, and the joint was read rightly. The same body with a top of R 10 has an ellipse there, 3.5e-16 rad off.
+- *The refusal.* An end where the edge runs on smoothly (`AtSmooth`) is built only where PF939's gate takes it, and these ends are not among them.
+- *The rule.* Where only a fitted edge's faces say the edge runs on (its curve parts from the rim), the end is `AtSmooth` only where the edge it runs on into shares a face with it. Where it shares none, both supports end at the vertex and the blend ends on the faces there, as main does: on the free cap between planes, or cut by the two faces. An exact edge's joint is read as on main, so the ellipse and the ledges keep their ends. Sharing a face alone was too wide: it lost five ledge and stair ends `AtSmooth` builds (`ledge`, `pin_move_pm1_8c`).
+- *The cut's crossing.* Past such a fitted joint the blend touches both end faces' surfaces along the corner, so it crosses the line of their shared edge behind the vertex as well as past it, and `crossed` took the nearer. Where the shared edge runs on from the blend's only by the fit, only its side past the vertex is searched now.
+- *Checked* by `bend_ends` after PF939: every test there holds, the arc rims cut past the vertex at PF939's volumes, read off solidcore, with solidcore's counts (9, 21, 14).
+- *The other places that ask `runs_on`.* `into_the_part` refuses on it, but only with a proof that the blend runs past the side into the part. An unequal pair at a smooth joint is set back, not refused. The links, the run on past a side edge, the seam's vertex and the message of an unbuilt roll-on refuse nothing for it. `ends_past_bend` builds.
+- *Left.* A fitted edge is read only where it runs its curve's whole length to the bit, because the spine's turn needs that. One trimmed by 1e-14 is answered as on main. A line rim between two other faces is capped as on main, where solidcore runs on and cuts it (PF982).
+
+**What moved.** Three rows of `fillets_count.txt`, from `setback` (`NotPlanar`; `End(RunsOut)` before "PF901 group 8 as built") to built (Sampled), none worse; none of `blend_replay`.
+
+The three built:
+
+| Row | Volume | Independent volume | Pin | Faces, edges, vertices | Pin's |
+|---|---|---|---|---|---|
+| `report-peg-front-round-then-concave-round-r2#3` | 9399.383265931 | 9399.3832659 | 9399.3832928 | 11, 26, 16 | 10, 22, 14 |
+| `report-fillet-edge-tangent-at-one-end-into-cylinder#3` | 9399.383265931 | 9399.3832659 | 9399.3832928 | 11, 26, 16 | 10, 22, 14 |
+| `report-peg-front-round-r1-5-then-concave-round-r3#3` | 9432.862229483 | 9432.8622295 | 9432.862095990 | 11, 26, 16 | 10, 22, 14 |
+
+The independent volume is a quadrature outside any kernel: the peg less the front round's cut, with the fill under the ball rolled along the arc summed in columns. It is steady to 3e-7 between 60 and 160 nodes a side. The pin's differences, 2.7e-5 and 1.3e-4, are not claimed as a fault of its body: its band is fitted, and its fit tolerance over the band's area was not ruled out.
+
+**The extra face.** The round down the end arc is two faces of one canal surface, cut at the section where the arc's edge hands over to the end arc's. The pin has one. At r 2 the two are 8.534 and 4.227 mm², and the smaller is about 1.6 mm wide and 2.4 to 2.8 mm across. At r 1.5 then r 3 they are 9.994 and 9.168 mm². So neither is a sliver. It is the roll-on's own design (`BL47b`): main builds scx's own peg the same way, with both edges rounded together or in turn, with the same counts and the same areas. The joining is a change to every roll-on, so it is a row of its own, PF842.
+
+**Cost** (`instructions:u`, release difftest, each case alone on one core, main 145098129 against the branch on it; all 980 cases of the fillets, blend_replay and booleans corpora).
+
+| Case | Main | Branch | Operation alone | solidcore's | Ratio |
+|---|---|---|---|---|---|
+| `report-peg-front-round-then-concave-round-r2` | 4.076G (refused) | 12.012G | 12.007G | 10.517G | 1.14 |
+| `report-fillet-edge-tangent-at-one-end-into-cylinder` | 4.099G (refused) | 12.009G | 12.004G | 11.397G | 1.05 |
+| `report-peg-front-round-r1-5-then-concave-round-r3` | 4.998G (refused) | 13.783G | 13.778G | 7.107G | 1.94 |
+| `report-peg-concave-round-then-front-round-r2` | 0.1696G (refused) | 0.1696G (refused) | | | |
+| `report-peg-concave-round-r3-then-front-round-r1-5` | 0.1571G (refused) | 0.1571G (refused) | | | |
+
+The operation alone is the case less 0.005G of loading. The reuse of traces took the last built row from 16.86G. It also saves 17% on the concave arc and front top edge together at r 7 (19.006G to 15.782G), 15% on two of the 5835 chamfers and 5% on four refused 18823 calls. No other case rises by more than 0.5%. The r 1.5 then r 3 row is over 1.5 times solidcore, so it has an entry in docs/13.
+
+**Sampled.** No new site and no new kind. Each of the three recorded bodies carries one `Owed::RibTangentEnd` (`rib_march.rs`, `from_tangent_end`). The same rounds on scx's own peg, whose end arc is exact, carry none since PF895. Proof owed: a bound of the rib against the cut over each whole step. Pin method: `tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs`), sampled. The smooth joint is read from the normals with the 1e-9 bound and is not sampled.
+
+**Tests.**
+- Ported: `fork_9bebf34_tangent_end_cases.rs`, its two front-first cases, as `rails_cross` `the_peg_s_front_edge_rounded_then_its_concave_arc_runs_on_down_the_first_round_s_end` (volumes, counts, both faces' areas, nothing owed, and moved copies).
+- Not ported yet: `wr603_trace_from_tangent_point.rs` (r 1 both) is refused, on main too (PF844). Not portable: `wr_594_rails_meet_at_one_end_point` drives an internal of the pin.
+- Added in `chain.rs`: `a_fitted_edge_runs_on_where_its_faces_do_and_never_over_a_corner` (a corner of 2e-9 rad and more stays a corner, with the same fit, both ways along the chain and turned), `only_the_fitted_end_of_a_spine_is_turned_and_by_the_fit_alone`, and `a_net_s_normal_makes_no_smooth_joint`.
+- `bend_ends` holds as on main, with every fitted joint read.
+- Added in the difftests: `the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc`, the three recorded bodies against the independent volumes.
+- `VARIANTS_KNOWN` gains the three rows' far copies (PF843). The turned, mirrored and scaled ones hold.
+
+None removed.
+
+**Solidcore bugs.** None.
+
+**Follow-up rows.**
+
+| Row | What is left |
+|---|---|
+| PF840 | Next, in a branch of its own: the concave round first, then the front (`trace_roll_on`, two calls), with one certificate at the vanishing end tried first, then solidcore's sampled fit. After it: the concave chamfer after the front one (`geom_run_out`); the drafted peg (`blend_mixed_rounds`) |
+| PF840d | Post-parity: the rail march of the r 1.5 then r 3 peg against solidcore's (docs/13) |
+| PF842 | Join a roll-on's piece to the next run where their size and supports are the same, so the canal surface is one face as in the pin: march the next run back past its start, as `past_end.rs` does. It touches the plan, the geometry and the insert of every `BL47b` roll-on |
+| PF843 | The three bodies 1e6 mm out: `blend_rib`, where the body in place builds. The peg's arc rounded alone holds there |
+| PF844 | The peg's concave arc rounded alone is refused at r 0.4, 0.5, 0.7, 0.9, 1.1 and 1.4, and built at 1, 1.2, 1.5 and more: a fitted edge's end stands 2.1e-5 to 3.3e-5 from its vertex where 2e-5 is allowed (`EdgeEndOffVertex`). The front at r 1 then the arc at r 1 (the pin's `wr603`) meets the same refusal, at 2.06e-5. The same on main |
 
 ## PF947 as built (2026-12-04)
 

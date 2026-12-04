@@ -1294,6 +1294,21 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
         row: "PF839",
     },
     relations::Known {
+        case: "report-fillet-edge-tangent-at-one-end-into-cylinder#3 far",
+        cause: "the rib from the tangent end is not found on the far copy (`blend_rib`) where the result in place builds: a case first built by PF840, whose first round ends in a fitted arc",
+        row: "PF843",
+    },
+    relations::Known {
+        case: "report-peg-front-round-r1-5-then-concave-round-r3#3 far",
+        cause: "the rib from the tangent end is not found on the far copy (`blend_rib`) where the result in place builds: a case first built by PF840, whose first round ends in a fitted arc",
+        row: "PF843",
+    },
+    relations::Known {
+        case: "report-peg-front-round-then-concave-round-r2#3 far",
+        cause: "the rib from the tangent end is not found on the far copy (`blend_rib`) where the result in place builds: a case first built by PF840, whose first round ends in a fitted arc",
+        row: "PF843",
+    },
+    relations::Known {
         case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
         cause: "the far result's volume estimate gives up (`StepControl`) on a cone face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
@@ -1503,6 +1518,48 @@ fn wide_fillets_corpus_transformed() {
     ));
     eprintln!("{report}");
     assert!(sweep.clean(), "{report}");
+}
+
+/// The peg's front top edge and its concave arc rounded one after the other, on the
+/// recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint (row
+/// PF840). The volumes are an independent quadrature's: the peg with its front rounded, and
+/// the ball's fill beside the boss integrated in columns, outside scx.
+#[test]
+fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
+    let cs = calls();
+    for (case, truth) in [
+        (
+            "report-peg-front-round-then-concave-round-r2",
+            9_399.383_265_9,
+        ),
+        (
+            "report-fillet-edge-tangent-at-one-end-into-cylinder",
+            9_399.383_265_9,
+        ),
+        (
+            "report-peg-front-round-r1-5-then-concave-round-r3",
+            9_432.862_229_5,
+        ),
+    ] {
+        let c = cs.iter().find(|c| c.case == case && c.index == 3).unwrap();
+        let o = open(&c.record).unwrap();
+        let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(BUDGET);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+            .unwrap()
+            .done
+            .body;
+        let v = scx_volume(&b).unwrap();
+        assert!((v - truth).abs() < 1.0e-5, "{case}: {v}");
+        assert_eq!(
+            (b.faces().len(), b.edges().len(), b.vertices().count()),
+            (11, 26, 16),
+            "{case}"
+        );
+    }
 }
 
 #[test]
