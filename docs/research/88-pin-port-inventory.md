@@ -13828,9 +13828,9 @@ User instructions of the shell alone, one pinned core, least of 3 or more, relea
 
 | row | pin PR | what is missing |
 |---|---|---|
-| PF770 | #24797 | With the hole 45 from the side, the chamfer of its rim, before any shell: `Trace Folds`. With it 40 from the side the chamfer builds (779956.5119, the pin's to 7e-12; PF543 had refused it for a time, `RailOff`), and the shell is refused where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
+| PF770 | #24797 | The chamfer of the hole's rim builds at both places, to the pin's volumes ("PF770 as built"). The shell is still refused at both, where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
 | PF771 | #25032 | A dome split by a plane down to its base is refused in three of the four shells tried at each seam (and is 124π in the fourth), and so is a dome in two true half spheres. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
-| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines) |
+| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines), which is not what is missing here. Three things are: the two branches' march needs its own seeds at the node (written, unmerged), their certificate needs to allow for the gap between them (written, unmerged), and the smooth seam between two walls that continue each other was refused past it. The last waited for PF742, which is built now; whether its seam answers this one is not measured yet |
 | PF773 | #24407 | The normal of a NURBS patch at a side that closes to a pole. Shared by the ball's octant, the cylinder's NURBS dome and the tight corners. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` and `scx-offset` `surface.rs` |
 | PF774 | #25120 | The cavity's cut leaves a cylinder and a torus unresolved (size 5.3e-6) near the notch's corner. The pin puts the torus's chart elsewhere first (`torus_chart_in_use`) |
 
@@ -14556,6 +14556,77 @@ Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `ro
 **Sampled.** None new. Solidcore bugs: none.
 
 **Open.** Each cap stays a face of its own on its wall's plane (13 faces and 27 edges, where the pin, ending the round on the wall itself, has 11 and 25). The solid is the same. Row PF934 makes such a cap part of its wall.
+
+## PF770 as built (12-04): a branch cut at a field's rim ends on both surfaces
+
+**The fault.** A block with a rounded edge, a hole from above, and the hole's rim chamfered where it runs over the round (solidcore's #24797). With the hole 40 from the side scx built the chamfer. At 45 it refused it with `Trace Folds`. The edge the chamfer walks is the hole's cylinder met with the round, traced by `scx-ssi`'s field path. Where the branch leaves the field side's extent the last chord was cut by bisection, so the cut lay on the chord and not on the curve, off by up to the chord's sag. At 45 the cut falls just past a vertex. The edge is a C1 cubic with Bessel's slopes, and that error over the short span turned the slope at the vertex beside it. The blend read the bent span as a fold.
+
+**The fix** (`general/field.rs`, `Out::on_rim`). The chord's cut is the start of a Newton solve for the point where the net side meets the field side's rim line: the net's two parameters and the rim's one, against the two surfaces' gap. It is taken where the gap falls to rounding within 6 steps, the point lies in both extents and it is no further from the chord than the chord's sag. Otherwise the chord's cut stands, with the bound it had. The distance checks on a cut are unchanged, and no tolerance is.
+
+**A scrap at a vertex (`scx-boolean`, `faceface.rs`, `sections`).** With that fix alone two rows of the blend replay stopped building: `a_fin_top_round_past_the_fin_s_sides_...` and `a_fin_top_round_on_a_tube_with_its_seam_elsewhere_...`. Their round is made by two Booleans. In the second, a curve of the pair touches the fin's top at a corner of it, and the intersector cuts it twice there, 5e-7 apart. The scrap between the cuts starts and ends at one merged point. It was judged by samples, which lie on the rim or beside it as the cuts' last digits fall: on main it happened to read as running along the rim, and with the cuts moved by 1e-11 it read as `UndecidedSpan`. A piece from a merged point back to it that is proved to stay within that point's reach (`Curve::stays_within`) is now that point, and no section. An edge's span on a face already followed the rule (PF854, solidcore's `speck_on_vertex`).
+
+**Volumes.** The body is checked in full.
+
+| Hole from the side | scx | solidcore | Apart |
+|---|---|---|---|
+| 40 | 779956.5119018136 | 779956.511896150 | 7e-12 of it |
+| 45 | 778175.1446919853 | 778175.144677292 | 1.9e-11 of it |
+
+The body before the chamfer, at 40, is 784796.3427679868 in scx and 784796.3427679884 by Simpson's rule over the hole's section, worked out apart from both kernels. scx splits a chamfer's face where its rail changes support, so it has 13 faces, 33 edges and 21 vertices to solidcore's 11, 27 and 17.
+
+**Corpus rows** (main 536c5fb64 against the branch on it). No outcome and no count file moves in fillets, booleans, blend_replay (257 built, 5 differ, 23 refused, 10 unsupported) or offset_replay, and the fillets' outcome lines are the same to the last digit. Thirteen booleans rows move in work or in a last digit, none in its first eleven digits:
+
+| Row | Work before | Work after | Volume and area |
+|---|---|---|---|
+| `17167-cylinder-touching-a-torus-seam-r10#8` | 23450 | 23420 | same |
+| `17167-cylinder-touching-a-torus-seam-r2-5#8` | 23952 | 23922 | same |
+| `4879-cut-through-thickened-spline-revolve#6` | 21721 | 21703 | same |
+| `2992-join-disk-and-36-twisted-loft-blades#111` | 2612064 | 2610035 | V 3538232.809699817 to ...818, A 1432256.012279843 to ...855 |
+| `4092-loft-ribs-rounded-pad-union-panics#6` | 49564 | 49499 | same |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6` | 27636 | 27615 | same |
+| `report-round-branch-tube-under-flange-ledge#16` | 28422 | 28422 | A 24715.525784676 to ...675 |
+| `04/012-loft-ribs-joined-to-a-rounded-pad#6` | 45740 | 45708 | A 13275.842710015 to ...014 |
+| `06/006-external-m10-into-chamfer#6` | 218715 | 218736 | same |
+| `11/004-housing#6` | 79771 | 79642 | same |
+| `4683-cut-mirrored-loft-with-tilted-last-section#6` | 19445 | 19163 | V 6874211.178681293 to ...294, A 336887.358432399 to ...412 |
+| `1753-bowl-rim-cut-by-cylinder#6` | 48801 | 48801 | A 41018.252963018 to ...021 |
+| `20691-m1-thread-on-chamfered-1mm-boss#6` | 23798 | 23786 | same |
+
+`2891-twisted-sweep-cut-through-a-tube#6` builds as on main, 76714.586771811.
+
+**Cost.** At 45 the blend call is 218.1G instructions against solidcore's 6.64G, and at 40 it is 318.1G against 8.18G, as on main (docs/13). Half of the call at 45 is the proof that the two rails' pcurves lie on them (PF927).
+
+The corpora, each case alone (`instructions:u`, release, main 536c5fb64 against the branch): fillets 2386.5G to 2385.2G, booleans 5706.0G to 5706.3G, blend_replay 807.1G to 807.0G. No case is over 1.06 of main, and no refused one over 1.002. `t_slice` is 157.55G on main and 157.52G on the branch (least of 3).
+
+The touched crates' test binaries, one round each, so differences under about 0.2% are not told from noise:
+
+| Binary | Main | Branch | Ratio |
+|---|---|---|---|
+| `scx-ssi`, unit tests | 353.93G | 354.50G | 1.002, with three new tests |
+| `scx-ssi`, the twelve others | | | 0.999 to 1.000 |
+| `scx-boolean`, unit tests | 28.95G | 28.96G | 1.000 |
+| `scx-boolean`, `all` | 23940G | 24103G | 1.007 |
+| `scx-blend`, unit tests | 9.09G | 9.10G | 1.000 |
+| `scx-blend`, `all` | 5533G | 5568G | 1.006, with two new tests |
+| `scx-offset`, unit tests | 2.55G | 2.55G | 1.000 |
+| `scx-offset`, `all` | 4888G | 4888G | 1.000 |
+
+The 163G more in `scx-boolean`'s `all` is in `algebra::absorption` (846G to 1011G). Two of its cases were refused on main (`nurbs`) and now build and hold the law: 193 asserted and 18 unsupported before, 195 and 16 after, none failed.
+
+**Tests.**
+
+- `general/tests/field.rs`: a cut lies on both surfaces and on the rim line; so does one whose branch meets the rim at a shallow angle, and one that ends at a corner of the field.
+- `pf87_shells.rs`: `a_holes_rim_40_from_a_rounded_edges_side_is_chamfered` and its neighbour for 45, at solidcore's volumes and with the full check. They are in the slow tier.
+- `scx-blend/tests/fin_top_round.rs`: the two rounds above, with the volume they add by Simpson's rule and the full check. Both are refused with the rim's fix and without the scrap's.
+
+**Open.** Both shells of #24797 are still refused, where the chamfer's net is tested for tangency with its neighbours (`Tangency Unsupported Nurbs`). They stay in row PF770 with solidcore's numbers for a shell 2 inward, each of 22 faces, 56 edges and 36 vertices:
+
+| Hole from the side | Closed | Open at the bottom |
+|---|---|---|
+| 40 | 133626.834441022 | 119775.276529956 |
+| 45 | 133827.269335582 | 119975.711424516 |
+
+Sampled: none added. Solidcore bugs: none.
 
 
 ## PF524 as built (12-04): a pcurve's gap from its edge by composition
