@@ -1557,8 +1557,8 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 
 /// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
-/// join into a curve whose angle on a periodic face spans half a period or more, which
-/// neither the closed forms nor the fitter take). The pieces keep their pcurves then.
+/// join into a curve neither the closed forms nor the fitter take). The pieces keep their
+/// pcurves then.
 fn apply_join(
     m: &mut Imprint,
     v: VertexId,

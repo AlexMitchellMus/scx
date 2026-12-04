@@ -333,6 +333,22 @@ halved these.
 
 **Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
 
+### A round on a tube joint with its cylinders' own splits (PF898, 2026-12-04)
+
+User instructions of one blend, one thread, release, as the difference of 21 blends and 1 in one process.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20` | 0.64G | 1.43G, refused | 12.40G, built | 19.3 |
+
+**Where the time goes.** A profile of the whole call, with its checks and volume, is mostly interval arithmetic and the
+series of the round's net (`scx_surface::blend::net`): the net's interval proof is the cause.
+Taking the splits out is not seen in the profile. It has not been split by stage.
+
+**Ideas left:** none tried.
+
+**Follow-up:** no row yet. The measurements are in research 88, "PF898 step 1 as built".
+
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 
 Instructions of the operation alone, main 77e55c3ac against branch `pf936` merged with it. scx refused both before.
