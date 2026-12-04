@@ -22856,3 +22856,24 @@ Branch `area-nurbs-12`, on slice 11. Scope: row PF55 (#23969, a trim whose last 
   - #24203 refuses one cross curve that meets the sections at opposite ends. Here a family of one curve is refused already (`MIN_CURVES`, `PatchRefusal::Curves`).
   - #24482 reads the tangent of a cross curve that runs on past a G1 edge from the piece inside. Here a curve that runs past an outer curve of the other family is refused (`PatchRefusal::Overhang`, research 75's network refusals). Every strand runs from its first crossing to its last, with exact derivatives taken from inside it.
   - Both are parity gaps: the pin builds networks with a family of one curve, and with curves that overhang. Filling them is a change to `scx-make` (trim each strand to its outer crossings; a one-curve family's parameters as the pin's `network_params`). It is left for that crate, not this slice.
+
+## nurbs port slice 13 as built
+
+Branch `area-nurbs-13`, on slice 12. Scope: row PT900, the pin's `crv_common` conic constructions and `crv_basic::conic_data`.
+
+- `scx-nurbs` `conic.rs`:
+  - `conic_data` (`ConicData`) moves the end angle into `(start, start + 360]`, counting turns to `MAX_TURNS` (the pin's `CONIC_MAX_TURNS`). It gives the form's counts per `ConicDegree`.
+  - `NurbsCurve::quadratic_arc` (with the pin's `min_arcs` floor), `quartic_arc` and `quintic_arc` build the form in the pin's arithmetic order. `circular_arc` dispatches on `ConicDegree`.
+  - The quintic arc's ends are found by a private port of the pin's Newton closest point (`MODEL_TOL`, `ITER_LIMIT`, the span starting at the parameter, wrap on the closed circle), then cut by `trimmed`.
+  - `NurbsCurve::elliptical_arc` takes `EllipseAngle::{Circle, Polar}`. It builds the circle of the major radius and scales each control point towards the major axis. Each point is taken out of homogeneous form by the weight's reciprocal, as the pin's `to_euclid` does. Bit-for-bit order matters here: a far ellipse with a large minor-to-major ratio amplifies rounding by `minor / major`.
+  - `circle_weights` gives the weights of the unit circle's form. `DEFAULT_ANGLE_TOL` is the pin's 0.01.
+  - Errors are typed (`ConicError`). Each matches one pin `NL_*_ERR` number: `ZeroAxis` 17, `ParallelTangents` and `EmptySegment` 14, `NotConverged` 12, `Numerical` 11. `AngleNotFinite` and `TooManyTurns` take the place of the pin's invalid-input errors.
+- Deviations:
+  - The `ProofWork` meter of the pin's `_with_work` bodies has no counterpart (PF856).
+  - The ellipse's projection onto its unit major axis cannot be parallel, so the pin's `Input` there has no case.
+  - `elliptical_arc_tol` is the caller passing `EllipseAngle::Circle` and `DEFAULT_ANGLE_TOL` for a tolerance that is not positive (one signature).
+- Tests (`scx-nurbs` `tests/conic.rs`):
+  - Pin ports: `quadratic_quarter_circle`, `full_circles_close`, `partial_arcs_lie_on_circle`, `weights_of_half_circle`, `zero_axis_fails`, `parallel_tangents_defeat_the_quartic` (the pin's typed-input-failure test), `ellipse_points_satisfy_equation`, and `non_finite_and_far_end_angles_are_rejected` (the pin's non-finite test and the turn limit of its work test).
+  - `the_pins_goldens` covers 140 inline `nlib.crv_common` cases (SMLib's answers recorded at the pin): statuses, counts, homogeneous points and knots, all to 1e-9 relative, with block sums for the larger forms.
+- Ledger: 17 keys. 14 are ported. `invalid`, `slot` and `get` are not-needed. `crv_basic::conic_data` and its body had been mapped to `NurbsCurve` and are now ported.
+- Sampled: none. Solidcore bugs: none.
