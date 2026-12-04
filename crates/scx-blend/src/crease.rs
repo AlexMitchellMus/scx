@@ -57,6 +57,32 @@
 //! round would share an edge with a face that is not its own or at its ends (a pocket it
 //! opens, [`RollWhy::Blocked`]).
 //!
+//! **An end another round takes the rest of** (row `PF899`, pin #12342). A wall stands on a
+//! ledge, and the round of the ledge's edge is wide enough to pass under the wall: its rail
+//! runs out at the ledge's end ([`EndKind::RunsOut`]). Alone it is capped on the ledge's plane
+//! and leaves the wall's underside there, in the pin and here, with no crease trim. Beside a
+//! round that needs the trim it is capped on that plane only where no underside is left. That is
+//! proved, for straight circular rounds with axes square to the plane ([`covers`]). Let `r` be
+//! the round that runs out and `o` another that ends on the same end face from the other side,
+//! both rolling on one face `F`, and let `o`'s other face `H` meet the end face in an edge.
+//!
+//! - What `r`'s section has behind `H` is bounded by `F` from `o`'s corner point `K` to `r`'s
+//!   foot `P`, by `H` from `K` to the point `X` where it first meets `r`'s circle, and by the arc
+//!   from `X` to `P`. The circle is convex and that part is outside it, so it lies in the
+//!   triangle `K P X`.
+//! - The triangle lies in `o`'s wedge, between `F` and `H`: `P` is on the one ray from `K` and `X`
+//!   on the other (each checked), and a wedge is convex.
+//! - `o`'s circle touches both rays, so it parts its wedge in the part at the corner, which `o`
+//!   takes, and the rest. The triangle holds `K` and is connected, so where it stays clear of the
+//!   disc it lies in the part `o` takes. It stays clear where its three sides do: a disc inside
+//!   the triangle would touch the ray `K P` on that side.
+//! - The sides' distance from `o`'s axis is bounded below in interval arithmetic, and must be
+//!   more than `o`'s radius and the zone.
+//!
+//! Every round is taken away or the call is refused, so `o` is there whenever `r` is capped so;
+//! its cut is read for the proof, not taken from an earlier round, so the order of the asks
+//! does not matter.
+//!
 //! **Pieces.** A region that leaves more separate solids than the body had (a boss that
 //! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
 //!
@@ -248,6 +274,11 @@ struct Cut {
     /// along the end face's edge, so the region runs on past it and the faces it changes are
     /// checked after the Boolean ([`ran_past`]).
     cliff: Option<FaceId>,
+    /// The planar end face whose plane this is.
+    on: Option<FaceId>,
+    /// A cap where the rail runs out, another round proved to take what stands over it
+    /// ([`covered`]).
+    covered: bool,
 }
 
 /// What [`crease`] answers: the body, its changes, the made faces and fills (none).
@@ -962,7 +993,7 @@ fn end_cut(
             };
             mitre(r, o, v, at, tol)
         }
-        Some(CornerKind::End(EndKind::OnEndFace)) => {
+        Some(CornerKind::End(kind @ (EndKind::OnEndFace | EndKind::RunsOut))) => {
             // the face at v that is neither of the edge's
             let ours: Vec<FaceId> = body
                 .edge(r.edge)
@@ -979,6 +1010,9 @@ fn end_cut(
             let [g] = theirs.as_slice() else {
                 return Err(RollWhy::Corner { vertex: v });
             };
+            if kind == EndKind::RunsOut {
+                return covered(body, plan, rounds, r, (v, at), (&es, *g), flats, tol);
+            }
             let p = match body.face(*g).map(scx_brep::Face::surface) {
                 Some(Surface::Plane(p)) => Some(p),
                 _ => flats.get(*g),
@@ -1003,6 +1037,155 @@ fn end_cut(
         }
         Some(_) => Err(RollWhy::Corner { vertex: v }),
     }
+}
+
+/// The cap on the planar end face `g` of the round `r` whose rail runs out at `v`, where another
+/// round takes all that would stand over it (row `PF899`, module docs): a round that ends on
+/// `g` from the other side and is proved to [`cover`](covers) the part of `r`'s section past it.
+/// Refused ([`RollWhy::Corner`]) where no round is.
+#[allow(clippy::too_many_arguments)]
+fn covered(
+    body: &Brep,
+    plan: &Plan,
+    rounds: &[Round],
+    r: &Round,
+    (v, at): (VertexId, Point3),
+    (es, g): (&[EdgeId], FaceId),
+    flats: &Flats,
+    tol: f64,
+) -> Check<Cut> {
+    let refused = RollWhy::Corner { vertex: v };
+    let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface) else {
+        return Err(refused);
+    };
+    if r.turned.is_some() {
+        return Err(refused);
+    }
+    let n: Vec3 = p.frame().z().into();
+    let Ok(cut) = line_cap(plan, r, es, body, v, at, (g, n), tol) else {
+        return Err(refused);
+    };
+    let zone = body.resolution().zone().mm();
+    let by = |o: &Round| {
+        o.edge != r.edge
+            && o.turned.is_none()
+            && o.ends.into_iter().any(|w| {
+                // its own cut there, the same whichever round is cut first
+                plan.corner(w).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace))
+                    && end_cut(body, plan, rounds, o, w, flats, tol)
+                        .is_ok_and(|c| back_to_back(&cut, &c, zone) && covers(body, r, o, &c, zone))
+            })
+    };
+    if cut.on == Some(g) && rounds.iter().any(by) {
+        Ok(Cut {
+            covered: true,
+            ..cut
+        })
+    } else {
+        Err(refused)
+    }
+}
+
+/// Whether the two cuts lie on one planar end face, each keeping its own side of it.
+fn back_to_back(a: &Cut, b: &Cut, gap: f64) -> bool {
+    a.on.is_some()
+        && a.on == b.on
+        && a.normal == -b.normal
+        && (a.at - b.at).dot(a.normal).abs() <= gap * a.normal.length()
+}
+
+/// Whether the round `o`, cut on an end face by `c`, is proved to take all of the straight round
+/// `r`'s section in that plane that lies behind `o`'s edge (module docs, "An end another round
+/// takes the rest of").
+fn covers(body: &Brep, r: &Round, o: &Round, c: &Cut, zone: f64) -> bool {
+    let (Some((rc, rr)), Some((oc, or)), Some(g), Some(n)) =
+        (r.circle, o.circle, c.on, unit(c.normal))
+    else {
+        return false;
+    };
+    // both sections lie in the end face's plane
+    if [r, o]
+        .iter()
+        .any(|x| unit(x.dir).is_none_or(|d| d.cross(n).length() > 1e-12))
+    {
+        return false;
+    }
+    // one face under both, `o`'s other face meeting the end face in an edge at its vertex
+    // each face of `r` with its foot, and each face of `o` with its own and the other's
+    let [ra, rb] = r.faces;
+    let [oa, ob] = o.faces;
+    let [pa, pb] = r.feet;
+    let [qa, qb] = o.feet;
+    let pairs = [
+        (ra, pa, oa, qa, ob, qb),
+        (ra, pa, ob, qb, oa, qa),
+        (rb, pb, oa, qa, ob, qb),
+        (rb, pb, ob, qb, oa, qa),
+    ];
+    let Some((_, foot, _, own, behind, other)) = pairs.into_iter().find(|p| p.0 == p.2) else {
+        return false;
+    };
+    let meets = o.ends.into_iter().filter_map(|w| body.vertex(w)).any(|w| {
+        w.point() == c.at
+            && w.edges().any(|e| {
+                let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                on.contains(&g) && on.contains(&behind)
+            })
+    });
+    let (Some(along), Some(down), Some(ours)) = (unit(own), unit(other), unit(foot)) else {
+        return false;
+    };
+    if !meets || along.cross(ours).length() > 1e-12 || along.dot(ours) < 0.0 {
+        return false;
+    }
+    // from `o`'s corner point, in the plane of the end face
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let flat = |v: Vec3| {
+        let (v, n) = (iv(v), iv(n));
+        v - n * v.dot(n)
+    };
+    let corner = flat(r.start - c.at);
+    let (along, down) = (iv(along), iv(down));
+    let foot = corner + iv(foot);
+    // the corner lies between `r`'s own and `r`'s foot, and the foot on `o`'s side of it
+    let s = foot.dot(along);
+    let off = foot - along * s;
+    if corner.dot(along).hi > 0.0 || s.lo <= zone || off.dot(off).sqrt().hi > zone {
+        return false;
+    }
+    let foot = along * s;
+    // where `o`'s other face meets `r`'s circle first
+    let centre = corner + iv(rc);
+    let rr = Ivl::from(rr);
+    let half = centre.dot(down);
+    let root = half * half - (centre.dot(centre) - rr * rr);
+    if root.lo <= 0.0 {
+        return false;
+    }
+    let first = half - root.sqrt();
+    if first.lo <= 0.0 {
+        return false;
+    }
+    let cross = down * first;
+    let axis = iv(oc);
+    let zero = iv(Vec3::new(0.0, 0.0, 0.0));
+    let clear = Ivl::from(or) + Ivl::from(zone) + off.dot(off).sqrt();
+    [(zero, foot), (zero, cross), (foot, cross)]
+        .into_iter()
+        .all(|(a, b)| {
+            // the distance from the axis to the segment from a to b, from below
+            let (w, e) = (axis - a, b - a);
+            let ee = e.dot(e);
+            let t = w.dot(e) / ee;
+            let least = if t.hi <= 0.0 {
+                w.dot(w)
+            } else if t.lo >= 1.0 {
+                (axis - b).dot(axis - b)
+            } else {
+                w.dot(w) - t * t * ee
+            };
+            least.lo > (clear * clear).hi
+        })
 }
 
 /// The end face's plane (normal `n`) as the cap of the straight round `r` at `v`.
@@ -1060,6 +1243,8 @@ fn line_cap(
             normal: if s > 0.0 { n } else { -n },
             past: None,
             cliff,
+            on: Some(g),
+            covered: false,
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
@@ -1111,6 +1296,8 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         normal: d,
         past: Some(g),
         cliff: None,
+        on: None,
+        covered: false,
     })
 }
 
@@ -1274,6 +1461,8 @@ fn crease_end(
             normal: m,
             past: None,
             cliff: None,
+            on: None,
+            covered: false,
         });
     }
     None
@@ -1391,6 +1580,8 @@ fn turned_cap(
         normal: n,
         past: None,
         cliff: None,
+        on: None,
+        covered: false,
     })
 }
 
@@ -1643,6 +1834,8 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         normal: m,
         past: None,
         cliff: None,
+        on: None,
+        covered: false,
     })
 }
 
@@ -1671,8 +1864,9 @@ fn all_apart(
 }
 
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
-/// - the two are cut by one plane, each kept on its own side (the mitre where they meet), so
-///   they share a face there and nothing else; or
+/// - the two are cut by one plane, each kept on its own side (the mitre where they meet, or
+///   one planar end face both end on where one was capped by [`covered`]'s proof,
+///   [`back_to_back`]), so they share a face there and nothing else; or
 /// - a plane lies between them, with more than `gap` left. A region lies in the prism on its
 ///   section's triangle (the edge and its two feet, the round bulging towards the edge) cut
 ///   at both ends, run-ons past the body among them, so in the hull of that prism's six
@@ -1684,10 +1878,12 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     if r.turned.is_some() || o.turned.is_some() {
         return false;
     }
-    if rc
-        .iter()
-        .any(|a| oc.iter().any(|b| a.at == b.at && a.normal == -b.normal))
-    {
+    if rc.iter().any(|a| {
+        oc.iter().any(|b| {
+            (a.at == b.at && a.normal == -b.normal)
+                || ((a.covered || b.covered) && back_to_back(a, b, gap))
+        })
+    }) {
         return true;
     }
     let sides = |x: &Round, c: &[Cut; 2]| {
@@ -2094,6 +2290,8 @@ mod tests {
             normal: Vec3::new(n, 0.0, 0.0),
             past: None,
             cliff: None,
+            on: None,
+            covered: false,
         };
         let r = Round {
             chain: 0,
