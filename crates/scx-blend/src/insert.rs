@@ -2182,6 +2182,14 @@ fn blend_metered(
     // the corner Roll-over at a cusp (row PF22, pin #23442) or a ledge (row PF901, pin #10876):
     // a convex and a concave round the routed path refuses at their corner, built in two
     // passes, the convex round first; where it does not build, the refusal stands
+    // a cusp with an edge beyond, its end face split along a line through it: the splits of
+    // one surface taken out first and the asks blended on that body, as the pin's roll-over
+    // does (#23441); its answer stands
+    if let Some((edited, first)) =
+        crate::rollover::cusp::splits_out(body, &plan, asks, &routes, cx, budget)?
+    {
+        return on_edited(&edited, first, asks, opts, cx, budget);
+    }
     let mut corners =
         crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
     corners.extend(crate::rollover::ledge::ledges(

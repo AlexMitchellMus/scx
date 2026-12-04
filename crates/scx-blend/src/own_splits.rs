@@ -228,7 +228,7 @@ fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
 /// Puts `face` of `body` on the surface that covers it in `draft`: its edges' records first,
 /// then its pcurves written again. `None`, with the draft part changed, where an edge's curve
 /// stands off the surface by more than its reach.
-fn put(
+pub(crate) fn put(
     draft: &mut Draft,
     body: &Brep,
     face: FaceId,

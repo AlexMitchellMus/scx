@@ -29,6 +29,10 @@ use scx_brep::{Brep, Changes, EdgeId, FaceId, Origin, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
+use scx_surface::Surface;
 
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::plan::{Character, character};
@@ -70,10 +74,10 @@ pub(crate) fn cusps(
                 )
         });
         // a corner with an edge beyond the seam (the end face split along a line through the
-        // cusp, a boss's cylinder in two halves) is not rolled over: the pin takes such a
-        // split out first by its cover test (#23441, not ported), and without that the first
-        // pass leaves the convex round's end in an extra piece the second pass does not close.
-        // Refused before either pass, by the corner's topology alone.
+        // cusp, a boss's cylinder in two halves) is not rolled over: the first pass would
+        // leave the convex round's end in an extra piece the second pass does not close. Where
+        // the split is of one surface, [`splits_out`] took it out before (#23441); any other
+        // is refused before either pass, by the corner's topology alone.
         if !refused || corner.others().len() > 1 {
             continue;
         }
@@ -155,7 +159,7 @@ pub(crate) fn roll(
         Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),
     };
     let at = &first.done.body;
-    let ball = size.radius().map_or(0.0, scx_num::Length::mm);
+    let ball = size.radius().map_or(0.0, Length::mm);
     // what is left of each B2, where it is still concave
     let mut remnants = Vec::new();
     for e in at.edges() {
@@ -303,4 +307,122 @@ fn g1(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
         return false;
     };
     p.cross(q).length() <= scx_num::fmath::sin(PARALLEL_ANGLE_RAD)
+}
+
+/// The body with the splits of one surface taken out at each cusp with an edge beyond (pin
+/// #23441, `roll_over`'s `remove_splits_of_one_sweep`), and its changes; `None` where there is
+/// none. A cusp is a corner [`cusps`] would roll over but for its edges beyond the seam: the
+/// mixed rounds' ring holds, and an edge at the vertex that is not asked lies between two
+/// faces on one surface ([`scx_surface::same_surface`] over the two faces' boxes), the end
+/// face split along a line through the cusp. Each such pair is put on one face's surface and
+/// merged across that edge ([`scx_brep::Draft::merge_faces_across`]): the edge at the cusp
+/// goes and the pair's other edge stays as the merged face's seam, as the pin's merge keeps
+/// it. The cusp is then the corner of three edges the roll-over takes. Where a put or a merge
+/// is refused, or the draft does not finish, the body stays as given.
+///
+/// # Errors
+///
+/// A spent budget or a stop while the ring's faces are read.
+pub(crate) fn splits_out(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<(Brep, Changes)>, InsertError> {
+    let res = cx.doc.resolution();
+    let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut splits: Vec<(EdgeId, FaceId, FaceId)> = Vec::new();
+    for corner in plan.corners() {
+        let at = corner.vertex();
+        let refused = routes.iter().any(|(v, r)| {
+            *v == at
+                && matches!(
+                    r,
+                    CornerRoute::RailsCross { .. } | CornerRoute::Built(CornerEvent::Mixed)
+                )
+        });
+        if !refused || corner.others().len() < 2 {
+            continue;
+        }
+        let one = |e: &scx_brep::Edge<'_>| -> Option<(FaceId, FaceId)> {
+            let mut fins = e.fins().map(|f| f.face);
+            let (a, b) = (fins.next()?, fins.next()?);
+            let (fa, fb) = (body.face(a)?, body.face(b)?);
+            let over = fa.bounding_box()?.union(fb.bounding_box()?);
+            (fins.next().is_none()
+                && a != b
+                && scx_surface::same_surface(fa.surface(), fb.surface(), &over, res)
+                && same_side(fa.surface(), fb.surface()))
+            .then_some((a, b))
+        };
+        let Some(v) = body.vertex(at) else {
+            continue;
+        };
+        let here: Vec<(EdgeId, FaceId, FaceId)> = v
+            .edges()
+            .filter(|e| !picked.contains(&e.id()))
+            .filter_map(|e| one(&e).map(|(a, b)| (e.id(), a, b)))
+            .collect();
+        if here.is_empty()
+            || crate::corner::mixed_rounds(
+                body,
+                plan,
+                asks,
+                corner,
+                res.approx().mm(),
+                budget,
+                cx.stop,
+            )?
+            .is_none()
+        {
+            continue;
+        }
+        for x in here {
+            if !splits.iter().any(|s| s.0 == x.0) {
+                splits.push(x);
+            }
+        }
+    }
+    if splits.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = body.edit();
+    for &(e, a, b) in &splits {
+        // two splits of one pair: the first merge took the pair's faces
+        if draft.edge(e).is_none() || draft.face(a).is_none() || draft.face(b).is_none() {
+            continue;
+        }
+        let Some(onto) = body
+            .face(a)
+            .map(|f| (f.surface().clone(), Length::from_mm(0.0)))
+        else {
+            return Ok(None);
+        };
+        if crate::own_splits::put(&mut draft, body, b, &onto, cx).is_none()
+            || draft
+                .merge_faces_across(e, &BTreeSet::new(), cx.doc)
+                .is_err()
+        {
+            return Ok(None);
+        }
+    }
+    Ok(draft.finish(cx.doc).ok())
+}
+
+/// Whether two surfaces [`scx_surface::same_surface`] calls one have the same side out: that
+/// test reads no sense. A plane's normal, the other kinds' sense.
+fn same_side(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Plane(p), Surface::Plane(q)) => {
+            let n = |s: &scx_surface::Plane| Vec3::from(s.normal(Point2::new(0.0, 0.0)));
+            n(p).dot(n(q)) > 0.0
+        }
+        (Surface::Cylinder(p), Surface::Cylinder(q)) => p.sense() == q.sense(),
+        (Surface::Cone(p), Surface::Cone(q)) => p.sense() == q.sense(),
+        (Surface::Sphere(p), Surface::Sphere(q)) => p.sense() == q.sense(),
+        (Surface::Torus(p), Surface::Torus(q)) => p.sense() == q.sense(),
+        _ => a == b,
+    }
 }
