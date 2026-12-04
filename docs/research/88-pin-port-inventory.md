@@ -21153,6 +21153,10 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 - `rim_curves` works any closed form (not only a plane) as its exact NURBS image. The image's bound is the largest `Net::of` delta over its knot spans.
 - The route is unchanged: the rim step is still asked only where the certified intersection refuses, in sampled mode. Asking it first (slice 3's route B) was tried and dropped. It added the rim step's cost to every sampled general pair (`a_proved_answer_is_kept` went from 21 to 81 budget units). It also could not reach the crowned weld (3b), whose pair is a cylinder and a procedural surface: no side of a procedural surface is read as a curve yet.
 
+**Result changes.**
+- `scx-boolean` `ops_cases::a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube`: the crossfire cut, refused `ssi_pair` before, builds and removes the test's integral to 0.01.
+- Blend replay `tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93`: from `unsupported BL10 blend_corner End(RunsOut)` to `differs built_where_the_pin_refuses`, blessed (ruled 12-05). The pin refuses earlier, at its `RailLeavesFace` room check, which scx-blend lacks (PF1054). scx refused only because an SSI pair failed; the closed-form images now answer it. The built body passes the contract.
+
 **Tests.** `scx-ssi` `local::a_tube_tees_bead_feet_meet_along_their_quartic_at_any_accuracy` (new): the exact PF1035-A inputs, traced at accuracy zero (both modes) and at 0.01 (sampled). Each branch is within twice the accuracy of both walls. It fails on main at 0.01. No test removed. The crowned weld (`scx-weld corners::beads_wrap_round_outside_corners_at_any_angle`) stays ignored, its reason restated.
 
 **Ledger.** `find_boundary_start_points_under`: still partial (note updated).
