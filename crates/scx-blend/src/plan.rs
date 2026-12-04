@@ -1429,8 +1429,7 @@ fn into_the_part(
     let zone = body.resolution().zone().mm();
     let tolerance = |x: EdgeId| {
         body.edge(x)
-            .and_then(scx_brep::Edge::accuracy)
-            .map_or(zone, |r| r.acc.length().mm().max(zone))
+            .map_or(zone, |x| crate::chain::accuracy(body, x))
     };
     for (f, g) in [(f0, f1), (f1, f0)] {
         let Some(side) = crate::runout::side_chain(body, v, e, f).map_err(read_err)? else {
