@@ -41,17 +41,21 @@ fn side_towards(s: &Surface, uv: Point2, centre: Point3) -> Side {
 /// radius `r` outside both along the first, its spine `(R sin t, R sin t, R cos t)`, ends
 /// at `t = 0` with its ball's centre at `(0, 0, R + r)`: both offset cylinders of radius
 /// `R + r` meet there tangentially.
+///
+/// The cylinders' quarter-turn lines at the top, at the end for `turn = 0`, are turned by
+/// `turn` the way the feet go.
 struct Tee {
     big: f64,
     r: f64,
+    turn: f64,
 }
 
 impl Tee {
     fn cylinders(&self) -> [Surface; 2] {
         let o = Point3::ORIGIN;
         // the seam `u = 0` along `-z`, away from the round
-        let up = Vec3::new(0.0, 0.0, -1.0);
-        let along = |axis: Vec3| {
+        let along = |axis: Vec3, across: Vec3| {
+            let up = Vec3::new(0.0, 0.0, -cos(self.turn)) - across * sin(self.turn);
             Surface::Cylinder(
                 Cylinder::new(
                     Frame::new(o, axis, up).unwrap(),
@@ -62,8 +66,8 @@ impl Tee {
             )
         };
         [
-            along(Vec3::new(1.0, 0.0, 0.0)),
-            along(Vec3::new(0.0, 1.0, 0.0)),
+            along(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+            along(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
         ]
     }
 
@@ -146,7 +150,17 @@ impl Tee {
     }
 }
 
-const TEES: [Tee; 2] = [Tee { big: 5.0, r: 1.0 }, Tee { big: 2.0, r: 0.75 }];
+const fn tee(big: f64, r: f64, turn: f64) -> Tee {
+    Tee { big, r, turn }
+}
+
+/// The last two close across the cylinders' quarter-turn lines (row `PF791`).
+const TEES: [Tee; 4] = [
+    tee(5.0, 1.0, 0.0),
+    tee(2.0, 0.75, 0.0),
+    tee(5.0, 1.0, 4e-4),
+    tee(2.0, 0.75, 4e-5),
+];
 
 /// The tee's round closes from a certified knot short of the end to the tangent point: the
 /// piece's bound holds the offset points' distance at every sample of it, by the
@@ -165,7 +179,7 @@ fn closes_an_equal_tee_at_its_tangent_point() {
             let c = tee.centre(t0);
             let s = b.station_from(t0, tee.uv(&cyls, c)).unwrap();
             assert!(s.centre().distance(c) <= s.bound() + 1e-12);
-            let k = b.rail_knot(&s).unwrap();
+            let k = b.rail_knot(&s, Approach::Above).unwrap();
             let close = b.tangent_close(&k, 0.0, end, 1e-6).unwrap();
             assert_eq!(close.t(), [t0, 0.0]);
             assert!(close.gap() <= 1e-6, "{}", close.gap());
@@ -192,7 +206,7 @@ fn a_closed_net_reads_back_the_same() {
     let cyls = tee.cylinders();
     let t0 = 1e-3;
     let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
-    let k = b.rail_knot(&s).unwrap();
+    let k = b.rail_knot(&s, Approach::Above).unwrap();
     let close = b
         .tangent_close(&k, 0.0, tee.uv(&cyls, tee.centre(0.0)), 1e-6)
         .unwrap();
@@ -256,7 +270,7 @@ fn a_closed_net_ends_at_the_end_it_was_given() {
     let (t0, end) = (1e-3_f64, -1.743_152_798_421_049_5e-32_f64);
     assert_ne!((t0 + (end - t0)).to_bits(), end.to_bits());
     let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
-    let k = b.rail_knot(&s).unwrap();
+    let k = b.rail_knot(&s, Approach::Above).unwrap();
     let close = b
         .tangent_close(&k, end, tee.uv(&cyls, tee.centre(0.0)), 1e-6)
         .unwrap();
@@ -291,7 +305,7 @@ fn refuses_an_end_off_the_tangent_point() {
     let cyls = tee.cylinders();
     let t0 = 1e-3;
     let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
-    let k = b.rail_knot(&s).unwrap();
+    let k = b.rail_knot(&s, Approach::Above).unwrap();
     let wrong = tee.uv(&cyls, tee.centre(0.05));
     let err = b.tangent_close(&k, 0.0, wrong, 1e-6).unwrap_err();
     assert!(
@@ -342,7 +356,7 @@ fn a_wedge_closes_on_its_straight_rails() {
     .unwrap();
     let s = b.station_from(0.0, feet(0.0)).unwrap();
     assert!(s.centre().distance(c0) <= s.bound() + 1e-12);
-    let k = b.rail_knot(&s).unwrap();
+    let k = b.rail_knot(&s, Approach::Above).unwrap();
     let close = b.tangent_close(&k, 2.0, feet(2.0), 1e-9).unwrap();
     assert!(close.gap() <= 1e-12, "{}", close.gap());
     let [p, q] = feet(2.0);
@@ -383,7 +397,7 @@ fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
     assert!(open.backward().is_none());
     let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
     let close = b
-        .tangent_close(&b.rail_knot(&s).unwrap(), 0.0, end, 1e-6)
+        .tangent_close(&b.rail_knot(&s, Approach::Above).unwrap(), 0.0, end, 1e-6)
         .unwrap();
     let net = open.closed(&[close]).unwrap();
     assert!(net.bound().is_none());

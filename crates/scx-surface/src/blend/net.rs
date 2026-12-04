@@ -23,7 +23,9 @@
 //!
 //! 1. Krawczyk's test with the spine enclosed over `[a, b]` proves a box `X` of the feet's
 //!    parameters holding the station's root at every `t` of the span
-//!    (`super::station::over`).
+//!    (`super::station::over`). Each end's own feet are proved in the box that has no other
+//!    root, so the two ends' sections and the span's are of one branch, and two spans that
+//!    meet at an end follow one another.
 //! 2. The station's Taylor series about each `t` of the span, `x(t + s) = Σ x_k s^k`, is
 //!    enclosed order by order to `k = 4`: with every coefficient below `k` known and `x_k`
 //!    set to zero, the system's coefficient `k` is `c_k`, and `x_k = -J^-1 c_k` for `J` the
@@ -55,10 +57,8 @@
 //! support cut to the piece its stations lie on, so no span meets the line, `C0` at the
 //! joint, and the spans at the joint owing the spread of the sections across it.
 //!
-//! A spine's knot within the parameters a crossing is known to is no span's end, and lies
-//! inside the span at the joint. That span's certificate does not cover the knot: step 3's
-//! remainder takes `Q` as smooth there, and a jump of its derivatives is not in the bound
-//! (row `PF791`).
+//! A spine's knot is always a span's end, beside a joint too. Where one lies within the
+//! parameters a crossing is known to, the joint is at the knot (row `PF791`).
 //!
 //! # Fit modes (row BL26)
 //!
@@ -106,6 +106,7 @@ use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
+use super::breaks;
 use super::section::SectionMemo;
 use super::station::{self, Over, SizeAt};
 use super::{Blend, NetJoint, Section, SectionError, Station, StationError, TangentClose};
@@ -458,6 +459,8 @@ type Hom<T> = [T; 4];
 struct Enclosed {
     /// The origin the points are about.
     origin: Vec3,
+    /// The box the feet's parameters were proved in, with the arcs about them.
+    root: [Ivl; 4],
     q: Vec<Hom<Ivl>>,
     dq: Vec<Hom<Ivl>>,
     /// The points' Taylor coefficients from the fourth up (`FOURTH..KNOT_ORDER`), which bound a
@@ -801,17 +804,18 @@ fn station_solved(
 /// The feet's parameters' Taylor coefficients `x_0 .. x_K` about each `t` of `ts`, per
 /// unknown (`u1, v1, u2, v2`), enclosed (module docs, step 2): the rail's certificate reads
 /// the same series the net's does (row BL6). Only the first `order` are worked; from there
-/// on each coefficient is the whole line.
+/// on each coefficient is the whole line. `side` as in [`station::spine_over`].
 pub(super) fn feet_coefficients(
     blend: &Blend,
     ts: Ivl,
     home: [f64; 4],
     ov: &Over,
+    side: Approach,
     order: usize,
 ) -> Option<[[Ivl; K]; 4]> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, Approach::Above);
+    let spine = spine_series(blend.spine(), ts, side);
     feet_series(blend, homes, &spine, ov, order)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
@@ -947,16 +951,6 @@ struct Side {
     exact: Option<Enclosed>,
 }
 
-/// Whether `t` is a knot of a NURBS `spine` strictly inside its domain: the two sides' series
-/// are then of two polynomials.
-fn at_inner_knot(spine: &Curve, t: f64) -> bool {
-    let Curve::Nurbs(n) = spine else {
-        return false;
-    };
-    let (low, high) = n.knot_vector().ends();
-    low < t && t < high && n.knots().binary_search_by(|k| k.total_cmp(&t)).is_ok()
-}
-
 fn station_x(s: &Station) -> [f64; 4] {
     let [p, q] = s.uv();
     [p.x, p.y, q.x, q.y]
@@ -994,6 +988,7 @@ fn knot(
         }
         let e = Enclosed {
             origin,
+            root: ov.root,
             q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
             dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
             high: c
@@ -1005,7 +1000,7 @@ fn knot(
         Some((e.q.iter().map(world).collect(), Side { dq, exact: Some(e) }))
     };
     if let Some((q, after)) = side(Approach::Above) {
-        if !at_inner_knot(blend.spine(), t) {
+        if !breaks::at_spine_knot(blend.spine(), t) {
             return Ok(Knot {
                 t,
                 x,
@@ -1194,6 +1189,13 @@ fn certify(
     let (Some(ea), Some(eb)) = (&a.after.exact, &b.below().exact) else {
         return Cert::Failed(Undecided::Break);
     };
+    // a build's spans end at every knot of the spine; a net read back may not have
+    if breaks::spine_knots(blend.spine(), a.t, b.t)
+        .next()
+        .is_some()
+    {
+        return Cert::Failed(Undecided::Break);
+    }
     if !coefs_valid(stored) {
         return Cert::Over(f64::INFINITY);
     }
@@ -1211,6 +1213,17 @@ fn certify(
             Cert::Over(f64::INFINITY)
         };
     };
+    // the ends' sections are the span's: each end's feet in the box where the span's have one
+    // root
+    let homes = breaks::homes(blend, x);
+    let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
+        let one = [Ivl::from(1.0); 4];
+        breaks::carried(homes, breaks::homes(blend, at), e.root, one)
+            .is_some_and(|(root, _)| breaks::within(root, ov.region))
+    });
+    if !on_branch {
+        return Cert::Over(f64::INFINITY);
+    }
     let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
         return Cert::Over(f64::INFINITY);
     };
@@ -1693,19 +1706,7 @@ impl Blend {
         };
         let mut done: Vec<Laid> = Vec::new();
         for (k, (b, run)) in regions.iter().enumerate() {
-            // a spine knot within a run end's joint (its crossing found within the joint's
-            // parameter range of the end) bounds no span of its own: the span from the end
-            // to it would be narrower than the crossing is known (research 80, `SE1h`). So
-            // at a joint inside the blend as at one on its ends: a spine whose knot is the
-            // support's (a section carried along an extrusion, PF543) is crossed there
-            let within_end = |t: f64| at.beside(k).any(|j| j.ts.lo <= t && t <= j.ts.hi);
-            let mut ts = cuts(b.spine(), *run);
-            let n_ts = ts.len();
-            let mut i = 0;
-            ts.retain(|&t| {
-                i += 1;
-                i == 1 || i == n_ts || !within_end(t)
-            });
+            let ts = cuts(b.spine(), *run);
             let mut knots = ts
                 .iter()
                 .map(|&t| knot(b, layout, t, &mut memo, how))
@@ -1972,19 +1973,27 @@ fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
     if ok { Ok(()) } else { Err(NetError::Refused) }
 }
 
-/// The first span ends: the run's ends and a NURBS spine's knots inside it.
+/// The first span ends: the run's ends, a NURBS spine's knots inside it and the spine's own
+/// ends where the run goes on past them.
+///
+/// The end piece's polynomial is the spine past its domain, so no proof needs the last two.
+/// They are where the round leaves its own edge and other faces start to trim it, and what
+/// reads the net halves its spans: a whole span from end to end would put the trimmed ends in
+/// every halving of the plain middle.
 fn cuts(spine: &Curve, along: Extent1d) -> Vec<f64> {
     let (t0, t1) = (along.min(), along.max());
-    let mut out = vec![t0];
-    if let Curve::Nurbs(n) = spine {
-        let mut last = t0;
-        for &k in n.knots() {
-            if k > last && k < t1 {
-                out.push(k);
-                last = k;
-            }
+    let own = match spine {
+        Curve::Nurbs(n) => {
+            let d = n.knot_vector().domain();
+            [d.min(), d.max()].map(|t| Some(t).filter(|&t| t0 < t && t < t1))
         }
-    }
+        _ => [None; 2],
+    };
+    let [first, last] = own;
+    let mut out = vec![t0];
+    out.extend(first);
+    out.extend(breaks::spine_knots(spine, t0, t1));
+    out.extend(last);
     out.push(t1);
     out
 }
