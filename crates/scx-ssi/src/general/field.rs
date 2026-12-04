@@ -135,7 +135,6 @@ use scx_algo::bernstein::Bounded;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
-use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -1145,17 +1144,14 @@ impl Out<'_> {
 }
 
 /// Whether `p` lies past the apex of the cone `fs`, on its other nappe's side, by more than
-/// `bar`. Never for another surface.
+/// `bar`. Never for another surface. A cone reversed along its frame runs against the
+/// frame's z, and one of negative slope down from its apex.
 fn past_apex(fs: &Surface, p: Point3, bar: f64) -> bool {
     let Surface::Cone(c) = fs else {
         return false;
     };
-    let h = (p - c.pole().point).dot(c.frame().z().as_vec());
-    match fs.domain().v {
-        ParamDomain::AtLeast { .. } => h < -bar,
-        ParamDomain::AtMost { .. } => h > bar,
-        _ => false,
-    }
+    let h = (p - c.pole().point).dot(c.frame().z().as_vec()) * c.sense().sign();
+    h * c.slope().signum() < -bar
 }
 
 fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
