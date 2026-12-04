@@ -97,7 +97,7 @@ use scx_surface::{
     curve_curve_gap, pcurve_of, spline_pcurve,
 };
 
-use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
 use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, corner_fill};
 use crate::geom::chain_faces;
@@ -4784,10 +4784,31 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval: a line, or
+    /// on a cylinder the cap's plane cuts square to its axis (the round's edge one of its
+    /// rulings), the arc the plane cuts. Where the plane cuts a curved support otherwise no
+    /// spoke is built: the line is off the support, and its pcurve there refuses it.
+    fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
+        let bad = InsertError::Rib { vertex: cap.vertex };
+        let support = self.draft.face(s.face).map(|f| &f.record().surface);
+        if let (SpokeKind::Lean, Some(Surface::Cylinder(c)), Surface::Plane(p)) =
+            (s.kind, support, &cap.plane)
+        {
+            let axis = Vec3::from(c.frame().z());
+            if axis.cross(Vec3::from(p.frame().z())).length() <= corner::FLUSH {
+                let o = c.frame().origin();
+                let centre = o + axis * (cap.point - o).dot(axis);
+                return corner::arc(centre, axis, c.radius().mm(), at, cap.point).map_err(|_| bad);
+            }
+        }
+        let line = Line::through(at, cap.point).map_err(|_| bad.clone())?;
+        Ok((Curve::Line(line), Extent1d::new(0.0, 1.0).ok_or(bad)?))
+    }
+
     /// Adds `cap`'s face on its rib `rib` (over `over`) and its two spokes (row `BL10`): each
-    /// spoke a line from its rail's end to the vertex, put in the gap its support leaves, or
-    /// where the support's next edge runs through the rail's end, that edge cut back to it
-    /// and the spoke put in the gap its other face leaves. The spokes go to `edges` and the
+    /// spoke ([`Self::spoke`]) from its rail's end to the vertex, put in the gap its support
+    /// leaves, or where the support's next edge runs through the rail's end, that edge cut
+    /// back to it and the spoke put in the gap its other face leaves. The spokes go to `edges` and the
     /// faces they enter to `faces`.
     fn add_cap(
         &mut self,
@@ -4875,8 +4896,7 @@ impl Insert<'_> {
                 .find(|n| n.id == p)
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
-            let line = Curve::Line(Line::through(at, cap.point).map_err(|_| bad.clone())?);
-            let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+            let (line, unit) = self.spoke(cap, s, at)?;
             let id = self.draft.add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
                     curve: line.clone(),

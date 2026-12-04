@@ -1755,7 +1755,7 @@ impl Spoke {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SpokeKind {
     /// The edge leans away from the round: the spoke is a new line on the support from the
-    /// foot to the vertex.
+    /// foot to the vertex (on a cylinder along the round, its arc in the cap's plane).
     Lean,
     /// The edge is a line from the vertex through the foot and on past it: it is split at
     /// the foot, and its piece to the vertex is the spoke, between the cap and its other
@@ -1808,9 +1808,10 @@ pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Ca
     cap_by(body, plan, v, e, Next::One)
 }
 
-/// The largest sine between a cap's normal and a flush face's ([`runout_cap`]): a
+/// The largest sine between a cap's normal and a flush face's ([`runout_cap`]), or the axis
+/// of a cylinder it cuts square: a
 /// comparison to rounding of directions read from exact data, not a tolerance.
-const FLUSH: f64 = 1e-9;
+pub(crate) const FLUSH: f64 = 1e-9;
 
 /// The cap of a run-out end at `v` that no end face of two other edges cuts
 /// ([`crate::runout::plain_end_face`]):
@@ -4228,7 +4229,7 @@ fn sphere_on(centre: Point3, r: f64, dirs: &[Vec3]) -> Result<Surface, CornerErr
 
 /// The circle about `axis` through `centre` from `p` to `q` (both at `radius`), the short way
 /// round (under a half turn), and its arc.
-fn arc(
+pub(crate) fn arc(
     centre: Point3,
     axis: Vec3,
     radius: f64,
