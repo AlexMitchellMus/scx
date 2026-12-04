@@ -28,12 +28,14 @@ use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_testkit::relations::{Map, moved};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -460,31 +462,56 @@ fn every_lean_size_and_side() {
     }
 }
 
-/// The side leaning in instead: the upright's corner edge meets the blend within both rails,
-/// and the chamfer also takes the tetrahedron past the upright's end plane, in front of its
-/// back. On either side of an upright side the body goes from one shape to the other.
+/// The side leaning in instead: the upright's corner edge meets the blend within both rails.
+/// Leaning in by 0.25, neither side edge lies along the other's wall, and the chamfer ends on
+/// the upright's end plane alone, the wall squarer to it (row PF922). It takes what stands
+/// between the planes `x = 10` and `x = 14`: parallel planes cut the prism along the edge in
+/// equal sections, so its own section's area by the edge's length between them.
+///
+/// Leaning in by 0.02 or 1e-3, the side runs on to the upright's back within 10 degrees, which
+/// is no cliff, and the chamfer also takes the tetrahedron past the end plane, in front of that
+/// back. The pin ends those on the end plane too (row PF963).
+///
+/// A body and its mirror images get the same solid, where the pin's differ
+/// (`bug:blend-end-wall-by-order-round-the-vertex`).
 #[test]
 fn either_side_of_an_upright_side() {
     let at = At::world();
     let drop = 4.0;
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let flip = |n| Affine::reflection(o, n).unwrap();
+    let map = |name, affine| Map {
+        name,
+        affine,
+        scale: 1.0,
+    };
+    let maps = [
+        Map::IDENTITY,
+        map("mirrored in x", flip(Vec3::new(1.0, 0.0, 0.0))),
+        map("mirrored in y", flip(Vec3::new(0.0, 1.0, 0.0))),
+    ];
     for lean in [0.25, 0.02, 1e-3] {
         for s in [lean, -lean] {
             let b = at.body([s, 0.25], drop);
             let e = at.edge(&b, [s, 0.25], drop, 1, 1.0);
+            let one_wall = s < -0.2;
             for d in [0.5, 1.0, 2.0] {
-                let what = format!("lean {s} size {d}");
-                let out = blended(&b, &[e], d, false).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                let past = if s < 0.0 {
+                let past = if s < 0.0 && !one_wall {
                     at.beyond(s, drop, d, 0)
                 } else {
                     0.0
                 };
-                assert_solid(
-                    &out,
-                    vol(&b) - at.section(s, drop, d, false) * at.length(s, drop) - past,
-                    &what,
-                );
-                assert_eq!(counts(&out), [13, 30, 19], "{what}");
+                let want = vol(&b) - at.section(s, drop, d, false) * at.length(s, drop) - past;
+                for m in &maps {
+                    let what = format!("lean {s} size {d} {}", m.name);
+                    let b = moved(&b, m).unwrap();
+                    let out =
+                        blended(&b, &[e], d, false).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_solid(&out, want, &what);
+                    // on one wall, a cap of its own on that wall's plane (row PF934)
+                    let faces = if one_wall { [14, 31, 19] } else { [13, 30, 19] };
+                    assert_eq!(counts(&out), faces, "{what}");
+                }
             }
         }
     }

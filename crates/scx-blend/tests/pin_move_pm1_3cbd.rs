@@ -226,7 +226,28 @@ fn crossing_fit() -> f64 {
 /// a valid solid at the closed form's volume (all four, two neighbours in either order, two
 /// opposite edges; opposite edges never cross, so also at 2).
 #[test]
-fn rounds_on_a_sphere_trimmed_blocks_top_edges_that_do_not_cross_meet_the_closed_form() {
+fn rounds_on_a_sphere_trimmed_blocks_all_four_top_edges_meet_the_closed_form() {
+    top_edges_below_the_crossing(0);
+}
+
+#[test]
+fn rounds_on_a_sphere_trimmed_blocks_top_edges_0_and_3_meet_the_closed_form() {
+    top_edges_below_the_crossing(1);
+}
+
+#[test]
+fn rounds_on_a_sphere_trimmed_blocks_top_edges_3_and_0_meet_the_closed_form() {
+    top_edges_below_the_crossing(2);
+}
+
+#[test]
+fn rounds_on_a_sphere_trimmed_blocks_top_edges_0_and_1_meet_the_closed_form() {
+    top_edges_below_the_crossing(3);
+}
+
+/// Case `which` of the four above (a test each since TB7; one test before), with the same setup
+/// checks: the crossing fit, and the block's volume before and after.
+fn top_edges_below_the_crossing(which: usize) {
     let fit = crossing_fit();
     assert!((fit - 1.850).abs() < 1e-3, "{fit}");
     let all = [true; 4];
@@ -251,24 +272,23 @@ fn rounds_on_a_sphere_trimmed_blocks_top_edges_that_do_not_cross_meet_the_closed
             &[1.0, fit - 0.01, fit + 0.01, 2.0],
         ),
     ];
-    for (edges, rounded, radii) in cases {
-        for &r in radii {
-            let case = format!("{edges:?} round {r}");
-            let b = blended(
-                &case,
-                &part,
-                edges.clone(),
-                &Size::Radius(mm(r)),
-                Section::Circle,
-            );
-            assert_eq!(class(&b), Class::Solid, "{case}");
-            let want = mitred_sphere_block_volume(r, rounded);
-            assert!(
-                rel(vol(&b), want) < 1e-9,
-                "{case}: {} against {want}",
-                vol(&b)
-            );
-        }
+    let (edges, rounded, radii) = cases.into_iter().nth(which).unwrap();
+    for &r in radii {
+        let case = format!("{edges:?} round {r}");
+        let b = blended(
+            &case,
+            &part,
+            edges.clone(),
+            &Size::Radius(mm(r)),
+            Section::Circle,
+        );
+        assert_eq!(class(&b), Class::Solid, "{case}");
+        let want = mitred_sphere_block_volume(r, rounded);
+        assert!(
+            rel(vol(&b), want) < 1e-9,
+            "{case}: {} against {want}",
+            vol(&b)
+        );
     }
 }
 
