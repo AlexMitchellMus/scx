@@ -22836,6 +22836,40 @@ Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spli
 
 **Sampled.** `Owed::FilletRibs` (121): the ribs are classified from samples (pin method `solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v`). **Solidcore bugs.** None.
 
+## ssi PF1053 as built (2026-12-04): a found pair cut no smaller than a leaf of the pin's cache
+
+**What.** `Candidates::leave_found` (the rule of the pin's `find_interior_curves_from_node_pairs`
+for pairs near a curve already found) cut every met pair until both pieces were flat or no
+larger than the resolution. Two weld bead toes lying on one cylinder within 0.0055–0.0135 of
+each other along a strip (the PF1035 cause B union, `pf1035_branch_beads_leg_22_unite`) have
+pieces that are met but not flat down to the resolution there, so the strip was cut into
+millions of floor-size pairs: over 5.9M pairs looked at in seven minutes, and the union did not
+finish in twenty. The pin never cuts below the leaves of its surface cache
+(`SurfaceCache::test_against_tolerances`, `surface_cache/p2.rs`): a side under 1/1000 of the
+cache domain's (`min_side_length_ratio_uv`) is not split; the other side is split instead
+when it is over 1/100 of the domain's, else the node is a leaf. `split_longer` now keeps that
+rule over the extents the candidate pairs are over (`LEAF_SIDE`, `LEAF_OTHER`, named for the
+pin's constants), and a met pair neither of whose pieces can be cut is dropped, as one at the
+resolution was before.
+
+**Mapping.** `surface_cache::p2::SurfaceCache::test_against_tolerances` (core area): its last
+rule, the smallest side of a leaf, ported into `Candidates::split_longer`, as `is_flat` ported
+its `cache_tolerances` (no ledger state moved: the key is the core area's).
+
+**Results.** The bead union now ends in about 4 s with the survey's own refusal of the strip:
+`Unsupported(SsiPair { .. cause: Unresolved { size: 0.0100 } })` from the search of the rest of
+the pairs (`rim_curves` step 3, the survey), where the pin would run its local solve from the
+middle of each leaf pair away from what is found and trace what it finds (the unported part of
+`find_interior_curves_from_node_pairs`, ledger partial). That search is the next step for the
+union to answer.
+
+**Tests.** Added `a_piece_is_cut_no_smaller_than_a_leaf_of_the_pin`: a trough `z = 1000 y^2`
+over a floor, all of it near what is found, is still bent at a thousandth of its sides; its
+pieces now stop at 0.0017 (side 2), where without the rule they went down to 6e-5 with 3.2
+times the work (146k units against 473k). None removed.
+
+**Sampled.** No new site: the leaf rule is a rule of effort inside `leave_found`, whose answer
+is already sampled (`Owed::BoundaryCurve` on the rim curve answer).
 ## blend-removal port slice 3 as built (2026-12-04): fillet removal rows mapped, rings beside NURBS faces
 
 Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, and the ring removal's NURBS sides. The pin's `RingFilletRemoval` takes any tangent face beside a ring fillet: it grows a B-spline side past its domain (`find_side_edge_extension`, `expand_relative(2.0)`), intersects the two sides and installs the closed meet. scx `delete` ring refused a NURBS side as `DeleteUnsupported::Surface`.
