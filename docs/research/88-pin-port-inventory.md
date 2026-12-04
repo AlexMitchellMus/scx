@@ -18322,3 +18322,43 @@ Every corpus was blessed (blend, booleans, cadir, defeature, fillets, offset, sk
 **Open.** A wall across the floor spoke that is not flush with the square cap (the pin's triangular opening, `post_foot_blends_at_a_triangular_opening`): the pin closes the second round on that wall's plane, not square to the edge. scx keeps its square cap (no wall), as before; not in any corpus.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## PF1005 as built (12-04): no G1 drop in the pin; Gⁿ corners it never sets back are refused up front
+
+**Cause.** PF911 left five kinds of Gⁿ corner on `setback_fill_g2` (scx-make's `n_sided_curvature`, recorded `G2Unproven`) and named the first a G1 drop (`graph_g1_curved`). Read against the pin, there is no drop for a Gⁿ round. The pin's `classify_setback` (solidcore-blend `blend_corner/setback.rs`) builds a Setback only when every round is circular or one Gⁿ kind (`BlendCurve`) of constant radius; beside a natural quadric it takes all-circular rounds only (smlib#85), so a Gⁿ round beside a curved face gives no Setback, and `fill_hole_with` refuses order 2 at any curved face as well. `graph_g1_curved` serves circular rounds. A circle among Gⁿ rounds gives none unless a setback is asked (then order 1, G1); a law gives none; only N×N corners (three or more rounds, every edge blended) are classified. A sharp edge at the vertex (a turn or a join) is not a Setback corner: the pin mitres or meets it.
+
+**Pin probe** (`blend_ordered`, `Blend::Curvature`, `Corners::Filled`, pin 08ddd4cd09):
+
+| Case | Pin | scx main | scx branch |
+|---|---|---|---|
+| half-cylinder block, G2 r 2 at the curved corner | refused (NotFound) | the old fill, failing `setback_fill_hole` | refused `BelowG2` before any work |
+| the same, setback 3 asked | refused (Unsupported) | the same | the same |
+| the same, circular r 2 | built 8/14/8, 1517.813874931 | built | unchanged |
+| block, two top edges G2 r 1, 1 (a turn) | built by mitre 8/17/11, 995.802875202 | the G2 fill 12/28/18, 995.215743442 | unchanged (Open) |
+| the turn, r 1, 2 | refused (pin failure, `CalcFilletIntSideFace`) | built 986.239680760 | unchanged (Open) |
+| the turn, setback asked | refused (corner not set back) | built 993.6667 | unchanged (Open) |
+| split top edge, G2 r 1, 1 (a join) | built 7/16/11, 997.853981634 | built 9/20/13, 997.853981634 | unchanged |
+| the join, G2 r 1, 2 | refused (TooLarge, fits 1) | refused (Overflow `NoCrossing`) | unchanged |
+| the join, circular r 1, 2 | refused (TooLarge, fits 1) | built 13/31/20 | unchanged |
+| block corner G2 r 1, 2, 3 | built 15/36/23, 973.120296956 | 973.120296956 (order-2 fill) | unchanged |
+| block corner G2, G2, G3 | not probed; order 2 by `classify_setback` (below) | 963.553492633 on the old G2 fill | the order-2 fill |
+| block corner circle, G2, G2 | refused (no setback asked) | built 963.031497987 | refused `UnlikeSections` |
+
+The G2, G2, G3 row: the pin's `BlendCurve` holds every Gⁿ section, so its one-kind test passes and it takes order 2; scx's `smooth_rounds` now asks the same (any `Section::Smooth`, PF911 asked the first ask's exact section).
+
+**Built.**
+
+- `corner::smooth_rounds` asks every round for a Gⁿ section of any order (the pin's one kind), so unlike Gⁿ orders take the order-2 fill.
+- `fill::corner_fill`: a Gⁿ corner that is not `smooth_planar` meets `gn_refusal` first, in the pin's order: at an N×N corner a round with no one radius is `Hole(NotCircle)`, a circular round among Gⁿ ones is the new `FillError::UnlikeSections`; then a curved face at the corner is `BelowG2` (reworded: the pin sets back only circular rounds beside curved faces). Both are `ErrorKind::Unsupported`, decided by topology before any work. `insert` maps them to `ViaSetback`, so the count rows keep their rank.
+- What still reaches `setback_fill_g2` (now private): turns and joins of Gⁿ rounds, the only Gⁿ corners PF911's order-2 fill does not take. One implementation per behaviour holds: the order-2 fill for N×N corners, `setback_fill_g2` for turns and joins.
+- Removed: `ContinuityDemand` (`BlendOptions::continuity`; its `AcceptG1Fill` never built, as the hole needs planes), `FillContinuity`, `SmoothFill` and the jump bookkeeping; `setback_fill_g2` leaves the public API.
+
+**Tests.** New `fill/tests.rs`: `each_g2_side_of_a_turn_is_the_rounds_section_with_zero_curvature_at_its_feet`, `a_g2_turn_repeats_to_the_bit_and_the_budget`, `a_gn_round_under_a_reduced_fit_is_refused_before_any_work`, `gn_rounds_beside_a_cylinder_are_refused_before_any_work`, `a_circle_among_gn_rounds_is_refused_before_any_work`, `a_gn_round_of_no_one_radius_is_refused_before_any_work`, `unlike_gn_sections_take_the_order2_fill`. Removed on purpose with `tests/setback_fill_g2.rs`: `each_g2_side_is_the_rounds_section_with_zero_curvature_at_its_feet` (the block corner's sides; that corner is the order-2 fill since PF911, so it moves to a turn), `a_g2_corner_is_unproven_with_a_bound_and_repeats` (the jump bounds, removed; the repeat moves to the turn), `a_g2_corner_under_a_reduced_fit_is_refused_before_any_work` (moved to `corner_fill`), `a_circle_corner_is_the_g1_fill_unchanged` (a circle no longer reaches the G2 path), `g2_beside_a_cylinder_is_refused_only_when_demanded` (the option is gone; the refusal is now unconditional). No pin unit test covers a Gⁿ round beside a curved face or unlike kinds; the pin's issue_2343 tests are curved circular setbacks, which scx does not build (not portable).
+
+**Corpus.** fillets: `cov-fillet-g2-corner-beside-a-cylinder#3` was the one corpus case on `setback_fill_g2` through `corner_fill`; it stays `setback - pin=unsupported`, now refused before any work. No other suite reaches the path (blend_replay, offset_replay, scx-blend tests checked with a probe); counts unchanged.
+
+**Cost.** User-mode instructions, case-cost over 980 cases (main 65d781aa against the branch): total 5077.7G against 5077.9G (ratio 1.000), no case over threshold; `cov-fillet-g2-corner-beside-a-cylinder` 0.9082G on both sides. The refusals are decided before any work (budget 0 in the tests); a turn does the same fill less the removed jump bounds; G2, G2, G3 now costs PF911's order-2 fill (block r 2: 1.56G against the pin's 22.4G).
+
+**Open.** The pin's G2 turn mitre (equal rounds, 995.802875202; scx fills, 995.215743442); letting the turn through to scx's mitre fails today (`Mitre Unresolved`, `CornerSolve Apart`). The pin's unequal G2 turn failure and its TooLarge on an unequal split-edge join, both where scx builds or refuses otherwise (suspected pin limits, not yet in docs/12). The circle-among-Gⁿ corner with an asked setback, which the pin fills at order 1 (G1) and scx now refuses `UnlikeSections`; main built it on the old G2 fill (963.031497987, not in any corpus).
+
+**Sampled.** None. **Solidcore bugs.** None.

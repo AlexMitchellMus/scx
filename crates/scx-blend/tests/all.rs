@@ -83,7 +83,6 @@ mod seam_neighbour;
 mod separate_ends;
 mod setback;
 mod setback_fill;
-mod setback_fill_g2;
 mod setback_insert;
 mod setback_overlap;
 mod sheet_tube;

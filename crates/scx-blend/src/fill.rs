@@ -30,19 +30,23 @@
 //! [`Monotone::unproven`], and the answer is claimed least only where the grid's first scale
 //! holds.
 //!
-//! **G2 (row `BL14c`, step 6d).** [`setback_fill_g2`] fills the hole of rounds of a Gⁿ
-//! section (and circular ones) between planes. Each Gⁿ round's side is its blend's own
-//! section at the setback ([`Blend::section_at`] at the station there, the same ball's feet
-//! as the circle's), with the sweep of that section along the edge as its neighbour
-//! ([`Neighbour::Sweep`]): between planes along a line the round is that sweep. The patch is
-//! made tangent as the G1 fill's is, and the normal-curvature jump across every side is
-//! bounded ([`n_sided_curvature`]). Nothing makes the patch G2, so the result is
-//! [`FillContinuity::G2Unproven`] with the certified bound or none, never G2 asserted. A
-//! Gⁿ section needs an exact fit (62 F16; [`NetError::ContactNeedsExact`] before any work).
-//! Beside a face that is not a plane the fill can only be G1 (61 F11, 04 11-27): under
-//! [`ContinuityDemand::AcceptG1Fill`] it is built G1 and says so
-//! ([`FillContinuity::G1Beside`], the warning), under [`ContinuityDemand::RefuseBelowG2`]
-//! refused ([`FillError::BelowG2`]).
+//! **G2 at a turn or a join (row `BL14c`, step 6d).** [`setback_fill_g2`] fills the hole of
+//! rounds of a Gⁿ section (and circular ones) between planes where a sharp edge meets the
+//! vertex or two rounds meet there: a corner of three or more rounds and nothing else is the
+//! order-2 fill's ([`planar_fill`], PF911) or refused (PF1005). Each Gⁿ round's side is its
+//! blend's own section at the setback ([`Blend::section_at`] at the station there, the same
+//! ball's feet as the circle's), with the sweep of that section along the edge as its
+//! neighbour ([`Neighbour::Sweep`]): between planes along a line the round is that sweep. The
+//! patch is made for G2 ([`n_sided_curvature`]) and tangent as the G1 fill's is. A Gⁿ section
+//! needs an exact fit (62 F16; [`NetError::ContactNeedsExact`] before any work).
+//!
+//! **Gⁿ rounds the fills do not take (PF1005).** The pin sets back a corner beside a face
+//! that is not a plane only where its rounds are circular, filled G1
+//! (`blend_corner::setback::classify_setback`, smlib#85); a corner of Gⁿ rounds there is no
+//! Setback, and it builds none ([`FillError::BelowG2`]). At a corner of three or more rounds
+//! and nothing else, it sets back only rounds of one kind, each of one radius: a circle among
+//! Gⁿ rounds ([`FillError::UnlikeSections`]) or a law ([`HoleError::NotCircle`]) is refused,
+//! decided from the asks and the faces before any work.
 
 use scx_brep::op::PlainCx;
 use std::sync::Arc;
@@ -50,8 +54,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::{
-    CurvatureJump, Neighbour, OuterJoin, PatchError, PatchSide, TangentFaces, n_sided_curvature,
-    n_sided_tangent,
+    Neighbour, OuterJoin, PatchError, PatchSide, TangentFaces, n_sided_curvature, n_sided_tangent,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -67,7 +70,7 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
-use crate::corner::{BlendOptions, ContinuityDemand, ask_of, smooth_planar};
+use crate::corner::{BlendOptions, ask_of, smooth_planar};
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
     planar_fill, sheet,
@@ -133,11 +136,19 @@ pub enum FillError {
         /// Why.
         cause: NetError,
     },
-    /// G2 was asked beside a face that is not a plane, where the fill can only be G1, under
-    /// [`ContinuityDemand::RefuseBelowG2`].
+    /// A round of a Gⁿ section beside a face that is not a plane: the pin sets back only
+    /// circular rounds there, filled G1 (`classify_setback`, smlib#85; PF1005).
     BelowG2 {
         /// The face.
         face: FaceId,
+    },
+    /// A circular round among rounds of a Gⁿ section at a corner of three or more rounds and
+    /// nothing else: the pin sets back only rounds of one kind there unless a setback is asked,
+    /// and fills an asked one G1 from the Gⁿ round's own derivatives, which is not ported
+    /// (`classify_setback`, `fill_hole_with` at order 1; PF1005).
+    UnlikeSections {
+        /// The circular round's edge.
+        edge: EdgeId,
     },
     /// No order-2 fill is made between planes.
     Planar(PlanarFillRefusal),
@@ -152,7 +163,8 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::BelowG2 { .. } | Self::Planar(_) => ErrorKind::Refused,
+            Self::Planar(_) => ErrorKind::Refused,
+            Self::BelowG2 { .. } | Self::UnlikeSections { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -165,6 +177,7 @@ impl FillError {
             Self::Patch(e) => e.name(),
             Self::Net { cause, .. } => cause.name(),
             Self::BelowG2 { .. } => "setback_fill_below_g2",
+            Self::UnlikeSections { .. } => "setback_fill_unlike_sections",
             Self::Planar(why) => why.name(),
         }
     }
@@ -181,7 +194,11 @@ impl core::fmt::Display for FillError {
             }
             Self::BelowG2 { .. } => write!(
                 f,
-                "setback fill: G2 refused beside the face, which is not a plane"
+                "setback fill: a Gⁿ round beside a face that is not a plane is not set back"
+            ),
+            Self::UnlikeSections { .. } => write!(
+                f,
+                "setback fill: a circular round among Gⁿ rounds is not set back"
             ),
             Self::Planar(why) => write!(f, "setback fill: {why}"),
         }
@@ -270,12 +287,14 @@ impl From<SetbackFill> for CornerFill {
     }
 }
 
-/// The fill a blend pass builds at a setback corner (rows `PT12`, PF901 group 16, PF911): the
-/// order-2 one between planes ([`planar_fill`]) where rounds of one Gⁿ section meet along lines
-/// between planes ([`smooth_planar`]), of either convexity or both; [`setback_fill_g2`]'s where
-/// another round there is of a Gⁿ section (the pin's `fill_hole_to` at order 2 for
-/// curvature-continuous sections), else [`setback_fill`]'s. A Gⁿ round's section is the round's
-/// own at the setback, so the round's face ends on the fill's side exactly.
+/// The fill a blend pass builds at a setback corner (rows `PT12`, PF901 group 16, PF911,
+/// PF1005), its route decided from the asks and the faces: the order-2 one between planes
+/// ([`planar_fill`]) where rounds of a Gⁿ section meet along lines between planes
+/// ([`smooth_planar`]), of either convexity or both; [`setback_fill`]'s where no round is of a
+/// Gⁿ section; else, a Gⁿ round under an inexact fit, beside a face that is not a plane, or
+/// at a corner of rounds alone with a circle or a law among them, refused ([`gn_refusal`]),
+/// and at a turn or a join [`setback_fill_g2`]'s. A Gⁿ round's section is the round's own at
+/// the setback, so the round's face ends on the fill's side exactly.
 pub(crate) fn corner_fill(
     body: &Brep,
     plan: &Plan,
@@ -292,11 +311,43 @@ pub(crate) fn corner_fill(
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
     let fill = if smooth {
-        setback_fill_g2(body, plan, asks, corner, opts, budget, stop)?.fill
+        needs_exact(plan, asks, corner, opts)?;
+        gn_refusal(body, plan, asks, corner)?;
+        setback_fill_g2(body, plan, asks, corner, opts, budget, stop)?
     } else {
         setback_fill(body, plan, asks, corner, opts, budget, stop)?
     };
     Ok(fill.into())
+}
+
+/// The corners of Gⁿ rounds the pin builds no Setback at (`classify_setback`; PF1005), from
+/// the asks and the faces alone: a round beside a face that is not a plane
+/// ([`FillError::BelowG2`]; the pin's setback there is circular rounds' G1 fill, smlib#85);
+/// at a corner of three or more rounds and nothing else, which [`smooth_planar`] has not
+/// taken, a circular round ([`FillError::UnlikeSections`]) or a size that is not one radius
+/// ([`HoleError::NotCircle`]; the pin's rounds there are of a constant radius).
+fn gn_refusal(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Result<(), FillError> {
+    // the pin's order: the rounds, then the faces
+    if corner.others().is_empty() && corner.blended().len() >= 3 {
+        for &edge in corner.blended() {
+            let ask = ask_of(plan, asks, edge).ok_or(defect("a round without an ask"))?;
+            if ask.size.radius().is_none() {
+                return Err(FillError::Hole(HoleError::NotCircle { edge }));
+            }
+            if !matches!(ask.section, Section::Smooth { .. }) {
+                return Err(FillError::UnlikeSections { edge });
+            }
+        }
+    }
+    match curved_face(body, corner) {
+        Some(face) => Err(FillError::BelowG2 { face }),
+        None => Ok(()),
+    }
 }
 
 /// The order-2 fill of a corner of rounds of one Gⁿ section between planes
@@ -377,54 +428,19 @@ fn one_span(curve: &NurbsCurve<3>) -> Result<Vec<[f64; 4]>, FillError> {
     })
 }
 
-/// What a G2 corner's fill is ([`setback_fill_g2`]): never G2 asserted.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum FillContinuity {
-    /// Built for G2 and not proved so: the normal-curvature jump across every side, outer
-    /// and inner, bounded where it could be.
-    G2Unproven {
-        /// The largest bound over every side (1/mm); `None` where any side has none.
-        jump: Option<f64>,
-        /// For each side of the hole (as [`SetbackFill::faces`]'s outer joins), the jump to
-        /// its round's or face's normal curvature across it.
-        outer: Vec<CurvatureJump>,
-        /// For each inner side of the fill, the jump between its two faces.
-        inner: Vec<CurvatureJump>,
-    },
-    /// G2 asked beside `face`, which is not a plane: built as the G1 fill, this the warning
-    /// (04 11-27; [`ContinuityDemand::AcceptG1Fill`]).
-    G1Beside {
-        /// The face.
-        face: FaceId,
-    },
-}
-
-/// A G2 corner's fill and what continuity it has ([`setback_fill_g2`]).
-#[derive(Debug, Clone)]
-pub struct SmoothFill {
-    /// The fill; its hole's sections of Gⁿ rounds are their Gⁿ curves on `[0, 1]`.
-    pub fill: SetbackFill,
-    /// Its continuity.
-    pub continuity: FillContinuity,
-}
-
-/// The hole at `corner` under `opts` filled for G2 (module docs): rounds of a Gⁿ or a
-/// circular section between planes, each Gⁿ side the round's own section at the setback
-/// with the round's sweep as its neighbour, the curvature jump across every side bounded.
-/// In order, before any work: a Gⁿ round under a fit other than exact is refused; a face of
-/// a round that is not a plane lowers the fill to G1 ([`FillContinuity::G1Beside`]) or,
-/// under [`ContinuityDemand::RefuseBelowG2`], refuses it. Each certificate piece is one
+/// The hole at a turn's or a join's `corner` under `opts` filled for G2 (module docs): rounds
+/// of a Gⁿ or a circular section between planes, each Gⁿ side the round's own section at the
+/// setback with the round's sweep as its neighbour. [`corner_fill`] has refused a Gⁿ round
+/// under an inexact fit and the corners [`gn_refusal`] names. Each certificate piece is one
 /// unit of `budget` and polls `stop`.
 ///
 /// # Errors
 ///
-/// [`FillError::Net`] over [`NetError::ContactNeedsExact`] for a Gⁿ round with an inexact
-/// fit, over the station's or section's error where a Gⁿ section is not made;
-/// [`FillError::BelowG2`] as above; [`FillError::Hole`] as [`setback_hole`] (rounds of a Gⁿ
-/// section taken too); [`FillError::Patch`] as [`n_sided_curvature`] or
-/// [`n_sided_tangent`]; [`FillError::NotPlane`] where a spring's face is not a plane.
-pub fn setback_fill_g2(
+/// [`FillError::Net`] over the station's or section's error where a Gⁿ section is not made;
+/// [`FillError::Hole`] as [`setback_hole`] (rounds of a Gⁿ section taken too);
+/// [`FillError::Patch`] as [`n_sided_curvature`]; [`FillError::NotPlane`] where a spring's
+/// face is not a plane.
+fn setback_fill_g2(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -432,29 +448,33 @@ pub fn setback_fill_g2(
     opts: &BlendOptions,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<SmoothFill, FillError> {
-    needs_exact(plan, asks, corner, opts)?;
-    if let Some(face) = curved_face(body, corner) {
-        return match opts.continuity {
-            ContinuityDemand::RefuseBelowG2 => Err(FillError::BelowG2 { face }),
-            ContinuityDemand::AcceptG1Fill => {
-                let (fill, _) = fill_of(body, plan, asks, corner, opts, Target::G1, budget, stop)?;
-                Ok(SmoothFill {
-                    fill,
-                    continuity: FillContinuity::G1Beside { face },
-                })
+) -> Result<SetbackFill, FillError> {
+    let mut hole = hole(body, plan, asks, corner, opts, true)?;
+    let n = hole.sections.len();
+    let mut sides = Vec::with_capacity(2 * n);
+    let mut neighbours = Vec::with_capacity(2 * n);
+    let mut memo = SectionMemo::new();
+    for (section, spring) in hole.sections.iter_mut().zip(&hole.springs) {
+        match ask_of(plan, asks, section.edge).map(|a| a.section) {
+            Some(smooth @ Section::Smooth { .. }) => {
+                let (_, axis) = round_section(body, section, smooth, &mut memo)?;
+                neighbours.push(Neighbour::Sweep { axis });
             }
-        };
+            _ => neighbours.push(section_neighbour(section)?),
+        }
+        sides.push(PatchSide::new(section.curve.clone(), section.over));
+        let (side, neighbour) = spring_side(body, spring)?;
+        sides.push(side);
+        neighbours.push(neighbour);
     }
-    let (fill, jumps) = fill_of(body, plan, asks, corner, opts, Target::G2, budget, stop)?;
-    let [outer, inner] = jumps.unwrap_or_default();
-    let jump = outer
-        .iter()
-        .chain(&inner)
-        .try_fold(0.0_f64, |m, j| j.bound().map(|b| m.max(b)));
-    Ok(SmoothFill {
-        fill,
-        continuity: FillContinuity::G2Unproven { jump, outer, inner },
+    let doc = Document::with_resolution(body.resolution());
+    let made = PlainCx::metered(budget, &doc, stop, |cx| {
+        n_sided_curvature(&sides, &neighbours, cx)
+    })?;
+    Ok(SetbackFill {
+        hole,
+        sheet: made.body,
+        faces: made.faces.tangent,
     })
 }
 
@@ -480,16 +500,6 @@ fn needs_exact(
     Ok(())
 }
 
-/// A G2 fill's curvature jumps: outer, inner.
-type Jumps = [Vec<CurvatureJump>; 2];
-
-/// The continuity a fill is built for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
-    G1,
-    G2,
-}
-
 /// The first face of `corner`'s rounds that is not a plane, in the rounds' order and each
 /// round's fin order.
 fn curved_face(body: &Brep, corner: &Corner) -> Option<FaceId> {
@@ -502,56 +512,6 @@ fn curved_face(body: &Brep, corner: &Corner) -> Option<FaceId> {
             body.face(f)
                 .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
         })
-}
-
-/// The fill of rounds of a Gⁿ or circular section (module docs), tangent; with the
-/// curvature jumps (outer, inner) where `target` is G2.
-#[allow(clippy::too_many_arguments)] // the corner's inputs, the target and the limits
-fn fill_of(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    corner: &Corner,
-    opts: &BlendOptions,
-    target: Target,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(SetbackFill, Option<Jumps>), FillError> {
-    let mut hole = hole(body, plan, asks, corner, opts, true)?;
-    let n = hole.sections.len();
-    let mut sides = Vec::with_capacity(2 * n);
-    let mut neighbours = Vec::with_capacity(2 * n);
-    let mut memo = SectionMemo::new();
-    for (section, spring) in hole.sections.iter_mut().zip(&hole.springs) {
-        match ask_of(plan, asks, section.edge).map(|a| a.section) {
-            Some(smooth @ Section::Smooth { .. }) => {
-                let (_, axis) = round_section(body, section, smooth, &mut memo)?;
-                neighbours.push(Neighbour::Sweep { axis });
-            }
-            _ => neighbours.push(section_neighbour(section)?),
-        }
-        sides.push(PatchSide::new(section.curve.clone(), section.over));
-        let (side, neighbour) = spring_side(body, spring)?;
-        sides.push(side);
-        neighbours.push(neighbour);
-    }
-    let doc = Document::with_resolution(body.resolution());
-    let (sheet, faces, jumps) = match target {
-        Target::G1 => {
-            let made = PlainCx::metered(budget, &doc, stop, |cx| {
-                n_sided_tangent(&sides, &neighbours, cx)
-            })?;
-            (made.body, made.faces, None)
-        }
-        Target::G2 => {
-            let made = PlainCx::metered(budget, &doc, stop, |cx| {
-                n_sided_curvature(&sides, &neighbours, cx)
-            })?;
-            let c = made.faces;
-            (made.body, c.tangent, Some([c.outer, c.inner]))
-        }
-    };
-    Ok((SetbackFill { hole, sheet, faces }, jumps))
 }
 
 /// Puts the round's own Gⁿ section in place of `section`'s circle ([`smooth_section`]), over
@@ -727,3 +687,6 @@ pub fn g1_scale(
         }
     })
 }
+
+#[cfg(test)]
+mod tests;
