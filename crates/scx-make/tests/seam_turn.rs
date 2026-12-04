@@ -379,7 +379,11 @@ fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
                 "{what}"
             );
             let mut d = turned.edit();
-            assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap(), vec![face], "{what}");
+            assert_eq!(
+                turn_back(&mut d, &[t], &doc()).unwrap(),
+                vec![face],
+                "{what}"
+            );
             let back = d
                 .finish_checking_all(&doc())
                 .unwrap_or_else(|u| panic!("{what}: {}", u.cause))

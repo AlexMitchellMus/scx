@@ -76,7 +76,9 @@ fn part() -> Brep {
     let doc = Document::default();
     let (s, c) = fmath::sin_cos(SEAM);
     let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
-    let big = made::cylinder(&frame, mm(25.0), mm(60.0), &doc).unwrap().body;
+    let big = made::cylinder(&frame, mm(25.0), mm(60.0), &doc)
+        .unwrap()
+        .body;
     let top: Vec<EdgeId> = big
         .edges()
         .filter(|e| {
@@ -84,7 +86,15 @@ fn part() -> Brep {
                 .iter()
                 .all(|&v| (big.vertex(v).unwrap().point().z - 60.0).abs() < 1e-9)
         })
-        .filter(|e| matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(_), .. }))
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        })
         .map(scx_brep::Edge::id)
         .collect();
     let big = blended(
@@ -96,7 +106,9 @@ fn part() -> Brep {
     let a = Vec3::new(2.0, 0.0, 1.0) * (1.0 / 5.0_f64.sqrt());
     let (y, z) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(-a.z, 0.0, a.x));
     let frame = Frame::new(Point3::new(0.0, 0.0, 37.5), a, y * c + z * s).unwrap();
-    let tube = made::cylinder(&frame, mm(6.0), mm(40.0), &doc).unwrap().body;
+    let tube = made::cylinder(&frame, mm(6.0), mm(40.0), &doc)
+        .unwrap()
+        .body;
     with_cx(|cx| boolean(&big, &tube, BooleanOp::Union, cx))
         .unwrap()
         .body
@@ -171,7 +183,10 @@ fn a_joint_cut_in_two_on_different_curves_joins_back() {
         assert!(gap <= 1e-12, "{t}: {gap}");
     }
     let (before, after) = (vol(&body), vol(&b));
-    assert!((before - after).abs() <= 1e-9 * before, "{before} vs {after}");
+    assert!(
+        (before - after).abs() <= 1e-9 * before,
+        "{before} vs {after}"
+    );
 }
 
 fn vol(b: &Brep) -> f64 {

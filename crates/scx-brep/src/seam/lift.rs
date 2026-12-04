@@ -272,7 +272,13 @@ impl Lifted {
 /// from `from`, where the seam's end `lifted.end` lies, to the one use of the rest of the loop
 /// that ends at `to`, and ends the seam at `to`. Whether it could; on `false` the caller puts
 /// the draft back.
-fn move_end(draft: &mut Draft, face: FaceId, lifted: &Lifted, from: VertexId, to: VertexId) -> bool {
+fn move_end(
+    draft: &mut Draft,
+    face: FaceId,
+    lifted: &Lifted,
+    from: VertexId,
+    to: VertexId,
+) -> bool {
     let seam = lifted.seam;
     let Some(mut uses) = draft
         .face(face)
@@ -290,10 +296,7 @@ fn move_end(draft: &mut Draft, face: FaceId, lifted: &Lifted, from: VertexId, to
     };
     let leaves = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[a, _]| a == v);
     let reaches = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[_, b]| b == v);
-    let Some(out) = uses
-        .iter()
-        .position(|u| u.edge == seam && leaves(u, from))
-    else {
+    let Some(out) = uses.iter().position(|u| u.edge == seam && leaves(u, from)) else {
         return false;
     };
     uses.rotate_left(out);
@@ -346,7 +349,7 @@ pub(super) fn back(draft: &mut Draft, face: FaceId, lifted: &Lifted) -> Option<B
     let at: Vec<EdgeId> = draft
         .edges()
         .filter(|e| e.ends().contains(&lifted.landed))
-        .map(|e| e.id())
+        .map(crate::view::Edge::id)
         .collect();
     if at.len() != 3 || !at.contains(&lifted.seam) {
         return None;
@@ -364,7 +367,7 @@ pub(super) struct Back {
 impl Back {
     /// Joins the rim's arc at the vertex the seam end landed on, writing the pcurves of its
     /// faces again exactly.
-    pub(super) fn join(self, draft: &mut Draft, doc: &Document) -> Option<EdgeJoin> {
-        draft.join_edges_at_anew(self.landed, doc).ok()
+    pub(super) fn join(self, draft: &mut Draft, doc: Document) -> Option<EdgeJoin> {
+        draft.join_edges_at_anew(self.landed, &doc).ok()
     }
 }

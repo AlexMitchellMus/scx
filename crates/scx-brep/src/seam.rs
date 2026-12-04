@@ -1962,7 +1962,9 @@ pub fn turn_back(
                 .copied()
                 .filter(|&i| {
                     t.lifted.as_ref().is_none_or(|(l, _)| {
-                        read.edges.get(i).is_none_or(|e| !e.ends.contains(&l.left()))
+                        read.edges
+                            .get(i)
+                            .is_none_or(|e| !e.ends.contains(&l.left()))
                     })
                 })
                 .collect();
@@ -2024,7 +2026,7 @@ pub fn turn_back(
                 *draft = backup;
                 return Err(e);
             }
-            if carried.join(draft, doc).is_none() {
+            if carried.join(draft, *doc).is_none() {
                 *draft = backup;
                 continue;
             }

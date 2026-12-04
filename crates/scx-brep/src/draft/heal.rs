@@ -967,7 +967,7 @@ impl Draft {
             .into());
         }
         let mut stars = Stars::of(&self.t);
-        let plan = self.splice(vertex, &stars, doc)?;
+        let plan = self.splice(vertex, &stars, *doc)?;
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
         let backup = self.clone();
         let join = self.apply_join(plan, &mut stars);
@@ -1426,7 +1426,7 @@ impl Draft {
     /// larger of the two grown by half the distance its ends moved, which bounds how far
     /// the joint moves each curve; a pair of edges with no recorded accuracy whose ends do
     /// not meet bit for bit is left, as no bound is recorded for the move.
-    fn splice(&self, v: VertexId, stars: &Stars, doc: &Document) -> Result<JoinPlan, Skip> {
+    fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
         let Pair {
             first: (first, g_first),
             second: (second, g_second),
