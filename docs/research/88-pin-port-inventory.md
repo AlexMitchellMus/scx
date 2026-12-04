@@ -13886,4 +13886,4 @@ scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 
 
 **Sampled.** None new. Solidcore bugs: none.
 
-**Open.** Each cap stays a face of its own on its wall's plane (13 faces and 27 edges, where the pin, ending the round on the wall itself, has 11 and 25). The solid is the same.
+**Open.** Each cap stays a face of its own on its wall's plane (13 faces and 27 edges, where the pin, ending the round on the wall itself, has 11 and 25). The solid is the same. Row PF934 makes such a cap part of its wall.
