@@ -1239,7 +1239,7 @@ fn net_pole(n: &NurbsSurface<3>, p: Point3, reach: f64) -> Option<ParamAxis> {
 }
 
 /// Where a use in `sense` over `interval` of `pc` starts and ends.
-fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
+pub(crate) fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
     let (a, b) = (pc.point(interval.min()), pc.point(interval.max()));
     match sense {
         Sense::Forward => [a, b],
@@ -1684,7 +1684,7 @@ fn onto_own_copy(domain: &UvDomain, ends: &[Point2]) -> [f64; 2] {
 }
 
 /// The pole segment from `start` to `end` in the use's direction, over `[0, 1]`.
-fn pole_segment(
+pub(crate) fn pole_segment(
     start: Point2,
     end: Point2,
     sense: Sense,
