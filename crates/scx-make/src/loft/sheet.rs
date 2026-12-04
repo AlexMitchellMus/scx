@@ -38,10 +38,12 @@ use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
+use super::build::LoftEnd;
 use super::build::{LoftCertificate, MAX_DEGREE};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Grid, Points, mean, one_point};
+use super::leave::{Leave, leaves_of, left};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
@@ -108,6 +110,11 @@ struct Row {
 /// resolution, and the sections are all closed or all open ([module](self)). The sheet passes
 /// through every section's curves; a column's faces are traced to them.
 ///
+/// `leaves` turn and stretch the sheet where it leaves its first section and reaches its last
+/// ([`Leave`], the pin's `loft_sheet_leaving`): with either not the default, both ends are
+/// conditioned against the free sheet and the sheet is cubic across the sections; with both the
+/// default it is the free sheet.
+///
 /// # Errors
 ///
 /// [`MakeError::Loft`] with a [`LoftError::Refused`]: fewer than two sections, a degree that is
@@ -117,10 +124,15 @@ struct Row {
 /// sections together ([`LoftRefusal::Mixed`]), neighbouring sections that are one
 /// ([`LoftRefusal::SectionsTogether`]), sections that meet at a point which is not a whole end
 /// of the sheet ([`LoftRefusal::SectionsMeet`]), and a flat wall that crosses itself or has no
-/// area ([`LoftRefusal::Folded`]).
+/// area ([`LoftRefusal::Folded`]); for `leaves`, those of [`Leave`] (a strength or an angle out
+/// of range, [`LoftRefusal::LeaveBesideSquare`] aside), an angle at a section that does not lie
+/// in a plane ([`LoftRefusal::LeaveOffPlane`]) or that turns the sheet into it
+/// ([`LoftRefusal::LeaveTurnedFlat`]), a sheet not proved free of folds
+/// ([`LoftRefusal::LeaveFolds`]), and a degree below the cubic ([`LoftRefusal::LeaveDegree`]).
 pub fn loft_sheet(
     sections: &[Vec<PatchSide>],
     degree: usize,
+    leaves: [Leave; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let refused = |r| MakeError::from(LoftError::Refused(r));
@@ -131,6 +143,16 @@ pub fn loft_sheet(
     }
     if !(1..=MAX_DEGREE).contains(&degree) {
         return Err(refused(LoftRefusal::Degree { degree }));
+    }
+    let leaves = leaves_of(leaves.map(LoftEnd::Leave))?;
+    // The conditioned sheet is cubic: the free one must be the cubic one too, or the default
+    // leave would not be the free sheet.
+    let across = sections.len() - 1;
+    if leaves.is_some() && degree.min(across) != across.min(MAX_DEGREE) {
+        return Err(refused(LoftRefusal::LeaveDegree {
+            degree,
+            sections: sections.len(),
+        }));
     }
     let first = sections.first().map_or(0, Vec::len);
     for (section, s) in sections.iter().enumerate() {
@@ -164,7 +186,7 @@ pub fn loft_sheet(
         .into_iter()
         .map(|c| c.row(round, zone))
         .collect::<Result<Vec<_>, _>>()?;
-    sheet(&rows, round, degree, cx)
+    sheet(&rows, round, degree, leaves, cx)
 }
 
 /// The sheet through open sections in planes, in order, each a chain of segments in its
@@ -195,7 +217,7 @@ pub fn loft_open(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let (rows, _) = open_rows(sections, connectors, cx)?;
-    sheet(&rows, false, MAX_DEGREE, cx)
+    sheet(&rows, false, MAX_DEGREE, None, cx)
 }
 
 /// Where the sections of [`loft_open`]'s sheet pair, without making it: their starts, their ends
@@ -714,6 +736,7 @@ fn sheet(
     rows: &[Row],
     round: bool,
     degree: usize,
+    leaves: Option<[Leave; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let refused = |r| MakeError::from(LoftError::Refused(r));
@@ -747,9 +770,13 @@ fn sheet(
     cx.stop.check()?;
     let degree = degree.min(rows.len() - 1);
     let planes = planes(rows, round);
-    let (_, made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
+    let (v, mut made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
         Ok(skin(&wires, v, degree, &open)?)
     })?;
+    if let Some(leaves) = leaves {
+        cx.stop.check()?;
+        made = left(&wires, &v, &made.surface, leaves)?;
+    }
     let Skinned {
         surface, through, ..
     } = made;
