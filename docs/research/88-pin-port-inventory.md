@@ -20078,3 +20078,42 @@ The sheet route costs one foot drop per sheet face, at the joint's middle.
 **docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## io port slice 9 as built (2026-12-04): exact seam crossings on closed-form pcurves (coordinator's ruling 12-04)
+
+The seam pass reads where a loop crosses a candidate seam line (`crossing`, `crossings`, `blocked`). For uses with a closed-form pcurve it used to read this at 16 samples of the pcurve, just as for the feet polylines. The coordinator ruled that each pcurve kind should get an exact search where its crossing has a closed form or the pcurve is monotone between known turns, and that only the rest should be tagged `SeamWinding`.
+
+- `turns_of(pc, k, lo, hi)` gives the parameters where the coordinate `k` turns. Between them the coordinate is monotone.
+  - A uv line, and an angle line (the arc parameter of an angle linear in `t`, which grows with the angle; its other coordinate is linear), have no turns. The same holds for an angle wave's `u`.
+  - A circle's or an ellipse's coordinates, and an angle wave's `v`, are `m + a cos t + b sin t`. `harmonic` reads `m`, `a` and `b` at `0`, `pi` and `pi/2`. `harmonic_zeros` solves the derivative in closed form.
+  - `chart_turns` handles an `OnChart` pcurve, meaning a 3-D line, circle or ellipse through the chart of a cylinder, cone or sphere, or the `u` of a torus.
+    - Its `u` turns where `x y' - y x'` vanishes. For a line this is a constant. For a conic it is again harmonic, `(a1 b2 - a2 b1) + (a0 b2 - b0 a2) cos t + (b0 a1 - a0 b1) sin t`.
+    - Its `v` on a cylinder or cone is `z`. On a sphere it is the latitude, which is monotone in `z`. Either way it turns where `z'` does.
+    - The roots are moved onto the pcurve's parameter by its increasing `ParamShift`.
+  - Other kinds return `None`: a NURBS pcurve on an analytic face, a parabola or hyperbola, a torus's `v`, and a 3-D curve that is not a line or a conic.
+- `exact_crossings` cuts the use's interval at those turns. It then finds each whole-period level between a piece's end values once, by bisection on the monotone coordinate (60 halvings, the file's existing count). Each point of the use on the line is listed once. With `end` false, the use's last point is left to the next use, so a vertex on the line counts once per loop.
+- `crossing` and `crossings` take the exact list where there is one. `blocked` blocks on any exact crossing inside the seam's span. It also keeps the old near-band sample check, which on a closed-form use only refuses more.
+- `Use::closed(pers)`: the use is exact and has turns in every periodic direction of the face. `seam_face` tags a seam `SeamWinding` when any use is not closed. That covers the feet polylines, as in slice 8, and analytic faces with a pcurve of no such form. The kind's doc in cert.rs now covers both.
+
+**Census** (side-channel instrumentation, removed before the commit). The runs covered `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` (890 tests) and the step replay. 26 seams were added in all, and the step replay adds none.
+- Cylinder: 4, uses AL,AL.
+- Cone: 4, uses AL.
+- Sphere: 2 with no uses, 7 with AL, and 4 with OC,OC (an `OnChart` pair).
+- Torus: 2, uses AL,AL.
+- NURBS: 3, from feet.
+
+Only the 3 NURBS seams owe `SeamWinding`, as in slice 8. No analytic seam case moved to sampled. The 4 sphere `OnChart` seams would have moved, but `chart_turns` keeps them certified. The suites, the step replay and `step_replay_count.txt` are unchanged.
+
+**Cost.** Over the census, 53 `exact_crossings` calls made 1774 pcurve evaluations for the 26 seamed faces: 68 a face on average, 326 at most. The old sampled search did its own 60-step bisection per crossing found. The added work is the harmonic reads (3 or 6 point evaluations a call), two end evaluations a monotone piece, and `blocked`'s exact check of every use.
+
+Tests added (scx-step `assemble::seam::tests`):
+- `a_circle_crossing_twice_between_samples_is_crossed_twice`: a unit circle in uv whose three samples all lie on `v = 0`. The exact search finds both crossings of `v = 1/2` (`pi/6`, `5 pi/6`), while the sample read finds none.
+- `a_harmonic_has_its_closed_form_zeros`: the zeros of `1/2 + cos t` over two turns, none for `2 + cos t` or for zero, and `harmonic`'s coefficients.
+
+Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::crossing` -> `scx_step::assemble::seam::exact_crossings` (partial: the pin samples 64 points; scx is exact on closed forms and sampled elsewhere).
+- `Assembly::winding` -> `Assembler::lift` (partial: exact on closed forms, sampled on feet).
+
+**Sampled.** `SeamWinding` (Owed108). The site is unchanged; the condition narrows to uses with no closed form. **Solidcore bugs.** None.
