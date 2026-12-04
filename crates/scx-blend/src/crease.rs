@@ -908,7 +908,13 @@ fn end_cut(
                 _ => flats.get(*g),
             };
             let Some(p) = p else {
-                if r.turned.is_none() {
+                // a NURBS end face is read first (the caller's `NotPlane` turn): one that is
+                // a plane is capped on, not run on past
+                let unread = matches!(
+                    body.face(*g).map(scx_brep::Face::surface),
+                    Some(Surface::Nurbs(_))
+                ) && !flats.tried(*g);
+                if r.turned.is_none() && !unread {
                     return curved_cap(plan, r, &es, body, v, at, *g, tol);
                 }
                 return Err(RollWhy::NotPlane { face: *g });

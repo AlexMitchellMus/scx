@@ -245,11 +245,11 @@ pub enum InsertError {
         /// Why.
         cause: CreaseError,
     },
-    /// The NURBS faces at a corner proved planes along NURBS lines (row `BL60`) were refused
-    /// their planes (a replacement the local operation does not support answers the corner's
-    /// [`InsertError::ViaSetback`] instead).
+    /// Putting the NURBS faces proved planes at a corner (row `BL60`) or at an edge's end (row
+    /// `PF835`) on their planes was stopped or failed. A replacement the local operation
+    /// refuses or does not support is not this: the blend's own refusal stands.
     Flatten {
-        /// The corner's vertex (the first such corner, in plan order).
+        /// The corner's vertex (the first such corner, in plan order) or the edge's end.
         vertex: VertexId,
         /// Why.
         cause: scx_local::LocalError,
@@ -1952,6 +1952,53 @@ impl Choice {
     }
 }
 
+/// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
+/// asked for by the corner `vertex`; `None` where `with` is empty or that pass cannot finish
+/// (a refusal, or a corner of the flat body that does not close), so the caller answers as it
+/// did without it. A spent budget or a stop is answered as it is.
+fn flattened(
+    body: &Brep,
+    asks: &[BlendAsk],
+    vertex: VertexId,
+    with: &[(FaceId, Surface)],
+    opts: &BlendOptions,
+    budget: &Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if with.is_empty() {
+        return Ok(None);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    let (flat, first) = match crate::flat::flatten(body, with, tol, cx) {
+        Ok(Some(flat)) => flat,
+        Ok(None) => return Ok(None),
+        // the caller did not ask for the planes: where they do not fit, its refusal stands
+        Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
+            return Ok(None);
+        }
+        Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+    };
+    // the flattened body's edges are its own: its trace chooses afresh
+    match blend_once(&flat, asks, opts, cx, &mut Choice::default()) {
+        Ok(Blended { done, made, fills }) => {
+            let changes = first.then(done.changes, &done.body, |o| o);
+            let report = reported(&done.body, budget.used() + done.report.work);
+            Ok(Some(Blended {
+                done: Done::new(done.body, changes, report),
+                made,
+                fills,
+            }))
+        }
+        Err(e)
+            if e.kind() == ErrorKind::Unsupported
+                || matches!(e, InsertError::CornerSolve { .. }) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1981,35 +2028,10 @@ fn blend_once(
         .iter()
         .zip(&routes)
         .find_map(|(c, (_, r))| crate::flat::flattens(r).then(|| c.vertex()));
-    // a flattened pass that cannot finish (a refusal, or a corner of the flat body that
-    // does not close) leaves the corners to the path before the row: they answer the
-    // NotPlanar refusal they had; a spent budget or a stop is answered as it is
     if let Some(vertex) = first_flat
-        && !with.is_empty()
+        && let Some(done) = flattened(body, asks, vertex, &with, opts, &budget, cx)?
     {
-        let flat = match crate::flat::flatten(body, &with, tolerance.mm(), cx) {
-            Ok(flat) => flat,
-            Err(cause) if cause.kind() == ErrorKind::Unsupported => None,
-            Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
-        };
-        if let Some((flat, first)) = flat {
-            // the flattened body's edges are its own: its trace chooses afresh
-            match blend_once(&flat, asks, opts, cx, &mut Choice::default()) {
-                Ok(Blended { done, made, fills }) => {
-                    let changes = first.then(done.changes, &done.body, |o| o);
-                    let report = reported(&done.body, budget.used() + done.report.work);
-                    return Ok(Blended {
-                        done: Done::new(done.body, changes, report),
-                        made,
-                        fills,
-                    });
-                }
-                Err(e)
-                    if e.kind() == ErrorKind::Unsupported
-                        || matches!(e, InsertError::CornerSolve { .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
+        return Ok(done);
     }
     // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
     // routed path refuses, built in two passes, the convex round first; where it does not
@@ -2090,16 +2112,31 @@ fn passes(
                     None => return Err(e),
                 }
             }
-            // row BL63d: the same round with other chains apart from it: they are blended
-            // first, then the round is trimmed on that body
             Err(e) => {
-                let Some(off) = off_among(body, plan, &e) else {
-                    return Err(e);
-                };
-                return match others_then_trimmed(body, plan, asks, off, opts, cx, choice, budget)? {
-                    Some(b) => Ok(b),
-                    None => Err(e),
-                };
+                // row BL63d: the same round with other chains apart from it: they are blended
+                // first, then the round is trimmed on that body
+                if let Some(off) = off_among(body, plan, &e) {
+                    return match others_then_trimmed(
+                        body, plan, asks, off, opts, cx, choice, budget,
+                    )? {
+                        Some(b) => Ok(b),
+                        None => Err(e),
+                    };
+                }
+                // row PF835: a round that runs out at an end face that is a plane written as
+                // NURBS, or whose cut by it is not traced, is blended with the walls at its
+                // edge's ends on their planes
+                if let InsertError::Geom {
+                    cause: GeomError::RunOut { edge, face } | GeomError::RibTrace { edge, face, .. },
+                    ..
+                } = &e
+                    && let Some((vertex, with)) =
+                        crate::flat::run_out_flats(body, *edge, *face, budget, cx)?
+                    && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
+                {
+                    return Ok(done);
+                }
+                return Err(e);
             }
             Ok(made) => made,
         };
