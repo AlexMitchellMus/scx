@@ -227,6 +227,26 @@ knot span and one parameter's basis. Stop the blades' nets being cut at every kn
 ulps. It covers part of the fillets here. No row covers the integral on threads, coils and lofts yet. The
 measurements are in research 88, "PF765 as built".
 
+### A chamfer round an arc hardly wider than its ball (PF901 group 11, 2026-12-04)
+
+User instructions of the whole run of the case without its volume and area calls, one process on one core, branch
+`pf901g11` (554560f02) against main 29c74e6cc. The figures include reading the case and the contract's check.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-4` | 1.126G | 0.067G, refused | 21.05G, built | 18.7 |
+
+Its sister `...-0-2-fits`, which traces on its edges, is 2.763G against 1.133G (2.4 times), the same as before.
+
+**Where the time goes.** The net on the tight arc has 1843 spans; the other two links have 3 and 34. In a profile
+about 27% is the contract's orientation test (`scx_check::outward`), 25% the net's certified fit and 21% the march's
+stations and spans. Nothing stands out apart from the number of spans.
+
+**Ideas left** (none tried). The exact rational surface solidcore writes for a round between a plane and a cylinder,
+which has no net to fit. Fewer spans where the centre's ellipse turns sharply.
+
+**Follow-up:** no row yet. The measurements are in research 88, "PF901 group 11 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here

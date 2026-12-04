@@ -13328,3 +13328,31 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 - Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+
+## PF901 group 11 as built (2026-12-04)
+
+Branch `pf901g11`, measured against main 29c74e6cc. `chamfer-slot-back-wall-across-a-rounded-groove-0-4#25` goes from refused to built. No other row of the fillets corpus changes.
+
+**Cause.** The chamfer's chain is a line and two ellipses, each ellipse the edge between a plane and a cylinder. On e23 the cylinder is hardly wider than the ball, so the ball's centre runs along an ellipse far smaller than the edge's. The trace puts its stations in planes square to the edge. The plane of e23's first station misses the centre's ellipse by 0.060, so no ball has its centre there, and the march ends in `Station` (t = -0.2527, residual 0.0694). The pin always traces such a round along the centre's conic (`fillet_exact/rational.rs:53`, `plane_section`).
+
+**What was built.** `trace/centre.rs` gives the centre's ellipse of a plane and a cylinder, parametrised as the edge's. `traced_off` traces the whole chain a second time with those ellipses as the spines of the links that have one. The other links keep their own.
+
+- It runs only after `Station`, `Folds` or `Stalled`, with no run past an end, and only where the edge that failed is an ellipse between a plane and a cylinder. A chain that traces on its edges takes no other path.
+- The second trace is kept only where the two balls at each join agree, within the trace's own tolerance and the stations' bounds. No tolerance was added. Otherwise the first error stands. A spent budget or a stop in the second trace is reported as itself.
+- Each station is the exact ball in its plane and the march certifies its spans as before, so there is no `Owed` tag. The retry of a closed ring (BL44) has none either.
+- Limit: a join where one link keeps its edge as its spine and the edge runs on at a slope has two different balls, so that chain keeps its first error.
+
+**Results.** Volumes after the call. The independent figure is the analytic one recorded with the case.
+
+| Call | scx | independent | solidcore |
+|---|---|---|---|
+| 0-4 #25 | 7931.826820020 ± 2.1e-6 | 7931.826819405 | 7931.826819406 |
+| 0-2 #25 (unchanged) | 7931.916688663 ± 2.1e-6 | 7931.916688312 | 7931.916688310 |
+| r0-9 #25 (group 7, `Unrolled NotLine`) | refused, as before | 7931.909490380 | 7931.909490377 |
+
+`tests/centre_conic.rs` holds a round and a chamfer to an integral along the edge, in both edge orders, turned and mirrored, and holds a chain whose planes do reach the centre to its edges.
+
+**Cost.** Of the 333 fillets and 83 blend_replay runs, only 0-4 #25 reaches the retry, so no chain that is still refused pays for it. One that did would pay at most one more trace of the chain. The other runs' instructions are within 0.23% of main's. The built case costs 21.05G against solidcore's 1.126G (docs/13). The net on e23 alone has 1843 spans.
+
+**Not done.** The pin writes these rounds as exact rational surfaces, and scx certifies a net. That would be a post-parity row.
