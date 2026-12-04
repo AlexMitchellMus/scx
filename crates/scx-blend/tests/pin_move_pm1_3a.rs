@@ -271,9 +271,24 @@ fn a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds() {
 /// of 6 (`R = 6 / √2`); then the four edges where the chamfer meets the stock's right
 /// side and the chord round, and the floor's two edges beside the round, rounded 2. The
 /// pin's truth is a bound: the change is the rounds' slivers, `(1 - π/4) 4 · 12` at most.
+/// The corner where the floor's round meets the chord round's seam into the notch wall is
+/// the pin's support change (row `PF2`): a torus about the chord round's axis (minor radius
+/// 2, major `R ± 2`) and a sphere of radius 2, as the pin's test reads them back.
 #[test]
-#[ignore = "Open: the corner refuses (ViaSetback End OnEndFace Crowded), research 80 PM1-3ac"]
 fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
+    notch_rounds(2.0);
+}
+
+/// [`rounds_meet_a_chord_round_at_a_chamfered_notch`] with rounds of 1 and 2.5: the support
+/// change's torus and sphere at other radii (row `PF2`).
+#[test]
+fn the_notch_rounds_meet_the_chord_round_at_other_radii() {
+    for size in [1.0, 2.5] {
+        notch_rounds(size);
+    }
+}
+
+fn notch_rounds(size: f64) {
     let stock = block([-10.0, -10.0, 0.0], [20.0, 20.0, 20.0]);
     let notch = block([0.0; 3], [10.0; 3]);
     let b = op(&stock, &notch, BooleanOp::Subtract);
@@ -306,16 +321,35 @@ fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
         "the 2 mm rounds",
         &b,
         edges,
-        &Size::Radius(mm(2.0)),
+        &Size::Radius(mm(size)),
         Section::Circle,
     );
     assert_eq!(class(&got), Class::Solid);
     assert!(got.faces().len() >= faces + 6, "{faces} faces before");
     let change = (vol(&got) - before).abs();
     assert!(
-        change > 1e-3 && change < 4.0 * (1.0 - PI / 4.0) * 4.0 * 12.0,
+        change > 1e-3 && change < (1.0 - PI / 4.0) * size * size * 4.0 * 12.0,
         "{change}"
     );
+    let (mut tori, mut balls) = (0, 0);
+    for f in got.faces() {
+        match f.surface() {
+            scx_surface::Surface::Torus(t) if (t.minor().mm() - size).abs() < 1e-9 => {
+                let major = t.major().mm();
+                assert!(
+                    [r - size, r + size]
+                        .iter()
+                        .any(|m| (major - m).abs() < 1e-9),
+                    "a support torus of major radius {major}"
+                );
+                tori += 1;
+            }
+            scx_surface::Surface::Sphere(s) if (s.radius().mm() - size).abs() < 1e-9 => balls += 1,
+            _ => {}
+        }
+    }
+    assert!(tori >= 1, "no support torus");
+    assert!(balls >= 1, "no sphere");
 }
 
 // ------------------------------------------------------------------- #23064
@@ -326,7 +360,6 @@ fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
 /// mitred notched block's less the hole, plus the part of the hole the -x round already
 /// takes off (the pin's Simpson integral of a smooth integrand).
 #[test]
-#[ignore = "Open: the round unrolls into the next chain (Unrolled Off Interacts), research 80 PM1-3ac"]
 fn a_round_past_a_short_notch_edge_and_into_a_hole_builds() {
     let r: f64 = 2.8;
     let mitred =
@@ -432,7 +465,6 @@ fn a_chamfer_wider_than_half_the_slot_builds_on_the_arc_and_its_straight() {
 /// #22979: the straight alone, its chamfer ending where the rim runs on smoothly into the
 /// arc.
 #[test]
-#[ignore = "Open: a chamfer ending where the rim runs on smoothly (Corner End RunsOut), research 80 PM1-3ac"]
 fn a_chamfer_on_the_slots_straight_alone_builds() {
     chamfers_the_slot(&[0], 1.0);
 }

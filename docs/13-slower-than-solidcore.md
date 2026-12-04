@@ -1090,3 +1090,17 @@ Each Booleans case was run before and after, one core, the process cost taken of
   extra work is spread out: the 15 largest increases make up half of the 108G, on lofts, sweeps and modelled threads.
   2992 was already 2.86 times solidcore before this change.
 - Tried: nothing. A search can't be skipped up front: these are real spline edges with no other bound.
+
+Found on 2026-12-04 (boolean port slice 1). **A refused case that now builds, far slower than solidcore.** The call
+alone, user instructions, one core (pin-cost), solidcore at the current pin. The rim step now marches the curves from
+the patch sides' starts (research 88, "boolean port slice 1 as built"), so the pair that refused is answered and the
+cut builds. Follow-up: PF986.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `3604-cut-with-g2-swept-tool-along-projected-edge#6` | 6.8G | 238.2G | 35.2 | PF986 |
+
+- Where the time goes: most of it was spent before this change too, when the call refused at 186.5G (whole case):
+  the certified survey of the pairs the rim step is asked about (see the PF693 entry above, 12.8 s on one pair in
+  `loops::Survey::plans`). The march from the starts and its certification add about 52G.
+- Tried: nothing beyond the measurement; PF986 holds the survey's cost.

@@ -44,7 +44,8 @@
 //! - [`NurbsSurface::remove_knot`], [`NurbsSurface::remove_knots`], [`NurbsSurface::joined`]:
 //!   knots removed within a certified bound ([`SurfaceRemoval`]), two surfaces joined along a
 //!   side, and [`NurbsSurface::distance_along`], a certified bound on how far apart two
-//!   surfaces with paired lines are.
+//!   surfaces with paired lines are;
+//! - [`NurbsSurface::extended_side`]: a side extended by a G1, G2 or ruled continuation.
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
@@ -60,6 +61,7 @@ mod enclose;
 mod error;
 mod eval;
 mod eval_over;
+mod extend_side;
 pub mod fair;
 #[cfg(test)]
 mod fair_tests;
@@ -91,8 +93,10 @@ pub use collapse::{Collapse, PoleNormal};
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
 pub use error::{
-    CollapseCause, EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause,
+    CollapseCause, EnclosureCause, ExtendCause, NetCause, NurbsSurfaceError, RestrictCause,
+    WeightCause,
 };
+pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuity};
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
 pub use net::Net;
