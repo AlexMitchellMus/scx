@@ -4,6 +4,7 @@
 //! sheet's side `x = 0` is, in both orders, in place and turned.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_surface::Contact;
@@ -104,4 +105,52 @@ fn a_seam_is_a_start() {
         })
     };
     assert!(!touches(folded, [0.0, 0.0]));
+}
+
+/// Two flat patches of one plane that meet in a corner: only a touch while no direction leads
+/// into both, and no touch by that where they share a side's direction, or nearly.
+#[test]
+fn a_corner_alone_is_a_touch() {
+    let quarter = |f: &Frame, [p, q]: [[f64; 2]; 2]| {
+        patch(f, [0.0, 1.0], [0.0, 1.0], |i, j| {
+            let (u, v) = (line([0.0, 1.0], i), line([0.0, 1.0], j));
+            [u * p[0] + v * q[0], u * p[1] + v * q[1], 0.0]
+        })
+    };
+    let along = |angle: f64| [fmath::cos(angle), -fmath::sin(angle)];
+    for (sides, want) in [
+        ([[-1.0, 0.0], [0.0, -1.0]], true),
+        // The second side leaves the first patch's by this angle, outside it and inside.
+        ([[-1.0, -0.5], along(1e-5)], true),
+        ([[-1.0, -0.5], along(1e-7)], false),
+        ([[-1.0, -0.5], along(0.0)], false),
+        ([[-1.0, -0.5], along(-1e-5)], false),
+        // All of the first patch's directions are in the second.
+        ([[-1.0, 2.0], [2.0, -1.0]], false),
+    ] {
+        for f in frames() {
+            let a = quarter(&f, [[1.0, 0.0], [0.0, 1.0]]);
+            let b = quarter(&f, sides);
+            for [a, b] in [[&a, &b], [&b, &a]] {
+                let p = RimPoint {
+                    on: (0, Side::ULow),
+                    t: 0.0,
+                    point: f.origin(),
+                    uv: [Point2::new(0.0, 0.0); 2],
+                    gap: mm(0.0),
+                    on_both: true,
+                    contact: Contact::Tangent,
+                };
+                let got = only_touches(
+                    [&a.0, &b.0],
+                    [&a.1, &b.1],
+                    &p,
+                    TOL,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert_eq!(got.ok(), Some(want), "{sides:?}");
+            }
+        }
+    }
 }
