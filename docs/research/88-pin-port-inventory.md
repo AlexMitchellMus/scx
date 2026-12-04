@@ -13677,6 +13677,27 @@ Branch `pf901g11`, measured against main 29c74e6cc. `chamfer-slot-back-wall-acro
 | 0-2 #25 (unchanged) | 7931.916688663 ± 2.1e-6 | 7931.916688312 | 7931.916688310 |
 | r0-9 #25 (group 7, `Unrolled NotLine`) | refused, as before | 7931.909490380 | 7931.909490377 |
 
+**The counts.** Of the body after #25, against the counts recorded with each case, which solidcore's own replay is held to exactly:
+
+| Case | | faces | edges | vertices |
+|---|---|---|---|---|
+| 0-4 | scx and solidcore | 17 | 43 | 28 |
+| 0-2 | solidcore | 17 | 43 | 28 |
+| 0-2 | scx (as main built it) | 18 | 46 | 30 |
+
+0-2's extra face is a split. The chamfer between the groove's cylinder and the slot's back wall is two nets there, meeting along one edge, and one net in 0-4. Joined, they are one face, three edges and two vertices fewer, which is the whole difference. No face is missing or extra on either body.
+
+**The full `check`.** `Scope::Full` at ebf05b636 reads both bodies as solids with no finding, and leaves these face pairs undecided, all for `SsiRefused`, cause `Procedural` (a net has no intersection form). 0-4 has no kind of pair that 0-2 lacks. Between ebf05b636 and the accepted tip the trace's code is the same; `scx-blend/src/plan.rs` changed with main's merge.
+
+| Pair | 0-2 | 0-4 |
+|---|---|---|
+| chamfer net and plane | 5 | 4 |
+| chamfer net and cylinder | 6 | 5 |
+| chamfer net and chamfer net | 3 | 1 |
+| all | 14 | 10 |
+
+So those pairs are not proved free of crossings on either body. No such check was run on solidcore's bodies.
+
 `tests/centre_conic.rs` holds a round and a chamfer to an integral along the edge, in both edge orders, turned and mirrored, and holds a chain whose planes do reach the centre to its edges.
 
 **Cost.** Of the 333 fillets and 83 blend_replay runs, only 0-4 #25 reaches the retry, so no chain that is still refused pays for it. One that did would pay at most one more trace of the chain. The other runs' instructions are within 0.23% of main's. The built case costs 21.05G against solidcore's 1.126G (docs/13). The net on e23 alone has 1843 spans.
