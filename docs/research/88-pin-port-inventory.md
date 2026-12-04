@@ -16413,6 +16413,33 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 
 Sampled: none. Solidcore bugs: none new.
 
+## PF963 as built (2026-12-04)
+
+The `short_end` body whose side leans in by 0.02 or 1e-3 (1.1° and 0.06°) was cut by two walls, x = 10 and the upright's back, where the pin ends the chamfer on x = 10 alone, in all four positions (PF922's table: 34116.731747 against 34116.732893 at 0.02 and size 0.5, 34106.052963 against 34106.126291 at size 2, 34000.127859 against 34000.131625 at 1e-3 and size 2).
+
+**Cause.** The leaning side meets the upright's back within 10°. The pin (`make_nx1_corner_topology`, `tangent_sides_same_convexity`) counts such a side as smooth, of the blend's convexity (WR-600), and the other side as a cliff. With one cliff it closes the round on the cliff's end face, x = 10, whatever the order round the vertex. scx's `free_cap::end_plane` wanted two cliffs and fell back to BL14h's cut by both.
+
+**Built.** `end_plane` takes a side that runs on into its end face within `PIN_TANGENCY_SIN` as smooth. One smooth side and one cliff: the cliff's end face closes the end. Two cliffs: the squarer, as in PF922. Both smooth: the cut by both, as before (the pin refuses that one, status 1001, in all four positions). The same limits and refusals as PF922: plane faces, a straight edge, four edges at the vertex, and neither side edge leaving in the other's end face.
+
+**Across 10°.** The pin's rule changes there: just inside it closes on the cliff's wall in every position, just outside it takes the first of two cliffs by the order round the vertex. scx's answer does not jump in this body, because the cliff's wall, x = 10, is also the squarer of the two. Chamfer 0.5, one wall's closed form:
+
+| Lean | scx | The pin, mirrored | The pin, as it is or turned 180° |
+|---|---|---|---|
+| 9.9° | 34978.792675 | 34978.792675 | 34978.792675 |
+| 10.1° | 34998.871357 | 34998.871357 | 34998.996737, on the back wall; refused at size 1 |
+
+Both of the pin's answers at 10.1° are right for the wall they end on: 34998.871357 is the closed form ended on x = 10, and 34998.996737 the closed form ended on the back wall, 34998.996737348265 (the section's area times the offset between the two planes at its centroid, added to x = 10's). Neither is a wrong solid. The pin's body depends on the order round the vertex there (`bug:blend-end-wall-by-order-round-the-vertex`), as at a lean of 0.25 (35399.904567, the back wall's closed form 35399.904566836).
+
+**Builds where the pin refuses.** Both sides smooth (`both_sides_smooth_keep_the_cut_by_both`, two end faces flaring out by 5°): scx builds the cut by both at its closed form, 0.952504 less than the prism's 10; the pin refuses the chamfer and the round of 1 in all four positions (status 1001, `trim_leaks`).
+
+**Corpus.** A probe on the branch over fillets, blend_replay and every other difftest: no end reaches the new rule (no end with one smooth side and one cliff, and none with both smooth, gets this far). Rule 1's ends in PF922's table (11991, the drafted peg, slanted-side-into-upright-corner) stop earlier and do not move. No count row changed.
+
+**Tests.** `short_end::either_side_of_an_upright_side`: leans in and out by 0.25, 10.1°, 9.9°, 0.02 and 1e-3, chamfers 0.5, 1 and 2 and the round 1, each as is and mirrored in x and in y, all at one wall's closed form to 1e-11, Solid, no crossing edges. `the_mould_of_the_body_is_filled` takes the leans inward too. `cap_on_end_face::both_sides_smooth_keep_the_cut_by_both`: a block whose two end faces flare out by 5°, the cut by both at its closed form, `1 / (12 tan 5°)` less than the prism. Changed expectations: the leans 0.02 and 1e-3 inward held the cut by both walls, which was wrong.
+
+**Cost** (`instructions:u`, main 17d39311a against this branch, built the same way, the new and changed tests skipped): scx-blend's tests 5653.44e9 to 5653.58e9 (+0.003%) and its unit tests 9.939e9 to 9.938e9; the fillets difftest 2182.953e9 to 2182.975e9 (+0.001%); blend replay 644.6309e9 to 644.6313e9 (unchanged). The new work is two cross and dot products per side at a two-wall end. All of scx-blend passes on both.
+
+**Sampled.** None. **Solidcore bugs.** None new; past 10° the pin's order rule is `blend-end-wall-by-order-round-the-vertex`.
+
 ## PF123 slice 4 as built (12-04): end angle and strength
 
 **What a caller has now.**
