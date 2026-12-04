@@ -44,6 +44,12 @@
 //! and the offset. Where the offset refuses for a change of topology or a collapse, a prism
 //! open only at its caps is shelled by its section's erosion (`regions`).
 //!
+//! **An open face smooth to a wall that stays** (#25032). The wall's offset, extended, ends
+//! on the open face's surface where it reaches it: a capsule open at its dome keeps the dome
+//! up to its inner wall. Open faces that meet on one stored sphere open as one face
+//! ([`one_dome`]), so a split of the dome does not move the rim. Where the offset cannot
+//! reach a flat open face, the wall ends in a flat face under the edge (`bridge`).
+//!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
 //! `TopologyChanges`, never a self-crossing body.
@@ -173,10 +179,29 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    // A dome in several faces opens as one (`one_dome`).
+    if let Some((whole, joined)) = one_dome(body, open, cx) {
+        let left: Vec<FaceId> = open
+            .iter()
+            .copied()
+            .filter(|&f| whole.face(f).is_some())
+            .collect();
+        let done = shell(&whole, &left, thickness, join, cx)?;
+        let changes = joined.then(done.changes, &done.body, |o| o);
+        return Ok(Done::new(done.body, changes, done.report));
+    }
+    // A refusal where a flat open face is smooth to a wall that stays: the wall is bridged
+    // to the open plane (`bridge`).
+    let hollowed = |body: &Brep, cx: &mut Cx<'_>| match hollow(body, open, thickness, join, cx) {
+        Err(e) if t < 0.0 && join == Join::Extend && e.kind() == ErrorKind::Unsupported => {
+            crate::bridge::shell_bridged(body, open, thickness, cx)?.ok_or(e)
+        }
+        done => done,
+    };
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
-        None => hollow(body, open, thickness, join, cx),
+        None => hollowed(body, cx),
         Some(cleared) => {
-            let done = hollow(&cleared.body, open, thickness, join, cx)?;
+            let done = hollowed(&cleared.body, cx)?;
             Ok(crate::seams::back(cleared, done, cx))
         }
     };
@@ -194,6 +219,45 @@ pub fn shell(
         Err(_) => Err(refusal),
         done => done,
     }
+}
+
+/// `body` with the open faces that meet on one stored sphere merged into one, and the changes
+/// of it; `None` where no two do. The wall's rim on an open sphere is where the wall's offset
+/// meets it, wherever on the sphere that is, so a split of the dome must not decide it: with
+/// the faces apart, the face the wall ends at would be the only one it is carried onto.
+fn one_dome(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let ball = |f: FaceId| {
+        open.contains(&f)
+            .then(|| body.face(f))
+            .flatten()
+            .map(scx_brep::Face::surface)
+            .filter(|s| matches!(s, Surface::Sphere(_)))
+    };
+    let splits = open.iter().any(|&f| {
+        ball(f).is_some_and(|s| {
+            body.face(f).is_some_and(|face| {
+                face.uses().any(|u| {
+                    u.edge()
+                        .fins()
+                        .any(|fin| fin.face != f && ball(fin.face) == Some(s))
+                })
+            })
+        })
+    });
+    if !splits {
+        return None;
+    }
+    let kept: BTreeSet<EdgeId> = body
+        .edges()
+        .filter(|e| e.fins().any(|fin| ball(fin.face).is_none()))
+        .map(scx_brep::Edge::id)
+        .collect();
+    let mut draft = body.edit();
+    let healed = draft.heal(&kept, cx.doc).ok()?;
+    if healed.faces.is_empty() {
+        return None;
+    }
+    draft.finish(cx.doc).ok()
 }
 
 /// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its
@@ -218,7 +282,7 @@ fn seam_may_cause(body: &Brep, refusal: &OffsetError, turns: impl Fn(FaceId) -> 
 }
 
 /// [`shell`] past its argument checks and seam step.
-fn hollow(
+pub(crate) fn hollow(
     body: &Brep,
     open: &[FaceId],
     thickness: Length,
