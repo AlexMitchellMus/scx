@@ -185,7 +185,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the certificate that the contact's topology (on the edge versus crossing it) is what imprint builds.
 - Pin method: `solidcore::curve::curve::p6::Curve::drop_point` (`solidcore-kernel/src/curve/curve/p6.rs:687`)
-- Sites: 3: `scx-boolean/src/contact.rs:782 (ef)`, `scx-boolean/src/geom.rs:234 (edge_foot)`, `scx-boolean/src/imprint.rs:120 (record_sampled)`
+- Sites: 3: `scx-boolean/src/contact.rs:782 (ef)`, `scx-boolean/src/geom.rs:234 (edge_foot)`, `scx-boolean/src/imprint.rs:121 (record_sampled)`
 - Cases: 30: booleans_count: booleans/1195-text-cut-into-plate#6, booleans_count: booleans/13462-rod-cut-by-two-counter-wound-channel-coils#9, booleans_count: booleans/3968-hole-as-wide-as-a-cones-top#6, booleans_count: booleans/4011-mirror-of-cut-under-wall#6, booleans_count: booleans/4431-tapered-text-cut-over-block-edge#6, booleans_count: booleans/4701-join-disc-on-tapered-ring#6, booleans_count: booleans/4825-tapered-pocket-with-small-corner-radius#6, booleans_count: booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6, booleans_count: crashes/4092-loft-ribs-rounded-pad-union-panics#6, booleans_count: crashes/4542-join-fluted-wall-on-revolved-base#6, booleans_count: ladder/04-spline-profiles/010-part-bezier-window#6, booleans_count: ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6, booleans_count: ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6, booleans_count: ladder/06-threads/017-external-m10-chamfered-tip#6, booleans_count: ladder/06-threads/018-external-m10-both-hands#6, booleans_count: ladder/06-threads/023-external-1-2-npt#6, booleans_count: ladder/06-threads/027-external-m10-chamfered-start#6, booleans_count: ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6, booleans_count: plastic/cov-plastic-assign-rule-overrides-the-active-rule#6, booleans_count: plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6, booleans_count: plastic/cov-rest-round-hollow-drafted#6, booleans_count: shell/391-deboss-text-on-flange-of-filleted-shelled-body#6, booleans_count: sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6, booleans_count: sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6, booleans_count: sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6, booleans_count: sweeps/396-loft-join-standing-on-a-box-face#6, booleans_count: sweeps/844-join-two-overlapping-swept-arc-walls#6, booleans_count: threads/2038-join-two-threaded-bodies#6, booleans_count: threads/20691-m1-thread-on-chamfered-1mm-boss#6, booleans_count: threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6
 
 ### `MitreNet`
@@ -353,7 +353,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the curve's distance from the surface over each stretch (`scx_nurbs::deviation` over the patch's iso curves or a certified foot), and none off it between the stations.
 - Pin method: `solidcore::surface::surface::p8::Surface::coincident_drop` (`solidcore-kernel/src/surface/surface/p8.rs:3205`)
-- Sites: 1: `scx-boolean/src/imprint.rs:116 (record_sampled)`
+- Sites: 1: `scx-boolean/src/imprint.rs:117 (record_sampled)`
 - Cases: none
 
 ### `MorphFit`

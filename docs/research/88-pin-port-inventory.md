@@ -11205,7 +11205,7 @@ The two kernels agree to 1.2e-7 mm^3 and share a difference of 7.3e-6 mm^3 from 
 
 **Corpus.** Main d78d83b80 against the branch: 393 booleans calls and `t_slice`. 2891 goes from `unsupported ssi_pair` to `built truth+pin`. No other row changes its outcome, reason, volume or area in the printed digits. Over booleans, fillets, blend replay and offset the 987 bodies main builds have the same content hash on the branch, and no body newly owes `TangentContact`. 2891 is the 988th; no record of its body owes anything.
 
-**Cost.** @@COST@@
+**Cost.** Being measured on c6068ff1c against main d1e0b6ff6, both from before PF800.
 
 **Tests.** `scx-ssi/tests/tangent.rs`, `a_contact_line_is_refitted`. No test is removed.
 
@@ -11233,6 +11233,8 @@ A span is a stretch of an edge that stage 2 finds lying on a face of the other o
 | `Unsupported(Mass(ProceduralGap))` (PF802) | 4 | 5 |
 
 The 76 are unchanged. The volumes of the 95 new ones are within 4e-9 of the closed form, relative; the pin's are within 6e-6. The one case that goes to the next cause is the block at x 4, y 1, z 0, 0.75 turns, with the block first; with the thread first it builds. The `UvGap` cases are the block at z = -0.01, and the `ProceduralGap` ones at z = 0.01 and 0.25 with 0.75 turns, all refused or found on main too. The pin builds all 180.
+
+Run again after merging main with PF800 (9ebfdcf32), which records how far a use's pcurve stands off its edge. None of the nine now builds: the same four `UvGap` and five `ProceduralGap`. The 171 still build with the same topology, all within 1.2e-10 of the closed form, relative (7e-9 before the merge). The volumes of the four bodies with a `UvGap` are within 8.3e-9.
 
 **Tests.**
 - `scx-boolean/src/tests/face_face.rs`, `an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at`: just under, at and just over the distance, both ends and both directions; and a piece that leaves the edge onto the face, one that leaves the two at different places, and one past the distance throughout are each not accepted.
