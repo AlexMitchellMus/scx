@@ -11,7 +11,7 @@
 //! | `TangentTracer::{clamp, residual, solve}` | [`Tracer::solve`] |
 //! | `TangentTracer::solve4` | the march's `solve4` |
 //! | `TangentTracer::{drop_dir, exit_fraction, step, march, probe, regular_at}` | the same names |
-//! | `tc_uv_der`, `tc_near_poly`, `tc_tangents` | [`uv_velocity`], [`near_poly`], [`tangents`] |
+//! | `tc_uv_der`, `tc_poly_dist`, `tc_near_poly`, `tc_tangents` | [`uv_velocity`], [`poly_distance`], [`near_poly`], [`tangents`] |
 //!
 //! Only the tangent mode is here: the crossing mode (`m_bTangent` false: the march through the
 //! contacts where crossing branches meet, `solve_node`, and `meets`) is not ported; a contact
@@ -683,6 +683,29 @@ pub(in crate::general) fn uv_velocity(
             .all(|(de, df)| de.length() <= 2.0 * df.length() + 1e-12)
     });
     Some(fine.unwrap_or(fd))
+}
+
+/// The distance from `x` to the polyline of `poly`, with the segment it is nearest and the
+/// parameter on that segment (the pin's `tc_poly_dist`). `None` for no points.
+pub(in crate::general) fn poly_distance(x: Point3, poly: &[Contact]) -> Option<(f64, usize, f64)> {
+    if let [only] = poly {
+        return Some(((x - only.p).length(), 0, 0.0));
+    }
+    poly.windows(2)
+        .enumerate()
+        .filter_map(|(i, w)| {
+            let [p0, p1] = w else { return None };
+            let d = p1.p - p0.p;
+            let dd = d.dot(d);
+            let t = if dd > 0.0 {
+                (x - p0.p).dot(d) / dd
+            } else {
+                0.0
+            };
+            let t = t.clamp(0.0, 1.0);
+            Some(((x - (p0.p + d * t)).length(), i, t))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// Whether `x` is on a traced curve: within `tol` of its polyline, or of a span's chord

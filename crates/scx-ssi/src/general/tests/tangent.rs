@@ -8,14 +8,16 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Sphere, Surface};
 
-use super::super::tangent::tracer::{Contact, Tracer, near_poly, tangents};
-use super::super::{Branch, End, Ends, OnSurface, Traced, intersect, intersect_sampled};
+use super::super::tangent::tracer::{Contact, Tracer, near_poly, poly_distance, tangents};
+use super::super::tangent::{Run, split};
+use super::super::{Branch, End, Ends, NodeKind, OnSurface, Traced, intersect, intersect_sampled};
 use super::rims::{Patch, TOL, floor, frames, line, near, patch, place, res};
 use super::{frame, mm};
 use crate::SsiError;
@@ -188,4 +190,137 @@ fn the_tangents_of_three_points() {
     assert!((tan[1] - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12);
     assert_eq!(fd.len(), 3);
     assert!(near_poly(Point3::new(0.5, 0.5, 0.0), &c, 1e-9));
+}
+
+/// The surface `z = x^2 y^2` over `x, y` in `[-1, 1]`, which rests on the floor `z = 0` along
+/// both axes: two tangent curves crossing at the origin, where the contact is of order 4.
+fn crossed_troughs(f: &Frame) -> Patch {
+    let c = [1.0, -1.0, 1.0];
+    patch(f, [-1.0, 1.0], [-1.0, 1.0], |i, j| {
+        [line([-1.0, 1.0], i), line([-1.0, 1.0], j), c[i] * c[j]]
+    })
+}
+
+/// Tangent branches meeting at a contact of order 4: `intersect` refuses (a flat valley in
+/// place, an undecided pair turned), and the pass answers a tangent node at the origin with
+/// four branches from it to the rims along the axes, within their bounds of both surfaces.
+#[test]
+fn crossed_troughs_on_a_floor_meet_at_a_tangent_node() {
+    for f in frames() {
+        let (t, fl) = (
+            crossed_troughs(&f),
+            floor(&f, [-2.0, 2.0], [-2.0, 2.0], 0.0),
+        );
+        for pair in [[&t, &fl], [&fl, &t]] {
+            let (proved, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
+            assert!(proved.is_err(), "{proved:?}");
+            let (traced, owed) = sampled.unwrap();
+            assert_eq!(owed, Some(Owed::TangentTrace));
+            let [node] = traced.nodes.as_slice() else {
+                panic!("{:?}", traced.nodes);
+            };
+            assert_eq!(node.kind, NodeKind::Tangent);
+            assert!(
+                near(node.point, place(&f, [0.0; 3]), TOL),
+                "{:?}",
+                node.point
+            );
+            assert!(traced.touches.is_empty() && traced.coincident.is_empty());
+            assert_eq!(traced.branches.len(), 4);
+            let mut tips: Vec<[f64; 3]> = Vec::new();
+            for b in &traced.branches {
+                let Ends::Open { start, end } = b.ends else {
+                    panic!("{:?}", b.ends);
+                };
+                let (at_node, tip) = match (start, end) {
+                    (End::Node(0), End::Rim(_)) => (at(b, 0.0), at(b, 1.0)),
+                    (End::Rim(_), End::Node(0)) => (at(b, 1.0), at(b, 0.0)),
+                    e => panic!("{e:?}"),
+                };
+                assert_eq!(at_node, node.point);
+                tips.push(local(&f, tip).map(f64::round));
+                let bound = b.certificate.curve.to_surfaces().mm();
+                for i in 0..=64 {
+                    let [x, y, z] = local(&f, at(b, f64::from(i) / 64.0));
+                    assert!(z.abs() <= bound + 1e-12, "{z}");
+                    assert!((z - x * x * y * y).abs() <= bound + 1e-12, "{x} {y} {z}");
+                    assert!(x.abs().min(y.abs()) <= TOL.sqrt(), "{x} {y}");
+                }
+            }
+            tips.sort_by(|p, q| p.partial_cmp(q).unwrap());
+            let want = [
+                [-1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ];
+            assert_eq!(tips.as_slice(), want.as_slice());
+        }
+    }
+}
+
+fn contact(x: f64, y: f64) -> Contact {
+    Contact {
+        x: [x, y, x, y],
+        p: Point3::new(x, y, 0.0),
+        n: [Vec3::new(0.0, 0.0, 1.0); 2],
+        gap: 0.0,
+    }
+}
+
+fn run(pts: Vec<Contact>, closed: bool) -> Run {
+    Run {
+        pts,
+        closed,
+        sign: 1.0,
+        ends: [None; 2],
+    }
+}
+
+/// A run through a node is two, each ending at it; one away from it is kept; a closed run
+/// through it opens there, from the node round to it.
+#[test]
+fn a_run_through_a_node_is_split_there() {
+    let n = contact(0.0, 0.0);
+    let line: Vec<Contact> = (-4..=4)
+        .map(|i| contact(f64::from(i) * 0.25, 0.0))
+        .collect();
+    let parts = split(run(line, false), 3, &n, 0.1);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].ends, [None, Some(3)]);
+    assert_eq!(parts[1].ends, [Some(3), None]);
+    assert_eq!(parts[0].pts.last().unwrap().p, n.p);
+    assert_eq!(parts[1].pts[0].p, n.p);
+    assert_eq!(parts[0].pts.len() + parts[1].pts.len(), 10);
+
+    let away: Vec<Contact> = (0..4).map(|i| contact(f64::from(i), 1.0)).collect();
+    let kept = split(run(away.clone(), false), 0, &n, 0.1);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].pts, away);
+
+    let ring: Vec<Contact> = (0..12)
+        .map(|i| {
+            let t = f64::from(i) * core::f64::consts::TAU / 12.0;
+            {
+                let (sin, cos) = fmath::sin_cos(t);
+                contact(cos - 1.0, sin)
+            }
+        })
+        .collect();
+    let opened = split(run(ring, true), 0, &n, 0.1);
+    let [o] = opened.as_slice() else {
+        panic!("{}", opened.len());
+    };
+    assert!(!o.closed);
+    assert_eq!(o.ends, [Some(0); 2]);
+    assert_eq!((o.pts[0].p, o.pts.last().unwrap().p), (n.p, n.p));
+    assert_eq!(o.pts.len(), 13);
+}
+
+/// The pin's `tangent_tangents_of_three_points`, its polyline distance part.
+#[test]
+fn the_polyline_distance_of_three_points() {
+    let c = [contact(0.0, 0.0), contact(1.0, 1.0), contact(2.0, 0.0)];
+    let (d, seg, _) = poly_distance(Point3::new(1.5, 0.5, 0.0), &c).unwrap();
+    assert!(d < 1e-12 && seg == 1);
 }

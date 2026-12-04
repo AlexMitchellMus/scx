@@ -193,8 +193,10 @@ fn moved(
             if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
                 return Ok((t, Some(owed)));
             }
-            if matches!(e, SsiError::Untraced { .. } | SsiError::Singular { .. })
-                && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+            if matches!(
+                e,
+                SsiError::Untraced { .. } | SsiError::Singular { .. } | SsiError::Unresolved { .. }
+            ) && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
             {
                 return Ok((t, Some(owed)));
             }

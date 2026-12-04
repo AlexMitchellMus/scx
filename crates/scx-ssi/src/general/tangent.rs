@@ -1,29 +1,34 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's tangent curve pass (`tangent_curves::find_tangent_curves`, the SolidCraft
 //! fork's `SmSurfaceIntersector::FindTangentCurves`), for a pair [`intersect`](super::intersect)
-//! refuses at a valley: the curves along which the two surfaces touch.
+//! refuses at a valley or an undecided pair: the curves along which the two surfaces touch.
 //!
-//! 1. The seeds are the survey's valleys, of whole pairs and inside them (the pin seeds from the node pairs its interior search
-//!    skipped for parallel normals, and from the ends of its marched curves where the normals
-//!    are within a degree: here the march runs after the pass, on what is left). A seed more
-//!    than a hundredth of the model size from the other surface, or whose normals are more than
-//!    10 degrees apart, is passed over; one on a curve found already too.
+//! 1. The seeds are the survey's valleys, then the middles of its pairs where the normals may
+//!    be parallel ([`Survey::parallel_pairs`]): the pin seeds from the node pairs its interior
+//!    search passed over for parallel normals, and from the ends of its marched curves where
+//!    the normals are within a degree (here the march runs after the pass, on what is left).
+//!    A seed more than a hundredth of the model size from the other surface, or whose normals
+//!    are more than 10 degrees apart, is passed over; one on a curve found already too.
 //! 2. Each is solved to a contact point ([`Tracer::solve_free`]) and probed for the directions
 //!    the contact goes on in ([`Tracer::probe`]). One or two directions: a curve through it,
-//!    marched both ways ([`Tracer::march`]) until it closes or reaches the rim.
-//! 3. Each curve's spans are refined, up to 12 passes, until the cubic Hermite's middle is
+//!    marched both ways ([`Tracer::march`]) until it closes or reaches the rim. More: a tangent
+//!    node ([`NodeKind::Tangent`]), each branch marched from it.
+//! 3. Where two curves come within the node reach of each other away from a node, the contact
+//!    solved there is a node too (its seed came after theirs); curves are cut at the nodes they
+//!    pass through ([`split`]).
+//! 4. Each curve's spans are refined, up to 12 passes, until the cubic Hermite's middle is
 //!    within half the coincidence of a contact solved on the plane across it, in space and on
 //!    both surfaces.
-//! 4. The rest of the pair is the survey's, away from the pieces the curves run through
+//! 5. The rest of the pair is the survey's, away from the pieces the curves run through
 //!    ([`Candidates::leave_found`](super::Candidates::leave_found)); a touch of it on a curve
-//!    is that curve's (the pin drops the points along a tangent curve).
+//!    is that curve's (the pin drops the points along a tangent curve). Its nodes follow the
+//!    pass's.
 //!
 //! There is no answer, and the refusal stands, where a valley is on no curve, where a curve
-//! ends inside both extents, where tangent branches meet at a point (more than two
-//! directions), where the rest refuses, and where a curve of the rest runs along a tangent one.
-//! The pin's crossing branches through contact points where the surfaces touch with two
-//! crossing curves (the tracer's crossing mode) are not ported: such a contact is a valley on
-//! no curve. The answer is sampled and owes [`Owed::TangentTrace`].
+//! ends inside both extents away from a node, where the rest refuses, and where a curve of
+//! the rest runs along a tangent one. The pin's crossing branches through contact points
+//! where the surfaces touch with two crossing curves (the tracer's crossing mode) are not
+//! ported. The answer is sampled and owes [`Owed::TangentTrace`].
 
 pub(super) mod tracer;
 
@@ -41,21 +46,23 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use self::tracer::{Contact, Tracer, near_poly, tangents, uv_velocity};
-use super::loops::{CriticalKind, Loops, Survey};
+use self::tracer::{Contact, Tracer, near_poly, poly_distance, tangents, uv_velocity};
+use super::loops::Survey;
 use super::march::{Through, hermite_branch, span_length};
 use super::rim_curves::{on_branch, runs_through};
 use super::rims::Cut;
-use super::traced::{Certificate, CurveBound, End, Ends, OnSurface, Rim, Traced};
+use super::traced::{Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Traced};
 use super::{key, surveyed};
 use crate::error::SsiError;
 
 /// A traced curve (the pin's `NewCurve` in its tangent mode).
-struct Run {
-    pts: Vec<Contact>,
-    closed: bool,
+pub(super) struct Run {
+    pub(super) pts: Vec<Contact>,
+    pub(super) closed: bool,
     /// The second normal's orientation relative to the first along it.
-    sign: f64,
+    pub(super) sign: f64,
+    /// The node each end meets, if any (an index into the pass's nodes).
+    pub(super) ends: [Option<usize>; 2],
 }
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from the tangent curve pass first (module
@@ -106,20 +113,7 @@ fn answer(
 ) -> Result<Traced, Cut> {
     let ([a, b], [ae, be]) = (s, e);
     let mut survey = Survey::new(a, ae, b, be, acc, res, budget, stop).map_err(cut)?;
-    // The valleys: the survey's whole-pair ones and those its plans found inside a pair.
-    let mut valleys = survey.valleys(budget, stop).map_err(cut)?;
-    for plan in survey.plans(budget, stop).map_err(cut)? {
-        if let Loops::Critical { points, .. } = plan.loops {
-            valleys.extend(
-                points
-                    .into_iter()
-                    .filter(|c| matches!(c.kind, CriticalKind::Valley { .. })),
-            );
-        }
-    }
-    if valleys.is_empty() {
-        return Err(Cut::Undecided);
-    }
+    let valleys = survey.valleys(budget, stop).map_err(cut)?;
     let found = survey.candidates();
     let tol = found.tolerance();
     // The pin's model size: the smaller of the two surfaces' top boxes' diagonals.
@@ -131,22 +125,40 @@ fn answer(
         return Err(Cut::Undecided);
     }
     let mut tr = Tracer::new(s, [*ae, *be], tol, size);
+    // The valleys first, then the middles of the pairs where the normals may be parallel.
     let seeds: Vec<[f64; 4]> = valleys
         .iter()
-        .map(|c| {
-            let [p, q] = c.uv;
-            [p.x, p.y, q.x, q.y]
-        })
+        .map(|c| c.uv)
+        .chain(
+            survey
+                .parallel_pairs()
+                .map(|p| [p.a.uv.mid(), p.b.uv.mid()]),
+        )
+        .map(|[p, q]| [p.x, p.y, q.x, q.y])
         .collect();
-    let runs = runs(&mut tr, &seeds, tol, size, budget, stop)?;
-    // Every valley is on a curve the pass traced.
+    let (runs, mut nodes) = runs(&mut tr, &seeds, tol, size, budget, stop)?;
     let reach = node_reach(tol, size);
+    let runs = split_at_nodes(&tr, runs, &mut nodes, reach, budget, stop)?;
+    // Every valley is on a curve the pass traced.
     for c in &valleys {
         if !runs.iter().any(|r| near_poly(c.point, &r.pts, reach)) {
             return Err(Cut::Undecided);
         }
     }
-    let mut out = Traced::default();
+    let mut out = Traced {
+        nodes: nodes
+            .iter()
+            .map(|c| {
+                let [p, q] = c.uv();
+                Node {
+                    point: c.p,
+                    uv: if swap { [q, p] } else { [p, q] },
+                    kind: NodeKind::Tangent,
+                }
+            })
+            .collect(),
+        ..Traced::default()
+    };
     for mut r in runs {
         tr.sign = r.sign;
         let Some(bound) = refine(&tr, &mut r, tol, budget, stop)? else {
@@ -202,8 +214,19 @@ fn answer(
             touches.push(t);
         }
     }
-    out.branches.extend(rest.branches);
-    out.nodes = rest.nodes;
+    // The rest's nodes follow the pass's.
+    let shift = out.nodes.len();
+    out.branches.extend(rest.branches.into_iter().map(|mut b| {
+        if let Ends::Open { start, end } = &mut b.ends {
+            for e in [start, end] {
+                if let End::Node(i) = e {
+                    *i += shift;
+                }
+            }
+        }
+        b
+    }));
+    out.nodes.extend(rest.nodes);
     out.touches = touches;
     out.coincident = rest.coincident;
     Ok(out)
@@ -224,9 +247,10 @@ fn runs(
     size: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Run>, Cut> {
+) -> Result<(Vec<Run>, Vec<Contact>), Cut> {
     let reach = node_reach(tol, size);
     let mut runs: Vec<Run> = Vec::new();
+    let mut nodes: Vec<Contact> = Vec::new();
     let mut contacts: Vec<Point3> = Vec::new();
     for &x in seeds {
         budget.charge(1).map_err(|e| Cut::End(e.into()))?;
@@ -268,8 +292,26 @@ fn runs(
             [] => continue,
             [d] => (*d, -*d),
             [d, e] => (*d, *e),
-            // Tangent branches meeting at `p`: no node of this kind is answered.
-            _ => return Err(Cut::Undecided),
+            // A node of several tangent branches: each is traced from it.
+            _ => {
+                let k = nodes.len();
+                nodes.push(p);
+                for &d in &dirs {
+                    let (fwd, _) = tr.march(&p, d, &p, budget, stop).map_err(Cut::End)?;
+                    if fwd.len() < 2 {
+                        continue;
+                    }
+                    let mut pts = vec![p];
+                    pts.extend(fwd);
+                    runs.push(Run {
+                        pts,
+                        closed: false,
+                        sign: tr.sign,
+                        ends: [Some(k), None],
+                    });
+                }
+                continue;
+            }
         };
         let (fwd, closed) = tr.march(&p, d0, &p, budget, stop).map_err(Cut::End)?;
         let bwd = if closed {
@@ -287,9 +329,126 @@ fn runs(
             pts,
             closed,
             sign: tr.sign,
+            ends: [None; 2],
         });
     }
-    Ok(runs)
+    Ok((runs, nodes))
+}
+
+/// `runs` split at the nodes they pass through. Where two runs come within `reach` of each
+/// other away from a node, their tangent branches meet there (a contact whose node seed came
+/// after the seeds of the runs through it): the contact solved there is a node too. A run
+/// through a node ends at it on both sides; one that ends within `reach` of a node ends there.
+fn split_at_nodes(
+    tr: &Tracer<'_>,
+    runs: Vec<Run>,
+    nodes: &mut Vec<Contact>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Run>, Cut> {
+    for (i, r) in runs.iter().enumerate() {
+        for s in runs.iter().skip(i + 1) {
+            budget.charge(1).map_err(|e| Cut::End(e.into()))?;
+            stop.check().map_err(|e| Cut::End(e.into()))?;
+            let Some((d, a, b)) = closest(&r.pts, &s.pts) else {
+                continue;
+            };
+            if d >= reach || nodes.iter().any(|n| (n.p - a.p).length() < reach) {
+                continue;
+            }
+            let mut x = [0.0; 4];
+            for ((g, &p), &q) in x.iter_mut().zip(&a.x).zip(&b.x) {
+                *g = 0.5 * (p + q);
+            }
+            nodes.push(tr.solve_free(x).ok_or(Cut::Undecided)?);
+        }
+    }
+    let mut out = runs;
+    for (k, n) in nodes.iter().enumerate() {
+        let mut next = Vec::with_capacity(out.len());
+        for r in out {
+            next.extend(split(r, k, n, reach));
+        }
+        out = next;
+    }
+    Ok(out)
+}
+
+/// The least distance between the points of `p` and the polyline of `q`, with the point of
+/// `p` and the nearer end of the segment of `q` it is nearest.
+fn closest<'r>(p: &'r [Contact], q: &'r [Contact]) -> Option<(f64, &'r Contact, &'r Contact)> {
+    p.iter()
+        .filter_map(|a| {
+            let (d, i, t) = poly_distance(a.p, q)?;
+            Some((d, a, q.get(if t > 0.5 { i + 1 } else { i })?))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+}
+
+/// `r` cut at node `k` (the contact `n`): its points within `reach` of `n` give way to `n`
+/// itself, which ends the pieces on either side. A closed run becomes one open run from the
+/// node round to it. `r` as it is where it does not come within `reach`.
+pub(super) fn split(r: Run, k: usize, n: &Contact, reach: f64) -> Vec<Run> {
+    let near = |c: &Contact| (c.p - n.p).length() < reach;
+    if !r.pts.iter().any(near) {
+        return vec![r];
+    }
+    let Run {
+        pts,
+        closed,
+        sign,
+        ends,
+    } = r;
+    let first_far = pts.first().is_some_and(|c| !near(c));
+    let last_far = pts.last().is_some_and(|c| !near(c));
+    // The stretches of points away from the node, in order.
+    let mut parts: Vec<Vec<Contact>> = vec![Vec::new()];
+    for c in pts {
+        if near(&c) {
+            if parts.last().is_some_and(|p| !p.is_empty()) {
+                parts.push(Vec::new());
+            }
+        } else if let Some(p) = parts.last_mut() {
+            p.push(c);
+        }
+    }
+    parts.retain(|p| !p.is_empty());
+    if closed && first_far && last_far && parts.len() > 1 {
+        // The stretch across the closing point is one.
+        let head = parts.remove(0);
+        if let Some(tail) = parts.last_mut() {
+            tail.extend(head);
+        }
+    }
+    let count = parts.len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, mid)| {
+            // A stretch ends at the node on a side where points near it were cut.
+            let at_start = i > 0 || !first_far || closed;
+            let at_end = i + 1 < count || !last_far || closed;
+            let mut pts = Vec::with_capacity(mid.len() + 2);
+            if at_start {
+                pts.push(*n);
+            }
+            pts.extend(mid);
+            if at_end {
+                pts.push(*n);
+            }
+            Run {
+                pts,
+                closed: false,
+                sign,
+                ends: [
+                    if at_start { Some(k) } else { ends[0] },
+                    if at_end { Some(k) } else { ends[1] },
+                ],
+            }
+        })
+        .filter(|r| r.pts.len() >= 3)
+        .collect()
 }
 
 /// The middle of span `i` of `r` against the contact solved on the plane across it: the
@@ -432,9 +591,15 @@ fn branch(
         let (Some(first), Some(last)) = (r.pts.first(), r.pts.last()) else {
             return Err(Cut::Undecided);
         };
-        let start = rim_at(e, first).ok_or(Cut::Undecided)?;
-        let end = rim_at(e, last).ok_or(Cut::Undecided)?;
-        [End::Rim(start), End::Rim(end)]
+        let end = |node: Option<usize>, c: &Contact| match node {
+            Some(k) => Some(End::Node(k)),
+            None => rim_at(e, c).map(End::Rim),
+        };
+        let [n0, n1] = r.ends;
+        [
+            end(n0, first).ok_or(Cut::Undecided)?,
+            end(n1, last).ok_or(Cut::Undecided)?,
+        ]
     };
     let within = Length::from_mm(bound);
     let certificate = Certificate {

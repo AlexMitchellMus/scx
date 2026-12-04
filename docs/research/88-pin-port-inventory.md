@@ -21123,3 +21123,32 @@ It declines (the refusal stands) where a valley lies on no traced curve, where a
 **Sampled.** One site: `general::tangent::trace`, owing `TangentTrace` (wire 117). Owed: an enclosure of each span's distance from both surfaces (the bound is the measured worst at the Hermite middles and the points), a proof that the curve is the whole contact, and that it ends on the rim where the trace stopped. Pin method: `tangent_curves::find_tangent_curves`.
 
 **Deviation.** The tracer's evaluation uses scx's `jet` with the limit normal where a partial vanishes. The pin put in an arbitrary tangent there. The pole test (sphere on a plane) passes either way.
+
+## ssi port slice 2 as built (12-04, branch area-ssi-2)
+
+**What.** Tangent nodes in the tangent curve pass (`general::tangent`), plus a wider trigger and wider seeds.
+- **Nodes.** A contact the probe leaves in more than two directions is a tangent node: the pin's "node of several tangential branches", each branch marched from it. It is a new `NodeKind::Tangent`, and its branches end at `End::Node`. `NodeKind::meets` is true for `Crossing` and `Tangent`: branches meet there as curves of their own, a vertex. scx-boolean (`faceface.rs`, the node points) and scx-local (`replace/nodes.rs`, the arcs paired through a node) now ask `meets` instead of comparing with `Crossing`, one line each, as the coordinator ruled. The rest's nodes follow the pass's, with their branches' node indices shifted.
+- **Nodes found late.** Where two runs come within the node reach of each other away from a node, the contact solved there is a node too: its seed came after the seeds of the runs through it, which the pin's seed order leaves to chance. Runs are cut at every node they pass (`split`): the points within the reach give way to the node, and a closed run opens there.
+- **Trigger.** The pass also runs where `intersect` refuses an undecided pair (`Unresolved`), as well as at a valley (`Untraced`, `Singular`). A curve of contact points reads as undecided when turned off the axes.
+- **Seeds.** The survey's valleys first, then the middles of its pairs whose normal cones are not apart or not bounded (`Survey::parallel_pairs`). These are the pin's node pairs passed over for parallel normals. The plans no longer seed, so an undecided pair no longer stops the pass. `valleys` shares the cone test with it (`loops::cones`), with no change to what it finds.
+
+**Mapping.**
+- `tangent_tracer::tc_poly_dist` -> `general::tangent::tracer::poly_distance` (whole).
+- `tangent_curves::find_tangent_curves` -> `general::tangent::trace` (partial: tangent nodes are now ported; the crossing mode and interior ends are left).
+
+**Results.** No count-file row moves. New answer: `z = x^2 y^2` resting on a floor along both axes. The pin traces four branches from the origin; `intersect` refuses it (a flat valley in place, `Unresolved` when turned). It now gets one tangent node at the origin and four branches to the rims, checked against the closed form.
+
+**Tests.** New:
+- `crossed_troughs_on_a_floor_meet_at_a_tangent_node` (in place and turned, both orders);
+- `a_run_through_a_node_is_split_there` (open, away, and closed runs);
+- `the_polyline_distance_of_three_points` (the rest of the pin's `tangent_tangents_of_three_points`).
+
+Removed: none.
+
+**Sampled.** No new site: the pass's answer still owes `TangentTrace`.
+
+**Cost.** Measured as instructions:u over 20 calls in turned frame 1, pinned to one core. Each refused call is compared with the same call when it is answered.
+- Trough on a floor: about 679M per answered call. The old refusal was about 104M. This is unchanged from slice 1, so the new seeds from the parallel pairs add no measurable cost.
+- Crossed troughs (node case): about 2.10G per answered call. The old refusal was about 402M.
+
+Most of the cost is in the surveys' interval enclosures. It is paid only on pairs that `intersect` refuses.
