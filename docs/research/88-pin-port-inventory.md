@@ -17902,6 +17902,39 @@ Block (10, 5) now refuses after the section is built, at the trim, rather than i
 
 **Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
 
+## PF934 as built (2026-12-04)
+
+A round or chamfer whose end cap was put on the plane of an end face kept that cap as a face of its own, beside the face on the same plane. The solid was right, but the faces were not the pin's: 3369#3 had 13 faces and 27 edges where the pin has 11 and 25, and front-upright #17 had 14 and 31 where the pin has 13 and 30. The pin has no cap face there. `finish_nx1_end` (`fillet_corner/topology/nx1_end.rs`) closes the round on the end face's extended surface, and the rib becomes an edge of that face.
+
+**Built.** The face whose plane the cap is put on is recorded where the plane is chosen: `FaceEnd::Capped { wall }`. That face is either `EndAt::OnPlane`'s end face (PF922, PF963 and PF976's caps, `Cap::on`) or the cliff's end face of PF923's free cap. For the latter, `corner::cliff_face` (it was `caps_on_cliff_face`, a bool) now returns the face, and `EndAt::Capped` carries it. `Insert::add_cap` builds such a cap as a piece of that face, as the pin's `finish_nx1_end` does, so no merge follows and no merge can be refused. The wall meets the support beside it along that support's next edge. That edge lies in the cap's plane, so it lies on the spoke's line: the spoke on that side is a split one, and the face across its edge is the wall. That spoke gets no edge. The wall's gap from the spoke's rail end to the vertex is closed by the cap's rib and its other spoke, both written on the wall's own surface (`close_gap_with`). A first build merged a separate cap face with `Draft::merge_faces_across`, and a refused merge was a new defect. No new defects are taken, so the cap is now built into the wall instead. A side-channel probe over all of scx-blend's tests and the fillets and blend_replay corpora found 156 walled caps. Each had one split spoke whose other face is the wall, and one leaning spoke on its support. A wall beside no such spoke would leave the cap a face of its own on the wall's plane. None is known. The solid does not change: each cap takes one face and one edge off the counts.
+
+**Caps with no wall, kept apart.** These are caps whose plane no face gives: BL10's caps at a smooth vertex, BL14i's free caps off PF923's cliff route, BL38b's `two_caps` (each square to its edge through the vertex), and PT6's run-out caps. PT6 finds a face flush with its cap, but that face need not share an edge with it.
+
+**Corpus.** Main 06c6b436b against this branch, F/E/V of every built call through a side-channel probe (579 bodies over the fillets corpus and blend replay). Two rows move:
+
+| Call | Main | Branch | Pin |
+|---|---|---|---|
+| `3369-fillet-edge-ends-on-tangent-seam#3` | 13/27/16 | 11/25/16 | 11/25/16 |
+| `report-chamfer-slanted-side-front-upright-corner#17` | 14/31/19 | 13/30/19 | 13/30/19 |
+
+The fillets outcome table is identical line for line, volumes and work counts included. The corpus count files (`fillets_count.txt`, `blend_replay_count.txt`) record each row's outcome class (built or refused, truth, the pin's outcome), not its faces, edges and vertices. The pin files record the input hash and the volume. The counts above were read with a side-channel probe. No row's class or volume moves, so nothing is blessed.
+
+**Differences by choice.** Blend replay's `post_foot_blends_stop_at_a_through_cut_corner` has BL38b's two caps, and each lies in the plane of the opening's wall. scx keeps both (17/40/24 for the chamfer, 17/42/26 for the round). The pin merges one of them (16/39/24 and 16/41/26, measured with the pin's own build). Merging both would give one face fewer than the pin, not the pin's count, so neither is done until the pin's rule for which cap it merges is known: row PF993. Where scx builds a cap into its wall, it does so for every cap that has a wall, including both ends of a chain: `pf21_e3_overhang` now has the pin's 11 faces, 25 edges and 16 vertices.
+
+**Tests.** Changed expectations, counts only, each a face and an edge fewer per cap built into its wall:
+- `cap_at_cliff`: 11/25/16.
+- `cap_on_end_face::a_chamfer_ends_on_the_squarer_wall_however_the_body_lies`: 13/30/19.
+- `short_end::either_side_of_an_upright_side`: leaning in, now 13/30/19 like leaning out.
+- `pf21_e3_overhang`, in V/E/F order: one long edge and the short edge 16/25/11, the long pair 20/30/12.
+
+New: `short_end::a_round_along_the_wall_ends_on_the_wall_alone`. After the chamfer it checks that no edge lies between two faces on one plane, then rounds the wall's foot, which ends at the cap's old corner: Solid at 14/34/22, adding less than the full section. On main the cap's edge with the wall ran on from that corner, so the round left a face and an edge more (16/37/23 leaning in, 15/35/22 leaning out), and the edge itself could not be rounded ("the faces are smooth across the edge"). The pin's own change has no test of its own to port: the counts were never asserted there.
+
+**Cost.** Op only, one core, best of three (Ginstr), main → branch, against the pin: `3369#3` 0.045 → 0.043 (pin 0.330); front-upright `#17` 0.204 → 0.203 (pin 0.079; scx's figure covers both of the case's calls and the judging, and the ratio of 2.57 was the same before this change). Corpus per case, main against branch: net 6449.0 Ginstr on both sides, ratio 1.000, no case over the threshold.
+
+**Sampled.** None. The cap's sides are written on the wall's own surface, so nothing is matched within a tolerance.
+
+**Solidcore bugs.** None. The pin's one-cap result on `post_foot` is a difference by choice (above, PF993), not a recorded bug.
+
 ## PF941 slice 1 as built (2026-12-04): a hit past a face's uv box is no contact
 
 **Cause.** In the 11 near-coincident-boxes cases of PF941 (brep-conformance), b's faces lie up to 1e-5 from a's, exactly at the resolution, and b's edges run past a's faces by just over the reach. `intersect_curve` takes a hit that is past the face's uv box by up to the tolerance onto the box's side, with its uv clamped there. The face's region test then reads that uv `Near` its rim. But the hit is more than the reach from the clamped point and from every boundary entity, so `contact::ef` read it as a defect (`NearWithoutBoundary`). All 74 such refusals across the 40 near-coincident-boxes cases are this case, and all are in `ef` (`vf` never meets it). This is research 74 §78's finding.

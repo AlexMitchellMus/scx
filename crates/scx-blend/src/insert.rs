@@ -3934,10 +3934,10 @@ impl Insert<'_> {
                             cuts.push((*face, id, on_face.clone(), rib.over()));
                             id
                         }
-                        FaceEnd::Capped { vertex, rib } => {
+                        FaceEnd::Capped { vertex, rib, wall } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
                             self.sampled(id, rib);
-                            capped.push((*vertex, f.edge(), id, rib.over()));
+                            capped.push((*vertex, f.edge(), id, rib.over(), *wall));
                             id
                         }
                         FaceEnd::Cuts {
@@ -4072,7 +4072,7 @@ impl Insert<'_> {
         // the other edges at the corners, back to the rails' ends, once each; a bounded side
         // edge a rail ran past is continued to it instead (row TB16)
         let mut extended: Vec<Extension> = Vec::new();
-        let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _)| c.0 == v);
+        let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _, _)| c.0 == v);
         for &v in &corners {
             if is_capped(v) {
                 continue;
@@ -4201,7 +4201,7 @@ impl Insert<'_> {
         let mut cap_faces = Vec::new();
         // two caps at one vertex (row BL38b) share the spoke on their supports' common edge
         let mut shared = Vec::new();
-        for &(v, e, rib, over) in &capped {
+        for &(v, e, rib, over, wall) in &capped {
             let all_caps = self.caps;
             let at: Vec<&Cap> = all_caps.iter().filter(|c| c.vertex == v).collect();
             let cap = match at.as_slice() {
@@ -4217,6 +4217,7 @@ impl Insert<'_> {
                 cap,
                 rib,
                 over,
+                wall,
                 &mut shared,
                 &mut cap_edges,
                 &mut cap_faces,
@@ -5251,16 +5252,26 @@ impl Insert<'_> {
     /// leaves, or where the support's next edge runs through the rail's end, that edge cut
     /// back to it and the spoke put in the gap its other face leaves. The spokes go to `edges` and the
     /// faces they enter to `faces`.
+    ///
+    /// A cap put on the plane of the face `wall` ([`FaceEnd::Capped`], row `PF934`) is built
+    /// as a piece of that face, as the pin's is: the wall meets the support beside it along
+    /// that support's next edge, which lies in the cap's plane and so on the spoke's line,
+    /// so that spoke is a split one whose other face is the wall. No edge is made for that
+    /// spoke: the gap it would close in the wall (its rail's end to the vertex) is closed by
+    /// the cap's rib and other spoke, written on the wall's own surface. A wall beside no
+    /// such spoke (none is known) leaves the cap a face of its own on the wall's plane.
+    #[allow(clippy::too_many_arguments)]
     fn add_cap(
         &mut self,
         cap: &Cap,
         rib: EdgeId,
         over: Extent1d,
+        wall: Option<FaceId>,
         shared: &mut Vec<(VertexId, EdgeId, EdgeId, VertexId)>,
         edges: &mut Vec<EdgeId>,
         faces: &mut Vec<FaceId>,
         budget: &mut Budget,
-    ) -> Result<FaceId, InsertError> {
+    ) -> Result<(), InsertError> {
         let v = cap.vertex;
         // a spoke on an edge another cap at the vertex splits too (row BL38b): one edge
         // between the two caps, made once, in no other face
@@ -5271,7 +5282,25 @@ impl Insert<'_> {
             })
         };
         let bad = InsertError::Rib { vertex: v };
-        let plane = &cap.plane;
+        let (plane, sides) = match wall {
+            None => (cap.plane.clone(), cap.sides),
+            Some(w) => {
+                let on = &self
+                    .draft
+                    .face(w)
+                    .ok_or(InsertError::Loop { face: w })?
+                    .record()
+                    .surface;
+                let (Surface::Plane(p), Surface::Plane(q)) = (on, &cap.plane) else {
+                    return Err(InsertError::Loop { face: w });
+                };
+                let at = Point2::new(0.0, 0.0);
+                let same = Vec3::from(p.normal(at)).dot(Vec3::from(q.normal(at))) > 0.0;
+                let [a, b] = cap.sides;
+                (on.clone(), if same { [a, b] } else { [b, a] })
+            }
+        };
+        let plane = &plane;
         let rib_geom = self
             .draft
             .edge(rib)
@@ -5285,6 +5314,8 @@ impl Insert<'_> {
             face: cap.spokes[0].face,
         })?;
         let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
+        // the wall the cap is built into, once its spoke there is found
+        let mut into = None;
         for s in &cap.spokes {
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
             // the rail now ends on its far vertex, and bounds the cap beside its other face
@@ -5338,15 +5369,19 @@ impl Insert<'_> {
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
             let (line, unit) = self.spoke(cap, s, at)?;
-            let id = self.draft.add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: line.clone(),
-                    interval: unit,
-                },
-                [p, v],
-            ))?;
-            self.draft.derive(id, Origin::Vertex(v))?;
+            let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
+                let id = me.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: line.clone(),
+                        interval: unit,
+                    },
+                    [p, v],
+                ))?;
+                me.draft.derive(id, Origin::Vertex(v))?;
+                Ok(id)
+            };
             if two {
+                let id = make(self)?;
                 self.reend(s.next, v, v, budget)?;
                 shared.push((v, s.next, id, p));
                 let on_cap = pcurve_of(&line, plane, unit, self.res)
@@ -5368,6 +5403,13 @@ impl Insert<'_> {
             } else {
                 s.face
             };
+            // the split spoke beside the wall (row PF934): no edge, the cap is a piece of the
+            // wall, which its rib and other spoke close below
+            if s.kind == SpokeKind::Split && wall == Some(host) {
+                into = Some(host);
+                continue;
+            }
+            let id = make(self)?;
             let surface = self
                 .draft
                 .face(host)
@@ -5383,6 +5425,15 @@ impl Insert<'_> {
             pieces.push((id, [p, v], on_cap, unit));
             edges.push(id);
             faces.push(host);
+        }
+        if let Some(w) = into {
+            let on: Vec<(EdgeId, Curve2, Extent1d)> = pieces
+                .into_iter()
+                .map(|(id, _, pc, interval)| (id, pc, interval))
+                .collect();
+            self.close_gap_with(w, &on)?;
+            faces.push(w);
+            return Ok(());
         }
         // the rib, then the spoke from its end to the vertex, then the other spoke back
         let mut uses = Vec::with_capacity(3);
@@ -5418,11 +5469,11 @@ impl Insert<'_> {
         turn_outer(&mut uses, plane, cap.spokes[0].face)?;
         let id = self.draft.add_face(FaceRecord::new(
             plane.clone(),
-            cap.sides,
+            sides,
             vec![LoopRecord::new(uses)],
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
-        Ok(id)
+        Ok(())
     }
 
     /// Builds a crest end's cap (row `NG4`, [`FaceEnd::Crest`]): the line from the run-out
