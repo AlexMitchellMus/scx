@@ -12,7 +12,7 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -2493,8 +2493,9 @@ impl<'a> Tracer<'a> {
     }
 
     /// The closing piece from `cur` to the vanishing end along `dir`, with the end's
-    /// parameter ([`Closing`]); where `on_faces` names the open rails, each is also proved
-    /// on its face along the certified piece ([`Tracer::closing_on_faces`]).
+    /// parameter ([`Closing`]). Each foot of the vertex is taken on its knot's own turn
+    /// ([`same_turn`]). Where `on_faces` names the open rails, each is also proved on its
+    /// face along the certified piece ([`Tracer::closing_on_faces`]).
     fn closing(
         &self,
         cur: &RailKnot,
@@ -2516,7 +2517,7 @@ impl<'a> Tracer<'a> {
                 x.get(2 * k + 1).copied().unwrap_or(0.0),
             );
             match s.surface().invert(p, Some(seed), None, budget, stop) {
-                Ok(f) => *slot = f.foot().at,
+                Ok(f) => *slot = same_turn(f.foot().at, seed, s.surface().domain()),
                 Err(_) => return Ok(Closing::Unproved),
             }
         }
@@ -3485,6 +3486,17 @@ fn wedge_kept(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> bool {
     d.lo > 0.0 || d.hi < 0.0
 }
 
+/// `at` moved by whole periods of `domain` to the turn nearest `to`; a direction without a
+/// period is left as it is. An inversion answers in the domain's own window, so the foot of
+/// a vertex on the surface's seam can come back a whole period from the knot beside it.
+fn same_turn(at: Point2, to: Point2, domain: UvDomain) -> Point2 {
+    let near = |x: f64, to: f64, d: ParamDomain| match d.period() {
+        Some(p) => x + p * ((to - x) / p).round(),
+        None => x,
+    };
+    Point2::new(near(at.x, to.x, domain.u), near(at.y, to.y, domain.v))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -3539,6 +3551,36 @@ mod tests {
             face.loops()
                 .any(|lp| lp.uses().filter(|u| u.record().edge == seam).count() == 2)
         );
+    }
+
+    /// A foot keeps its bits within half a period of its knot, takes the whole periods it is
+    /// further off, and never moves along a direction without a period.
+    #[test]
+    fn a_foot_goes_to_its_knots_turn() {
+        let flat = ParamDomain::Unbounded;
+        let turn = ParamDomain::periodic(4.0, 0.0).unwrap();
+        let uv = UvDomain::new(turn, flat);
+        let at = |x: f64, to: f64| same_turn(Point2::new(x, 9.0), Point2::new(to, 0.0), uv);
+        for (x, to, want) in [
+            (0.1, 0.3, 0.1),
+            (0.1, 2.0, 0.1),
+            (0.1, 2.2, 4.1),
+            (3.9, 0.0, -0.1),
+            (0.0, 3.75, 4.0),
+            (0.0, 11.75, 12.0),
+            (0.0, -8.25, -8.0),
+        ] {
+            let got = at(x, to);
+            assert!((got.x - want).abs() < 1e-15, "{x} by {to}: {got:?}");
+            assert_eq!(got.y.to_bits(), 9.0_f64.to_bits());
+        }
+        assert_eq!(at(0.1, 2.0).x.to_bits(), 0.1_f64.to_bits());
+        let swapped = same_turn(
+            Point2::new(9.0, 0.0),
+            Point2::new(0.0, 3.75),
+            UvDomain::new(flat, turn),
+        );
+        assert_eq!(swapped, Point2::new(9.0, 4.0));
     }
 
     /// A tracer of `blend` with nothing of the body read but `face`, for both rails.

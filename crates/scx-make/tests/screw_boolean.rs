@@ -25,6 +25,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -735,6 +736,121 @@ fn a_block_past_the_threads_inner_corner_is_united() {
             let got = run(a, b, BooleanOp::Union);
             let what = format!("turns {turns}, x {x}, {what}");
             assert_cut(&what, &got, turns * 11.0 * PI + 2.0);
+        }
+    }
+}
+
+/// The volume of the half turn of the thread united with the block `lo..hi`: the two bodies'
+/// own, less the block's share of each ray of the thread, by the midpoint rule in the turn.
+fn half_turn_and_block(lo: [f64; 3], hi: [f64; 3]) -> f64 {
+    const RAYS: u32 = 400_000;
+    let step = PI / f64::from(RAYS);
+    let shared: f64 = (0..RAYS)
+        .map(|i| {
+            let turn = (f64::from(i) + 0.5) * step;
+            let (c, s) = (fmath::cos(turn), -fmath::sin(turn));
+            let mut r = [5.0_f64, 6.0];
+            for (d, a, b) in [(c, lo[0], hi[0]), (s, lo[2], hi[2])] {
+                let (p, q) = (a / d, b / d);
+                r = [r[0].max(p.min(q)), r[1].min(p.max(q))];
+            }
+            let y = turn / PI;
+            let rise = (y + 1.0).min(hi[1]) - y.max(lo[1]);
+            let across = if r[1] > r[0] {
+                r[1] * r[1] - r[0] * r[0]
+            } else {
+                0.0
+            };
+            0.5 * across * rise.max(0.0) * step
+        })
+        .sum();
+    let block: f64 = (0..3).map(|k| hi[k] - lo[k]).product();
+    5.5 * PI + block - shared
+}
+
+/// A block a few micrometres into the thread's start face (PF800). Its edge on `x = 6` stands
+/// up to a resolution off the outer cylinder, so the line it becomes there is a near form and
+/// the two faces part by a step. The use records that step and the merged vertex records its
+/// move, inside the resolution, so the volume closes the faces onto the edge. Unrecorded, the
+/// step's leak was up to 2.5e-5 of volume, and it moved with the body.
+#[test]
+fn a_step_inside_the_resolution_is_recorded_and_closed() {
+    let doc = Document::default();
+    let zone = doc.resolution().zone();
+    for (x, wide, deep) in [
+        (4.0, 2.0, 0.003),
+        (4.0, 2.0, 0.009),
+        (4.0, 2.0, 0.01),
+        (4.0, 2.0, 0.0109),
+        (5.0, 1.0, 0.009),
+    ] {
+        let grown = block(
+            &frame([x, 0.0, -deep], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            [wide, 1.0, 1.0].map(Length::from_mm),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let wound = thread(Walls::Pieces, 0.5);
+        let want = half_turn_and_block([x, 0.0, -deep], [x + wide, 1.0, 1.0 - deep]);
+        for (order, a, b) in [
+            ("block first", &grown, &wound),
+            ("thread first", &wound, &grown),
+        ] {
+            let what = format!("x {x}, {deep} deep, {order}");
+            let got = run(a, b, BooleanOp::Union);
+            let near = |v: f64, what: &str| {
+                assert!((v - want).abs() <= 2e-7, "{what}: {v} vs {want}");
+            };
+            near(volume(&got), &what);
+
+            // Every line on a cylinder records the distance it stands off it, greatest at an end;
+            // one on the cylinder records nothing.
+            let mut farthest = 0.0_f64;
+            for face in got.faces() {
+                let Surface::Cylinder(c) = face.surface() else {
+                    continue;
+                };
+                for u in face.uses() {
+                    let EdgeShape::Curve {
+                        curve: Curve::Line(line),
+                        interval,
+                    } = u.edge().shape()
+                    else {
+                        continue;
+                    };
+                    let off = [interval.min(), interval.max()]
+                        .map(|t| {
+                            let p = line.point(t);
+                            (fmath::hypot(p.x, p.z) - c.radius().mm()).abs()
+                        })
+                        .into_iter()
+                        .fold(0.0, f64::max);
+                    farthest = farthest.max(off);
+                    match u.bound() {
+                        None => assert!(off < 1e-13, "{what}: {off} unrecorded"),
+                        Some(r) => {
+                            let r = r.acc.length().mm();
+                            assert!(
+                                r >= off && r <= 1.05 * off + zone.mm() / 512.0,
+                                "{what}: {r} for a step of {off}"
+                            );
+                        }
+                    }
+                }
+            }
+            // The block's line `x = 6`, `z = -deep` is among them.
+            let step = fmath::hypot(6.0, deep) - 6.0;
+            assert!(farthest > step - 1e-13, "{what}: {farthest}");
+
+            // Moved, the records go along, and the volume with them.
+            let mut moved = got.edit();
+            let by = Affine::translation(Vec3::new(10.0, 10.0, 10.0));
+            moved.transform(&by, &doc).unwrap();
+            let (moved, _) = moved
+                .finish(&doc)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            near(volume(&moved), &format!("{what}, moved"));
         }
     }
 }
