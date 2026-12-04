@@ -106,8 +106,12 @@ pub(crate) struct Section {
     pub(crate) pcurves: [Option<Curve2>; 2],
     /// What the general intersector's certificate states of the curve (`QK3c`): carried to
     /// the edge as its recorded accuracy and to the uses as their bounds. `None` for the
-    /// closed forms' curves, which are exact.
+    /// closed forms' curves, which are exact but for `near`.
     pub(crate) stated: Option<Stated>,
+    /// How far the section may stand from a closed form's curve where that is an exact pair's
+    /// answer to a near one ([`IntersectionCurve::near`]): the edge's recorded accuracy. Zero
+    /// for every other curve.
+    pub(crate) near: Length,
     /// The record of a curve taken by the pin's sampled span test (BO40): its sampled
     /// deviation, [`Basis::Sampled`] owing what the test names (`Owed::TracedSpan`, or
     /// `Owed::TangentContact` where the surfaces touch on it, `PT13f`); `None` for a certified or
@@ -1844,6 +1848,7 @@ impl Found {
                     curve: Curve::Nurbs(Arc::new(a.curve)),
                     span,
                     contact: a.contact,
+                    near: Length::ZERO,
                 };
                 (c, a.closed)
             })
@@ -2664,6 +2669,16 @@ fn sections(
     });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
+        // From a merged point back to it and never past its reach: the point itself, not a
+        // curve (`PF770`; the edge's spans drop theirs in `lying`, `PF854`). Where a curve of
+        // the pair touches a rim the intersector cuts it twice there, and the scrap between
+        // the cuts has every sample on the rim or beside it.
+        if let ([Some(i), Some(j)], [Some(p), _]) = (ends, at)
+            && i == j
+            && curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
+        {
+            continue;
+        }
         match judge(ops, ix, of, &curve, t, at, None, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {
@@ -2713,6 +2728,7 @@ fn sections(
                     pcurves: pcurves.clone(),
                     sampled: sampled.map(sampled_record),
                     stated,
+                    near: c.near,
                 });
             }
         }

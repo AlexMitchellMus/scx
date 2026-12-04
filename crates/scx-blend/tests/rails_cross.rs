@@ -257,35 +257,43 @@ fn past_record(b: &Brep) -> (f64, usize) {
 }
 
 /// The concave arc rounded alone (row `PF841`; the fix is row `PF791`'s): the round fades out
-/// at the cusp on each side of the bar, so it ends in two ribs marched from a tangent end
-/// across its torus. A rib's curve runs evenly along its chords and the torus's parameters
-/// do not, so pcurves straight between the stations lay up to 2.1e-5 mm off the curve, past
-/// the edge's record and the checker's 1e-5. The bodies pass the check, in place and turned,
-/// mirrored and scaled, and no pcurve is further from its curve than the edge records.
+/// at the cusp on each side of the bar, so it ends in two ribs from a tangent end. On the
+/// cylinder's peg the bar's sides touch the round's torus on its inner equator, and the ribs
+/// are exact arcs of that section (row `PF895`). On the cone's they are marched: a rib's curve
+/// runs evenly along its chords and its supports' parameters do not, so pcurves straight
+/// between the stations lie off the curve by more than the edge's record. The bodies pass the
+/// check, in place and turned, mirrored and scaled, and no pcurve is further from its curve
+/// than the edge records.
 #[test]
-fn the_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
-    let body = peg();
-    let arc = edge_at(&body, Point3::new(32.0, 8.0, 10.0));
-    for r in [2.0, 3.0] {
-        let round = |x: &Brep, map: &Map| {
-            let ask = BlendAsk {
-                edges: vec![arc],
-                size: Size::Radius(mm(map.length(r))),
-                section: Section::Circle,
+fn a_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
+    let cylinder = (peg(), 32.0, [2.0, 3.0], 0);
+    let cone = turned_peg(Wall::Line, [10.0, 9.0], [8.0, 20.0]);
+    for (body, x, radii, marched) in [cylinder, (cone, 31.0, [1.0, 2.0], 2)] {
+        let arc = edge_at(&body, Point3::new(x, 8.0, 10.0));
+        for r in radii {
+            let round = |x: &Brep, map: &Map| {
+                let ask = BlendAsk {
+                    edges: vec![arc],
+                    size: Size::Radius(mm(map.length(r))),
+                    section: Section::Circle,
+                };
+                run(x, &[ask])
+                    .map(|o| o.done.body)
+                    .map_err(|e| format!("{e:?}"))
             };
-            run(x, &[ask])
-                .map(|o| o.done.body)
-                .map_err(|e| format!("{e:?}"))
-        };
-        let out = round(&body, &Map::IDENTITY).unwrap();
-        let (past, sampled) = past_record(&out);
-        assert!(sampled == 2 && past <= 1e-12, "r{r}: {past:e} of {sampled}");
-        let here = measure(&out).unwrap_or_else(|e| panic!("r{r}: {e}"));
-        for map in maps() {
-            let there = round(&moved(&body, &map).unwrap(), &map)
-                .and_then(|b| measure(&b))
-                .and_then(|m| agree(&here.mapped(&map), &m, map.rounding(&here), true));
-            assert_eq!(there, Ok(()), "r{r} {}", map.name);
+            let out = round(&body, &Map::IDENTITY).unwrap();
+            let (past, sampled) = past_record(&out);
+            assert!(
+                sampled == marched && past <= 1e-12,
+                "x{x} r{r}: {past:e} of {sampled}"
+            );
+            let here = measure(&out).unwrap_or_else(|e| panic!("x{x} r{r}: {e}"));
+            for map in maps() {
+                let there = round(&moved(&body, &map).unwrap(), &map)
+                    .and_then(|b| measure(&b))
+                    .and_then(|m| agree(&here.mapped(&map), &m, map.rounding(&here), true));
+                assert_eq!(there, Ok(()), "x{x} r{r} {}", map.name);
+            }
         }
     }
 }
