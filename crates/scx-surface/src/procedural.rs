@@ -942,6 +942,51 @@ impl Extrusion {
     fn at<T: Ring>(&self, v: T, g: Point3<T>) -> Point3<T> {
         g + self.along.map(T::lift) * v
     }
+
+    /// The same extrusion with its generator's seam moved to its parameter `t`: the
+    /// generator closed and smooth across its ends, cut at `t` and joined the other way
+    /// round ([`NurbsSurface::seam_moved`] on the extrusion's own net, whose `u` lines are the
+    /// generator's), over the shifted range (the pin's `surface::spline_seam::spline_seam_at`,
+    /// its extrusion arm). The point set is the same.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Generator`] (`Unsupported`) for a line or conic generator, whose
+    /// seam is not moved here; [`ProceduralError::Net`] over the move's refusal
+    /// ([`NurbsSurfaceError::NotClosed`], [`NurbsSurfaceError::SeamCrease`],
+    /// [`NurbsSurfaceError::Edit`] for a `t` not strictly inside the range).
+    pub fn seam_moved(&self, t: f64) -> Result<Self, ProceduralError> {
+        let Shape::Nurbs(g) = &self.profile.shape else {
+            return Err(ProceduralError::Generator {
+                kind: "line or conic",
+            });
+        };
+        // The generator's net and the same moved by `along`: degree 1 across.
+        let rows = g.points().len();
+        let mut pts = Vec::with_capacity(2 * rows);
+        for p in g.points() {
+            let p = Point3::from_array(*p);
+            pts.extend([p.to_array(), (p + self.along).to_array()]);
+        }
+        let w = g
+            .weights()
+            .map(|w| Net::new(rows, 2, w.iter().flat_map(|&x| [x, x]).collect()))
+            .transpose()
+            .map_err(ProceduralError::Net)?;
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(|cause| {
+            ProceduralError::Net(NurbsSurfaceError::Edit {
+                axis: ParamAxis::V,
+                cause,
+            })
+        })?;
+        let net = Net::new(rows, 2, pts).map_err(ProceduralError::Net)?;
+        let moved = NurbsSurface::new(g.knot_vector().clone(), across, net, w)
+            .and_then(|s| s.seam_moved(ParamAxis::U, t))
+            .and_then(|s| s.iso(ParamAxis::V, 0.0))
+            .map_err(ProceduralError::Net)?;
+        let range = moved.domain();
+        Self::new(&Curve::Nurbs(Arc::new(moved)), range, self.along, self.v)
+    }
 }
 
 impl Sweep {

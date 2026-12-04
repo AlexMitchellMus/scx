@@ -18825,6 +18825,30 @@ Rounds of 1 (pin, scx): 4: 8.784388745056, ...100; -4: 4.780936023537, ...547; 0
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## surface port slice 1 as built (12-04)
+
+Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 1: one pin file ported and two files whose ports were built earlier (PT35, PT44, PT44b) but left `not-ported` or `partial` in the ledger brought up to date.
+
+**Ported: `surface::spline_seam` (SolidCraft #19691).** A closed, G1 spline surface's seam moved to `t` inside its domain.
+- `NurbsSurface::seam_moved(axis, t)` (scx-nurbs-surface `closure.rs`): the period is the surface's own or proved by `with_period` (`NotClosed` otherwise); the seam must pass `smooth_at_cut` (`SeamCrease`, new refusal, otherwise). `t` is snapped to `fl(fl(t + P) - P)`, the nearest value whose new domain `[t, t + P]` has length `P` exactly, and both sums are checked exact with `eft::two_sum` (`NotClosed` otherwise, never an inexact period). The surface is split at `t` and the pieces joined the other way round on the old seam (knots of the upper piece, then the lower piece's shifted by `P`); the result carries the period. The V axis swaps, moves and swaps back, naming V in its refusals. `t` at or past the domain's ends is the split's `Edit` refusal.
+- `Extrusion::seam_moved(t)` (scx-surface `procedural.rs`): the extrusion arm. The generator must be a NURBS curve (`Generator` refusal for a line or conic, as the pin's B-spline-only arm); it is moved on the extrusion's own two-row net and read back as the `v = 0` iso, so one implementation serves both arms.
+- No dispatcher over `Surface`: the caller matches the kind. The pin's caller is blend's `chain_seams::spline_seam_in_gap`, not ported yet (blend area); nothing in scx calls the new functions today.
+
+Mapping:
+- `surface::spline_seam::spline_seam_at -> scx_nurbs_surface::closure::NurbsSurface::seam_moved + scx_surface::procedural::Extrusion::seam_moved` (partial: the blend caller)
+- `surface::spline_seam::net_seam_at -> scx_nurbs_surface::closure::NurbsSurface::seam_moved` (whole)
+- `surface::spline_seam::moved -> NurbsSurface::seam_moved + closure::joined` (whole)
+- `surface::spline_seam::closed_g1 -> NurbsSurface::smooth_at_cut` (duplicate)
+
+**Ledger brought up to date (no code).** `surface::surface::assert_valid` (53 rows) maps to PT35/PT44/PT44b as built: `scx_surface::health` (`nurbs_health`, `base_health`, `base::*`, `procedural::*`) for the tests, `scx_check::health::run` replacing the reporter and the kind dispatch, constructor refusals and one representation per surface replacing the analytic and comparison tests. `curve_bounded_*` are not needed: scx has no curve-bounded surface kind (IGES 143 imports as a face over its basis). `curve::crv_in_volume` (37 rows) maps to PT44's `CurveInVolume`; its `partial` rows are the breaks of non-line curves across lattice knots and exact images where the map has no rule, both refused by name as built.
+
+**Rows.** 94 ledger rows: 4 spline_seam (3 settled, 1 partial), 53 assert_valid, 37 crv_in_volume.
+
+**Tests.** scx-nurbs-surface `seam_moved`: the pin's two tests (the closed cubic outline extruded, moved at 1.5: knots `[1.5, 5.5]`, period 4, points within 1e-12, seam closed exactly; crease, open net, open V, and `t` at or past the ends refused by name) and a rational cylinder moved inside a span either way round (on the cylinder and at the input's points within 1e-13, period exact). scx-surface `seam_moved_extrusion`: the outline's extrusion moved, and the creased, end and circle refusals. None removed.
+
+**Cost.** New entry points only; no existing path gains work.
+
+**Sampled.** No new site. **Solidcore bugs.** None new.
 ## io port slice 2 as built (2026-12-04): record, native and convert rows mapped
 
 Ledger only: 190 io/record rows of `solidcore-record` and `solidcore-convert` are checked against scx code and mapped. No code changes.
@@ -18912,3 +18936,43 @@ Still not ported, with notes:
 **Cost.** Built calls do the same work: `rod_bead_is_the_section_turned_about_the_axis` and `tapered_ends_take_a_third_of_their_zone` are within 0.03% of main in `instructions:u`. A refused curved joint now searches for a size, as the pin's does: `rod_bead_takes_two_distances` goes from 6.46M to 10.84M. No corpus case reaches scx-weld.
 
 **Sampled.** None new; the search uses the existing stations and the FB-b feet proof. **Solidcore bugs.** None. A toe over a sphere's pole is refused as off its face in both kernels. That is a parameter-wrap limit, not a wrong body, and is noted in the test.
+## io port slice 4 as built (2026-12-04): STEP face names, written and read
+
+PF94 #23253. The pin's `products_with_face_names` names each `ADVANCED_FACE` by product, body and record face index. The app uses it to export labelled faces, and it reads the labels back with `Exchange::common_face_name`. scx wrote every face unnamed and read no labels.
+
+- `solidcore_step::write::product::products_with_face_names` -> `scx_step::write::write` (whole). The callback becomes `WriteOptions::face_names`, a list of `FaceName { part, body, face, name }` keyed by `FaceId`, which is scx's face identity. An empty name leaves a face unnamed, as in the pin. A face named twice takes the last name. The names are looked up once in a map, so a write without names does no added work beyond one empty map.
+- `bodies_with_face_names` -> `scx_step::write::write_bodies` with `WriteOptions::naming_faces` (whole).
+- `write::topology::{named_brep, brep_with_face_names}` -> `scx_step::write::topology::body` (partial). Faces are named now. Non-manifold bodies are still PT1002.
+- `solidcore_record::step::p21::Exchange::{common_face_name, face_name}` -> `scx_p21::Exchange::{common_face_name, face_name}` (whole). The ledger mapped these to `parse` before, which reads no labels. The pin's bound of four `ORIENTED_FACE` wrappers is `ORIENTED_FACE_DEPTH`.
+
+Tests:
+- Added `scx-step` `write::named_faces_are_written_with_their_names_and_nothing_else_changes`, from the pin's `exported_face_names_follow_record_faces_and_keep_body_names`. It checks a two-part assembly with three named faces, a doubled quote, an empty name, unchanged ids and an otherwise identical text.
+- Added the pin's two `common_face_names_*` tests in `scx-p21` `grammar`.
+- Removed: none.
+
+**Cost.** One map lookup per written face. The map is empty unless names are given. **Sampled.** None. **Solidcore bugs.** None.
+## local-make port slice 1 as built (12-04): collinear path lines joined, upright on a square path
+
+Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin sweep routes scx-make's own `sweep` reaches today with a different answer.
+
+**Mapping.**
+
+- `construct::join_collinear_path_lines -> scx_make::sweep::walls::Joined::of (whole)`
+- `construct::collinear_run -> scx_make::sweep::walls::collinear_run (whole)`
+- `construct::legs_along_line -> scx_make::sweep::walls::legs_along_line (whole)`
+- `construct::joints_on_line -> scx_make::sweep::walls::joints_on_line (partial: the profile join join_collinear_lines, T-2272, is not ported)`
+- `segments::segments_square_to -> scx_make::sweep::square_to / upright_square (whole)`
+- `segments::leaving -> replaced by the walls refusals Refusal::Placement / TightArc`
+
+**Built.**
+
+- `walls::build` joins each run of collinear line pieces (#24492, #24563) before planning: no corner inside the run, each gap within the zone, every joint on the joined line and every leg along it. A path that joins to nothing, fails `Path::new`, or changes its corner count or closedness is swept as given. Refusals that name a piece name the first given piece of its run, and `SweepFaces::walls` stays one entry per given piece (a run's pieces share its walls).
+- One stricter test than the pin, `tangents_kept`: each joined leg's unit tangent is within `G1_TANGENTS` of the joined line's, so a join never removes or adds a corner by scx's own corner rule. The pin joins on its point tests alone, so its own unit case of a joint 2e-6 off the line (within its tolerance) joins, where scx keeps that corner (2e-6 rad, over `G1_TANGENTS`) and mitres it: both build the tube to the resolution, scx with the pieces' own walls. Joining across a corner would move the path's start tangent (the `Placement` check) or put a corner beside an arc (`CornerOnArc`), so scx joins only where its corner rule already sees none.
+- `sweep` maps an upright frame (`Orientation::Direction`) on a path square to its direction (lines across it, arcs about it; the pin's `segments_square_to` with its `DRAFT.parallel` 1e-9, ported as `SQUARE_SINE`) to the perpendicular frame with the same twist and end scale (solidcraft#23824), so it builds exact walls instead of `NeedsKind`. The law checks run first, so a bad least sine is still refused.
+- scx-offset `ec3_matrix`: the band test over short pieces now accepts the upright frame where it builds as the perpendicular one (every arc turns left).
+
+**Tests.** New `scx-make/tests/sweep_collinear_upright.rs`: `collinear_lines_sweep_one_wall_each`, `a_short_piece_inside_a_run_of_lines_builds`, `a_run_before_a_corner_is_joined_and_the_corner_kept`, `kept_upright_along_a_flat_path_is_the_perpendicular_sweep`, `kept_upright_off_a_square_path_is_not_the_perpendicular_sweep`, `an_upright_least_sine_out_of_range_is_refused_on_a_square_path`. All are closed forms (tube volume and area, Pappus on the arc). Ported from the pin's unit tests (`a_path_s_collinear_lines_join_into_one_line`, `a_path_s_lines_that_are_not_one_line_stay_apart`): `two_lines_in_a_row_join_and_the_arc_after_them_is_kept`, `a_joint_off_the_line_is_a_corner_kept_and_mitred` (the deviation above). Not ported: the pin's short leg off the line's direction (a leg a quarter of the zone long is refused by `Path::new` before any join) and its non-finite tolerance (scx takes the document's zone). On main, four of the new tests fail (`NeedsKind`, `ShortPiece`, face counts). Changed: `closed_form` `sweep_circle_straight` (two lines end to end) now counts 3 faces, 3 edges, 2 vertices, one cylinder wall as the pin's `sweep_placed` builds it (its linear sweep), where it counted the two walls 4/5/3; the volume is unchanged. None removed.
+
+**Cost.** User-mode instructions, best of 3 on one core, main 399f0f81 against the branch: `sweep::polyline_tube_out_of_plane` 310.70M / 310.71M, `sweep::bent_rod_is_line_arc_line` 590.58M / 590.53M, `sweep::square_l_mitre` 11.589M / 11.588M; the refused off-square upright case 1.746M / 1.752M (+0.35%, the join check). Against the pin (its `sweep_placed`, release, the same shapes): the flat bend kept upright is its curve sweep, 3.04G for the one sweep (14 faces), where scx's whole test (the plain sweep, both upright sweeps and three mass integrals at 1e-12) is 0.154G; the three collinear lines are the pin's linear sweep, 46.4M, against 3.0M for scx's test with its mass integral.
+
+**Sampled.** None. **Solidcore bugs.** None.
