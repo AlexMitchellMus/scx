@@ -18664,3 +18664,36 @@ Considered and left:
 The added work is the certified gap the defect path used to skip; it decides the answer, so there is no cheaper exact test in front of it. Paths that build are unchanged. `case-cost.sh` main d48d2f59 against bbc653a9, 980 cases: 4324.5 Ginstr on both sides, no case over threshold.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## io port slice 1 as built (2026-12-04): sweep faces, blend offsets, plane supports, STEP validation properties
+
+**Record (scx-import-sc).**
+- A face of kind `sweep` (pin `brep::sweep`, #23522) reads into `record::sweep::SweepDefinition`: a 3D profile, a screw motion with an optional radial law, stations, half angles, a map and a bound. It was refused as an unknown kind before. It is checked as the pin's `SweepDefinition::validate` is, in the same order and against the pin's own `MAX_STATIONS`, `MAX_LAW` and `MAX_HALF_ANGLE`, with a typed `SweepWhy` for each refusal (`StructureCause::Sweep`). It is built as the pin builds it: on its net (`Kept::Form(Why::Sweep)`), with the definition kept as `Stored` data. The pin attaches it as a label that no evaluation reads.
+- A blend definition of kind `blend_offset` (PF110's other half) reads into `BlendOffsetRecord` and is checked: the blend nested at depth 1, the distance finite and not zero, the net bound finite and not negative. It is built on its form. The `unread` path and `RecordCause::Unread` are gone, since nothing is left unread.
+- A NURBS support's optional `plane` (#24772) reads into `PlaneSupportRecord` and is checked for finite numbers and non-zero scales (`BlendWhy::PlaneSupport`).
+- Schema 4 never holds an offset. A body at schema 4 that has one is refused by name at its face's surface (`Inconsistent`, with the pin's two texts), as the pin's `Brep::validate` does. Before, scx read the version and then dropped it.
+
+**STEP (scx-step).** A new `validation` module ports the pin's `solidcore_step::validation` whole (PF94, #24943, #24955).
+- `read` takes every figure the six item names give, on a part's own shape. It reads complex items and case-insensitive names, and gives volumes and areas in any derived unit of length units.
+- `covered` names the bodies to measure; assemblies are skipped.
+- `check` gives a typed `Mismatch` (`Finding::Differs`, `Moved`, `Unchecked(NotImported | Unmeasured | Opened)`). Its `Display` is the pin's warning text.
+- The pin's `RELATIVE` (1e-3) is ported with its name.
+- One difference, on purpose: a centre whose context names no single length unit is not read. The pin takes millimetres, and in scx nothing defaults to millimetres.
+- The old reader `write::validation_properties` (SI units with no prefix only) is removed, so one reader remains.
+- The writer now spells its measures as the recommended practice does: a `DERIVED_UNIT` of the context's millimetre (`VOLUME_UNIT`, `AREA_UNIT`), the numbers in mm³ and mm². Before, it wrote `SI_UNIT($,.CUBIC_METRE.)`, a name that `si_unit_name` does not have, and no reader of the practice reads it.
+- Nothing calls `check` on the import path yet. It needs a caller to measure the covered bodies (the pin does this in its app import, `step_in`).
+
+**Tests.**
+- New `scx-step/tests/validation.rs`: the pin's six `validation_tests.rs` tests, plus `a_mismatch_names_its_part_figure_and_finding` and `a_centre_without_a_length_unit_is_not_read`.
+- `write.rs`: the two validation tests read through `validation::read`.
+- `validate.rs`: `sweep_definitions_are_checked_for_structure_in_the_pins_order` (every `SweepWhy`, the pin's ten faults among them), `a_blend_offset_is_checked_with_its_blend_and_numbers` (the pin's `a_malformed_offset_is_refused_typed` blend cases) and `a_plane_support_needs_finite_numbers_and_scales`.
+- `build.rs`: a sweep face is built on its form and stored.
+- `record.rs`: `schema_5_reads_as_4_and_names_its_offset_definitions` also checks the version gate (the pin's `a_version_4_record_with_an_offset_is_refused`). Its blend_offset case now expects a refusal of a malformed entry, where before it expected `Unread`.
+- The samples carry a sweep, a blend offset and a plane support, and round-trip.
+- The test writer writes schema 5 for a body with an offset.
+- `record_fuzz`: `law` is optional, as the pin's `Option` makes it.
+- Removed: none.
+
+**Cost.** No corpus case reaches these paths: fillets, booleans and the replays build no record and do not write STEP validation. The added work is one match per face, made only when reading a schema-4 record, plus two shared unit instances in a written STEP file.
+
+**Sampled.** None. **Solidcore bugs.** None.
