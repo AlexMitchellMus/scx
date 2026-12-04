@@ -20978,3 +20978,30 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 - `trim_null_segment`: not needed.
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
+
+## brep port slice 7 as built (2026-12-04): a vertex split by its fans, and joined again
+
+Area builder `brep`, branch `area-brep-7`. This ports the pin's `vertex_fans::split_vertex_by_fans` and `join_vertex_fans` (the fork's `SmBrep::SplitVertexByFans` / `JoinVertexFans`).
+
+**Built.**
+- `scx_local::split_vertex_fans(body, vertex, cx)` returns `FansSplit { done, made }`. The fans are those of the parting of a touch (`part::fans`, PF741): the edge ends at the vertex, joined through the corners of the faces they bound. Each fan past the first gets a vertex of its own at the vertex's point, with its accuracy, derived from it in the lineage, and the fan's edge ends move onto it. A vertex with one fan, with a wire edge ending there, or whose fans share an edge is left as it is, as the pin leaves it.
+- `scx_local::join_vertex_fans(body, survivor, other, cx)` is the inverse: the other vertex's edge ends move onto the survivor, which absorbs it (`Draft::merge_vertex`). It is refused (`FanRefusal`) for the same vertex twice, a vertex not in the body, vertices farther apart than the larger of their reaches (the zone, or a recorded accuracy past it), or two vertices that bound one edge.
+- The vertex-making step and the ends write-back are now one helper each in `part.rs` (`split_ends`, `write_ends`), used by both the parting and the split.
+
+**Differences from the pin.**
+- **Faces through the vertex twice.** Such a face's loop is cut into one loop per fan, as the pin's `split_pinched_loops` does afterwards; the pin's split alone leaves the loop running through both new vertices. A face not on a plane whose outer loop would be cut up this way is `FanUnsupported::CurvedOuter`, and passes that do not pair within the fans are `FanUnsupported::Unpaired`. Both are decided before anything is written.
+- **Vertex uses.** `remove_vertexuse` and `post_insert_vertexuse` are not needed: scx keeps no vertex-use lists, and an edge's ends are the one store.
+- **Which fan keeps the vertex.** Here it is the fan holding the lowest edge's first end; in the pin it is the first vertex use's. Only the ids differ.
+
+**Tests.** `scx-local` `fans` has 4 tests, after the pin's `wr665` fixture of two blocks meeting at one corner:
+- the union's shared corner splits into two, each with 3 edges; the volume stays 2, and the body passes the manifold contract it failed before;
+- neither corner splits again, and the join puts back the one vertex with 6 edges;
+- two blocks laid side by side as one body join at their copies of the corner;
+- a block's corners are one fan each;
+- the join's refusals.
+
+**Ledger.**
+- `split_vertex_by_fans` and `join_vertex_fans`: ported.
+- `remove_vertexuse` and `post_insert_vertexuse`: not needed.
+
+**Sampled.** None. **Solidcore bugs.** None.

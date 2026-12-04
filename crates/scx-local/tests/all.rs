@@ -11,6 +11,7 @@ mod dome;
 mod draft;
 mod draft_roof;
 mod extend;
+mod fans;
 mod move_faces;
 mod net_edit;
 mod outcome;
