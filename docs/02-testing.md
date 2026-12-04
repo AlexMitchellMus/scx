@@ -340,6 +340,27 @@ so a misspelt setting cannot quietly run the full sweep or nothing.
   pairs of a family show (cone against sphere, say, where the family also holds cyl against sphere)
   is for CI to find. All 17 laws and every family each law has are present.
 
+### 8.7 One test program per big crate (TB1, 12-04)
+
+A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
+(`autotests = false` and one `[[test]]` in its `Cargo.toml`). Each file of `tests/` is a module of
+it, so an edit to the crate's library relinks one test executable and not one per file (research 82
+section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx-boolean`.
+
+- **Run one file's tests:** `cargo nextest run -p scx-blend law::` (the module name is the file's
+  stem, a prefix of the test name), or one test, `cargo nextest run -p scx-blend law::some_test`.
+  `cargo test -p scx-blend --test all law::` does the same under cargo. Filters on a test name
+  gain the module prefix; `binary(algebra)` is now `test(/^algebra::/)`.
+- **Add a test file:** create `tests/<name>.rs` and run `cargo xtask test-list` (it rewrites the
+  sorted `mod <name>;` list in `tests/all.rs`, or add the line by hand). A file `all.rs` does not
+  list is never compiled or run, so `cargo xtask lint` fails on it, and on a listed file that is
+  gone.
+- **Each test still runs in its own process** under nextest, so statics, environment variables and
+  working directory are per test; under `cargo test` the tests of the whole crate share one process
+  (and one thread pool).
+- A file's inner attributes (`#![allow(...)]`) apply to its module; a directory `tests/x/main.rs`
+  is listed with `#[path = "x/main.rs"]`.
+
 ### 8.1 Benchmarks (`scx-bench`)
 
 Added 11-27 (proposed; 04 §3). scx against the pin, case by case: wall time with criterion,
