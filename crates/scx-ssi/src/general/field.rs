@@ -230,14 +230,8 @@ pub(super) struct Bounds {
 /// tightly as one along them (74 §85.3).
 pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> Option<Bounds> {
     let delta = net.delta;
-    let pre = up(tol + delta);
-    let wide = grow(bbox, 4.0 * pre)?;
-    let shift = form.shift(form.reach(&wide));
-    if shift > pre {
-        return None;
-    }
-    let d = up(pre + shift);
-    let hull = form.local_hull(net, up(4.0 * pre + delta));
+    let (wide, shift, d) = reached(form, bbox, delta, tol)?;
+    let hull = form.local_hull(net, up(4.0 * up(tol + delta) + delta));
     let (l, m) = form.gradient(&wide, hull)?;
     let margin = (Ivl::from(tol) - Ivl::from(shift) - Ivl::from(delta)).lo;
     Some(Bounds {
@@ -249,6 +243,23 @@ pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> O
         },
         exact: up(l * up(shift + delta)),
     })
+}
+
+/// The box the apart proof of the points in `bbox` takes the gradient over, the form's shift
+/// there, and the distance `tol + shift + delta` it proves; `None` when the shift is past the
+/// proof's room.
+fn reached(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<(Extent3d, f64, f64)> {
+    let pre = up(tol + delta);
+    let wide = grow(bbox, 4.0 * pre)?;
+    let shift = form.shift(form.reach(&wide));
+    (shift <= pre).then(|| (wide, shift, up(pre + shift)))
+}
+
+/// [`Bounds::drop`] of a part of a piece, by the part's box alone.
+fn drop_bound(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<f64> {
+    let (wide, _, d) = reached(form, bbox, delta, tol)?;
+    let (l, _) = form.gradient(&wide, None)?;
+    Some(up(l * d))
 }
 
 /// Whether the piece of `s` over `uv` (box `bbox`) is proved more than `tol` from the zero
@@ -460,12 +471,19 @@ fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
 
 impl FieldRules<'_> {
     /// The screen's drop of a square with box `bbox` and field `g` (weights `wk`): every
-    /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin.
+    /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin, over
+    /// the whole piece or, where that is not enough, over the square. A piece long beside the
+    /// form (a quarter of a thin ring, 800 long, against a hole 0.06 across) has gradients
+    /// thousands of times the ones near the form, and by the piece's margin alone nothing
+    /// there could be told from a zero.
     /// Nothing in such a square needs the surface's partials: no zero, touch or critical
     /// point is reported from it.
     fn drops(&self, bbox: &Extent3d, g: &Bounded, wk: &Bounded) -> bool {
         self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
             || signed_past(g, wk, self.b.drop)
+            || (strict_sign(g).is_some()
+                && drop_bound(self.form, bbox, self.net.delta, self.tol)
+                    .is_some_and(|c| c < self.b.drop && signed_past(g, wk, c)))
     }
 
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of

@@ -247,14 +247,46 @@ fn one_dome(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)
     if !splits {
         return None;
     }
+    // The vertices the split leaves on the dome's rim go with it: left there, the wall's new
+    // rim would have to pass them one by one.
+    let split = |v: scx_brep::Vertex<'_>| {
+        v.edges()
+            .any(|e| e.fins().all(|fin| ball(fin.face).is_some()))
+    };
     let kept: BTreeSet<EdgeId> = body
         .edges()
-        .filter(|e| e.fins().any(|fin| ball(fin.face).is_none()))
+        .filter(|e| {
+            let rim = e.fins().any(|fin| ball(fin.face).is_some());
+            e.fins().any(|fin| ball(fin.face).is_none())
+                && !(rim && (split(e.start()) || split(e.end())))
+        })
         .map(scx_brep::Edge::id)
         .collect();
     let mut draft = body.edit();
+    // Across the split first, so that the sphere's own seam is what is left where one edge of
+    // several has to be: a seam that runs aslant, or ends on the wall's new rim, would be in
+    // the rim's way.
+    let mut merged = false;
+    for e in body.edges().filter(|e| !kept.contains(&e.id())) {
+        let across: Vec<Point2> = e
+            .fins()
+            .filter(|fin| ball(fin.face).is_some())
+            .filter_map(|fin| body.face(fin.face))
+            .flat_map(|f| f.uses().filter(|u| u.edge().id() == e.id()))
+            .filter_map(|u| match u.geom() {
+                UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
+                UseGeom::Point(_) => None,
+            })
+            .collect();
+        let seam = across
+            .first()
+            .is_some_and(|p| across.iter().any(|q| (*q - *p).length() > 1e-7));
+        if !seam && draft.edge(e.id()).is_some() {
+            merged |= draft.merge_faces_across(e.id(), &kept, cx.doc).is_ok();
+        }
+    }
     let healed = draft.heal(&kept, cx.doc).ok()?;
-    if healed.faces.is_empty() {
+    if !merged && healed.faces.is_empty() {
         return None;
     }
     draft.finish(cx.doc).ok()
