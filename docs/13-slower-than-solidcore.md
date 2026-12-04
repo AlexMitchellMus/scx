@@ -204,6 +204,30 @@ times solidcore.
 **Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
 "PF717 as built".
 
+### The cusp Roll-over on a cone (PF901 group 8, 2026-12-04)
+
+scx `pf901g8` (main 9ebfdcf32 merged). Solidcore's figure is "PF22 as built"'s in research 88. Instructions of
+the one blend call, user mode, one thread: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=22151`, less the same run without the call.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| `22151-fillet-wing-cusps-tangent-chain-r2#5` | 10.106G | 21.168G | 2.09 |
+
+On main it was refused, at 1.733G.
+
+**Where the time goes.** Not split by stage. In a profile of the whole test run on the case, the largest single
+item (about a quarter of the samples) is the series arithmetic that certifies a span of the round
+(`scx-surface/src/blend/net/ser.rs`), and most of the rest is interval products. The body has two second-pass
+chains, one at each cusp, and each is marched along the first pass's round and a cone toward a tangent end,
+where the certified steps shorten.
+
+**Ideas left** (estimates, not tried). Fewer spans near the tangent end: the closing piece is tried each time
+the distance halves (research 88, "PF22-e as built"). Cheaper series for a cylinder and a cone, whose offsets
+are closed forms.
+
+**Follow-up:** none filed; the speed work comes after parity.
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
@@ -347,6 +371,7 @@ the blend is refused.
 **Follow-up:** PF840. The measurements are in research 88, "PF841 as built". Three more cases rose by 1.3% to
 2.0% with it, `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base. PF791 refuses them sooner,
 and they now cost less than half of what they did before.
+They build since PF901 group 8, at 0.60 to 0.76 of solidcore's cost.
 
 ### Rails that end at a spine's knots (PF791, 2026-12-04)
 
@@ -386,6 +411,27 @@ first doesn't work as it is: whether a run vanishes at an end is read from its r
 are turned into more edges to round, so the refusal isn't settled before the march.
 
 **Follow-up:** PF792. The measurements are in research 88, "PF912 as built".
+
+### A chord round on a pipe's branch, shelled (PF742, 2026-12-04)
+
+User instructions, release build, branch `pf742` against solidcore 08ddd4cd09. Before, scx refused the shell. To
+measure again: `pin_move_pm1_8c.rs` `a_pipe_with_a_chord_rounded_branch_shells_inward` in scx-offset, its blend and
+its shell of -2 alone.
+
+| Stage | solidcore | scx | Ratio |
+|---|---|---|---|
+| the round, 3 wide, on the pipe of radius 20 and the branch of radius 8 | 7.3G | 326.3G | 44.6 |
+| the shell, 2 inward | 160.6G | 81.1G | 0.51 |
+| both | 167.9G | 407.6G | 2.43 |
+
+**Where the time goes.** All of the excess is in the blend, which the branch doesn't change. The junction is traced
+as 11396 cubic spans over 50.8 mm. The march ends a step at each knot (PF791), and the net and the rails' checks
+read every span. Before PF791 the blend was 159.4G.
+
+**What has been tried.** Merging runs of the traced spans (branch `pf743`, parked): it makes the corpus 0.4% cheaper,
+but a looser merge puts a test's areas 6.3e-9 off where 1e-9 is allowed.
+
+**Follow-up:** PF743, PF792. The measurements are in research 88, "PF742 as built".
 
 ### Faces whose edges cross (PF560, 2026-12-04)
 

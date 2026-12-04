@@ -101,7 +101,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
@@ -160,15 +160,9 @@ impl From<Halt> for SurfaceError {
     }
 }
 
-/// Whether `n` is the segment between its two control points at even speed: degree 1, two
-/// points, no weights.
-fn is_segment(n: &NurbsCurve<3>) -> bool {
-    n.degree() == 1 && n.points().len() == 2 && n.weights().is_none()
-}
-
 /// Whether `c` is a line, as the pin's `SmCurve::IsLine(10, EFF_ZERO)` decides before its
 /// global curve intersect hands a line to the line intersector: a [`Curve::Line`]; a NURBS
-/// curve of degree 1 with two unweighted control points; or one whose ten samples step evenly
+/// curve that is one ([`Curve::as_line`]); or one whose ten samples step evenly
 /// along the chord between its ends within [`EFF_ZERO`] and whose tangents lie within one
 /// degree of that chord. Other curves are not lines.
 fn is_line(c: &Curve) -> bool {
@@ -184,7 +178,7 @@ fn is_line(c: &Curve) -> bool {
     if base.length_squared() < EFF_ZERO * EFF_ZERO {
         return false;
     }
-    if is_segment(n) {
+    if c.as_line().is_some() {
         return true;
     }
     let spans = (SAMPLES - 1) as f64;
@@ -319,9 +313,9 @@ fn intersect_core(
 
 // ---------------------------------------------------------------- along a straight boundary
 
-/// Whether the straight curve `c` (a line, or a NURBS curve that is one segment,
-/// [`is_segment`]) lies, over all of `ce`, within `tol` of one span of a straight (degree-1)
-/// boundary of `n` inside `clip`: an [`CurveSurfaceHit::Overlap`] over `ce`,
+/// Whether the straight curve `c` ([`Curve::as_line`]) lies, over all of `ce`, within `tol` of
+/// one span of a straight (degree-1) boundary of `n` inside `clip`: an
+/// [`CurveSurfaceHit::Overlap`] over `ce`,
 /// decided before any search (a box edge along a loft's polyline end, which [`Search`] cuts
 /// to [`ALONG_PIECES`] and leaves undecided).
 ///
@@ -346,7 +340,7 @@ fn along_linear_boundary(
     }
     let at = |t: f64| match c {
         Curve::Line(l) => Some(l.point_over(Ivl::from(t))),
-        Curve::Nurbs(l) if is_segment(l) && l.domain().contains_value(t, 0.0) => {
+        Curve::Nurbs(l) if c.as_line().is_some() && l.domain().contains_value(t, 0.0) => {
             Some(c.enclose_derivs_over::<1>(Ivl::from(t)).point)
         }
         _ => None,
