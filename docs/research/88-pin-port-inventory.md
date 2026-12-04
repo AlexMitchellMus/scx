@@ -19381,3 +19381,22 @@ Left in `api_brep` for later slices: the pipe's bend check on a free-form path (
 **Cost.** A convex curved bead casts two rays per check station. `rod_bead_is_the_section_turned_about_the_axis` goes from 2877.5M to 2879.1M `instructions:u` (+0.06%, pinned to one core). Flat and planar beads read nothing new.
 
 **Sampled.** At the check stations, as the pin reads it and as the toes on their faces are read. No new Owed kind: the stations are the joint's existing `FootNet` sampling. **Solidcore bugs.** None.
+
+## blend-feet port slice 5 as built (2026-12-04): flat NURBS faces and NURBS lines take the closed-form bead (PF886)
+
+**What.** The pin's `weld_bead::frame` builds the closed-form bead on a straight joint between flat faces even when they are written as B-splines (`straight`, `flat_plane`): some exporters write every plane and line so. scx sent any joint other than a `Curve::Line` between `Surface::Plane`s to the toes' build, which does not prove a concave arc clear of a NURBS support (PF886's corpus case). Now `scx_weld::bead` reads:
+
+- **the joint** with `scx_curve::Curve::line_within(interval, approx)`: a line, or a NURBS curve with positive weights whose control points lie within the approximation tolerance of the line through its ends and run along it one way (the strong convex hull property). It is scx-blend's `flat::line_of`, moved to scx-curve so both crates share one implementation; `flat::line_of` now calls it. The pin's `straight` has no one-way check; scx's is stricter, and a curve that doubles back is not a segment.
+- **each face** with `bead::flat_normal` (the pin's `flat_plane`): a plane's own normal, or for a NURBS face with positive weights, the face's normal at the joint's middle made square to the joint, when every control point lies within the approximation tolerance (or the face's recorded accuracy, if coarser) of the plane through the joint with that normal. The pin tests against the face tolerance or the body's; scx uses the resolution's approximation tolerance, as scx-blend's flat reading does (`flat::Flats::plane`).
+- **the room** (`room::room`): a NURBS trim proved a line by `line_within` is read as that line by distance from its start, so the closed-form room covers a flat face's NURBS trims. Before, such a trim was `TrimKind`.
+
+A face not proved flat keeps scx's route to the toes' build. The pin refuses that face as `CurvedJoint`, while scx's toes build on curved supports where they prove the bead. In the bent test case (1.5 × the approximation tolerance), they refuse with a typed unsupported cause: `NotCertified` for a flat crown, `ArcOnSupport` for a convex one.
+
+**Tests.** `tests/bead.rs`: `flat_faces_written_as_nurbs_get_the_bead_of_their_plane` (the pin's `flat_faces_written_as_b_splines_get_the_bead_of_their_plane`). Faces written as NURBS images bent 0 and 0.5 × approx, with lines or with NURBS lines for every edge, get the plain corner's section and volume (flat and convex crowns), and the NURBS trims give the room of 40 in closed form. Bent 1.5 × approx, the bead is refused as unsupported (typed). Not ported:
+
+- the pin's `a_flat_b_spline_face_tilted_off_the_edge_s_line_is_refused`. Its tilt is the same net-against-the-joint's-plane check as the bend, already covered.
+- `a_b_spline_face_without_trim_curves_leaves_the_part_as_it_came`. It covers the pin making missing trim curves on a `&mut` part; scx reads `&Brep`, so it is not needed.
+
+**Costs.** `instructions:u` on one core, before and after: square_flat_bead_is_the_right_triangle 4.731M -> 4.738M, leg_past_the_face_names_its_room 3.518M -> 3.525M, convex_crown_is_the_cylinder_through_both_toes 17.876M -> 17.883M (about 6.5k each: the line and flat reads of a plain corner).
+
+**Sampled.** None: the flat and straight proofs are hull bounds. **Solidcore bugs.** None.

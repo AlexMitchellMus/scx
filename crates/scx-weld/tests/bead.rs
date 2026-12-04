@@ -1055,3 +1055,95 @@ fn a_tapered_end_s_toes_are_checked_under_its_leg_law() {
     let b = run_along(&body, j, Crown::Flat, &tapered).unwrap();
     assert_solid(&b.done.body);
 }
+
+/// `c.body` with every plane written as its NURBS image over the face's box (some
+/// exporters write every plane so), each net's first point moved `off` along the plane's
+/// normal (0: exactly flat), and, with `lines`, every edge written as a NURBS line of
+/// degree 1 over an interval that is not its length, its pcurves fitted again.
+fn as_flat_nurbs(c: &Corner, off: f64, lines: bool) -> Brep {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+    let doc = Document::default();
+    let mut draft = c.body.clone().into_draft();
+    for f in c.body.faces() {
+        let Surface::Plane(pl) = f.surface() else {
+            continue;
+        };
+        let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        let n = pl.frame().z().as_vec();
+        let mut net = image.points().clone();
+        let first = &mut net.row_mut(0).unwrap()[0];
+        *first = [
+            first[0] + n.x * off,
+            first[1] + n.y * off,
+            first[2] + n.z * off,
+        ];
+        draft.face_mut(f.id()).unwrap().surface =
+            Surface::Nurbs(Arc::new(image.with_points(net).unwrap()));
+    }
+    if lines {
+        for g in c.body.edges() {
+            let ends = [g.start().point(), g.end().point()].map(|p| [p.x, p.y, p.z]);
+            let knots = KnotVector::new(1, vec![12.9, 12.9, 38.7, 38.7]).unwrap();
+            let line = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+            draft.edge_mut(g.id()).unwrap().shape = EdgeShape::Curve {
+                interval: line.domain(),
+                curve: Curve::Nurbs(Arc::new(line)),
+            };
+        }
+        for f in c.body.faces() {
+            draft
+                .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        }
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The pin's `flat_faces_written_as_b_splines_get_the_bead_of_their_plane` (`flat_plane`,
+/// `straight`): faces written as NURBS images of their planes, bent at most half the
+/// approximation tolerance off them, and with `lines` every edge a NURBS line too, get the
+/// closed-form bead of the planes (its section, the plain corner's volume, the room of the
+/// faces' NURBS trims). Bent 1.5 times that far (inside the zone, so the part stands), they
+/// are not proved flat and the bead is the toes', which do not prove it (typed unsupported),
+/// as the pin refuses it (there as a curved joint).
+#[test]
+fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
+    let c = corner(FRAC_PI_2);
+    let approx = Document::default().resolution().approx().mm();
+    for crown in [Crown::Flat, Crown::Convex(mm(1.0))] {
+        let plain = built(&c, legs(5.0, 5.0), crown);
+        let want = volume(&plain.done.body);
+        for (times, lines) in [(0.0, false), (0.5, false), (0.0, true), (0.5, true)] {
+            let body = as_flat_nurbs(&c, times * approx, lines);
+            let b = run(&body, joint(&c, legs(5.0, 5.0)), crown)
+                .unwrap_or_else(|e| panic!("{times} {lines} {crown:?}: {e:?}"));
+            assert_solid(&b.done.body);
+            assert_eq!(b.section, plain.section, "{times} {lines} {crown:?}");
+            close(volume(&b.done.body), want, 1e-9);
+        }
+        let body = as_flat_nurbs(&c, 1.5 * approx, false);
+        let err = run(&body, joint(&c, legs(5.0, 5.0)), crown).unwrap_err();
+        // Flat: the toes' path is not certified; convex: the arc's clearance of a support
+        // that is no plane is not proved.
+        let refused = match crown {
+            Crown::Flat => matches!(
+                err,
+                BeadError::Unsupported(BeadUnsupported::NotCertified { .. })
+            ),
+            _ => matches!(
+                err,
+                BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. })
+            ),
+        };
+        assert!(refused, "{crown:?}: {err:?}");
+        // The NURBS trims' room is the lines' own, in closed form.
+        let body = as_flat_nurbs(&c, 0.0, true);
+        let err = run(&body, joint(&c, legs(50.0, 5.0)), crown).unwrap_err();
+        let BeadError::Refused(BeadRefusal::LegPastFace { face, room, .. }) = err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(face, c.floor);
+        close(room.mm(), REACH, 1e-12);
+    }
+}
