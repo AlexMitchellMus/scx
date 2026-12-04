@@ -15751,3 +15751,42 @@ The fillet's closed form as the case gives it is 1.7e-6 mm3 (1.2e-11 of it) abov
 
 - The corpora, one run each, main to here: fillets 2274.15 to 2274.28, blend_replay 659.23 to 659.19, offset 21.217 to 21.218, cadir 7.0333 to 7.0328.
 - scx-blend's tests, debug, one run: 5860.8 (612 tests) to 5876.5 (617), the five new ones 15.6.
+
+## Owed 99 as built (2026-12-04): a spline edge between the samples of its pcurve
+
+**What was open** (research 91, row 1). `pcurve_of` calls a pcurve exact when it meets the edge's curve at 9 points. For a line or a conic that is enough. A spline can leave a plane, cylinder, cone, sphere or torus between them, and its use was recorded as exact. Solidcore samples too: `check_uv_trim_curve_at` looks at the two ends only.
+
+**What is there now.** `scx_brep::between_samples` bounds the gap over the whole edge:
+
+| Surface | Bound |
+|---|---|
+| a plane, the pcurve the curve's own projection | the furthest control point of the spans in range from the plane (`scx_surface::spline_off_plane`) |
+| any other, or where that leaves it open | `pcurve_edge_gap` to a thousandth of the zone; where that ends on a point further off, again to the reach |
+
+| Answer | The pcurve writer | The blends (`owe_between`) |
+|---|---|---|
+| within a thousandth of the zone | no record | no record |
+| proved within the reach | the distance, certified | no record, as for their other bounds inside the tolerance (`PF818`) |
+| proved past the reach | refused, `PastReach` | refused, `Unbounded` |
+| neither | `CurveOnSurface`, sampled | `CurveOnSurface`, sampled |
+
+The writer's reach is the edge's, the blends' is the zone. An edge that already has an accuracy record is left as it is. The blends look only at `pcurve_of`'s forms: a traced rail, a traced end rib or a fitted pcurve came with its own proof, or with its own tag. The first version looked at those too, and tagged five built corpus rows whose proof had been made and then not recorded. Other crates that write their uses themselves are not changed (`PF818`).
+
+**Found.** No corpus row moved, and none has the tag: fillets, blend_replay, Booleans, cadir, defeature, offset, sketch and STEP, against main a74784b04. The tag is met in a test alone, a rosette of 400 waves whose pcurve is one rounding off its projection.
+
+**Tests** (`scx-brep/tests/pcurve.rs`): `a_spline_off_its_surface_between_samples_is_recorded_or_refused`, `a_fitted_spline_near_its_surface_is_proved_there`, `a_spline_no_proof_decides_between_the_samples_is_sampled`.
+
+**Costs**, instructions in user space, one thread on one core, main a74784b04 against the branch on it. The whole case or corpus, its reading and checks included:
+
+| | Main | Now |
+|---|---|---|
+| `10876-fillet-…` | 4857.65M | 4858.02M |
+| `1207-fillet-concave-…` | 5414.51M | 5416.32M |
+| `22821-round-…` | 1573.74M | 1573.76M |
+| `4141-fillet-…` | 595.14M | 594.84M |
+| `485-fillet-d-prism-top-outline-arc-and-flat` | 314.19M | 392.18M |
+| step_replay | 556,532M | 556,532M |
+| cadir_replay | 7051.06M | 7051.13M |
+| offset_replay | 21,036.60M | 21,037.91M |
+
+The D-shaped prism pays for the second search: its two mitres are cubic fits 1.2e-6 off both rounds. The call alone, with its check and volume: 0.308G before, 0.386G now, 1.81G at the pin.
