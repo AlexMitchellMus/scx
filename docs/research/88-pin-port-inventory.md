@@ -19579,3 +19579,32 @@ A face not proved flat keeps scx's route to the toes' build. The pin refuses tha
 **Costs.** `instructions:u` on one core, before and after: square_flat_bead_is_the_right_triangle 4.731M -> 4.738M, leg_past_the_face_names_its_room 3.518M -> 3.525M, convex_crown_is_the_cylinder_through_both_toes 17.876M -> 17.883M (about 6.5k each: the line and flat reads of a plain corner).
 
 **Sampled.** None: the flat and straight proofs are hull bounds. **Solidcore bugs.** None.
+
+## brep port slice 2 as built (2026-12-04): a face's inner loops lie inside its outer loop and apart (the pin's face test 37)
+
+Area builder `brep`, branch `area-brep-2`.
+
+**Built.** `scx-check` `nest_loops.rs` ports the pin's `AssertValid` face test 37 (`topology/face/p4.rs` `assert_test_face37`, with `loop_sample_uv_point`). It reports as the new `Finding::LoopNotNested { face, inner, within }` in every scope, as the pin runs it at every validity level that has geometry.
+- *The sample point.* Each loop's sample is the middle of its first use that has a pcurve (`loop_sample_uv_point`). A loop of points alone has no sample and passes.
+- *Inside a loop.* Each loop is asked as a face record of that one loop (`FaceRecord::contains_uv`). The answer is certified, and `UvSide::Near` is returned where the enclosures cannot part the point from the loop. For a clockwise loop (a hole) the record's region is the rest of the domain, so inside the loop is `Outside` there.
+- *The outer loop.* It is the first loop when that loop turns counter-clockwise. A face of holes alone (a sphere or torus face) has no outer loop, and its loops are only asked to lie apart.
+- *What fails.*
+  - An inner loop whose sample is outside the outer loop, or `Near` it, as the pin fails `OnBoundary`. This gives `within: None`.
+  - An inner loop whose sample is inside another inner loop. This gives `within: Some(j)`.
+- *What passes.* A containment the enclosures leave open passes, as unknown containment passes in the pin.
+- *Not ported.* The pin's winding hulls only prune which loops are asked. Here each one-loop record's boundary tree prunes by its boxes, so they have no port.
+- *Outer loop not first.* scx's `Draft::finish` already refuses such a face (`GeometryCause::LoopOrientation`), so the check never sees one.
+
+**Tests.** `scx-check` `tests/nest_loops.rs`. Each case checks that all three scopes agree.
+- Holes inside the outline and apart from each other are nested.
+- A hole beyond the outline fails with `within: None`.
+- A hole inside another hole fails with `within: Some(1)`.
+- A plate with a 3 by 3 grid of holes is nested. This is the pin's `plates_with_holes_check_the_same_with_and_without_the_winding_hulls`, without the hulls.
+- A face of holes alone is asked only that they lie apart.
+- A face whose outline is not first is refused at finish. This is the pin's `face37_fails_when_the_outer_loop_is_not_first`.
+
+**Ledger.** `face::p4::assert_test_face37` and `face::p4::loop_sample_uv_point` are now ported.
+
+**Cost.** One containment query per inner loop against each of the face's other loops, on faces with two or more loops only.
+
+**Sampled.** None. **Solidcore bugs.** None.

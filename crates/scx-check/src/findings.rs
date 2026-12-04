@@ -74,6 +74,12 @@
 //!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
 //!   not proved bounds, and say so in their `basis`.
 //!
+//! and by the nesting of each face's loops ([`crate::nest_loops`], the pin's face test 37):
+//!
+//! - [`Finding::LoopNotNested`]: an inner loop lies outside the outer loop or on it, or
+//!   inside another inner loop, at its sample point. Certified containment; a containment
+//!   the enclosures leave open passes, as the pin's unknown containment does.
+//!
 //! and, under [`Scope::Full`], by the shape of each NURBS UV trim on its face
 //! ([`crate::trims`], `R10K1`, tests 11 and 13 of the pin's `SmBSplineCurve::AssertValid`):
 //!
@@ -96,6 +102,7 @@ use crate::error::CheckError;
 use crate::gaps::{self, Found};
 use crate::health;
 use crate::loops;
+use crate::nest_loops;
 use crate::radial;
 use crate::structure::{Class, classify, pinched};
 use crate::trims;
@@ -260,6 +267,18 @@ pub enum Finding {
         /// Coincidence for the pair (`scx_num::units::coincident` of the resolution and
         /// the two faces' accuracies): the tolerance their intersection is found to.
         allowed: Length,
+    },
+    /// The face's inner loop `inner` (an index into its loops) does not lie inside its outer
+    /// loop, or lies inside its inner loop `within` (the pin's face test 37,
+    /// [`crate::nest_loops`]): at the loop's sample point, the middle of its first use with a
+    /// pcurve. `within` is `None` where the loop is outside the outer loop or on it.
+    LoopNotNested {
+        /// The face.
+        face: FaceId,
+        /// The inner loop, by its index in the face's loops.
+        inner: usize,
+        /// The other inner loop it lies inside, by index; `None` for the outer loop.
+        within: Option<usize>,
     },
     /// Under [`Scope::Full`]: two edges of the face cross (`PF776`, [`crate::loops`]): the
     /// boundary passes through itself or through another loop, away from a vertex the two
@@ -694,7 +713,8 @@ pub fn faces_cross_pairs(
 /// (74 R6), one unit per point evaluated; an edge that spends its share is listed as
 /// undecided with what it reached, and its unspent share passes to the edges after it.
 /// The radial order then shares what is left the same way over the edges with two fins or
-/// more, one unit per fin's normal enclosed over a piece. Under [`Scope::Full`] the face
+/// more, one unit per fin's normal enclosed over a piece. The loops' nesting
+/// charges one unit per containment it asks. Under [`Scope::Full`] the face
 /// pairs, then the faces' own edges, share what is left in turn.
 ///
 /// # Errors
@@ -743,11 +763,13 @@ pub fn check_proved(
     let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
     let order = radial::run(body, &mut budget, cx.stop)?;
     let flaws = health::run(body, &mut budget, cx.stop)?;
+    let unnested = nest_loops::run(body, &mut budget, cx.stop)?;
     list.extend(found.list);
     list.extend(clear.list);
     list.extend(tubes.list);
     list.extend(order.list);
     list.extend(flaws);
+    list.extend(unnested);
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
     undecided.extend(tubes.undecided);
