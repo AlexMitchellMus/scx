@@ -38,7 +38,7 @@ use crate::SsiError;
 use crate::analytic::{self, Intersection, Overlap};
 use crate::general::implicit::Implicit;
 use crate::general::net::Net;
-use crate::general::{NodeKind, OnSurface, Traced, intersect};
+use crate::general::{NodeKind, OnSurface, SharedRegion, Traced, intersect};
 
 /// The accuracy the traces run at: coarse, so a debug run stays quick.
 const ACC: f64 = 1e-6;
@@ -731,13 +731,13 @@ fn a_coincident_patch_is_told_from_a_coplanar_neighbour() {
             "{name}: {t:?}"
         );
         assert_eq!(t.coincident.len(), want.len(), "{name}: {t:?}");
-        for (got, want) in t.coincident.iter().zip(&want) {
+        for (got, want) in t.coincident.iter().map(polygon).zip(&want) {
             assert_eq!(corners(&got.on_a), corners(&want.on_a), "{name}");
             assert_eq!(corners(&got.on_b), corners(&want.on_b), "{name}");
         }
         if area {
             assert_eq!(
-                corners(&t.coincident[0].on_a),
+                corners(&polygon(&t.coincident[0]).on_a),
                 corners(&[
                     Point2::new(0.0, 0.0),
                     Point2::new(1.0, 0.0),
@@ -747,6 +747,14 @@ fn a_coincident_patch_is_told_from_a_coplanar_neighbour() {
                 "{name}"
             );
         }
+    }
+}
+
+/// The polygon of a region a plane and a NURBS share.
+fn polygon(r: &SharedRegion) -> &Overlap {
+    match r {
+        SharedRegion::Polygon(o) => o,
+        SharedRegion::InBothFaces(_) => panic!("{r:?}"),
     }
 }
 
@@ -797,7 +805,11 @@ fn a_strip_of_the_patch_in_the_plane_is_the_region() {
             let plane = (Surface::Plane(Plane::new(f)), rect(-9.0, -9.0, 9.0, 9.0));
             let t = trace(&[plane, part_in_plane(&f, rise)], &mut Budget::unlimited())
                 .unwrap_or_else(|e| panic!("{rise:?}: {e:?}"));
-            let got: Vec<_> = t.coincident.iter().map(|o| corners(&o.on_b)).collect();
+            let got: Vec<_> = t
+                .coincident
+                .iter()
+                .map(|o| corners(&polygon(o).on_b))
+                .collect();
             let piece = |u: f64| {
                 let at = [(u, 1.0), (u + 1.0, 1.0), (u + 1.0, 2.0), (u, 2.0)];
                 corners(&at.map(|(u, v)| Point2::new(u, v)))
@@ -835,7 +847,12 @@ fn parts(patch: &(Surface, Extent2d)) -> Option<Vec<[Vec<Point2>; 2]>> {
     let run = |pair: [(Surface, Extent2d); 2]| match trace(&pair, &mut Budget::unlimited()) {
         Ok(t) => {
             assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
-            Some(t.coincident)
+            Some(
+                t.coincident
+                    .iter()
+                    .map(|o| polygon(o).clone())
+                    .collect::<Vec<_>>(),
+            )
         }
         Err(SsiError::Unresolved { .. }) => None,
         Err(e) => panic!("{e:?}"),

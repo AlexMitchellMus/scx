@@ -451,7 +451,8 @@ impl<'s> Candidates<'s> {
 
 impl Candidates<'_> {
     /// Keeps the pairs, or the parts of them, that could hold a curve not found yet (row
-    /// PF693): `met` says whether a box is near something already found.
+    /// PF693): `met` says whether a pair is near something already found, told
+    /// whether both its pieces are flat.
     ///
     /// The rule is the pin's (`find_interior_curves_from_node_pairs`), on its flat leaves: a
     /// pair near what is found is dropped once both its pieces are flat ([`Self::is_flat`]) or
@@ -466,7 +467,7 @@ impl Candidates<'_> {
     /// [`SsiError::Budget`] and [`SsiError::Stopped`].
     pub(super) fn leave_found(
         &mut self,
-        met: &dyn Fn(&Extent3d) -> bool,
+        met: &dyn Fn(&PiecePair, bool) -> bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), SsiError> {
@@ -476,11 +477,12 @@ impl Candidates<'_> {
             while let Some(pair) = stack.pop() {
                 budget.charge(1)?;
                 stop.check()?;
-                if !met(&pair.region()) {
+                let flat = [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)];
+                if !met(&pair, flat == [true; 2]) {
                     kept.push(pair);
                     continue;
                 }
-                let next = match [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)] {
+                let next = match flat {
                     [true, true] => continue,
                     [true, false] => 1,
                     [false, true] => 0,
