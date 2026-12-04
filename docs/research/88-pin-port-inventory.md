@@ -14560,7 +14560,7 @@ Two rows meet here. `23831-round-fold-and-cove-chain-meet-where-the-cove-is-spli
   - Picks reversed, mirrored and turned for the prism, the boss and the drum.
   - Every rotation and both orders of the picks, mirrored and turned, for the knife.
 - The boss at the ball's radius plus 1.01 and 0.99 of the tolerance, at 2.01, 2 and 1.99: a ball corner only above.
-- No pin test exists for these corners. `fork_c3f8c80_ball_sphere_turned_round` is not portable: it needs `swap_uv`.
+- The pin's tests: `fork_7048946_ball_curved_faces` (cone frustum, D pocket, D prism) are covered by the cone, cylinder and drum tests above; `issue_2403`'s `three_edges_together_end_on_the_corner_ball` and `issue_851`'s `fillet_the_three_edges_at_the_arcs_front_corner` by the knife. `fork_c3f8c80_ball_sphere_turned_round` is not portable: it needs `swap_uv`.
 
 **Cost.** User instructions for one blend, release, on one host, as the difference of 21 and 1 in one process:
 

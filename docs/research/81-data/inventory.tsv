@@ -2063,7 +2063,7 @@ kernel	crates/kernel/src/issue_851_tests.rs::blend_the_arc_top_edge_and_the_top_
 kernel	crates/kernel/src/issue_851_tests.rs::fillet_and_chamfer_the_arc_top_edge	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 kernel	crates/kernel/src/issue_851_tests.rs::fillet_the_arc_top_edge_and_the_front_upright_at_the_arc	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 kernel	crates/kernel/src/issue_851_tests.rs::fillet_the_knife_edge	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-kernel	crates/kernel/src/issue_851_tests.rs::fillet_the_three_edges_at_the_arcs_front_corner	N	step 9 (01 §10.2), research 80 BL1-BL27	high
+kernel	crates/kernel/src/issue_851_tests.rs::fillet_the_three_edges_at_the_arcs_front_corner	P	scx-blend built; quadric_ball.rs::the_knife_edge_plate_s_corner_is_a_ball, fillets 851 knife-edge #3 (PF896 A, PF898)	high
 kernel	crates/kernel/src/issue_851_tests.rs::fillet_the_top_front_edge_and_the_front_left_upright	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 kernel	crates/kernel/src/issue_851_tests.rs::fillet_the_top_front_edge_and_the_front_upright_at_the_arc	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 kernel	crates/kernel/src/issue_851_tests.rs::knife_edge_blends_the_same_in_a_mirror	N	step 9 (01 §10.2), research 80 BL1-BL27	high
