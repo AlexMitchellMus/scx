@@ -86,8 +86,9 @@ pub enum Region {
     Loops,
     /// [`Region::Loops`], and where the seam ends between two arcs of one rim broken by
     /// other edges (a notch), those other edges: the seam's end slides along its two arcs.
-    /// A cylinder's or cone's seam that ends on those other edges themselves (the dip a
-    /// notch's wall cuts) moves off them onto the rim's arc at its new place (#24728).
+    /// A cylinder's, cone's or sphere's seam that ends on those other edges themselves (the
+    /// dip a notch's wall cuts) moves off them onto the rim's arc at its new place (#24728;
+    /// the sphere's meridian, row `PF39`).
     Features,
     /// The convex hull of these points (another body's box corners, say).
     Footprint(Vec<Point3>),
@@ -1443,6 +1444,14 @@ impl Turned {
     #[must_use]
     pub const fn lifted(&self) -> bool {
         self.lifted.is_some()
+    }
+
+    /// Where an end of the seam moved off a feature: the rim's arc it split, and the new
+    /// edge from the landed vertex on to the arc's old end (row `PF39`: an asked arc's ask
+    /// takes both).
+    #[must_use]
+    pub fn split_arc(&self) -> Option<[EdgeId; 2]> {
+        self.lifted.as_ref().map(|(l, _)| l.split())
     }
 }
 

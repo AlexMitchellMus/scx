@@ -42,6 +42,7 @@ mod recognize;
 mod ruled_strip;
 mod seam_moved_extrusion;
 mod src_b_truth;
+mod sweep_along;
 mod tangent_field;
 mod tangent_side;
 mod tp_src_e_nurbs;
