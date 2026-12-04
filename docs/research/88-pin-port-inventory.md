@@ -12790,7 +12790,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
 | 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stops first at `End(AtSmooth e11)`, v8 | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
-| 7. Tangent rollover | round slot r0-9 #25 | `Unrolled NotLine`, e23 | `session/tangent_rollover.rs:200, 808` | `overflow::plan_overflow` | M | |
+| 7. A ball that touches beyond a narrow arc (listed as a tangent rollover; the pin rolls nothing here) | round slot r0-9 #25 | built since 12-04 ("PF900 as built"). It was `Unrolled NotLine`, e23 | `fillet_exact/rational.rs:448` (`plane_section`) | `trace/centre.rs` | S | PF900 |
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` takes planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | M to L | |
 | 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
@@ -14171,6 +14171,22 @@ Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`
 
 **Sampled.** None new, two fewer. Solidcore bugs: none.
 
+## PF900 as built (2026-12-04)
+
+Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `round-slot-back-wall-across-a-rounded-groove-r0-9#25` goes from refused to built. No other row of the fillets and blend_replay corpora changes.
+
+**Cause.** The inventory had this as a tangent rollover. It is the slot of group 11 with a ball of 0.9 on the groove's round of radius 1, so the ball's centre runs along an ellipse a tenth as wide as the edge's. The plane square to e23 at its middle does hold a ball, but the ball touches the cylinder beyond the narrow round (`StartsOutside`). The link became an `Overflow::Off`, and that has no plan for a curved edge (`Unrolled NotLine`). In the pin, printing from `roll_over_tangent_edges` shows three rounds (e27, e23, e14) and no rail rolled over an edge, and a debugger stops in `fillet_exact::rational::plane_section`, called from the exact fillet of a spine. So the pin takes the centre's conic here, as for group 11.
+
+**What was built.** `traced_off` takes `StartsOutside` as one more first error that the retry on the centre conics follows. Group 11's conditions hold unchanged: no run past an end, an ellipse between a plane and a cylinder, balls that agree at the joins within the trace's tolerance, and the first error otherwise. No tolerance and no `Owed` tag was added.
+
+**Results.** The volume is 7931.9094903770. The pin's is 7931.909490377, and a separate quadrature of the ball's envelope, converged over three grids, gives 7931.909490377. `scx_check::check` at `Scope::Full` calls the body a solid with no finding, and leaves 11 face pairs undecided (`SsiRefused`), of two kinds:
+
+- `Procedural`, 10 pairs: one face is a procedural blend surface, for which the intersection has no patch enclosure yet. 0-4 #25 has the same 10 pairs. 0-2 #25 has 14 of this kind, as it has one more blend face.
+- `Unresolved`, 1 pair, only on r0-9: the groove's round (cylinder, radius 1) and the round along e27 (cylinder, radius 0.9). The box left over is 1.4e-4 wide and its point is 8.4e-5 from the vertex the two faces share. They have no edge in common near it. The test neither proved nor excluded a crossing there.
+
+`tests/centre_conic.rs` gets a second jog, an arc of 0.4 rad with a ball of 0.6. Without the change its trace is `StartsOutside`, and two of the three tests fail.
+
+**Cost.** Of the 980 cases of fillets, blend_replay and booleans, only r0-9 costs over 1% more. The call takes 7.31G against the pin's 1.835G (docs/13). Five fillets cases that stay refused rise by about 1.6M to 1.7M instructions each, from one more trace: four `18823-chain-and-wall-window` cases by 0.3%, and `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2` by 0.8%. The cases that were already built keep their cost, within 0.4%.
 ## PF924 as built (2026-12-04)
 
 **What was missing.** `t_fillets` judged a call with a truth by the case's own tolerance, often 1e-3 relative, and never against the pin. 3369 turned 5.4e-5 wrong and stayed `truth` (PF923).
