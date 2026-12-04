@@ -146,7 +146,10 @@ fn within(edge: EdgeId, gap: Result<Bracket, GapError>, max_gap: f64) -> Result<
             gap: Some(reached),
             max_gap: max,
         }),
-        Err(cause) => Err(HoldCause::Unmeasured { edge, cause }),
+        Err(cause) => Err(HoldCause::Unmeasured {
+            edge,
+            cause: Box::new(cause),
+        }),
     }
 }
 
@@ -335,7 +338,7 @@ pub fn hold_gaps(
                         }
                         HoldCause::NotClear {
                             edge: e,
-                            finding: tube.list.into_iter().next(),
+                            finding: tube.list.into_iter().next().map(Box::new),
                         }
                     }
                     Ok(_) => {

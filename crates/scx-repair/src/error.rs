@@ -381,8 +381,8 @@ pub enum HoldCause {
     Unmeasured {
         /// The edge.
         edge: EdgeId,
-        /// The gap's cause.
-        cause: GapError,
+        /// The gap's cause (boxed: the cause stays small).
+        cause: Box<GapError>,
     },
     /// The edge's reach would be at or past the ratio limit (the pin's `ExceedsRatioLimit`
     /// and `ExceedsMaxZone`).
@@ -409,8 +409,8 @@ pub enum HoldCause {
     NotClear {
         /// The edge.
         edge: EdgeId,
-        /// The contact found.
-        finding: Option<Finding>,
+        /// The contact found (boxed: the cause stays small).
+        finding: Option<Box<Finding>>,
     },
     /// The edge, or a use off it, is collapsed to its vertex: no curve or pcurve to hold
     /// (the pin's `MissingGeometry`).
