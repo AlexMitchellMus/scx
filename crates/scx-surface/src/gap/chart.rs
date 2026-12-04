@@ -4,17 +4,21 @@
 //! An [`OnChart`](scx_curve::OnChart) pcurve is `p(t) = chart⁻¹(C(t))`, the chart's closed-form
 //! inverse of a 3-D curve. When `C` is the edge's own curve, at the edge's parameter, and the
 //! chart is the surface's own, `S(p(t))` is the surface's foot of `C(t)`: on a plane the
-//! projection along the normal, on a cylinder the radial projection. So the gap
-//! `|S(p(t)) - C(t)|` is `|z|` or `|rho - r|` in the surface's frame, with `rho` the distance
-//! from the axis. Both are polynomials in `t` over a span of a polynomial B-spline `C` (or
-//! square roots of one), so each span's Bernstein coefficients bound them with no search:
-//! `z` is linear in `C`'s Bézier points, `rho²` is the degree-`2p` product of them.
+//! projection along the normal, on a cylinder or a sphere the radial projection; on a cone it
+//! is the point of the same height and angle. So the gap `|S(p(t)) - C(t)|` is `|z|`,
+//! `|rho - r|`, `||q| - r|` or `|rho - (r + k z)|` in the surface's frame, with `rho` the
+//! distance from the axis and `|q|` from the centre (a torus's is in [`torus_bound`]). Each is a polynomial in `t` over a span
+//! of a polynomial B-spline `C` (or a square root of one), so each span's Bernstein
+//! coefficients bound it with no search: `z` is linear in `C`'s Bézier points, `rho²` is the
+//! degree-`2p` product of them.
 //!
 //! A rational `C = C̃ / w` (positive weights) is read in its homogeneous points: `z = z̃ / w`
 //! and `rho² - r² = (rhõ² - r² w²) / w²`, a degree-`p` and a degree-`2p` polynomial over
 //! one, and `|rho - r| = |rho² - r²| / (rho + r)`. The numerator is taken coefficient by
 //! coefficient before its hull, so a span that is an exact arc of radius `r` (a screw
 //! wall's row, `PF34`) bounds to rounding, where the hull of `rho²` alone would not cancel.
+//! A cone (`rho² - (r + k z)²`, over a span that stays off the apex) and a sphere
+//! (`|q|² - r²`) are read this way for every `C`, a polynomial one's weights being one.
 //!
 //! The Bézier points come from the B-spline by blossoming (Ramshaw; de Boor's recurrence with
 //! one argument per level, Piegl-Tiller §5.4 for the knot-insertion view), all in [`Ivl`], so
@@ -28,6 +32,7 @@ use scx_curve::{ChartKind, Curve, Curve2, ParamShift};
 use scx_num::domain::ParamDomain;
 use scx_num::interval::{Ivl, round_up};
 
+use super::compose::Scaled;
 use crate::surface::Surface;
 
 /// Halvings of a span whose bound misses the target, at most.
@@ -56,9 +61,8 @@ pub(super) fn spans_in(curve: &Curve, (lo, hi): (f64, f64)) -> u64 {
 }
 
 /// `sup |S(p(t)) - C(t)|` over `[lo, hi]` when `pcurve` is `curve` through `surface`'s own
-/// plane or cylinder chart at the same parameter and `curve` is a B-spline, polynomial or
-/// with positive weights; each
-/// span halved while its bound is above `target`, [`DEPTH`] times at most. `None` where
+/// plane, cylinder, cone, sphere or torus chart at the same parameter and `curve` is a B-spline,
+/// polynomial or with positive weights; each span halved while its bound is above `target`, [`DEPTH`] times at most. `None` where
 /// the shapes differ (the search decides those) or a value is not finite.
 pub(super) fn self_gap(
     surface: &Surface,
@@ -93,6 +97,25 @@ pub(super) fn self_gap(
     let shape = match chart.kind() {
         ChartKind::Plane => Shape::Plane,
         ChartKind::Cylinder { radius } => Shape::Cylinder(radius.mm()),
+        ChartKind::Cone => {
+            let Surface::Cone(c) = surface else {
+                return None;
+            };
+            // `z` below is the frame's own; the cone's height runs along it by its sense.
+            Shape::Cone(c.radius().mm(), c.slope() * c.sense().sign())
+        }
+        ChartKind::Sphere => {
+            let Surface::Sphere(s) = surface else {
+                return None;
+            };
+            Shape::Sphere(s.radius().mm())
+        }
+        ChartKind::Torus { major } => {
+            let Surface::Torus(t) = surface else {
+                return None;
+            };
+            Shape::Torus(major.mm(), t.minor().mm())
+        }
         _ => return None,
     };
     let frame = chart.frame();
@@ -157,7 +180,9 @@ pub(super) fn self_gap(
     }
     let pad = match shape {
         Shape::Plane => 0.0,
-        Shape::Cylinder(r) => r,
+        Shape::Cylinder(r) | Shape::Sphere(r) => r,
+        Shape::Cone(r, k) => r + k.abs() * scale,
+        Shape::Torus(major, minor) => major + minor,
     } + scale
         + o.iter().map(|x| x.mag()).fold(0.0, f64::max);
     let upper = round_up(upper + AXES * pad);
@@ -168,6 +193,11 @@ pub(super) fn self_gap(
 enum Shape {
     Plane,
     Cylinder(f64),
+    /// `rho = r + k z`.
+    Cone(f64, f64),
+    Sphere(f64),
+    /// The major radius, then the minor.
+    Torus(f64, f64),
 }
 
 struct Ctx {
@@ -196,9 +226,6 @@ impl Ctx {
 
     /// The Bernstein bound of the gap over a Bézier piece.
     fn bound(&self, bez: &[[Ivl; 4]]) -> Option<f64> {
-        if self.rational {
-            return self.rational_bound(bez);
-        }
         let q: Vec<[Ivl; 3]> = bez
             .iter()
             .map(|b| sub([b[0], b[1], b[2]], self.o))
@@ -206,6 +233,10 @@ impl Ctx {
         // The coordinate along the axis or normal, per Bézier point.
         let h: Vec<Ivl> = q.iter().map(|x| dot(*x, self.z) / self.zn).collect();
         let g = match self.shape {
+            _ if self.rational => return self.homogeneous_bound(bez),
+            Shape::Cone(..) | Shape::Sphere(_) | Shape::Torus(..) => {
+                return self.homogeneous_bound(bez);
+            }
             Shape::Plane => h.iter().map(|x| x.mag()).fold(0.0, f64::max),
             Shape::Cylinder(r) => {
                 // rho² = |q|² - h², a degree-2p polynomial: its Bernstein coefficients are the
@@ -229,46 +260,107 @@ impl Ctx {
         g.is_finite().then_some(g)
     }
 
-    /// [`Ctx::bound`] of a rational piece, from its homogeneous Bézier points `(w̃ P, w̃)`
-    /// (module docs): `|z̃| / w` on a plane; on a cylinder `|N| / w² / (rho + r)` with
-    /// `N = rhõ² - r² w²` summed per coefficient and `rho` bounded below by
-    /// `sqrt(r² + min N / w²)`.
-    fn rational_bound(&self, bez: &[[Ivl; 4]]) -> Option<f64> {
+    /// [`Ctx::bound`] from the homogeneous Bézier points `(w P, w)` (module docs): `|z̃| / w`
+    /// on a plane; on the round shapes `|N| / w² / (d + R)` with `N = d̃² - R̃²` summed per
+    /// coefficient, `d` the distance from the axis (a sphere's centre) and `R` the shape's
+    /// radius there. `d` is bounded below by `sqrt(min R² + min N / w²)`.
+    fn homogeneous_bound(&self, bez: &[[Ivl; 4]]) -> Option<f64> {
         let w: Vec<Ivl> = bez.iter().map(|b| b[3]).collect();
         let q: Vec<[Ivl; 3]> = bez
             .iter()
             .map(|b| sub([b[0], b[1], b[2]], self.o.map(|x| x * b[3])))
             .collect();
         let h: Vec<Ivl> = q.iter().map(|x| dot(*x, self.z) / self.zn).collect();
-        let g = match self.shape {
-            Shape::Plane => ratio_hull(&h, &w)?.mag(),
-            Shape::Cylinder(r) => {
-                let r2 = Ivl::from(r) * Ivl::from(r);
-                let mut n = vec![Ivl::from(0.0); 2 * q.len() - 1];
-                let mut d = vec![Ivl::from(0.0); 2 * q.len() - 1];
-                for (i, (((qi, hi), wi), row)) in
-                    q.iter().zip(&h).zip(&w).zip(&self.weights).enumerate()
-                {
-                    for (j, (((qj, hj), wj), c)) in q.iter().zip(&h).zip(&w).zip(row).enumerate() {
-                        let ww = *wi * *wj;
-                        let slot = n.get_mut(i + j)?;
-                        *slot = *slot + *c * (dot(*qi, *qj) - *hi * *hj - r2 * ww);
-                        let slot = d.get_mut(i + j)?;
-                        *slot = *slot + *c * ww;
-                    }
-                }
-                // rho² - r², and rho + r from below.
-                let x = ratio_hull(&n, &d)?;
-                let rho = (r2 + Ivl::from(x.lo)).sqrt();
-                let sum = rho + Ivl::from(r);
-                if !sum.is_positive() {
-                    return None;
-                }
-                (Ivl::from(x.mag()) / sum).hi
+        // `R̃` per point, and whether the distance is from the axis.
+        let (big, axial): (Vec<Ivl>, bool) = match self.shape {
+            Shape::Plane => {
+                let g = ratio_hull(&h, &w)?.mag();
+                return g.is_finite().then_some(g);
             }
+            Shape::Cylinder(r) => (w.iter().map(|w| Ivl::from(r) * *w).collect(), true),
+            Shape::Sphere(r) => (w.iter().map(|w| Ivl::from(r) * *w).collect(), false),
+            Shape::Cone(r, k) => (
+                w.iter()
+                    .zip(&h)
+                    .map(|(w, h)| Ivl::from(r) * *w + Ivl::from(k) * *h)
+                    .collect(),
+                true,
+            ),
+            Shape::Torus(major, minor) => return torus_bound(&q, &h, &w, major, minor),
         };
+        let mut n = vec![Ivl::from(0.0); 2 * q.len() - 1];
+        let mut d = vec![Ivl::from(0.0); 2 * q.len() - 1];
+        for (i, ((((qi, hi), wi), ri), row)) in q
+            .iter()
+            .zip(&h)
+            .zip(&w)
+            .zip(&big)
+            .zip(&self.weights)
+            .enumerate()
+        {
+            for (j, ((((qj, hj), wj), rj), c)) in
+                q.iter().zip(&h).zip(&w).zip(&big).zip(row).enumerate()
+            {
+                let mut x = dot(*qi, *qj) - *ri * *rj;
+                if axial {
+                    x = x - *hi * *hj;
+                }
+                let slot = n.get_mut(i + j)?;
+                *slot = *slot + *c * x;
+                let slot = d.get_mut(i + j)?;
+                *slot = *slot + *c * (*wi * *wj);
+            }
+        }
+        // `d² - R²`, and `d + R` from below.
+        let x = ratio_hull(&n, &d)?;
+        let least = Ivl::from(ratio_hull(&big, &w)?.lo);
+        if !least.is_positive() {
+            return None;
+        }
+        let d2 = least * least + Ivl::from(x.lo);
+        let sum = least + Ivl::from(d2.lo.max(0.0)).sqrt();
+        let g = (Ivl::from(x.mag()) / sum).hi;
         g.is_finite().then_some(g)
     }
+}
+
+/// [`Ctx::bound`] on a torus, from the homogeneous offsets `q` from its centre, their heights
+/// `h` and the weights `w`. With `A = |q|² + R² - r²` and `d` the distance from the tube's
+/// centre circle, `F = A² - 4 R² rho²` is `(d² - r²)(A + 2 R rho)`: a polynomial of degree
+/// `4p` over `w⁴` with no root taken, so it cancels where the curve lies on the torus. Then
+/// `|d - r| = |F| / (A + 2 R rho) / (d + r)`, the two factors bounded below.
+fn torus_bound(q: &[[Ivl; 3]], h: &[Ivl], w: &[Ivl], major: f64, minor: f64) -> Option<f64> {
+    let (major, minor) = (Ivl::from(major), Ivl::from(minor));
+    let w = Scaled::of(w)?;
+    let h = Scaled::of(h)?;
+    let w2 = w.times(&w)?;
+    // `|q|²`, then `rho²` and `A`.
+    let square = |k: usize| {
+        let x: Option<Vec<Ivl>> = q.iter().map(|q| q.get(k).copied()).collect();
+        let x = Scaled::of(&x?)?;
+        x.times(&x)
+    };
+    let mut a = square(0)?;
+    a.add_times(&square(1)?, Ivl::from(1.0))?;
+    a.add_times(&square(2)?, Ivl::from(1.0))?;
+    let mut rho2 = a;
+    rho2.add_times(&h.times(&h)?, Ivl::from(-1.0))?;
+    a.add_times(&w2, (major - minor) * (major + minor))?;
+    let mut f = a.times(&a)?;
+    f.add_times(&rho2.times(&w2)?, Ivl::from(-4.0) * major * major)?;
+    // The scaled forms' ratio is the Bernstein forms': the binomial cancels.
+    let f = ratio_hull(f.coeffs(), w2.times(&w2)?.coeffs())?;
+    let rho = Ivl::from(ratio_hull(rho2.coeffs(), w2.coeffs())?.lo.max(0.0)).sqrt();
+    let far = Ivl::from(ratio_hull(a.coeffs(), w2.coeffs())?.lo) + Ivl::from(2.0) * major * rho;
+    if !far.is_positive() {
+        return None;
+    }
+    // `|d² - r²|` from above, so `d + r` from below.
+    let x = Ivl::from(f.mag()) / far;
+    let d2 = minor * minor - x;
+    let sum = minor + Ivl::from(d2.lo.max(0.0)).sqrt();
+    let g = (x / sum).hi;
+    g.is_finite().then_some(g)
 }
 
 /// `sum B_k a_k / sum B_k d_k` over a span, Bernstein `B_k` and every `d_k` positive: it lies

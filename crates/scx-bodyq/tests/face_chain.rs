@@ -4,7 +4,7 @@
 //! construction's.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-mod along_common;
+use crate::along_common;
 
 use along_common::{deg, doc, extrude_polygon, stadium};
 use scx_bodyq::{
