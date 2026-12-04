@@ -23761,3 +23761,25 @@ Left in these files: `whole_turn_seam` (PF80). In `edgeuse::p2`: `surface_global
 No tests were added or removed.
 
 Sampled: none. Solidcore bugs: none.
+
+## nurbs port slice 16 as built
+
+Parity fix for slice 14's averaging finding (coordinator 12-05: a different knot vector is a
+different curve).
+
+- `scx_nurbs::fit::averaging` is now the pin's one rule (`crv_fit::p2::knots_high_end_derivs`):
+  the window of knot `j` runs over the parameters `max(0, i)..=min(n, i + p - 1)` with
+  `i = j - start_order`, clipped at the ends, and the knot is its mean. For end orders 0 and 1
+  no window holds fewer than `p` parameters and the knots are bit for bit those of before; for
+  two or more derivatives at an end the end windows hold fewer, as the pin's, where the old
+  rule repeated the end parameter.
+- Callers with an order of 2 or more now get the pin's knots too: `fit::interpolate`
+  (`interp_high_derivs`), `fit::interpolate_closed`, `fit::interpolate_near_knots`, the
+  surface skin and fit (`scx_nurbs_surface` `skin`, `fit`) and the Gordon patch
+  (`scx_make::patch::gordon`).
+- Tests: the closed goldens of `tests/fit_conditions.rs` compare knots for every order (the
+  42 that succeed, from 33; the 9 of order 2 or more now match the pin's knots); `same_curve` lost its knots switch. The 5 `Points.pts` cases stay out: the
+  pin has no such file and scx no reader (coord/test-gaps.md).
+- Ledger: 3 keys (`knots_high_end_derivs` retargeted to `averaging`; notes of
+  `approx_closed_conditions` and `fit_high_derivs`).
+- Sampled: none. Solidcore bugs: none.
