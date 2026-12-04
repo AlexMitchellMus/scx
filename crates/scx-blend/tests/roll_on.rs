@@ -297,13 +297,15 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// A rail that crosses a smooth edge onto the next link's face before the links meet has its
-/// crossing read, however near the join it is (row `PF528`):
-/// the round's link at a lean outward. At no lean the rails cross at
+/// crossing read, however near the join it is and on whichever link it falls (row `PF528`):
+/// the top's link at a lean inward, the round's at one outward. At no lean the rails cross at
 /// the join, which was read before. A lean `l` shortens the chamfer on the top by `l / 10` of
 /// the depth, whose mean over the section is a third, so the volume taken off falls by
-/// `l / 60` and a term in `l` squared.
+/// `l / 60` and a term in `l` squared. Also, the round's link then holds its setbacks at every
+/// station, the wall's corner no longer being square, and the piece must hold them too to meet
+/// it: with the top's own offsets it ends 0.07 short of it at a lean of 4.
 #[test]
-fn a_smooth_crossing_onto_the_next_links_face_is_read() {
+fn a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join() {
     let taken = |lean: f64, smooth: [usize; 3]| {
         let body = leaning(lean);
         let ask = front(&body, &[0, 1, 2]);
@@ -322,8 +324,10 @@ fn a_smooth_crossing_onto_the_next_links_face_is_read() {
     };
     let square = taken(0.0, [0; 3]);
     for l in [4.0, 1e-1, 1e-2, 1e-3] {
-        let off = taken(-l, [0, 1, 0]) - (square + l / 60.0);
-        assert!(off.abs() <= 0.03 * l * l + 1e-9, "-{l}: {off}");
+        for (lean, smooth) in [(l, [1, 0, 0]), (-l, [0, 1, 0])] {
+            let off = taken(lean, smooth) - (square - lean / 60.0);
+            assert!(off.abs() <= 0.03 * l * l + 1e-9, "{lean}: {off}");
+        }
     }
 }
 
