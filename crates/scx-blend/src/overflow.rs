@@ -424,7 +424,7 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             ) => true,
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                crate::free_cap::free_cap(body, plan, v, edge).is_some()
+                matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
             }
             _ => false,
         }

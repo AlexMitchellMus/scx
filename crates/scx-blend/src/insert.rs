@@ -3003,7 +3003,7 @@ fn once_routed(
             }
             // a crowded end's free cap (row BL14i)
             (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
-                if let Some(cap) = crate::free_cap::free_cap(body, plan, *v, *e) {
+                if let Ok(Some(cap)) = crate::free_cap::free_cap(body, plan, *v, *e) {
                     budget.charge(1)?;
                     caps.push(cap);
                 }
