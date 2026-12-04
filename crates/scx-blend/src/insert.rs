@@ -2943,7 +2943,9 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
-                extra.extend(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
+                let made =
+                    corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop);
+                extra.extend(made.map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
@@ -3503,10 +3505,15 @@ fn refuse_ends(
                                 | CornerRoute::ConcaveNxN
                         )
                     );
+                    // a ball corner ends each rail at the ball's foot, which its solve finds
+                    // within the rail's run, so on its face: the leave is past it
+                    let ball =
+                        matches!(route(*vertex), Some(CornerRoute::Built(CornerEvent::Ball)));
                     // so is the leave at a stepped turn (row PF528): the rail ends where the
                     // two chamfers meet, short of it or run on past it
                     if let Some(&o) = unsettled
                         && !mixed
+                        && !ball
                         && !plan
                             .corner(*vertex)
                             .is_some_and(|c| crate::turn::stepped(body, plan, c))
