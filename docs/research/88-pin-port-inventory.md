@@ -18902,6 +18902,40 @@ Ledger only: 190 io/record rows of `solidcore-record` and `solidcore-convert` ar
 
 **Sampled.** None. The crossings are bisected on the exact pcurves, as `band` already did. **Solidcore bugs.** None.
 
+## blend-feet port slice 1 as built (2026-12-04): a curved joint's refusal names the leg that fits
+
+**What changed (scx-weld).** A bead along a curved joint (`foot::bead_along`, `foot::bead_between`) used to refuse a toe it could not place, or a toe off its face, with no size. Now the refusal names the largest leg that builds, as the pin's does (#23874).
+- New `foot/size.rs` ports the pin's size search:
+  - `leg_fit`: the largest leg with a toe found at every check and proof station, by halving (`FIT_STEPS` 64, bracket `1e-7 (1 + hi)`). That leg's feet are then proved piece by piece, through `side_pieces` and `prove_work` (`PROVED_LEG_STEPS` 16, bracket `1e-3 hi`). The pin widens a station's fit to the whole weld in `fit_over`. Here `leg_fit` searches the joint's segments together with the refused station, which is the same search.
+  - `room`: the largest leg whose toes stay on the face, under the toe laws of each leg tried, less the face's accuracy. It is 0 at or below the zone. This is the pin's `toes_held` search.
+  - `decided` and `reach_below`: a `NotConverged` miss becomes `NoToe` where the face's section is proved to lie within the leg. The proof uses uv cells (`REACH_CELLS` 1<<16, `REACH_SMALLEST` 1e-6) and an interval plane test. The pin takes the face's natural NURBS domain; scx takes the face's uv box clipped to its bounding box.
+  - `leg_size`: a fit is named only for the bead's own legs. A zone's shrunk legs name no size.
+- `BeadRefusal::NoToe` gains `fit: Option<Length>`. `ToeOffFace` gains `room: Length`. `largest_leg` reads both.
+- `Joint` keeps the parameter ranges of its runs (`within`), as the pin's leg search does.
+
+**Ledger.** 47 foot_blend keys triaged:
+- ported: `leg_fit`, `decided`, `reach_below`, `ivl_off`, `refusal`, `side_refusal` and `toes_on_faces`;
+- replaced or duplicate: `fit_over`, `miss_error`, `side_station`, `periods_of`, `wrapped`, `on_a_void`, `from_parts` and `Toes`;
+- not needed: `prove_side`, a test-only wrapper.
+
+Still not ported, with notes:
+- the excused-toe hook and `end_section`, both for weld_bead corners (PF530, the next slice);
+- the strip proof for a bead between two bodies (#15130);
+- `toe_normals_clear` (`FaceBeyondToe`);
+- the FB-e face definitions;
+- the FB-b series proofs.
+
+**Tests (`scx-weld/tests/bead.rs`).**
+- `rod_leg_past_its_face_names_the_leg_that_fits`: the pin's `a_leg_past_the_end_of_a_rod_is_refused_with_the_leg_that_fits` and `a_toe_past_its_face_is_refused_with_the_leg_that_fits`. A leg of 25 up a rod standing 20 high, or out on a plate reaching 20, is refused with a room just under 20, and that leg builds.
+- `ball_leg_past_its_reach_names_the_leg_that_fits` (pin #23874):
+  - A leg of 25 up a ball of radius 10 finds no toe. The fit named is just under the antipode, 20.
+  - At that leg the toe has run over the pole, and the face's parameters leave its domain. Like the pin, scx wraps only a periodic parameter, so the toe is refused as off its face, with the room up to the pole, `√2 · 10`.
+- The `rod_on_plate` helper is split into `on_plate` and `ball_on_plate`.
+- Removed: none.
+
+**Cost.** Built calls do the same work: `rod_bead_is_the_section_turned_about_the_axis` and `tapered_ends_take_a_third_of_their_zone` are within 0.03% of main in `instructions:u`. A refused curved joint now searches for a size, as the pin's does: `rod_bead_takes_two_distances` goes from 6.46M to 10.84M. No corpus case reaches scx-weld.
+
+**Sampled.** None new; the search uses the existing stations and the FB-b feet proof. **Solidcore bugs.** None. A toe over a sphere's pole is refused as off its face in both kernels. That is a parameter-wrap limit, not a wrong body, and is noted in the test.
 ## io port slice 4 as built (2026-12-04): STEP face names, written and read
 
 PF94 #23253. The pin's `products_with_face_names` names each `ADVANCED_FACE` by product, body and record face index. The app uses it to export labelled faces, and it reads the labels back with `Exchange::common_face_name`. scx wrote every face unnamed and read no labels.
