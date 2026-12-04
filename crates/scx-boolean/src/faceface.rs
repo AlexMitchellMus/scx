@@ -2394,6 +2394,47 @@ fn branches(
     Ok(())
 }
 
+/// What a curve called closed is when its ends are one place within the bar it was traced to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Speck {
+    /// A loop: not proved to stay at its start.
+    Not,
+    /// A speck proved within coincidence of one merged point over its whole length (the
+    /// distance a stub is dropped at, [`pieces`]): the point stands for it.
+    AtPoint,
+    /// A speck at no merged point.
+    Loose,
+}
+
+/// Whether the traced curve `c` over `span`, `closed` because its two ends are within `tol`,
+/// never leaves them: an arc shorter than `tol` has both ends within it too, and is no loop
+/// (`PF872`, two walls' corners on one plane, 1e-10 apart). Proved on the whole curve
+/// ([`Curve::stays_within`]), never on its ends; a conic's loop is exact and is not asked.
+///
+/// The pin skips such a definition at imprint (`collapsed_beside_sibling`), where another
+/// definition of its edge is kept. Here the point is merged already, so none is needed.
+pub(crate) fn speck<'a>(
+    c: &Curve,
+    span: &Extent1d,
+    closed: bool,
+    tol: f64,
+    reach: f64,
+    points: impl IntoIterator<Item = &'a Point>,
+) -> Speck {
+    let (a, b) = (span.min(), span.max());
+    if !closed || !matches!(c, Curve::Nurbs(_)) || !c.stays_within(a, b, c.point(a), tol) {
+        return Speck::Not;
+    }
+    if points
+        .into_iter()
+        .any(|p| c.stays_within(a, b, p.at, reach))
+    {
+        Speck::AtPoint
+    } else {
+        Speck::Loose
+    }
+}
+
 /// The kept pieces of one curve of a pair, into `out`.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn sections(
@@ -2417,7 +2458,15 @@ fn sections(
     let faces = [oa.face.id(), ob.face.id()];
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     let on_curve = Cuts::new(&c.curve, &c.span);
-    for &i in near {
+    let at_points = near.iter().filter_map(|&i| merged(points, i));
+    let tol = ops.a.resolution().approx().mm();
+    let speck = match speck(&c.curve, &c.span, closed, tol, reach, at_points) {
+        Speck::AtPoint => return Ok(()),
+        s => s == Speck::Loose,
+    };
+    // A speck at no merged point is no loop: it stays one open piece, refused if kept.
+    let closed = closed && !speck;
+    for &i in near.iter().filter(|_| !speck) {
         let Some(p) = merged(points, i) else {
             continue;
         };

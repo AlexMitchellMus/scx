@@ -437,6 +437,63 @@ fn circle_on_arc_is_certified_by_its_gap_and_angles() {
     assert!(circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-5));
 }
 
+/// `PF872`: a traced curve whose ends are one place within the bar is a loop only if it leaves
+/// that place. A round loop larger than the bar stays one, one whose ends alone are at the
+/// point too; a speck is the merged point's only where its whole length is within reach.
+#[test]
+fn a_speck_is_not_a_loop() {
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use crate::faceface::{Speck, speck};
+    use crate::points::Point;
+
+    const TOL: f64 = 5e-6;
+    const REACH: f64 = 1e-5;
+    // A closed cubic: from the origin out to 3/4 of `size` and back (`size` the control
+    // points' height), with `open` between its ends.
+    let hook = |size: f64, open: f64| {
+        let c = [
+            [0.0; 3],
+            [0.0, size, 0.0],
+            [open, size, 0.0],
+            [open, 0.0, 0.0],
+        ];
+        let knots = [[0.0; 4], [1.0; 4]].concat();
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, c.to_vec(), None).unwrap()))
+    };
+    let span = Extent1d::new(0.0, 1.0).unwrap();
+    let at = |x: f64| Point {
+        at: pt([x, 0.0, 0.0]),
+        anchor: None,
+        gap: 0.0,
+        on: Default::default(),
+        tangent: false,
+    };
+    let is = |c: &Curve, closed, p: &[Point]| speck(c, &span, closed, TOL, REACH, p);
+    for size in [4.0 * TOL, 1.0] {
+        assert_eq!(
+            is(&hook(size, 0.0), true, &[at(0.0)]),
+            Speck::Not,
+            "{size:e}"
+        );
+    }
+    let small = hook(1e-11, 2.5e-11);
+    assert_eq!(is(&small, true, &[at(1.0), at(0.0)]), Speck::AtPoint);
+    assert_eq!(is(&small, true, &[at(0.99 * REACH)]), Speck::AtPoint);
+    assert_eq!(is(&small, true, &[at(1.01 * REACH)]), Speck::Loose);
+    assert_eq!(is(&small, true, &[]), Speck::Loose);
+    // An open curve is not asked.
+    assert_eq!(is(&small, false, &[at(0.0)]), Speck::Not);
+    // Both ends within reach of the point, the middle not.
+    let tall = hook(TOL, 0.0);
+    assert_eq!(is(&tall, true, &[at(0.99 * REACH)]), Speck::Loose);
+}
+
 /// `PF740`: only the piece is bounded, the whole of it. Two circles of radius 0.07 in one
 /// plane, their centres 0.139985 apart, part by 0.14 on their far sides and lie within 1e-5 of
 /// each other for a few degrees about the centre line. The farthest point of a piece is read
