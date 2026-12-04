@@ -33,6 +33,7 @@ pub mod error;
 pub mod finish;
 pub mod id;
 pub mod op;
+mod part;
 pub mod pcurve;
 mod proof;
 mod query;
@@ -60,6 +61,7 @@ pub use draft::{
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
+pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PcurveWriteError, Projected, Written,
     between_samples, chart_gap, turns_past_check, undecided,
