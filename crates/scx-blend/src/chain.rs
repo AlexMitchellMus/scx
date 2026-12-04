@@ -371,9 +371,12 @@ fn fitted_joint(body: &Brep, prev: Link, next: Link, read: [Vec3; 2]) -> Option<
 
 /// The unit direction (either sense) `e`'s two faces cross in at its end (its last
 /// parameter `at_end`, else its first); `None` where they meet there within
-/// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a face
-/// is a net: a fitted face's normal is only as good as its own fit, so it says no more than
-/// the fitted edge does.
+/// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a
+/// face has no normal there. A net face is read as an analytic one: the edge is where the
+/// body's faces cross, whatever their kind, so their normals give its direction as the body
+/// has it. A net's own fit is the face's, and the joint is held to [`ROUNDING`] all the same,
+/// so a corner stays a corner unless the net's normal turns by the corner's own angle to the
+/// bit (row PF840, the concave round first).
 fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
     let (curve, [a, b]) = curve_of(body, e).ok()?;
     let Curve::Nurbs(c) = curve else { return None };
@@ -385,9 +388,6 @@ fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
     let (f, g) = (fins.next()?.face, fins.next()?.face);
     let normal = |f: FaceId| {
         let s = body.face(f)?.surface();
-        if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
-            return None;
-        }
         let at = s
             .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
             .ok()?
@@ -1246,10 +1246,11 @@ mod tests {
         assert!(kept(&corner, arc, beside));
     }
 
-    /// A fitted face says no more than the fitted edge does: with the top stored as a net,
-    /// the plane itself, the same joint is not read.
+    /// A net face is read as the face it is: with the top stored as a net that is the plane
+    /// itself the joint runs on as before, and with the net turned by 2e-9 rad about the
+    /// joint's normal to the line it is a corner.
     #[test]
-    fn a_net_s_normal_makes_no_smooth_joint() {
+    fn a_net_s_normal_reads_the_joint_as_the_net_has_it() {
         let (body, line, arc, v) = fitted_bar(0.0);
         assert_eq!(runs_on(&body, line, arc, v), Ok(true));
         // the arc's faces are the cylinder and the top
@@ -1257,26 +1258,37 @@ mod tests {
             .edge(arc)
             .unwrap()
             .fins()
-            .map(|f| (f.face, body.face(f.face).unwrap().surface()))
+            .map(|f| (f.face, body.face(f.face).unwrap().surface().clone()))
             .find(|(_, s)| matches!(s, Surface::Plane(_)))
             .unwrap();
-        let at = |u: f64, v: f64| plane.point(Point2::new(u, v)).to_array();
-        let knots = || KnotVector::new(1, vec![-50.0, -50.0, 50.0, 50.0]).unwrap();
-        let points = vec![
-            at(-50.0, -50.0),
-            at(-50.0, 50.0),
-            at(50.0, -50.0),
-            at(50.0, 50.0),
-        ];
-        let net = Net::new(2, 2, points).unwrap();
-        let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
-        let mut draft = body.into_draft();
-        draft.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
-        let body = draft
-            .finish(&scx_brep::Document::default())
-            .map_err(|u| u.cause)
-            .unwrap()
-            .0;
-        assert_eq!(runs_on(&body, line, arc, v), Ok(false));
+        let up = plane.normal(Point2::new(0.0, 0.0), ABOVE).unwrap().as_vec();
+        let with_top = |tilt: f64| {
+            // the plane turned by `tilt` about the line through the joint along y
+            let at = |u: f64, v: f64| {
+                let p = plane.point(Point2::new(u, v));
+                (p + up * (tilt * p.x)).to_array()
+            };
+            let knots = || KnotVector::new(1, vec![-50.0, -50.0, 50.0, 50.0]).unwrap();
+            let points = vec![
+                at(-50.0, -50.0),
+                at(-50.0, 50.0),
+                at(50.0, -50.0),
+                at(50.0, 50.0),
+            ];
+            let net = Net::new(2, 2, points).unwrap();
+            let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+            let mut draft = body.clone().into_draft();
+            draft.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
+            draft
+                .finish(&scx_brep::Document::default())
+                .map_err(|u| u.cause)
+                .unwrap()
+                .0
+        };
+        assert_eq!(runs_on(&with_top(0.0), line, arc, v), Ok(true));
+        // the far end, 20 from the joint, moves 20 times the tilt: within the edges' fit
+        for tilt in [2.0e-9, -2.0e-9, 1.0e-7] {
+            assert_eq!(runs_on(&with_top(tilt), line, arc, v), Ok(false), "{tilt}");
+        }
     }
 }
