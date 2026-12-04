@@ -21782,7 +21782,7 @@ A section of more than one piece is refused `LoftRefusal::ApexUndecided`, as `lo
 refuses it. The pin builds these (a half disk, a square to an apex over, off or beside it).
 Built, scx's face-crossing check leaves the wall pairs at the apex undecided (`SsiRefused`,
 `Unresolved`): every wall is tangent there to one plane. On the square that also took 222 s.
-That is the gap left (the ops row stays `partial`).
+That is the gap left (the ops row stays `partial`); it is the same gap as PF1047 (SC item 23).
 
 Mapping:
 
@@ -21840,3 +21840,36 @@ resolution. Each gives its face, edge and vertex counts and its closed-form volu
 
 None removed. Cost: none (the solid's route is the same code, split in two). Sampled: none.
 Solidcore bugs: none.
+
+## local-make port slice 9 as built (12-04): a revolved cubic with an end on the axis
+
+The pin revolves a B-spline profile edge whose end lies on the axis (`create_rot_srf`, reached
+from `edge_sweep_higher`): the surface closes at a pole there, and the end vertex sweeps to
+nothing. scx refused every cubic Bezier with a control point on the axis. Now only an inner
+control point on the axis is refused, because the curve then leaves its end tangent to the
+axis, a touch. An end on the axis is a pole, as an ellipse arc's end already is. The curve
+crosses the axis there because its tangent runs to the next control point, off the axis. The
+inner points off the axis keep the curve off it between its ends. Nothing else changes: the
+procedural revolution, the collapsed pole edges and the pole vertex were already built for
+the ellipse.
+
+Mapping (rows stay partial; what is left is an edge tangent to the axis):
+
+- `sweep::rotational_sweep_geometry::create_rot_srf` -> `scx_make::revolve::revolve`
+  (partial: a cubic with an end on the axis now builds; a touch is refused)
+- `RotationalSweepGeometry::edge_sweep_higher` and `vertex_sweep_higher` -> the same (partial)
+
+Tests (scx-make `tests/revolve_cubic.rs`):
+
+- Added `a_bezier_profile_ending_on_the_axis_revolves_to_a_pole`. It covers one pole (a curve
+  from the axis to a flat top's rim) and two poles (a curve from the axis back to it). Each is
+  revolved in two frames, over a full turn and two partial turns. It checks the volume
+  `pi int rho^2 h'`, the wall area `2 pi int rho |C'|`, the caps by `int rho h'`, BR8
+  validity and the pole vertex.
+- Changed `a_bezier_profile_on_the_axis_or_across_it_is_refused`, now
+  `a_bezier_profile_touching_the_axis_or_across_it_is_refused`. Its first case had only an end
+  on the axis, which now builds, so it is replaced by an inner control point on the axis (a
+  tangent touch), which is still refused. The removal is on purpose: the old case proved a
+  refusal the pin does not make.
+
+Cost: none (one test on the control points). Sampled: none. Solidcore bugs: none.
