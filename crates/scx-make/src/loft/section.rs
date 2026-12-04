@@ -158,7 +158,7 @@ impl Piece {
         }
     }
 
-    fn length(&self) -> f64 {
+    pub(super) fn length(&self) -> f64 {
         match *self {
             Self::Line { a, b } => (b - a).length(),
             Self::Arc { r, sweep, .. } => r * sweep.abs(),
@@ -222,7 +222,7 @@ impl Piece {
     }
 
     /// The piece cut at the share `t` of its length.
-    fn split(&self, t: f64) -> (Self, Self) {
+    pub(super) fn split(&self, t: f64) -> (Self, Self) {
         match *self {
             Self::Line { a, b } => {
                 let m = self.point(t);
@@ -514,7 +514,12 @@ pub(super) fn closed(section: usize, segments: &[Segment], res: f64) -> Result<(
 }
 
 /// The pin's `faces_back`: whether the two normals point to opposite sides of the step.
-fn faces_back(before_normal: Vec3, before_middle: Point3, normal: Vec3, middle: Point3) -> bool {
+pub(super) fn faces_back(
+    before_normal: Vec3,
+    before_middle: Point3,
+    normal: Vec3,
+    middle: Point3,
+) -> bool {
     let step = middle - before_middle;
     let (a, b) = (before_normal.dot(step), normal.dot(step));
     (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)

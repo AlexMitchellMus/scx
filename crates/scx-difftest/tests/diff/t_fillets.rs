@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
-use super::sampled;
 use super::t_booleans::{bucket, rel};
+use super::{boundaries, sampled};
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, SizeError, TurnChoice,
     edge_faces_along,
@@ -768,6 +768,7 @@ fn landed(e: &InsertError) -> Land {
 
 fn scx_run(c: &Call) -> Land {
     let land = scx_built(c, |body, work, asks, cx| {
+        boundaries::look(&body);
         let contract = scx_check::contract(&body, cx, scx_check::Contacts::Refused)
             .map(|_| ())
             .map_err(|e| format!("{e:?}"))
@@ -1120,6 +1121,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
                         let Some(c) = cs.get(i) else { break };
                         let key = format!("{}#{}", c.case, c.index);
                         live(&format!("start {key}"));
+                        boundaries::enter("fillets", &key);
                         let scx = match HANGS.iter().find(|(k, _)| *k == key) {
                             Some((_, why)) => Land::Failed((*why).to_owned()),
                             None => guarded(|| scx_run(c)),
@@ -1499,6 +1501,7 @@ fn fillets_corpus_progress() {
         .join("fillets_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("fillets: {} calls; scx {by:?}; pin {pin_by:?}", rows.len());
+    fails.extend(boundaries::settle("fillets"));
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(COUNT_FILE, &count).unwrap();
         assert!(fails.is_empty(), "{}", fails.join("\n"));
