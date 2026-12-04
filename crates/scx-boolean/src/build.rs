@@ -538,14 +538,27 @@ fn merge(
         if (f0.sense == f1.sense) != turned {
             continue;
         }
-        if (k0.side, k0.of) == (k1.side, k1.of) {
-            set.join(f0.face, f1.face);
-            continue;
-        }
         let (Some(v0), Some(v1)) = (m.draft.face(f0.face), m.draft.face(f1.face)) else {
             continue;
         };
         let (s0, s1) = (v0.surface(), v1.surface());
+        // Faces that meet only across their surface's seam are apart in uv: one face of them
+        // would be two regions. Where they meet along other edges too, those join them.
+        let seam = || {
+            let place = |f: scx_brep::Face<'_, _>| {
+                let u = f.uses().find(|u| u.record().edge == e)?;
+                use_mid(u.geom())
+            };
+            place(v0)
+                .zip(place(v1))
+                .is_some_and(|(p, q)| on_seam(s0, p, q))
+        };
+        if (k0.side, k0.of) == (k1.side, k1.of) {
+            if !seam() {
+                set.join(f0.face, f1.face);
+            }
+            continue;
+        }
         // On one surface, the material lies on one side where the natural normals agree and
         // the faces are turned alike, or they are opposite and the faces turned against each
         // other (a subtraction's turned piece beside a face of `a`, §14.35).
@@ -566,7 +579,7 @@ fn merge(
             // Faces of two operand faces on one procedural surface (a screw wall's pieces)
             // stay as the operand had them: their joined loops would need pcurves no
             // closed form writes and the fitter has no chart for (BO32).
-            _ if s0 == s1 => !turned && !matches!(s0, Surface::Procedural(_)),
+            _ if s0 == s1 => !turned && !matches!(s0, Surface::Procedural(_)) && !seam(),
             // A flat NURBS face beside a plane of the other operand it lies in (PF687). An
             // operand's own such edge stays, as the pin keeps every edge with no mate in the
             // other operand. The net's test comes first: it ends at the first control point
@@ -704,6 +717,21 @@ fn use_mid(g: &UseGeom) -> Option<Point2> {
     }
 }
 
+/// Whether an edge whose two uses on `s` are at `p` and `q` at one parameter is a seam no period
+/// takes away: the surface comes back to the edge's line from its other side, at another place
+/// in a direction in which it records no period (a closed net, `BO23c`, `PF872b`). An analytic
+/// surface comes back to a line only by a period.
+fn on_seam(s: &Surface, p: Point2, q: Point2) -> bool {
+    if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return false;
+    }
+    let d = s.domain();
+    let apart = |x: &scx_num::domain::ParamDomain, a: f64, b: f64| {
+        x.period().is_none() && (a - b).abs() > SAME_UV
+    };
+    apart(&d.u, p.x, q.x) || apart(&d.v, p.y, q.y)
+}
+
 /// A use, by (face, loop, position).
 type At = (FaceId, usize, usize);
 
@@ -820,12 +848,16 @@ fn spliced(
             .face(at.0)
             .and_then(|v| v.record().loops.get(at.1)?.uses.get(at.2).cloned())
     };
-    // A surface with no period (a NURBS face whose `u` is bounded, BO23c): twins at two
-    // places are a seam's two sides, which no period moves together, so the seam stays.
-    let periodic = m.draft.face(survivor).is_some_and(|v| {
-        let d = v.surface().domain();
-        d.u.period().is_some() || d.v.period().is_some()
-    });
+    let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+    // Faces of one surface, turned alike, share their uv: a kept seam's two uses stay at their
+    // places, which no writer could tell apart from the edge alone.
+    let one_net = one_face
+        || matches!(surface, Surface::Nurbs(_))
+            && faces.iter().all(|&f| {
+                kept.get(&f).map(|k| k.back) == kept.get(&survivor).map(|k| k.back)
+                    && m.draft.face(f).is_some_and(|v| *v.surface() == surface)
+            });
+    let mut seam_kept = false;
     // The edges inside: both uses in the group, on two faces, at one place.
     let mut twin: BTreeMap<At, At> = BTreeMap::new();
     // A twin a period apart: the pieces meet across the face's seam, so the
@@ -859,7 +891,7 @@ fn spliced(
             poles.insert(p);
             poles.insert(q);
             shifted = true;
-        } else if one_face {
+        } else if one_net {
             let (Some(rp), Some(rq)) = (record(p), record(q)) else {
                 return Err(defect());
             };
@@ -867,7 +899,11 @@ fn spliced(
                 continue;
             };
             if mp.distance(mq) > SAME_UV {
-                if seams || !periodic {
+                if on_seam(&surface, mp, mq) {
+                    seam_kept = true;
+                    continue;
+                }
+                if seams && one_face {
                     continue;
                 }
                 shifted = true;
@@ -925,7 +961,7 @@ fn spliced(
             cycles.push(cycle);
         }
     }
-    if one_face && !shifted && slits.is_empty() {
+    if (one_face || seam_kept) && !shifted && slits.is_empty() {
         let mut loops = cycles
             .into_iter()
             .map(|c| {
@@ -943,7 +979,6 @@ fn spliced(
         }
         // The outer loop first: a loop proved counter-clockwise in uv before the others,
         // which keep the walk's order (EC2: a sampled polygon's area turns on a thin loop).
-        let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
         let mut keyed: Vec<(bool, LoopRecord)> = loops
             .into_iter()
             .map(|lp| (lp.is_outer(&surface) == Some(true), lp))
@@ -967,7 +1002,6 @@ fn spliced(
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<_, _>>()?;
-    let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
     // A plane has no pole: a collapsed edge a NURBS face merged into it brought (a side of its
     // net that is one point) goes. A lone vertex's loop is its one collapsed use, and stays.
     if matches!(surface, Surface::Plane(_)) {
@@ -997,7 +1031,10 @@ fn spliced(
         Err(PcurveWriteError::NeedsFit { .. })
             if !one_face
                 || match surface {
-                    Surface::Nurbs(_) => periodic,
+                    Surface::Nurbs(_) => {
+                        let d = surface.domain();
+                        d.u.period().is_some() || d.v.period().is_some()
+                    }
                     Surface::Procedural(_) => false,
                     _ => true,
                 } =>
