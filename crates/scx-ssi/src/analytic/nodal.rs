@@ -57,13 +57,14 @@
 //! round above never touches its plane to the bit (its radii are sums). Off the touch by a
 //! `gap` the section near the node is `v^2 / 2r - u^2 / 2d = gap`, two branches that pass the
 //! node at `sqrt(2 r gap - gap^2)` or `sqrt(2 d gap - gap^2)`, whichever side the plane is
-//! on; along the rest of the curve they are nearer, by the surfaces' angle. The node is
-//! put under the torus's point whose normal is the plane's, so that a plane leaning by `tilt`
-//! along the axis changes nothing there, and elsewhere stands at most `tilt r` off the upright
-//! one (`r` is the curve's height), which is taken twice for the angle. So the section stands within `sqrt(2 max(r, d) gap) + 2 tilt r` of the nodal
-//! curve, and that curve is the answer where this, rounded up, is within the tolerance and a
-//! [`SMALL`]th of `r` and `d`. Each curve states it ([`IntersectionCurve::near`]), and
-//! whatever keeps the curve records it. Any other plane is the next closed form's.
+//! on; along the rest of the curve they are nearer, by the surfaces' angle. The node is put
+//! under the torus's point whose normal is the plane's, so a plane leaning by `tilt` along the
+//! axis changes nothing there, and elsewhere stands at most `tilt r` off the upright one (`r`
+//! is the curve's height), which is taken twice for the angle. So the section stands within
+//! `sqrt(2 max(r, d) gap) + 2 tilt r` of the nodal curve, and that curve is the answer where
+//! this, rounded up, is within the tolerance and a [`SMALL`]th of `r` and `d`. Each curve
+//! states it ([`IntersectionCurve::near`]), and whatever keeps the curve records it. Any other
+//! plane is the next closed form's.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
