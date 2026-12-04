@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 
-mod along_common;
+use crate::along_common;
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 

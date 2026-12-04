@@ -14,6 +14,7 @@ mod chamfer_turn;
 mod cliff;
 mod cliff_joins;
 mod closed_cliff;
+mod closing_on_a_seam;
 mod cone_chamfer;
 mod consumed;
 mod corner;
