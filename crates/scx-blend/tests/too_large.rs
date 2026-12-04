@@ -32,6 +32,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -204,9 +205,9 @@ fn a_round_within_the_tolerance_of_a_crease_names_the_least_that_changes_the_par
     // the least radius that moves the part past its zone at the crease's middle and spans
     // eight zones across it (the faces turn by the slope of (10, 0.875))
     let zone = doc.resolution().zone().mm();
-    let turn = (0.875_f64 / 10.0).atan();
-    let least = (zone / (1.0 / (0.5 * turn).cos() - 1.0))
-        .max(8.0 * zone / (2.0 * (0.5 * turn).sin()) * (1.0 + 1e-6));
+    let turn = fmath::atan(0.875 / 10.0);
+    let least = (zone / (1.0 / fmath::cos(0.5 * turn) - 1.0))
+        .max(8.0 * zone / (2.0 * fmath::sin(0.5 * turn)) * (1.0 + 1e-6));
     assert!((fits - least).abs() <= 1e-9 * least, "{fits} != {least}");
     run(&b, &[round(&[e], fits)], &BlendOptions::default()).unwrap();
     run(&b, &[round(&[e], 0.5)], &BlendOptions::default()).unwrap();
