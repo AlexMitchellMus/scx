@@ -21315,6 +21315,41 @@ KeepPoint deletes the faces on the other side from the reference. DeletePoint de
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## ssi port slice 1 as built (12-04, branch area-ssi-1)
+
+**What.** The pin's tangent curve pass (`tangent_curves::find_tangent_curves`) and its Levenberg-Marquardt tracer (`tangent_tracer`), in tangent mode, as a sampled route of the general intersector: `scx_ssi::general::tangent` (the pass) and `general::tangent::tracer` (the tracer). For two NURBS patches that touch along a curve, `intersect` refuses at the valley (`Untraced`, or `Singular` for a flat one); `intersect_sampled` now answers with the traced curve and owes `Owed::TangentTrace` (wire 117).
+
+**Route.** The pin's order in `moved`'s sampled arm: the curves along the sides (PF693, `rim_curves::trace`) first, then, where a valley refused, the tangent pass. The pass:
+1. seeds from the survey's valleys, those of whole pairs and those its plans find inside a pair (the pin seeds from its node pairs skipped for parallel normals and from marched curve ends);
+2. the pin's seed filters (a hundredth of the model size from the other surface; normals within 10 degrees; not near a found curve or contact, `node_reach`);
+3. `solve_free`, `probe`, then `march` both ways (one or two directions);
+4. 12 refinement passes splitting spans whose cubic Hermite middle is more than half the coincidence from a contact solved on the plane across it, capped at 6000 points (the pin's constants), with the span parameter the branch is built with (`span_length`);
+5. the branch built by the marcher's own assembly (`march::hermite_branch`, which shares `assemble` with `March::branch`);
+6. the rest of the pair surveyed as `rim_curves::rest` does: `Candidates::leave_found` drops the pieces a tangent curve runs through, `surveyed` answers the rest, and a rest touch within `node_reach` of a tangent curve is that curve's.
+
+It declines (the refusal stands) where a valley lies on no traced curve, where a curve ends inside both extents, where more than two directions leave a contact (a tangent node), and where a curve of the rest runs along a tangent one.
+
+**Mapping.**
+- `tangent_tracer::TangentTracer::{eval, regular_at, clamp, residual, solve, drop_dir, exit_fraction, step}` -> `general::tangent::tracer::Tracer::<same>` (whole, tangent mode). The solve modes and the `fix2` cell are one `Hold` value; the step codes are `enum Step`.
+- `tangent_tracer::TangentTracer::{march, probe}` -> `Tracer::{march, probe}` (partial: the crossing mode is left for slice 2).
+- `tangent_tracer::{tc_uv_der, tc_near_poly, tc_tangents}` -> `tracer::{uv_velocity, near_poly, tangents}` (whole).
+- `tangent_tracer::TangentTracer::solve4` -> duplicate of `general::march::solve4`.
+- `tangent_tracer::TangentTracer::fix_partial` and `SolveMode::{plane, fix}` -> replaced by `Hold` and the residual rows.
+- `tangent_tracer::{at, at_mut, unit, deg2rad, smax, smin, comp}` and `tangent_curves::{deg2rad, unit, smax, smin, at4, curve_point}` -> replaced by scx vector, slice and `fmath` operations.
+- `tangent_curves::{covers, drop_distance, remove_curve}` -> replaced by `Candidates::leave_found` plus `rim_curves::on_branch`: the rest is surveyed after the pass without the pieces a tangent curve runs through, so no marched curve covers a tangent one; one that runs along one declines.
+- `tangent_curves::node_reach` -> `general::tangent::node_reach` (whole).
+- `tangent_curves::find_tangent_curves` -> `general::tangent::trace` (partial: crossing branches through contact nodes, tangent nodes and interior ends are left for slice 2).
+- Left for slice 2: `tangent_tracer::{TangentTracer::meets, TangentTracer::solve_node, plane_point_rounding, tc_poly_dist}`, `tangent_curves::{covers_crossing, along_one_line, add_tangent_nodes}`.
+
+**Results.** No count-file row moves: no corpus case reaches a valley refusal of the general intersector (booleans: every pin=built row is built). The new answer is the scratch case of the tests: a trough `z = y^2` resting on a floor along `y = 0`, which both calls refused before (`Untraced`) and the sampled call now answers with one rim-to-rim branch, checked against the closed form (within its bound of both surfaces at 257 samples, and within `sqrt(tol)` of the line).
+
+**Tests.** New in `general/tests/tangent.rs`: `a_trough_on_a_floor_is_one_tangent_curve` (in place and turned, both orders), `the_tangent_pass_stops_with_the_budget_and_the_stop` (the pin's `the_tangent_curve_pass_stops_when_cancelled`), `a_sphere_on_a_plane_is_a_touching_point` (the pin's `sphere_on_plane_is_a_touching_point`), and `the_tangents_of_three_points` (the pin's `tangent_tangents_of_three_points`, without `tc_poly_dist`). Changed: `rim_curves::a_refusal_stands_where_the_sides_have_no_answer` is now `the_sides_have_no_answer_for_a_line_inside_both`. It proved that both calls refused the trough on a floor; that refusal is now the tangent pass's answer, so it checks that the sides alone give none and that the call owes `TangentTrace`. Removed: none. The pin's `the_probe_continues_only_where_the_surfaces_meet` and `a_contact_where_the_surfaces_do_not_meet_is_no_node` are crossing mode and wait for slice 2 (coord/test-gaps.md).
+
+**Cost.** Nothing answered before runs new code: the pass runs only where the sampled call refused before. On the trough case the old refusal (`intersect` plus the side step) is 104.3M instructions:u a call and the new answer 680.6M. The profile is the interval enclosures of the surveys (the refused `intersect`, the side step, the pass's survey, valleys and plans, and the rest's), not the tracer.
+
+**Sampled.** One site: `general::tangent::trace`, owing `TangentTrace` (wire 117). Owed: an enclosure of each span's distance from both surfaces (the bound is the measured worst at the Hermite middles and the points), a proof that the curve is the whole contact, and that it ends on the rim where the trace stopped. Pin method: `tangent_curves::find_tangent_curves`.
+
+**Deviation.** The tracer's evaluation uses scx's `jet` with the limit normal where a partial vanishes. The pin put in an arbitrary tangent there. The pole test (sphere on a plane) passes either way.
 ## brep port slice 6 as built (2026-12-04): a face cut along its surface's knots
 
 Area builder `brep`, branch `area-brep-6`. This ports the pin's `SmBrep::SubdivideFaceAtDiscontinuities` and `subdivide_face_at_knots` (`brep::p10`).
