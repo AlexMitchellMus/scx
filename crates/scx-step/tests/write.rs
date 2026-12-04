@@ -31,9 +31,10 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
+use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    Body, Child, ContextUncertainty, Part, WriteError, WriteOptions, Written,
-    validation_properties, write, write_bodies,
+    Body, Child, ContextUncertainty, FaceName, Part, WriteError, WriteOptions, Written, write,
+    write_bodies,
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
@@ -563,20 +564,28 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
     let w = written(&b, "Box");
     assert_eq!(w.validation.len(), 1);
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
-    let props = validation_properties(&parse(&w.text).unwrap().exchange);
-    assert_eq!(props.len(), 1);
-    let p = props[0];
-    close(p.volume.unwrap(), 30.0, 1e-9);
-    close(p.area.unwrap(), 62.0, 1e-9);
-    let c = p.centroid.unwrap();
+    let ex = parse(&w.text).unwrap().exchange;
+    let props = validation::read(&ex);
+    let figures: Vec<Quantity> = props.iter().map(|s| s.quantity).collect();
+    let [
+        Quantity::Volume(volume),
+        Quantity::Area(area),
+        Quantity::Centre(c),
+    ] = figures[..]
+    else {
+        panic!("{figures:?}")
+    };
+    assert!(props.iter().all(|s| s.definition == props[0].definition));
+    close(volume, 30.0, 1e-9);
+    close(area, 62.0, 1e-9);
     for (got, want) in c.iter().zip([2.0, -0.5, 6.5]) {
         close(*got, want, 1e-9);
     }
     // And they agree with the mass integrals of the body read back.
     let (_, built) = round_trip(&b, "Box");
     let (v, a, _) = measure(&built);
-    close(p.volume.unwrap(), v, 1e-7);
-    close(p.area.unwrap(), a, 1e-7);
+    close(volume, v, 1e-7);
+    close(area, a, 1e-7);
     // Off, none is written.
     let w = run(|cx| {
         write_bodies(
@@ -590,7 +599,7 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
         )
     })
     .unwrap();
-    assert!(validation_properties(&w.exchange).is_empty());
+    assert!(validation::read(&w.exchange).is_empty());
 }
 
 #[test]
@@ -601,11 +610,21 @@ fn a_cavity_body_has_the_volume_of_its_material_in_its_validation_properties() {
         .unwrap()
         .body;
     let w = written(&body, "Hollow");
-    let p = validation_properties(&w.exchange)[0];
-    close(p.volume.unwrap(), 973.0, 1e-9);
-    close(p.area.unwrap(), 600.0 + 54.0, 1e-9);
+    let figures: Vec<Quantity> = validation::read(&w.exchange)
+        .iter()
+        .map(|s| s.quantity)
+        .collect();
+    let [
+        Quantity::Volume(volume),
+        Quantity::Area(area),
+        Quantity::Centre(c),
+    ] = figures[..]
+    else {
+        panic!("{figures:?}")
+    };
+    close(volume, 973.0, 1e-9);
+    close(area, 600.0 + 54.0, 1e-9);
     // The cavity is off centre, so the centroid moves away from it: (5*1000 - 4.5*27)/973.
-    let c = p.centroid.unwrap();
     close(c[0], (5.0 * 1000.0 - 4.5 * 27.0) / 973.0, 1e-9);
 }
 
@@ -673,6 +692,75 @@ fn an_assembly_places_each_child_where_its_frame_says() {
             .any(|(_, e)| e.name() == "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
                 && e.params()[0].as_str() == Some("second"))
     );
+}
+
+/// #23253: each `ADVANCED_FACE` is written with the name given for its part, body and face,
+/// and nothing else in the file changes; a quote in a name is doubled.
+#[test]
+fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
+    let unit = block([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]);
+    let parts = [
+        Part {
+            name: "Root",
+            bodies: vec![
+                Body {
+                    name: "Air",
+                    body: &unit,
+                },
+                Body {
+                    name: "Steel",
+                    body: &unit,
+                },
+            ],
+            children: vec![Child {
+                part: 1,
+                placement: at([5.0, 0.0, 0.0]),
+                name: "",
+            }],
+        },
+        Part {
+            name: "Insert",
+            bodies: vec![Body {
+                name: "Magnet",
+                body: &unit,
+            }],
+            children: vec![],
+        },
+    ];
+    let plain = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
+    let faces = |p: usize, b: usize| plain.faces[p][b].clone();
+    let (root, insert) = (faces(0, 0), faces(1, 0));
+    let names = [
+        (0, 0, root[2], "outer"),
+        (0, 0, root[4], "outer"),
+        (1, 0, insert[1], "probe's face"),
+        // An empty name leaves the face unnamed.
+        (0, 1, faces(0, 1)[0], ""),
+    ];
+    let opts =
+        WriteOptions::default().naming_faces(names.iter().map(|&(part, body, f, name)| FaceName {
+            part,
+            body,
+            face: f.0,
+            name: name.to_owned(),
+        }));
+    let named = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(named.faces, plain.faces);
+    let mut expected = plain.text.clone();
+    for (id, encoded) in [
+        (root[2].1, "outer"),
+        (root[4].1, "outer"),
+        (insert[1].1, "probe''s face"),
+    ] {
+        let prefix = format!("#{id}=ADVANCED_FACE(''");
+        assert!(expected.contains(&prefix), "{prefix}");
+        expected = expected.replace(&prefix, &format!("#{id}=ADVANCED_FACE('{encoded}'"));
+    }
+    assert_eq!(named.text, expected);
+    // The reader gets the faces back by name.
+    let ex = parse(&named.text).unwrap().exchange;
+    let face_name = |id: u64| ex.get(id).unwrap().params()[0].as_str().unwrap().to_owned();
+    assert_eq!(face_name(insert[1].1), "probe's face");
 }
 
 #[test]

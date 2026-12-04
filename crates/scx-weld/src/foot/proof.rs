@@ -12,6 +12,13 @@
 //! support ([`Joint::root_box`]). A segment's stations then solve their feet from the proved
 //! pieces ([`Joint::piece_foot`]), checked against the box the proof holds the foot in.
 //!
+//! A shaped end's zone is proved by the same proof under its leg law ([`LegLaw`], the pin's
+//! `prove_law`, row PF591): each piece's leg enclosed between its ends' (the law is monotone
+//! over the zone), over the part of the zone from its whole section to where the legs have
+//! fallen to [`PROOF_LEG_SHARE`] of the weld's ([`LegLaw::proved`]). Nearer the tip the feet
+//! close on the root and the pieces, a share of the leg, on nothing: those stations are
+//! searched, sampled and owed (`Owed::FootRamp`), as in the pin.
+//!
 //! The pin runs the proof on each support's NURBS form, placing the feet on it; here each
 //! support is enclosed natively over its own parameters ([`Surface::jet1_over`]), and the
 //! feet's parameters are the stations' own, unwrapped across a periodic seam. The pin's
@@ -32,6 +39,7 @@ use scx_surface::patch::Jet1;
 
 use super::{Joint, Miss, Newton, dropped, newton, normal_at, partials};
 use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
+use crate::run::Ramp;
 
 /// The times a piece not proved is halved before the side is not certified.
 const PROOF_HALVINGS: usize = 4;
@@ -42,6 +50,53 @@ const PIECE_OF_LEG: f64 = 0.125;
 const MAX_PIECES: f64 = 1024.0;
 /// The times a piece of the rise not decided is halved.
 const RISE_HALVINGS: usize = 10;
+/// The share of the weld's legs down to which a shaped end's zone is proved (the pin's
+/// `PROOF_LEG_SHARE`, 0.25): nearer the tip the feet close on the root.
+const PROOF_LEG_SHARE: f64 = 0.25;
+
+/// The legs along a segment (the pin's `LegLaw`): the weld's at every parameter, or in a
+/// shaped end's zone (`ramp`) the weld's times the zone's share there ([`Ramp::share`]).
+/// What the feet's proof takes ([`Joint::prove_law`]), so a zone is proved by the same proof
+/// as the rest of a span.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct LegLaw {
+    pub(super) legs: [f64; 2],
+    pub(super) ramp: Option<Ramp>,
+}
+
+impl LegLaw {
+    /// The same legs at every parameter.
+    pub(super) const fn whole(legs: [f64; 2]) -> Self {
+        Self { legs, ramp: None }
+    }
+
+    /// The legs at `t`.
+    pub(super) fn at(&self, t: f64) -> [f64; 2] {
+        match self.ramp {
+            Some(r) => {
+                let share = r.share(t);
+                self.legs.map(|z| z * share)
+            }
+            None => self.legs,
+        }
+    }
+
+    /// Side `i`'s leg at `t` (0 for no side).
+    fn leg(&self, i: usize, t: f64) -> f64 {
+        self.at(t).get(i).copied().unwrap_or(0.0)
+    }
+
+    /// The part of the segment `a..b` the feet are proved over: all of it, or of a shaped
+    /// end's zone the part from its whole section to where the legs have fallen to
+    /// [`PROOF_LEG_SHARE`] of the weld's.
+    pub(super) fn proved(&self, a: f64, b: f64) -> [f64; 2] {
+        let Some(r) = self.ramp else {
+            return [a, b];
+        };
+        let edge = r.at_share(PROOF_LEG_SHARE);
+        [r.full.min(edge), r.full.max(edge)]
+    }
+}
 
 /// No error: the enclosures here answer `None`, never fail.
 type Never = core::convert::Infallible;
@@ -68,6 +123,9 @@ pub(super) struct SidePiece {
 /// halvings they took and the stations they started from with the halved pieces' middles.
 #[derive(Debug, Clone, Default)]
 pub(super) struct SegmentProof {
+    /// The part of the segment proved ([`LegLaw::proved`]): all of it but in a shaped end's
+    /// zone, whose stations nearer the tip are searched.
+    pub(super) within: [f64; 2],
     pub(super) sides: [Vec<SidePiece>; 2],
     pub(super) halvings: usize,
     pub(super) stations: usize,
@@ -79,8 +137,8 @@ pub(super) struct Toe {
     t: f64,
     root: Point3,
     tangent: Vec3,
-    foot: Point3,
-    uv: Point2,
+    pub(super) foot: Point3,
+    pub(super) uv: Point2,
     root_uv: Point2,
 }
 
@@ -121,7 +179,7 @@ fn jet1(surface: &Surface, u: Ivl, v: Ivl) -> Option<Jet1> {
 }
 
 /// The point of `surface` over `u × v`.
-fn point_over(surface: &Surface, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
+pub(super) fn point_over(surface: &Surface, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
     let b = surface.box_over(extent(u, v)?)?;
     let (lo, hi) = (b.min(), b.max());
     Some(Vec3::new(
@@ -187,9 +245,10 @@ impl Joint<'_> {
         super::spread(&breaks, 3_usize.div_ceil(spans).max(1))
     }
 
-    /// Proves the feet at the joint's legs over the segment `a..b`: each side on its own,
-    /// then the corner's rise. The definition's, not the net's: it reads the joint, the
-    /// legs and the segment only.
+    /// Proves the feet under the leg law `law` over the segment `a..b` (the pin's
+    /// `prove_law`; the joint's whole legs: its `prove_segment`): each side on its own over
+    /// the part [`LegLaw::proved`] gives, then the corner's rise over all of `a..b`. The
+    /// definition's, not the net's: it reads the joint, the law and the segment only.
     ///
     /// # Errors
     ///
@@ -198,26 +257,32 @@ impl Joint<'_> {
     /// else [`BeadUnsupported::NotCertified`]; [`BeadRefusal::NotInsideCorner`] where the
     /// rise is proved of two signs, [`BeadUnsupported::NotCertified`] where its sign is not
     /// decided; budget and stop.
-    pub(super) fn prove_segment(
+    pub(super) fn prove_law(
         &self,
+        law: LegLaw,
         a: f64,
         b: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<SegmentProof, BeadError> {
-        let legs = self.legs();
+        let legs = law.legs;
+        let within = law.proved(a, b);
+        let [lo, hi] = within;
         // both sides' stations first, then their pieces: a station not made is refused
         // before a piece not proved
         let mut works = Vec::with_capacity(2);
         for i in 0..2 {
-            match self.side_pieces(i, a, b, budget, cx)? {
+            match self.side_pieces(i, law, lo, hi, budget, cx)? {
                 Ok(work) => works.push(work),
-                Err(miss) => return Err(self.side_refusal(i, miss, legs)),
+                Err(miss) => return Err(self.side_refusal(i, miss, legs, budget, cx)?),
             }
         }
-        let mut proof = SegmentProof::default();
+        let mut proof = SegmentProof {
+            within,
+            ..SegmentProof::default()
+        };
         for (i, work) in works.into_iter().enumerate() {
-            match self.prove_work(i, work, budget, cx)? {
+            match self.prove_work(i, law, work, budget, cx)? {
                 Ok((pieces, halvings, stations)) => {
                     proof.halvings += halvings;
                     proof.stations += stations;
@@ -225,7 +290,7 @@ impl Joint<'_> {
                         *side = pieces;
                     }
                 }
-                Err(miss) => return Err(self.side_refusal(i, miss, legs)),
+                Err(miss) => return Err(self.side_refusal(i, miss, legs, budget, cx)?),
             }
         }
         self.prove_rise(a, b, budget, cx)?;
@@ -244,15 +309,27 @@ impl Joint<'_> {
     }
 
     /// The refusal of side `i`'s feet not proved for `miss`.
-    fn side_refusal(&self, i: usize, miss: SideMiss, legs: [f64; 2]) -> BeadError {
+    fn side_refusal(
+        &self,
+        i: usize,
+        miss: SideMiss,
+        legs: [f64; 2],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<BeadError, BeadError> {
         match miss {
-            SideMiss::Foot { t, miss } => self.refusal(t, i, legs, miss),
-            SideMiss::Unproved { graze: Some(t), .. } => self.refusal(t, i, legs, Miss::NoToe),
+            SideMiss::Foot { t, miss } => self.refusal(t, i, legs, miss, budget, cx),
+            SideMiss::Unproved { graze: Some(t), .. } => {
+                self.refusal(t, i, legs, Miss::NoToe, budget, cx)
+            }
             SideMiss::Unproved {
                 halvings,
                 stations,
                 graze: None,
-            } => BeadError::Unsupported(BeadUnsupported::NotCertified { halvings, stations }),
+            } => Ok(BeadError::Unsupported(BeadUnsupported::NotCertified {
+                halvings,
+                stations,
+            })),
         }
     }
 
@@ -285,40 +362,42 @@ impl Joint<'_> {
 
     /// Side `i`'s toes at the segment's [`Joint::proof_stations`], each from the one before,
     /// and its pieces between them ([`Joint::side_work`]); or the toe not made.
-    fn side_pieces(
+    pub(super) fn side_pieces(
         &self,
         i: usize,
+        law: LegLaw,
         a: f64,
         b: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<SideWork, SideMiss>, BeadError> {
-        let z = self.legs().get(i).copied().unwrap_or(0.0);
         let mut solved: Vec<Toe> = Vec::new();
         for t in self.proof_stations(a, b) {
-            match self.side_toe(i, t, z, solved.last(), budget, cx)? {
+            match self.side_toe(i, t, law.leg(i, t), solved.last(), budget, cx)? {
                 Ok(s) => solved.push(s),
                 Err(miss) => return Ok(Err(SideMiss::Foot { t, miss })),
             }
         }
-        self.side_work(i, &solved, budget, cx)
+        self.side_work(i, law, &solved, budget, cx)
     }
 
     /// Side `i`'s pieces between its toes `solved`: each stretch cut into pieces no longer
-    /// than [`PIECE_OF_LEG`] of the smaller leg, their ends side `i`'s own toes.
+    /// than [`PIECE_OF_LEG`] of the smaller leg under `law` at either end, their ends side
+    /// `i`'s own toes, each at its leg under `law`.
     pub(super) fn side_work(
         &self,
         i: usize,
+        law: LegLaw,
         solved: &[Toe],
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<SideWork, SideMiss>, BeadError> {
-        let legs = self.legs();
-        let z = legs.get(i).copied().unwrap_or(0.0);
-        let reach = legs[0].min(legs[1]) * PIECE_OF_LEG;
+        // the smaller leg at a parameter: the weld's, or in a zone the law's there
+        let least = |t: f64| law.at(t).iter().fold(f64::INFINITY, |m, leg| m.min(*leg));
         let mut work: Vec<(Toe, Toe, usize)> = Vec::new();
         for pair in solved.windows(2) {
             let &[a, b] = pair else { continue };
+            let reach = least(a.t).min(least(b.t)) * PIECE_OF_LEG;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let count = (a.root.distance(b.root) / reach)
                 .ceil()
@@ -329,7 +408,7 @@ impl Joint<'_> {
                     b
                 } else {
                     let t = a.t + (b.t - a.t) * j as f64 / count as f64;
-                    match self.side_toe(i, t, z, Some(&from), budget, cx)? {
+                    match self.side_toe(i, t, law.leg(i, t), Some(&from), budget, cx)? {
                         Ok(s) => s,
                         Err(miss) => return Ok(Err(SideMiss::Foot { t, miss })),
                     }
@@ -342,23 +421,26 @@ impl Joint<'_> {
         Ok(Ok((work, solved.len())))
     }
 
-    /// Proves side `i`'s feet over its pieces `work` ([`Joint::prove_piece`]), halving a
-    /// piece not proved at most [`PROOF_HALVINGS`] times: its pieces, the halvings and the
-    /// stations, or the miss.
+    /// Proves side `i`'s feet over its pieces `work` ([`Joint::prove_piece`]) under `law`,
+    /// each piece's leg enclosed between its ends' (the law is monotone over a zone),
+    /// halving a piece not proved at most [`PROOF_HALVINGS`] times: its pieces, the
+    /// halvings and the stations, or the miss.
     pub(super) fn prove_work(
         &self,
         i: usize,
+        law: LegLaw,
         work: SideWork,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<SideProved, SideMiss>, BeadError> {
-        let z = self.legs().get(i).copied().unwrap_or(0.0);
         let (mut work, mut stations) = work;
         let mut pieces = Vec::with_capacity(work.len());
         let mut halvings = 0;
         while let Some((a, b, depth)) = work.pop() {
             cx.stop.check()?;
             budget.charge(1)?;
+            let (za, zb) = (law.leg(i, a.t), law.leg(i, b.t));
+            let z = Ivl::new(za.min(zb), za.max(zb));
             if let Some(path) = self.prove_piece(i, &a, &b, z) {
                 pieces.push(SidePiece {
                     from: a.t.min(b.t),
@@ -375,7 +457,7 @@ impl Joint<'_> {
                 }));
             }
             let m = 0.5 * (a.t + b.t);
-            let mid = match self.side_toe(i, m, z, Some(&a), budget, cx)? {
+            let mid = match self.side_toe(i, m, law.leg(i, m), Some(&a), budget, cx)? {
                 Ok(s) => s,
                 Err(miss) => return Ok(Err(SideMiss::Foot { t: m, miss })),
             };
@@ -402,14 +484,14 @@ impl Joint<'_> {
         })
     }
 
-    /// Krawczyk's test for side `i`'s foot over the piece from `a` to `b` at the leg `z`,
+    /// Krawczyk's test for side `i`'s foot over the piece from `a` to `b` at every leg of `z`,
     /// about the straight path between the ends' feet on the support's parameters plus a
     /// correction `δ`; `w(t) = S(x(t)) − e(t)` in its centred form `w(t̃) + w′ (t − t̃)`, `w′
     /// = S_u s_u + S_v s_v − e′` (the root and the toe move together, and the centred form
     /// keeps them together). The equations `G₁ = w·e′`, `G₂ = |w|² − z²` in their centred
     /// form along the path. The path, or `None` where the test does not pass or its box does
     /// not hold the ends' feet (`δ = 0`).
-    pub(super) fn prove_piece(&self, i: usize, a: &Toe, b: &Toe, z: f64) -> Option<PiecePath> {
+    pub(super) fn prove_piece(&self, i: usize, a: &Toe, b: &Toe, z: Ivl) -> Option<PiecePath> {
         let sup = self.supports.get(i)?;
         let surface = sup.surface;
         let ua = a.uv;
@@ -442,7 +524,7 @@ impl Joint<'_> {
             let w = wm + rate * dt;
             Some((w, rate, p.su, p.sv, wm))
         };
-        let zz = Ivl::from(z) * Ivl::from(z);
+        let zz = z * z;
         let two = Ivl::from(2.0);
         // G(t̃) + G′(T) (t − t̃), G′ the total rate along the path (w′·e′ + w·e″, 2 w·w′),
         // which nearly vanishes where the path follows the foot
@@ -761,6 +843,8 @@ mod tests {
             closed: false,
             supports: [support(0, floor), support(1, wall)],
             breaks: vec![0.0, 10.0],
+            within: vec![[0.0, 10.0]],
+            cuts: Vec::new(),
             owed: Owed::FootNet,
         }
     }
@@ -783,6 +867,7 @@ mod tests {
         let (curve, floor, wall) = surfaces();
         let body = body(doc);
         let j = joint(&body, &curve, &floor, &wall);
+        let law = LegLaw::whole([5.0; 2]);
         let mut toes: Vec<Toe> = Vec::new();
         for t in [0.0, 2.5, 5.0] {
             let toe = j
@@ -790,17 +875,23 @@ mod tests {
                 .unwrap();
             toes.push(toe.unwrap());
         }
-        let work = j.side_work(0, &toes, &mut budget, &cx).unwrap().unwrap();
-        let proved = j.prove_work(0, work, &mut budget, &cx).unwrap();
+        let work = j
+            .side_work(0, law, &toes, &mut budget, &cx)
+            .unwrap()
+            .unwrap();
+        let proved = j.prove_work(0, law, work, &mut budget, &cx).unwrap();
         assert!(proved.as_ref().is_ok_and(|p| p.0.len() >= 2), "{proved:?}");
         let last = toes.last_mut().unwrap();
         last.foot = last.root - (last.foot - last.root);
         last.uv = Point2::new(last.foot.x, last.foot.y);
-        let work = j.side_work(0, &toes, &mut budget, &cx).unwrap().unwrap();
-        let moved = j.prove_work(0, work, &mut budget, &cx).unwrap();
+        let work = j
+            .side_work(0, law, &toes, &mut budget, &cx)
+            .unwrap()
+            .unwrap();
+        let moved = j.prove_work(0, law, work, &mut budget, &cx).unwrap();
         assert!(matches!(moved, Err(SideMiss::Unproved { .. })), "{moved:?}");
 
-        let mut proof = j.prove_segment(0.0, 10.0, &mut budget, &cx).unwrap();
+        let mut proof = j.prove_law(law, 0.0, 10.0, &mut budget, &cx).unwrap();
         let t = 3.7;
         let made = j
             .try_station(t, [5.0; 2], None, Some(&proof), &mut budget, &cx)
@@ -832,5 +923,63 @@ mod tests {
         let body = body(doc);
         let j = joint(&body, &curve, &floor, &wall);
         j.prove_rise(0.0, 10.0, &mut budget, &cx).unwrap();
+    }
+
+    /// A shaped end's zone is proved under its leg law (PF591, the pin's `prove_law`): a
+    /// taper from its whole section at 4 to its tip at 0 is proved from 4 to where the legs
+    /// are a quarter of the weld's (1), each side's pieces covering that part; a station
+    /// there is solved from the pieces, at the law's legs (the closed form: the leg along
+    /// each face), and one nearer the tip than the proof reaches is searched, not refused. A
+    /// round's proof reaches `1 - sqrt(1 - 1/16)` of the zone from the tip.
+    #[test]
+    fn a_shaped_end_s_zone_is_proved_under_its_leg_law() {
+        use crate::BeadEnd;
+        let doc = Document::default();
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = cx.budget();
+        let (curve, floor, wall) = surfaces();
+        let body = body(doc);
+        let j = joint(&body, &curve, &floor, &wall);
+        let ramp = Ramp {
+            full: 4.0,
+            tip: 0.0,
+            shape: BeadEnd::Taper,
+        };
+        let law = LegLaw {
+            legs: [5.0; 2],
+            ramp: Some(ramp),
+        };
+        let proof = j.prove_law(law, 0.0, 4.0, &mut budget, &cx).unwrap();
+        assert_eq!(proof.within, [1.0, 4.0]);
+        for side in &proof.sides {
+            let from = side.iter().map(|p| p.from).fold(f64::INFINITY, f64::min);
+            let to = side.iter().map(|p| p.to).fold(f64::NEG_INFINITY, f64::max);
+            assert_eq!([from, to], [1.0, 4.0]);
+        }
+        for t in [2.5, 0.5] {
+            let z = law.at(t)[0];
+            let made = j
+                .try_station(t, law.at(t), None, Some(&proof), &mut budget, &cx)
+                .unwrap()
+                .unwrap();
+            let want = [Point3::new(t, z, 0.0), Point3::new(t, 0.0, z)];
+            for (foot, want) in made.feet.iter().zip(want) {
+                assert!(foot.distance(want) < 1e-9, "{t}: {foot:?} {want:?}");
+            }
+        }
+        let round = LegLaw {
+            legs: [5.0; 2],
+            ramp: Some(Ramp {
+                shape: BeadEnd::Round,
+                ..ramp
+            }),
+        };
+        let [lo, hi] = round.proved(0.0, 4.0);
+        assert_eq!(hi, 4.0);
+        assert!((lo - 4.0 * (1.0 - (1.0 - 1.0 / 16.0_f64).sqrt())).abs() < 1e-15);
+        assert!((round.at(lo)[0] - 1.25).abs() < 1e-12);
     }
 }
