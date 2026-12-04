@@ -406,6 +406,7 @@ impl Roll {
             | FaceEnd::Cuts { vertex, .. }
             | FaceEnd::SideCut { vertex, .. }
             | FaceEnd::Crest { vertex, .. }
+            | FaceEnd::Lens { vertex, .. }
             | FaceEnd::Corner { vertex } => vertex,
         })
     }
