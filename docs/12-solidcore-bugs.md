@@ -76,6 +76,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`degenerate-row-test-depends-on-position`](#degenerate-row-test-depends-on-position): whether a spline surface has a collapsed edge depends on where it is.
 - [`planar-region-accepts-crossing-loops`](#planar-region-accepts-crossing-loops): a planar region can be built from loops that bound no region.
 - [`loft-pairing-band-misses-walk-end`](#loft-pairing-band-misses-walk-end): a loft finds no way to pair two outlines that can be paired.
+- [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 
 **Solver, boxes and queries**
 
@@ -614,6 +615,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: finds it.
 - Evidence: `settle` in `crates/scx-make/src/loft/pair.rs`; research 75, MK9.
 - Seen: earlier pin.
+
+### `thicken-refuses-far-side-of-creased-cut`
+
+**A sheet that ends at the far side of a creased seam is not thickened, though its mirror image is.**
+
+- Input: half of a drop-shaped wall. The wall's section is the cubic with control points (0, 0), (20, 30), (-20, 30), (0, 0), closed with a corner at its cut, and it is 10 high. The half is u in [0.5, 1], thickened by 0.5 to either side.
+- Truth: 10(L/2 ± θ/8), with L = 26.8519943 the half section's length and θ = 2.1587989 the angle it turns through: 136.9584703 on the outside of the bend and 131.5614730 on the inside. The other half, u in [0, 0.5], is its mirror image and has the same two volumes.
+- solidcore: builds u in [0, 0.5] (136.9584307 and 131.5614411) and refuses u in [0.5, 1] both ways with `LoopGapUncertified`. Called on the shell executive (`shell_brep`), not through the ops `thicken`.
+- scx: the same fault. It builds u in [0, 0.5] (136.9584607 and 131.5614668) and refuses u in [0.5, 1] both ways, as a `LoopOpen` defect, or as `Sheet(Wall)` where the net carries a period.
+- Evidence: research 88, PF812 and PF814 under "PF717 as built", from probes that were not kept as tests.
+- Seen: current pin.
 
 ## Solver, boxes and queries
 
