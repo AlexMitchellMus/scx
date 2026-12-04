@@ -41,6 +41,7 @@
 mod angle_line;
 pub mod arc_def;
 pub mod arcs;
+mod as_arc;
 mod blend;
 mod chart;
 pub mod chart_invert;

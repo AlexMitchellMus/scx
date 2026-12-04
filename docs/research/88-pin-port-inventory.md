@@ -22511,6 +22511,30 @@ This is the curve area port of the pin's curve/point global solve (`Curve::globa
   The pin has no unit tests of the global point solve. No tests were removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+
+## curve port slice 8 as built (12-05): the circle read-back
+
+This is the curve area port of the circle half of the pin's `BSplineCurve::create_analytic_curve` and of its `turns_more_than_once`. It is built as `scx_curve::as_arc` (`Curve::as_arc`) and wired into the B-spline route of `scx_brep::draft::curve_join`. It covers 3 ledger rows: 2 `ported` and 1 `replaced` (the curve dispatch).
+
+- **Route.** The pin reads a rational quadratic curve as an arc when twenty samples lie on one circle within its scaled zero, then checks the ends. Here the candidate circle passes through the curve's points at 0, 1/3 and 2/3 of the range, and the claim is proved:
+  - Each span within the range is halved until it turns less than a quarter.
+  - Each piece is within the tolerance of the circle's arc between its ends, both ways, every rounding counted (`scx_nurbs::circle_deviation::hausdorff_about_circle`, the piece against itself, so twice its distance).
+- **The arc.** The frame is at the centre, with its x axis through the range's start and its z axis the way the curve turns. The angle range is the sum of the pieces' turns. A piece that turns back is no arc. So is a range that turns past `2π + 1e-6`, the pin's `turns_more_than_once` bound.
+- **Join.** The B-spline route of `curve_join` now reads a joined curve back as a circle within the pin's scaled zero, `EFF_ZERO (1 + |C(0.456789)|∞)`, after the line read-back. It does so only onto an edge with a recorded accuracy, which grows by the scaled zero. An exact edge keeps the joined B-spline, because it has no accuracy to grow, and the join refuses a growth it cannot record.
+- **Not ported.** The `SmCircle` that keeps the B-spline with its interior knots doubled: scx's `Circle` is analytic.
+- **Tests.**
+  - `crates/scx-curve/tests/as_arc_truth.rs` has 5 tests:
+    - a whole circle;
+    - a part from a span's middle;
+    - a clockwise circle;
+    - non-arcs (an ellipse, a wrong weight, a cubic, a range past the domain, no tolerance);
+    - an exact circle at the pin's scaled zero.
+  - `scx-brep` heal has 1 new test, `a_split_spline_arc_joins_back_as_a_circle`. In it, an exact pair keeps the B-spline and a recorded pair becomes the circle.
+  
+  No tests were removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
