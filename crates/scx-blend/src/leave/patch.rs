@@ -182,7 +182,7 @@ fn linearised(
     let Some(s) = soft(lv.station(y[0], budget))? else {
         return Ok(None);
     };
-    let Some(k) = soft(lv.knot(&s, budget))? else {
+    let Some(k) = soft(lv.knot(&s, Approach::Above, budget))? else {
         return Ok(None);
     };
     let j = lv.j;
@@ -288,7 +288,10 @@ fn sweep(lv: &Leaver<'_>, t: Ivl, budget: &mut Budget) -> Result<Option<RailSwee
     let [Some(sa), Some(sb)] = ends else {
         return Ok(None);
     };
-    let (Some(ka), Some(kb)) = (soft(lv.knot(&sa, budget))?, soft(lv.knot(&sb, budget))?) else {
+    let (Some(ka), Some(kb)) = (
+        soft(lv.knot(&sa, Approach::Above, budget))?,
+        soft(lv.knot(&sb, Approach::Below, budget))?,
+    ) else {
         return Ok(None);
     };
     budget.charge(2)?;

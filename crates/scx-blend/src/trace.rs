@@ -25,8 +25,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, ExactRound, JointEnd, KnotLine, Law, Measure, NetJoint, RailError, RailJoint, RailKnot,
-    RailSpan, Section, Side, Size as DefSize, Station, Support, TangentClose, rail_curve_closed,
+    Blend, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
+    Section, Side, Size as DefSize, Station, Support, TangentClose, rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -81,6 +81,13 @@ const FOCAL: f64 = 1e-6;
 /// The share of the tolerance the step rule aims the Hermite remainder at.
 const AIM: f64 = 0.5;
 
+/// How far past the length its rules ask a step may run to end at a knot of the spine: the
+/// Hermite remainder, its fourth power, stays at three quarters of the tolerance.
+const STRETCH: f64 = 1.1;
+
+/// How many steps before a knot of the spine the march evens them out.
+const EVEN_STEPS: f64 = 4.0;
+
 /// The most the spine's tangent or a support's normal along a rail turns over one span, in
 /// radians: the step rule's second limit (`Tracer::step`).
 const TURN: f64 = 0.125;
@@ -90,7 +97,9 @@ const TURN: f64 = 0.125;
 const SAMPLED_HALVINGS: u32 = 24;
 
 /// The power of the aim over the bound such a step is shortened by: the bound falls as the
-/// step's eighth power or so while its series is wide (the net's `SPLIT_RATE`).
+/// step's eighth power or so while its series is wide (the net's `SPLIT_RATE`). A step just
+/// over the tolerance is so cut by a tenth: halved, its bound would fall so far that the next
+/// step asked twice its length, and would be over again.
 const CUT_RATE: f64 = 0.125;
 
 /// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
@@ -1341,14 +1350,14 @@ fn march_run(
     // a march its box test would hold far under the rails' own steps is the pin's sampled
     // trace from its first knot (row `BB1b`)
     let contracted;
-    let (tracer, knot) = match tracer.rail_knot(&first) {
+    let (tracer, knot) = match tracer.rail_knot(&first, Approach::Above) {
         Ok(k0) if tracer.contracted(&k0) => {
             contracted = Tracer {
                 blend: tracer.blend.clone(),
                 sampled: Some(Owed::TraceContraction),
                 ..*tracer
             };
-            let knot = contracted.rail_knot(&first);
+            let knot = contracted.rail_knot(&first, Approach::Above);
             (&contracted, knot)
         }
         knot => (tracer, knot),
@@ -1357,7 +1366,7 @@ fn march_run(
         Ok(k0) => {
             let line = k0.rate_knot_line().and_then(|_| {
                 let r = 0.5 * JOINT_REACH;
-                tracer.crossed_line(k0.ahead(-r), k0.ahead(r))
+                tracer.blend.crossed_line(k0.ahead(-r), k0.ahead(r))
             });
             let tc = line.map_or(tm, |l| {
                 let i = 2 * l.support + usize::from(l.axis == ParamAxis::V);
@@ -1384,6 +1393,7 @@ fn march_run(
             let ([a0, b0], [a1, b1], [a2, b2], [a3, b3]) =
                 (near(u1, p.x), near(v1, p.y), near(u2, q.x), near(v2, q.y));
             let line = tracer
+                .blend
                 .crossed_line(
                     [Point2::new(a0, a1), Point2::new(a2, a3)],
                     [Point2::new(b0, b1), Point2::new(b2, b3)],
@@ -1467,16 +1477,8 @@ fn march_run(
         let (hi, e1) = end_of(&fwd, j, end_join, 1);
         *run = [lo, hi];
         *end = [e0, e1];
-        let own: Vec<RailSpan> = spans
-            .iter()
-            .filter(|s| {
-                let [a, b] = s.t();
-                lo <= a && b <= hi
-            })
-            .copied()
-            .collect();
         let seed = seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
-        let c = match rail_curve_closed(&own, &own_closes(&bwd, &fwd, [e0, e1]), j) {
+        let c = match rail_curve_closed(&spans, &own_closes(&bwd, &fwd, [e0, e1]), j) {
             Some(c) => c,
             None => placeholder(seed)?,
         };
@@ -1572,6 +1574,9 @@ fn tangent_end(
     let [b0, b1] = r.into;
     Ok(b1.dot(n0).abs() <= TANGENT_END && b0.dot(n1).abs() <= TANGENT_END && b0.dot(b1) <= 0.0)
 }
+
+/// The solved stations a step's end is aimed at a formula's line by ([`Tracer::up_to_a_break`]).
+const LINE_STEPS: usize = 6;
 
 /// How far along `t` past a knot a march looks for the knot line its rate's probe met
 /// where its step is empty ([`Tracer::cross`]): the probe's length.
@@ -1770,13 +1775,49 @@ fn closing_extension(low: (Point3, Vec3), high: (Point3, Vec3)) -> Option<f64> {
 /// far above the knot's. The factor is continuous in the bound, so a span just under the
 /// aim does not let the next double past it. Decided before the next span is solved; the
 /// previous span stands with its bound (R16), it is not redone.
-fn grow(aim: f64, bound: f64) -> f64 {
+///
+/// A step of `asked` that was cut short at a break says nothing of a longer one than was
+/// asked, which was aimed at `aim` already: the next may be that long, and no longer.
+fn grow(aim: f64, Last { took, asked, bound }: Last) -> f64 {
+    let most = if took < asked { asked } else { 2.0 * took };
     if bound.is_finite() && bound > 0.0 {
-        fmath::powf(aim / bound, 0.25).min(2.0)
+        (took * fmath::powf(aim / bound, 0.25)).min(most)
     } else if bound == 0.0 {
-        2.0
+        most
     } else {
-        0.5
+        0.5 * took
+    }
+}
+
+/// The last span a march made: its length, the length the step rules asked for where a break
+/// cut it short, and its certified bound.
+#[derive(Clone, Copy, Debug)]
+struct Last {
+    took: f64,
+    asked: f64,
+    bound: f64,
+}
+
+impl Last {
+    /// The span `s`, its step of `asked` where `cut_short`.
+    fn of(s: &RailSpan, asked: f64, cut_short: bool) -> Self {
+        let [a, b] = s.t();
+        let took = (b - a).abs();
+        Self {
+            took,
+            asked: if cut_short { asked } else { took },
+            bound: worst(s),
+        }
+    }
+}
+
+/// The side a march along `dir` reads the spine from at a span's end; it reads the next
+/// span's start from the other ([`RailKnot::side`]).
+fn arriving(dir: f64) -> Approach {
+    if dir > 0.0 {
+        Approach::Below
+    } else {
+        Approach::Above
     }
 }
 
@@ -1819,10 +1860,10 @@ fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
     if k.is_finite() { k } else { 0.0 }
 }
 
-/// How fast the spine's unit tangent turns at `t`, per unit of `t`: `|C' x C''| / |C'|^2`
-/// (infinite where the spine has no direction).
-fn spine_turn(spine: &Curve, t: f64) -> f64 {
-    let j = spine.jet::<2>(t, Approach::Above);
+/// How fast the spine's unit tangent turns at `t` on `side`, per unit of `t`:
+/// `|C' x C''| / |C'|^2` (infinite where the spine has no direction).
+fn spine_turn(spine: &Curve, t: f64, side: Approach) -> f64 {
+    let j = spine.jet::<2>(t, side);
     let [d1, d2] = j.d;
     let s2 = d1.length_squared();
     let w = d1.cross(d2).length() / s2;
@@ -1844,29 +1885,6 @@ fn normal_turn(jet: &SurfaceJet<Vec3, 2>, duv: [f64; 2]) -> f64 {
     let n = su.cross(sv);
     let w = (dsu.cross(sv) + su.cross(dsv)).length() / n.length();
     if w.is_nan() { f64::INFINITY } else { w }
-}
-
-/// Whether a rail on `s` from `from` to `to` crosses an interior knot line of a NURBS
-/// support: `to` lies past an end of the knot span holding `from` (taken from above, as the
-/// station's patch is) that is not the domain's end. Past the domain's end the end span's
-/// polynomial continues the surface, as the station reads it.
-fn crosses_knot(s: &Surface, from: Point2, to: Point2) -> bool {
-    let Surface::Nurbs(n) = s else {
-        return false;
-    };
-    [(ParamAxis::U, from.x, to.x), (ParamAxis::V, from.y, to.y)]
-        .into_iter()
-        .any(|(axis, a, b)| {
-            let kv = n.knot_vector(axis);
-            let (d, k) = (kv.domain(), kv.knots());
-            let Ok(span) = kv.span(a, Approach::Above) else {
-                return true;
-            };
-            match (k.get(span), k.get(span + 1)) {
-                (Some(&lo), Some(&hi)) => (b < lo && lo > d.min()) || (b > hi && hi < d.max()),
-                _ => true,
-            }
-        })
 }
 
 /// A rail standing in before the trace has built one: the line through the seed.
@@ -1947,7 +1965,11 @@ fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
     closed::constant2(seed).ok_or(TraceError::Stopped)
 }
 
-impl Tracer<'_> {
+/// The spans a march takes up to a joint, each with the tracer it was proved on and the knot
+/// it ends at, and the joint.
+type Crossed<'a> = (Vec<(Tracer<'a>, RailKnot, RailSpan)>, RailJoint);
+
+impl<'a> Tracer<'a> {
     fn face(&self, j: usize) -> Result<scx_brep::Face<'_>, TraceError> {
         let id = self
             .faces
@@ -2042,12 +2064,34 @@ impl Tracer<'_> {
         self.sampled.is_some()
     }
 
-    /// The rail knot at the station `s`: certified, or sampled on a sampled trace.
-    fn rail_knot(&self, s: &Station) -> Result<RailKnot, RailError> {
+    /// The rail knot at the station `s`, the spine read from `side`: certified, or sampled on
+    /// a sampled trace.
+    fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
         if self.sampled() {
             self.blend.rail_knot_sampled(s)
         } else {
-            self.blend.rail_knot(s)
+            let k = self.blend.rail_knot(s, side)?;
+            self.joined(&k)?;
+            Ok(k)
+        }
+    }
+
+    /// The knot `k`, at a knot of the spine, for the span on its other side
+    /// ([`Blend::rail_knot_across`]).
+    fn rail_knot_across(&self, k: &RailKnot) -> Result<RailKnot, RailError> {
+        let k = self.blend.rail_knot_across(k)?;
+        self.joined(&k)?;
+        Ok(k)
+    }
+
+    /// Refuses the knot `k` where its feet jump by more than the tolerance across a kink of
+    /// the spine: a span with an end there has a bound over the tolerance at any length.
+    fn joined(&self, k: &RailKnot) -> Result<(), RailError> {
+        let jump = self.blend.rail_jump(k);
+        if jump > self.tol {
+            Err(RailError::SpineKink { t: k.t(), jump })
+        } else {
+            Ok(())
         }
     }
 
@@ -2060,48 +2104,11 @@ impl Tracer<'_> {
         }
     }
 
-    /// The one interior knot line of a NURBS support that the feet cross from `from` to
-    /// `to` (each knot between them, ends included); `None` for none or more than one.
-    fn crossed_line(&self, from: [Point2; 2], to: [Point2; 2]) -> Option<KnotLine> {
-        let mut found = None;
-        for (support, (s, (a, b))) in self
-            .blend
-            .supports()
-            .iter()
-            .zip(from.iter().zip(&to))
-            .enumerate()
-        {
-            let Surface::Nurbs(n) = s.surface() else {
-                continue;
-            };
-            for (axis, p, q) in [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)] {
-                let kv = n.knot_vector(axis);
-                let d = kv.domain();
-                let (lo, hi) = (p.min(q), p.max(q));
-                let mut last = f64::NAN;
-                for &k in kv.knots() {
-                    if k == last || !(d.min() < k && k < d.max()) || !(lo <= k && k <= hi) {
-                        continue;
-                    }
-                    last = k;
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(KnotLine {
-                        support,
-                        axis,
-                        knot: k,
-                    });
-                }
-            }
-        }
-        found
-    }
-
     /// The march's step from `cur` towards `t1` (along `dir`) across the one knot line the
     /// rails meet there, as the pin crosses a `C0` knot with a sided station (research 80,
     /// `BL45c` decision 3): the [`RailJoint`] past `cur`, the tracer on its near piece and
-    /// its span from `cur` to the joint. `None` where the line is not found or the joint
+    /// its spans from `cur` to the joint (one, but for knots of the spine
+    /// between). `None` where the line is not found or the joint
     /// is not proved (the caller's refusal stands).
     fn cross(
         &self,
@@ -2109,10 +2116,16 @@ impl Tracer<'_> {
         t1: f64,
         dir: f64,
         budget: &mut Budget,
-    ) -> Result<Option<(Self, RailSpan, RailJoint)>, TraceError> {
-        let reach = (t1 - cur.t()).abs().max(JOINT_REACH);
+    ) -> Result<Option<Crossed<'a>>, TraceError> {
+        // a step that stops at the spine's knot may stop just short of a line there
+        let past = if self.blend.at_spine_knot(t1) {
+            JOINT_REACH
+        } else {
+            0.0
+        };
+        let reach = (t1 - cur.t()).abs().max(JOINT_REACH) + past;
         let from = cur.station().uv();
-        let Some(line) = self.crossed_line(from, cur.ahead(dir * reach)) else {
+        let Some(line) = self.blend.crossed_line(from, cur.ahead(dir * reach)) else {
             return Ok(None);
         };
         // the crossing predicted along the crossed unknown's stored rate
@@ -2138,12 +2151,42 @@ impl Tracer<'_> {
         if !((joint.t - cur.t()) * dir > 0.0) {
             return Ok(None);
         }
+        let mut spans = Vec::new();
+        let mut from = *cur;
+        // the spine's knots between, each the end of a span on the near piece: the crossed
+        // unknown's rate keeps its sign over every one, so the line is met at the joint only
+        while let Some(k) = self.blend.spine_knot_between(from.t(), joint.t) {
+            let near = self.on(
+                joint.near.clone(),
+                JointEnd {
+                    t: k,
+                    by: [0.0; 4],
+                    ..joint.near_end
+                },
+            );
+            budget.charge(4)?;
+            let Ok(st) = near.blend.station_from(k, from.ahead(k - from.t())) else {
+                return Ok(None);
+            };
+            let Ok(knot) = near.rail_knot(&st, arriving(dir)) else {
+                return Ok(None);
+            };
+            let Ok(span) = near.span(&from, &knot) else {
+                return Ok(None);
+            };
+            let Ok(next) = near.rail_knot_across(&knot) else {
+                return Ok(None);
+            };
+            spans.push((near, knot, span));
+            from = next;
+        }
         let near = self.on(joint.near.clone(), joint.near_end);
         budget.charge(2)?;
-        let Ok(span) = near.span(cur, &joint.near_knot) else {
+        let Ok(span) = near.span(&from, &joint.near_knot) else {
             return Ok(None);
         };
-        Ok(Some((near, span, joint)))
+        spans.push((near, joint.near_knot, span));
+        Ok(Some((spans, joint)))
     }
 
     /// The next step's length from `k`, the least of three rules decided at the knot:
@@ -2170,7 +2213,7 @@ impl Tracer<'_> {
         let fourth = k.fourth();
         let aim = AIM * self.tol;
         let mut h = f64::INFINITY;
-        let mut rate = spine_turn(self.blend.spine(), k.t());
+        let mut rate = spine_turn(self.blend.spine(), k.t(), k.side());
         for (j, support) in self.blend.supports().iter().enumerate() {
             let at = |v: [f64; 4], i: usize| v.get(2 * j + i).copied().unwrap_or(0.0);
             let uv = Point2::new(at(x, 0), at(x, 1));
@@ -2276,7 +2319,7 @@ impl Tracer<'_> {
     /// it as the spine runs on has this sign: past zero the planes meet between the spine
     /// and the centre and the centre runs back. One spine jet per knot.
     fn folds(&self, k: &RailKnot) -> bool {
-        let j = self.blend.spine().jet::<2>(k.t(), Approach::Above);
+        let j = self.blend.spine().jet::<2>(k.t(), k.side());
         let [d1, d2] = j.d;
         let g = d1.length_squared() - (k.station().centre() - j.point).dot(d2);
         !(g > 0.0)
@@ -2407,7 +2450,7 @@ impl Tracer<'_> {
                 .blend
                 .station_from(t, ends)
                 .map_err(drop)
-                .and_then(|s| self.rail_knot(&s).map_err(drop))
+                .and_then(|s| self.rail_knot(&s, arriving(-dir)).map_err(drop))
             else {
                 return Ok(None);
             };
@@ -2539,7 +2582,7 @@ impl Tracer<'_> {
             ..*self
         };
         let mut cur = *k0;
-        let mut h_prev: Option<(f64, f64)> = None;
+        let mut h_prev: Option<Last> = None;
         let mut open = [true, true];
         let mut leg = Leg {
             spans: Vec::new(),
@@ -2557,10 +2600,34 @@ impl Tracer<'_> {
         let mut back: Option<Back> = None;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
+            // past a knot of the spine the next piece's derivatives
+            if !here.sampled() && cur.side() == arriving(dir) && here.blend.at_spine_knot(cur.t()) {
+                budget.charge(1)?;
+                cur = match here.rail_knot_across(&cur) {
+                    Ok(k) => k,
+                    // as a step that fails there
+                    Err(_) if !here.inside_edge(cur.t()) => {
+                        leg.out = true;
+                        break;
+                    }
+                    Err(cause) => {
+                        return Err(TraceError::Rail {
+                            edge: here.edge,
+                            cause,
+                        });
+                    }
+                };
+                if here.folds(&cur) {
+                    return Err(TraceError::Folds {
+                        edge: here.edge,
+                        t: cur.t(),
+                    });
+                }
+            }
             let rem = (limit - cur.t()).abs();
             let mut h = here.step(&cur);
-            if let Some((p, b)) = h_prev {
-                h = h.min(p * grow(AIM * here.tol, b));
+            if let Some(last) = h_prev {
+                h = h.min(grow(AIM * here.tol, last));
             }
             // a knot line's refusal caps the step; where the rate's probe met the line and
             // gave none, the cap is the step (its span's proof still decides it)
@@ -2598,6 +2665,14 @@ impl Tracer<'_> {
                 });
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
+            // a span ends at a break of what its proof reads
+            let asked = (t1 - cur.t()).abs();
+            let t1 = if here.sampled() {
+                t1
+            } else {
+                here.up_to_a_break(&cur, t1, limit, budget)?
+            };
+            let cut_short = (t1 - cur.t()).abs() < asked;
             // a sampled trace reads its stations in `f64`, across a knot line as anywhere
             // (research 80 `SE1j`): the crossing is not refused, and no joint is proved
             if !here.sampled()
@@ -2731,12 +2806,17 @@ impl Tracer<'_> {
                     }
                 }
             }
+            // where an exit cuts the span, what it says of the next step is still the whole
+            // span's: the other rail goes on over the rest of it
+            h_prev = Some(Last::of(&span, asked, cut_short && knot.t() == t1));
             if let Some((j, bracket, st)) = first {
                 budget.charge(1)?;
-                let kout = here.rail_knot(&st).map_err(|cause| TraceError::Rail {
-                    edge: here.edge,
-                    cause,
-                })?;
+                let kout =
+                    here.rail_knot(&st, arriving(dir))
+                        .map_err(|cause| TraceError::Rail {
+                            edge: here.edge,
+                            cause,
+                        })?;
                 if here.folds(&kout) {
                     return Err(TraceError::Folds {
                         edge: here.edge,
@@ -2761,11 +2841,9 @@ impl Tracer<'_> {
                         *o = false;
                     }
                 }
-                h_prev = Some(((kout.t() - cur.t()).abs(), worst(&cut)));
                 leg.spans.push(cut);
                 cur = kout;
             } else {
-                h_prev = Some(((knot.t() - cur.t()).abs(), worst(&span)));
                 leg.spans.push(span);
                 cur = knot;
             }
@@ -2782,7 +2860,7 @@ impl Tracer<'_> {
         &self,
         cur: &mut RailKnot,
         leg: &mut Leg,
-        h_prev: &mut Option<(f64, f64)>,
+        h_prev: &mut Option<Last>,
         shorter: &mut Option<(f64, u32)>,
         (open, h, t1, dir): ([bool; 2], f64, f64, f64),
         refused: TraceError,
@@ -2816,7 +2894,7 @@ impl Tracer<'_> {
         &self,
         cur: &mut RailKnot,
         leg: &mut Leg,
-        h_prev: &mut Option<(f64, f64)>,
+        h_prev: &mut Option<Last>,
         open: [bool; 2],
         t1: f64,
         dir: f64,
@@ -2824,27 +2902,96 @@ impl Tracer<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, TraceError> {
-        let Some((near, span, joint)) = self.cross(cur, t1, dir, budget)? else {
+        let Some((spans, joint)) = self.cross(cur, t1, dir, budget)? else {
             return Ok(None);
         };
-        for (j, o) in open.iter().enumerate() {
-            if *o
-                && near
-                    .exit(j, cur, &joint.near_knot, &span, dir, budget, stop)?
-                    .is_some()
-            {
-                return Err(refused);
+        let mut from = *cur;
+        for (near, knot, span) in &spans {
+            for (j, o) in open.iter().enumerate() {
+                if *o
+                    && near
+                        .exit(j, &from, knot, span, dir, budget, stop)?
+                        .is_some()
+                {
+                    return Err(refused);
+                }
             }
+            from = *knot;
         }
         if self.folds(&joint.far_knot) {
             return Err(refused);
         }
-        *h_prev = Some(((joint.t - cur.t()).abs(), worst(&span)));
-        leg.spans.push(span);
+        if let Some((_, _, span)) = spans.last() {
+            let asked = (joint.t - cur.t()).abs();
+            *h_prev = Some(Last::of(span, asked, spans.len() > 1));
+        }
+        leg.spans.extend(spans.iter().map(|(_, _, span)| *span));
         leg.joints.push(joint.net);
         leg.reached = joint.t;
         *cur = joint.far_knot;
         Ok(Some(self.on(joint.far, joint.far_end)))
+    }
+
+    /// The end of a step from `t0` towards `t1` where a knot of the spine is near: the way to
+    /// the knot in equal steps, as few as [`STRETCH`] allows, so that the last is not the
+    /// sliver left over. Knots past `limit` are not met.
+    fn towards_spine_knot(&self, t0: f64, t1: f64, limit: f64) -> f64 {
+        let most = STRETCH * (t1 - t0);
+        let ahead = t0 + EVEN_STEPS * most;
+        let ahead = if (limit - ahead) * most > 0.0 {
+            ahead
+        } else {
+            limit
+        };
+        match self.blend.spine_knot_between(t0, ahead) {
+            Some(k) => {
+                let n = ((k - t0) / most).ceil();
+                if n <= 1.0 { k } else { t0 + (k - t0) / n }
+            }
+            None => t1,
+        }
+    }
+
+    /// Where a step from `cur` towards `t1` ends: at or evenly towards a knot of the spine, else
+    /// where a foot meets a line its support's formulas change at, else `t1`. The knot is
+    /// where the span has to end ([`Blend::rail_span`] refuses one across it). The line is an
+    /// aim, met by a few solved stations: a span that runs on past one is proved with what
+    /// that costs its bound, which an aim keeps at rounding.
+    fn up_to_a_break(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        limit: f64,
+        budget: &mut Budget,
+    ) -> Result<f64, TraceError> {
+        let t1 = self.towards_spine_knot(cur.t(), t1, limit);
+        let uvs = |[p, q]: [Point2; 2]| [p.x, p.y, q.x, q.y];
+        let (x0, t0) = (cur.x(), cur.t());
+        let Some((i, line, arc)) =
+            self.blend
+                .formula_line_between(x0, uvs(cur.ahead(t1 - t0)), 1e-9)
+        else {
+            return Ok(t1);
+        };
+        let at = |x: [f64; 4]| x.get(i).copied().unwrap_or(f64::NAN) - line;
+        let (mut ta, mut ga) = (t0, at(x0));
+        let mut t = t0 - ga / cur.velocity().get(i).copied().unwrap_or(f64::NAN);
+        for _ in 0..LINE_STEPS {
+            if !((t - t0) * (t1 - t) > 0.0) {
+                return Ok(t1);
+            }
+            budget.charge(1)?;
+            let Ok(st) = self.blend.station_from(t, cur.ahead(t - t0)) else {
+                return Ok(t1);
+            };
+            let g = at(uvs(st.uv()));
+            if g.abs() <= 1e-10 * arc {
+                return Ok(t);
+            }
+            let next = t - g * (t - ta) / (g - ga);
+            (ta, ga, t) = (t, g, next);
+        }
+        Ok(t1)
     }
 
     /// `Ok` unless the step from `cur` to `t1`, predicted along the rails' stored
@@ -2854,13 +3001,7 @@ impl Tracer<'_> {
     fn knot_free(&self, cur: &RailKnot, t1: f64) -> Result<(), TraceError> {
         let ahead = cur.ahead(t1 - cur.t());
         let from = cur.station().uv();
-        let crossed = self
-            .blend
-            .supports()
-            .iter()
-            .zip(from.iter().zip(&ahead))
-            .any(|(s, (a, b))| crosses_knot(s.surface(), *a, *b));
-        if crossed {
+        if self.blend.crosses_line(from, ahead) {
             let t = [cur.t().min(t1), cur.t().max(t1)];
             return Err(TraceError::Rail {
                 edge: self.edge,
@@ -2917,12 +3058,11 @@ impl Tracer<'_> {
             // the part of the step to try next
             let part = match &tried {
                 Ok((_, span)) if vanishes || worst(span) <= self.tol => return tried,
-                Ok((_, span)) => {
-                    fmath::powf(AIM * self.tol / worst(span), CUT_RATE).clamp(0.0625, 0.5)
-                }
-                // a knot line is crossed or shortened for by the march
+                Ok((_, span)) => fmath::powf(AIM * self.tol / worst(span), CUT_RATE).max(0.0625),
+                // a knot line is crossed or shortened for by the march, and no shorter step
+                // gets past a kink of the spine
                 Err(TraceError::Rail {
-                    cause: RailError::KnotLine { .. },
+                    cause: RailError::KnotLine { .. } | RailError::SpineKink { .. },
                     ..
                 }) => return tried,
                 Err(_) => 0.5,
@@ -2958,7 +3098,7 @@ impl Tracer<'_> {
             cause,
         };
         budget.charge(1)?;
-        let knot = self.rail_knot(&st).map_err(rail)?;
+        let knot = self.rail_knot(&st, arriving(t1 - cur.t())).map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
         if matches!(self.blend.size(), DefSize::Setbacks(_)) {
@@ -3315,6 +3455,7 @@ mod tests {
         use scx_curve::{Circle, Line, Line2};
         use scx_num::frame::{Frame, Sense};
         use scx_num::vector2d::Vec2;
+        use scx_nurbs::{KnotVector, NurbsCurve};
         use scx_surface::{Cylinder, Plane, Sphere};
         let mm = Length::from_mm;
         let x = Vec3::new(1.0, 0.0, 0.0);
@@ -3359,7 +3500,7 @@ mod tests {
             }
         };
         let knot = |t: &Tracer<'_>, at: f64, seed: [Point2; 2]| {
-            t.rail_knot(&t.blend.station_from(at, seed).unwrap())
+            t.rail_knot(&t.blend.station_from(at, seed).unwrap(), Approach::Above)
                 .unwrap()
         };
         // within the tolerance, or no longer than the step the rows as they are allow
@@ -3382,6 +3523,86 @@ mod tests {
         let next = t.knot_at(&start, 4.5, &mut budget).unwrap();
         assert!(next.0.t() > 1.0 && next.0.t() < 4.5, "{}", next.0.t());
         assert!(kept(&t, &start, &next));
+        // a step over the wall's quarter turn is aimed to end on it, where the parameter
+        // changes formula, and one that starts there or ends short of it is as asked
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let aimed = t.up_to_a_break(&start, 2.0, 10.0, &mut budget).unwrap();
+        assert!((aimed - quarter).abs() < 1e-8, "{aimed}");
+        let mut on = start;
+        while on.t() < aimed {
+            on = t.knot_at(&on, aimed, &mut budget).unwrap().0;
+        }
+        assert_eq!(t.up_to_a_break(&on, 2.0, 10.0, &mut budget).unwrap(), 2.0);
+        assert_eq!(
+            t.up_to_a_break(&start, 1.5, 10.0, &mut budget).unwrap(),
+            1.5
+        );
+
+        // a step whose bound is just over the tolerance is shortened by a little, not halved:
+        // the half step's bound lets the next one double, which is over again, and so on,
+        // two tries to each half step
+        let mut t = t;
+        let (s, c) = fmath::sin_cos(0.1);
+        let mut cur = knot(
+            &t,
+            0.1,
+            [Point2::new(0.9 * c, 0.9 * s), Point2::new(0.1, 0.1)],
+        );
+        let h = 2.0 * CONTRACTION / cur.row_rate();
+        let one = budget.used();
+        let (_, span) = t.knot_at_once(&cur, 0.1 + h, &mut budget).unwrap();
+        let one = budget.used() - one;
+        t.tol = worst(&span) / 1.1;
+        let (mut next, mut steps, before) = (h, 0, budget.used());
+        while cur.t() < 0.1 + 8.0 * h {
+            let (k, span) = t.knot_at(&cur, cur.t() + next, &mut budget).unwrap();
+            assert!(worst(&span) <= t.tol);
+            next = grow(AIM * t.tol, Last::of(&span, next, false));
+            cur = k;
+            steps += 1;
+        }
+        let tries = (budget.used() - before) / one;
+        assert!(
+            steps <= 10 && tries <= 18,
+            "{steps} steps, {tries} tries for 8 even steps"
+        );
+
+        // towards a knot of the spine the steps are even and none is a sliver, and a knot past
+        // the march's limit is not met; where the spine turns there by more than the
+        // tolerance no step gets past it
+        let floor = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), x).unwrap(),
+        ));
+        let kinked = |slope: f64| {
+            let points = vec![[0.0, 0.11, 0.1], [1.0, 0.11, 0.1], [2.0, 0.11 + slope, 0.1]];
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+            let spine = NurbsCurve::new(knots, points, None).unwrap();
+            tracer(floor.clone(), Side::Front, Curve::Nurbs(Arc::new(spine)))
+        };
+        let t = kinked(1e-4);
+        let to = |h: f64, limit: f64| t.towards_spine_knot(0.0, h, limit);
+        for (h, step) in [(1.5, 1.0), (0.95, 1.0), (0.8, 0.5), (0.3, 0.25), (0.1, 0.1)] {
+            assert!((to(h, 2.0) - step).abs() < 1e-15, "{h}: {}", to(h, 2.0));
+        }
+        assert_eq!(to(0.95, 0.97), 0.95);
+        let start = |t: &Tracer<'_>| knot(t, 0.9, [Point2::new(0.9, 0.1), Point2::new(0.9, -0.1)]);
+        assert!(t.knot_at(&start(&t), 1.0, &mut budget).is_ok());
+        // the feet jump by a hundredth of the slope here
+        for (part, over) in [(0.99, false), (1.01, true), (200.0, true)] {
+            let want = part * t.tol;
+            let k = kinked(100.0 * want);
+            let got = k.knot_at(&start(&k), 1.0, &mut budget);
+            assert_eq!(got.is_err(), over, "{part}");
+            if let Err(e) = got {
+                assert!(matches!(
+                    e,
+                    TraceError::Rail {
+                        cause: RailError::SpineKink { t: 1.0, jump },
+                        ..
+                    } if (jump - want).abs() < 1e-3 * want
+                ));
+            }
+        }
 
         let up = Frame::new(Point3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
         let ball = Sphere::new(up, mm(1.0), Sense::Forward).unwrap();
@@ -3514,7 +3735,7 @@ mod tests {
         let mut spans = run.spans().to_vec();
         let ends = spans[long - 1].controls().map(|[.., q]| q);
         let at = t.blend.station_from(spans[long - 1].t()[1], ends).unwrap();
-        let mut cur = t.rail_knot(&at).unwrap();
+        let mut cur = t.rail_knot(&at, Approach::Below).unwrap();
         let mut knots = vec![cur];
         let mut left = f64::INFINITY;
         while left >= least {
