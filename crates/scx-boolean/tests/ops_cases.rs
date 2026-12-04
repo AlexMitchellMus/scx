@@ -1714,12 +1714,10 @@ fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
         }
     }
     // Sections fitted off the cutter by the skew (5e-6), or near-meeting axes the closed form
-    // no longer snaps and the general path does not yet resolve (1e-5 to 2e-5).
+    // no longer snaps and the general path does not yet resolve (1e-5).
     log.expect(
         &[
             "d 0.00001, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
-            "d 0.000015, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
-            "d 0.00002, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
             "d 0.00001, seam [0.0, 0.7071067811865476, 0.7071067811865476] Subtract: ssi_pair",
         ],
         true,

@@ -473,7 +473,6 @@ fn nurbs_dome_shells(t: f64, want: f64) {
 /// beside it, open at the flat face. The notch's wall and the torus's offset meet in a curve
 /// about 0.1 across on a torus 1000 across.
 #[test]
-#[ignore = "PF774: the cavity's cut leaves a cylinder and a torus unresolved"]
 fn a_half_torus_notched_at_its_seam_shells() {
     let torus = with_cx(|cx| scx_make::torus(&at([0.0; 3]), mm(500.0), mm(0.5), cx))
         .unwrap()
