@@ -429,7 +429,8 @@ impl Draft {
 
     /// The uses of `face` resolved for [`Draft::exact_loops_kept`] on its own surface: each
     /// exact, as [`Draft::exact_loops`] writes them, where the exact writer has every one;
-    /// else (a joined top, with edges up to a zone off its plane) the pcurves and recorded
+    /// else (a joined top, with edges up to a zone off its plane, or a fitted pcurve's
+    /// edge) the pcurves and recorded
     /// bounds the face holds, as they are. One or the other for the whole face, so its uses
     /// are placed in uv together. A rewrite of the face after a change to some of its edges
     /// then needs no exact pcurve for the others. A caller giving the face another surface
@@ -461,12 +462,10 @@ impl Draft {
                 Ok(item) => {
                     kept.items.insert((u.edge, u.sense == Sense::Forward), item);
                 }
-                Err(e) if e.kind() == ErrorKind::Unsupported => {
+                Err(_) => {
                     held = true;
                     break;
                 }
-                // Resolved again, and refused the same way, when the face is written.
-                Err(_) => {}
             }
         }
         if held {

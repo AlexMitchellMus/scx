@@ -1489,6 +1489,14 @@ fn apply_join(
     doc: Document,
     uses: &mut BTreeMap<FaceId, KeptUses>,
 ) -> Result<bool, BooleanError> {
+    let mut faces = j.faces.clone();
+    faces.dedup();
+    // Seeded from the faces as they stand, before the kept edge takes the joined curve.
+    for &f in &faces {
+        if let Entry::Vacant(e) = uses.entry(f) {
+            e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
+        }
+    }
     let (shape, ends) = {
         let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
         let old = (g.shape.clone(), g.ends);
@@ -1499,8 +1507,6 @@ fn apply_join(
         g.ends = j.ends;
         old
     };
-    let mut faces = j.faces.clone();
-    faces.dedup();
     let mut written = Vec::with_capacity(faces.len());
     let mut taken = Vec::with_capacity(faces.len());
     for &f in &faces {
@@ -1517,10 +1523,7 @@ fn apply_join(
                     .collect()
             })
             .collect();
-        let kept = match uses.entry(f) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?),
-        };
+        let kept = uses.get_mut(&f).ok_or_else(defect)?;
         taken.push((f, kept.take(j.keep)));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
             Ok(w) => written.push(w),
