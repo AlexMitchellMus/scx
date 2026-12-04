@@ -219,12 +219,14 @@ pub(super) fn only_touches(
 fn apart(a: &Here, b: &Here) -> Option<bool> {
     let mut sides = a.walls()?;
     sides.extend(b.walls()?);
-    // If any direction does, so does one along a side.
+    // If any direction does, so does one along a side. Directions within the pin's zero angle
+    // (`EFF_ZERO_RAD`, at which the normals were read as parallel) are one: a side within it of
+    // the other patch's is shared.
     let met = sides.iter().any(|&(_, along)| {
         [along, -along].iter().any(|d| {
             sides
                 .iter()
-                .all(|(inward, _)| d.dot(*inward) >= -EFF_ZERO_SQRT)
+                .all(|(inward, _)| d.dot(*inward) >= -EFF_ZERO_RAD)
         })
     });
     Some(!sides.is_empty() && !met)
