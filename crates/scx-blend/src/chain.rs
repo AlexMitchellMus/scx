@@ -166,16 +166,16 @@ pub(crate) fn accuracy(body: &Brep, edge: scx_brep::Edge<'_>) -> f64 {
 
 /// A tangent read along the chain: its unit direction and how far that direction may
 /// stand from the one its exact data gives, by the rounding of the curve's stored
-/// coordinates ([`direction_rounding`]).
+/// coordinates ([`direction_swing`]).
 #[derive(Debug, Clone, Copy)]
 struct Tangent {
     unit: Vec3,
     rounding: f64,
-    /// How far (a sine) the direction may stand from the true edge's by the accuracy the edge
-    /// records: that accuracy in each stored point. 0 for an edge with nothing recorded and for
-    /// an analytic curve.
+    /// How far (a sine) the direction may stand from the true edge's by `recorded` in each
+    /// stored point; 0 for an analytic curve.
     loose: f64,
-    /// The accuracy the edge records, or the zone where it records none ([`accuracy`]); 0 where it is no edge.
+    /// The accuracy the edge records, or the zone where it records none ([`accuracy`]); 0
+    /// where it is no edge.
     recorded: f64,
 }
 
