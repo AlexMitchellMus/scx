@@ -40,6 +40,8 @@
 //!   own workspaces (80 QK14), built by CI's bench-compile job. The tests run under `cargo nextest run`, every test of every crate in one
 //!   pool over all cores, then the doctests under `cargo test --doc`; without nextest, they fall
 //!   back to `cargo test` with a warning.
+//! - `tests --no-run`: build every test binary of the selection and run none (CI, when the same tree
+//!   already passed; it keeps the build disks current).
 //! - `lint` and `tests [crate ... | --except crate ...]`: the two halves of `fast`, which CI runs
 //!   as separate jobs (`tests` shards by crate; `--except` takes the rest, with xtask's
 //!   tests, so named shards and one `--except` shard together run all of `fast`).
@@ -1261,7 +1263,11 @@ fn lint(root: &Path) -> Result<String, String> {
 /// kit); `--except a b` takes every one but those named. `extras` adds xtask's tests; `tests`
 /// (the CI shards) adds them only when `crates` is `--except ...`, so the shards together run
 /// exactly what `fast` runs.
-fn tests(root: &Path, crates: &[String], extras: bool) -> Result<String, String> {
+fn tests(root: &Path, args: &[String], extras: bool) -> Result<String, String> {
+    // `--no-run` builds every test binary and runs none (CI keeps its build disks current with it).
+    let no_run = args.iter().any(|a| a == "--no-run");
+    let crates: Vec<String> = args.iter().filter(|a| *a != "--no-run").cloned().collect();
+    let crates = crates.as_slice();
     let all = || -> Result<Vec<String>, String> {
         Ok(layer_roles(root)?
             .roles
@@ -1289,7 +1295,9 @@ fn tests(root: &Path, crates: &[String], extras: bool) -> Result<String, String>
         }
     }
     if nextest_available(root) {
-        tests_nextest(root, &libs, extras)?;
+        tests_nextest(root, &libs, extras, no_run)?;
+    } else if no_run {
+        return Err("tests --no-run needs cargo-nextest".to_string());
     } else {
         println!("{NO_NEXTEST}");
         tests_cargo(root, &libs, extras)?;
@@ -1388,7 +1396,7 @@ struct Build {
 /// (default: the cores), so a long single-threaded test never leaves the rest of the machine idle
 /// and no two pools oversubscribe it. The doctests, which nextest does not run, follow as one
 /// `cargo test --doc` per build.
-fn tests_nextest(root: &Path, libs: &[String], extras: bool) -> Result<(), String> {
+fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Result<(), String> {
     use std::collections::BTreeMap;
     let mut by_features: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
     for lib in libs {
@@ -1448,6 +1456,10 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool) -> Result<(), Strin
             Some(m) => json::merge(m, list),
             None => merged = Some(list),
         }
+    }
+    if no_run {
+        // listing built every test binary: nothing more to do
+        return Ok(());
     }
     let Some(merged) = merged else {
         return Ok(());

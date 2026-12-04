@@ -747,7 +747,8 @@ fn trace_links(
         // a link of a longer chain whose feet are off its faces at its middle (a wall standing
         // over the chain's end, an end running out past the body's outline) starts where
         // they are on (row `PT15e`): its first station is tried toward each join in turn,
-        // the march then reaching the end as from the middle
+        // the march then reaching the end as from the middle, and at each join last, in
+        // closed form only
         let mut first = None;
         let mut r = match go([None; 2], None, budget) {
             Err(outside @ TraceError::StartsOutside { face, .. })
@@ -864,16 +865,17 @@ fn split_at_join(body: &Brep, f: FaceId, joins: [Option<VertexId>; 2]) -> bool {
 /// (row `PT15e`): a quarter of the edge in from each joined end, the start's join first.
 /// Nearer an end a station stalls the march for little gain: an eighth in cost
 /// `round-slot ... r0-9` 333G instructions against main's 0.31G, and built no case.
+///
+/// Then each joined end itself, where a run is closed form or nothing ([`run`]; row `PF901`
+/// group 14): a wall may stand over all of the link but its first stretch. The pin's exact
+/// classes (`c3_exact_by_class`) are read at the chain's end sections, wherever its middle is.
 fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
     let q = 0.25 * (tb - ta);
-    let mut out = Vec::with_capacity(2);
-    if joins[0].is_some() {
-        out.push(ta + q);
-    }
-    if joins[1].is_some() {
-        out.push(tb - q);
-    }
-    out
+    let [start, end] = joins.map(|j| j.is_some());
+    [(start, ta + q), (end, tb - q), (start, ta), (end, tb)]
+        .into_iter()
+        .filter_map(|(joined, t)| joined.then_some(t))
+        .collect()
 }
 
 /// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
@@ -1309,6 +1311,10 @@ fn run(
             face: *face,
         });
     }
+    // the joined end the run starts at, where it does ([`starts`])
+    let from = [(ta, start_join), (tb, end_join)]
+        .into_iter()
+        .find_map(|(t, join)| join.filter(|_| first == Some(t)));
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
     if law.is_none() && tracer.past == [false; 2] {
         let ask = closed::Ask {
@@ -1318,6 +1324,7 @@ fn run(
             faces: reading.faces,
             lims,
             tm,
+            from,
             joins,
             beside,
             seeds,
@@ -1342,6 +1349,12 @@ fn run(
                 tol,
             });
         }
+    }
+    // a march is not started at a join: chamfers that another way builds trace from there
+    // as far as a station that is not proved (research 88, `PF901` group 14)
+    if from.is_some() {
+        let [face, _] = reading.faces;
+        return Err(TraceError::StartsOutside { edge: e, face });
     }
     if let Some(face) = seam_face
         && unrolled.iter().all(Option::is_none)

@@ -14,7 +14,8 @@
 //!    else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
 //!    on every analytic surface); the foot must be the radius off the centre and inside its
-//!    face.
+//!    face. A ball whose feet are off its faces there is read at a joined end instead
+//!    ([`Ask::from`]), where a foot is on its face's boundary, on the edge out of the join.
 //! 3. **Bound.** The rail is the spine's copy through the foot, so its distance to the
 //!    exact foot curve is affine along a line and constant about a circle: the largest
 //!    residual at the reach's ends and middle (the distance from the rail's point to the
@@ -303,6 +304,9 @@ pub(crate) struct Ask<'a, 'r> {
     pub(crate) faces: [FaceId; 2],
     pub(crate) lims: [f64; 2],
     pub(crate) tm: f64,
+    /// The joined end's vertex, where the run starts there and not inside the edge (`tm` is
+    /// that end's limit; row `PF901` group 14).
+    pub(crate) from: Option<VertexId>,
     pub(crate) joins: [Option<VertexId>; 2],
     /// The chain's links across the joins, each end's.
     pub(crate) beside: [Option<EdgeId>; 2],
@@ -489,6 +493,10 @@ pub(crate) fn run(
         let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, budget, stop)? else {
             return Ok(None);
         };
+        if ask.from.is_some() && hits.iter().any(|h| (h.t - ask.tm).abs() <= 2.0 * h.delta) {
+            // the rail crosses an edge where it starts: which way it leaves is not decided
+            return Ok(None);
+        }
         for end in 0..2 {
             let dir = if end == 0 { -1.0 } else { 1.0 };
             let first = hits
@@ -663,7 +671,12 @@ fn ball(
             return Ok(None);
         }
         if side(j, foot.0)? != UvSide::Inside {
-            return Ok(None);
+            let Some(&face) = ask.faces.get(j) else {
+                return Ok(None);
+            };
+            if !on_join_edge(ask.rims, ask.edge, ask.from, face, foot.1, budget, stop)? {
+                return Ok(None);
+            }
         }
         let Some(rail) = rigid(spine, foot.1, ask.tm) else {
             return Ok(None);
@@ -688,6 +701,42 @@ fn ball(
         round: None,
         pole: None,
     }))
+}
+
+/// Whether the first foot `p` on `face`, of a run along `own` that starts at the joined end
+/// `from`, is on the face's boundary there: on an edge of the face out of that vertex, within
+/// the edge's recorded bound (at least the zone). The round's section at a join is square to
+/// the edge, so its foot on a wall is on the edge the wall ends at. A run started inside its
+/// edge (`from` none) has its feet proved inside their faces, and a free end is no start.
+#[allow(clippy::too_many_arguments)]
+fn on_join_edge(
+    rims: &Rims<'_>,
+    own: EdgeId,
+    from: Option<VertexId>,
+    face: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(v) = from else {
+        return Ok(false);
+    };
+    let rim = rims.rim(face);
+    let beside = rim.cands.iter().flatten();
+    for c in beside.filter(|c| c.edge != own && c.ends.iter().any(|(x, _)| *x == v)) {
+        let [a, b] = c.interval;
+        let Some(domain) = Extent1d::new(a, b) else {
+            continue;
+        };
+        budget.charge(1)?;
+        match c.curve.invert_within(p, Some(&domain), budget, stop) {
+            Ok(i) if up(i.foot().distance) <= c.accuracy => return Ok(true),
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// The ball that stands still on a circle spine's axis (row `BL31b`): the round is the
@@ -1388,4 +1437,67 @@ fn padded(b: &Extent2d) -> Option<Extent2d> {
 
 fn up(x: f64) -> f64 {
     scx_num::interval::round_up(x)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_testkit::bodies::made;
+
+    /// A foot on the edge out of a join is on the face; one a little more than the edge's
+    /// bound off it is not, on either side; and at a free end, or of a run started inside
+    /// its edge, no foot is taken by this.
+    #[test]
+    fn a_first_foot_on_the_boundary_is_taken_at_a_join_only() {
+        let body = made::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let zone = body.resolution().zone().mm();
+        // an upright edge, one of its faces and the face's other edge at the upright's end
+        let upright = body
+            .edges()
+            .find(|e| {
+                let d = e.end().point() - e.start().point();
+                d.x.abs() + d.y.abs() < 1e-9
+            })
+            .unwrap();
+        let v = upright.end();
+        let face = upright.fins().next().unwrap().face;
+        let own = v
+            .edges()
+            .find(|e| e.id() != upright.id() && e.fins().any(|f| f.face == face))
+            .unwrap();
+        let far = [own.start(), own.end()]
+            .into_iter()
+            .find(|x| x.id() != v.id())
+            .unwrap();
+        let along = (far.point() - v.point()).normalized().unwrap().as_vec();
+        let foot = v.point() + (upright.start().point() - v.point()) * 0.2;
+        let rims = Rims::new(&body);
+        let on = |from: Option<VertexId>, off: f64| {
+            on_join_edge(
+                &rims,
+                own.id(),
+                from,
+                face,
+                foot + along * off,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        for side in [1.0, -1.0] {
+            assert!(on(Some(v.id()), side * 0.9 * zone));
+            assert!(!on(Some(v.id()), side * 1.1 * zone));
+        }
+        assert!(on(Some(v.id()), 0.0));
+        assert!(!on(None, 0.0), "a free end, or a start inside the edge");
+        assert!(!on(Some(far.id()), 0.0), "the edge's other end");
+    }
 }

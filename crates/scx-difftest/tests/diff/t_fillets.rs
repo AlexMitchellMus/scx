@@ -114,7 +114,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 6] = [
+const DIFFERS: [(&str, &str); 5] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
     (
@@ -122,10 +122,6 @@ const DIFFERS: [(&str, &str); 6] = [
         "bug:mitred-round-turn",
     ),
     ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
-    (
-        "report-chamfer-slanted-side-front-upright-corner#17",
-        "PF922",
-    ),
     (
         "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
         "bug:closing-round-to-tolerance",
@@ -160,6 +156,11 @@ const DIFFERS: [(&str, &str); 6] = [
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
 /// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
 ///
+/// `4365-fillet-top-outline-chain-ending-at-boss#3` (row `PF901` group 14): the plate and boss,
+/// `(2400 - (4 - π) 100) 10 + 1000 π`, less 140.676931234: the round's depth over its strip
+/// outside the boss's circle, integrated by Gauss and Legendre (10, 20 and 40 nodes agree to
+/// 1e-9). `scx-blend`'s `chain_end_at_boss.rs` says it in full.
+///
 /// `851-fillet-arc-top-edge-9-5#3` and `851-fillet-arc-top-edge-full-wall-height#3` (row
 /// `PF895`): the cases' own formula, the plate's `9591.394099417253` less
 /// `int_21^(21+s) ρ asin(21/ρ) (s - sqrt(s² - (ρ - 21 - s)²)) dρ` for the round of radius `s`
@@ -179,7 +180,13 @@ const DIFFERS: [(&str, &str); 6] = [
 /// `int_21^23 (r - sqrt(r² - (23 - ρ)²)) ρ (asin(21/ρ) - a) dρ = 23.903652827`; the ball's
 /// sector, turned `π/2 - a`, `(π/2 - a) r³/6 = 1.978306459`; and the whole height over the
 /// `0.747259428 mm²` between that sector and the sharp corner, `7.472594283`.
-const TRUTHS: [(&str, usize, f64, f64); 11] = [
+const TRUTHS: [(&str, usize, f64, f64); 12] = [
+    (
+        "4365-fillet-top-outline-chain-ending-at-boss",
+        3,
+        26142.508375946,
+        ACCURACY,
+    ),
     ("851-fillet-arc-top-edge-9-5", 3, 9065.809593920, ACCURACY),
     (
         "851-fillet-arc-top-edge-full-wall-height",
