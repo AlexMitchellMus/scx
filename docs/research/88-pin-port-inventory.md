@@ -12778,7 +12778,7 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14, and one with PF899a.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
@@ -12788,7 +12788,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 2. A torus sheet touching a plane | 851 arc top edge 9-5 #3, full wall height #3 | `Crease`, the Boolean's torus and plane: `Unresolved`, size 0.029, at (62.162, 0, 0.507) and (62.162, 0, 0.007) | `fillet_geom/p1.rs:2854 two_pnts_intersection` (9-5 profiled, the other not) | scx-ssi `analytic/nodal.rs` | M | PF895, built 12-04 ("PF895 as built") |
 | 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896 |
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
-| 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stopped first at `End(AtSmooth e11)`, v8, and is built since 12-04 ("PF895 as built") | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
+| 5. The ball's contact past an edge of its face (listed as a concave crease trim; the pin trims at no crease here) | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. 15934 is built since 12-04 ("PF899a as built"). The last stopped first at `End(AtSmooth e11)`, v8, and is built since 12-04 ("PF895 as built") | 15934: `fillet_tangent_rollover.rs:760 cylinder_rollover_supports` (traced). Touching cylinders: `fillet_solver/p5/rails_fit.rs leaves_past_an_end` (reached 4 times, its answer only read). `blend_corner/end.rs:281` | `split_support.rs`; trace.rs | S; S to M | PF899 |
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
 | 7. A ball that touches beyond a narrow arc (listed as a tangent rollover; the pin rolls nothing here) | round slot r0-9 #25 | built since 12-04 ("PF900 as built"). It was `Unrolled NotLine`, e23 | `fillet_exact/rational.rs:448` (`plane_section`) | `trace/centre.rs` | S | PF900 |
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` took planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | built | PF901 group 8 as built |
@@ -15953,3 +15953,60 @@ Lofts without connectors cost what they did. Two rectangles are 481,761 against 
 **Tests.** `scx-make/tests/loft_connectors.rs`. From the pin: the ten connector tests of `loft_sections.rs` but the one about points on the skin (slice 5), and SolidCraft's connector from the middle of a side. New: closed forms, turned circles, three sections, sections drawn the other way or facing back, a smooth run's vertex, a connector that crosses a rail, and the order and ends of open sections.
 
 **Sampled.** No site.
+## PF899a as built (2026-12-04): a blend whose contact lies past a split of its cylinder
+
+**The case.** 15934 #5, group 5 of the fillet cases. A plate stands beside a cylinder of radius 5, and their concave corner at (3, 4) is rounded 2.5. The cylinder's wall is two faces with a straight split at (4.0893, 2.8770), and the ball touches the cylinder past the split. scx refused it with `Unrolled`, `Overflow::Off`.
+
+**What solidcore does.** `cylinder_rollover_supports` (#15767, `fillet_tangent_rollover.rs:760`, confirmed with a debugger break) finds the contact in closed form and rolls the ball on the face beyond, for rounds and chamfers alike. Nothing is left of the face between the corner and the split, of the split, or of that face's two end arcs. The arcs past the split are shortened to the contact.
+
+**What scx does** (`scx_blend::split_support`). PF937's module is extended. There is no third mechanism that takes a split out: PF898's `own_splits` stays as it is, for splits where several asked edges meet, before the blend. After an `Off` refusal, and only then:
+
+1. The face beside the blend's edge must be a strip: one loop of that edge, the split, and an edge at each end. The face beyond must be on the same surface, turned alike.
+2. On a copy the two faces are merged, and each end arc is joined to the one that carries it on (`Draft::join_edges_at_anew`, taken out of the seam code, which now calls it).
+3. The copy is blended.
+4. The split must be proved to lie in what was taken. The rail on the merged face is one line, and its least distance from the split's line, in closed form, is more than the zone and the recorded accuracy. At each end what is left of the joined arc starts at the rail and lies past the split.
+
+The split is not put back. If any step fails, the caller gets the first refusal.
+
+**Counts and volumes.** 9 faces, 21 edges and 14 vertices, in scx and solidcore, the same as the input's.
+
+| Blend | Closed form and scx | Solidcore |
+|---|---|---|
+| Round 2.5 | 2174.9487691052423 | 2174.948769105242 |
+| Chamfer 2.5 | 2151.397996583936 | 2151.3979965839353 |
+
+Rounds of 1, 2.5 and 3.5 and chamfers of 2.5 and 4 are within 1e-11 of the closed form, upright, turned and mirrored, with the full check and the contract.
+
+**The history.** The split and its two vertices are removed. The two faces are told as merged, and so is each pair of end arcs. The lower id survives and holds what is left, which is past the split.
+
+**A split near the contact**, round 2.5:
+
+| Split, from the contact | scx | Solidcore |
+|---|---|---|
+| 1e-5 past | refused as before | built, its check passes |
+| 2.5e-5 past | built, 9/21/14 | the right volume, 5 failures in its check |
+| 5e-5 past | built, 9/21/14 | the right volume, 7 failures |
+| 1e-3 past | built, 9/21/14 | its check passes from 1e-4 past |
+| 1e-3 short | built as before, 10/24/16 | not run |
+
+The failures are `round-just-past-a-split-leaves-gaps` (docs/12). In the 1e-5 case scx refuses what solidcore builds: the split is within the zone of the contact, so it isn't proved passed.
+
+**Two splits.** One past the contact stays. Two that are both passed are refused as before; solidcore was not run on that.
+
+**Cost.** User instructions of one blend call on this part, release, one core. Solidcore's is the mean of 20 calls after the first; its first call costs about 1000M.
+
+| | Before (refused) | After | Solidcore |
+|---|---|---|---|
+| Round 2.5 | 0.47M | 3.99M | 135M |
+| Chamfer 2.5 | 0.46M | 68.4M | 205M |
+
+A blend that isn't refused `Off` does no new work. A refusal that finds a strip and then fails again was not measured.
+
+**Corpora.** One row moves: 15934 #5, from unsupported to built truth.
+
+**Open.**
+
+- PF967: the face beyond is on another surface. Two faces of one cylinder whose records differ in their reference direction are not merged either, and stay refused.
+- PF975: the plate is 8 high and the cylinder 11, and the cylinder's wall is one closed face with its own seam where the split was. Solidcore builds it at 1817.4003720048652 (the closed form) with 10 faces, 24 edges and 16 vertices, and its check passes. scx answers `TooLarge`, fits 0.7128, the radius whose contact reaches the seam. With the seam on the far side scx builds it. The seam must be turned away, as PF915 does. `a_contact_past_the_cylinders_own_seam_is_refused` holds the refusal.
+
+Sampled: none new. Solidcore bugs: one new, above.
