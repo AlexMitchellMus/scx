@@ -21767,3 +21767,54 @@ Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other
 The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
+
+## surface port slice 7 as built (12-04)
+
+This slice has three parts: the crossings below, the kernel planar chart and five vertex chamfer rows.
+
+The pin's `curve/crv_in_volume.rs` breaks are now ported for every curve kind. Before this slice, `CurveInVolume::breaks` found a lattice knot plane's crossing only for a line and refused every other curve whose box met the plane (`InVolumeError::Crossing`). The pin classifies the base curve against the lattice's knot planes (`classify_against_volume`, through `volume_discontinuity_intervals`) and adds each class boundary as a break.
+
+**The crossings** (`volume_map::carried::crossings`, private). The parameters where one coordinate of the base curve equals the knot:
+- a line: `o + t d = k`;
+- a circle or an ellipse: `o + A cos t + B sin t = k`, so `t = phi +- acos((k - o) / R)` with `R = hypot(A, B)`, `phi = atan2(B, A)`, every turn in the span;
+- a parabola: `o + a t^2 + b t = k`, by `scx_algo::polynomial::solve_quadratic`;
+- a hyperbola's branch: `o + A cosh t + B sinh t = k`, a quadratic in `e^t`, its positive roots;
+- a NURBS curve: `sum N_i(t) w_i (x_i - k)`, a B-spline function cut into its Bézier pieces over the span (each cut inserted to the degree), the roots of each piece by `scx_algo::bernstein::bernstein_roots`.
+
+**A stretch in a knot plane.** The pin's classification makes it an interval and adds its ends. Here a line or a conic in the plane over the whole span adds no break, and a NURBS Bézier piece in the plane adds its two ends, where the curve leaves the plane. A polynomial piece is in the plane throughout or meets it at isolated points, so no other stretch exists. A piece whose roots `bernstein_roots` cannot isolate is refused (`Crossing`), as before.
+
+**Joins and tolerance.** A crossing joins as the lattice's own join at that knot, capped at C2, as the line's did. The pin adds every class boundary as a C1 knot. Breaks within the pin's UVW tolerance, `EFF_ZERO (1 + max(lattice size, curve size))`, are one break joined as the rougher. A break within it of an end is that end. The curve's size is its span here; the pin's is its natural interval, unbounded for a line.
+
+**Not changed.** The joins stay algebraic. The pin's `CalculateContinuities` tests each break geometrically (`evaluate_continuity` with an angle tolerance); `continuities_at`, `calculate_continuities` and `calculate_continuities_ref` stay partial for that.
+
+**Crossing rows.** 18 ledger rows:
+- `classify_against_volume`: ported, `crossings`.
+- `compute_breaks`: ported, `CurveInVolume::breaks`.
+- `conts_of`, `cull`, `knots_with_status`, `knots_with_status_ref`, `knots`, `knots_ref`, `fill_mults`, `number_natural_knots`, `number_natural_knots_ref`: replaced by `breaks`, which gives the breaks with their joins over the span in one call (no cache, status, multiplicity or interval forms).
+- `make_exact_b_spline_1st_out_curve`, `make_exact_b_spline_out_curve_from_in_space` and `make_exact_b_spline_out_curve_from_param_space`: ported, `CurveInVolume::exact`. These were partial with nothing missing: the lattice gives no exact image, as in the pin. The affine takes any curve kind, where the pin's transform takes only B-spline-derived curves.
+- `is_analytic`: replaced. The pin's is always false.
+- `continuities_at`, `calculate_continuities`, `calculate_continuities_ref`: partial, as above.
+
+**Tests.** In `crates/scx-surface/src/volume_map/carried/tests.rs`:
+- `breaks_by_knot_and_crossing` changed: the cubic across the knot, which was refused, now breaks at its middle (C1). That refusal is removed on purpose: the crossing is now found.
+- `breaks_where_each_kind_crosses_a_knot_plane` (new): a circle over one turn and over the next, an ellipse, a parabola, a hyperbola's branch and a rational quarter circle. Each break is a point of the curve on a knot plane with that plane's join, and the counts are the closed forms'. Also: a NURBS curve in a knot plane has no inner break, and a polyline that leaves the plane at its corner breaks there, joined as the rougher (C0).
+
+**The planar chart** (`scx_nurbs_surface::planar_chart`, the pin's `eval::planar_tensor`):
+- `PlanarTensor::of`: the plane of a NURBS net, read at the middle of the domain, where every control lies within `PLANAR_HULL` (the pin's `64 eps`) of the hull's size from it.
+- `parameter_curve`: a curve's exact parameter curve in that plane, in its own parameter. The pin's `Spline` and `RationalSpline` kinds are one `NurbsCurve` here; a rational curve's homogeneous controls are projected and its weights kept.
+- `parameter_box` and `rectangular_trim`, as the pin's. The pin's refusals of a control that is not finite or a weight that is not positive hold by `NurbsCurve` construction.
+
+Forms' quad cap fill had a private copy of `of` (`planar_frame`, PF858). It now calls the shared one. The ops `face_surface` rows (`opposed`, `planar_tensor`, `chart_parameters`, `rectangular_trim`), which waited on this, can now be built on it.
+
+**Vertex chamfer.** The kernel `vertex_chamfer` keys (`plan`, `cut`, `ordered`, `side`, `grid`) are covered by `scx_blend::vertex_chamfer` (`corner_cuts`), built by the ops area. They are marked ported here; no code changed.
+
+**Rows.** 27 ledger rows: the 18 crossing rows above, 4 planar chart rows (ported) and 5 vertex chamfer rows (ported).
+
+Tests added: `crates/scx-nurbs-surface/tests/planar_chart.rs`, porting the pin's three tests:
+- `parameter_box_of_controls_and_its_refusals`;
+- `flat_tensor_projects_rational_controls_in_the_original_parameter`, which also checks a polynomial curve and refuses a corner 0.001 off the plane;
+- `rectangular_trim_needs_all_four_sides`.
+
+The pin's `coincident_support_normal_obeys_chart_orientation` tests the ops `opposed` and goes with those rows.
+
+Sampled: none. Solidcore bugs: none.
