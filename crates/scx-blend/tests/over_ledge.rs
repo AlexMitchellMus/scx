@@ -324,6 +324,33 @@ fn two_rounds_that_run_out_where_the_pin_finds_no_room() {
     }
 }
 
+/// Just past the two sizes where the case degenerates (the ledge's foot on the wall's face at
+/// 3, the two arcs touching at 4) the Boolean does not finish (row `PF983`): the pair is refused,
+/// as before, with the Boolean's cause, in either order and placed every way. The pin refuses
+/// these too.
+#[test]
+fn where_the_boolean_does_not_finish_the_pair_is_refused() {
+    for ledge in [3.0001, 4.003] {
+        for map in [Map::IDENTITY, turned(), mirrored()] {
+            let given = part(WALL, BASE, 0.0);
+            let [w, l] = middles(0.0).map(|m| edge_at(&given, m));
+            let body = moved(&given, &map).unwrap();
+            for of in [[(w, 1.0), (l, ledge)], [(l, ledge), (w, 1.0)]] {
+                let refused = with_cx(|cx| blend(&body, &rounds(&of), cx)).unwrap_err();
+                let named = matches!(
+                    &refused,
+                    InsertError::Unrolled {
+                        why: RollWhy::Boolean { .. },
+                        ..
+                    }
+                );
+                assert!(named, "{ledge} {} {refused:?}", map.name);
+                assert_eq!(refused.kind(), ErrorKind::Unsupported);
+            }
+        }
+    }
+}
+
 /// Either side of the case: a ledge round of 2 ends on the ledge's top and is built by the insert
 /// as before; one of 7.5 is wider than the base and refused as before, as the pin refuses it. The
 /// wall's round alone is unchanged.
