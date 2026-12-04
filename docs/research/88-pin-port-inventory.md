@@ -20979,6 +20979,41 @@ Removed: none.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
 
+## brep port slice 5 as built (2026-12-04): project and trim (PT310)
+
+Area builder `brep`, branch `area-brep-5`. This ports the pin's `SmBrep::ProjectAndTrim` (`brep::p10`) and its side test (`brep::p1::side_of_curve`). `SmApiProjectAndTrim` was mapped to `project_curve_onto_body` before, which projects without trimming.
+
+**What the pin does.** The pin intersects each face with the curve's linear sweep along the direction (`CreateParallelProjectionCurves`) and merges the curves into the faces. Unless the mode is Split, each face then gets a side:
+- first by a vote of its vertices, then of its edges' middles;
+- on a tie, or when the vote falls on both sides, or when an imprinted edge is used twice by one loop, by the face's nearest point to the line through the reference along the direction.
+
+KeepPoint deletes the faces on the other side from the reference. DeletePoint deletes the faces on the reference's side. A point is on the right where `(tangent x (point - foot)) . direction <= 0`. On the curve, along its tangent, or beyond its ends, the side is open.
+
+**Built.** `scx_local::project_and_trim(body, curve, extent, along, reference, trim, cx)` returns `ProjectTrimmed { done, removed }`.
+
+- **The sweep sheet.** The sweep is one face reaching past the body's box on both sides:
+  - a line gives a plane strip;
+  - an arc about the direction gives a cylinder strip (the new `scx_boolean::curve_sweep::exact_strip`, from the strips PF25 already had);
+  - any other curve gives `scx_make::ruled` between the curve moved back and forward. A closed curve on this path is `ProjectTrimUnsupported::ClosedSweep`.
+- **Imprint.** The sheet is imprinted with `scx_boolean::imprint(.., Imprint::Edges, ..)`. The edges it made are the created edges whose origins include the sheet.
+- **The side test.** It uses the exact image of the curve on the plane square to the direction (`scx_surface::project_curve`) and the certified foot (`Curve::invert_within`). The pin's minimiser can miss the foot (its #13679 check, `nearer_inside_than_at_ends`); the certified foot cannot, so that check is replaced.
+- **The tie face's point.** If `scx_bodyq::face_line_hits` finds where the reference line meets the face, that point is used. Otherwise, on a plane face, it is the nearest point of its boundary's images. A curved face the line misses is `ProjectTrimUnsupported::LineMisses`, because its nearest point may lie on its silhouette, which the boundary does not hold.
+- **Removal.** The faces are removed with `remove_faces`, and the changes chain.
+
+**Truth over pin.**
+- The open zone is the on-curve tolerance, not a sampled band.
+- The foot is certified.
+- No slit is kept where an imprinted edge ends inside a face.
+
+**Tests.** `scx-local` `project_trim` uses a `[0, 10]^3` cube:
+- a line across the top swept down: Split keeps ten faces (area 600), KeepPoint leaves 260, DeletePoint leaves 340, and the reversed line still keeps the reference's side;
+- a whole circle swept down: KeepPoint keeps the two disks (`18 pi`), DeletePoint the rest;
+- the refusals by name: no direction, a line along the direction, a reference on the curve.
+
+**Ledger.**
+- Ported: `p10` `create_parallel_projection_curves`, `project_and_trim`, `project_and_trim_body`, `faces_to_delete`, `side_vote`, `ends_inside`, `find_side_of_curve`; `p1` `find_side_of_curve` and `side_of_curve`; and `api_trim_ops::project_and_trim`, which is retargeted.
+- Partial: `p10::point_from_solution`, because of the curved-face silhouette case.
+- Replaced: `p1::nearer_inside_than_at_ends`.
 ## io port slice 10 as built
 
 The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
