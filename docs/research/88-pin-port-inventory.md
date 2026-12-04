@@ -23909,3 +23909,18 @@ Left in these files: `whole_turn_seam` (PF80). In `edgeuse::p2`: `surface_global
 No tests were added or removed.
 
 Sampled: none. Solidcore bugs: none.
+
+## blend-removal port slice 4 as built (2026-12-05): the extrusion defeature (PF1039)
+
+Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's `FeatureExecutive` behaviour goes into `delete_faces`' design. Truth is the converted `Defeature/extrusion.smb` (`defeature_extrusion`) and the pin run on it. The pin takes off three features, the hole (face 10), the square pocket (faces 6 to 9) and the corner notch (face 4). scx refused all three: `MeetsOtherFaces` for the hole and the pocket, `NoMeet` for the notch.
+
+**What changed.**
+- **Gate certificate (`net_apart`).** A face the box gate names is clear when its own surface keeps out of the heal's boxes. This is shown on the exact NURBS image of its surface over its box: with positive weights each patch lies in its control points' box, a patch whose box keeps out keeps out, and any other patch is halved both ways down to the zone. A surface point inside a box, or a piece at the zone that still meets one, is not apart. Each patch box charges one budget unit. This is the pin's patch validation as it stands: `ValidatePatch` never rejects a contact (WR-640). The spline wall under the pocket and the profile wall beside the hole touch the boxes only at a corner, and are cleared.
+- **NURBS spokes run on (`run_on`).** A collapse's spoke whose curve is NURBS stops at its knots: a hit past them is not found, and the converted body's straight wall edges are such curves. Such a spoke now runs on along the piece of its two faces' meet through both its ends, turned to run as it does. These are the surfaces the operation holds, so a NURBS face is continued. This is the pin's route, which extends the surfaces and intersects them. `extend` gives a spoke with another curve to `Work::edge` as that curve. The collapse reads the spoke's old run on the new curve (the feet of its old ends) for the patch box.
+- **Replay case.** The pin's sets are `[10]`, `[6, 7, 8, 9]`, `[4]` (the record used `[10, 9, 4]`). The recorded volume 757.4995 is not the pin's: the pin run on the converted body encloses 788.915424 (`do_defeature`, 13 faces). That is the base's 591.8358 plus 40 pi for the hole, 40 for the pocket and 10 pi for the notch. Each set alone gives the same partial volumes in the pin and scx (717.4995, 631.8358, 623.2517). scx builds the same solid with 5 faces: the pin leaves each patch as faces of its own, while scx gives the extended neighbours the filled ground.
+
+**Mapping.** `feature_executive::validate_patch -> scx_local::delete::net_apart` (partial). `feature_executive::ext_surface_rebuild -> scx_local::delete::collapse` (partial: extension distance, planar caps and kept features not ported).
+
+**Tests.** `defeature_replay` `the_extrusion_defeatures_to_the_same_solid_at_any_reach` now passes: volume to the pin's enclosure, 5 faces, contract. Its expected volume and face count are corrected as above. Removed: none.
+
+**Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
