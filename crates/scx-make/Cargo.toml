@@ -7,6 +7,7 @@ license.workspace = true
 version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+autotests = false
 
 [dependencies]
 scx-algo = { path = "../scx-algo" }
@@ -32,3 +33,8 @@ scx-testkit = { path = "../scx-testkit", features = ["bodies", "relations"] }
 
 [lints]
 workspace = true
+
+# One test program for every file of tests/ (tests/all.rs; `cargo xtask test-list` rewrites it).
+[[test]]
+name = "all"
+path = "tests/all.rs"
