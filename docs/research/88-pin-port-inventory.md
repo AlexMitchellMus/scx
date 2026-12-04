@@ -12599,3 +12599,32 @@ The op of each of the 109 replay cases, main against now: at most +0.29% where i
 **Open.**
 - A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
 - PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
+
+### PF605, the design to start from (12-04): one measured gap
+
+Open, as its own row. No rule on the limit is the answer: the two that were run (88 PF740 as built) pass the sweeps and move the disagreement elsewhere, and both take `booleans/20780-clipped-sphere-bore-opens-at-the-rim#0` from built to failed.
+
+**Design.** The gap between two entities is measured once, as an enclosure, stored for the pair, and compared with the coincidence in one way. Every later stage reads that answer. None measures the pair again.
+
+**Where it is measured now** (main 6c01f1025, scx-boolean `src`):
+
+| stage | place | what it measures |
+|---|---|---|
+| vertex to edge | `contact.rs:609` in `ve` (`d <= reach`) | from the vertex's own point |
+| edge to face | `contact.rs:769` in `ef`, which asks `boundary_near` (`contact.rs:901`, `f.distance <= reach`) | from a point evaluated on the edge's curve, also where that point is the edge's end |
+| section | `faceface.rs:488` in `place` (`f.distance <= reach`), and `faceface.rs:697` in `on_rim` | from samples and ends of the section piece |
+| loops, after the three | `imprint.rs:746` and `:769` in `write_loops` (`miss > within`, `gap.upper() > within`) | an edge already matched to the face, again from its pcurve |
+
+The fourth is not one of the stages that match entities, but it refuses what they matched, so it has to read the stored answer too.
+
+**What reusing the snap's answer showed.** Tried on the shelf, with stage 2's vertex-to-edge answer deciding in `snapped` and `components`. It was not enough, for two reasons.
+
+- The edge-to-face stage measures the vertex a second time. The shelf edge's end at t = 1 is evaluated 4e-16 nearer the wall than the vertex it ends at, so `boundary_near` takes it as on the wall's edge, where `ve` had found the vertex off it by 7e-17. That member lies on the vertex, so the snap takes it for the vertex and joins the two after all. The corner at the edge's other end is kept apart, and the face does not trace: `Defect(Trace)`.
+- Each corner has its own answer. In the turned shelf the corners along one parallel edge are at one distance and round to both sides of it: one is off by 1e-15, the next is on. The edge is then on at one end and off at the other, contacts are missing at some corners, and stub edges a resolution long are left. So the stored answer has to be one for the whole edge where it runs parallel, not one per corner.
+
+**Its test cases.**
+
+- The six pin rows `two_pins_a_zone_apart_join_a_plate` counts: `Defect(Loops)`. Cause read: the rim already matched to the wall is refused in `write_loops` for a miss of 1.0000000000010001e-5 against 1e-5.
+- The shelf at exactly 1e-5, left out of `a_shifted_shelf_joins_across_the_coincidence_window`: `Defect(Trace)`.
+- The drill at one resolution, `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`: `Defect(Loops)`.
+- To stay as they are: `20780...#0`, `cone_seam_touched_by_a_round_tool_within_the_zone`, `cylinders_overlapping_by_the_tolerance`, `a_bottom_moves_past_two_pins_overlapping_by_the_zone`.
