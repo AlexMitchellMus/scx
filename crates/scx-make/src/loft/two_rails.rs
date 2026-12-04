@@ -47,7 +47,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
-use scx_surface::Surface;
 
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
@@ -149,7 +148,7 @@ pub(super) fn sheet(
 ) -> Result<Made<RailSheet>, MakeError> {
     let surface = done.skinned.surface;
     let made = nurbs_face(
-        &Surface::Nurbs(Arc::new(surface.clone())),
+        &crate::face_nurbs::face_surface(Arc::new(surface.clone())),
         &surface,
         &Bound::Box(surface.domain()),
         doc,

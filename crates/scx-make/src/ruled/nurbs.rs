@@ -14,11 +14,11 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 
 use super::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which};
 use crate::Made;
 use crate::error::{Defect, MakeError};
+use crate::face_nurbs::face_surface;
 use crate::nurbs_form::{FormFault, exact_form};
 
 fn make(e: impl Into<MakeError>) -> RuledError {
@@ -178,7 +178,7 @@ fn square_sheet(surface: &NurbsSurface<3>, doc: Document) -> Result<Made<FaceId>
     }
     let face = draft
         .add_face(FaceRecord::new(
-            Surface::Nurbs(Arc::new(surface.clone())),
+            face_surface(Arc::new(surface.clone())),
             [shell, shell],
             vec![LoopRecord::new(uses)],
         ))

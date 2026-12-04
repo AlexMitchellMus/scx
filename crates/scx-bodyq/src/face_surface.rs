@@ -157,7 +157,7 @@ impl<'a> FaceSurface<'a> {
         let dom = self.surface().domain();
         let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
             ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-            _ => (lo, hi),
+            _ => d.up_to_cut(lo, hi),
         };
         let b = self.domain;
         let (x0, x1) = clip(b.x_min(), b.x_max(), dom.u);
