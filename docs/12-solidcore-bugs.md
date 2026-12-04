@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
+- [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
@@ -41,6 +42,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-crosses-its-own-end`](#loft-crosses-its-own-end): a loft whose second section is far to the side and close above the first comes out with its walls through its own end face.
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
+- [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
 
 **Wrong intersections, projections and sections**
 
@@ -272,6 +274,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: research 88, "PF48/PF49 as built".
 - Seen: current pin.
 
+### `round-just-past-a-split-leaves-gaps`
+
+**A round whose contact lies just past a straight split of its cylinder gives an invalid body.**
+
+- Input: the plate and cylinder of #15934 (a plate 20 x 6 x 11 at y from 4 to 10, a cylinder of radius 5 about the origin), the corner at (3, 4) rounded 2.5, with the cylinder's split 2.5e-5 or 5e-5 from the ball's contact line.
+- Truth: volume 2174.948769105242 (closed form), in a valid body, wherever the split is.
+- solidcore: that volume, in a body with 5 and 7 failures in its own check: gaps of 2.49e-5 and 4.99e-5 between edges and vertices, where the tolerance is 2e-5. The check also finds 1 failure with the split 1.5e-5 from the contact, and 2 with it 1e-5 short of it. It passes with the split on the contact, 1e-5 past it, and from 1e-4 on.
+- scx: the volume, in a valid body, for a split more than the tolerance past. A split nearer than that is refused.
+- Evidence: `crates/scx-blend/tests/past_split.rs`, `a_split_at_the_contact_is_refused`; research 88, "PF899a as built".
+- Seen: current pin.
+
 ### `grazing-drill-first-invalid`
 
 **A drill that grazes a rim gives an invalid body when it is the first operand.**
@@ -402,6 +415,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: one face over all four sections. `find_knots_by_max_continuity` compares the two sides at t = 0, 1/2 and 1, where every section has y = 0. The area is right (128.7141716583673).
 - scx: three faces that meet at the creases, with the same area. `NurbsSurface::cuts` proves that the directions agree for every t, or cuts.
 - Evidence: `scx-make/tests/loft_sheet.rs::free_form_sections_hold_the_pin_s_areas`.
+- Seen: current pin.
+
+### `loft-connector-no-edge-on-soft-column`
+
+**A loft connector between two points of smooth sections gives no edge if the loft already pairs them.**
+
+- Input: `match_loft_section_runs` and `loft_runs` of the closed Catmull-Rom spline through (20, 0), (12, 14), (-6, 16), (-18, 3), (-10, -13), (9, -12) and its copy at half size 10 above, each one drawn curve. Two connectors: the start of span 0 to the start of span 0, and the start of span 2 to the start of span 2.
+- Truth: a connector is a point on every section the walls must join, and a vertex of its section that ends a run (the pin's own description). Two connectors on a smooth section make two walls.
+- solidcore: one wall, whose one edge is at span 0. It still shows both connectors as edges. With the second connector's upper point moved by 0.0001 of its span there are two walls, with an edge along each connector.
+- Cause: `match_runs` first matches without the connectors, and keeps that match if every connector runs through a column of its vertices (`matched_columns`). That counts columns inside a run, which are no edges.
+- scx: two walls either way. Only an edge the loft already has makes a connector change nothing.
+- Evidence: `scx-make/tests/loft_connectors.rs::a_connector_on_a_smooth_runs_vertex_is_an_edge`; research 88, "PF123 slice 3 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections

@@ -48,14 +48,17 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{Plane, Surface};
 
+use super::connect::SectionPoint;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cells, Grid, Points};
 use super::nurbs;
-use super::section::{Matched, Placed, Section, matched};
+use super::rails::Crossing;
+use super::section::{Holds, Matched, Placed, Section, matched};
 use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
+use crate::sweep::rail::Rail;
 
 /// The highest degree of a skin across its sections.
 pub(super) const MAX_DEGREE: usize = 3;
@@ -75,11 +78,13 @@ pub enum LoftEnd {
 }
 
 /// How a loft is made.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Loft {
     /// How it leaves the first section and the last.
     pub ends: [LoftEnd; 2],
+    /// The points its walls must join ([`Loft::with_connectors`]).
+    pub connectors: Vec<Vec<SectionPoint>>,
 }
 
 impl Loft {
@@ -88,13 +93,30 @@ impl Loft {
     pub const fn new() -> Self {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
+            connectors: Vec::new(),
         }
     }
 
     /// Leaving the first section by `start` and the last by `end`.
     #[must_use]
-    pub const fn with_ends(self, start: LoftEnd, end: LoftEnd) -> Self {
-        Self { ends: [start, end] }
+    pub fn with_ends(self, start: LoftEnd, end: LoftEnd) -> Self {
+        Self {
+            ends: [start, end],
+            ..self
+        }
+    }
+
+    /// With an edge through the points of each of `connectors`, one on every section in loft order:
+    /// those points pair, and between them the sections are matched as without them.
+    /// [`loft_connectors`](super::loft_connectors) tells the edges a loft has.
+    ///
+    /// Two connectors that meet on every section (within 1e-5 mm along it) are one. A loft is
+    /// refused where a point is not on its section ([`LoftRefusal::ConnectorOffSection`]), where
+    /// connectors meet on some sections only ([`LoftRefusal::ConnectorsCoincide`]), or come round
+    /// one in another order than round the first ([`LoftRefusal::ConnectorsCross`]).
+    #[must_use]
+    pub fn with_connectors(self, connectors: Vec<Vec<SectionPoint>>) -> Self {
+        Self { connectors, ..self }
     }
 }
 
@@ -177,7 +199,7 @@ fn loft_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let plan = Plan::new(sections, how, *doc, budget, stop)?;
+    let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
@@ -225,7 +247,10 @@ fn loft_to_point_within(
     let plan = Plan::build(
         sections,
         [start, LoftEnd::Free],
-        Some(apex),
+        Holds {
+            apex: Some(apex),
+            ..Holds::default()
+        },
         *doc,
         budget,
         stop,
@@ -270,6 +295,8 @@ pub(super) struct Plan {
     pub(super) ends: [LoftEnd; 2],
     /// The point the loft runs on to after the last section, its last row collapsed there.
     pub(super) apex: Option<Point3>,
+    /// Where each rail the plan was given crosses each section's plane.
+    pub(super) crossings: Vec<Vec<Crossing>>,
     res: f64,
 }
 
@@ -284,18 +311,24 @@ impl Plan {
     pub(super) fn new(
         sections: &[Section],
         how: &Loft,
+        rails: &[Rail],
         doc: Document,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
-        Self::build(sections, how.ends, None, doc, budget, stop)
+        let to = Holds {
+            apex: None,
+            connectors: &how.connectors,
+            rails,
+        };
+        Self::build(sections, how.ends, to, doc, budget, stop)
     }
 
-    /// The plan through `sections` left and reached by `ends`, on to `apex` when given.
+    /// The plan through `sections` left and reached by `ends` and held `to` what is given.
     pub(super) fn build(
         sections: &[Section],
         ends: [LoftEnd; 2],
-        apex: Option<Point3>,
+        to: Holds<'_>,
         doc: Document,
         budget: &mut Budget,
         stop: &Stop,
@@ -311,12 +344,18 @@ impl Plan {
             }
         }
         let res = doc.resolution().zone().mm();
+        let apex = to.apex;
         if apex.is_some_and(|a| !a.is_finite()) {
             return Err(LoftError::Refused(LoftRefusal::NotFinite {
                 section: sections.len(),
             }));
         }
-        let Matched { placed, joins } = matched(sections, apex, res, budget, stop)?;
+        let Matched {
+            placed,
+            joins,
+            crossings,
+            ..
+        } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
             // Past the last plane along the loft, or the last wall folds back over it.
             let ahead = (a - last.origin).dot(last.n);
@@ -348,6 +387,7 @@ impl Plan {
             plain,
             ends,
             apex,
+            crossings,
             res,
         })
     }
