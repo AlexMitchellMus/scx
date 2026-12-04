@@ -1226,7 +1226,7 @@ fn run(
                 closes: [None, None],
                 past: [false; 2],
                 sampled: None,
-                lims,
+                lims: m.lims,
             });
         }
     }

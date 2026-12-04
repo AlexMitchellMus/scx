@@ -1,0 +1,305 @@
+// Written for solidcorex. Apache-2.0.
+
+//! A ball that stands still along its edge (row `PF896`).
+//!
+//! Where one face is itself a round of the ball's radius on the ball's side (a cylinder or a
+//! torus as wide as the ball), the ball touches it along a whole great circle, and the one
+//! that touches the other face too is the same at every point of the edge
+//! ([`Blend::still`]). The round is a piece of that ball: the triangle between its great
+//! circle square to the collapsed face's axis or core circle, its foot on the other face (the
+//! pole) and the sections of the links the run is joined to. It is a link of a chain of one
+//! radius that crosses the end of an earlier round of that radius.
+//!
+//! A plane square to the edge need not hold the centre, so the edge is no spine for it. The
+//! great circle is: every plane square to it holds the centre, and the rail on the collapsed
+//! face is the circle itself. The run's limits are the circle's angles at the edge's two
+//! vertices, each turned to the circle along the collapsed face. The centre's own conic
+//! ([`crate::trace`]'s `centre`) is a spine the ball's centre moves along at the edge's
+//! parameter; here the centre has no path, and the parameter is the circle's.
+//!
+//! The pin builds the round so ([`classify_ball_on_collapsed_offset`],
+//! `calc_ball_triangle_fillet_geom`). Like the pin's it needs one collapsed face, not two, an
+//! arc of less than half a turn and a pole off the circle; and here both ends joined.
+//!
+//! A NURBS face is read as the cylinder or torus it is proved to be ([`recognize`]), as an
+//! earlier round is after it is written and read. The proved distance and the difference
+//! between its radius and the ball's count in the run's bound.
+//!
+//! [`classify_ball_on_collapsed_offset`]: Blend::still
+
+use std::sync::Arc;
+
+use scx_brep::{FaceId, UvSide, VertexId};
+use scx_curve::{Circle, Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{Blend, Section, Size, Still, Support};
+use scx_surface::{Recognized, Surface, recognize};
+
+use super::{
+    Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, pole_sphere,
+    surface_err, up,
+};
+use crate::TraceError;
+use crate::chain::curve_of;
+
+/// The run along the ball's great circle: its blend on that spine, its limits and middle
+/// there, and its shape.
+pub(super) struct Turned {
+    pub(super) blend: Blend,
+    pub(super) lims: [f64; 2],
+    pub(super) tm: f64,
+    pub(super) shape: Shape,
+}
+
+/// The still ball's run (module docs), or `None` where the edge has none.
+pub(super) fn turned(
+    ask: &Ask<'_, '_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Turned>, TraceError> {
+    let (Section::Circle, Size::Constant(r)) = (ask.blend.section(), ask.blend.size()) else {
+        return Ok(None);
+    };
+    if ask.joins.iter().any(Option::is_none) {
+        return Ok(None);
+    }
+    let r = r.mm();
+    let Some((still, off)) = read(ask, budget, stop)? else {
+        return Ok(None);
+    };
+    let (c, axis, k) = (still.centre(), still.along(), still.collapsed());
+    let pk = 1 - k;
+    // the crossing must be one point to the tolerance (the pin's angle, `tol` over its reach)
+    let supports = ask.blend.supports();
+    let (Some(collapsed), Some(other)) = (supports.get(k), supports.get(pk)) else {
+        return Ok(None);
+    };
+    if !(still.sine() > ask.tol / still.reach().max(ask.tol)) || !held_on(ask, pk) {
+        return Ok(None);
+    }
+
+    // the great circle, from the edge's start to its end, its middle at half a turn
+    let Some(edge) = ask.body.edge(ask.edge) else {
+        return Ok(None);
+    };
+    let mid = still.towards(ask.blend.spine().point(ask.tm));
+    let ends = [edge.start(), edge.end()].map(|v| still.towards(v.point()));
+    let (Some(mid), [Some(e0), Some(e1)]) = (mid, ends) else {
+        return Ok(None);
+    };
+    let angle = |z: Vec3, d: Vec3| fmath::atan2(z.dot(mid.cross(d)), mid.dot(d));
+    let z = if angle(axis, e1) > 0.0 { axis } else { -axis };
+    let [a0, a1] = [angle(z, e0), angle(z, e1)];
+    let half = core::f64::consts::PI;
+    if !(a0 < 0.0 && a1 > 0.0 && a1 - a0 < half) {
+        return Ok(None);
+    }
+    let spine = Frame::new(c, z, -mid)
+        .and_then(|f| Circle::new(f, Length::from_mm(r), Sense::Forward).ok())
+        .map(Curve::Circle);
+    let Some(spine) = spine else {
+        return Ok(None);
+    };
+    let lims = [half + a0, half + a1];
+
+    // the pole: the centre's foot on the other face, inside it
+    let seed = |j: usize| ask.seeds.get(j).copied();
+    let Some(tip) = foot_on(other.surface(), c, seed(pk), budget, stop)? else {
+        return Ok(None);
+    };
+    let short = ((tip.1 - c).length() - r).abs();
+    if !(short <= ON_RADIUS * (1.0 + r)) || side(pk, tip.0)? != UvSide::Inside {
+        return Ok(None);
+    }
+    let Some(round) = pole_sphere(c, r, tip.1, still.sense()) else {
+        return Ok(None);
+    };
+
+    // the rail on the collapsed face is the circle, met at both ends by the face's own edges
+    let mut bound = short;
+    let mut scale = c.to_vec().length() + r;
+    for (i, t) in [lims[0], half, lims[1]].into_iter().enumerate() {
+        let p = spine.point(t);
+        let near = if i == 1 { seed(k) } else { None };
+        let Some(foot) = foot_on(collapsed.surface(), p, near, budget, stop)? else {
+            return Ok(None);
+        };
+        if i == 1 && side(k, foot.0)? != UvSide::Inside {
+            return Ok(None);
+        }
+        bound = bound.max((p - foot.1).length());
+        scale = scale.max(p.to_vec().length());
+    }
+    for (v, t) in [edge.start(), edge.end()].into_iter().zip(lims) {
+        if !on_rim(ask, k, v.id(), spine.point(t), budget, stop)? {
+            return Ok(None);
+        }
+    }
+
+    let Ok(blend) = Blend::new(
+        supports.clone(),
+        spine.clone(),
+        ask.blend.size(),
+        ask.blend.section(),
+    ) else {
+        return Ok(None);
+    };
+    let mut rails = vec![Rail3::Curve(spine)];
+    rails.insert(pk, Rail3::Point);
+    Ok(Some(Turned {
+        blend,
+        lims,
+        tm: half,
+        shape: Shape {
+            rails,
+            bound: up(2.0 * bound.max(off) + ROUNDING * (1.0 + scale)),
+            round: Some(round),
+            pole: Some(Pole {
+                rail: pk,
+                point: tip.1,
+                uv: tip.0,
+            }),
+        },
+    }))
+}
+
+/// The still ball of the asked blend, with how far the collapsed face is from the surface it
+/// was read as and that surface's radius from the ball's, summed.
+fn read(
+    ask: &Ask<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Still, f64)>, TraceError> {
+    let rounding = Length::from_mm(0.0);
+    let [s0, s1] = ask.blend.supports();
+    let quadric = |s: &Support| {
+        matches!(
+            s.surface(),
+            Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        )
+    };
+    let nurbs = |s: &Support| matches!(s.surface(), Surface::Nurbs(_));
+    let k = match (nurbs(s0), nurbs(s1)) {
+        (false, false) => return Ok(ask.blend.still(rounding).map(|s| (s, s.gap()))),
+        (true, false) if quadric(s1) => 0,
+        (false, true) if quadric(s0) => 1,
+        _ => return Ok(None),
+    };
+    // the pole's face must carry the chain on at both ends, or the round is not built
+    if !held_on(ask, 1 - k) {
+        return Ok(None);
+    }
+    let own = if k == 0 { s0 } else { s1 };
+    let (Some(&face), Some(&seed)) = (ask.faces.get(k), ask.seeds.get(k)) else {
+        return Ok(None);
+    };
+    // once per face, for all the chains planned on the body
+    let rim = ask.rims.rim(face);
+    let read = match rim.round.get() {
+        Some(read) => read.clone(),
+        None => {
+            let read = recognised(ask, face, budget, stop)?;
+            rim.round.get_or_init(|| read).clone()
+        }
+    };
+    let Some((surface, deviation)) = read else {
+        return Ok(None);
+    };
+    let Some((uv, _)) = foot_on(&surface, own.surface().point(seed), None, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(rail) = constant2(uv) else {
+        return Ok(None);
+    };
+    let as_read = Support::new(Arc::new(surface), own.side(), rail);
+    let pair = if k == 0 {
+        [as_read, s1.clone()]
+    } else {
+        [s0.clone(), as_read]
+    };
+    let Ok(blend) = Blend::new(
+        pair,
+        ask.blend.spine().clone(),
+        ask.blend.size(),
+        ask.blend.section(),
+    ) else {
+        return Ok(None);
+    };
+    Ok(blend
+        .still(Length::from_mm(SHARE * ask.tol))
+        .filter(|s| s.collapsed() == k)
+        .map(|s| (s, deviation + s.gap())))
+}
+
+/// The cylinder or torus the NURBS `face` is, with the proved distance from it.
+fn recognised(
+    ask: &Ask<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, f64)>, TraceError> {
+    let Some(f) = ask.body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    let dom = s.domain();
+    let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+        _ => (lo, hi),
+    };
+    let over = f.uv_box().and_then(|b| {
+        let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
+        let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    });
+    let (Some(over), Some(acc)) = (over, Accuracy::new(Length::from_mm(SHARE * ask.tol))) else {
+        return Ok(None);
+    };
+    match recognize(s, &over, acc, budget, stop) {
+        Ok(Some(Recognized {
+            surface: surface @ (Surface::Cylinder(_) | Surface::Torus(_)),
+            deviation,
+            ..
+        })) => Ok(Some((surface, deviation.mm()))),
+        Ok(_) => Ok(None),
+        Err(e) => surface_err(e).map_or(Ok(None), Err),
+    }
+}
+
+/// Whether the rail's end `p` is on an edge of the collapsed face out of the vertex `v`,
+/// other than the asked one: the face is then trimmed along that edge to the rail.
+fn on_rim(
+    ask: &Ask<'_, '_>,
+    k: usize,
+    v: VertexId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(vertex) = ask.body.vertex(v) else {
+        return Ok(false);
+    };
+    for e in vertex.edges() {
+        let own = e.id() == ask.edge || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
+        let (false, Ok((curve, [a, b]))) = (own, curve_of(ask.body, e.id())) else {
+            continue;
+        };
+        budget.charge(1)?;
+        match curve.invert_within(p, Extent1d::new(a, b).as_ref(), budget, stop) {
+            Ok(inv) if inv.foot().distance <= ask.tol => return Ok(true),
+            Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}

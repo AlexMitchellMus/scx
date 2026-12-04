@@ -88,6 +88,10 @@ use scx_surface::{
 use crate::leave::{self, Across, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
 
+mod still;
+
+use still::Turned;
+
 /// The share of the tolerance a closed-form run's bound may reach.
 const SHARE: f64 = 1e-3;
 
@@ -151,6 +155,8 @@ struct Rim<'a> {
     cands: Option<Vec<Candidate<'a>>>,
     nurbs: Vec<EdgeId>,
     boxes: OnceLock<Option<Boxes>>,
+    /// The cylinder or torus a NURBS face is, with the proved distance ([`still`]).
+    round: OnceLock<Option<(Surface, f64)>>,
 }
 
 /// The surfaces across a face's edges, each over its padded uv box: the tree over those
@@ -186,6 +192,7 @@ impl<'a> Rim<'a> {
                 cands: None,
                 nurbs: Vec::new(),
                 boxes: OnceLock::new(),
+                round: OnceLock::new(),
             };
         };
         let nurbs = cands
@@ -197,6 +204,7 @@ impl<'a> Rim<'a> {
             cands: Some(cands),
             nurbs,
             boxes: OnceLock::new(),
+            round: OnceLock::new(),
         }
     }
 
@@ -301,6 +309,8 @@ pub(crate) struct Ask<'a, 'r> {
 
 /// A closed-form run, ready for [`crate::Run`].
 pub(crate) struct Made {
+    /// The run's limits on its blend's spine: the asked ones, or a still ball's ([`still`]).
+    pub(crate) lims: [f64; 2],
     pub(crate) rails: [[f64; 2]; 2],
     pub(crate) ends: [[TraceEnd; 2]; 2],
     pub(crate) blend: Blend,
@@ -360,6 +370,37 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Made>, TraceError> {
+    let mut shape = match ask.blend.section() {
+        Section::Chord => match apex(ask, &side, budget, stop)? {
+            Some(shape) => Some(shape),
+            None => chord(ask, &side, budget, stop)?,
+        },
+        _ => ball(ask, &side, budget, stop)?,
+    };
+    // a ball that stands still is run along its own great circle
+    let still = match shape {
+        Some(_) => None,
+        None => still::turned(ask, &side, budget, stop)?,
+    };
+    let own;
+    let ask = match still {
+        Some(Turned {
+            blend,
+            lims,
+            tm,
+            shape: turned,
+        }) => {
+            shape = Some(turned);
+            own = blend;
+            &Ask {
+                lims,
+                tm,
+                blend: &own,
+                ..*ask
+            }
+        }
+        None => ask,
+    };
     let blend = ask.blend;
     let spine = blend.spine();
     let res = ask.body.resolution();
@@ -367,13 +408,6 @@ pub(crate) fn run(
         return Ok(None);
     };
     let supports = blend.supports();
-    let shape = match blend.section() {
-        Section::Chord => match apex(ask, &side, budget, stop)? {
-            Some(shape) => Some(shape),
-            None => chord(ask, &side, budget, stop)?,
-        },
-        _ => ball(ask, &side, budget, stop)?,
-    };
     let Some(Shape {
         rails: rails3,
         bound,
@@ -542,6 +576,7 @@ pub(crate) fn run(
         return Ok(None);
     };
     Ok(Some(Made {
+        lims: ask.lims,
         rails,
         ends,
         blend: out,
