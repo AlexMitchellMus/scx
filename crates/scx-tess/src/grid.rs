@@ -44,7 +44,8 @@
 //! most `a`. The lattice side is cut to `SIDE·a/τ`. On a procedural face with `delta > 0`
 //! the turn is the net's, not the exact surface's. A merged net's first partials are within
 //! known slopes of the face's, so its normals lean by a bounded `tilt`, charged at both ends of
-//! a side.
+//! a side. So are those of a periodic net's copies past its cut, whose end rows may be apart by
+//! what its period was proved to.
 //!
 //! **Poles.** Where `det` vanishes along a side of the domain whose row of control points is
 //! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the
@@ -144,9 +145,8 @@ pub(crate) struct Grid {
     /// ([`coarse`]), its near poles made poles ([`snap_poles`]) or it is read past its cut
     /// ([`unrolled`]); `delta` holds its move.
     read: Option<Box<NurbsSurface<3>>>,
-    /// Bounds on how far the net read's first partials by `u` and `v` lie from the face's
-    /// net's, in the scaled `uv`.
-    slopes: [f64; 2],
+    /// How far the net read's partials lie from the face's net's, in the scaled `uv`.
+    apart: Apart,
     /// The cells' cuts in `u` and `v`, ascending, from the box's edge to its edge.
     us: Vec<f64>,
     vs: Vec<f64>,
@@ -177,8 +177,8 @@ const MAX_COPIES: i32 = 3;
 
 /// `net` over the copies of its domain the box `[lo, hi]` meets along each period, and how far
 /// that is from it; `None` where the box is inside the domain, where the net is what it reads.
-fn unrolled(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<(NurbsSurface<3>, f64)> {
-    let mut out: Option<(NurbsSurface<3>, f64)> = None;
+fn unrolled(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Near> {
+    let mut out: Option<Near> = None;
     for (axis, lo, hi) in [(ParamAxis::U, lo.x, hi.x), (ParamAxis::V, lo.y, hi.y)] {
         let Some(period) = net.period(axis) else {
             continue;
@@ -193,9 +193,18 @@ fn unrolled(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<(NurbsSurfa
         if (first, last) == (0, 0) || last - first >= MAX_COPIES {
             continue;
         }
-        let (from, gap) = out.as_ref().map_or((net, 0.0), |(n, g)| (n, *g));
-        if let Some((n, g)) = from.repeated(axis, first..=last) {
-            out = Some((n, gap + g));
+        let (from, gap, apart) = out
+            .as_ref()
+            .map_or((net, 0.0, Apart::ZERO), |n| (&n.net, n.gap, n.apart));
+        if let Some(r) = from.repeated(axis, first..=last) {
+            out = Some(Near {
+                net: r.surface,
+                gap: gap + r.gap,
+                apart: apart.plus(Apart {
+                    slopes: r.slopes,
+                    twist: r.twist,
+                }),
+            });
         }
     }
     out
@@ -432,8 +441,9 @@ fn snap_poles(
 }
 
 /// A bound on the rate the unit normal of `net` turns over the box `[lo, hi]` in the `uv`
-/// scaled by `scale`, near the pole `pole`, whose box partials are `j`; `None` when the
-/// enclosures fail or the bound's divisor is not proved positive.
+/// scaled by `scale`, near the pole `pole`, whose box partials are `j`, and one on the angle
+/// to the normal of a net whose partials are within `apart` and whose pole is the same; `None`
+/// when the enclosures fail or the bounds' divisor is not proved positive.
 ///
 /// **Why.** Say the pole is at `v = v0` (`u` alike, the roles swapped). The net is one point
 /// along it, so `s_u(u, v0) = 0` and `s_u = (v - v0) h`, `h(u, v) = ∫₀¹ s_uv(u, v0 + t (v -
@@ -443,7 +453,8 @@ fn snap_poles(
 /// in half that of `s_uvv` (`∫ t dt = 1/2`); so `|∂_u n'| <= |s_uuv| |s_v| + |H| |s_uv|`,
 /// `|∂_v n'| <= |s_uvv| |s_v| / 2 + |H| |s_vv|`, and `|dN| / |d| <= |D n'| / |n'|`, `|n'|`
 /// from below by `H × s_v`'s enclosure. The crude bound's `det` vanishes at the pole like
-/// `(v - v0)²`; this one's divisor does not.
+/// `(v - v0)²`; this one's divisor does not. The other net's normal is `n'` of its own `h`,
+/// a mean of its `s_uv`, so within `apart.twist` of this one's, and its `s_v` ([`lean`]).
 fn pole_turn(
     net: &NurbsSurface<3>,
     lo: Point2,
@@ -451,7 +462,8 @@ fn pole_turn(
     pole: Pole,
     scale: (f64, f64),
     j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
-) -> Option<f64> {
+    apart: Apart,
+) -> Option<(f64, f64)> {
     let (glo, ghi) = pole.reach(lo, hi);
     let g = net
         .partials_over::<3>(
@@ -490,7 +502,25 @@ fn pole_turn(
     };
     let det: f64 = n.iter().map(|c| c.mig() * c.mig()).sum();
     let t = hypot(dx, dy) / sqrt(det) * (1.0 + 16.0 * f64::EPSILON);
-    (det > 0.0 && t.is_finite()).then_some(t)
+    let [eu, ev] = apart.slopes;
+    let tilt = if eu > 0.0 || ev > 0.0 {
+        match pole.axis {
+            ParamAxis::V => lean([nh, norm(sv)], [apart.twist, ev], det),
+            ParamAxis::U => lean([norm(su), nh], [eu, apart.twist], det),
+        }
+    } else {
+        0.0
+    };
+    (det > 0.0 && t.is_finite()).then_some((t, tilt))
+}
+
+/// How far the direction of a cross product turns when its factors, at most `a` and `b` long,
+/// move by at most `by`, its own length squared at least `det`. The product moves at most `c`, so its direction turns by
+/// at most `asin(c / |a x b|)`, itself at most `pi/2` times its sine.
+fn lean([a, b]: [f64; 2], by: [f64; 2], det: f64) -> f64 {
+    let [ea, eb] = by;
+    let c = ea * b + eb * a + ea * eb;
+    HALF_PI * c / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
 }
 
 /// The interval cross product.
@@ -503,7 +533,7 @@ fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
 }
 
 /// The bounds over the box `[lo, hi]` in the scaled `uv` (see [`Bend`]), or `None` where the
-/// enclosure fails, or, with `turn` asked (given the net's [`Grid::slopes`]), where the normal's
+/// enclosure fails, or, with `turn` asked (given the net's [`Grid::apart`]), where the normal's
 /// rate has no bound (the first partials may be parallel over the box).
 ///
 /// **The turn.** In the scaled `uv` with first fundamental form `G`, `|II(d, d)| = |N .
@@ -515,7 +545,7 @@ fn bend_over(
     lo: Point2,
     hi: Point2,
     scale: (f64, f64),
-    turn: Option<[f64; 2]>,
+    turn: Option<Apart>,
     poles: &[Pole],
 ) -> Option<Bend> {
     // A box past the domain by a pcurve's rounding is read at the domain's edge: the
@@ -542,7 +572,7 @@ fn bend_over(
     if !m.is_finite() {
         return None;
     }
-    let Some([eu, ev]) = turn else {
+    let Some(apart) = turn else {
         return Some(Bend {
             m,
             turn: f64::INFINITY,
@@ -564,19 +594,18 @@ fn bend_over(
         f64::INFINITY
     };
     // Near a pole the crude rate grows without bound: the pole's own, where it is less.
-    for &p in poles {
-        if let Some(t) = pole_turn(net, lo, hi, p, scale, &j) {
-            turn = turn.min(t);
-        }
-    }
-    // `n = s_u x s_v` moves at most `c` when the partials move `eu` and `ev`; the unit normal
-    // turns by at most `asin(c / |n|)`, itself at most `pi/2` times its sine.
-    let tilt = if eu > 0.0 || ev > 0.0 {
-        let c = eu * nv + ev * nu + eu * ev;
-        HALF_PI * c / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
+    let [eu, ev] = apart.slopes;
+    let mut tilt = if eu > 0.0 || ev > 0.0 {
+        lean([nu, nv], [eu, ev], det)
     } else {
         0.0
     };
+    for &p in poles {
+        if let Some((t, l)) = pole_turn(net, lo, hi, p, scale, &j, apart) {
+            turn = turn.min(t);
+            tilt = tilt.min(l);
+        }
+    }
     (turn.is_finite() && tilt < MAX_TILT).then_some(Bend {
         m,
         turn,
@@ -655,17 +684,51 @@ fn cuts(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
-/// A net with its spans merged ([`coarse`]), how far it is from the one it stands for, and how
-/// far its first partials by `u` and `v` are.
-struct Merged {
+/// Bounds on how far one net's partials lie from another's at each parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Apart {
+    /// The first partials by `u` and `v`.
+    slopes: [f64; 2],
+    /// The mixed partial; infinite where it is not known.
+    twist: f64,
+}
+
+impl Apart {
+    const ZERO: Self = Self {
+        slopes: [0.0; 2],
+        twist: 0.0,
+    };
+
+    /// The bounds of two such moves, one after the other.
+    fn plus(self, o: Self) -> Self {
+        let ([a, b], [c, d]) = (self.slopes, o.slopes);
+        Self {
+            slopes: [a + c, b + d],
+            twist: self.twist + o.twist,
+        }
+    }
+
+    /// The bounds in the `uv` scaled by `scale`.
+    fn scaled(self, (a, b): (f64, f64)) -> Self {
+        let [u, v] = self.slopes;
+        Self {
+            slopes: [u / a, v / b],
+            twist: self.twist / (a * b),
+        }
+    }
+}
+
+/// A net read for another, its spans merged ([`coarse`]) or its copies past its cut
+/// ([`unrolled`]): how far it is from that one, and how far its partials are.
+struct Near {
     net: NurbsSurface<3>,
     gap: f64,
-    slopes: [f64; 2],
+    apart: Apart,
 }
 
 /// `net` with its knot spans merged along `u` and then `v`, each within `tolerance`
 /// ([`NurbsSurface::coarsened`]), the gaps added; `None` where none merge.
-fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Merged> {
+fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
     let u = net.coarsened(ParamAxis::U, tolerance);
     let v = u
         .as_ref()
@@ -675,9 +738,12 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Merged> {
         c.as_ref().map_or([0.0; 3], |c| [c.gap, c.slope, c.across])
     };
     let ([a, uu, uv], [b, vv, vu]) = (moved(&u), moved(&v));
-    Some(Merged {
+    Some(Near {
         gap: a + b,
-        slopes: [uu + vu, uv + vv],
+        apart: Apart {
+            slopes: [uu + vu, uv + vv],
+            twist: f64::INFINITY,
+        },
         net: v.or(u)?.shape,
     })
 }
@@ -708,26 +774,32 @@ impl Grid {
     pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let surface = face.surface();
         let (lo, hi) = face_box(face)?;
+        Self::over_box(surface, (lo, hi), spec)
+    }
+
+    /// [`Grid::of`] a face on `surface` whose `uv` box is `[lo, hi]`.
+    fn over_box(surface: &Surface, (lo, hi): (Point2, Point2), spec: &TessSpec) -> Option<Self> {
         // A net is read past its cut as the copies of it there.
         let round = match surface {
             Surface::Nurbs(n) => unrolled(n, lo, hi),
             _ => None,
         };
         let domain = match (&round, surface) {
-            (Some((n, _)), _) => n,
+            (Some(r), _) => &r.net,
             (None, Surface::Nurbs(n)) => n,
             (None, Surface::Procedural(p)) => p.net(),
             _ => return None,
         };
         let (lo, hi) = within(domain, lo, hi)?;
         let (net, delta) = match &round {
-            Some((n, gap)) => (n, *gap),
+            Some(r) => (&r.net, r.gap),
             None => net_of(surface, lo, hi)?,
         };
         let chord = spec.chord().mm();
         if 2.0 * delta >= 0.5 * chord {
             return None;
         }
+        let past = round.as_ref().map(|r| r.apart);
         // Under an angle bound a merged net can fail where the net does not, beside a pole.
         coarse(net, MERGE * chord)
             .and_then(|c| {
@@ -737,24 +809,21 @@ impl Grid {
                     (lo, hi),
                     &c.net,
                     delta + c.gap,
-                    Some(c.slopes),
+                    Some(c.apart.plus(past.unwrap_or(Apart::ZERO))),
                 )
             })
-            .or_else(|| {
-                let slopes = round.as_ref().map(|_| [0.0; 2]);
-                Self::on(surface, spec, (lo, hi), net, delta, slopes)
-            })
+            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, past))
     }
 
     /// [`Grid::of`] on `net`, within `delta` of the surface: the face's own, or one with its
-    /// spans merged or its copies past its cut, whose first partials are within `slopes` of it.
+    /// spans merged or its copies past its cut, whose partials are within `apart` of it.
     fn on(
         surface: &Surface,
         spec: &TessSpec,
         (lo, hi): (Point2, Point2),
         net: &NurbsSurface<3>,
         mut delta: f64,
-        slopes: Option<[f64; 2]>,
+        apart: Option<Apart>,
     ) -> Option<Self> {
         let zone = spec.resolution().zone().mm();
         // Under an angle bound, a NURBS side that is a pole to within the zone is made one.
@@ -767,7 +836,7 @@ impl Grid {
         }
         let read = match snapped {
             Some(n) => Some(Box::new(n)),
-            None => slopes.map(|_| Box::new(net.clone())),
+            None => apart.map(|_| Box::new(net.clone())),
         };
         let net = read.as_deref().unwrap_or(net);
         let chord = spec.chord().mm();
@@ -775,7 +844,6 @@ impl Grid {
             return None;
         }
         let scale = scale(surface, lo, hi)?;
-        let [eu, ev] = slopes.unwrap_or([0.0; 2]);
         let mut grid = Self {
             chord,
             zone,
@@ -792,7 +860,7 @@ impl Grid {
             hi,
             delta,
             read: None,
-            slopes: [eu / scale.0, ev / scale.1],
+            apart: apart.unwrap_or(Apart::ZERO).scaled(scale),
             us: Vec::new(),
             vs: Vec::new(),
             m: Vec::new(),
@@ -887,7 +955,7 @@ impl Grid {
 
     /// [`bend_over`] the box `[lo, hi]` under these rules.
     fn over(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Bend> {
-        let turn = self.angle.map(|_| self.slopes);
+        let turn = self.angle.map(|_| self.apart);
         bend_over(net, lo, hi, self.scale, turn, &self.poles)
     }
 
@@ -1622,6 +1690,7 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::{Curve2, Line2};
+    use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -1689,11 +1758,7 @@ mod tests {
         .unwrap();
         let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
-        let spec = TessSpec::new(
-            scx_num::units::Length::from_mm(0.1),
-            scx_num::units::Resolution::default(),
-        )
-        .unwrap();
+        let spec = TessSpec::new(Length::from_mm(0.1), Resolution::default()).unwrap();
         let grid = Grid {
             chord: 0.1,
             zone: 1e-6,
@@ -1710,7 +1775,7 @@ mod tests {
             hi: Point2::new(1.0, 1.0),
             delta: 0.0,
             read: None,
-            slopes: [0.0; 2],
+            apart: Apart::ZERO,
             us: vec![0.0, 1.0],
             vs: vec![0.0, 0.5, 1.0],
             m: vec![Bend::ZERO; 2],
@@ -1806,5 +1871,62 @@ mod tests {
     fn a_touch_within_the_snap_is_no_crossing() {
         // `0.5 + (t - 0.4)²`: a double root; its pieces near it fall within the snap.
         assert_eq!(found(&dip(0.4, 0.4)).unwrap(), Vec::<f64>::new());
+    }
+
+    /// A net about the z axis, 32 cubic arcs round, its last row across `off` from its first
+    /// but where that is a pole (`top` 0), with its period read back.
+    fn round(off: f64, top: f64) -> Surface {
+        let step = HALF_PI / 8.0;
+        let (q, p) = scx_num::fmath::sin_cos(0.25 * step);
+        let handle = 4.0 / 3.0 * q / p;
+        let mut pts = Vec::new();
+        for i in 0..=96 {
+            // The arc's end nearest the point, and the way its handle points.
+            let (end, way) = ((i + 1) / 3 % 32, [0.0, handle, -handle][i % 3]);
+            let (s, c) = scx_num::fmath::sin_cos(step * end as f64);
+            let (x, y) = (10.0 * (c - way * s), 10.0 * (s + way * c));
+            let d = if i == 96 { off } else { 0.0 };
+            for (w, z) in [(1.0, 0.0), (1.0, 5.0), (top, 10.0)] {
+                pts.push([w * (x + d), w * y, z]);
+            }
+        }
+        let knots = [0.0]
+            .into_iter()
+            .chain((0..=32).flat_map(|k| [f64::from(k); 3]))
+            .chain([32.0]);
+        let net = NurbsSurface::new(
+            KnotVector::new(3, knots.collect()).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(97, 3, pts).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(net.with_stated_period(ParamAxis::U).unwrap()))
+    }
+
+    #[test]
+    fn a_net_past_its_cut_is_charged_what_its_end_rows_are_apart() {
+        let spec = |chord| {
+            TessSpec::new(Length::from_mm(chord), Resolution::default())
+                .unwrap()
+                .with_angle(0.2)
+                .unwrap()
+        };
+        let uv = (Point2::new(28.0, 0.0), Point2::new(36.0, 1.0));
+        // The rows apart by the stated closure: arcs merged, the net's own arcs
+        // (a chord too small to merge at), and beside a pole, where the merged net has no tilt.
+        for (top, chord, merged) in [(1.0, 1.0, true), (1.0, 1e-3, false), (0.0, 1.0, false)] {
+            let off = 5e-8;
+            let g = Grid::over_box(&round(off, top), uv, &spec(chord)).unwrap();
+            let least = [3.0 * off / g.scale.0, off / g.scale.1];
+            for (s, l) in g.apart.slopes.iter().zip(least) {
+                assert!(*s >= l, "{top} {chord}: {s} under {l}");
+            }
+            assert_eq!(g.apart.twist.is_infinite(), merged, "{top} {chord}");
+            assert!(g.m.iter().all(|b| b.tilt > 0.0), "{top} {chord}");
+        }
+        // Equal rows are charged nothing.
+        let g = Grid::over_box(&round(0.0, 0.0), uv, &spec(0.1)).unwrap();
+        assert_eq!(g.apart, Apart::ZERO);
     }
 }
