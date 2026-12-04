@@ -943,6 +943,11 @@ fn blend_clean(
     if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {
         return blend_off(off, opts, 0, cx);
     }
+    // a single open round beside a cylinder whose seam its End may reach: the seam turned
+    // into the widest gap the round's edge leaves first, and put back after (pin #24782)
+    if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {
+        return blend_turned_back(off, &turned, opts, cx);
+    }
     let before = cx.scratch.charged();
     let first = blend_placed(body, asks, opts, cx);
     // a free end with no crossing where its support's split ends, or a contact past the split:
@@ -1003,6 +1008,27 @@ fn blend_off(
     let report = reported(&done.body, work + done.report.work);
     Ok(Blended {
         done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
+}
+
+/// [`blend_off`] of a single open round on its turned body, each turned seam put back
+/// after ([`crate::seam_pieces::seams_back`]).
+fn blend_turned_back(
+    off: crate::seam_pieces::Off,
+    turned: &[scx_brep::seam::Turned],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let Blended { done, made, fills } = blend_off(off, opts, 0, cx)?;
+    let Some((body, back)) = crate::seam_pieces::seams_back(&done.body, turned, cx) else {
+        return Ok(Blended { done, made, fills });
+    };
+    let changes = done.changes.then(back, &body, |o| o);
+    let report = reported(&body, done.report.work);
+    Ok(Blended {
+        done: Done::new(body, changes, report),
         made,
         fills,
     })

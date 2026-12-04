@@ -32,10 +32,14 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::seam::{Hull, Region, SeamRoom, seam_frame, seam_room, seam_room_beside, turn_seam};
+use scx_brep::seam::{
+    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_beside, turn_back, turn_seam,
+};
 use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, FaceId, VertexId};
 use scx_num::fmath;
+use scx_num::units::Length;
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::corner::BlendOptions;
 use crate::plan::BlendAsk;
@@ -192,6 +196,100 @@ pub(crate) fn off_crowded_ends(
         return None;
     }
     mapped(draft, &joins, asks, cx)
+}
+
+/// The turns a single open round takes before it is blended (pin #24782,
+/// `chain_seams::seam_turns_for_open_round`): an End can carry the round's contact past the
+/// boundary that meets its end, so each cylinder beside the round whose seam meets neither
+/// the round's edge nor its ends has its seam turned into the widest gap the round's edge
+/// leaves on it ([`Region::Band`] of that edge), unless the seam already lies in that gap's
+/// middle ([`SeamRoom::Clear`]). The asks are those given: the turn joins nothing on the
+/// chain. `None` for anything but one ask of one open edge, a circle section of a constant
+/// radius and no setback, where no face is turned, or where the draft does not finish.
+pub(crate) fn off_open_round(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Option<(Off, Vec<Turned>)> {
+    let [ask] = asks else { return None };
+    let [e] = ask.edges[..] else { return None };
+    if ask.section != Section::Circle
+        || !matches!(ask.size, crate::Size::Radius(_))
+        || !opts.setbacks.is_empty()
+    {
+        return None;
+    }
+    let edge = body.edge(e)?;
+    let ends = edge.ends();
+    if ends[0] == ends[1] {
+        return None;
+    }
+    let mut faces: Vec<FaceId> = Vec::new();
+    for fin in edge.fins() {
+        if !faces.contains(&fin.face) {
+            faces.push(fin.face);
+        }
+    }
+    let mut draft: Option<Draft> = None;
+    let mut turned: Vec<Turned> = Vec::new();
+    for f in faces {
+        let face = body.face(f)?;
+        if !matches!(face.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        let (mut seamed, mut seam_meets) = (false, false);
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let Some(x) = body.edge(u.edge) else { continue };
+            if !x.fins().all(|fin| fin.face == f) {
+                continue;
+            }
+            seamed = true;
+            seam_meets |= u.edge == e || x.ends().iter().any(|v| ends.contains(v));
+        }
+        if !seamed || seam_meets {
+            continue;
+        }
+        let band = Region::Band {
+            edges: vec![e],
+            margin: Length::ZERO,
+        };
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f, &band) else {
+            continue;
+        };
+        let d = draft.get_or_insert_with(|| body.edit());
+        // a refused turn leaves the draft as it was
+        if let Ok(t) = turn_seam(d, f, &room, cx.doc) {
+            turned.push(t);
+        }
+    }
+    if turned.is_empty() {
+        return None;
+    }
+    let (body, changes) = draft?.finish(cx.doc).ok()?;
+    Some((
+        Off {
+            body,
+            changes,
+            asks: asks.to_vec(),
+        },
+        turned,
+    ))
+}
+
+/// The seams `turned` ([`off_open_round`]) put back on the blended `body`, as the pin's
+/// `chain_seams::seams_back` puts them back: each where [`turn_back`] finds it as the turn
+/// left it (the blend moved none of its edges or vertices, and the input seam crosses no edge
+/// of the face now). A seam whose rim the round's End took a piece of stays turned, as
+/// #24554's does: the pin carries it back across the round's rail, which scx's turn does not.
+/// `None` where none is put back, or the draft does not finish.
+pub(crate) fn seams_back(body: &Brep, turned: &[Turned], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let mut draft = body.edit();
+    let back = turn_back(&mut draft, turned, cx.doc).ok()?;
+    if back.is_empty() {
+        return None;
+    }
+    draft.finish(cx.doc).ok()
 }
 
 /// The faces whose own seam (an edge with the face on both its sides) ends at `v`, in order.
