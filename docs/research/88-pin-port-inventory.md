@@ -12850,7 +12850,7 @@ Builder PF889, branch `pf889`. A wrong solid: the two `24691-chamfer-*-slot-rim-
 - `turned_over_in_turns` takes chamfers of every size, on one path. The pin has a second function for those by sides.
 - A chamfer's first face is carried through the first turn by `carried`. Face ids are kept, and where a face was split, each edge is asked with the piece it bounds. The pin finds the face again by a tag.
 - A refused turn is the answer. The pin, and scx before, then built the edges together, which is the wrong shape here. This holds for equal chamfers too. The turns for crossing Ends (pin #19065) keep their fallback.
-- Two chamfers whose rails cross are never built as a Mixed corner. What the turns don't take, a round or a setback asked in the same call, is refused as `blend_rails_cross`. So nothing reaches the chamfers' Mixed corner (`mixed::corner`, `once_mixed`) any more. Its code is still there, as the rounds' is.
+- Two chamfers whose rails cross are never built as a Mixed corner. What the turns don't take, a round or a setback asked in the same call, is refused as `blend_rails_cross`. So nothing reaches the chamfers' Mixed corner (`mixed::corner`, `once_mixed`) any more. The chamfers' part of it was removed by PF917; the rounds' is kept.
 
 **What moves.** The two rows, from `MISSED` with `owed=MixedCorner` to `truth` with nothing owed. No other row of the fillets or blend_replay counts.
 
@@ -12879,8 +12879,43 @@ The pin's `chamfers_by_sides_turn_over_where_a_rim_runs_into_a_post_foot` is cov
 A refusal does a part of what main did for the same ask (main went on to build the Mixed corner), so none is dearer. That is by reading the code, not measured.
 
 **Left.**
-- PF915: where a post's seam comes down to the cusp (a post whose wall was joined with the slot's end by the Boolean), the first turn is refused, `blend_via_setback` (`Crowded`). What the pin does there was not measured.
+- PF915: where a post's seam comes down to the cusp (a post whose wall was joined with the slot's end by the Boolean), the first turn is refused, `blend_via_setback` (`Crowded`). Measured by PF917 below: the pin is wrong there.
 - PF916: chamfers asked with a round or a setback at such a cusp are refused; they could be built in turns.
+
+## PF917 as built, with PF915 measured (2026-12-04)
+
+Builder PF917, branch `pf917`.
+
+**PF915, the pin on that body.** The slot and post of PF889 with the post's wall in two faces, their seams at the two cusps (four edges at each). Run on the current pin. Its own check passes every body in the table.
+
+| Chamfers | Pin, seams at the cusps | Pin, seam on the far side |
+|---|---|---|
+| all four edges, equal 1 | 16234.139541 (22 faces) | 16230.653924, the truth (16 faces) |
+| all four, 1 and 1 | 16234.139541 | 16230.653924 |
+| all four, 1 and 0.5 | 16258.663748 | 16256.919616 |
+| all four, 0.5 and 1 | 16258.430745 | 16257.218277 |
+| the rims and the end's arc only, equal 1 (the first turn) | 16220.360346 | 16220.360346 |
+| the foot only, equal 1 | 16296.972917 | 16296.972917 |
+
+- The pin is wrong there: `bug:turned-over-chamfers-at-a-seam-built-together`. Its first turn alone is right, so it must be the second it refuses (inferred, not traced). It then builds the edges together, as its source says it does where a turn is refused.
+- scx refuses at the first turn (`Crowded`). The vertex is an End with three other edges: the foot, the seam and the wall's edge below. Nothing more was done on the four edges together.
+- Left, as PF915's remainder: the rims and the arc alone are a parity gap. The pin builds them right, and scx refuses them as above.
+
+**PF917, the chamfers' Mixed corner removed.** Nothing had reached it since PF889.
+- `insert.rs`: `once_mixed`. Its caller calls `once_routed`.
+- `mixed.rs`: `mixed_edges`, `trim`, `inflection`, `MixedEdges::lower` and `upper`, the chamfers' half of `corner`, and the causes `MixedError::Trim` and `NotChamfer`. `round.rs`: `rounds`, which told chamfers from rounds.
+- `mixed_edges` and `MixedEdges` are no longer public. The second is now the rounds' own, inside the crate.
+
+**Kept.** The rounds' path (BL65b, BL65c) with its arm in `once_routed`, `corner`, `finish`, `mixed_vertices`, and `MixedError::InflectionTangentsMiss`, which the rounds give too. `Owed::MixedCorner` still has givers, so it isn't an unused tag: the concave N x N corner (one blend_replay case) and the rounds' `finish`. `scx_make::coons_chamfer` is a public constructor with its own tests in `scx-make`. It has no caller in the workspace now.
+
+**Tests removed on purpose** (`scx-blend/tests/mixed_vertices.rs`, all of the removed code). The corner they describe is the wrong solid for chamfers, and no blend built it.
+- `the_peg_s_chamfered_mixed_corner_has_its_seven_edges_on_their_surfaces`: `mixed_edges`' seven curves join the closed-form vertices, lie on their surfaces, and the conic has its end tangents.
+- `the_chamfered_corner_s_faces_are_coons_patches_on_their_sides`: a Coons patch on the lower and the upper four sides holds each side within the zone.
+- `a_rounded_mixed_corner_s_edges_are_refused_by_name`: `mixed_edges` refuses a round as `mixed_not_chamfer`.
+
+The two tests of `mixed_vertices` stay. `a_refused_turn_is_refused` now also holds the rims and the arc alone to the same refusal, and names its cause.
+
+**No behaviour change.** No count row moves. Sampled: no new site; only line numbers move in the ledger.
 
 ## PF87 as built, part 1: #24728 (2026-12-04)
 

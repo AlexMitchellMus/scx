@@ -22,6 +22,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
+- [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
@@ -177,6 +178,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: right, or refuses (`AngleNotHeld`, `AlongCurved`) where the angle cannot be held along the edge.
 - Evidence: `crates/scx-blend/tests/chamfer_angle.rs`; research 74 §79; research 80, "BL30 as built".
 - Seen: earlier pin. The current source still measures the wedge at the edge's middle (`wedge_at_middle`); not run again.
+
+### `turned-over-chamfers-at-a-seam-built-together`
+
+**A slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.**
+
+- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10). The post's wall is two faces, whose seams come down to the two points where the rims meet the foot. All four top edges are chamfered in one call.
+- Truth: the volume with the seams elsewhere, a closed form but for one numerical integral: 16230.653924441 for equal chamfers of 1. A seam does not change the solid.
+- solidcore: 16234.139541423, 2.1e-4 too big, in a body its own check passes. The same by two distances: 16258.663748 for 1/0.5 and 16258.430745 for 0.5/1, where its own body with the seam on the far side gives 16256.919616 and 16257.218277. With the seam on the far side, equal chamfers are right too. Where a turn is refused, its source builds the convex and the concave chamfer together instead; that this is what happens here is inferred from the result, not traced.
+- scx: refuses (`blend_via_setback`, `Crowded`).
+- Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_refused_turn_is_refused`; research 88, "PF917 as built".
+- Seen: current pin.
 
 ### `near-tangent-boolean-wrong-solid`
 
