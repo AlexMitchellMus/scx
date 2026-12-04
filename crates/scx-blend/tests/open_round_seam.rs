@@ -96,8 +96,10 @@ fn root(b: &Brep) -> EdgeId {
         })
         .map(scx_brep::Edge::id)
         .collect();
-    assert_eq!(on.len(), 1, "{on:?}");
-    on[0]
+    let [edge] = on[..] else {
+        panic!("one root edge, not {on:?}")
+    };
+    edge
 }
 
 fn rounded(b: &Brep, edge: EdgeId, r: f64) -> Result<Brep, String> {
@@ -145,8 +147,10 @@ fn seam_foot(b: &Brep) -> f64 {
             }
         }
     }
-    assert_eq!(feet.len(), 1, "{feet:?}");
-    feet[0]
+    let [foot] = feet[..] else {
+        panic!("one seam foot, not {feet:?}")
+    };
+    foot
 }
 
 #[test]
