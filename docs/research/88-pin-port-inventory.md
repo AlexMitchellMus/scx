@@ -20326,6 +20326,44 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## Forms port slice 2 as built (12-04): parameter lines, rim gaps, cages and pipes
+
+Area port (Forms, PF858, research 92), slice 2. It adds the two NURBS helpers the Forms share, and starts the core crate `scx-forms` with the control cages and the pipes. The cage's pipe primitive turns its sections with the pipe sweep's frame transport, so the two come in together.
+
+**Crate.** `scx-forms` sits in layers.txt after scx-surface and before scx-ssi, outside `[family]`. Its dependencies are scx-num, scx-nurbs and scx-nurbs-surface. Its errors are `FormsError`:
+- `Invalid` is the pin's `InvalidInput`;
+- `TooLarge` is the pin's point, face and storage caps;
+- `Exhausted`;
+- `Surface` and `Nurbs` for spline errors;
+- `Num` for the projection's eigensystem;
+- `Interpolation` for the cubic tensor fit.
+
+**Mapping.**
+- `geom::parameter_line::{invalid, check_knots, split_basis, split_knots, basis_bezier, Surface::coefficients, project, charge, extract} -> scx_nurbs_surface::parameter_line::<same>` (whole, over `NurbsSurface<3>` and `NurbsCurve<3>`, with a `Budget` charged the pin's amounts).
+  - `Surface::domain` and `Surface::point` are replaced by the surface's knot vectors and `point`.
+  - `restrict_row` is replaced by `NurbsCurve::trimmed`.
+- `geom::rim_coincidence::{charge, spans, native_spans, insert_native_knot, split, restrict, choose, difference, distance, qualify, rational_rim_gap, rational_rim_to_native_gap, check_tolerance, prove_gap, Interval::{at, unit, square}} -> scx_nurbs_surface::rim_coincidence::<same>` (whole).
+  - The pin's `Interval::{finite, rounded, add, sub, mul, div}` are replaced by `scx_num::interval::Ivl`'s one-ulp operations.
+  - `invalid` and `missing` are replaced by `RimError` and `None`.
+- `geom::form_cage::*` (24 keys: the primitives, `extrusion::*`, `projection::*`) -> `scx_forms::cage::<same>` (whole).
+  - The projection's eigensystem is `scx_num::matrix`'s Jacobi.
+  - Lattice counts are checked conversions.
+  - The face and layer caps are `TooLarge`.
+- `geom::form_pipe::*` (17 keys, with `junction::*` and `sweep::*`) -> `scx_forms::pipe::<same>` (whole).
+  - `sweep::{transport, frames}` are not `scx_surface::frames`. That one is the exact rotation-minimising frame of lines, arcs and helices; these turn a frame between bisector tangents of a sampled polyline, with a closed-loop twist correction.
+- Ops `form_cage::{extrude, displaced, project, validate, build, radial_box, offset_controls, ruled_strip, checked_controls, checked_path, record_cage}` and ops `form_pipe::{prepare_network, outward_port, sweep, length, trim, sample, clearance, budget, path}`: not needed. They convert record coordinates, and the caps they check are checked again by the kernel functions, which are now the public API.
+- Ops `form_cage::fit_cubic_tensor -> scx_forms::cage::fit_cubic_tensor` (whole): the pin's `4..=65` grid check, then `scx_nurbs_surface::fit::interpolate`, whose averaged knots are the pin's `spline_interpolation::cubic_tensor`'s.
+- Ops `form_pipe::append_junction` is replaced: `pipe::junction::Port` carries `(id, point)` pairs, and `append_geometry` checks the ids against the cage.
+
+**Tests.** All of the pin's tests are ported.
+- parameter_line: 2 from the pin, and 2 new (a rational line across knots stays on the surface; `basis_bezier` of a hat).
+- rim_coincidence: all 4. The IEEE-neighbour test now reads `Ivl::outward_ulp`. The pin's degree-0 case cannot be built with a `KnotVector`.
+- cage: 10 from the pin.
+- `cubic_tensor_reproduces_an_affine_patch_and_keeps_axis_order`, from `spline_interpolation`.
+- pipe: 3 from the pin, and 2 new (open and closed sweeps count their caps and close their frames; a three-way junction reuses each branch rim).
+- Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
 ## blend-feet port slice 12 as built (2026-12-04): the tee of two tubes (PF118's #25586, #23874)
 
 **What.** #25586 in the pin made a foot solve that does not converge count as "no toe at the leg" wherever the face's section is proved not to reach the leg (`FootBlend::decided`, `reach_below`). Slice 1 ported both functions to `scx_weld::foot::size`. Their tests stand on a branch tube united with a main tube, and scx-weld had no such body. This slice ports those tests and the stitch test that uses the same tee. No code changes.
