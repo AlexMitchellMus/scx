@@ -1285,12 +1285,12 @@ fn scaled(c: &Call, s: f64) -> Call {
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
         case: "1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 far",
-        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        cause: "the far copy is refused `NotPlanar` by the setback route at its turn, as main refused it in place; where the crease trim takes such a corner far out, the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to and answers its own error (88 PF837 and PF985 as built)",
         row: "PF839",
     },
     relations::Known {
         case: "1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 far",
-        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        cause: "the far copy is refused `NotPlanar` by the setback route at its turn, as main refused it in place; where the crease trim takes such a corner far out, the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to and answers its own error (88 PF837 and PF985 as built)",
         row: "PF839",
     },
     relations::Known {

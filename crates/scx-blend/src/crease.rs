@@ -378,9 +378,6 @@ enum Entry {
 /// The rounds and their regions, every check passed: what [`take`] takes away.
 struct Ready {
     overflow: Overflow,
-    /// A corner of unequal walls whose gap is filled (row `PF837`): its refusal where a
-    /// Boolean does not finish.
-    uneven_at: Option<VertexId>,
     rounds: Vec<Round>,
     regions: Vec<(Brep, FaceId)>,
     /// The end faces each region runs on through, by round.
@@ -631,6 +628,12 @@ fn prepare(
                     Err(why) => return Err(refuse(why)),
                 }
             };
+            // a corner of unequal walls on a rail leaving past its planar end face: the rail
+            // runs out at the end face (row BL23), as the pin runs it out there before its
+            // corner fills the gap, so the gap is not filled here (row PF985)
+            if beyond && let Some(g) = cut.gap {
+                return Err(refuse(RollWhy::NotMirror { vertex: g.vertex }));
+            }
             // a run-on past the end face: every edge at the vertex convex, so the body
             // lies behind the end face there
             if cut.past.is_some() && (beyond || !convex_edges_at(body, v, r, budget, cx)?) {
@@ -649,14 +652,6 @@ fn prepare(
     {
         return Err(refuse(RollWhy::Interacts { chain }));
     }
-    // a corner of unequal walls whose gap is filled ([`uneven`], row `PF837`): where a region or
-    // its Boolean does not finish, the corner answers the refusal it had before (`NotMirror`),
-    // so the routes that took that refusal still do
-    let uneven_at = ends_of
-        .iter()
-        .flatten()
-        .flatten()
-        .find_map(|c| c.gap.map(|g| g.vertex));
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
     // the end faces each region runs on through, by round
@@ -681,9 +676,6 @@ fn prepare(
             .find_map(|(v, c)| c.and_then(|c| c.past).map(|_| v));
         let made = match (made, ran_on) {
             (Ok(Ok(w)), _) => w,
-            (Ok(Err(_)) | Err(_), _) if let Some(vertex) = uneven_at => {
-                return Err(refuse(RollWhy::NotMirror { vertex }));
-            }
             (Ok(Err(_)) | Err(_), Some(v)) => return Err(refuse(RollWhy::Cap { vertex: v })),
             (Ok(Err(why)), None) => return Err(refuse(why)),
             (Err(cause), None) => {
@@ -706,7 +698,6 @@ fn prepare(
     }
     Ok(Ready {
         overflow,
-        uneven_at,
         rounds,
         regions,
         cuts_of,
@@ -727,7 +718,6 @@ fn take(
 ) -> Result<Creased, InsertError> {
     let Ready {
         overflow,
-        uneven_at,
         rounds,
         regions,
         cuts_of,
@@ -778,12 +768,6 @@ fn take(
                 return Err(refuse(RollWhy::Cap {
                     vertex: ran_on.unwrap_or(r.ends[0]),
                 }));
-            }
-            Err(e)
-                if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::Defect)
-                    && let Some(vertex) = uneven_at =>
-            {
-                return Err(refuse(RollWhy::NotMirror { vertex }));
             }
             Err(e) => {
                 return Err(InsertError::Crease {
