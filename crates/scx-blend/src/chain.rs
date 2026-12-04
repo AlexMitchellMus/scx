@@ -53,6 +53,10 @@ impl Link {
 pub struct Chain {
     links: Vec<Link>,
     closed: bool,
+    /// The joints that run on by [`TANGENCY_TOL`] but turn past rounding: there the two
+    /// links' sections square to their own edges hold different balls, and the trace joins
+    /// them in one section, the pin's Join ([`Chain::turns_at`]).
+    turned: Vec<VertexId>,
 }
 
 impl Chain {
@@ -68,14 +72,14 @@ impl Chain {
         Self::rolled(body, edges, None)
     }
 
-    /// [`Chain::new`] for a blend of size `size`: a joint may also turn by what its edges'
-    /// recorded accuracy leaves open ([`Turns`]).
+    /// [`Chain::new`] for a blend of size `size`: a joint may also turn by less than the
+    /// pin's tangency tolerance ([`Turns`]).
     pub(crate) fn rolled(
         body: &Brep,
         edges: &[EdgeId],
         size: Option<Length>,
     ) -> Result<Self, TraceError> {
-        let turns = Turns::of(body, size);
+        let turns = Turns::of(size);
         let Some(&first) = edges.first() else {
             return Err(TraceError::EmptyChain);
         };
@@ -108,6 +112,7 @@ impl Chain {
             edge: first,
             forward,
         }];
+        let mut turned = Vec::new();
         let mut exit = if forward { e0 } else { s0 };
         let entry = if forward { s0 } else { e0 };
         for &e in edges.iter().skip(1) {
@@ -121,7 +126,9 @@ impl Chain {
             };
             let prev = links.last().copied().unwrap_or(Link { edge: e, forward });
             let next = Link { edge: e, forward };
-            smooth_join(body, prev, next, exit, turns)?;
+            if smooth_join(body, prev, next, exit, turns)? {
+                turned.push(exit);
+            }
             links.push(next);
             exit = if forward { t } else { s };
         }
@@ -132,9 +139,15 @@ impl Chain {
                 forward,
             });
             let head = links.first().copied().unwrap_or(last);
-            smooth_join(body, last, head, exit, turns)?;
+            if smooth_join(body, last, head, exit, turns)? {
+                turned.push(exit);
+            }
         }
-        Ok(Self { links, closed })
+        Ok(Self {
+            links,
+            closed,
+            turned,
+        })
     }
 
     /// The links, in order.
@@ -147,6 +160,12 @@ impl Chain {
     #[must_use]
     pub const fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// Whether the chain's joint at `v` turns past rounding, within [`TANGENCY_TOL`]: its
+    /// links are traced to one section there (the pin's Join).
+    pub(crate) fn turns_at(&self, v: VertexId) -> bool {
+        self.turned.contains(&v)
     }
 }
 
@@ -174,49 +193,46 @@ pub(crate) fn accuracy(body: &Brep, edge: scx_brep::Edge<'_>) -> f64 {
 struct Tangent {
     unit: Vec3,
     rounding: f64,
-    /// How far (a sine) the direction may stand from the true edge's by `recorded` in each
-    /// stored point; 0 for an analytic curve.
-    loose: f64,
-    /// The accuracy the edge records, or the zone where it records none ([`accuracy`]); 0
-    /// where it is no edge.
-    recorded: f64,
 }
 
+/// The angle (radians) under which two blended edges' end tangents continue each other: the
+/// pin's tangency tolerance, the fillet solvers' `tan_tol_deg`, 10 degrees where the caller
+/// gives none (solidcore `fillet_executive/p2.rs`, the `SmFilletExecutive` parameters'
+/// default), which its corner classification passes to `sm_TestG1Continuity`
+/// (`fillet_corner/p3.rs` `create`, `blend_corner::classify`). scx's blend options carry none
+/// of the pin's tolerances, so this is the pin's default, fixed.
+const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
+
 /// How much two blended edges' tangents may turn at their joint and the edges still run on into
-/// each other.
+/// each other: the pin's `sm_TestG1Continuity` (solidcore `fillet_corner/g1.rs`
+/// `test_g1_continuity`), the angle between the end tangents under [`TANGENCY_TOL`], whatever
+/// the blend's size or the edges' records. Without a blend only a joint parallel to rounding
+/// runs on.
 ///
-/// An imported or fitted edge is the true one only within its recorded accuracy, and so is its
-/// end tangent: 23831's cove edge, good to 2e-5 mm, meets the line it is tangent to at 6e-8 rad.
-/// The pin takes a joint of up to 10 degrees (`sm_TestG1Continuity`). Here it runs on where the
-/// turn is within what the two records leave open, and the blend's sections on either side of
-/// the joint, `size` times the turn apart at most, are one within the two edges' recorded
-/// accuracies (no nearer than the approximation tolerance), which is as well as the edges place
-/// them anyway.
+/// Unlike the pin's test, which folds the angle into `[0, pi / 2]`, a joint where the next edge
+/// turns back does not run on: a chain runs one way.
 #[derive(Debug, Clone, Copy)]
 struct Turns {
-    /// The blend's size; 0 where none is given, and then no turn runs on.
-    size: f64,
-    /// The approximation tolerance.
-    approx: f64,
+    /// Whether a blend is asked: only then does a turn within [`TANGENCY_TOL`] run on.
+    blended: bool,
 }
 
 impl Turns {
-    fn of(body: &Brep, size: Option<Length>) -> Self {
+    const fn of(size: Option<Length>) -> Self {
         Self {
-            size: size.map_or(0.0, Length::mm),
-            approx: body.resolution().approx().mm(),
+            blended: size.is_some(),
         }
     }
 
-    /// Whether `a` and `b`, along the chain, run on into each other.
-    fn run_on(self, a: Tangent, b: Tangent) -> bool {
-        let turn = a.unit.cross(b.unit).length();
-        let apart = self.size * turn;
-        a.unit.dot(b.unit) > 0.0
-            && (a.parallel(b)
-                || (self.size > 0.0
-                    && turn <= a.loose + b.loose
-                    && apart <= self.approx.max(a.recorded + b.recorded)))
+    /// How `b` runs on from `a`: `Some(false)` parallel to rounding, `Some(true)` turned within
+    /// [`TANGENCY_TOL`], `None` where it does not run on.
+    fn joint(self, a: Tangent, b: Tangent) -> Option<bool> {
+        let (sin, cos) = (a.unit.cross(b.unit).length(), a.unit.dot(b.unit));
+        if cos > 0.0 && a.parallel(b) {
+            Some(false)
+        } else {
+            (cos > 0.0 && self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL).then_some(true)
+        }
     }
 }
 
@@ -231,7 +247,6 @@ impl Tangent {
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, TraceError> {
     let (curve, [a, b]) = curve_of(body, link.edge)?;
-    let recorded = body.edge(link.edge).map_or(0.0, |e| accuracy(body, e));
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -239,28 +254,20 @@ fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, Trac
     } else {
         (a, Approach::Above)
     };
-    Ok(tangent_at(curve, t, side, link.forward, recorded))
+    Ok(tangent_at(curve, t, side, link.forward))
 }
 
-/// The unit tangent of `curve`, good to `recorded`, at `t` from `side`, reversed unless
-/// `forward`.
-fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool, recorded: f64) -> Tangent {
+/// The unit tangent of `curve` at `t` from `side`, reversed unless `forward`.
+fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool) -> Tangent {
     let d = curve.jet::<1>(t, side).d[0];
     let speed = d.length();
     let d = if forward { d } else { -d };
     let (size, by) = direction_swing(curve, t, side, speed);
     let or_unread = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
     let rounding = or_unread(gamma(32) * size * by);
-    let loose = if recorded > 0.0 && by.is_finite() {
-        recorded * by
-    } else {
-        0.0
-    };
     Tangent {
         unit: d / speed,
         rounding,
-        loose,
-        recorded,
     }
 }
 
@@ -320,25 +327,38 @@ fn direction_swing(curve: &Curve, t: f64, side: Approach, speed: f64) -> (f64, f
     (size, sensitivity / speed)
 }
 
-/// Whether `next` runs on from `prev` at their joint, by `turns` or as a fitted edge's faces
-/// say ([`fitted_joint`]).
-fn continues(body: &Brep, prev: Link, next: Link, turns: Turns) -> Result<bool, TraceError> {
-    Ok(joint(body, prev, next, turns)?.is_some())
+/// How a chain runs on over a joint ([`joint`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Joint {
+    /// The curves run on, parallel to rounding.
+    Straight,
+    /// Only a fitted edge's faces say they run on ([`fitted_joint`], row PF840).
+    Fitted,
+    /// A blended chain turns there within the pin's tangency tolerance ([`Turns`]): the two
+    /// runs join at one section (row PF979).
+    Turned,
 }
 
-/// How `next` runs on from `prev` at their joint: `Some(false)` where the curves do, by
-/// `turns`, `Some(true)` where only a fitted edge's faces say it does ([`fitted_joint`]),
-/// `None` where it turns.
-fn joint(body: &Brep, prev: Link, next: Link, turns: Turns) -> Result<Option<bool>, TraceError> {
+/// How `next` runs on from `prev` at their joint: parallel, then as a fitted edge's faces
+/// say, then, blended, turned within [`TANGENCY_TOL`]; `None` where it does not run on.
+fn continues(
+    body: &Brep,
+    prev: Link,
+    next: Link,
+    turns: Turns,
+) -> Result<Option<Joint>, TraceError> {
     let a = chain_tangent(body, prev, true)?;
     let b = chain_tangent(body, next, false)?;
     if a.unit.dot(b.unit) <= 0.0 {
         return Ok(None);
     }
-    if turns.run_on(a, b) {
-        return Ok(Some(false));
+    if a.parallel(b) {
+        return Ok(Some(Joint::Straight));
     }
-    Ok(fitted_joint(body, prev, next, [a.unit, b.unit]).map(|_| true))
+    if fitted_joint(body, prev, next, [a.unit, b.unit]).is_some() {
+        return Ok(Some(Joint::Fitted));
+    }
+    Ok((turns.joint(a, b) == Some(true)).then_some(Joint::Turned))
 }
 
 /// The chain's unit direction at the joint of `prev` and `next` where a fitted edge hides
@@ -371,9 +391,12 @@ fn fitted_joint(body: &Brep, prev: Link, next: Link, read: [Vec3; 2]) -> Option<
 
 /// The unit direction (either sense) `e`'s two faces cross in at its end (its last
 /// parameter `at_end`, else its first); `None` where they meet there within
-/// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a face
-/// is a net: a fitted face's normal is only as good as its own fit, so it says no more than
-/// the fitted edge does.
+/// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a
+/// face has no normal there. A net face is read as an analytic one: the edge is where the
+/// body's faces cross, whatever their kind, so their normals give its direction as the body
+/// has it. A net's own fit is the face's, and the joint is held to [`ROUNDING`] all the same,
+/// so a corner stays a corner unless the net's normal turns by the corner's own angle to the
+/// bit (row PF840, the concave round first).
 fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
     let (curve, [a, b]) = curve_of(body, e).ok()?;
     let Curve::Nurbs(c) = curve else { return None };
@@ -385,9 +408,6 @@ fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
     let (f, g) = (fins.next()?.face, fins.next()?.face);
     let normal = |f: FaceId| {
         let s = body.face(f)?.surface();
-        if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
-            return None;
-        }
         let at = s
             .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
             .ok()?
@@ -482,18 +502,17 @@ pub(crate) fn turned_spine(
     Ok(Some(Curve::Nurbs(Arc::new(c))))
 }
 
+/// Whether the joint at `vertex` turns ([`Joint::Turned`]), where it runs on; else
+/// [`TraceError::NotSmooth`].
 fn smooth_join(
     body: &Brep,
     prev: Link,
     next: Link,
     vertex: VertexId,
     turns: Turns,
-) -> Result<(), TraceError> {
-    if continues(body, prev, next, turns)? {
-        Ok(())
-    } else {
-        Err(TraceError::NotSmooth { vertex })
-    }
+) -> Result<bool, TraceError> {
+    let j = continues(body, prev, next, turns)?.ok_or(TraceError::NotSmooth { vertex })?;
+    Ok(j == Joint::Turned)
 }
 
 /// Whether edge `b` runs on from edge `a` at their shared vertex `v` without turning, by
@@ -521,7 +540,7 @@ pub(crate) fn rolls_on(
         edge: b,
         forward: eb.start().id() == v,
     };
-    continues(body, prev, next, Turns::of(body, size))
+    Ok(continues(body, prev, next, Turns::of(size))?.is_some())
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
@@ -1027,8 +1046,8 @@ mod tests {
     /// The loop's closing tangents: the end's and the start's, along the loop.
     fn closing(curve: &Curve) -> (Tangent, Tangent) {
         (
-            tangent_at(curve, 4.0, Approach::Below, true, 0.0),
-            tangent_at(curve, 0.0, Approach::Above, true, 0.0),
+            tangent_at(curve, 4.0, Approach::Below, true),
+            tangent_at(curve, 0.0, Approach::Above, true),
         )
     }
 
@@ -1055,16 +1074,52 @@ mod tests {
         }
     }
 
+    /// Two tangents in the xy plane, `deg` degrees apart.
+    fn apart(deg: f64) -> (Tangent, Tangent) {
+        let t = deg.to_radians();
+        let at = |unit| Tangent {
+            unit,
+            rounding: 0.0,
+        };
+        (
+            at(Vec3::new(1.0, 0.0, 0.0)),
+            at(Vec3::new(fmath::cos(t), fmath::sin(t), 0.0)),
+        )
+    }
+
+    /// The pin's `sm_TestG1Continuity` at its default tolerance: a blended joint runs on under
+    /// 10 degrees, whatever the size, and not at or over it, nor where the next edge turns back.
+    /// With no blend only a parallel joint runs on.
+    #[test]
+    fn a_blended_joint_runs_on_under_the_pin_s_ten_degrees() {
+        let blended = Turns::of(Some(Length::from_mm(2.0)));
+        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999] {
+            let (a, b) = apart(deg);
+            assert!(blended.joint(a, b).is_some(), "{deg}");
+        }
+        for deg in [10.0001, 10.01, 45.0, 170.0, 180.0] {
+            let (a, b) = apart(deg);
+            assert!(blended.joint(a, b).is_none(), "{deg}");
+        }
+        let bare = Turns::of(None);
+        let (a, b) = apart(0.0);
+        assert_eq!(bare.joint(a, b), Some(false));
+        assert_eq!(blended.joint(a, b), Some(false));
+        let (a, b) = apart(1.0);
+        assert_eq!(blended.joint(a, b), Some(true));
+        for deg in [1e-6, 4.4e-2, 9.0] {
+            let (a, b) = apart(deg);
+            assert!(bare.joint(a, b).is_none(), "{deg}");
+        }
+    }
+
     #[test]
     fn an_analytic_curves_direction_carries_no_rounding_of_its_place() {
         let c = Curve::Line(
             scx_curve::Line::new(Point3::new(1.0e6, -1.0e6, 1.0e6), Vec3::new(1.0, 2.0, 3.0))
                 .unwrap(),
         );
-        assert_eq!(
-            tangent_at(&c, 0.0, Approach::Above, true, 0.0).rounding,
-            0.0
-        );
+        assert_eq!(tangent_at(&c, 0.0, Approach::Above, true).rounding, 0.0);
     }
 
     /// How far the fitted edge's end stands from its faces' direction there, as a pin's
@@ -1246,10 +1301,11 @@ mod tests {
         assert!(kept(&corner, arc, beside));
     }
 
-    /// A fitted face says no more than the fitted edge does: with the top stored as a net,
-    /// the plane itself, the same joint is not read.
+    /// A net face is read as the face it is: with the top stored as a net that is the plane
+    /// itself the joint runs on as before, and with the net turned by 2e-9 rad about the
+    /// joint's normal to the line it is a corner.
     #[test]
-    fn a_net_s_normal_makes_no_smooth_joint() {
+    fn a_net_s_normal_reads_the_joint_as_the_net_has_it() {
         let (body, line, arc, v) = fitted_bar(0.0);
         assert_eq!(runs_on(&body, line, arc, v), Ok(true));
         // the arc's faces are the cylinder and the top
@@ -1257,26 +1313,37 @@ mod tests {
             .edge(arc)
             .unwrap()
             .fins()
-            .map(|f| (f.face, body.face(f.face).unwrap().surface()))
+            .map(|f| (f.face, body.face(f.face).unwrap().surface().clone()))
             .find(|(_, s)| matches!(s, Surface::Plane(_)))
             .unwrap();
-        let at = |u: f64, v: f64| plane.point(Point2::new(u, v)).to_array();
-        let knots = || KnotVector::new(1, vec![-50.0, -50.0, 50.0, 50.0]).unwrap();
-        let points = vec![
-            at(-50.0, -50.0),
-            at(-50.0, 50.0),
-            at(50.0, -50.0),
-            at(50.0, 50.0),
-        ];
-        let net = Net::new(2, 2, points).unwrap();
-        let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
-        let mut draft = body.into_draft();
-        draft.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
-        let body = draft
-            .finish(&scx_brep::Document::default())
-            .map_err(|u| u.cause)
-            .unwrap()
-            .0;
-        assert_eq!(runs_on(&body, line, arc, v), Ok(false));
+        let up = plane.normal(Point2::new(0.0, 0.0), ABOVE).unwrap().as_vec();
+        let with_top = |tilt: f64| {
+            // the plane turned by `tilt` about the line through the joint along y
+            let at = |u: f64, v: f64| {
+                let p = plane.point(Point2::new(u, v));
+                (p + up * (tilt * p.x)).to_array()
+            };
+            let knots = || KnotVector::new(1, vec![-50.0, -50.0, 50.0, 50.0]).unwrap();
+            let points = vec![
+                at(-50.0, -50.0),
+                at(-50.0, 50.0),
+                at(50.0, -50.0),
+                at(50.0, 50.0),
+            ];
+            let net = Net::new(2, 2, points).unwrap();
+            let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+            let mut draft = body.clone().into_draft();
+            draft.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
+            draft
+                .finish(&scx_brep::Document::default())
+                .map_err(|u| u.cause)
+                .unwrap()
+                .0
+        };
+        assert_eq!(runs_on(&with_top(0.0), line, arc, v), Ok(true));
+        // the far end, 20 from the joint, moves 20 times the tilt: within the edges' fit
+        for tilt in [2.0e-9, -2.0e-9, 1.0e-7] {
+            assert_eq!(runs_on(&with_top(tilt), line, arc, v), Ok(false), "{tilt}");
+        }
     }
 }
