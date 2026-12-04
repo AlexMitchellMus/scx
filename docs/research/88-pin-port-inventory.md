@@ -21908,3 +21908,14 @@ This slice ports the last kind of the pin's curve property analysis, `TangentToC
   No tests were removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## curve port slice 11 as built
+
+The nearest and the farthest points of two curves (row `PT410`, the one answer of the pin's `Curve::global_curve_solve` for `Minimize`, `Maximize`, `ProjectedMinimize` and `ProjectedMaximize` with `SolutionRequested::Single`): `scx_curve::pair::Curve::pair_extreme(over, other, other_over, PairGoal, Seen, tol, budget, stop) -> Result<PairAnswer, PropertyError>`.
+
+- The pin's route is its global solver over the two curves' caches with a Newton solve per pair of leaves. Here the same branch and bound runs over pairs of parameter ranges, each inside one piece of its curve, with the distance over each pair enclosed: the box of the points, met with the second-order form `f(m) + ∇f(m)·Δ + ΔᵀH(box)Δ/2` of `f = |W|²`. Near an extreme inside the ranges the gradient vanishes, so the bound closes as the square of the widths. The box alone closes as the width, so it would need about 10⁹ pairs at 1e-9.
+- The ranges' corners are evaluated first. A pair that cannot beat the best answer by more than `tol` is dropped, and the most promising pair is halved, on the curve whose points spread wider. The search ends when nothing left can beat the best by more than `tol`. The answer's distance is then within `tol` of the extreme, proved, and no Newton step is needed.
+- `Seen::Along(UnitVec3)` is the projected distance. The pin's `opt_vectors[0]` scales it by `|n|²`; a unit view is taken here.
+- Cost: halvings per solve at tol 1e-9 on the nine truth cases are 0 to 260.
+- Mapping-only decisions: `is_segment_line` is `Curve::line_within` (control-point hull, not samples). `approx_circ_arc` is `fit_within`, as its body `approx_circ_arc_with_crv_data` already is.
+- Left of `global_curve_solve`: `All` (every local extreme), `Normalize` (common normals, `FindCcNormalEnfo`), `AtDistance`, the directed, signed, rayfire, projected-tangency and signed-angle operations, and the intersections (`Curve::meetings`, PF694).
