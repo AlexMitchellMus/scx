@@ -1528,7 +1528,7 @@ impl Found {
                 let Some((curve, pcurves, dev)) = refit(
                     &b.curve,
                     &b.pcurves,
-                    b.contact,
+                    b.contact(),
                     surfaces,
                     tol.mm(),
                     budget,

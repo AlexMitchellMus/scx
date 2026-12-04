@@ -276,7 +276,7 @@ fn a_torus_touches_a_cylinder_along_their_common_rim() {
             let out = scx_ssi::general::refit(
                 &b.curve,
                 &b.pcurves,
-                b.contact,
+                b.contact(),
                 [f.1.0, f.2.0],
                 TOL,
                 &mut Budget::new(2_000_000),
@@ -327,7 +327,7 @@ fn a_contact_line_is_refitted() {
                 let out = scx_ssi::general::refit(
                     &b.curve,
                     &b.pcurves,
-                    b.contact,
+                    b.contact(),
                     [f.1.0, f.2.0],
                     TOL,
                     &mut Budget::new(2_000_000),

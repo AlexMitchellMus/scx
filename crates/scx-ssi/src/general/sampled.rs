@@ -188,7 +188,7 @@ fn ends_at(
 /// `tol` (beside a pole, where a surface's chart is singular and the uv steps do not
 /// contract): there the pin's step fails too, and the branch stays refused. On a branch proved
 /// a tangency ([`Contact::Tangent`]) the point is first solved as the surfaces' contact
-/// ([`touching`]), and as a crossing only where that has no root. Where the
+/// ([`touching`]), marked `tangent`, and as a crossing only where that has no root. Where the
 /// surfaces touch at the point (their normals parallel, [`SAMPLED_PARALLEL`]: a tangent
 /// node, where two branches cross) `n_A x n_B` has no direction, and beside one it is
 /// rounding that turns off the branch by more than the pin's span turn
@@ -280,7 +280,9 @@ fn onto(
         .flatten()
         .map(Vec3::from)
         .filter(|c| c.dot(toward).abs() >= scx_num::fmath::cos(PIN_SPAN_TURN));
-    let tangent = normals.is_none();
+    // A point of the contact solve is no crossing, whatever the normals' angle: its gap is
+    // computed, not proved, and it owes the contact's proof.
+    let tangent = touch.is_some() || normals.is_none();
     let along = if let Some(c) = normals {
         c
     } else if let Some(c) = touch
@@ -355,15 +357,14 @@ fn touching(
     let mut frame: Option<(Vec3, f64)> = None;
     for _ in 0..ONTO_STEPS {
         let [a, b] = [turn(surfaces[0], uv[0])?, turn(surfaces[1], uv[1])?];
-        let (e, same) = match frame {
-            Some(f) => f,
-            None => {
-                let f = (
-                    Vec3::from(a.n.cross(n).normalized()?),
-                    if a.n.dot(b.n) < 0.0 { -1.0 } else { 1.0 },
-                );
-                *frame.insert(f)
-            }
+        let (e, same) = if let Some(f) = frame {
+            f
+        } else {
+            let f = (
+                Vec3::from(a.n.cross(n).normalized()?),
+                if a.n.dot(b.n) < 0.0 { -1.0 } else { 1.0 },
+            );
+            *frame.insert(f)
         };
         let (d, m) = (a.p - b.p, a.p + (b.p - a.p) * 0.5);
         let plane = (m - x0).dot(n);
