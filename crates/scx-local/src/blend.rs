@@ -32,7 +32,7 @@
 //! *closed* when no round in it has an end (a ring, a loop of turns). A ring needs no class of
 //! its own (the pin's `RingFilletRemoval`).
 //!
-//! **Three routes, strongest first (research 80 `BL19`).** A face is read:
+//! **Four routes, strongest first (research 80 `BL19`).** A face is read:
 //!
 //! 1. by its *stored definition* ([`Identified::Stored`]): a procedural face carrying a
 //!    [`Definition::Blend`] is a round ([`RoundKind::Blend`]) when its net is certified
