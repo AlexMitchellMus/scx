@@ -68,6 +68,7 @@ use scx_surface::{
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, Raise, ShellRole, SolidOrSheet, Uncertainty};
+mod extend;
 mod seam;
 
 type Result<T> = core::result::Result<T, BuildError>;
@@ -644,18 +645,20 @@ impl<'a> Assembler<'a> {
             .iter()
             .map(|e| (e.entity, e.id, e.curve.clone(), e.interval, e.owed))
             .collect();
-        for (entity, id, curve, interval, owed) in edges {
-            let mut worst: Option<f64> = None;
+        // Each edge's gap past the zone against each face that uses it.
+        let mut found: Vec<Vec<(usize, Option<f64>)>> = Vec::with_capacity(edges.len());
+        for (entity, id, curve, interval, _) in &edges {
+            let mut per = Vec::new();
             let surfaces = on
-                .get(&id)
+                .get(id)
                 .into_iter()
                 .flatten()
                 .filter_map(|&fi| self.faces.get(fi).map(|f| (fi, &f.surface)));
             for (fi, s) in surfaces {
                 // The last search's proof: the closest bound found.
                 let mut proved = None;
-                let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aim| {
-                    let (b, p) = OnSurface::prove(id, &curve, &interval, s, aim, budget, stop)?;
+                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
+                    let (b, p) = OnSurface::prove(*id, curve, interval, s, aim, budget, stop)?;
                     if p.is_some() {
                         proved = p;
                     }
@@ -664,11 +667,49 @@ impl<'a> Assembler<'a> {
                 if let Some(p) = proved {
                     self.near.entry(fi).or_default().push(p);
                 }
-                worst = match (worst, g) {
-                    (Some(w), Some(g)) => Some(w.max(g)),
-                    (w, g) => w.or(g),
-                };
+                per.push((fi, g));
             }
+            found.push(per);
+        }
+        // A spline face whose edges run off past its knot range: its patch continued to them
+        // where that puts them on it ([`extend`]).
+        let mut off: BTreeMap<usize, Vec<extend::Off>> = BTreeMap::new();
+        for ((entity, id, curve, interval, _), per) in edges.iter().zip(&found) {
+            for &(fi, g) in per {
+                if g.is_some()
+                    && matches!(
+                        self.faces.get(fi).map(|f| &f.surface),
+                        Some(Surface::Nurbs(_))
+                    )
+                {
+                    off.entry(fi)
+                        .or_default()
+                        .push((*entity, *id, curve.clone(), *interval));
+                }
+            }
+        }
+        for (fi, list) in off {
+            if let Some(s) = self.continued_patch(fi, &list, budget, stop)? {
+                if let Some(f) = self.faces.get_mut(fi) {
+                    f.surface = s;
+                }
+                self.notes.push(Note::PatchContinued {
+                    face: self.faces.get(fi).map_or(0, |f| f.entity),
+                });
+                for ((_, id, ..), per) in edges.iter().zip(found.iter_mut()) {
+                    if list.iter().any(|o| o.1 == *id) {
+                        for slot in per.iter_mut().filter(|x| x.0 == fi) {
+                            slot.1 = None;
+                        }
+                    }
+                }
+            }
+        }
+        for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
+            let worst = per
+                .iter()
+                .filter_map(|x| x.1)
+                .fold(None, |w: Option<f64>, g| Some(w.map_or(g, |w| w.max(g))));
             let mut rec = worst.and_then(|g| {
                 self.record(
                     entity,
