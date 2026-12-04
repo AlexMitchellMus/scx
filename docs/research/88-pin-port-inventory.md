@@ -12224,7 +12224,7 @@ The last two cost more than main because the heal now builds and the blend then 
 | three across the top's rail | 72.0, refused | 72.0, refused | built |
 | one out through the side | 73.2, refused | 73.2, refused | refused |
 
-**Checks**, both rows. fmt; clippy `-D warnings`; `cargo xtask lint`; `pin-ledger --check`; nextest on scx-check, scx-blend, scx-offset and scx-local (1162 passed, 36 skipped); `t_offset_replay`, `t_local`, `t_defeature_replay`, `t_blend_replay`, `t_fillets` (one row moved, above). Against main without the two rows, the five groups cost between -0.07% and +0.10%, and the tests both have in the touched crates' binaries at most +0.17%, but for `draft_rounded_rim` (+3.9%, the one test above) and `seam_band` (+1.0%: four tests that round an opening beside a seam, +1.2% to +1.7% each, as `swallowed` places a loop among fitted pcurves). One test, `law::rounds_that_all_run_to_zero_at_a_vertex_meet_there`, fails with main merged in, from main's PF728b (a degenerate triangle).
+**Checks**, both rows. fmt; clippy `-D warnings`; `cargo xtask lint`; `pin-ledger --check`; nextest on scx-check, scx-blend, scx-offset and scx-local (1162 passed, 36 skipped); `t_offset_replay`, `t_local`, `t_defeature_replay`, `t_blend_replay`, `t_fillets` (one row moved, above). Against main without the two rows, the five groups cost between -0.07% and +0.10%, and the tests both have in the touched crates' binaries at most +0.17%, but for `draft_rounded_rim` (+3.9%, the one test above) and `seam_band` (+1.0%: four tests that round an opening beside a seam, +1.2% to +1.7% each, as `swallowed` places a loop among fitted pcurves).
 
 Sampled: none added. Solidcore bugs: `bug:drafted-cylinder-loses-radial-hole`, the 3 degree case added.
 
