@@ -90,8 +90,8 @@
 199-fillet-uses-up-end-face#3 built truth pin=built -
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built sampled pin=built owed=RibTangentEnd
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
-20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 unsupported - pin=built BL7n: geom_rib_trace
-20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 unsupported - pin=built BL7n: geom_rib_trace
+20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 built truth pin=built -
+20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 built truth pin=built -
 219-pattern-of-filleted-pockets#3 built truth pin=built -
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2 refused truth pin=refused plan_into_the_part fits 0.1940107
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2 refused truth pin=refused plan_into_the_part fits 0.2076210
@@ -102,7 +102,7 @@
 22186-inside-round-in-a-hexagonal-socket#0 built truth pin=built -
 22186-seven-inside-edges-at-a-pocket-opening#0 built truth pin=built -
 22821-chamfer-concave-edge-ends-on-split-cove#2 built truth pin=built -
-22821-round-concave-edge-ends-on-split-cove#2 built sampled pin=built owed=RibTrace
+22821-round-concave-edge-ends-on-split-cove#2 built truth pin=built -
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
 23831-chamfer-chain-folds-onto-a-step-over-a-cove#6 built - pin=built -
@@ -205,7 +205,7 @@
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built - pin=built -
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
@@ -217,7 +217,7 @@ cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 built truth pin=built -
 cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth pin=built -
 cov-fillet-exact-sphere-plane-rim-r2#3 built truth pin=built -
 cov-fillet-g2-corner-beside-a-cylinder#3 setback - pin=unsupported Section
-cov-fillet-g2-mixed-corner#0 unsupported - pin=built plan_trace trace_procedural (the face or its boundary is procedural: no enclosure certifies a crossing with it)
+cov-fillet-g2-mixed-corner#0 built - pin=built -
 cov-fillet-g2-oblique-three-edge-corner#3 built MISSED pin=built owed=RibTrace
 cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 built truth pin=built -
 cov-fillet-section-chamfer-box-edge-3#3 built truth pin=built -
@@ -335,7 +335,7 @@ report-peg-front-round-then-concave-round-r2#3 unsupported - pin=built BL10: ble
 report-peg-step-front-and-concave-rounds-together-r2#5 built sampled pin=built owed=RibTangentEnd
 report-peg-step-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
-report-round-inside-corner-ending-on-coves#13 built sampled pin=built owed=RibTrace
+report-round-inside-corner-ending-on-coves#13 built truth pin=built -
 report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 unsupported - pin=built BL16: blend_unrolled NotLine

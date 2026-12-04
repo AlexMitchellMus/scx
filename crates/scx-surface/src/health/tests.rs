@@ -6,7 +6,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::{Flaw, nurbs_health};
+use super::{Flaw, net_turns_back, nurbs_health};
 
 fn clamped(degree: usize, interior: &[f64]) -> KnotVector {
     let mut k = vec![0.0; degree + 1];
@@ -76,6 +76,7 @@ fn net_that_folds_is_flagged() {
     // is reached again on the forward stretches: the sheet crosses itself
     assert!(x(0.5) > x(0.0) && x(0.5) < x(1.0));
     assert_eq!(nurbs_health(&s).flaws, vec![Flaw::Folds]);
+    assert!(net_turns_back(&s));
 }
 
 #[test]
