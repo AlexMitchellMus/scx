@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A sheet grown past its boundary edges (research 78 LO8, §2.1 Extend):
-//! [`extend_sheet`] for line and arc edges on planes, and for the edges of cylinders, cones,
-//! spheres and tori whose curves at a distance are again closed-form curves (`LO8n`).
+//! [`extend_sheet`] for line, arc, ellipse and spline edges on planes (the pin's
+//! `trim_extend`), and for the edges of cylinders, cones, spheres and tori whose curves at a
+//! distance are again closed-form curves (`LO8n`).
 //!
 //! Each picked edge `e` on face `f` (surface `S`) moves `by` outward across `f`, the
 //! distance measured along `S` (geodesically; on a plane, straight): it becomes
@@ -13,6 +14,12 @@
 //!   is the line moved `by·o`;
 //! - an arc on a plane: the cylinder about the arc's axis of radius `r ± by`; the new edge is
 //!   the circle of that radius (refused where the radius would reach the centre);
+//! - an ellipse arc or a NURBS curve on a plane: the new edge is its offset in the plane over
+//!   the edge's interval ([`Curve::planar_offset`], proved within a tenth of the tolerance as
+//!   the pin's `trim_extend::offset` asked, else [`ExtendUnsupported::Offset`]), its wall
+//!   that offset raised square to the plane through the work box, as the exact net of the
+//!   extrusion; a NURBS curve within the tolerance of a line ([`Curve::line_within`], the
+//!   pin's `is_straight`) moves as that line;
 //! - a cross-section circle of a cylinder: the plane square to the axis moved `by` along
 //!   it; the new edge is the circle moved so;
 //! - a ruling of a cylinder: the ruling turned `by/r` about the axis, its wall the plane
@@ -26,8 +33,8 @@
 //!   plane square to the axis where the tube's tangent is steep (`|cos w| ≥ 1/√2`), else the
 //!   coaxial cylinder through it, so the wall always crosses the meridians at 45° or more.
 //!
-//! Each is exact: these are the curves at a constant geodesic distance from the edge (the
-//! surface's symmetry carries one to the other). A cone's ruling, a torus's meridian and a
+//! Each but the offset is exact: these are the curves at a constant geodesic distance from
+//! the edge (the surface's symmetry carries one to the other). A cone's ruling, a torus's meridian and a
 //! circle off a cone's or torus's axis have no closed-form curve at a distance and are
 //! unsupported, as are NURBS faces (no distance across them is defined in closed form).
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
@@ -45,7 +52,8 @@
 //!   the wall; every boundary edge at `v` is then picked too, so the whole side rises from
 //!   any one pick, and the corner must lie on each of their walls;
 //! - a picked **neighbour** meets it where the moved curve crosses the neighbour's wall;
-//! - an unpicked **straight neighbour** is lengthened along its line to the wall;
+//! - an unpicked **straight neighbour** is lengthened along its line to the wall (a NURBS
+//!   one within the tolerance of a line on a plane becomes that line);
 //! - an unpicked **conic neighbour on a curved face** is lengthened along its own conic: a
 //!   line or conic with an arc on an algebraic surface lies on it whole (a cylinder's or
 //!   torus's circles, a cone's rulings, a sphere's meridians); a NURBS one is unsupported;
@@ -68,12 +76,13 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -82,7 +91,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{PlanarError, Region};
-use scx_surface::{CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
+use scx_surface::{
+    CurveSurfaceHit, Cylinder, Extrusion, Plane, Procedural, Surface, SurfaceError, intersect_curve,
+};
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::loops::{plane_loops, uv_loops};
@@ -146,18 +157,22 @@ pub enum ExtendUnsupported {
     /// closed form (research 78, `LO8n` as built).
     Surface(FaceId),
     /// The picked edge is not one whose curves at a distance `by` on this face's kind are
-    /// known in closed form: a cone's ruling, a torus's meridian or other circle off its
-    /// axis, a conic other than a circle, a NURBS curve, or a circle off a cylinder's or
-    /// cone's axis.
+    /// known in closed form: on a curved face, a cone's ruling, a torus's meridian or other
+    /// circle off its axis, a conic other than a circle, a NURBS curve, or a circle off a
+    /// cylinder's or cone's axis.
     Curve(EdgeId),
+    /// The picked curved edge on a plane has no offset proved within a tenth of the
+    /// tolerance (the pin's `NotConverged`): its offset jumps at a tangent break, its tangent
+    /// runs along the plane's normal, or the fit was not proved.
+    Offset(EdgeId),
     /// The neighbour is a NURBS curve and the face is not a plane: carried on, it would
     /// leave the surface.
     Neighbour(EdgeId),
     /// The vertex has more than one seam, a closed neighbour, or an arrangement of edges
     /// this build does not follow.
     Vertex(VertexId),
-    /// The plane face has an edge other than a line or an arc, so its loops are not checked
-    /// for crossings.
+    /// The plane face has an edge other than a line, an arc, an ellipse arc or a polynomial
+    /// NURBS curve of degree at most 3, so its loops are not checked for crossings.
     Unchecked(FaceId),
 }
 
@@ -229,6 +244,7 @@ pub fn extend_sheet(
         },
         d,
         corners: [Point3::ORIGIN; 8],
+        lines: BTreeMap::new(),
     };
     x.corners = x.corners()?;
     let plan = x.plan(picked)?;
@@ -244,6 +260,8 @@ struct Grow<'a, 'b> {
     /// The distance, mm.
     d: f64,
     corners: [Point3; 8],
+    /// The straight NURBS neighbours carried as their lines, each with its line.
+    lines: BTreeMap<EdgeId, Curve>,
 }
 
 /// A picked edge's move.
@@ -377,8 +395,12 @@ impl Grow<'_, '_> {
                 }
             };
             let (p0, p1) = (place(v0)?, place(v1)?);
-            let new = moved.get(&e).map(|m| &m.curve);
-            edges.insert(e, self.span(e, new, p0, p1, v0 == v1)?);
+            let new = moved
+                .get(&e)
+                .map(|m| &m.curve)
+                .or_else(|| self.lines.get(&e))
+                .cloned();
+            edges.insert(e, self.span(e, new.as_ref(), p0, p1, v0 == v1)?);
             faces.extend(edge.fins().map(|f| f.face));
         }
         Ok(Plan {
@@ -439,6 +461,17 @@ impl Grow<'_, '_> {
         let d = self.d;
         let tol = self.work.tol;
         let frame = |at: Point3, z: Vec3, x: Vec3| Frame::new(at, z, x).ok_or(LocalDefect::NoBox);
+        // A NURBS edge on a plane within `tol` of a line moves as that line, exactly (the
+        // pin's `trim_extend::is_straight`: a skin's rails and flat sections are such).
+        let as_line: Option<Curve> = match (&s, curve) {
+            (Surface::Plane(_), Curve::Nurbs(_)) => curve
+                .line_within(*interval, tol)
+                .map(|(a, dir)| Line::new(a, dir))
+                .transpose()?
+                .map(Curve::Line),
+            _ => None,
+        };
+        let curve = as_line.as_ref().unwrap_or(curve);
         match (&s, curve) {
             (Surface::Plane(_), Curve::Line(l)) => {
                 let new = Line::new(l.origin() + o * d, l.direction())?;
@@ -527,6 +560,37 @@ impl Grow<'_, '_> {
                     wall,
                 })
             }
+            (Surface::Plane(_), Curve::Nurbs(_) | Curve::Ellipse(_)) => {
+                // Its offset in the plane over its own interval (the pin's
+                // `trim_extend::offset`), to the right of its run seen from the normal the face
+                // lies to the left of, within a tenth of the tolerance: the pin's `0.1 * tol`.
+                let up = if sense == Sense::Forward { n } else { -n };
+                let off = curve
+                    .planar_offset(
+                        *interval,
+                        up,
+                        d,
+                        0.1 * tol,
+                        self.work.budget,
+                        self.work.stop,
+                    )
+                    .map_err(|err| match err {
+                        CurveError::Offset(_) => ExtendUnsupported::Offset(e).into(),
+                        other => LocalError::from(other),
+                    })?;
+                // Its wall: the offset raised square to the plane through the work box, as
+                // the exact net of that extrusion (a NURBS wall, which the hits search).
+                let reach = self.corners[0].distance(self.corners[7]);
+                let v = Extent1d::new(-reach, reach).ok_or(LocalDefect::NoBox)?;
+                let raised = Extrusion::new(&off.curve, off.over, n.as_vec(), v)
+                    .and_then(Procedural::new)
+                    .map_err(SurfaceError::Procedural)?;
+                Ok(Moved {
+                    face,
+                    curve: off.curve,
+                    wall: Surface::Nurbs(Arc::new(raised.net().clone())),
+                })
+            }
             _ => Err(ExtendUnsupported::Curve(e).into()),
         }
     }
@@ -590,7 +654,10 @@ impl Grow<'_, '_> {
             // A closed picked edge alone: its vertex onto its new curve.
             (&[e], &[], &[]) => {
                 let c = &wall_of(e)?.curve;
-                let at = c.invert(old, None)?.foot().at;
+                let at = c
+                    .invert_within(old, None, self.work.budget, self.work.stop)?
+                    .foot()
+                    .at;
                 Ok(End::Moves(c.point(at)))
             }
             // A neighbour carried along.
@@ -598,12 +665,25 @@ impl Grow<'_, '_> {
                 let face = wall_of(e)?.face;
                 let wall = wall_of(e)?.wall.clone();
                 let nb = body.edge(n).ok_or_else(|| absent(n.into()))?;
-                let EdgeShape::Curve { curve, .. } = &nb.geometry().shape else {
+                let EdgeShape::Curve { curve, interval } = &nb.geometry().shape else {
                     return Err(ExtendUnsupported::Vertex(v).into());
                 };
                 let (k, out) = self.carried(n, v)?;
                 let on = self.filter(wall_of(e)?)?;
                 let plane = matches!(self.work.surface_of(face)?, Surface::Plane(_));
+                // A NURBS neighbour on a plane within `tol` of a line is carried as that line
+                // and becomes it, lengthened (the pin's `trim_extend::is_straight`).
+                if plane
+                    && matches!(curve, Curve::Nurbs(_))
+                    && let Some((a, dir)) = curve.line_within(*interval, self.work.tol)
+                {
+                    let line: Curve = Line::new(a, dir)?.into();
+                    let p = self
+                        .reach(&line, old, out, &wall, on.as_ref())?
+                        .ok_or(ExtendRefusal::NeverMeets(n))?;
+                    self.lines.insert(n, line);
+                    return Ok(End::Moves(p));
+                }
                 // A line on any face, and a conic on a curved one, is carried on as its own
                 // curve: a conic with an arc on an algebraic surface lies on it whole.
                 if matches!(curve, Curve::Line(_)) || (!plane && !matches!(curve, Curve::Nurbs(_)))
@@ -674,7 +754,10 @@ impl Grow<'_, '_> {
         wall: &Surface,
         on: Option<&Curve>,
     ) -> Result<Option<Point3>, LocalError> {
-        let t = k.invert(from, None)?.foot().at;
+        let t = k
+            .invert_within(from, None, self.work.budget, self.work.stop)?
+            .foot()
+            .at;
         let vel = k.jet::<1>(t, Approach::Above).d[0];
         let length = match k.domain().period() {
             Some(p) => p,
@@ -726,7 +809,7 @@ impl Grow<'_, '_> {
     /// The edge's curve (its new one when given, turned to run as the old one did) over its
     /// new ends; a closed edge takes a full turn.
     fn span(
-        &self,
+        &mut self,
         e: EdgeId,
         new: Option<&Curve>,
         p0: Point3,
@@ -748,14 +831,20 @@ impl Grow<'_, '_> {
                 / old.jet::<1>(interval.min(), Approach::Above).d[0]
                     .length()
                     .max(tol);
-            let mut t0 = old.invert(p0, None)?.foot().at;
+            let mut t0 = old
+                .invert_within(p0, None, self.work.budget, self.work.stop)?
+                .foot()
+                .at;
             while t0 > interval.min() + eps {
                 t0 -= per;
             }
             while t0 + per <= interval.min() + eps {
                 t0 += per;
             }
-            let mut t1 = old.invert(p1, None)?.foot().at;
+            let mut t1 = old
+                .invert_within(p1, None, self.work.budget, self.work.stop)?
+                .foot()
+                .at;
             while t1 < interval.max() - eps {
                 t1 += per;
             }
@@ -772,15 +861,24 @@ impl Grow<'_, '_> {
         }
         let mut curve = new.unwrap_or(old).clone();
         let old_dir = old.jet::<1>(interval.min(), Approach::Above).d[0];
-        let mut t0 = curve.invert(p0, None)?.foot().at;
+        let mut t0 = curve
+            .invert_within(p0, None, self.work.budget, self.work.stop)?
+            .foot()
+            .at;
         if curve.jet::<1>(t0, Approach::Above).d[0].dot(old_dir) < 0.0 {
             curve = curve.reversed();
-            t0 = curve.invert(p0, None)?.foot().at;
+            t0 = curve
+                .invert_within(p0, None, self.work.budget, self.work.stop)?
+                .foot()
+                .at;
         }
         let t1 = match curve.domain().period() {
             Some(per) if closed => t0 + per,
             Some(per) => {
-                let mut t1 = curve.invert(p1, None)?.foot().at;
+                let mut t1 = curve
+                    .invert_within(p1, None, self.work.budget, self.work.stop)?
+                    .foot()
+                    .at;
                 while t1 <= t0 {
                     t1 += per;
                 }
@@ -789,7 +887,12 @@ impl Grow<'_, '_> {
                 }
                 t1
             }
-            None => curve.invert(p1, None)?.foot().at,
+            None => {
+                curve
+                    .invert_within(p1, None, self.work.budget, self.work.stop)?
+                    .foot()
+                    .at
+            }
         };
         if !closed && p0.distance(p1) <= tol {
             return Err(ExtendRefusal::Flips(e).into());

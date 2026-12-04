@@ -19,7 +19,8 @@ use scx_planar::Segment;
 use scx_surface::Surface;
 
 /// Face `face`'s loops as plane segments, outer first: `None` when the face is not on a plane,
-/// or an edge is other than a line or a circle.
+/// or an edge is other than a line, a circle, an ellipse arc or a polynomial NURBS curve of
+/// degree at most 3 (read as its Bezier spans).
 pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
     let Surface::Plane(pl) = face.surface() else {
         return None;
@@ -59,6 +60,50 @@ pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
                     } else {
                         Segment::arc(centre, at(s), at(e), sense)
                     }
+                }
+                EdgeShape::Curve {
+                    curve: Curve::Ellipse(c),
+                    ..
+                } if u.start().id() != u.end().id() => {
+                    let turn = c.frame().z().as_vec().dot(z) * c.sense().sign() * u.sense().sign();
+                    let sense = if turn > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let a = c.semi_x().mm();
+                    let major = c.frame().x().as_vec() * a;
+                    let major = Vec2::new(major.dot(x), major.dot(y));
+                    let centre = at(c.frame().origin());
+                    Segment::ellipse(centre, major, c.semi_y().mm() / a, [at(s), at(e)], sense)
+                }
+                // A polynomial NURBS edge in the plane's coordinates (an affine image, exact on
+                // its control points), read as its Bezier spans over the edge's interval.
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(n),
+                    interval,
+                } => {
+                    if n.is_rational() {
+                        return None;
+                    }
+                    let flat: Vec<[f64; 2]> = n
+                        .points()
+                        .iter()
+                        .map(|p| {
+                            let q = at(Point3::new(p[0], p[1], p[2]));
+                            [q.x, q.y]
+                        })
+                        .collect();
+                    let flat = NurbsCurve::new(n.knot_vector().clone(), flat, None).ok()?;
+                    let mut piece = cubic_spans(&flat, interval.min(), interval.max())?;
+                    if u.sense() == Sense::Reversed {
+                        piece.reverse();
+                        for p in &mut piece {
+                            *p = p.reversed();
+                        }
+                    }
+                    segs.extend(piece);
+                    continue;
                 }
                 _ => return None,
             };
