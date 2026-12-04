@@ -16413,6 +16413,63 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 
 Sampled: none. Solidcore bugs: none new.
 
+## PF123 slice 4 as built (12-04): end angle and strength
+
+**What a caller has now.**
+
+- `LoftEnd::Leave(Leave { angle, strength })` at either end of `loft`. The loft leaves its first section, or arrives at its last, turned by `angle` (radians, within `LEAVE_MOST_ANGLE`, 85 degrees, either way; positive turns outward) about the section's sides, and with its speed across the section scaled by `strength` (above 0, below `LEAVE_STRENGTH_BELOW`, 3).
+- `loft_sheet(sections, degree, leaves, cx)` takes the same pair for a sheet.
+- A leave of angle 0 and strength 1 at both ends is the free loft bit for bit: the loft never takes the new path then (`LoftEnd::is_free`).
+
+**How** (`loft/leave.rs`, one path for solids and sheets). The free skin is built as before. Its homogeneous derivative across each end section is read off its first or last two control rows, turned (each control point about the section's tangent at its Greville parameter, the pin's corner rule where two pieces meet with a corner), and scaled. The skin is then made again through the same sections at the same parameters, cubic across, with those derivatives as edge conditions: `Edge::Held` on polynomial sections and `Edge::Homogeneous` on rational ones, the weight's derivative scaled as the pin does. The pin builds its own columns for this (P5's `skin_through_fields`); scx hands the fields to CN4's skin.
+
+**Regularity.** A conditioned skin must pass the pin's own test, `certify_regular` at distance 0 as `leave_regular` calls it: on every Bezier patch the squared reduced normal `|N'|^2`, and its square, have every Bernstein coefficient above its running error bound; a patch not proved is quartered, the least middle first, up to `MAX_REGULARITY_PATCHES` (20,000). It is `NurbsSurface::certify_regular` in scx-nurbs-surface (`fold/regular.rs`), beside the fold prover. It is not the `N . d > E` test of `certify_no_fold`. Not proved: `LeaveFolds`, naming the ends whose leave is not the default. The pin factors a pole first (`detect_pole`, `new_pole`); scx does not, so a patch that closes to a point is not certified and the loft is refused (Owed `LEAVE-POLE`).
+
+**Refusals**, all the pin's: `LeaveStrength`, `LeaveAngle` (by end, NaN included), `LeaveBesideSquare` (a leave beside a square end), `LeaveOffPlane` (an angle at a section whose control points are not in a plane: a sheet's), `LeaveTurnedFlat` (an angle that turns the loft into the section's plane), `LeaveFolds`, `LeaveDegree` (a sheet asked below the cubic its sections allow). `LeaveNotPlain` is scx's: `loft_rails`, `loft_guided`, `loft_spirals` and `loft_to_point` take no leave; the pin has no such makers with leaves. The pin's `AngleWithHoles` has no counterpart (scx sections have no holes).
+
+**Against the pin**: its sections matched (`match_loft_section_runs`, `loft_runs`), then `loft_leaving` or `loft_sheet_leaving`. Volumes and areas at 1e-11.
+
+| Loft | Leaves (first; last) | scx | Pin |
+|---|---|---|---|
+| circles r 5 at z 0, r 3 at z 10 | default | 513.1268000863329, 363.11882613267846 | the same; the frustum's closed form |
+| the same | strength 1.5; 0.7 | the same as the default | the same |
+| the same | 20°, 1; -10°, 1.3 | 538.5146491607396, 369.6947719639047 | the same |
+| squares 10 and 6, 10 apart | 30°, 1; default | 809.368889828816, 503.1410291987366 | 809.3688898288159, 503.1410291987364 |
+| squares 10, 8, 10 at z 0, 2, 10 | strength 2; strength 2 | 692.6453852487075, 550.7880880504835 | 692.6453852487076, 550.7880880504835 |
+| square 100 at z 0, circle r 30 at z 80 | 30°, 1; default | 577891.4787664495, 39897.28452374123 | 577891.4787664496, 39897.28452374123 |
+| circles r 0.8, 2 apart | -20°, 1.2 both | 2.9306740147105375, 12.778637139177603 | 2.9306740147105366, 12.778637139177597 |
+| the same | -80°, 2.9 both | `LeaveFolds` at both ends | the same |
+| circles r 20, 10, 20 at z 0, 5, 40 | -15°, 1.2; 15°, 0.8 | `LeaveTurnedFlat` at the first | the same |
+| squares, shifted sideways | 10°, 1; -25°, 1.6 | `LeaveTurnedFlat` | the same |
+| sheet: three open polylines, quadratic | 20°, 1.5; strength 0.8 | area 113.19051905989119 | 113.1905190598912 |
+
+**The crease (PF980, `bug:loft-leave-creases-circles`).** On a circle the pin's turned field is not G1 at the circle's double knots: a quarter's middle point, its end and the next middle lie on one line, their turned fields do not. The mild rings' wall creases at u = 0.25, 0.5, 0.75 by 0 on the sections and about 10 degrees half way. scx builds the same surface (parity); `scx_check` at `Scope::Full` reports the crease (`Crease`, Sampled), the pin's check does not look for it. The test `a_leave_creases_a_circle_at_its_knots_as_the_pin_does` holds it. PF980 mends the field.
+
+**Where it differs from the pin:**
+
+- The pin's `loft_leaving` keeps the match's starts through the skin where section planes turn (`matched_sections_on_turned_planes_keep_their_starts_through_the_skin`); scx starts them as its free loft does. Lofts in parallel planes are the same.
+- A polar patch is refused, not factored (`LEAVE-POLE`).
+- The full check of the cornered lofts does not finish (PF945), so they are held to the structure check.
+
+**Costs**, instructions per loft in user space (the difference of 25 and 5 lofts, over 20). The free loft on the branch is main's (the default path is not touched).
+
+| Loft | scx free | scx with the leave | Pin with the leave |
+|---|---|---|---|
+| circles 5 and 3, default | 3.9M | 3.9M | 77.7M |
+| circles 5 and 3, 20° and -10° | 3.9M | 13.9M | 173.6M |
+| rings, -20°, 1.2 | 3.8M | 13.9M | 198.2M |
+| squares, 30° | 0.5M | 2.4M | 112.0M |
+| three squares, strength 2 | 1.7M | 3.2M | 121.8M |
+| square to circle, 30° | 3.1M | 13.2M | 213.5M |
+| sheet, 20° and 0.8 | 0.4M | 1.0M | 10.6M |
+
+A leave costs a second skin and the regularity proof, 1.9 to 5 times the free loft, and a tenth or less of the pin's.
+
+**Tests.** `scx-make/tests/loft_leave.rs`: the default leave against the free loft, the pin's bodies above, the pin's fold test, both sides of every refusal, and the plain-only refusals. In `loft/leave.rs`: the pin's `default_leaves_give_todays_skin`, `an_angle_turns_a_square_end_about_its_sides`, `a_leave_at_the_last_section_acts_as_at_the_first`, the winding, and the crease. In `fold/regular.rs`: a flat square and a saddle regular, a collapsed patch and a bowtie not certified.
+
+**Open.** PF980 (the crease). Starts on turned planes and polar patches (coord test-gaps).
+
+Sampled: none new. Solidcore bugs: one new, `loft-leave-creases-circles`.
 ## PF965 as built (2026-12-04): walls that leave a straight edge together
 
 **The case.** The full check of a loft of rounded rectangles (`lofts-equal-sections` of the conformance suite, first 6b173964a691320b: three equal sections, each turned on by one segment) did not finish: `FacesCross` `Exhausted` for the pairs of neighbouring walls, a flat one and a quarter-round one that meet tangentially along a straight edge, at budgets 1e4, 1e5 and 1e6 (8 pairs undecided at each, up to 13 s), and unlimited not done in 8 minutes.
