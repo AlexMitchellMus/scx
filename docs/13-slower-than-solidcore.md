@@ -310,6 +310,29 @@ It is the slot and the path of the chamfer above, and the same ideas apply.
 
 **Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
+### Hollow elbows lofted through five and ten sections (PF524, 2026-12-04)
+
+Instructions of the operation alone, user mode, one pinned core. solidcore is 08ddd4cd09. "Before" is the
+figure of research 88, "N1e as built", against solidcore's 1.621G and 1.970G there; "now" is branch `pf524` at
+9eb661127, against the figures in the table. To measure again: the booleans difftest
+(`t_booleans::booleans_corpus_progress`) with `SCX_BOOLEANS_ONLY` set to the case, less a run that matches no case;
+for solidcore, the recorder with and without the row.
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `968-loft-hollow-elbow-60deg-5sections#6` | 1.584G | 24.45G | 11.46G | 15.1 / 7.2 |
+| `968-loft-hollow-elbow-90deg-10sections#6` | 1.928G | 23.47G | 11.62G | 11.9 / 6.03 |
+
+**Where the time goes.** At 60 degrees, by self time at an earlier tip of the branch: interval arithmetic 26%,
+evaluating and enclosing NURBS surfaces about 28%, `scx-mass` about 16%.
+
+**What was tried.** The bound of a pcurve is now composed once per piece instead of searched for, which is what
+halved these.
+
+**Ideas left.** None has been tried: they start from a new profile.
+
+**Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -372,6 +395,27 @@ first doesn't work as it is: whether a run vanishes at an end is read from its r
 are turned into more edges to round, so the refusal isn't settled before the march.
 
 **Follow-up:** PF792. The measurements are in research 88, "PF912 as built".
+
+### A chord round on a pipe's branch, shelled (PF742, 2026-12-04)
+
+User instructions, release build, branch `pf742` against solidcore 08ddd4cd09. Before, scx refused the shell. To
+measure again: `pin_move_pm1_8c.rs` `a_pipe_with_a_chord_rounded_branch_shells_inward` in scx-offset, its blend and
+its shell of -2 alone.
+
+| Stage | solidcore | scx | Ratio |
+|---|---|---|---|
+| the round, 3 wide, on the pipe of radius 20 and the branch of radius 8 | 7.3G | 326.3G | 44.6 |
+| the shell, 2 inward | 160.6G | 81.1G | 0.51 |
+| both | 167.9G | 407.6G | 2.43 |
+
+**Where the time goes.** All of the excess is in the blend, which the branch doesn't change. The junction is traced
+as 11396 cubic spans over 50.8 mm. The march ends a step at each knot (PF791), and the net and the rails' checks
+read every span. Before PF791 the blend was 159.4G.
+
+**What has been tried.** Merging runs of the traced spans (branch `pf743`, parked): it makes the corpus 0.4% cheaper,
+but a looser merge puts a test's areas 6.3e-9 off where 1e-9 is allowed.
+
+**Follow-up:** PF743, PF792. The measurements are in research 88, "PF742 as built".
 
 ### Faces whose edges cross (PF560, 2026-12-04)
 

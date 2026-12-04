@@ -14388,6 +14388,81 @@ Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `ro
 
 **Open.** Each cap stays a face of its own on its wall's plane (13 faces and 27 edges, where the pin, ending the round on the wall itself, has 11 and 25). The solid is the same. Row PF934 makes such a cap part of its wall.
 
+
+## PF524 as built (12-04): a pcurve's gap from its edge by composition
+
+**What was slow.** `pcurve_edge_gap` bounded the distance from a pcurve's image on a NURBS surface to its edge by searching boxes: about 125 boxes and 40M instructions for each span of the start-0.3 thread. That was 96% of the thread's make (PF108).
+
+**What it does now** (`scx-surface` `gap/compose.rs`). `S(p(t)) - C(t)` is built once for each piece of the pcurve, as a Bernstein polynomial on every surface cell the piece meets. The bound is read from the coefficients, with the rounding of each step counted.
+
+- It takes line, circle, ellipse and NURBS edges with line or polynomial NURBS pcurves, up to a total degree of 40.
+- A part that does not meet the aim is cut: at the edge knot nearest its middle, else in half. Only the coefficients are halved, nothing is evaluated again.
+- When only a decision is asked for (`Aim::Decide`), a bound already under the allowance is narrowed by up to one more halving per piece, within the budget, so that what is recorded stays near the true distance.
+- No allowance and no aim was raised, and every bound is proved.
+
+**What still goes to the search.** Hyperbola edges and rational or circular pcurves are refused by `composes` and go straight to it: four hyperbola edges in the fillets group, and no rational or circular pcurve on a NURBS surface in any group. For the pairs that `composes` takes, the search was not used once in the five groups (booleans, fillets, offset replay, blend replay, local). The path for parts left over stays for three shapes that a caller can still give: a pcurve piece that meets more than four surface cells however it is cut, one outside a procedural surface's net, and a part whose enclosure is as wide as the bracket it should close.
+
+**Recorded bounds that changed** (main 4e3a26ff7 against the branch). Every other output line is equal, and no accuracy is newly recorded.
+
+| Group | Larger | Smaller | No longer needed |
+|---|---|---|---|
+| fillets | 32 | 168 | 28 |
+| booleans | 1 | 41 | 3 |
+| offset replay, blend replay, local | 0 | 0 | 0 |
+
+The 33 larger ones are two cases, ruled on and accepted. Both come from **one knot fewer in the fit, not from a looser bound**: the fit stops at the first curve that is proved to meet its aim, and the closer bound lets it stop one knot earlier.
+
+- `22186-inside-edge-at-rounded-pocket-opening` and `22186-seven-inside-edges-at-a-pocket-opening`: 32 bounds, 3.759e-5 to 4.359e-5 (+16%), against an aim of 4.5e-5. The pcurve now has 14 knots. Its true gap is proved to lie between 4.342e-5 and 4.359e-5.
+- `4829-cut-from-flat-top-bounded-by-fillet-edge`: 4.169e-5 to 4.364e-5 (+4.7%).
+
+**Costs** (user instructions, one core, best of 3 unless said).
+
+| What | Before | After | Ratio |
+|---|---|---|---|
+| Thread make, start 0.3, alone | 2.127G | 97.4M | 0.046 |
+| 980 difftest cases, total | 9895.5G | 9682.1G | 0.978 |
+| fillets | 2313.98G | 2277.63G | 0.984 |
+| booleans | 6836.36G | 6673.24G | 0.976 |
+| blend replay | 745.14G | 731.21G | 0.981 |
+| scx-blend test programs | 4183.68G | 4085.60G | 0.977 |
+| scx-surface test programs | 1515.42G | 1430.20G | 0.944 |
+
+- The thread is now 0.13 times the pin's 761M; PF108's bar was 1.5.
+- The groups and the test programs compare cf59a7d54 with the branch at 732c9a83b. The thread compares main d78d83b80 with the branch at 9eb661127.
+- No case is over its limit, and none changed status. The largest rise of a case is 0.5%. The largest falls are `3702-board-in-cavity-of-filleted-rim-case` (1.612G to 0.321G), `443-loft-intersect-cone-meets-wall-below-top` (40.29G to 11.00G), `4829` (1.615G to 0.602G) and `793-coil-split-by-a-plane-across-its-axis` (97.95G to 38.60G).
+- Of the test programs, the largest rises are 0.8% (blend `trace`, `trace_past` and `mixed_vertices`) and, in absolute terms, 2G (`slant_rim` and `seam_band`, 0.3% each).
+- The two elbows of PF700 halve but stay over 1.5 times the pin: 11.46G, 7.2 times the pin, at 60 degrees and 11.62G, 6.0 times, at 90. They are in docs/13.
+
+**Merged with PF800.** PF800 landed first and gave made uses a recorded distance inside the resolution, from an older closed form that took a piece on one surface cell.
+
+- **Replaced:** that one-cell form, its slack for a rounding past a knot line and its cuts at crossings. The composition bounds a piece on every cell it meets, so none of them is needed. `fitted_pcurve_gap` went with them; its one caller asks `pcurve_edge_gap`.
+- **Kept:** PF800's chart work for cones, spheres and tori.
+- **Tests changed:** two of PF800's unit counts fell from 2 to 1. The smooth sheet of many knots is now held to one unit a cell (64) at both aims, where it was held to fewer at the loose one. `a_pcurve_across_a_crease_is_cut_there` no longer asserts the crossings, which nothing computes now.
+- **Test removed on purpose:** `the_steepest_slope_holds_the_sampled_one`, which tested the slack's slope bound, removed with it.
+- The table of recorded bounds above, and the cost table below, were taken before PF800 was merged.
+- **Against main with PF800** (main 536c5fb64 and the branch with it merged, one run each, the two on different kinds of core of one processor): booleans 5708.78G to 5611.97G (0.983), fillets 2181.84G to 2156.91G (0.989). No row changed its outcome. Work counts changed in 20 rows, and a measured value in three of them, where a pcurve has other knots: the areas of the two `793` coil cuts by 6.6e-8 in 2.6e3 mm2, and the volume of `12034-round-loft-square-to-circle-circular-rim` by 4e-6 in 1.7e4 mm3. From the pin's values they stand about 8.5e-5 (first area), 6.9e-5 (second) and 1.1e-4 (volume), as before to within 4%.
+
+**The pin's tests.**
+
+| Pin test | scx |
+|---|---|
+| `a_trim_that_is_its_curve_taken_back_through_the_net_is_bounded_by_the_composition` | ported, `gap_truth.rs` `a_pcurve_taken_back_through_the_net_is_proved_a_span_at_a_time` |
+| `a_composed_trim_past_its_patchs_neighbours_is_cut_at_the_knots_or_not_bounded` | ported, `a_pcurve_over_cells_of_other_speeds_shows_the_rise_in_each` |
+| `a_composed_trim_across_knots_is_cut_where_it_crosses_them` | ported, `a_pcurve_across_knots_is_its_image_or_its_height` |
+| `a_trim_past_the_net_end_takes_the_slack` | ported, `a_pcurve_a_rounding_past_the_nets_end_is_its_height` |
+| `a_trim_off_its_edge...`, `an_arc_over_its_uv_arc...` | already covered, `an_arc_over_its_uv_arc_is_its_height_and_a_translated_one_its_shift` |
+| `an_arc_tangent_to_the_net_end...` | already covered, `an_arc_tangent_to_the_patchs_end_is_its_height` |
+| `a_line_across_knot_lines...` | already covered, `a_rational_line_across_a_knot_line_is_its_height` |
+| `a_spike_between_knots_is_seen` | already covered, same name |
+| `a_circle_trim_tangent_to_its_patchs_sides...` | already covered, `a_circle_trim_on_a_bilinear_cap_has_a_tight_gap_bound` |
+| `a_same_parameter_bound_counts_the_slip` | already covered, `a_same_parameter_gap_counts_the_slip_of_the_edge` |
+| `a_range_it_cannot_take_encloses_nothing` | already covered: `Extent1d::new` gives no empty, reversed or NaN range, and cancellation is in `gap/tests.rs` |
+| `a_trim_with_its_own_parameterisation...` | not portable: a distance at free parameters, where scx's gap is at the same parameter |
+| `shifted_recentres_a_polynomial`, `a_stationary_quotient...` | not portable: internal helpers of the pin |
+
+**Sampled:** none. **Solidcore bugs:** none found.
+
+**Open.** PF700, the rest of the elbows' cost, after parity.
 ## PF776 as built (2026-12-04)
 
 Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cross or lie along each other closes, meets its contract and has a volume, so nothing saw it.
@@ -14453,3 +14528,62 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 `check` under `Scope::Full` after every body the fillets corpus builds: 8723.30G on main, 8735.21G here (+11.9G, +0.14%). Over the booleans corpus, case by case with a limit of 1200 s each: the 124 cases that finished on both binaries cost 40,876.6G on main and 41,011.5G here (+134.8G, +0.33%). The run was stopped there, so 210 of the 334 cases are not compared. Seven of those (threads and the pleated loft) ran into the limit on main's binary; five of the seven did here too, and the other two had not finished here.
 
 Nothing else asks for it: the `contract` tests cost 10260.15M on main and 10260.14M here, the `since` tests 178.86M on both.
+
+## PF742 as built (12-04)
+
+#25171: a pipe of radius 20 with a branch of radius 8, a chord-width round of 3 where they meet, shelled 2 inward and open at its three ends. The pin builds it; scx refused it with `BlendWhy::NotExact`. It is built.
+
+**What was wrong.** A round whose supports both move by one distance was only moved where it is a constant circle (the same round at another radius). A chord-width round moved along its normals is no chord-width round, and a conic is no conic, so both were refused. Behind that, `replace_faces` had no seam for a face on a net, and the whole tee's round closes on itself.
+
+**What it does now.**
+
+- *The move* (`scx-offset` `moved_round.rs`). The round's points moved along its normals, fitted with a cubic net at a tenth of the zone. The round's own net has too many points to work from (the spine of a pipe's branch alone has 22798 knots). The net is judged at four points of every span that the fit did not use. A gap over the aim is refused (`NetWhy::Apart`), never given a looser aim.
+- *Too tight.* At the same points the round's larger principal curvature toward the move is read: a move past its radius is a fold, refused as `Collapses`, as the pin refuses it.
+- *The rails.* The net touches the moved supports along its first and last rows, so no section is traced there: the rows are the moved edges, and the replacement holds them to both faces.
+- *The seam* (`scx-local` `replace.rs`, `net_seam`, `net_corner`). A net whose period in `u` is proved, and which has none in `v`, has its line at the start of `u` as the new seam, and the line's ends as the corners. Any other net is refused as before (`Seam`): `thicken_spline.rs` `a_wall_with_its_period_is_refused_for_its_seam` holds that.
+- *Still refused with `NotExact`:* a stored chamfer, and a G2 round, which the pin refuses too (PF918).
+
+**Results**, the whole tee. "Wanted" is worked out from the rounded body alone (Steiner's formula over its faces), and the pin's shell is the pin's own.
+
+| move | offset | wanted | shell | wanted | pin's shell |
+|---|---|---|---|---|---|
+| -2 | 250874.185707 | 250874.186500 | 61898.877725 | 61898.876934 | 61898.891397 |
+| +2 | 381762.878110 | not worked out | 68989.814676 | not worked out | 68989.836432 |
+| -7 | 127809.574918 | 127809.578481 | 184963.488515 | 184963.484953 | refused, `Unported("SmFace::GetSurface")` |
+
+- *The blended tee itself* is 312773.063434053 in scx and 312773.035762114 at the pin, 0.0277 less. The integral over the exact round and the cylinders, from no body, is 312773.063434042, so the pin is wrong there (`bug:chord-round-low-volume`).
+- *The whole check* (`Scope::Full`) at -2 and -7 says `Solid` for the offset and the shell. It finds nothing in the offset. In the shell it finds what it finds in the rounded tee before any move, and nothing else: `TrimShape`, `Sharp`, sampled, 2.6e-13, on edge 9 of the outer round.
+- *What it leaves undecided.* The moved round against each moved cylinder, at -2 and at -7: they touch along a rail and the intersection does not settle there. They can't cross. Each point of the moved round is on a ball that touches both moved cylinders from outside, with the radius grown by the move, so the round meets them in the rails only, up to the fit's 1e-6. The rounded tee before the move leaves its own round against the cylinders undecided too.
+
+**The proof that was tried.** The pin certifies its net against its own fitted round. The same here is the certified offset (`Offset::new`) of a light net of the round, so that only the light net's distance from the round is owed. Over the whole round, release build:
+
+| light net's aim | offset's aim | result | time | off the true moved round |
+|---|---|---|---|---|
+| 1e-6 | 1e-6 | certified | 7.0 s | 3.7e-5 |
+| 1e-7 | 1e-6 | not certified (2.6e-6 at the cap) | 9.2 s | 4.0e-6 |
+| 1e-7 | 5e-6 | certified | 5.4 s | 4.0e-6 |
+| 1e-8 | 1e-6 | not certified (3.2e-6) | 32 s | 2.6e-6 |
+| none: the points themselves | 1e-6 | sampled | 0.21 s | 4.2e-7 |
+
+None of the certified nets closes on itself to 1e-9, so none has a seam. A proof should start from the sampled net, and enclose its distance from the moved round over every span.
+
+**Cost.** User instructions in a release build, one process a stage, the difference between stages; the pin's likewise.
+
+| stage | pin | scx | ratio |
+|---|---|---|---|
+| the round on the tee | 7.3G | 326.3G | 44.6 |
+| the shell of it, -2 | 160.6G | 81.1G | 0.51 |
+| both | 167.9G | 407.6G | 2.43 |
+| the shell of it, -7 | refused | 89.3G | |
+
+The round is as on main: this branch changes nothing in the blend. It was 159.4G before PF791 ended a step at every knot of the spine, and the rest goes with the 11396 spans of the traced junction (PF743, PF792; docs/13). Nothing is asked of a body that has no such round.
+
+**Tests.**
+
+- `scx-offset` `pin_move_pm1_8c.rs` `a_pipe_with_a_chord_rounded_branch_shells_inward`, ignored before: also the blended tee to its integral within 1e-6, the shell to Steiner's volume, and the offset at -7 (the shell at -7 was run once, above, and left out for its time). The round's smoothness across its seam is asked in the same test, since the blend is most of the cost (it was a test of its own, `a_chord_rounded_junction_is_smooth_across_its_seam`, ignored for its time: PF743).
+- `half_a_pipe_with_a_branch_takes_a_chord_round` moves the open round by -2 and 1 too.
+- `offset_blends.rs`: a conic round moved by 1 and -0.8, to Steiner's volume, its edges recorded as sampled; `a_round_too_tight_for_the_move_is_refused_as_a_fold`; a G2 round and the two `Distance` refusals.
+
+**Sampled.** `Owed::MovedRound` (record number 103), at `scx-offset` `moved_round.rs`: the net's distance from the moved round, and the round's freedom from folds, read at points. Solidcore bugs: `bug:chord-round-low-volume`.
+
+**Open.** The proof above. PF918 (a G2 round). PF908 (`Offset::new` refuses the half round as `Collapses`, wrongly). The blend's own cost, PF743.
