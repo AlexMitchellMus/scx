@@ -507,10 +507,20 @@ fn holds(case: &Case, t: &Traced) {
             at.push(0.5 * (w[0] + w[1]));
         }
         at.extend(knots.last().copied());
-        let pts: Vec<Point3> = knots
-            .iter()
-            .map(|&k| p3(c.point(k, Approach::Above).unwrap()))
-            .collect();
+        // The curve itself, 128 points a span (a chord's sag below the bar's rounding), for
+        // the samples' distance.
+        let mut pts: Vec<Point3> = Vec::new();
+        for w in knots.windows(2) {
+            for i in 0..128 {
+                let t = w[0] + (w[1] - w[0]) * f64::from(i) / 128.0;
+                pts.push(p3(c.point(t, Approach::Above).unwrap()));
+            }
+        }
+        pts.extend(
+            knots
+                .last()
+                .map(|&k| p3(c.point(k, Approach::Below).unwrap())),
+        );
         for &k in &at {
             let p = p3(c.point(k, Approach::Above).unwrap());
             let r = case.surfs[0]

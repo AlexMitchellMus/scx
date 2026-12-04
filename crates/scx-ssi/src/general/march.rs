@@ -123,6 +123,16 @@
 //! resolution stops splitting it.
 //! One unit of the budget is charged per span tested and per vertex solved. The
 //! [`Certificate`] holds the greatest bounds, plus the rounding of the points' size.
+//!
+//! # Through traced points
+//!
+//! [`through`] writes and proves a branch through points another trace found (the field
+//! path's, row PF968), in place of a walk: from the first point, the next kept is the
+//! farthest within the step bound at the last kept one along the points' chords; each is
+//! solved onto both surfaces on the plane across the points' chord there (an open arc's
+//! ends on the extent edge they lie on, the coordinate fixed), and may move by at most
+//! eight coincidences. The vertices are then proved as the march's own are. A point that
+//! will not solve or a span that will not prove gives no branch.
 
 use std::sync::Arc;
 
@@ -157,6 +167,15 @@ const LONGEST: f64 = 10.0;
 /// The fraction of the coincidence a step's Hermite span is sized for: its deviation is
 /// about `kappa^3 h^4 / 384` (module docs).
 const FIT: f64 = 0.125;
+
+/// A traced point [`through`] solves may move by this many coincidences: the trace's own
+/// bound on a point (its sag at a seam cut) is within the bar, eight of them.
+const THROUGH_MOVE: f64 = 8.0;
+
+/// The work [`through`] may spend: this many units a traced point, plus [`THROUGH_BASE`].
+const THROUGH_WORK: u64 = 2;
+/// See [`THROUGH_WORK`].
+const THROUGH_BASE: u64 = 64;
 
 /// A seed within this many coincidences of a step's span is on it.
 const NEAR: f64 = 4.0;
@@ -652,6 +671,121 @@ impl<'a, 'b> March<'a, 'b> {
     }
 }
 
+/// The branch through `pts`, points of one arc of the intersection in order (each with its
+/// uv on both surfaces), as the march writes and proves its own at the coincidence `tol`
+/// and resolution `res` (module docs, "Through traced points"): `None` where a point will
+/// not solve or a span will not prove. `closed`: the last point is the first, and the branch
+/// is a loop. Errs only when the budget or the stop cuts it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn through(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    pts: &[([Point2; 2], Point3)],
+    closed: bool,
+    tol: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Branch>, SsiError> {
+    let n = pts.len();
+    if n < 2 || (closed && n < 4) {
+        return Ok(None);
+    }
+    // The proof may cost at most a few units a point (a branch that will not prove, as along
+    // a crease, gives up there): the work is charged to the caller's budget either way. Where
+    // the caller's remainder is the smaller, running out is the caller's: the answer must not
+    // depend on how much budget was left, so it is the caller's exhaustion, not a fallback.
+    let share = THROUGH_WORK * n as u64 + THROUGH_BASE;
+    let cap = share.min(budget.remaining());
+    let mut own = Budget::new(cap);
+    let got = through_in(surfaces, extents, pts, closed, tol, res, &mut own, stop);
+    budget.charge(own.used().min(cap))?;
+    match got {
+        Err(SsiError::Budget(_)) if cap == share => Ok(None),
+        other => other,
+    }
+}
+
+/// [`through`] on its own budget.
+#[allow(clippy::too_many_arguments)]
+fn through_in(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    pts: &[([Point2; 2], Point3)],
+    closed: bool,
+    tol: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Branch>, SsiError> {
+    let n = pts.len();
+    let mut m = March::new(surfaces, extents, tol, res, budget, stop);
+    let Some((first, mut fr)) = m.through_vert(pts, 0, closed)? else {
+        return Ok(None);
+    };
+    let mut verts = vec![first];
+    let mut i = 0;
+    while i + 1 < n {
+        // The farthest point within the step the curve allows at the last kept one,
+        // along the points' chords; at least the next point.
+        let h = m.bound(&fr);
+        let mut j = i + 1;
+        let mut run = pts
+            .get(i)
+            .zip(pts.get(j))
+            .map_or(0.0, |(a, b)| (b.1 - a.1).length());
+        while let (Some(a), Some(b)) = (pts.get(j), pts.get(j + 1)) {
+            let d = (b.1 - a.1).length();
+            if run + d > h {
+                break;
+            }
+            run += d;
+            j += 1;
+        }
+        // A loop's last point is its first: the branch closes it.
+        if closed && j + 1 == n {
+            break;
+        }
+        let Some((v, f)) = m.through_vert(pts, j, closed)? else {
+            return Ok(None);
+        };
+        verts.push(v);
+        fr = f;
+        i = j;
+    }
+    let cut = if closed {
+        Cut::Start
+    } else {
+        Cut::Rim(Rim::Both)
+    };
+    let run = Run {
+        verts,
+        start: cut,
+        end: cut,
+    };
+    let b = match m.branch(run, 0, false) {
+        Ok(Some(b)) => b,
+        Err(e @ (SsiError::Stopped | SsiError::Budget(_))) => return Err(e),
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    // The march orients a branch as the points are oriented; where it turned an open one
+    // round (a middle chord across the normals' turn), its ends are not the points' ends.
+    if !closed {
+        let start = b
+            .curve
+            .points()
+            .first()
+            .map(|q| Point3::new(q[0], q[1], q[2]));
+        let (Some(s), Some(a), Some(z)) = (start, pts.first(), pts.last()) else {
+            return Ok(None);
+        };
+        if (s - a.1).length() > (s - z.1).length() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(b))
+}
+
 fn stalled(at: Point3, h: f64) -> SsiError {
     SsiError::Stalled {
         at,
@@ -891,6 +1025,86 @@ fn join(bwd: Vec<Run>, fwd: Vec<Run>) -> Vec<Run> {
 }
 
 impl March<'_, '_> {
+    /// The vertex at point `i` of `pts` ([`through`]) and its frame, solved onto both
+    /// surfaces: an end of an open arc on the extent edge it lies on (with the coordinate
+    /// fixed), any other point on the plane across the points' chord there. Oriented along the
+    /// points; `None` where the corrector fails or moves the point more than eight times the
+    /// coincidence.
+    fn through_vert(
+        &mut self,
+        pts: &[([Point2; 2], Point3)],
+        i: usize,
+        closed: bool,
+    ) -> Result<Option<(Vert, Frame)>, SsiError> {
+        self.budget.charge(1)?;
+        self.stop.check()?;
+        let n = pts.len();
+        let Some(&(uv, p)) = pts.get(i) else {
+            return Ok(None);
+        };
+        // Neighbours: a loop's first point follows its last but one.
+        let prev = match i.checked_sub(1) {
+            Some(j) => pts.get(j),
+            None if closed => n.checked_sub(2).and_then(|j| pts.get(j)),
+            None => None,
+        };
+        let next = pts.get(i + 1);
+        let dir = match (prev, next) {
+            (Some(a), Some(b)) => b.1 - a.1,
+            (None, Some(b)) => b.1 - p,
+            (Some(a), None) => p - a.1,
+            (None, None) => return Ok(None),
+        };
+        let Some(st) = self.state(uv) else {
+            return Ok(None);
+        };
+        let end = !closed && (i == 0 || i + 1 == n);
+        let edge = if end { self.nearest_edge(&st) } else { None };
+        let fix = if let Some((k, axis, at)) = edge {
+            Fix::Edge { k, axis, at }
+        } else {
+            let Some(d) = dir.normalized() else {
+                return Ok(None);
+            };
+            Fix::Plane {
+                x0: p,
+                n: Vec3::from(d),
+            }
+        };
+        let Corr::Done(st) = self.correct(uv, fix) else {
+            return Ok(None);
+        };
+        if (st.p - p).length() > THROUGH_MOVE * self.tol {
+            return Ok(None);
+        }
+        let Some(fr) = frame(&st) else {
+            return Ok(None);
+        };
+        let sign = if fr.t.dot(dir) >= 0.0 { 1.0 } else { -1.0 };
+        Ok(Some((Self::vert(&st, &fr, sign), fr)))
+    }
+
+    /// The extent edge (surface, axis, coordinate) `st` lies on, seams too, within the
+    /// coordinate's share of the seeds' reach ([`Self::uv_tol`]): the nearest in those
+    /// units.
+    fn nearest_edge(&self, st: &State) -> Option<(usize, usize, f64)> {
+        let mut best: Option<(f64, (usize, usize, f64))> = None;
+        for k in 0..2 {
+            let sd = self.side(k);
+            for axis in 0..2 {
+                let x = coord(&st.uv, k, axis);
+                let e = self.uv_tol(st, k, axis);
+                for at in [sd.lo(axis), sd.hi(axis)] {
+                    let off = (x - at).abs();
+                    if off <= e && e > 0.0 && best.is_none_or(|(b, _)| off / e < b) {
+                        best = Some((off / e, (k, axis, at)));
+                    }
+                }
+            }
+        }
+        best.map(|(_, x)| x)
+    }
+
     fn side(&self, k: usize) -> &Side<'_> {
         let [a, b] = &self.sides;
         if k == 0 { a } else { b }
