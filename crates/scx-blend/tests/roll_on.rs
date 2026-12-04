@@ -354,34 +354,59 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
     }
 }
 
-/// The other six asks of two edges are refused at the smooth vertex, as before (row `PF973`;
-/// the pin builds them). With the round's edge and the wall's, the cap would cut the cylinder
-/// at a slant, in an ellipse no spoke is made of. With the top's and the round's at a lean
-/// outward, the rail's crossing at their join is not read beside the tangent edge at the cap.
+/// With the top's edge and the round's at a lean outward, the round's rail on its cylinder
+/// crosses the smooth edge onto the top just past the join, and the wall's smooth edge at the
+/// cap: the chain ends there, and the join's crossing is read all the same (row `PF973`).
+/// The pin takes off the same, with the top's chamfer and its run past the join in one face
+/// (10/22/14), as at row `PF939`'s caps.
 #[test]
-fn a_cap_at_a_slant_or_past_an_unread_join_is_refused() {
-    for (lean, which, run) in [
-        (4.0, [1, 2], 0),
-        (0.1, [1, 2], 0),
-        (-4.0, [0, 1], 1),
-        (-4.0, [1, 2], 0),
-        (-0.1, [0, 1], 1),
-        (-0.1, [1, 2], 0),
-    ] {
-        let body = leaning(lean);
-        let ask = front(&body, &which);
-        assert_eq!(unsettled(&planned(&body, &ask)), [run], "{lean} {which:?}");
-        let refused = inserted(&body, &ask).unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                InsertError::Corner {
-                    kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
-                    ..
-                }
-            ),
-            "{lean} {which:?}: {refused:?}"
-        );
+fn a_join_is_read_where_the_run_ends_on_a_cap_past_a_smooth_crossing() {
+    for (lean, off) in [(-4.0, 9.862_417_547), (-0.1, 10.571_196_203)] {
+        for which in [[0, 1], [1, 0]] {
+            let body = leaning(lean);
+            let ask = front(&body, &which);
+            let plan = planned(&body, &ask);
+            assert_eq!(unsettled(&plan), [1], "{lean} {which:?}");
+            let read = plan.chains()[0].leaves()[1]
+                .iter()
+                .filter(|l| l.smooth() && l.end() == 0)
+                .count();
+            assert_eq!(read, 1, "{lean} {which:?}");
+            let out = inserted(&body, &ask).unwrap();
+            let got = vol(&body) - vol(&out);
+            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            let counts = (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            );
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
+        }
+    }
+}
+
+/// The other four asks of two edges are refused at the smooth vertex, as before (row `PF973`;
+/// the pin builds them). With the round's edge and the wall's, the cap square to the edge cuts
+/// the cylinder at a slant, and the round's rail ends off it; at a lean outward it also rolls
+/// onto the top before the cap.
+#[test]
+fn a_cap_at_a_slant_is_refused() {
+    for lean in [4.0, 0.1, -4.0, -0.1] {
+        for which in [[1, 2], [2, 1]] {
+            let body = leaning(lean);
+            let refused = inserted(&body, &front(&body, &which)).unwrap_err();
+            assert!(
+                matches!(
+                    refused,
+                    InsertError::Corner {
+                        kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
+                        ..
+                    }
+                ),
+                "{lean} {which:?}: {refused:?}"
+            );
+        }
     }
 }
 

@@ -16928,3 +16928,20 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 **Sampled.** No site. Solidcore bugs: `as-wide-rim-chamfer-just-past-edge-invalid`.
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
+
+## PF973 as built (2026-12-04): a cap past a smooth crossing
+
+**(b) The join's crossing where the run ends on a cap.** The leaning block (chamfer 1, the top's edge and the round's, lean −4 and −0.1, both orders). On the round, the round's rail crosses two smooth edges: onto the top just past the join, and onto the wall at the cap. Read without seams, both have no crossing (`NoCrossing`), so the run is `Unsettled` with both ends open. The seam re-read (`onto_links`) gave up on the whole run because the cap's end has no other link, and `join_read` then refused the cap. Now, when one open end meets another link and another open end meets none, `joins_read` (plan.rs) reads the run with seams and adds only those crossings at the linked ends that `roll_on_next` accepts and that were not read already. The run is still reported `Unsettled`, and the open-end `retain` after it is unchanged. Any run without that mix takes the old path.
+
+The pin finds each rail's side edge on its own, from the rail's current interval (`find_rollover_side_edge`, `sm_FindRolloverSideEdge`, fillet_solver/p2.rs, called from p5/recovery.rs): whether the run's other end has a link plays no part.
+
+| lean | scx off (both orders) | pin off | scx F/E/V | pin F/E/V |
+|---|---|---|---|---|
+| −4 | 9.862417547 | 9.862417547 | 11/25/16 | 10/22/14 |
+| −0.1 | 10.571196203 | 10.571196203 | 11/25/16 | 10/22/14 |
+
+Both bodies are the same solid. The pin merges the top's chamfer and its run past the join into one face, while scx keeps them as two faces of one plane (as with PF939's caps). Neither is sampled.
+
+**Corpora.** The fillets corpus takes the mixed path in the 15 `18823-c…` calls only. There it reads one crossing, which the open-end `retain` then drops, so every plan reads as before. Outcome and volume are unchanged in all 342 rows. Work is up by 66 to 69 units on the 11 that build (0.04%), and the other four stay refused as before. The blend replay corpus never takes it.
+
+Solidcore bugs: none.
