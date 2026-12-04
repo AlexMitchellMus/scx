@@ -16,7 +16,6 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 
 use super::error::SheetBlendError;
 use crate::error::{Defect, MakeError};
@@ -138,7 +137,7 @@ pub(super) fn square_sheet(
     }
     let face = draft
         .add_face(FaceRecord::new(
-            Surface::Nurbs(Arc::new(surface.clone())),
+            crate::face_nurbs::face_surface(Arc::new(surface.clone())),
             [shell, shell],
             vec![LoopRecord::new(uses)],
         ))

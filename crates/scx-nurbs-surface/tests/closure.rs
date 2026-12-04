@@ -21,7 +21,7 @@
 )]
 
 use scx_num::cert::{Basis, Owed};
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::{
     BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closes, closure, ends_within, join, knot_joins,
@@ -417,4 +417,189 @@ fn an_enclosure_across_the_cut_holds_both_sides() {
     }
     // Both sides of angle 0: y of both signs.
     assert!(b[1].lo < 0.0 && b[1].hi > 0.0, "{b:?}");
+}
+
+// The period goes with the parameters (PF717): a curve run on past the cut of a closed net is
+// still on the net's image. The image's own proof is not asked: moved far off, the rounding
+// scale it is measured by changes.
+#[test]
+fn an_image_keeps_the_period() {
+    use scx_num::math::Affine;
+    use scx_nurbs::Approach::Above;
+    let p = cylinder(2.0).with_period(ParamAxis::U).unwrap();
+    let map = Affine::rotation(Point3::new(3.0, 1.0, 2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let moved = p.transformed(&map).unwrap();
+    assert_eq!(moved.period(ParamAxis::U), Some(1.0));
+    assert_eq!(moved.period(ParamAxis::V), None);
+    let on = |s: &NurbsSurface<3>, u, v| s.point([u, v], [Above, Above]).unwrap();
+    assert_eq!(on(&moved, 1.25, 0.5), on(&moved, 0.25, 0.5));
+    let [x, y, z] = on(&p, 1.25, 0.5);
+    let want = map.apply(Point3::new(x, y, z));
+    let [x, y, z] = on(&moved, 1.25, 0.5);
+    assert!(want.distance(Point3::new(x, y, z)) < 1e-14);
+    // Read backwards, and with u and v exchanged.
+    let back = p.reversed(ParamAxis::U);
+    assert_eq!(back.period(ParamAxis::U), Some(1.0));
+    assert_eq!(on(&back, -1.25, 0.5), on(&p, 1.25, 0.5));
+    let swapped = p.swapped();
+    assert_eq!(swapped.period(ParamAxis::U), None);
+    assert_eq!(swapped.period(ParamAxis::V), Some(1.0));
+    assert_eq!(on(&swapped, 0.5, 1.25), on(&p, 1.25, 0.5));
+    // A net without a period has none after.
+    let open = cylinder(2.0).transformed(&map).unwrap();
+    assert_eq!(open.period(ParamAxis::U), None);
+}
+
+/// A maker's nets take their period where they are smooth across the cut too (PF717): proved
+/// of the control points, whatever the weights and the speed on the two sides, and not where
+/// the net turns there, if only by 1e-3.
+#[test]
+fn a_smooth_cut_gives_the_period_and_a_creased_one_does_not() {
+    use std::sync::Arc;
+    let given = |s: NurbsSurface<3>| {
+        let s = Arc::new(s).with_smooth_periods();
+        [s.period(ParamAxis::U), s.period(ParamAxis::V)]
+    };
+    assert_eq!(given(cylinder(2.0)), [Some(1.0), None]);
+    assert_eq!(given(cylinder(2.0).swapped()), [None, Some(1.0)]);
+    let (half, _) = cylinder(2.0).split(ParamAxis::U, 0.5).unwrap();
+    assert_eq!(given(half), [None, None]);
+    // A drop: one cubic from a point and back to it, its ends at `turn` to each other, leaving
+    // at one speed and arriving at two thirds of it.
+    let drop = |turn: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let ring = [[0.0, 0.0], [3.0, 0.0], [-2.0 * c, 2.0 * s], [0.0, 0.0]];
+        let rows: Vec<Vec<P>> = ring
+            .iter()
+            .map(|&[x, y]| vec![[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        surface(
+            kv(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+            kv(1, &[0.0, 0.0, 1.0, 1.0]),
+            &rows,
+            None,
+        )
+    };
+    for (turn, period) in [(0.0, Some(1.0)), (1e-3, None), (1.0, None), (3.0, None)] {
+        assert!(drop(turn).with_period(ParamAxis::U).is_ok(), "{turn}");
+        assert_eq!(given(drop(turn)), [period, None], "{turn}");
+    }
+    // A net with nothing to record is neither copied nor unshared.
+    let open = Arc::new(plane(0.0, 1.0));
+    let same = Arc::clone(&open).with_smooth_periods();
+    assert!(Arc::ptr_eq(&open, &same));
+}
+
+/// The copies of a periodic net, one net with no period, are the surface read past its cut at
+/// every parameter, in either direction; an open direction has none.
+#[test]
+fn the_copies_of_a_periodic_net_are_the_surface_past_its_cut() {
+    let side = [scx_nurbs::Approach::Above; 2];
+    let round = cylinder(2.0).with_period(ParamAxis::U).unwrap();
+    for (s, axis, other) in [
+        (round.clone(), ParamAxis::U, ParamAxis::V),
+        (round.swapped(), ParamAxis::V, ParamAxis::U),
+    ] {
+        for (from, to) in [(0, 0), (0, 1), (-1, 0), (1, 1), (-1, 1)] {
+            let r = s.repeated(axis, from..=to).unwrap();
+            let (long, gap) = (r.surface, r.gap);
+            assert!(gap <= 1e-14, "{gap}");
+            assert_eq!(long.period(axis), None);
+            let d = long.knot_vector(axis).domain();
+            assert_eq!([d.min(), d.max()], [f64::from(from), f64::from(to + 1)]);
+            for i in 0..=64 {
+                let t = d.min() + (d.max() - d.min()) * f64::from(i) / 64.0;
+                let uv = match axis {
+                    ParamAxis::U => [t, 0.3],
+                    ParamAxis::V => [0.3, t],
+                };
+                let (p, q) = (long.point(uv, side).unwrap(), s.point(uv, side).unwrap());
+                let off = (Vec3::from_array(p) - Vec3::from_array(q)).length();
+                assert!(off <= 1e-14, "{from}..={to} at {t}: {off}");
+            }
+        }
+        assert!(s.repeated(other, 0..=1).is_none());
+        #[allow(clippy::reversed_empty_ranges)]
+        let none = s.repeated(axis, 1..=0);
+        assert!(none.is_none());
+    }
+}
+
+/// A net whose end rows are apart by what a stated period allows, its first span short: the
+/// copies past its cut are within the stated bounds of it, in the points, the first partials and
+/// the mixed one, with weights and without, and the bounds are of the size that is reached.
+#[test]
+fn the_copies_bounds_hold_where_the_ends_are_apart() {
+    use scx_nurbs::Approach::Above;
+    // Round and back, the last point a little off the first, in two directions.
+    let off = 5.0e-8;
+    let ring = [
+        [3.0, 0.0],
+        [3.0, 0.02],
+        [2.0, 3.0],
+        [-3.0, 2.0],
+        [-2.0, -3.0],
+        [3.0, -1.0],
+        [3.0, 0.0],
+    ];
+    let heights = [(1.0, 0.0), (1.5, 1.0), (1.2, 2.0), (0.8, 4.0)];
+    let pts: Vec<P> = ring
+        .iter()
+        .enumerate()
+        .flat_map(|(i, [x, y])| {
+            heights.iter().enumerate().map(move |(j, (w, z))| {
+                let d = if i == 6 { off } else { 0.0 };
+                // Opposite ways at neighbours: the most the partial across can move.
+                let d = if j % 2 == 0 { d } else { -d };
+                [w * x + d, w * y, *z]
+            })
+        })
+        .collect();
+    let weights: Vec<f64> = (0..28)
+        .map(|k| [1.0, 1.6, 0.7, 1.2][k % 4] * [1.0, 0.8, 1.3][(k / 4) % 3])
+        .collect();
+    for w in [None, Some(weights)] {
+        let s = NurbsSurface::new(
+            kv(2, &[0.0, 0.0, 0.0, 0.01, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0]),
+            kv(2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]),
+            Net::new(7, 4, pts.clone()).unwrap(),
+            w.map(|w| Net::new(7, 4, w).unwrap()),
+        )
+        .unwrap();
+        assert!(s.clone().with_period(ParamAxis::U).is_err());
+        let s = s.with_stated_period(ParamAxis::U).unwrap();
+        for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+            let r = s.repeated(axis, 0..=1).unwrap();
+            let mut most = [0.0_f64; 4];
+            for i in 0..=200 {
+                // Most of them in the first span past the cut.
+                let t = if i <= 100 {
+                    4.0 + 0.01 * f64::from(i) / 100.0
+                } else {
+                    4.01 + 3.9 * f64::from(i - 100) / 100.0
+                };
+                for j in 0..=20 {
+                    let c = f64::from(j) / 20.0;
+                    let uv = match axis {
+                        ParamAxis::U => [t, c],
+                        ParamAxis::V => [c, t],
+                    };
+                    let a = r.surface.jet::<2>(uv, [Above; 2]).unwrap();
+                    let b = s.jet::<2>(uv, [Above; 2]).unwrap();
+                    for (m, (x, y)) in most.iter_mut().zip([(0, 0), (1, 0), (0, 1), (1, 1)]) {
+                        let d = Vec3::from_array(a.get(x, y).unwrap())
+                            - Vec3::from_array(b.get(x, y).unwrap());
+                        *m = m.max(d.length());
+                    }
+                }
+            }
+            let bounds = [r.gap, r.slopes[0], r.slopes[1], r.twist];
+            for (m, b) in most.iter().zip(bounds) {
+                assert!(
+                    *m <= b * (1.0 + 1e-3) && b <= 30.0 * m,
+                    "{most:?} {bounds:?}"
+                );
+            }
+        }
+    }
 }

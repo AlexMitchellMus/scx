@@ -8,8 +8,7 @@
     clippy::indexing_slicing
 )]
 
-mod along_common;
-mod common;
+use crate::common;
 
 use scx_bodyq::{RayPicked, pick};
 use scx_brep::{Brep, EntityKind};

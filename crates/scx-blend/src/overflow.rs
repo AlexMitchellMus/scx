@@ -176,6 +176,13 @@ pub enum RollWhy {
         /// The cylinder beyond.
         face: FaceId,
     },
+    /// Taking the blend's region away leaves more separate solids than the body had: what
+    /// stood only on the part cut off (a boss on the corner of an end face) would be left
+    /// loose (row `PF819`). A refusal of the asked size, not a step to come.
+    Loose {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 impl RollWhy {
@@ -183,7 +190,7 @@ impl RollWhy {
     /// left to a later step.
     #[must_use]
     pub const fn refuses(self) -> bool {
-        matches!(self, Self::Folds { .. })
+        matches!(self, Self::Folds { .. } | Self::Loose { .. })
     }
 }
 
@@ -231,6 +238,9 @@ impl fmt::Display for RollWhy {
                     f,
                     "the ball is larger than the cylinder face it rolls over onto"
                 )
+            }
+            Self::Loose { .. } => {
+                write!(f, "the part cut off leaves a piece of the body loose")
             }
         }
     }
@@ -521,7 +531,10 @@ pub fn plan_overflow(
             // a rail leaving past a concave N x N corner is cut off by its face (row PT67h)
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
-            Overflow::Leaves { .. } => return Err(refuse(RollWhy::Partway)),
+            // an end's overflow is found after the faces are solved, never in a plan
+            Overflow::Leaves { .. } | Overflow::End { .. } => {
+                return Err(refuse(RollWhy::Partway));
+            }
             Overflow::Off { chain, edge, face } => {
                 budget.charge(1)?;
                 let at = At {

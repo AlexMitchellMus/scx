@@ -35,7 +35,6 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm, V4};
 use super::{MixedEdges, MixedError, MixedVertices, chain_into, mixed_vertices, piece, segment};
@@ -50,22 +49,6 @@ pub(crate) struct Rounded {
     pub(crate) lower: Surface,
     pub(crate) upper: Surface,
     pub(crate) gap: f64,
-}
-
-/// Whether both blends at the corner are circular rounds (`Some(true)`), both chamfers
-/// (`Some(false)`), or neither (`None`).
-pub(crate) fn rounds(plan: &Plan, blends: [EdgeId; 2]) -> Result<Option<bool>, MixedError> {
-    let mut kinds = [Section::Chord; 2];
-    for (k, &e) in kinds.iter_mut().zip(&blends) {
-        let (run, _) =
-            crate::runout::run_of(plan, e).ok_or(MixedError::NotClosedForm { edge: e })?;
-        *k = run.blend().section();
-    }
-    Ok(match kinds {
-        [Section::Chord, Section::Chord] => Some(false),
-        [Section::Circle, Section::Circle] => Some(true),
-        _ => None,
-    })
 }
 
 const fn step(s: MixedStep) -> MixedError {

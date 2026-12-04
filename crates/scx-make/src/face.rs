@@ -24,6 +24,7 @@
 
 use core::f64::consts::TAU;
 use scx_brep::op::Cx;
+use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, FaceId, VertexId};
 use scx_curve::arcs::Arcs;
@@ -42,7 +43,7 @@ use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, loops_of};
-use crate::face_nurbs::nurbs_face;
+use crate::face_nurbs::{face_surface, nurbs_face};
 use crate::prism::check;
 use crate::sheet::sheet;
 
@@ -73,7 +74,7 @@ pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<Fa
     let doc = cx.doc;
     cx.stop.check()?;
     if let Surface::Nurbs(n) = surface {
-        return nurbs_face(surface, n, bound, *doc);
+        return nurbs_face(&face_surface(Arc::clone(n)), n, bound, *doc);
     }
     let shape = Shape::of(surface)?;
     match bound {
