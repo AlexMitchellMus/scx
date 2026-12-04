@@ -6,6 +6,7 @@
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
+use super::saddle::{clear_of_faces, clear_of_kept_face, past_plane, proved_side};
 use super::{FacePlane, FillSide, HomNet, PlanarFill, PlanarFillRefusal, Work, basis, planar_fill};
 use crate::fill::FillError;
 
@@ -176,4 +177,97 @@ fn the_shape_the_budget_and_the_stop_end_the_search() {
         let out = planar_fill(&sides, TOLERANCE, &mut |_| Ok(true), &mut work);
         assert!(matches!(out, Err(FillError::Patch(_))));
     }
+}
+
+/// The step's fill is proved off the kept parts of its two faces between a convex and a concave
+/// round (z = 0 and x = 0); with an interior part carried over the kept part of z = 0 it is not.
+#[test]
+fn kept_face_accepts_the_step_and_rejects_a_fill_reaching_the_face() {
+    let sides = step_corner();
+    let fill = filled(&sides);
+    let clear = |nets: &[HomNet], m: usize| {
+        let face = sides[m].face;
+        worked(|w| clear_of_kept_face(nets, m, face, Point3::ORIGIN, TOLERANCE, w)).unwrap()
+    };
+    assert!(clear(&fill.nets, 1) && clear(&fill.nets, 2));
+    let all = |nets: &[HomNet]| {
+        worked(|w| clear_of_faces(&sides, nets, Point3::ORIGIN, TOLERANCE, w)).unwrap()
+    };
+    assert!(all(&fill.nets));
+    // part 1 carried 4 along x and y, past both rails of z = 0, x = 2 and y = 2
+    let mut pulled = fill.nets.clone();
+    for h in &mut pulled[4].pts {
+        h[0] += 4.0 * h[3];
+        h[1] += 4.0 * h[3];
+    }
+    assert!(!clear(&pulled, 1));
+    assert!(!all(&pulled));
+}
+
+/// The step's patches face one way against their rounds' outward normals; a patch has no side
+/// of a direction in its own tangent plane.
+#[test]
+fn normal_side_of_the_step_fill() {
+    let sides = step_corner();
+    let fill = filled(&sides);
+    let side = |net: &HomNet, d: Vec3| worked(|w| proved_side(net, d, w)).unwrap();
+    let normal = |m: usize| sides[m % 3].face.normal;
+    let corner = normal(0) + normal(1) + normal(2);
+    for (i, net) in fill.nets.iter().enumerate() {
+        let d = if i < 3 {
+            normal(i) + normal(i + 1)
+        } else {
+            corner
+        };
+        let d = d.normalized().unwrap().as_vec();
+        let proved = side(net, d);
+        assert!(
+            proved.is_some() && proved == side(&fill.nets[3], corner),
+            "{i}"
+        );
+    }
+    assert_eq!(side(&fill.nets[0], normal(0).cross(normal(1))), None);
+}
+
+/// A quarter of a unit cylinder past a plane through its axis, at 45 degrees to its ends: its
+/// net's middle points reach sqrt(2) and the surface 1, the bound the first where the tolerance
+/// takes it and the second where it does not.
+#[test]
+fn a_patch_past_a_plane_is_bounded_on_itself_where_its_net_passes_the_tolerance() {
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = [[1.0, 0.0, 1.0], [1.0, 1.0, r], [0.0, 1.0, 1.0]];
+    let point = |[x, y, w]: [f64; 3], z: f64| [x * w, y * w, z * w, w];
+    let net = HomNet {
+        p: 2,
+        q: 1,
+        pts: arc
+            .into_iter()
+            .flat_map(|a| [point(a, 0.0), point(a, 1.0)])
+            .collect(),
+    };
+    let face = FacePlane {
+        point: Point3::ORIGIN,
+        normal: Vec3::new(r, r, 0.0),
+    };
+    let past = |out: f64, t: f64| worked(|w| past_plane(&net, face, out, t, w)).unwrap();
+    let root = core::f64::consts::SQRT_2;
+    assert!((past(1.0, 2.0) - root).abs() < 1e-15);
+    let bound = past(1.0, 1.001);
+    assert!((1.0..=1.001).contains(&bound), "{bound}");
+    let bound = past(1.0, 0.9);
+    assert!((1.0..root).contains(&bound), "{bound}");
+    assert!((past(-1.0, 0.0) + r).abs() < 1e-15);
+    // the halving looks at the stop; the net's bound needs none
+    let stop = Stop::new();
+    stop.set();
+    let stopped = |t: f64| {
+        let mut budget = Budget::new(1000);
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        past_plane(&net, face, 1.0, t, &mut work)
+    };
+    assert!(matches!(stopped(0.9), Err(FillError::Patch(_))));
+    assert!(stopped(2.0).is_ok());
 }

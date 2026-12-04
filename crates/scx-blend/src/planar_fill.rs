@@ -28,6 +28,9 @@
 //! linear operator of `F`'s coefficients, the same for x, y and z: it is reduced to its triangle
 //! once ([`scx_num::dense::triangular_factor`]) and the least squares solved over that.
 //!
+//! **No fold.** Every patch's normal is proved regular and to one side of its round's, whatever
+//! the convexity ([`saddle`]); else the corner is refused.
+//!
 //! **Degrees.** `F` has the least degree from 5 to 9 whose conditions can be met and whose
 //! patches' control nets do not turn back (the body check's own test, [`net_turns_back`]).
 
@@ -46,6 +49,10 @@ use scx_surface::net_turns_back;
 use scx_make::PatchError;
 
 use crate::fill::{FillError, defect};
+
+mod saddle;
+
+pub(crate) use saddle::clear_of_faces;
 
 /// The setback patches' degree from their round to the interior: twice the order and one.
 const ACROSS: usize = 5;
@@ -248,6 +255,9 @@ pub(crate) fn planar_fill(
         let Some(nets) = fair(sides, &maps, tolerance)? else {
             continue;
         };
+        if !saddle::faces_one_way(sides, &nets, work)? {
+            return Err(FillError::Planar(PlanarFillRefusal::MayFold));
+        }
         let (setbacks, interior) = nets.split_at(sides.len());
         for (patch, part) in setbacks.iter().zip(interior) {
             let gap = patch.first(1.0, 0.25)?.0 - part.first(1.0, 0.5)?.0;
