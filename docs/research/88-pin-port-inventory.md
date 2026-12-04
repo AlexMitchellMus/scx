@@ -20206,3 +20206,33 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 **Costs.** No code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 12 as built (2026-12-04): the tee of two tubes (PF118's #25586, #23874)
+
+**What.** #25586 in the pin made a foot solve that does not converge count as "no toe at the leg" wherever the face's section is proved not to reach the leg (`FootBlend::decided`, `reach_below`). Slice 1 ported both functions to `scx_weld::foot::size`. Their tests stand on a branch tube united with a main tube, and scx-weld had no such body. This slice ports those tests and the stitch test that uses the same tee. No code changes.
+
+**The tee in scx.** A main tube of radius 20 along z and a branch of radius 10 along x are united with `scx_boolean`. In the pin the joint line is one edge. scx cuts it at both tubes' seams into three edges, which run on along one curve over adjoining intervals. A bead over the three joints is one weld: the beads are joined at their shared square ends by a Boolean union, as the pin's `corner_beads` joins joints that run on.
+
+**Tests.** All in `crates/scx-weld/tests/beads.rs`, with helpers `branch_on_main`, `tube_face` and `tee_joints`:
+
+- `a_bead_body_runs_round_a_tube_joint`. Flat, legs 4: one weld of the three joints, 526.83 mm3 within 0.05, the pin's number (526.847 by its independent slices).
+- `a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`:
+  - Leg 45 along the main tube: each joint is refused `NoToe`, naming the main tube's face and a fit below 45 (12.2166). Each edge's bead builds at its fit.
+  - Leg 45 along the branch: `ToeOffFace` with a room of 40, the branch's end. The pin names `NoToeAtLeg` there, because its foot solve finds no toe on the face. scx finds the toe on the branch's cylinder past the face's trim, which is the more exact cause.
+- `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`. A leg of 22 along either tube is never refused `NoToe`. Along the main tube it is `NotCertified`; along the branch, `CornerBuild`.
+- `a_stitch_too_deep_names_the_least_depth_of_its_spans`, on the middle edge's fractions. Each joint stands alone there, while spans at a corner are refused (`CornerWhy::Spans`). A concave depth of 1.3 over three spans names the least of the spans' own depths, to the bit, and builds at it. This holds both ways along the edge.
+
+**Differences from the pin.**
+
+- **The whole tee at the named leg is not built.** Each of the three beads builds alone at 12.2166 along the main tube, and at 22 along the branch. Their union is refused:
+  - `CornerBuild`, `Boolean(Unsupported(SsiPair { Cylinder, Nurbs, Unresolved }))` at 12.2 on the main tube
+  - `Unsupported(Nurbs)` at 22 on the branch
+
+  The union joins at legs 4 and 8. Ruled 12-04 (coordinator): joints that run on along one curve are to be one bead with no Boolean (the next slice). The union failure itself is PF1035, for the Boolean area.
+- **A bead along the branch at its room is not built.** At a leg of 39.9 the feet's proof is `NotCertified` on every edge.
+
+Both are recorded in coord/test-gaps.md.
+
+**Costs.** No code changed. The four tests take 1.1 s together, release.
+
+**Sampled.** None. **Solidcore bugs.** None.
