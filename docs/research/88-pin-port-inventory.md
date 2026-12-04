@@ -20546,3 +20546,86 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 - None removed.
 
 **Corpora, cost.** New entry points only. **Sampled.** None. **Solidcore bugs.** None.
+
+## Forms port slice 4 as built (12-04): fills, linkage, regularity, quad caps and recharts
+
+Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the fill family: the Coons fill of four directed rows, the guided fit's tensor basis, G^n linkage jets, the outward-rounded regularity proof of a rational cap, quad caps from four exact rim sides, and the recharts (Duffy triangles and the source charts of a guided fit, with its guide loop).
+
+**Crate.** `scx-forms` now depends on scx-surface: `linkage::surface_jet` reads the partials of any surface kind, and the charts take the certified nearest point (`Surface::invert`). `FormsError` gains `Search` (a nearest-point search refused; its budget running out is `Exhausted`). A new Owed kind, `GuidedFit` (wire 110), tags the guided fit.
+
+**Mapping.**
+- `geom::form_fill::{guide_regularization, compatible_corner, coons} -> scx_forms::fill::<same>` (whole). `coons` checks the pin's knot spaces, rows and corners, then calls the shared `scx_nurbs_surface::coons::coons` (slice 1). `greville` and `blend` are duplicates of `scx_nurbs_surface::coons::{greville, lerp}`. `reserved` is not needed: the net is checked against `MAX_POINTS` (`TooLarge`) before anything is allocated.
+- `geom::form_fill::basis::*` (10 keys) -> `scx_forms::fill::basis::<same>` (whole). `Axis::basis` takes every order from one `KnotVector::basis_jet`, where the pin evaluated each order on its own.
+- `geom::form_fill::linkage::*` (16 keys) -> `scx_forms::fill::linkage::<same>` (whole). `surface_jet` takes an `scx_surface::Surface` and an explicit side.
+- `geom::form_fill::regularity::*` (27 keys) -> `scx_forms::fill::regularity::<same>` (whole).
+  - `spend` is replaced by a `Budget` of the pin's 20M limit.
+  - `expansion_product` is a duplicate of `Expansion::mul`.
+  - `certify` takes a `NurbsSurface<3>`; the pin's homogeneous form is `certify_net`.
+  - The pin's tensor knot insertion from `eval/ray_spline.rs` (`Grid::new/get/copy_span/insert`) is a private port in `regularity::tiles`, on `Ivl` one-ulp operations. The ledger maps those ray_spline keys to `PatchTree::patches`, whose floating-point tiles cannot carry the proof. It and `rim_coincidence::insert_native_knot` are candidates to unify.
+- `geom::form_fill::rechart::*` (6 keys) and `rechart::chart::*` (21 keys) -> `scx_forms::fill::rechart::<same>` (whole).
+  - `binomial` is a duplicate of `scx_nurbs::bezier::binomial`.
+  - `restricted` is a duplicate of `NurbsSurface::restrict`.
+  - `Source::nearest` is replaced by the certified `Surface::invert`, charged to a `Budget`. A projection that fails is an error, where the pin dropped the station from the first pass.
+  - `validate` and `error` are replaced by the `NurbsSurface` invariants plus `check`, and typed refusals.
+  - `append_guides` returns the grown list (the ops form), not the kernel's out-param.
+- `geom::form_fill::quad_cap::*` (10 keys) -> `scx_forms::fill::quad_cap::<same>` (whole).
+  - The pin's `spline_space::embed` is a private, partial port in quad_cap, on `NurbsCurve<4>` with scx's `elevate` and `insert_knot`. It covers only what quad_cap needs; the ledger's general embed is left.
+  - The pin's `PlanarTensor::of` is a private `planar_frame`, a duplicate to fold once the surface area ports it.
+  - The cap is returned as the Coons `NurbsSurface`; the pin rounded points back through their weights.
+- Ops `form_fill::rechart::Source::fit -> scx_forms::fill::rechart::chart::Source::fit` (whole): the ops' three-round guide loop, with its `FitError`.
+- Ops duplicates: `quad_cap::construct`, `rechart::{point, append_guides}`, `duffy_triangle`, `triangle_parameters` and `regularity::certify`.
+- Not needed: the other ops `form_fill` keys (21). They convert record types or copy between the record and kernel `Jet`.
+
+**Route changes, not bitwise parity.** Basis derivatives come from `basis_jet`, and embed elevates in one pass. Both are exact algebra, so the two differ only by rounding. scx's `Expansion` has an unbounded exponent, so a regularity corner whose product underflows a double is now decided exactly, where the pin refused it.
+
+**Tests.** All 41 of the pin's tests are ported: fill 5, basis 2, linkage 6, regularity 15, rechart 6, quad cap 7.
+- The pin's nearest test asserted bit equality with its own plan projector, which is not ported. It is now `rechart_nearest_finds_the_exact_curved_witness`, which checks the foot against the exact witness to 1e-10.
+- Refusals that scx types cannot represent (a degree of `usize::MAX`, a weight that is negative or not finite, a wrong knot count) now assert that the curve or knot vector cannot be built.
+- The linkage tests use scx's `Sphere` and `Cylinder` in scx's own uv.
+- New: `a_nurbs_surface_certifies_as_its_homogeneous_net` and `the_exact_enclosure_is_the_two_doubles_about_the_value`.
+- Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
+
+**Sampled.** One site: `Source::fit` (`GuidedFit`, wire 110). The fit is accepted once its two-way distance, read at stations (`Source::measure`, the pin's method), is within tolerance. Owed: that distance enclosed over the whole trim. `singular_corner` is a flag that the docs say certifies nothing, and the regularity proof's candidate directions are only proposed; outward Bernstein bounds decide. **Solidcore bugs.** None.
+
+## Forms port slice 5 as built (12-04): matching, surface replacement, transforms and view queries
+
+Area port (Forms, PF858, research 92), slice 5, on top of slice 4. It adds the last kernel Forms files and the ops logic that was more than record conversion: one damped Form Match step, how supports qualify for replacing a planar face by a skin (with the ops `replacement_contacts`), weighted cage moves with soft-selection weights, and the viewport picking queries (with the ops `RayFrame::nearest`).
+
+**Crate.** `FormsError` gains `Fit`, which carries the refusals of the damped fit (`scx_num::regularized`) as the pin passed them on. Unit directions in these four files keep the pin's absolute `1e-9` cut off through `curves::PinUnit`, not scx's `normalized` (`1e-12`).
+
+**Mapping.**
+- `geom::form_match::*` (11 keys) -> `scx_forms::matching::<same>` (whole). `bad` is replaced by `error::invalid`.
+  - Jets are `SurfaceJet<Vec3, 2>`.
+  - The fit is `scx_num::regularized::damped_least_squares`, whose `MAX_ROWS` is the pin's 2304-row cap.
+  - The jet's normal and two-direction curvature are new public helpers, `matching::{jet_normal, jet_curvature}`, with the pin's relative cut offs.
+- `geom::form_surface_replace::*` (10 keys) -> `scx_forms::surface_replace::<same>` (whole).
+  - `maximum_height` reads a cylinder, cone, sphere or torus as the pin did, as a revolution: the exact NURBS form over the face's heights, or the whole meridian (sphere, torus), profile row 0, turned about the axis.
+  - The pin's `closed` flag on its surface records is recomputed by a private test (clamped knots, end rows equal within `1e-9` of the net's size).
+- `eval::form_transform::*` (17 keys) -> `scx_forms::transform::<same>` (whole). `falloff` is replaced by the `Falloff` enum (`Smooth`, `Linear`, `Sharp`); the pin took a number and refused one past 2.
+- `eval::forms_view_queries::*` (26 keys) -> `scx_forms::view_queries::<same>` (whole).
+  - `Bounds::union` is a duplicate of `Extent3d::union`.
+  - `Bounds::valid` is replaced by the `Extent3d` invariant.
+  - `Bounds::coordinates` is not needed: the bounds are read through `Extent3d::min_at` and `max_at`.
+  - `Bounds::center` is `center`, keeping the pin's `a*0.5 + b*0.5`.
+- Ops `form_surface_replace::replacement_contacts -> scx_forms::surface_replace::replacement_contacts` (whole).
+  - It takes the pin's tolerance range `1e-9..=0.1`, its caps of 8192 corners and 16384 rim edges, and its cut-plane path.
+  - Its supports are `SupportFace` records, which replace the ops `SupportFace::height`.
+- Ops `forms_view_queries::RayFrame::nearest -> scx_forms::view_queries::RayFrame::nearest` (whole): the nearest hit over a list of triangles.
+- The other ops keys of these four files (33) are not needed: they convert record types. The ops `weights` calls `check_weight_limits` before it converts, which the kernel `weights` does as well.
+
+**Tests.** All 12 of the pin's tests are ported: matching 3, surface_replace 2, transform 3, view_queries 4. In the soft-weight test, a radius that is not a number now expects `FormsError::Invalid`. New tests:
+- the jet's normal and curvature are the fundamental forms;
+- a closed net has no hull;
+- a revolution is bounded by its turned profile;
+- the analytic kinds are bounded as the pin's revolutions;
+- a skin over an opening qualifies for its contacts, and one under it does not;
+- the falloffs are the pin's three choices;
+- a ray hits a triangle from either side, with `RayFrame::nearest`.
+
+Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
+
+**Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
