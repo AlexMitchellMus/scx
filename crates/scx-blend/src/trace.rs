@@ -970,6 +970,14 @@ trait Reach {
     fn ran(run: Run) -> Self::Out;
     /// The answer where the first station is on both faces, if the trace stops there.
     fn first_on() -> Option<Self::Out>;
+    /// Whether the trace stops at its first station once solved ([`Self::solved`]), so the
+    /// closed-form run, which tells its feet against the faces as it goes, is not tried.
+    const SOLVED: bool = false;
+    /// The answer at the first station once solved, before its feet are told against the
+    /// faces, if the trace stops there.
+    fn solved(_faces: [FaceId; 2], _station: Station) -> Option<Self::Out> {
+        None
+    }
 }
 
 /// The whole run.
@@ -993,6 +1001,24 @@ impl Reach for FirstStation {
     fn ran(_: Run) {}
     fn first_on() -> Option<()> {
         Some(())
+    }
+}
+
+/// The first station where it is solved, before it is told against the faces (row `PF996`,
+/// [`contact`]). A closed-form run has its feet on both faces already, and answers `None`.
+struct AtFirst;
+
+impl Reach for AtFirst {
+    type Out = Option<Contact>;
+    const SOLVED: bool = true;
+    fn ran(_: Run) -> Option<Contact> {
+        None
+    }
+    fn first_on() -> Option<Option<Contact>> {
+        None
+    }
+    fn solved(faces: [FaceId; 2], station: Station) -> Option<Option<Contact>> {
+        Some(Some(Contact { faces, station }))
     }
 }
 
@@ -1129,38 +1155,179 @@ pub(crate) fn first_link_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(EdgeId, FaceId)>, TraceError> {
-    let Some(link) = chain.links().first() else {
-        return Ok(None);
-    };
-    let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-    let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
-    let Some(m) = measured.first().copied() else {
-        return Ok(None);
-    };
-    let (joins, beside) = link_context(body, chain, 0, *link)?;
-    let ask = LinkAsk {
+    let first = FirstAsk {
         body,
-        rims,
-        e: link.edge(),
-        m,
-        joins,
-        beside,
+        chain,
         size,
         section,
-        tol: tolerance.mm(),
-        past: &[],
+        tolerance,
         neighbours,
-        centred: false,
         kept,
+        rims,
         stop,
     };
-    let (_, tv) = curve_of(body, link.edge())?;
+    let Some(ask) = first.ask(budget)? else {
+        return Ok(None);
+    };
+    let (_, tv) = curve_of(body, ask.e)?;
     let none = |_: Option<f64>| -> Option<&Run> { None };
     match started::<FirstStation, _>(&ask, chain.links().len(), tv, none, budget) {
         Err(TraceError::StartsOutside { edge, face }) => Ok(Some((edge, face))),
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
         Ok(_) | Err(_) => Ok(None),
     }
+}
+
+/// The first link of a chain, asked as [`trace`] asks it from its first station.
+struct FirstAsk<'a, 'b> {
+    body: &'a Brep,
+    chain: &'a Chain,
+    size: &'a Size,
+    section: Section,
+    tolerance: Length,
+    neighbours: bool,
+    kept: Kept<'a>,
+    rims: &'a closed::Rims<'b>,
+    stop: &'a Stop,
+}
+
+impl<'a, 'b> FirstAsk<'a, 'b> {
+    /// The link's ask, measured as its chain is; `None` for a chain of no link.
+    fn ask(&self, budget: &mut Budget) -> Result<Option<LinkAsk<'a, 'b>>, TraceError> {
+        let Self {
+            body,
+            chain,
+            size,
+            section,
+            stop,
+            ..
+        } = *self;
+        let Some(link) = chain.links().first() else {
+            return Ok(None);
+        };
+        let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
+        let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+        let Some(m) = measured.first().copied() else {
+            return Ok(None);
+        };
+        let (joins, beside) = link_context(body, chain, 0, *link)?;
+        Ok(Some(LinkAsk {
+            body,
+            rims: self.rims,
+            e: link.edge(),
+            m,
+            joins,
+            beside,
+            size,
+            section,
+            tol: self.tolerance.mm(),
+            past: &[],
+            neighbours: self.neighbours,
+            centred: false,
+            kept: self.kept,
+            stop,
+        }))
+    }
+}
+
+/// Where the ball of `size` on edge `e` alone touches the surfaces of its two faces at the
+/// edge's middle, wherever on those surfaces that is (row `PF996`): the first station the
+/// trace solves there, before it is told against the faces. The pin reads the contact in
+/// the edge's middle section the same way, before its trace (`cylinder_rollover_supports`,
+/// #15767). `None` where the run there is on both faces (the closed form took it) or the
+/// trace refuses before its first station.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn contact(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Contact>, TraceError> {
+    let Ok(chain) = Chain::new(body, &[e]) else {
+        return Ok(None);
+    };
+    let rims = closed::Rims::new(body);
+    let first = FirstAsk {
+        body,
+        chain: &chain,
+        size,
+        section,
+        tolerance,
+        neighbours: false,
+        kept: None,
+        rims: &rims,
+        stop,
+    };
+    let read = first
+        .ask(budget)
+        .and_then(|ask| ask.map_or(Ok(None), |ask| ask.run::<AtFirst>(None, [None; 2], budget)));
+    match read {
+        Ok(c) => Ok(c),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The ball's first station on the surfaces of an edge's two faces ([`contact`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Contact {
+    /// The faces, in the order of the feet.
+    pub(crate) faces: [FaceId; 2],
+    /// The station: its feet and their parameters on each face's surface, and its bound.
+    pub(crate) station: Station,
+}
+
+/// Where the uv point `uv` of `face`'s surface lies against the face's region, moved by
+/// whole periods of the surface (or of the length `unrolled` names) toward the face's uv
+/// box first; [`UvSide::Near`] where the region cannot tell.
+pub(crate) fn side_on(
+    face: scx_brep::Face<'_>,
+    uv: Point2,
+    unrolled: Option<(ParamAxis, f64)>,
+) -> Result<UvSide, TraceError> {
+    let cell =
+        Extent2d::from_point(uv).ok_or_else(|| TraceError::RegionUnproved { face: face.id() })?;
+    let p = wrapped(face, cell, unrolled).mid();
+    Ok(face.contains_uv(p).unwrap_or(UvSide::Near))
+}
+
+/// `cell` moved by whole periods of `face`'s surface (or of the length `unrolled` names)
+/// towards the face's uv box.
+fn wrapped(
+    face: scx_brep::Face<'_>,
+    cell: Extent2d,
+    unrolled: Option<(ParamAxis, f64)>,
+) -> Extent2d {
+    let Some(window) = face.uv_box() else {
+        return cell;
+    };
+    let domain = face.surface().domain();
+    let period = |d: ParamDomain, axis: ParamAxis| {
+        d.period()
+            .or_else(|| unrolled.filter(|u| u.0 == axis).map(|u| u.1))
+    };
+    let shift = |p: Option<f64>, mid: f64, lo: f64| -> f64 {
+        p.map_or(0.0, |p| -((mid - lo) / p).floor() * p)
+    };
+    let m = cell.mid();
+    let du = shift(period(domain.u, ParamAxis::U), m.x, window.x_min());
+    let dv = shift(period(domain.v, ParamAxis::V), m.y, window.y_min());
+    if du == 0.0 && dv == 0.0 {
+        return cell;
+    }
+    Extent2d::from_bounds(
+        cell.x_min() + du,
+        cell.y_min() + dv,
+        cell.x_max() + du,
+        cell.y_max() + dv,
+    )
+    .unwrap_or(cell)
 }
 
 /// Whether run `r` lies off its edge's own faces (row `BL16u`).
@@ -1663,7 +1830,7 @@ fn run<R: Reach>(
         .into_iter()
         .find_map(|(t, join)| join.filter(|_| first == Some(t)));
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
-    if law.is_none() && tracer.past == [false; 2] {
+    if law.is_none() && tracer.past == [false; 2] && !R::SOLVED {
         let ask = closed::Ask {
             body,
             rims,
@@ -1865,6 +2032,10 @@ fn march_run<R: Reach>(
                 fits: 1.0 / kk,
             });
         }
+    }
+    // the contact read before it is told against the faces (row `PF996`)
+    if let Some(out) = R::solved(reading.faces, first) {
+        return Ok(out);
     }
     for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
         if !((*foot - reading.p).length() <= reach) {
@@ -2570,44 +2741,16 @@ impl<'a> Tracer<'a> {
 
     /// `cell` moved by whole periods of face `j`'s surface towards the face's uv box.
     fn wrap(&self, j: usize, cell: Extent2d) -> Result<Extent2d, TraceError> {
-        let face = self.face(j)?;
-        let Some(window) = face.uv_box() else {
-            return Ok(cell);
-        };
-        let domain = face.surface().domain();
         let unrolled = self.unrolled.get(j).copied().flatten();
-        let period = |d: ParamDomain, axis: ParamAxis| {
-            d.period()
-                .or_else(|| unrolled.filter(|u| u.0 == axis).map(|u| u.1))
-        };
-        let shift = |p: Option<f64>, mid: f64, lo: f64| -> f64 {
-            p.map_or(0.0, |p| -((mid - lo) / p).floor() * p)
-        };
-        let m = cell.mid();
-        let du = shift(period(domain.u, ParamAxis::U), m.x, window.x_min());
-        let dv = shift(period(domain.v, ParamAxis::V), m.y, window.y_min());
-        if du == 0.0 && dv == 0.0 {
-            return Ok(cell);
-        }
-        Ok(Extent2d::from_bounds(
-            cell.x_min() + du,
-            cell.y_min() + dv,
-            cell.x_max() + du,
-            cell.y_max() + dv,
-        )
-        .unwrap_or(cell))
+        Ok(wrapped(self.face(j)?, cell, unrolled))
     }
 
     fn point_side(&self, j: usize, uv: Point2) -> Result<UvSide, TraceError> {
         if self.past.get(j).copied().unwrap_or(false) {
             return Ok(UvSide::Inside);
         }
-        let face = self.face(j)?;
-        let cell = Extent2d::from_point(uv)
-            .ok_or_else(|| TraceError::RegionUnproved { face: face.id() })?;
-        let p = self.wrap(j, cell)?.mid();
         // a face whose region cannot tell the point is near its boundary there
-        Ok(self.face(j)?.contains_uv(p).unwrap_or(UvSide::Near))
+        side_on(self.face(j)?, uv, self.unrolled.get(j).copied().flatten())
     }
 
     fn cell_side(&self, j: usize, cell: Extent2d) -> Result<UvSide, TraceError> {
