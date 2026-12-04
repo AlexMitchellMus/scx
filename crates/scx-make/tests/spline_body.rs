@@ -28,6 +28,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -425,4 +426,55 @@ fn a_solid_that_does_not_close_or_is_inside_out_is_refused_by_finish() {
         fault(make(&inside_out)),
         SplineBodyFault::Unfinished(_)
     ));
+}
+
+/// The body with a rim across its wall's cut, or a seam bowed across it.
+fn over_the_cut() -> [(f64, Brep); 2] {
+    [0.0, 0.3].map(|start| {
+        let b = make(&spline_cylinder_from(
+            5.0,
+            4.0,
+            start,
+            bowed_seam(5.0, 4.0, 0.02),
+        ))
+        .unwrap();
+        (start, b)
+    })
+}
+
+/// Its pcurves run past the end of the wall's net, so the net's period has to go with it
+/// wherever the body goes: turned and moved (PF717; the image lost it, and its wall's
+/// pcurves stood off the net), and in a mirror, which reads the wall's net backwards.
+#[test]
+fn a_wall_over_its_nets_cut_moves() {
+    let turn = Affine::rotation(Point3::new(3.0, 1.0, 2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let mirror = Affine::reflection(Point3::new(1.0, 2.0, 0.5), Vec3::new(1.0, 2.0, 3.0)).unwrap();
+    for (start, b) in over_the_cut() {
+        for (what, map) in [("turn", &turn), ("mirror", &mirror)] {
+            let mut d = b.edit();
+            d.transform(map, &Document::default())
+                .unwrap_or_else(|e| panic!("start {start}, {what}: {e:?}"));
+            let b = d
+                .finish(&Document::default())
+                .unwrap_or_else(|e| panic!("start {start}, {what}: {e:?}"))
+                .0;
+            assert_eq!(class(&b), Class::Solid, "start {start}, {what}");
+            close(volume(&b), 100.0 * PI);
+            close(area(&b), 90.0 * PI);
+        }
+    }
+}
+
+/// And in a record (PF717; versions up to 3 wrote the net without its period).
+#[test]
+fn a_wall_over_its_nets_cut_reads_back() {
+    for (start, b) in over_the_cut() {
+        let bytes = scx_record::encode(&b).unwrap();
+        let back = scx_record::decode(&bytes, &Document::default(), scx_record::Limits::default())
+            .unwrap_or_else(|e| panic!("start {start}: {e:?}"));
+        assert!(back.same_content(&b), "start {start}");
+        assert_eq!(scx_record::encode(&back).unwrap(), bytes);
+        assert_eq!(class(&back), Class::Solid, "start {start}");
+        close(volume(&back), 100.0 * PI);
+    }
 }

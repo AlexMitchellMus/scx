@@ -158,7 +158,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a period-aware rail certificate across the wrap, and the net's span certificates.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 2: `scx-blend/src/geom.rs:3124 (on_net)`, `scx-blend/src/trace.rs:1092 (run)`
+- Sites: 2: `scx-blend/src/geom.rs:3124 (on_net)`, `scx-blend/src/trace.rs:1093 (run)`
 - Cases: 7: fillets_count: 1213-round-end-circle-of-bent-tube#3, fillets_count: 15858-chamfer-spline-loft-larger-end-rim#4, fillets_count: 15858-round-circle-loft-larger-end-rim#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4, fillets_count: 15858-round-spline-loft-equal-sections-rim#4, fillets_count: 15858-round-spline-loft-larger-end-rim#4
 
 ### `RailsCross`
@@ -269,7 +269,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the rails' certificate at about the pin's step, the station system enclosed in the support's local frame about the span so the far centre cancels.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 2: `scx-blend/src/geom.rs:3121 (on_net)`, `scx-blend/src/trace.rs:1341 (march_run)`
+- Sites: 2: `scx-blend/src/geom.rs:3121 (on_net)`, `scx-blend/src/trace.rs:1342 (march_run)`
 - Cases: 1: fillets_count: 14755-round-between-cone-and-plane-chamfers#0
 
 ### `ProjectFit`
@@ -311,7 +311,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound on the gap and the normal angle across the whole seam or knot line.
 - Pin method: `solidcore::surface::surface::p7::base_is_closed` (`solidcore-kernel/src/surface/surface/p7.rs:590`)
-- Sites: 1: `scx-nurbs-surface/src/closure.rs:39 (BASIS)`
+- Sites: 1: `scx-nurbs-surface/src/closure.rs:41 (BASIS)`
 - Cases: none
 
 ### `ThreeTwoRib`

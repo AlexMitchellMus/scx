@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, PcurveWriteError,
@@ -33,6 +34,8 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, pcurve_of};
 use scx_testkit::bodies::{Kind, generate};
@@ -498,6 +501,118 @@ fn writes_a_spherical_cap_with_a_whole_turn_pole() {
             judge(&b);
             contains_checks_wall_free(&b);
         }
+    }
+}
+
+/// A ball-like net turned whole, `around` its turned axis: the profile's quadratic
+/// `(0, -1), (2, 0), (0, 1)` in radius and height, so both sides across the turn are points.
+fn turned_net(around: ParamAxis) -> Arc<NurbsSurface<3>> {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, w),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, w),
+        (-1.0, 0.0, 1.0),
+        (-1.0, -1.0, w),
+        (0.0, -1.0, 1.0),
+        (1.0, -1.0, w),
+        (1.0, 0.0, 1.0),
+    ];
+    let profile = [(0.0, -1.0), (2.0, 0.0), (0.0, 1.0)];
+    let turn = KnotVector::new(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+    )
+    .unwrap();
+    let up = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let at = |(x, y, w): (f64, f64, f64), (r, z): (f64, f64)| ([r * x, r * y, z], w);
+    let (u, v, rows, cols, all): (_, _, _, _, Vec<_>) = match around {
+        ParamAxis::U => (
+            turn,
+            up,
+            9,
+            3,
+            ring.iter()
+                .flat_map(|&c| profile.iter().map(move |&p| at(c, p)))
+                .collect(),
+        ),
+        ParamAxis::V => (
+            up,
+            turn,
+            3,
+            9,
+            profile
+                .iter()
+                .flat_map(|&p| ring.iter().map(move |&c| at(c, p)))
+                .collect(),
+        ),
+    };
+    let (points, weights): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+    Arc::new(
+        NurbsSurface::new(
+            u,
+            v,
+            Net::new(rows, cols, points).unwrap(),
+            Some(Net::new(rows, cols, weights).unwrap()),
+        )
+        .unwrap(),
+    )
+}
+
+/// The face of a whole turned net with its period, bounded by its seam up and back down and
+/// a collapsed edge at each pole, gets the rectangle of its domain, the pole's sides as whole
+/// turns, whichever axis the turn is. The same net with no period leaves its seam to the fit.
+#[test]
+fn a_turned_nets_poles_are_whole_turns_on_either_axis() {
+    for around in [ParamAxis::U, ParamAxis::V] {
+        let (own, open) = (Extent1d::new(0.0, 4.0).unwrap(), turned_net(around));
+        let net = open.clone().with_smooth_periods();
+        assert_eq!(net.period(around), Some(4.0));
+        let (mut d, mut sides) = solid();
+        // The net's normal is out of the ball where the turn is `u`, into it where it is `v`.
+        if around == ParamAxis::V {
+            sides.reverse();
+        }
+        let (s, n) = (
+            vertex(&mut d, Point3::new(0.0, 0.0, -1.0)),
+            vertex(&mut d, Point3::new(0.0, 0.0, 1.0)),
+        );
+        let seam = net.iso(around, 0.0).unwrap();
+        let e = edge(&mut d, Curve::Nurbs(Arc::new(seam)), span(0.0, 1.0), [s, n]);
+        let [es, en] = [s, n].map(|v| {
+            d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                .unwrap()
+        });
+        let uses = vec![(e, FWD), (en, FWD), (e, REV), (es, REV)];
+        let got = d.exact_loops(&Surface::Nurbs(open), std::slice::from_ref(&uses), &doc());
+        assert_eq!(got, Err(PcurveWriteError::NeedsFit { edge: e }));
+
+        let f = face(&mut d, Surface::Nurbs(net), sides, &[uses]).unwrap();
+        let ends: Vec<[Point2; 2]> = d
+            .face(f)
+            .unwrap()
+            .uses()
+            .map(|u| {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    panic!("{:?}", u.geom());
+                };
+                let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                if u.sense() == FWD { [a, b] } else { [b, a] }
+            })
+            .collect();
+        let mut area = 0.0;
+        for (k, &[a, b]) in ends.iter().enumerate() {
+            assert!((b - ends[(k + 1) % 4][0]).length() <= 1e-12, "{ends:?}");
+            area += 0.5 * (a.x * b.y - a.y * b.x);
+            // On the net's own knots, not the copy below that the pole's turn leads to.
+            let turned = if around == ParamAxis::U { a.x } else { a.y };
+            assert!(own.min() <= turned && turned <= own.max(), "{ends:?}");
+        }
+        // The whole domain, four by one, on the loop's left.
+        assert!((area - 4.0).abs() <= 1e-12, "{around:?}: {area} {ends:?}");
+        let (b, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+        judge(&b);
     }
 }
 
