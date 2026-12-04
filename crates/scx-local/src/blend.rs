@@ -753,6 +753,23 @@ fn tangent_of(
     if let Some(t) = memo.get(&e) {
         return Ok(t.clone());
     }
+    // An edge with a NURBS face across it is proved the pin's way, within its 5 degrees
+    // (module `nurbs`): the closed-form proof has no NURBS normal field.
+    let nurbs_side = body.edge(e).is_some_and(|x| {
+        x.fins().any(|f| {
+            body.face(f.face)
+                .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_)))
+        })
+    });
+    if nurbs_side {
+        let t = if nurbs::tangent(body, e, budget, stop)? {
+            Ok(())
+        } else {
+            Err(NotAFillet::TangencyUndecided { edge: e })
+        };
+        memo.insert(e, t.clone());
+        return Ok(t);
+    }
     let t = match tangent_all_along(body, e, TANGENT_ANGLE, budget, stop) {
         Ok(Tangency::Tangent { .. }) => Ok(()),
         Ok(Tangency::NotTangent { .. }) => Err(NotAFillet::NotTangent { edge: e }),
