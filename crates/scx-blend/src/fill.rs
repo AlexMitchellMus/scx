@@ -66,6 +66,7 @@ use scx_surface::blend::{
 };
 
 use crate::corner::{BlendOptions, ContinuityDemand, ask_of};
+use crate::planar_fill::PlanarFillRefusal;
 use crate::setback::{
     HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole, Spring,
     SpringForm, hole, scaled_options, search_scale, setback_hole,
@@ -132,6 +133,8 @@ pub enum FillError {
         /// The face.
         face: FaceId,
     },
+    /// No order-2 fill is made between planes.
+    Planar(PlanarFillRefusal),
 }
 
 impl FillError {
@@ -143,7 +146,7 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::BelowG2 { .. } => ErrorKind::Refused,
+            Self::BelowG2 { .. } | Self::Planar(_) => ErrorKind::Refused,
         }
     }
 
@@ -156,6 +159,7 @@ impl FillError {
             Self::Patch(e) => e.name(),
             Self::Net { cause, .. } => cause.name(),
             Self::BelowG2 { .. } => "setback_fill_below_g2",
+            Self::Planar(why) => why.name(),
         }
     }
 }
@@ -173,6 +177,7 @@ impl core::fmt::Display for FillError {
                 f,
                 "setback fill: G2 refused beside the face, which is not a plane"
             ),
+            Self::Planar(why) => write!(f, "setback fill: {why}"),
         }
     }
 }
@@ -503,7 +508,7 @@ fn section_neighbour(section: &HoleSection) -> Result<Neighbour, FillError> {
 }
 
 /// A defect of the fill's own construction.
-const fn defect(why: &'static str) -> FillError {
+pub(crate) const fn defect(why: &'static str) -> FillError {
     FillError::Patch(PatchError::Defect { why })
 }
 

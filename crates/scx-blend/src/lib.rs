@@ -97,6 +97,8 @@ mod mixed;
 mod on_edge;
 mod overflow;
 mod plan;
+#[allow(dead_code, unused_imports)] // the corner that takes it follows
+mod planar_fill;
 mod query;
 mod rib_march;
 mod rollover;
@@ -135,6 +137,7 @@ pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
     plan_across_seams,
 };
+pub use planar_fill::PlanarFillRefusal;
 pub use query::edge_faces_along;
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{

@@ -1,0 +1,179 @@
+// Written for solidcorex. Apache-2.0.
+//! The order-2 fill and its certificates (the pin's unit tests in `blend_setback.rs` and
+//! `blend_setback/saddle.rs`).
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::vector3d::{Point3, Vec3};
+
+use super::{FacePlane, FillSide, HomNet, PlanarFill, PlanarFillRefusal, Work, basis, planar_fill};
+use crate::fill::FillError;
+
+const TOLERANCE: f64 = 1e-9;
+
+fn worked<T>(f: impl FnOnce(&mut Work<'_>) -> T) -> T {
+    f(&mut Work {
+        budget: &mut Budget::new(1_000_000),
+        stop: &Stop::new(),
+    })
+}
+
+/// A step's corner at the origin, rounded 2 with the order-2 section and ended at 3: the
+/// material `y > 0` and (`z < 0` or `x < 0`). The x edge is convex (faces y = 0, z = 0), the y
+/// edge concave (z = 0, x = 0), the z edge convex (x = 0, y = 0); y = 0 has a reflex angle.
+fn step_corner() -> Vec<FillSide> {
+    let side = |normal: [f64; 3], ends: [[f64; 3]; 2], edge: [f64; 3], toward: [f64; 3]| {
+        let v = Vec3::from_array;
+        let [a, b, e] = [v(ends[0]), v(ends[1]), v(edge)];
+        let points = [a, (a + e) * 0.5, e, e, (e + b) * 0.5, b];
+        let section = points
+            .into_iter()
+            .zip([1.0, 0.4, 0.1, 0.1, 0.4, 1.0])
+            .map(|(p, w)| [p.x * w, p.y * w, p.z * w, w])
+            .collect();
+        FillSide {
+            section,
+            toward: v(toward),
+            face: FacePlane {
+                point: Point3::ORIGIN,
+                normal: v(normal),
+            },
+        }
+    };
+    let (r, s) = (2.0, 3.0);
+    vec![
+        side(
+            [0.0, -1.0, 0.0],
+            [[s, 0.0, -r], [s, r, 0.0]],
+            [s, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ),
+        side(
+            [0.0, 0.0, 1.0],
+            [[r, s, 0.0], [0.0, s, r]],
+            [0.0, s, 0.0],
+            [0.0, -1.0, 0.0],
+        ),
+        side(
+            [1.0, 0.0, 0.0],
+            [[0.0, r, s], [-r, 0.0, s]],
+            [0.0, 0.0, s],
+            [0.0, 0.0, -1.0],
+        ),
+    ]
+}
+
+fn filled(sides: &[FillSide]) -> PlanarFill {
+    worked(|w| planar_fill(sides, TOLERANCE, &mut |_| Ok(true), w)).unwrap()
+}
+
+/// The basis of degree 5 sums to one, its derivatives to none, and they are the differences of
+/// close values.
+#[test]
+fn the_basis_has_its_derivatives() {
+    let (t, h) = (0.3, 1e-5);
+    let [value, first, second] = basis(5, t);
+    let [low, high] = [basis(5, t - h), basis(5, t + h)];
+    let sum = |v: &[f64]| v.iter().sum::<f64>();
+    assert!((sum(&value) - 1.0).abs() < 1e-15);
+    assert!(sum(&first).abs() < 1e-14 && sum(&second).abs() < 1e-13);
+    for i in 0..6 {
+        let (slope, turn) = (high[0][i] - low[0][i], high[1][i] - low[1][i]);
+        assert!((first[i] - slope / (2.0 * h)).abs() < 1e-8);
+        assert!((second[i] - turn / (2.0 * h)).abs() < 1e-8);
+    }
+}
+
+/// The step's fill: of degree 6, as degree 5's net turns back (the pin's degree too), with the
+/// pin's centre, and second-order contact where patches meet: along `u = 1` of a setback patch
+/// and the interior part beside it the normal curvatures of both agree, as they do along the
+/// spoke of two interior parts.
+#[test]
+fn the_step_is_filled_with_equal_curvature_across_its_inner_sides() {
+    let sides = step_corner();
+    let fill = filled(&sides);
+    assert_eq!(fill.degree, 6);
+    // the pin's centre of it
+    let centre = [0.361530691987872, 0.768799693827133, 0.361530691987872];
+    for (a, b) in fill.nets[3].pts[0].iter().zip(centre) {
+        assert!((a - b).abs() < 1e-11, "{a} {b}");
+    }
+    assert_eq!(fill.nets.len(), 6);
+    // the normal and the normal curvature along `d` of a patch at (u, v), by its own jets
+    let bend = |net: &HomNet, u: f64, v: f64, d: Vec3| {
+        let h = 1e-4;
+        let (p, pu, pv) = net.first(u, v).unwrap();
+        let n = pu.cross(pv).normalized().unwrap().as_vec();
+        // d in the tangent plane as a pu + b pv
+        let (uu, uv, vv) = (pu.dot(pu), pu.dot(pv), pv.dot(pv));
+        let det = uu * vv - uv * uv;
+        let (a, b) = (
+            (d.dot(pu) * vv - d.dot(pv) * uv) / det,
+            (d.dot(pv) * uu - d.dot(pu) * uv) / det,
+        );
+        let along = |t: f64| net.first(u + a * t, v + b * t).unwrap().0;
+        let second = (along(h) - p) + (along(-h) - p);
+        (n, second.dot(n) / (h * h))
+    };
+    for m in 0..3 {
+        let (patch, part, next) = (
+            &fill.nets[m],
+            &fill.nets[3 + m],
+            &fill.nets[3 + (m + 1) % 3],
+        );
+        for t in [0.1, 0.3, 0.45] {
+            for (a, b) in [
+                ((patch, 1.0, t), (part, 1.0, 1.0 - 2.0 * t)),
+                ((patch, 1.0, 0.5 + t), (next, 2.0 * t, 1.0)),
+                ((part, t, 0.0), (next, 0.0, t)),
+            ] {
+                let (p, pu, pv) = a.0.first(a.1, a.2).unwrap();
+                let (q, _, _) = b.0.first(b.1, b.2).unwrap();
+                assert!((p - q).length() < 1e-12, "{m} {t}");
+                for d in [pu, pv, pu + pv] {
+                    let d = d.normalized().unwrap().as_vec();
+                    let ((na, ka), (nb, kb)) = (bend(a.0, a.1, a.2, d), bend(b.0, b.1, b.2, d));
+                    let turned = na.dot(nb).signum();
+                    assert!((na * turned - nb).length() < 1e-9, "{m} {t}");
+                    assert!((ka * turned - kb).abs() < 1e-5, "{m} {t}: {ka} {kb}");
+                }
+            }
+        }
+    }
+}
+
+/// A fill needs three rounds at least, and rounds that meet their faces.
+#[test]
+fn rounds_off_their_faces_are_not_filled() {
+    let mut sides = step_corner();
+    let run = |s: &[FillSide]| worked(|w| planar_fill(s, TOLERANCE, &mut |_| Ok(true), w));
+    assert!(run(&sides[..2]).is_err());
+    sides[0].section[1][1] += 1e-3;
+    assert!(run(&sides).is_err());
+}
+
+/// Where no degree has the shape asked, no map is found; the budget and the stop end the search.
+#[test]
+fn the_shape_the_budget_and_the_stop_end_the_search() {
+    let sides = step_corner();
+    let mut asked = 0;
+    let mut none = |_: &[HomNet]| {
+        asked += 1;
+        Ok(false)
+    };
+    let found = worked(|w| planar_fill(&sides, TOLERANCE, &mut none, w));
+    assert_eq!(asked, 5);
+    let none = FillError::Planar(PlanarFillRefusal::NoInteriorMap);
+    assert_eq!(found.unwrap_err(), none);
+    let (stop, set) = (Stop::new(), Stop::new());
+    set.set();
+    for (budget, stop) in [(0, &stop), (100, &set)] {
+        let mut budget = Budget::new(budget);
+        let mut work = Work {
+            budget: &mut budget,
+            stop,
+        };
+        let out = planar_fill(&sides, TOLERANCE, &mut |_| Ok(true), &mut work);
+        assert!(matches!(out, Err(FillError::Patch(_))));
+    }
+}

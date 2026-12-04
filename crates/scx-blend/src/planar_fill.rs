@@ -1,0 +1,730 @@
+// Written for solidcorex. Apache-2.0.
+//! The order-2 fill of a setback corner between planes (PF901 group 16; the pin's
+//! `blend_setback.rs`, `fill_hole_with` at order 2 to its rounds and faces).
+//!
+//! **What it is.** `n` rounds end at their setbacks on `n` planes round a vertex. The fill is
+//! `2n` one-span patches: a *setback patch* per round, degree 5 from its end section (`u = 0`)
+//! to the interior (`u = 1`), and an *interior part* per face, the pieces of one polynomial map
+//! `F` of a regular n-gon into space. It is one fill for every mix of convexity: what is
+//! certified of its curvature is the caller's, by the `shape` it passes.
+//!
+//! **G2 by construction.** A setback patch's first three rows are its round's own
+//! (homogeneous) position, first and second derivative along the round at its end, so patch and
+//! round have one second-order jet there; along a straight edge between planes the round is its
+//! section moved along the edge, the second derivative zero. Its last three are `F`'s along the
+//! n-gon's side: the value and the first two derivatives along a field that runs, linear in the
+//! side's parameter, from the next side's line to the one before's. The interior parts are `F`
+//! itself. So rounds, setback patches and interior meet with equal second-order jets, whatever
+//! `F` is.
+//!
+//! **G2 to the faces.** The first three and the last three columns of every setback patch lie
+//! on the two faces' planes: the rounds' rows do already, and for `F`'s rows it is a linear
+//! condition on `F`'s coefficients ([`scx_num::dense::affine_solutions`]). Where three columns
+//! lie on a plane the patch's value, slope and second derivative across its side stay on it.
+//!
+//! **The rest is fair.** Of the maps that meet the conditions the fill is the one of least
+//! bending energy `sum of the integrals of R_uu^2 + 2 R_uv^2 + R_vv^2` over the patches, by
+//! eight Gauss points each way. The weights do not depend on `F`, so the energy's terms are one
+//! linear operator of `F`'s coefficients, the same for x, y and z: it is reduced to its triangle
+//! once ([`scx_num::dense::triangular_factor`]) and the least squares solved over that.
+//!
+//! **Degrees.** `F` has the least degree from 5 to 9 whose conditions can be met and whose
+//! patches' control nets do not turn back (the body check's own test, [`net_turns_back`]).
+
+use scx_algo::bernstein::{Bernstein2, Bernstein3};
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::above;
+use scx_num::dense::{AffineSolutions, affine_solutions, least_squares, triangular_factor};
+use scx_num::fmath;
+use scx_num::matrix::Matrix;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::net_turns_back;
+
+use scx_make::PatchError;
+
+use crate::fill::{FillError, defect};
+
+/// The setback patches' degree from their round to the interior: twice the order and one.
+const ACROSS: usize = 5;
+/// The greatest degree of the interior map tried.
+const MOST: usize = 9;
+/// The eight Gauss points on `[0, 1]` and their weights.
+const GAUSS: [(f64, f64); 8] = [
+    (0.019_855_071_751_231_856, 0.050_614_268_145_188_13),
+    (0.101_666_761_293_186_64, 0.111_190_517_226_687_24),
+    (0.237_233_795_041_835_5, 0.156_853_322_938_943_63),
+    (0.408_282_678_752_175_1, 0.181_341_891_689_181),
+    (0.591_717_321_247_824_9, 0.181_341_891_689_181),
+    (0.762_766_204_958_164_5, 0.156_853_322_938_943_63),
+    (0.898_333_238_706_813_4, 0.111_190_517_226_687_24),
+    (0.980_144_928_248_768_1, 0.050_614_268_145_188_13),
+];
+
+/// Why a fill is not made between planes ([`FillError::Planar`]); the pin's `CornerStep`s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlanarFillRefusal {
+    /// No interior map up to degree 9 meets the setback patches' conditions.
+    NoInteriorMap,
+    /// Every map up to degree 9 that does leaves a patch whose control net turns back.
+    NetTurnsBack,
+    /// The fill may fold: its normal is not proved regular and to one side of its rounds'.
+    MayFold,
+    /// A setback patch does not meet the interior.
+    MissesInterior,
+    /// The fill is not proved inside its faces, or off the kept part of one between a convex
+    /// and a concave round.
+    ReachesFace,
+}
+
+impl PlanarFillRefusal {
+    /// The stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NoInteriorMap => "setback_fill_no_interior_map",
+            Self::NetTurnsBack => "setback_fill_net_turns_back",
+            Self::MayFold => "setback_fill_may_fold",
+            Self::MissesInterior => "setback_fill_misses_interior",
+            Self::ReachesFace => "setback_fill_reaches_face",
+        }
+    }
+}
+
+impl core::fmt::Display for PlanarFillRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NoInteriorMap => {
+                "no interior map up to degree 9 meets the setback patches' conditions"
+            }
+            Self::NetTurnsBack => {
+                "every fill up to degree 9 has a patch whose control net turns back"
+            }
+            Self::MayFold => {
+                "the fill's normal is not proved regular and to one side of its rounds'"
+            }
+            Self::MissesInterior => "a setback patch does not meet the interior",
+            Self::ReachesFace => "the fill is not proved off the faces it must keep clear of",
+        })
+    }
+}
+
+/// A face's plane at the corner: a point and the unit normal out of the material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FacePlane {
+    pub point: Point3,
+    pub normal: Vec3,
+}
+
+impl FacePlane {
+    /// The signed distance of `p`, positive out of the material.
+    pub(crate) fn distance(&self, p: Point3) -> f64 {
+        (p - self.point).dot(self.normal)
+    }
+}
+
+/// A round ending at the corner, and the face before it in the cycle of rounds and faces.
+#[derive(Debug, Clone)]
+pub(crate) struct FillSide {
+    /// The round's end section, a one-span Bezier's homogeneous points `(w P, w)`, from `face`
+    /// to the next side's face.
+    pub section: Vec<[f64; 4]>,
+    /// The unit direction along the round's edge into the corner.
+    pub toward: Vec3,
+    /// The face the section starts on.
+    pub face: FacePlane,
+}
+
+/// A one-span patch's homogeneous net: `(p + 1)(q + 1)` points `(w P, w)`, `u` the first index.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HomNet {
+    pub p: usize,
+    pub q: usize,
+    pub pts: Vec<[f64; 4]>,
+}
+
+impl HomNet {
+    /// `w S` and `w`.
+    pub(crate) fn polynomials(&self) -> Result<(Bernstein3, Bernstein2), FillError> {
+        let part = |c: usize| {
+            let c = self.pts.iter().filter_map(|h| h.get(c).copied()).collect();
+            Bernstein2::new(self.p, self.q, c).map_err(algebra)
+        };
+        Ok((Bernstein3::new(part(0)?, part(1)?, part(2)?), part(3)?))
+    }
+
+    /// The point and the first derivatives along `u` and `v`.
+    pub(crate) fn first(&self, u: f64, v: f64) -> Result<(Point3, Vec3, Vec3), FillError> {
+        let (x, w) = self.polynomials()?;
+        let weight = w.eval(u, v);
+        let p = x.eval(u, v) / weight;
+        let along = |x: Bernstein3, w: Bernstein2| (x.eval(u, v) - p * w.eval(u, v)) / weight;
+        Ok((
+            Point3::ORIGIN + p,
+            along(x.deriv_u(), w.deriv_u()),
+            along(x.deriv_v(), w.deriv_v()),
+        ))
+    }
+
+    /// The patch over the unit square.
+    fn surface(&self) -> Result<NurbsSurface<3>, FillError> {
+        let knots = |degree: usize| {
+            let mut k = vec![0.0; degree + 1];
+            k.resize(2 * (degree + 1), 1.0);
+            KnotVector::new(degree, k).map_err(|_| defect("a fill patch's knots"))
+        };
+        let net = |values: Vec<[f64; 3]>| Net::new(self.p + 1, self.q + 1, values);
+        let net_fault = |_| defect("a fill patch's net");
+        let points = net(self.pts.iter().map(|&[x, y, z, _]| [x, y, z]).collect());
+        let points = points.map_err(net_fault)?;
+        let weights: Vec<f64> = self.pts.iter().map(|&[.., w]| w).collect();
+        let (u, v) = (knots(self.p)?, knots(self.q)?);
+        if weights.iter().all(|&w| w == 1.0) {
+            return NurbsSurface::new(u, v, points, None).map_err(net_fault);
+        }
+        let weights = Net::new(self.p + 1, self.q + 1, weights).map_err(net_fault)?;
+        NurbsSurface::from_homogeneous(u, v, points, weights).map_err(net_fault)
+    }
+}
+
+/// The fill ([`planar_fill`]): the setback patches in the sides' order, then the interior
+/// parts, part `m` at face `m`.
+#[derive(Debug, Clone)]
+pub(crate) struct PlanarFill {
+    pub nets: Vec<HomNet>,
+    pub surfaces: Vec<NurbsSurface<3>>,
+    /// The interior map's degree.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
+    pub degree: usize,
+}
+
+/// The limits a fill works within.
+pub(crate) struct Work<'a> {
+    pub budget: &'a mut Budget,
+    pub stop: &'a Stop,
+}
+
+impl Work<'_> {
+    /// One unit of work.
+    pub(crate) fn unit(&mut self) -> Result<(), FillError> {
+        self.stop.check().map_err(|_| PatchError::Stopped)?;
+        self.budget.charge(1).map_err(PatchError::Exhausted)?;
+        Ok(())
+    }
+}
+
+/// A fault of the polynomials' algebra: degrees and sizes are this module's own.
+pub(crate) fn algebra(_: scx_num::NumError) -> FillError {
+    defect("a fill patch's polynomials")
+}
+
+/// The order-2 fill of the rounds and planes of `sides`, in their cycle (module docs), within
+/// `tolerance`. `shape` says whether a degree's nets have the shape the corner asks; where not,
+/// the next degree is tried. Each degree is one unit of `work`.
+///
+/// # Errors
+///
+/// [`FillError::Planar`] where no map is found, or one is that may fold; [`FillError::Patch`]
+/// for the limits, and a defect for fewer than three sides or a section that does not meet its
+/// planes to order 2.
+pub(crate) fn planar_fill(
+    sides: &[FillSide],
+    tolerance: f64,
+    shape: &mut dyn FnMut(&[HomNet]) -> Result<bool, FillError>,
+    work: &mut Work<'_>,
+) -> Result<PlanarFill, FillError> {
+    if sides.len() < 3 {
+        return Err(defect("a fill of fewer than three rounds"));
+    }
+    let rows = round_rows(sides, tolerance)?;
+    let ngon = Polygon::new(sides.len());
+    let mut turned_back = false;
+    for degree in ACROSS..=MOST {
+        work.unit()?;
+        let maps = maps(&rows, &ngon, degree)?;
+        let Some(nets) = fair(sides, &maps, tolerance)? else {
+            continue;
+        };
+        let (setbacks, interior) = nets.split_at(sides.len());
+        for (patch, part) in setbacks.iter().zip(interior) {
+            let gap = patch.first(1.0, 0.25)?.0 - part.first(1.0, 0.5)?.0;
+            if !above(tolerance, gap.length()) {
+                return Err(FillError::Planar(PlanarFillRefusal::MissesInterior));
+            }
+        }
+        if !shape(&nets)? {
+            continue;
+        }
+        let surfaces: Vec<_> = nets.iter().map(HomNet::surface).collect::<Result<_, _>>()?;
+        if surfaces.iter().any(net_turns_back) {
+            turned_back = true;
+            continue;
+        }
+        return Ok(PlanarFill {
+            nets,
+            surfaces,
+            degree,
+        });
+    }
+    Err(FillError::Planar(if turned_back {
+        PlanarFillRefusal::NetTurnsBack
+    } else {
+        PlanarFillRefusal::NoInteriorMap
+    }))
+}
+
+/// Each side with the plane its section ends on, the next side's.
+fn with_next(sides: &[FillSide]) -> impl Iterator<Item = (&FillSide, [FacePlane; 2])> {
+    let next = sides.iter().cycle().skip(1);
+    sides.iter().zip(next).map(|(s, n)| (s, [s.face, n.face]))
+}
+
+/// The first three rows of each setback patch: its round's position and derivatives along its
+/// edge at the end section, at the speed that gives the patch its spoke's (from the section's
+/// middle to the middle of them all). The pin's speed: half of it left saddles in a box
+/// corner's setback patches.
+fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 3]>, FillError> {
+    let middles = sides
+        .iter()
+        .map(|s| {
+            let section = HomNet {
+                p: 0,
+                q: s.section.len().saturating_sub(1),
+                pts: s.section.clone(),
+            };
+            Ok(section.first(0.0, 0.5)?.0 - Point3::ORIGIN)
+        })
+        .collect::<Result<Vec<Vec3>, FillError>>()?;
+    #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
+    let centre = middles.iter().fold(Vec3::ZERO, |a, &m| a + m) / sides.len() as f64;
+    let mut out = Vec::with_capacity(sides.len());
+    for ((side, planes), &middle) in with_next(sides).zip(&middles) {
+        let step = side.toward * ((middle - centre).length() / 5.0);
+        let moved = |times: f64| -> Vec<[f64; 4]> {
+            let d = step * times;
+            let row = side.section.iter();
+            row.map(|&[x, y, z, w]| [x + d.x * w, y + d.y * w, z + d.z * w, w])
+                .collect()
+        };
+        // the homogeneous derivatives are (w d, 0) and 0, so each row is the section moved on
+        let rows = [moved(0.0), moved(1.0), moved(2.0)];
+        for row in &rows {
+            for (columns, plane) in [
+                (row.iter().take(3).collect::<Vec<_>>(), planes[0]),
+                (row.iter().rev().take(3).collect(), planes[1]),
+            ] {
+                let on = |&&[x, y, z, w]: &&[f64; 4]| {
+                    w > 0.0 && plane.distance(Point3::new(x / w, y / w, z / w)).abs() <= tolerance
+                };
+                if columns.len() < 3 || !columns.iter().all(on) {
+                    return Err(defect("a round that does not meet its faces to order 2"));
+                }
+            }
+        }
+        out.push(rows);
+    }
+    Ok(out)
+}
+
+/// The interior map's domain, the regular n-gon.
+struct Polygon {
+    corners: Vec<Point2>,
+    /// At each corner, the sum of its two sides' unit directions.
+    fields: Vec<Vec2>,
+}
+
+impl Polygon {
+    #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
+    fn new(n: usize) -> Self {
+        let corners: Vec<Point2> = (0..n)
+            .map(|m| {
+                let (sin, cos) = fmath::sin_cos(core::f64::consts::TAU * m as f64 / n as f64);
+                Point2::new(cos, sin)
+            })
+            .collect();
+        let unit = |a: Point2, b: Point2| (b - a) / (b - a).length();
+        let fields = corners
+            .iter()
+            .enumerate()
+            .filter_map(|(m, &b)| {
+                let before = *corners.get((m + n - 1) % n)?;
+                let after = *corners.get((m + 1) % n)?;
+                Some(unit(b, after) + unit(before, b))
+            })
+            .collect();
+        Self { corners, fields }
+    }
+}
+
+/// A patch as an affine map of the interior map's coefficients: the net at all zero, and what
+/// each monomial's coefficient adds to a coordinate, the same for x, y and z. The weights are
+/// the fixed net's.
+struct PatchMap {
+    fixed: HomNet,
+    adds: Vec<Vec<f64>>,
+}
+
+/// Every patch's map at the interior map's degree `d` (over the monomials [`monomials`]): the
+/// setback patches, then the interior parts.
+fn maps(rows: &[[Vec<[f64; 4]>; 3]], ngon: &Polygon, d: usize) -> Result<Vec<PatchMap>, FillError> {
+    let n = rows.len();
+    let corner = |m: usize| {
+        let b = ngon.corners.get(m % n).copied();
+        b.ok_or(defect("a corner of the fill's domain"))
+    };
+    let field = |m: usize| {
+        let s = ngon.fields.get(m % n).copied();
+        s.ok_or(defect("a field of the fill's domain"))
+    };
+    let mut out = Vec::with_capacity(2 * n);
+    for (m, rows) in rows.iter().enumerate() {
+        let [b0, b1] = [corner(m)?, corner(m + 1)?];
+        let [s0, s1] = [field(m)?, field(m + 1)?];
+        let q = rows.first().map_or(0, |r| r.len().saturating_sub(1)).max(d);
+        let mut pts = Vec::with_capacity((ACROSS + 1) * (q + 1));
+        for row in rows {
+            pts.extend(raised(row, q)?);
+        }
+        pts.resize((ACROSS + 1) * (q + 1), [0.0, 0.0, 0.0, 1.0]);
+        out.push(PatchMap {
+            fixed: HomNet { p: ACROSS, q, pts },
+            adds: edge_adds(
+                [line([b0.x, b1.x])?, line([b0.y, b1.y])?],
+                [line([s0.x, -s1.x])?, line([s0.y, -s1.y])?],
+                d,
+                q,
+            )?,
+        });
+    }
+    for m in 0..n {
+        let (before, here, after) = (corner(m + n - 1)?, corner(m)?, corner(m + 1)?);
+        let middle = |a: Point2, b: Point2| Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+        let (low, high) = (middle(here, before), middle(here, after));
+        let bilinear = |c: [f64; 4]| Bernstein2::new(1, 1, c.to_vec()).map_err(algebra);
+        let x = powers(&bilinear([0.0, low.x, high.x, here.x])?, d)?;
+        let y = powers(&bilinear([0.0, low.y, high.y, here.y])?, d)?;
+        let adds = monomials(d).map(|(a, b)| {
+            let f = product(&x, &y, a, b)?.elevate(d, d).map_err(algebra)?;
+            Ok(f.coefficients().to_vec())
+        });
+        out.push(PatchMap {
+            fixed: HomNet {
+                p: d,
+                q: d,
+                pts: vec![[0.0, 0.0, 0.0, 1.0]; (d + 1) * (d + 1)],
+            },
+            adds: adds.collect::<Result<_, FillError>>()?,
+        });
+    }
+    Ok(out)
+}
+
+/// The exponents of `x^a y^b` of degree at most `d`.
+fn monomials(d: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..=d).flat_map(|t| (0..=t).rev().map(move |a| (a, t - a)))
+}
+
+/// The line from `ends[0]` at 0 to `ends[1]` at 1, along `v`.
+fn line(ends: [f64; 2]) -> Result<Bernstein2, FillError> {
+    Bernstein2::new(0, 1, ends.to_vec()).map_err(algebra)
+}
+
+/// `f^0` to `f^d`.
+fn powers(f: &Bernstein2, d: usize) -> Result<Vec<Bernstein2>, FillError> {
+    let mut out = vec![Bernstein2::constant(1.0)];
+    for _ in 0..d {
+        let next = out.last().ok_or(defect("a power"))?.mul(f);
+        out.push(next.map_err(algebra)?);
+    }
+    Ok(out)
+}
+
+/// `x^a y^b` of two polynomials by their powers.
+fn product(
+    x: &[Bernstein2],
+    y: &[Bernstein2],
+    a: usize,
+    b: usize,
+) -> Result<Bernstein2, FillError> {
+    let (Some(x), Some(y)) = (x.get(a), y.get(b)) else {
+        return Err(defect("a monomial's power"));
+    };
+    x.mul(y).map_err(algebra)
+}
+
+/// What each monomial adds to a setback patch's net, of degree `q` along the side: nothing to
+/// the round's rows, and to the last three the rows that give the patch at `u = 1` the
+/// monomial's value, its derivative against the field `[dx, dy]` and its second one along it,
+/// on the domain's side `[x, y]`.
+#[allow(clippy::cast_precision_loss)] // a monomial's exponents, at most 9
+fn edge_adds(
+    [x, y]: [Bernstein2; 2],
+    [dx, dy]: [Bernstein2; 2],
+    d: usize,
+    q: usize,
+) -> Result<Vec<Vec<f64>>, FillError> {
+    let (px, py) = (powers(&x, d)?, powers(&y, d)?);
+    let [xx, xy, yy] = [dx.mul(&dx), dx.mul(&dy), dy.mul(&dy)];
+    let (xx, xy, yy) = (
+        xx.map_err(algebra)?,
+        xy.map_err(algebra)?,
+        yy.map_err(algebra)?,
+    );
+    let mut out = Vec::new();
+    for (a, b) in monomials(d) {
+        let (fa, fb) = (a as f64, b as f64);
+        // a term's coefficient, the powers left, and the field's part
+        let sum = |terms: &[(f64, usize, usize, &Bernstein2)]| -> Result<Bernstein2, FillError> {
+            let mut s = Bernstein2::constant(0.0);
+            for &(c, da, db, along) in terms {
+                if let (Some(a), Some(b)) = (a.checked_sub(da), b.checked_sub(db)) {
+                    let t = product(&px, &py, a, b)?.mul(along).map_err(algebra)?;
+                    s = s.add_scaled(&t, c).map_err(algebra)?;
+                }
+            }
+            s.elevate(0, q).map_err(algebra)
+        };
+        let value = sum(&[(1.0, 0, 0, &Bernstein2::constant(1.0))])?;
+        let first = sum(&[(fa, 1, 0, &dx), (fb, 0, 1, &dy)])?;
+        let second = sum(&[
+            (fa * (fa - 1.0), 2, 0, &xx),
+            (2.0 * fa * fb, 1, 1, &xy),
+            (fb * (fb - 1.0), 0, 2, &yy),
+        ])?;
+        let mut add = vec![0.0; 3 * (q + 1)];
+        for (slope, turn) in [(0.4, 0.05), (0.2, 0.0), (0.0, 0.0)] {
+            let rows = value.coefficients().iter().zip(first.coefficients());
+            let rows = rows.zip(second.coefficients());
+            add.extend(rows.map(|((v, f), s)| v + slope * f + turn * s));
+        }
+        out.push(add);
+    }
+    Ok(out)
+}
+
+/// A homogeneous Bezier curve raised to degree `q`.
+fn raised(row: &[[f64; 4]], q: usize) -> Result<Vec<[f64; 4]>, FillError> {
+    let net = HomNet {
+        p: 0,
+        q: row.len().saturating_sub(1),
+        pts: row.to_vec(),
+    };
+    let (x, w) = net.polynomials()?;
+    let up = |f: &Bernstein2| f.elevate(0, q).map_err(algebra);
+    let (x, y, z, w) = (up(&x.x)?, up(&x.y)?, up(&x.z)?, up(&w)?);
+    let columns = x.coefficients().iter().zip(y.coefficients());
+    let columns = columns.zip(z.coefficients()).zip(w.coefficients());
+    Ok(columns.map(|(((&x, &y), &z), &w)| [x, y, z, w]).collect())
+}
+
+/// The nets of the map of least bending energy whose patches' columns lie on the faces
+/// (module docs); `None` where the conditions cannot be met, or leave nothing free.
+fn fair(
+    sides: &[FillSide],
+    maps: &[PatchMap],
+    tolerance: f64,
+) -> Result<Option<Vec<HomNet>>, FillError> {
+    let solve = |_| defect("the fill's equations");
+    let count = maps.first().map_or(0, |m| m.adds.len());
+    // the conditions: the coefficients are x's, then y's, then z's
+    let (mut a, mut rhs) = (Vec::new(), Vec::new());
+    for ((_, planes), map) in with_next(sides).zip(maps) {
+        let [low, high] = planes;
+        for (i, h) in column_places(map.fixed.q) {
+            let plane = if h { high } else { low };
+            for n in plane.normal.to_array() {
+                a.extend(map.adds.iter().map(|add| n * add.get(i).unwrap_or(&0.0)));
+            }
+            rhs.push(plane.normal.dot(plane.point - Point3::ORIGIN));
+        }
+    }
+    let size = rhs.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let a = Matrix::from_row_major(rhs.len(), 3 * count, a).map_err(solve)?;
+    let Some(AffineSolutions { origin, directions }) =
+        affine_solutions(&a, &rhs, 1e-9 * (1.0 + size))
+    else {
+        return Ok(None);
+    };
+    if directions.is_empty() {
+        return Ok(None);
+    }
+    let triangle = energy(maps, count)?;
+    let (mut m, mut r) = (Vec::new(), Vec::new());
+    for c in 0..3 {
+        let part =
+            |x: &[f64]| -> Vec<f64> { x.iter().skip(c * count).take(count).copied().collect() };
+        let origin = part(&origin);
+        let directions: Vec<_> = directions.iter().map(|d| part(d)).collect();
+        let dot = |row: &[f64], x: &[f64]| row.iter().zip(x).map(|(a, b)| a * b).sum::<f64>();
+        for row in triangle.as_slice().chunks(count + 3) {
+            m.extend(directions.iter().map(|d| dot(row, d)));
+            r.push(-(dot(row, &origin) + row.get(count + c).unwrap_or(&0.0)));
+        }
+    }
+    let m = Matrix::from_row_major(r.len(), directions.len(), m).map_err(solve)?;
+    let Some(free) = least_squares(&m, &r, 1e-12) else {
+        return Ok(None);
+    };
+    let mut x = origin;
+    for (d, t) in directions.iter().zip(&free) {
+        for (x, d) in x.iter_mut().zip(d) {
+            *x += d * t;
+        }
+    }
+    let nets: Vec<HomNet> = maps.iter().map(|m| at(m, &x, count)).collect();
+    let met = with_next(sides).zip(&nets).all(|((_, planes), net)| {
+        column_places(net.q).all(|(i, h)| {
+            let (Some(&[x, y, z, w]), [low, high]) = (net.pts.get(i), planes) else {
+                return false;
+            };
+            let plane = if h { high } else { low };
+            let off = Vec3::new(x, y, z) - (plane.point - Point3::ORIGIN) * w;
+            off.dot(plane.normal).abs() <= 1e-3 * tolerance
+        })
+    });
+    Ok(met.then_some(nets))
+}
+
+/// The places in a setback patch's net, of degree `q` along its side, that the conditions put
+/// on a face: in its last three rows, the first three columns on the first (`false`), the last
+/// three on the second.
+fn column_places(q: usize) -> impl Iterator<Item = (usize, bool)> {
+    (ACROSS - 2..=ACROSS).flat_map(move |i| {
+        (0..3).flat_map(move |c| {
+            let row = i * (q + 1);
+            [(row + c, false), (row + q - c, true)]
+        })
+    })
+}
+
+/// A patch's net at the interior map's coefficients `x`.
+fn at(map: &PatchMap, x: &[f64], count: usize) -> HomNet {
+    let mut net = map.fixed.clone();
+    for (c, x) in x.chunks(count).take(3).enumerate() {
+        for (add, &x) in map.adds.iter().zip(x) {
+            for (h, a) in net.pts.iter_mut().zip(add) {
+                if let Some(h) = h.get_mut(c) {
+                    *h += x * a;
+                }
+            }
+        }
+    }
+    net
+}
+
+/// The bending energy's triangle: of a coordinate's coefficients, then the fixed nets' x, y and
+/// z parts, each a column, so the energy of a coordinate is the squared length of the triangle
+/// times them.
+fn energy(maps: &[PatchMap], count: usize) -> Result<Matrix, FillError> {
+    let mut rows = Vec::new();
+    for map in maps {
+        let part = |c: usize| -> Vec<f64> {
+            let h = map.fixed.pts.iter();
+            h.map(|h| h.get(c).copied().unwrap_or(0.0)).collect()
+        };
+        let weights = part(3);
+        let fixed = [part(0), part(1), part(2)];
+        let columns: Vec<&[f64]> = map.adds.iter().chain(&fixed).map(Vec::as_slice).collect();
+        for (u, wu) in GAUSS {
+            let bu = basis(map.fixed.p, u);
+            for (v, wv) in GAUSS {
+                let bv = basis(map.fixed.q, v);
+                let jets = Jets::new(&bu, &bv, &weights);
+                let scale = (wu * wv).sqrt();
+                let seconds: Vec<[f64; 3]> = columns.iter().map(|c| jets.second(c)).collect();
+                for (k, s) in [scale, core::f64::consts::SQRT_2 * scale, scale]
+                    .into_iter()
+                    .enumerate()
+                {
+                    rows.extend(seconds.iter().map(|x| s * x.get(k).unwrap_or(&0.0)));
+                }
+            }
+        }
+    }
+    let columns = count + 3;
+    let a = Matrix::from_row_major(rows.len() / columns, columns, rows)
+        .map_err(|_| defect("the fill's bending energy"))?;
+    triangular_factor(&a).ok_or(defect("the fill's bending energy"))
+}
+
+/// The Bernstein basis of degree `p` at `t` and its first two derivatives.
+#[allow(clippy::cast_precision_loss)] // a patch's degree
+fn basis(p: usize, t: f64) -> [Vec<f64>; 3] {
+    // from degree d - 1 to d: a basis by t and 1 - t, a derivative by 1 and -1 times d
+    let up = |b: &[f64], low: f64, high: f64| -> Vec<f64> {
+        let left = core::iter::once(&0.0).chain(b);
+        let here = b.iter().chain(core::iter::once(&0.0));
+        left.zip(here).map(|(l, h)| high * l + low * h).collect()
+    };
+    let mut lower = [vec![], vec![], vec![1.0]];
+    for _ in 0..p {
+        let next = up(&lower[2], 1.0 - t, t);
+        lower.rotate_left(1);
+        lower[2] = next;
+    }
+    let d = p as f64;
+    let first = if p >= 1 {
+        up(&lower[1], -d, d)
+    } else {
+        vec![0.0; p + 1]
+    };
+    let second = if p >= 2 {
+        up(&up(&lower[0], -1.0, 1.0), -d * (d - 1.0), d * (d - 1.0))
+    } else {
+        vec![0.0; p + 1]
+    };
+    let [.., value] = lower;
+    [value, first, second]
+}
+
+/// A rational patch's second derivatives at a point as linear functions of one homogeneous
+/// coordinate's net.
+struct Jets {
+    /// The products of the bases per control point: value, `u`, `v`, `uu`, `uv`, `vv`.
+    bases: Vec<[f64; 6]>,
+    /// The weight's value and derivatives.
+    w: [f64; 6],
+}
+
+impl Jets {
+    fn new([u0, u1, u2]: &[Vec<f64>; 3], [v0, v1, v2]: &[Vec<f64>; 3], weights: &[f64]) -> Self {
+        let mut bases = Vec::with_capacity(u0.len() * v0.len());
+        for ((u0, u1), u2) in u0.iter().zip(u1).zip(u2) {
+            for ((v0, v1), v2) in v0.iter().zip(v1).zip(v2) {
+                bases.push([u0 * v0, u1 * v0, u0 * v1, u2 * v0, u1 * v1, u0 * v2]);
+            }
+        }
+        let w = sums(&bases, weights);
+        Self { bases, w }
+    }
+
+    /// `R_uu`, `R_uv`, `R_vv` of the coordinate.
+    fn second(&self, net: &[f64]) -> [f64; 3] {
+        let [h, hu, hv, huu, huv, hvv] = sums(&self.bases, net);
+        let [w, wu, wv, wuu, wuv, wvv] = self.w;
+        let r = h / w;
+        let ru = (hu - r * wu) / w;
+        let rv = (hv - r * wv) / w;
+        [
+            (huu - 2.0 * ru * wu - r * wuu) / w,
+            (huv - ru * wv - rv * wu - r * wuv) / w,
+            (hvv - 2.0 * rv * wv - r * wvv) / w,
+        ]
+    }
+}
+
+fn sums(bases: &[[f64; 6]], net: &[f64]) -> [f64; 6] {
+    let mut out = [0.0; 6];
+    for (b, x) in bases.iter().zip(net) {
+        for (s, b) in out.iter_mut().zip(b) {
+            *s += b * x;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;
