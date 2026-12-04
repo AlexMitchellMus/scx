@@ -21485,3 +21485,44 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 - `trim_null_segment`: not needed.
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
+
+## offset port slice 3 as built (12-04): walls that touch (solidcore#1442)
+
+The offset's gate (`scx_offset::join::gate`) now names loops of a plane face that touch without
+crossing, as the pin's `cut_at_crossings_refusing_touch` does, instead of the general
+`TopologyChanges`.
+
+- `OffsetError::WallsTouch { face, contact }` (Refused, "offset_walls_touch"), with
+  `WallContact::{RunAlong, Touch}` as the pin's. The face is the offset body's, as the gate's
+  `TopologyChanges` names it.
+- A touch is two loops (or the one loop of a face of one) whose segments are not proved apart
+  and not proved to cross, away from the joints they share: `scx_planar::touching_pairs`, the
+  region's own certified contact, listed whether or not other pairs cross. The pin also refuses
+  a touch before cutting at crossings, and so does the gate (solidcore#1442's shell/4711 block,
+  whose hole also crosses the notch's wall).
+- `RunAlong` where the two lie on one line or one circle within the resolution and share more
+  than the resolution of it (`join::contact_of`, closed forms); `Touch` otherwise.
+- Vertex touches that `touching_loops_hold` accepts (#25285) still hold.
+- The routes that take another way past a change of topology (the winding-number offset, the
+  shell's Boolean, plane and erosion readings, the bridge) take `WallsTouch` as they took
+  `TopologyChanges` (`OffsetError::changes_topology`), so no body that built before is refused.
+
+Mapping (pin `solidcore-offset/src/offset/offset_executive/crossing_loops.rs`):
+
+- `crossing_loops::walls_touch` -> `scx_offset::OffsetError::WallsTouch` (whole)
+- `crossing_loops::loop_touches_at`, `loop_turns_back_at`, `loop_directions_at`,
+  `curve_tangent` -> replaced by `scx_planar::touching_pairs` (a contact not proved to cross)
+  and `join::contact_of`
+- `crossing_loops::shared_vertex_points` -> replaced by the region's shared joints
+- `crossing_loops::cut_at_crossings_refusing_touch` -> `join::plane_loops_hold` and
+  `scx_local::crossing::resolve_face` (partial: `AtLoopVertex` is not named, and the
+  #18301 shallow-crossing exception, `crossed_again_apart`, is not read at the gate)
+
+Tests: scx-offset `crossing_loops.rs` — the #1442 shell now asserts `WallsTouch`/`Touch`
+(it asserted `Unsupported`); added `a_plates_hole_tangent_to_its_side_once_shelled_is_refused_as_walls_that_touch`
+(x 4.5 builds to the closed form, x 5 refused) and
+`a_side_moved_onto_a_holes_wall_is_refused_as_walls_that_touch`; join.rs unit test
+`walls_that_share_a_stretch_run_along_and_others_touch`; scx-planar `tangent_touch.rs`
+`touching_pairs_lists_a_touch_beside_a_crossing`. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.

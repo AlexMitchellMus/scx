@@ -30,7 +30,7 @@ use scx_num::fmath::{acos, cos, powi, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_offset::{Join, offset_faces, shell};
+use scx_offset::{Join, OffsetError, WallContact, offset_faces, shell};
 use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
@@ -399,15 +399,89 @@ fn a_shell_whose_walls_would_touch_is_refused_and_builds_either_side() {
     for t in [1.5, 2.0, 2.5] {
         let r = with_cx(|cx| shell(&b, &[bottom], mm(-t), Join::Extend, cx));
         match r {
-            // The pin names the touch (`WallsTouch`); scx refuses it as the topology change
-            // it is not built for.
-            Err(e) if t == 2.0 => assert!(
-                matches!(e, scx_offset::OffsetError::Unsupported(_)),
-                "{t}: {e:?}"
-            ),
+            // The pin's `WallsTouch`: the floor's loops touch without crossing.
+            Err(e) if t == 2.0 => {
+                assert!(
+                    matches!(
+                        e,
+                        OffsetError::WallsTouch {
+                            contact: WallContact::Touch,
+                            ..
+                        }
+                    ),
+                    "{t}: {e:?}"
+                );
+                assert_eq!(e.name(), "offset_walls_touch");
+                assert!(e.to_string().contains("touch without crossing"), "{e}");
+            }
             Err(e) => panic!("{t}: {e:?}"),
             Ok(s) if t == 2.0 => panic!("{t}: built {}", vol(&s.body)),
             Ok(s) => assert_eq!(class(&s.body), Class::Solid, "{t}"),
         }
     }
+}
+
+/// solidcore#1442 on #854's plate (40 x 40 x 10, an r 2 through hole) shelled 1.5 in, open at
+/// the top: with the hole at x = 4.5 its offset (r 3.5) crosses the side's (x = 1.5) and the
+/// floor is resolved; at x = 5 they are tangent at (1.5, 20) and the walls touch.
+#[test]
+fn a_plates_hole_tangent_to_its_side_once_shelled_is_refused_as_walls_that_touch() {
+    let plate = |x: f64| {
+        op(
+            &block([0.0; 3], [40.0, 40.0, 10.0]),
+            &cylinder([x, 20.0, -1.0], 2.0, 12.0),
+            BooleanOp::Subtract,
+        )
+    };
+    let b = plate(4.5);
+    let top = flat_at(&b, 10.0, 1e-9);
+    let s = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx)).unwrap();
+    assert_eq!(class(&s.body), Class::Solid);
+    // The part less its cavity: the plate's inside 37 x 37 from z = 1.5 to 10, less the
+    // hole's offset disc (r 3.5) where it lies inside x = 1.5 (3 from its centre).
+    let (r, d) = (3.5_f64, 3.0_f64);
+    let segment = r * r * acos(d / r) - d * (r * r - d * d).sqrt();
+    let cavity = (37.0 * 37.0 - (PI * r * r - segment)) * 8.5;
+    let want = 40.0 * 40.0 * 10.0 - PI * 2.0 * 2.0 * 10.0 - cavity;
+    near("plate 4.5", vol(&s.body), want, 1e-9).unwrap();
+    let b = plate(5.0);
+    let top = flat_at(&b, 10.0, 1e-9);
+    let e = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            OffsetError::WallsTouch {
+                contact: WallContact::Touch,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+/// solidcore#1442's local form: the same plate with its hole at x = 5 and its side x = 0
+/// moved in to x = 3. The hole's wall (x 3..7) is then tangent to the moved side at (3, 20),
+/// so the top and bottom faces have loops that touch without crossing.
+#[test]
+fn a_side_moved_onto_a_holes_wall_is_refused_as_walls_that_touch() {
+    let b = op(
+        &block([0.0; 3], [40.0, 40.0, 10.0]),
+        &cylinder([5.0, 20.0, -1.0], 2.0, 12.0),
+        BooleanOp::Subtract,
+    );
+    let side = plane_face(&b, [0.0, 20.0, 5.0], [-1.0, 0.0, 0.0]);
+    let e = with_cx(|cx| offset_faces(&b, &[(side, mm(-3.0))], Join::Extend, cx)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            OffsetError::WallsTouch {
+                contact: WallContact::Touch,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    // Short of the hole, the side builds.
+    let near_ = with_cx(|cx| offset_faces(&b, &[(side, mm(-2.5))], Join::Extend, cx)).unwrap();
+    assert_eq!(class(&near_.body), Class::Solid);
 }
