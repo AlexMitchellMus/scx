@@ -64,8 +64,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Standing, Surface,
-    fitted_pcurve_gap, pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_pcurve,
-    standing_of,
+    pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -1180,7 +1179,7 @@ fn standing_off(
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let search = |aim| {
         let (mut budget, stop) = (Budget::new(work), Stop::new());
-        match fitted_pcurve_gap(surface, pc, curve, &interval, aim, &mut budget, &stop) {
+        match pcurve_edge_gap(surface, pc, curve, &interval, aim, &mut budget, &stop) {
             Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Ok(gap),
             Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),
         }
