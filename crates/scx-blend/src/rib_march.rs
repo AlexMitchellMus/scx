@@ -451,13 +451,16 @@ const SECTION_STEPS: usize = 40;
 /// The rib of the round `a` and end surface `b` from `ends[0]` to `ends[1]` where one end
 /// is a tangent end (the two surfaces touch there), solved section by section from that
 /// end outward and never marched into it: the pin's `tangent_end_rib` (WR-600, row
-/// `PT11d`). `round` is `a`'s domain, across one of whose parameters (the section
-/// parameter `sigma`) the ends lie on its two rails; the rib is taken at `sigma` linear
+/// `PT11d`). The section parameter `sigma` of `a` is the one its circles run by: a
+/// cylinder's first, a torus's second, and of any other the one across which the ends lie on
+/// the two sides of `round`, its domain. Each other end is read on the tangent end's turn of
+/// a periodic surface. The rib is taken at `sigma` linear
 /// in its parameter `t` from the tangent end (a round's circular section meets its faces
 /// in contact of order 2, even, the pin's `section_contact_order`), each station's point
 /// exact (`section_point`, Newton on the along parameter and `b`'s uv). The three curves
 /// (on `t` in `[0, 1]`: in space, on `a`, on `b`) interpolate the stations' points by
-/// cubics, the spans doubled from 8 to [`MAX_SPANS`] until each span's middle on each
+/// cubics, with the exact derivative at the end away from the tangent one
+/// ([`other_end_rate`]), the spans doubled from 8 to [`MAX_SPANS`] until each span's middle on each
 /// curve is within `tol` of the exact point there, and either pcurve at [`PARTS`] parts of the
 /// span of the one in space. The rib is sampled: those readings are its gap, not a proof.
 ///
@@ -465,7 +468,8 @@ const SECTION_STEPS: usize = 40;
 ///
 /// [`Miss::Exhausted`] and [`Miss::Stopped`] as the budget and `stop` say; else
 /// [`Miss::Declined`] where neither or both ends are tangent ends, an end is off either
-/// surface by more than `reach`, the ends are not across `round` or lie on one section,
+/// surface by more than `reach`, no parameter of `a` is the section's or the ends lie on one
+/// section,
 /// the rib does not reach its other end, or no station count gives it within `tol`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn from_tangent_end(
@@ -511,8 +515,27 @@ pub(crate) fn from_tangent_end(
         ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
             || ((x - hi).abs() <= slack && (y - lo).abs() <= slack)
     };
-    let (f0, f1) = (tan.uv[0], other.uv[0]);
-    let section = if across(f0.x, f1.x, round.x_min(), round.x_max()) {
+    // the other end on the tangent end's turn of a periodic surface (a round's section and the
+    // piece of its end are each less than half a turn)
+    let turned = |k: usize, to: Point2, uv: Point2| -> Point2 {
+        let Some(d) = pair.s.get(k).map(|s| s.domain()) else {
+            return uv;
+        };
+        let near =
+            |p: Option<f64>, to: f64, x: f64| p.map_or(x, |p| x + p * ((to - x) / p).round());
+        Point2::new(
+            near(d.u.period(), to.x, uv.x),
+            near(d.v.period(), to.y, uv.y),
+        )
+    };
+    let f0 = tan.uv[0];
+    let f1 = turned(0, f0, other.uv[0]);
+    // an analytic round's box is wider than its rails: its section is the circle it turns by
+    let section = if matches!(a, Surface::Cylinder(_)) {
+        0
+    } else if matches!(a, Surface::Torus(_)) {
+        1
+    } else if across(f0.x, f1.x, round.x_min(), round.x_max()) {
         0
     } else if across(f0.y, f1.y, round.y_min(), round.y_max()) {
         1
@@ -543,7 +566,8 @@ pub(crate) fn from_tangent_end(
         section_point(&pair, section, sigma_at(t), alpha, uv)
             .filter(|&(x, _, _)| (x - alpha0) * (alpha1 - alpha0) > 0.0)
     };
-    let (end0, end1) = (tan.uv[1], other.uv[1]);
+    let end0 = tan.uv[1];
+    let end1 = turned(1, end0, other.uv[1]);
     let mut spans: usize = 8;
     while spans <= MAX_SPANS {
         budget.charge(spans as u64)?;
@@ -596,8 +620,17 @@ pub(crate) fn from_tangent_end(
             })
             .collect();
         let end: Vec<[f64; 2]> = at.iter().map(|s| [s.2.x, s.2.y]).collect();
-        let (Some(c3), Some(cf), Some(ce)) = (cubic(&xyz, &ts), cubic(&fil, &ts), cubic(&end, &ts))
-        else {
+        let Some((d3, df, de)) = at.last().and_then(|&(t, x, e, _)| {
+            let on = on_round(sigma_at(t), x);
+            other_end_rate(&pair, section, sigma1 - sigma0, on, e)
+        }) else {
+            return Err(Miss::Declined);
+        };
+        let (Some(c3), Some(cf), Some(ce)) = (
+            cubic_to(&xyz, &ts, d3),
+            cubic_to(&fil, &ts, df),
+            cubic_to(&end, &ts, de),
+        ) else {
             return Err(Miss::Declined);
         };
         // each span's middle on each curve against the exact point there
@@ -711,6 +744,51 @@ fn section_point(
         );
     }
     None
+}
+
+/// The derivatives in the rib's parameter at the end away from its tangent end
+/// ([`from_tangent_end`]), at `on` of the round and `uv` of the end surface: in space, on the
+/// round and on the end surface. The surfaces cross there, so their tangent planes give the
+/// exact direction: the section parameter moves at `rate`, and the along parameter and the end
+/// surface's follow by [`section_point`]'s system. A rib fitted through its points alone leaves
+/// that end off by the fit's error over a span, and a chain that runs on along the rib from
+/// another edge (the cusp Roll-over's) turns there. `None` where the system is singular.
+fn other_end_rate(
+    pair: &Pair<'_>,
+    section: usize,
+    rate: f64,
+    on: Point2,
+    uv: Point2,
+) -> Option<([f64; 3], [f64; 2], [f64; 2])> {
+    let f = pair.eval(0, on)?;
+    let e = pair.eval(1, uv)?;
+    let (across, along) = if section == 0 {
+        (f.su, f.sv)
+    } else {
+        (f.sv, f.su)
+    };
+    let moved = across * rate;
+    // moved + along da = su du + sv dv
+    let n = e.su.cross(e.sv);
+    let det = along.dot(n);
+    if det.is_nan() || det.abs() <= 1e-12 * along.length() * e.su.length() * e.sv.length() {
+        return None;
+    }
+    let da = -moved.dot(n) / det;
+    let d = moved + along * da;
+    let nn = n.dot(n);
+    let (du, dv) = (d.cross(e.sv).dot(n) / nn, e.su.cross(d).dot(n) / nn);
+    let on_round = if section == 0 { [rate, da] } else { [da, rate] };
+    Some(([d.x, d.y, d.z], on_round, [du, dv]))
+}
+
+/// The cubic through `data` at the parameters `t` with the derivative `d` at the last.
+fn cubic_to<const N: usize>(data: &[[f64; N]], t: &[f64], d: [f64; N]) -> Option<NurbsCurve<N>> {
+    use scx_nurbs::fit::{End, interpolate};
+    interpolate(data, t, 3, &End::Point, &End::Tangent { d1: d })
+        .ok()?
+        .into_curve()
+        .ok()
 }
 
 /// The cubic through `data` at the parameters `t`.
