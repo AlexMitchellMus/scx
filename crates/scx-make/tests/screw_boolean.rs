@@ -421,7 +421,7 @@ fn the_coil_unites_with_a_leaning_rod() {
 /// the brep-bench oracle's volume, 255.25976710721136 (`corpus/brep-bench.tsv`). Ignored for
 /// time: the volume integrals over the screw walls take about 15 s at `1e-9` (CO33 Open).
 /// Run it with
-/// `cargo nextest run -p scx-make --test screw_boolean --run-ignored only -E 'test(the_coil_union_has)'`.
+/// `cargo nextest run -p scx-make --run-ignored only -E 'test(screw_boolean::the_coil_union_has)'`.
 #[test]
 #[ignore = "slow (about 15 s of volume integrals over screw walls); run with --run-ignored only (CO33)"]
 fn the_coil_union_has_its_truth_volume() {
