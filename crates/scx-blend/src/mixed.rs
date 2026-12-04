@@ -36,6 +36,11 @@
 //! `B`, and ends each blend at its rib there. The patches' interior hull bound is not proved,
 //! so the ribs are Sampled ([`Owed::MixedCorner`]), parity first. Rounds stay refused as
 //! `blend_rails_cross` ([`MixedError`]): their patches need G1 to the blends.
+//!
+//! **No blend is built with it now (rows `PF36`, `PF889`).** For chamfers the corner is the
+//! wrong solid: where the edges turn over, the convex bevel cuts the concave one, and the
+//! corner leaves it whole. Those are built in turns ([`turned_over`]), and a crossing the turns
+//! do not take is refused (`blend_rails_cross`). The faces' code is kept with the rounds'.
 
 mod algebra;
 pub(crate) mod concave_nxn;
@@ -1195,7 +1200,7 @@ fn trim_to(
 /// chain's, 2 degrees), as its cosine.
 const TURN_OVER_COS: f64 = 0.999_390_827_019_095_7;
 
-/// The equal chamfers `asks` split into two turns where some of their edges turn over (pin
+/// The chamfers `asks` split into two turns where some of their edges turn over (pin
 /// #24186, `turned_over`): a convex asked edge and a concave one meet tangentially at a
 /// shared vertex, folding back on each other (they leave it within 2 degrees of one
 /// direction), so the face between them ends in a point there, as a slot's top rim and the
