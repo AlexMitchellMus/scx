@@ -22497,6 +22497,36 @@ No tests removed.
 **Sampled.** No new site: the pass's answer still owes `TangentTrace`.
 
 **Cost.** Measured as instructions:u over 20 calls in turned frame 1, pinned to one core. The exact saddle costs about 293.5M per answered call, against about 105.5M for the old refusal. The crossing probe runs only at a contact with no tangent direction, so the tangent cases are unchanged.
+
+## ssi port slice 4 as built (2026-12-04): the pin's singular splits are the tangent pass's crossing nodes
+
+**What.** The pin's `split_curves_at_singular_points` (WR-77, #19957, #24307, #24416; rows
+PF72 and PF90) takes a crossing curve its marcher traced past a branch point of the
+intersection, splits it where the sine of the normals is least, solves the singular point
+there with the tangent tracer and moves both pieces' ends onto it, proving the moved UV
+curves still in their domains. In scx no curve is traced past a branch point: the certified
+march stalls there, and the tangent pass's crossing mode (slice 3) solves the point as a
+crossing node and traces the crossing branches from it, so every branch ends at the node
+exactly and nothing is moved. This slice ports the pin's case as a test and records the
+mapping; no code changes.
+
+**Mapping.** `singular_splits::{split_curves_at_singular_points, at, move_end,
+uv_curve_in_domain, between, spline_non_negative}` -> `general::tangent::trace` (replaced);
+`singular_sine`, `singular_point` -> `general::tangent::tracer::Tracer::solve_node`
+(replaced); `piece_deviation` -> each branch's own `Certificate` (replaced). Ledger: 9 keys,
+state replaced.
+
+**Results.** The pin's twisted strips (`z = -xy/100` over `[-50, 50] x [-1, 1]` and the same
+turned -60 degrees, the ends of a thickened ruled loft and its turned copy) give one crossing
+node at the origin and four crossing branches ending there along the lines at 15 and 105
+degrees; also at the turns -20, -90 and -150 degrees (#24307's "at any angle"), with every
+pcurve inside its strip's extent (#24416).
+
+**Tests.** Added `twisted_strips_cross_at_a_branch_point_their_curves_end_at` (both frames,
+both orders, four turns). None removed. The pin's own tests of the move
+(`a_moved_uv_curve_stays_in_its_domain` and the rest) test a step scx does not take.
+
+**Sampled.** No new site (the answer owes `TangentTrace`, as slice 3's).
 ## surface port slice 7 as built (12-04)
 
 This slice has three parts: the crossings below, the kernel planar chart and five vertex chamfer rows.
