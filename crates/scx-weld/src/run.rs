@@ -129,6 +129,11 @@ impl BeadRun {
         self.ends
     }
 
+    /// Whether spans were named (not the whole edge).
+    pub(crate) fn named_spans(&self) -> bool {
+        !self.spans.is_empty()
+    }
+
     /// Whether it is the whole edge, square at both ends: the bead with no span named.
     #[must_use]
     pub fn is_whole(&self) -> bool {
