@@ -982,6 +982,20 @@ impl<'a> Cuts<'a> {
         }
     }
 
+    /// How far `p` stands past the span's end at `t` along the curve's outward tangent there;
+    /// zero at a parameter inside the span, or where the curve has no direction.
+    fn past_end(&self, t: f64, p: Point3) -> f64 {
+        let (c, span) = (self.curve, self.span);
+        let out = if t <= span.min() {
+            c.tangent_dir(t, Approach::Above).map(|u| -u.as_vec())
+        } else if t >= span.max() {
+            c.tangent_dir(t, Approach::Below).map(|u| u.as_vec())
+        } else {
+            None
+        };
+        out.map_or(0.0, |o| (p - c.point(t)).dot(o).max(0.0))
+    }
+
     /// The parameter on the curve over the span of a point within `reach` of `p`, or
     /// `None`: the inversion's foot inside the span, or an end of the span the point is at.
     fn at(&self, p: Point3, reach: f64) -> Option<f64> {
@@ -1011,6 +1025,13 @@ const OBLIQUE: f64 = 16.0;
 /// within `d / s` of their curve, `s` the sine of half the narrower angle between them
 /// (`sqrt((1 - |cos|) / 2)`, the normals read at the curve's nearest point). `None` past
 /// that, past [`OBLIQUE`] times `d`, or where a surface has no normal there.
+///
+/// The bound is about the curve's nearest point, a foot. An end of the span that `p` lies
+/// beyond along the curve's way on is not one: the intersection runs on past it (another
+/// traced curve of the pair, or a piece the span leaves), so an end stands for `p` only
+/// when `p` is no further past it than `d` along the tangent, as [`Cuts::at`] takes an end
+/// within `d` (PF943: a seam's crossing 1.24e-5 past a curve's end, given that end, left
+/// the other seam's crossing there without its section).
 fn oblique_cut(
     of: &[Of<'_>; 2],
     cuts: &Cuts<'_>,
@@ -1023,6 +1044,9 @@ fn oblique_cut(
         return Ok(None);
     };
     let q = cuts.curve.point(t);
+    if cuts.past_end(t, p) > d {
+        return Ok(None);
+    }
     let mut normals = [Vec3::ZERO; 2];
     for (n, o) in normals.iter_mut().zip(of) {
         let foot = face_foot(o.face, o.side, q, budget, stop)?;
@@ -3396,4 +3420,31 @@ fn lying(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod past_end_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::Cuts;
+
+    /// A point past a span's end along the curve's way on stands that far past it; one
+    /// beside the end, or beside the span inside it, stands nowhere past (PF943).
+    #[test]
+    fn a_point_past_a_span_end_is_measured_along_the_curve() {
+        let curve = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        let cuts = Cuts::new(&curve, &span);
+        let past = cuts.past_end(1.0, Point3::new(1.0 + 1.2e-5, 1e-6, 0.0));
+        assert!((past - 1.2e-5).abs() < 1e-15, "{past}");
+        let before = cuts.past_end(0.0, Point3::new(-3e-5, 0.0, 0.0));
+        assert!((before - 3e-5).abs() < 1e-15, "{before}");
+        assert_eq!(cuts.past_end(1.0, Point3::new(1.0, 2e-5, 0.0)), 0.0);
+        assert_eq!(cuts.past_end(1.0, Point3::new(1.0 - 1e-3, 2e-5, 0.0)), 0.0);
+        assert_eq!(cuts.past_end(0.5, Point3::new(5.0, 0.0, 0.0)), 0.0);
+    }
 }
