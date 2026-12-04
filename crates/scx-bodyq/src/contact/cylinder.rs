@@ -252,7 +252,12 @@ fn origin_to_segment_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// Whether every face of `body` is proved inside the closed cylinder `r <= R + tol`.
-pub(super) fn inside(body: &Brep, cyl: &Cyl, tol: f64, budget: &mut Budget) -> Result<bool, BodyqError> {
+pub(super) fn inside(
+    body: &Brep,
+    cyl: &Cyl,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<bool, BodyqError> {
     let limit = cyl.radius + tol;
     for face in body.faces() {
         budget.charge(1)?;
@@ -296,7 +301,17 @@ pub(super) fn outside(
         }
         let out = match face.surface() {
             Surface::Cylinder(_) => cylinder_radii(face, cyl).is_some_and(|(lo, _)| lo >= limit),
-            Surface::Plane(p) => plane_outside(body, face, p.frame().z().as_vec(), p.frame().origin(), cyl, tol, limit, budget, stop)?,
+            Surface::Plane(p) => plane_outside(
+                body,
+                face,
+                p.frame().z().as_vec(),
+                p.frame().origin(),
+                cyl,
+                tol,
+                limit,
+                budget,
+                stop,
+            )?,
             _ => false,
         };
         if !out {

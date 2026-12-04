@@ -311,8 +311,16 @@ fn a_peg_flush_in_its_bore_is_proved_apart_by_the_bores_cylinder() {
     let plate = bored_plate(5.0);
     for (z0, h) in [(0.0, 10.0), (-5.0, 20.0), (2.0, 3.0)] {
         let pin = peg(5.0, z0, h);
-        assert_eq!(interiors(&plate, &pin), Interiors::Disjoint, "z0 {z0} h {h}");
-        assert_eq!(interiors(&pin, &plate), Interiors::Disjoint, "z0 {z0} h {h}, reversed");
+        assert_eq!(
+            interiors(&plate, &pin),
+            Interiors::Disjoint,
+            "z0 {z0} h {h}"
+        );
+        assert_eq!(
+            interiors(&pin, &plate),
+            Interiors::Disjoint,
+            "z0 {z0} h {h}, reversed"
+        );
     }
 }
 
@@ -375,11 +383,19 @@ fn a_dowel_in_its_bore_is_apart_and_one_oversized_or_off_axis_is_not() {
         Interiors::Disjoint
     );
     not_disjoint(&plate, &dowel(0.0, 3.01, -5.0, 20.0), "an oversized dowel");
-    not_disjoint(&plate, &dowel(5e-4, 3.0, -5.0, 20.0), "a dowel off its axis");
+    not_disjoint(
+        &plate,
+        &dowel(5e-4, 3.0, -5.0, 20.0),
+        "a dowel off its axis",
+    );
     let side = boxed([0.0, -20.0, 0.0], [10.0, 40.0, 10.0]);
     assert_eq!(
         interiors(&side, &dowel(13.0, 3.0, -2.0, 14.0)),
         Interiors::Disjoint
     );
-    not_disjoint(&side, &dowel(13.0 - 1e-4, 3.0, -2.0, 14.0), "a dowel biting a side plate");
+    not_disjoint(
+        &side,
+        &dowel(13.0 - 1e-4, 3.0, -2.0, 14.0),
+        "a dowel biting a side plate",
+    );
 }

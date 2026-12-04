@@ -1291,7 +1291,9 @@ fn interiors(
     for cyl in cylinder::candidates(a, b, tol) {
         stop.check()?;
         for (x, y) in [(a, b), (b, a)] {
-            if cylinder::inside(x, &cyl, tol, budget)? && cylinder::outside(y, &cyl, tol, budget, stop)? {
+            if cylinder::inside(x, &cyl, tol, budget)?
+                && cylinder::outside(y, &cyl, tol, budget, stop)?
+            {
                 return Ok(Interiors::Disjoint);
             }
         }

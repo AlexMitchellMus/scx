@@ -343,19 +343,13 @@ pub fn flush_edges(
         for sb in b {
             for i in 0..2 {
                 for j in 0..2 {
-                    let (Some((run, gap, flush, air)), Some(_)) = (
+                    let (Some(here), Some(_)) = (
                         side_by_side(sa, sb, [i, j], reach, tol),
                         side_by_side(sb, sa, [j, i], reach, tol),
                     ) else {
                         continue;
                     };
-                    out.push(FlushEdges {
-                        edges: [sa.edge, sb.edge],
-                        flush,
-                        run,
-                        gap,
-                        air,
-                    });
+                    out.push(here);
                 }
             }
         }
@@ -366,15 +360,15 @@ pub fn flush_edges(
 /// Measured from `sa`: the stretch of `sa` that `sb` shares, both edges within `reach` of each
 /// other at its ends, `sa`'s face `facing[0]` and `sb`'s face `facing[1]` facing each other with
 /// `sb`'s edge within `reach` of the first's plane, and the other faces flush (`sb`'s edge
-/// within `tol` of `sa`'s other face's plane). The run's ends on `sa`, the gap from its
-/// facing face, the flush faces and `sa`'s flush face's normal.
+/// within `tol` of `sa`'s other face's plane). The pair measured from `sa`: the run's ends on
+/// `sa`, the gap from its facing face, the flush faces and `sa`'s flush face's normal.
 fn side_by_side(
     sa: &SideEdge,
     sb: &SideEdge,
     facing: [usize; 2],
     reach: f64,
     tol: f64,
-) -> Option<([Point3; 2], [f64; 2], [FaceId; 2], UnitVec3)> {
+) -> Option<FlushEdges> {
     let [p0, p1] = sa.ends;
     let along = p1 - p0;
     let length = along.length();
@@ -414,7 +408,13 @@ fn side_by_side(
     if gap.iter().any(|g| g.abs() > reach) {
         return None;
     }
-    Some(([on_a(lo), on_a(hi)], gap, [flush_a, flush_b], ta.normal))
+    Some(FlushEdges {
+        edges: [sa.edge, sb.edge],
+        flush: [flush_a, flush_b],
+        run: [on_a(lo), on_a(hi)],
+        gap,
+        air: ta.normal,
+    })
 }
 
 /// The stretches of the run from `run[0]` to `run[1]`, with their parameters in [0, 1] and

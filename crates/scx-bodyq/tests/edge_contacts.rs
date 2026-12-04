@@ -444,7 +444,11 @@ fn a_third_part_standing_on_a_corner_cuts_its_run_and_one_clear_of_it_does_not()
     }
     for o in &got {
         close((o.t[1] - o.t[0]) * 120.0, 55.0);
-        assert!(o.run.iter().all(|p| p.x <= -5.0 + 1e-6 || p.x >= 5.0 - 1e-6));
+        assert!(
+            o.run
+                .iter()
+                .all(|p| p.x <= -5.0 + 1e-6 || p.x >= 5.0 - 1e-6)
+        );
     }
     let back = corner_at(&found, 0.0);
     let got = open(&plate, back.run, back.gap, air(back.air), TOL);
@@ -489,7 +493,10 @@ fn a_run_passing_a_body_clear_of_it_is_open_however_close_the_tolerance_asked() 
     // sphere: open all along.
     let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let ball = sphere(&frame, mm(1.0), &doc()).unwrap().body;
-    let run = [Point3::new(-10.0, 1.005, -0.1), Point3::new(10.0, 1.005, -0.1)];
+    let run = [
+        Point3::new(-10.0, 1.005, -0.1),
+        Point3::new(10.0, 1.005, -0.1),
+    ];
     let got = open(&ball, run, [0.0, 0.0], Vec3::Z, 0.01);
     assert_eq!(got.len(), 1, "{got:?}");
     close(got[0].t[0], 0.0);
