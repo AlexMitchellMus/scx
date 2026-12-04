@@ -21,6 +21,7 @@ use crate::cvs::{NetRefusal, NetUnsupported};
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
 use crate::dome::{DomeDefect, DomeRefusal, DomeUnsupported};
 use crate::draft::{DraftRefusal, DraftUnsupported};
+use crate::edge_edit::EdgeEditRefusal;
 use crate::extend::{ExtendRefusal, ExtendUnsupported};
 use crate::fans::{FanRefusal, FanUnsupported};
 use crate::motion::{MoveRefusal, MoveUnsupported};
@@ -80,6 +81,8 @@ pub enum LocalRefusal {
     Net(NetRefusal),
     /// A vertex the fan split or join cannot take ([`crate::split_vertex_fans`]).
     Fans(FanRefusal),
+    /// An edge the split cannot take ([`crate::split_edge`]).
+    EdgeEdit(EdgeEditRefusal),
 }
 
 /// Valid input this build cannot do.
@@ -244,6 +247,12 @@ impl From<FanRefusal> for LocalError {
     }
 }
 
+impl From<EdgeEditRefusal> for LocalError {
+    fn from(r: EdgeEditRefusal) -> Self {
+        Self::Refused(LocalRefusal::EdgeEdit(r))
+    }
+}
+
 impl From<FanUnsupported> for LocalError {
     fn from(u: FanUnsupported) -> Self {
         Self::Unsupported(LocalCause::Fans(u))
@@ -347,6 +356,7 @@ impl fmt::Display for LocalError {
             ),
             Self::Refused(LocalRefusal::Move(r)) => write!(f, "move refused: {r}"),
             Self::Refused(LocalRefusal::Fans(r)) => write!(f, "vertex fans refused: {r}"),
+            Self::Refused(LocalRefusal::EdgeEdit(r)) => write!(f, "split an edge refused: {r}"),
             Self::Refused(LocalRefusal::Net(NetRefusal::Edit(e))) => {
                 write!(f, "net edit refused: {e}")
             }

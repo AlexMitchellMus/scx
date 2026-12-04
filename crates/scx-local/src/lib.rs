@@ -35,6 +35,7 @@ mod cvs;
 mod delete;
 pub mod dome;
 mod draft;
+mod edge_edit;
 mod error;
 mod extend;
 mod fans;
@@ -64,6 +65,9 @@ pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profi
 pub use draft::{
     AXIS_ALONG_PULL, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION, MissedWall,
     PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, draft_faces, missed_wall,
+};
+pub use edge_edit::{
+    EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
 };
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use extend::{
