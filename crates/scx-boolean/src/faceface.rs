@@ -694,7 +694,7 @@ fn on_rim(
 fn on_rim_within(
     ix: &Index,
     side: Side,
-    ed: scx_brep::Edge<'_>,
+    ed: Edge<'_>,
     p: Point3,
     reach: f64,
     budget: &mut Budget,

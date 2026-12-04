@@ -12729,10 +12729,23 @@ Over the whole corpus (980 cases), each test was run beside the search and compa
 
 **Open before either test may be used.**
 
-- 15 of the 57 edge answers differ from the search's. In 14 the search gives a tiny overlap at the edge's end where the test gives a point; in one the search is undecided. Which is right is not shown. They need an independent check.
+- 15 of the 57 edge answers differ from the search's. Settled 2026-12-04, below: the test is right in all 15.
 - The proof does not close. The bound δ on how far the contact reaches from the rim is about 3e-5 mm on these pairs, and 2.1e-3 mm on another, at a tolerance of 1e-5 mm. The shared-boundary rule needs δ ≤ tol/4.
 - What the corpus costs with the tests' answers in use was not measured.
 - The cause of `undecided_span` is row PF872.
+
+**The 15 answers (2026-12-04).** In 14 the search gives a tiny overlap at the edge's end where the test gives a point. In one the search is undecided. All are in the two 1140 rows. The curves and the patches were written out and measured outside the kernel: evaluated by de Boor's scheme in doubles, the foot found by a Gauss-Newton search held to the patch's clipped box. The tolerance is 1e-5 mm. "Inner end" is the end of the search's overlap that is not the edge's end.
+
+| answers | the edge's end to the patch | inner end: along the edge, and from the patch | leaves the tolerance at | nearest past 1e-4 of the edge |
+|---|---|---|---|---|
+| sweeps/1140, 4 | 0 | 9.365e-6 | 1.0000e-5 | 7.9e-3 |
+| sweeps/1140, 4 | at most 1.5e-14 | 9.353e-6 | 1.0000e-5 | 7.8e-3 |
+| booleans/1140, 2 | 0 | 7.234e-6 | 1.0000e-5 | 1.8e-2 |
+| booleans/1140, 2 | at most 1.1e-13 | 6.419e-6 | 1.0000e-5 | 1.6e-2 |
+| booleans/1140, 2 | 0 | 5.801e-6 | 1.0000e-5 | 1.5e-2 |
+| booleans/1140, 1 (undecided) | 1.0e-14 | undecided at 1.332e-6 | 1.0000e-5 | 2.2e-2 |
+
+The edge touches the patch at its end and leaves it: the distance from the patch is the distance from the end (ratio 1.0000). It is one contact, a point. The search's overlap is not false, as all of it is within the tolerance, but it is shorter than one tolerance: the same point written as a stretch. The last column is the least of 61 places along each edge, not a bound.
 ## PF744 as built (2026-12-03)
 
 **Was.** `planar_offset` joined offset planes and corners within `xsect`, two zones. A boss stepped by one to two zones (#25159's body) and shelled closed came out with its cavity's two tops as one, so the wall over one half was too thin by the step: a closed solid with the wrong volume.

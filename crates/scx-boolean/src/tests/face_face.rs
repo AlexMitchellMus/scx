@@ -464,7 +464,7 @@ fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
                 (pt([0.0; 3]), far)
             };
             let curve = Curve::Line(Line::new(a, b - a).unwrap());
-            let t = Extent1d::new(0.0, a.distance(b)).unwrap();
+            let t = Extent1d::new(0.0, 1.0).unwrap();
             let end = if turned { t.min() } else { t.max() };
             let face = |t: f64, _: &mut Budget| Ok::<_, Infallible>(curve.point(t).z.abs() <= READ);
             let edge = |t: f64, _: &mut Budget| {
