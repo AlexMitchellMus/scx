@@ -50,6 +50,10 @@ impl Link {
 pub struct Chain {
     links: Vec<Link>,
     closed: bool,
+    /// The joints that run on by [`TANGENCY_TOL`] but turn past rounding: there the two
+    /// links' sections square to their own edges hold different balls, and the trace joins
+    /// them in one section, the pin's Join ([`Chain::turns_at`]).
+    turned: Vec<VertexId>,
 }
 
 impl Chain {
@@ -105,6 +109,7 @@ impl Chain {
             edge: first,
             forward,
         }];
+        let mut turned = Vec::new();
         let mut exit = if forward { e0 } else { s0 };
         let entry = if forward { s0 } else { e0 };
         for &e in edges.iter().skip(1) {
@@ -118,7 +123,9 @@ impl Chain {
             };
             let prev = links.last().copied().unwrap_or(Link { edge: e, forward });
             let next = Link { edge: e, forward };
-            smooth_join(body, prev, next, exit, turns)?;
+            if smooth_join(body, prev, next, exit, turns)? {
+                turned.push(exit);
+            }
             links.push(next);
             exit = if forward { t } else { s };
         }
@@ -129,9 +136,15 @@ impl Chain {
                 forward,
             });
             let head = links.first().copied().unwrap_or(last);
-            smooth_join(body, last, head, exit, turns)?;
+            if smooth_join(body, last, head, exit, turns)? {
+                turned.push(exit);
+            }
         }
-        Ok(Self { links, closed })
+        Ok(Self {
+            links,
+            closed,
+            turned,
+        })
     }
 
     /// The links, in order.
@@ -144,6 +157,12 @@ impl Chain {
     #[must_use]
     pub const fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// Whether the chain's joint at `v` turns past rounding, within [`TANGENCY_TOL`]: its
+    /// links are traced to one section there (the pin's Join).
+    pub(crate) fn turns_at(&self, v: VertexId) -> bool {
+        self.turned.contains(&v)
     }
 }
 
@@ -202,10 +221,15 @@ impl Turns {
         }
     }
 
-    /// Whether `a` and `b`, along the chain, run on into each other.
-    fn run_on(self, a: Tangent, b: Tangent) -> bool {
+    /// How `b` runs on from `a`: `Some(false)` parallel to rounding, `Some(true)` turned within
+    /// [`TANGENCY_TOL`], `None` where it does not run on.
+    fn joint(self, a: Tangent, b: Tangent) -> Option<bool> {
         let (sin, cos) = (a.unit.cross(b.unit).length(), a.unit.dot(b.unit));
-        cos > 0.0 && (a.parallel(b) || (self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL))
+        if cos > 0.0 && a.parallel(b) {
+            Some(false)
+        } else {
+            (cos > 0.0 && self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL).then_some(true)
+        }
     }
 }
 
@@ -300,25 +324,28 @@ fn direction_swing(curve: &Curve, t: f64, side: Approach, speed: f64) -> (f64, f
     (size, sensitivity / speed)
 }
 
-/// Whether `next` runs on from `prev` at their joint, by `turns`.
-fn continues(body: &Brep, prev: Link, next: Link, turns: Turns) -> Result<bool, TraceError> {
+/// Whether `next` runs on from `prev` at their joint, by `turns`, and if so whether it turns
+/// ([`Turns::joint`]).
+fn continues(
+    body: &Brep,
+    prev: Link,
+    next: Link,
+    turns: Turns,
+) -> Result<Option<bool>, TraceError> {
     let a = chain_tangent(body, prev, true)?;
     let b = chain_tangent(body, next, false)?;
-    Ok(turns.run_on(a, b))
+    Ok(turns.joint(a, b))
 }
 
+/// Whether the joint at `vertex` turns, where it runs on; else [`TraceError::NotSmooth`].
 fn smooth_join(
     body: &Brep,
     prev: Link,
     next: Link,
     vertex: VertexId,
     turns: Turns,
-) -> Result<(), TraceError> {
-    if continues(body, prev, next, turns)? {
-        Ok(())
-    } else {
-        Err(TraceError::NotSmooth { vertex })
-    }
+) -> Result<bool, TraceError> {
+    continues(body, prev, next, turns)?.ok_or(TraceError::NotSmooth { vertex })
 }
 
 /// Whether edge `b` runs on from edge `a` at their shared vertex `v` without turning, by
@@ -346,7 +373,7 @@ pub(crate) fn rolls_on(
         edge: b,
         forward: eb.start().id() == v,
     };
-    continues(body, prev, next, Turns::of(size))
+    Ok(continues(body, prev, next, Turns::of(size))?.is_some())
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
@@ -898,18 +925,21 @@ mod tests {
         let blended = Turns::of(Some(Length::from_mm(2.0)));
         for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999] {
             let (a, b) = apart(deg);
-            assert!(blended.run_on(a, b), "{deg}");
+            assert!(blended.joint(a, b).is_some(), "{deg}");
         }
         for deg in [10.0001, 10.01, 45.0, 170.0, 180.0] {
             let (a, b) = apart(deg);
-            assert!(!blended.run_on(a, b), "{deg}");
+            assert!(blended.joint(a, b).is_none(), "{deg}");
         }
         let bare = Turns::of(None);
         let (a, b) = apart(0.0);
-        assert!(bare.run_on(a, b));
+        assert_eq!(bare.joint(a, b), Some(false));
+        assert_eq!(blended.joint(a, b), Some(false));
+        let (a, b) = apart(1.0);
+        assert_eq!(blended.joint(a, b), Some(true));
         for deg in [1e-6, 4.4e-2, 9.0] {
             let (a, b) = apart(deg);
-            assert!(!bare.run_on(a, b), "{deg}");
+            assert!(bare.joint(a, b).is_none(), "{deg}");
         }
     }
 

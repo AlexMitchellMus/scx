@@ -434,7 +434,7 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
 #[test]
 fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
     // a NURBS front round on a curved wall is refused `Undecided` before the still ball is
-    // read (PF979 follow-up row)
+    // read (row PF995)
     let curved_front = |w: &Wall, f: &First| !matches!(w, Wall::Slant(_)) && *f == First::Front;
     for (wall, first) in corners().filter(|(w, f)| *f != First::Upright && !curved_front(w, f)) {
         let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
