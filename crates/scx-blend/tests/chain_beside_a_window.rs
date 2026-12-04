@@ -272,12 +272,9 @@ fn a_chain_and_a_window_whose_bands_overlap_are_refused() {
 fn orders() -> Vec<[usize; 4]> {
     let mut out = vec![];
     for a in 0..4 {
-        for b in 0..4 {
-            for c in 0..4 {
-                let d = 6 - a - b - c;
-                if a != b && a != c && b != c && d < 4 && d != a && d != b && d != c {
-                    out.push([a, b, c, d]);
-                }
+        for b in (0..4).filter(|&b| b != a) {
+            for c in (0..4).filter(|&c| c != a && c != b) {
+                out.push([a, b, c, 6 - a - b - c]);
             }
         }
     }
