@@ -1903,6 +1903,10 @@ pub(crate) struct Cap {
     /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
     /// edge.
     pub(crate) on: Option<FaceId>,
+    /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
+    /// `PF934`): set only by [`crate::free_cap::two_caps`], on the later of two rounds that
+    /// end apart (row `PF993`). `None` for every other cap.
+    pub(crate) wall: Option<FaceId>,
     /// Its sides: support 0's, turned where support 0's front is the solid's.
     pub(crate) sides: [ShellId; 2],
 }
@@ -1947,7 +1951,7 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
 }
 
 /// Whether `face` is a plane square to the unit direction `n`.
-fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
+pub(crate) fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
     body.face(face).is_some_and(|f| match f.surface() {
         Surface::Plane(q) => {
             n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
@@ -2209,6 +2213,7 @@ pub(crate) fn cap_by(
         spokes,
         plane: Surface::Plane(Plane::new(frame)),
         on: on.map(|p| p.face),
+        wall: None,
         sides,
     })
 }

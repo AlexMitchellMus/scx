@@ -5259,7 +5259,10 @@ impl Insert<'_> {
     /// so that spoke is a split one whose other face is the wall. No edge is made for that
     /// spoke: the gap it would close in the wall (its rail's end to the vertex) is closed by
     /// the cap's rib and other spoke, written on the wall's own surface. A wall beside no
-    /// such spoke (none is known) leaves the cap a face of its own on the wall's plane.
+    /// such spoke (none is known) leaves the cap a face of its own on the wall's plane. Where
+    /// that spoke is the whole edge ([`SpokeKind::Whole`], row `PF993`), the edge lies between
+    /// the support and the wall and goes: the wall's gap from its far vertex to the vertex is
+    /// closed the same way.
     #[allow(clippy::too_many_arguments)]
     fn add_cap(
         &mut self,
@@ -5320,6 +5323,36 @@ impl Insert<'_> {
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
             // the rail now ends on its far vertex, and bounds the cap beside its other face
             if s.kind == SpokeKind::Whole {
+                let next = s.next;
+                // the whole edge beside the wall (row PF993): it leaves both faces and goes,
+                // the cap a piece of the wall, which its rib and other spoke close below
+                let across = self
+                    .draft
+                    .edge(next)
+                    .ok_or_else(|| bad.clone())?
+                    .fins()
+                    .map(|f| f.face)
+                    .find(|f| *f != s.face);
+                if let (Some(w), Some(x)) = (wall, across)
+                    && w == x
+                {
+                    for face in [s.face, w] {
+                        let left = self.draft.edit_face(face, |rec| {
+                            let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
+                            for l in &mut rec.loops {
+                                l.uses.retain(|u| u.edge != next);
+                            }
+                            before - rec.loops.iter().map(|l| l.uses.len()).sum::<usize>()
+                        });
+                        if left != Some(1) {
+                            return Err(InsertError::Loop { face });
+                        }
+                    }
+                    self.draft.remove_edge(next);
+                    faces.push(s.face);
+                    into = Some(w);
+                    continue;
+                }
                 let geom = self
                     .draft
                     .edge(s.next)
@@ -5331,7 +5364,6 @@ impl Insert<'_> {
                 };
                 let on_cap = pcurve_of(curve, plane, *interval, self.res)
                     .map_err(|_| InsertError::Loop { face: s.face })?;
-                let next = s.next;
                 let left = self.draft.edit_face(s.face, |rec| {
                     let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
                     for l in &mut rec.loops {
