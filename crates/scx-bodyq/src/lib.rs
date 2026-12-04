@@ -159,9 +159,9 @@ pub use edge_contacts::{
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_pair::{
-    Apart, CylinderFace, Directions, Facing, FacingCylinders, FacingPlanes, OutwardPlane,
-    axial_range_in, cylinder_face, facing_cylinders, facing_planes, material_toward_axis,
-    outward_plane, round_directions,
+    Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
+    OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,
+    material_toward_axis, outward_plane, round_directions,
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
