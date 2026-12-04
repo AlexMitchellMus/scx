@@ -17493,6 +17493,33 @@ Sampled: none. Solidcore bugs: none new.
 
 **Sampled.** None. **Solidcore bugs.** `crossed-cylinders-near-miss-seam-check-fails` (new).
 
+## PF942 as built (2026-12-04): a line meets a plane at its root
+
+**Cause.** In `near-coincident-boxes-c645e38a040089e1` (brep-conformance), the second block is turned by about 6e-6 rad and moved by about 1e-5. Edges of one block meet the other's face planes at that shallow angle. The near events of such an edge against a plane form a run `tol / sin(angle)` long, about 1.2 mm here. `intersect::classify` places a run's one root at the curve's end when the run holds that end. This is the depth rule of 20390, for an arc that starts on a plane a hair inside it. So a's bottom front edge had its crossing of b's front face moved from x = 1.186 to its corner at x = 0, which is 7.7e-6 off the plane. a's top front edge, crossing the same face at x = 6.499, had no hit at all. The section of the two front faces then ended at no merged point, and every operation was refused (`LooseSection`, faces 2 and 2). The pin builds all of c645 except a - b (status 1001).
+
+**Change.** For a line against a plane, `g` is linear in `t`, so it cannot bend inside the run. Its one root is the exact crossing, and the run's end is only where the line leaves the tolerance, not a better place for the hit. The rule's reason, a curved `g` that touches at its start, cannot arise. There the root stands (`classify(run, linear)`). Every other pairing, NURBS curves included, keeps the end. An end that really lies on the plane is left to the vertex tests, as before. No new constant. This is scx's own route.
+
+**Result.** For c645, a | b, a & b and the moved common build with a clean check. The union is 505.731830949791 against 505.731830949693, and the common 505.725990701627 against 505.725990701643. Those truths come from each face polygon clipped by the other block's planes in exact fractions, on the frames scx builds (`crates/scx-boolean/tests/data/boxes_a_hair_apart.py`). The independent clipped-polygon route `scx_testkit::recipe::convex` agrees to 1.8e-11. Areas are within 2e-5, slivers inside the zone. With b first (b | a, b & a, b - a), the build stops at `Seeds`. The near-coincident top faces are decided in one section but not the other, so b's top face is seeded both in and out. That is one decision per near-coincident pair, PF941's ground, left there. a - b stops at `Build`, which the pin also refuses. The other two cases of the row move too:
+- 73b2b6c1d7746cfd builds six of seven within 3.3e-11 of the suite's truth (a - b `Build`). The pin swaps its union and common (docs/12).
+- 1570446d3522ae52 builds a | b, a & b and the moved common within 1.1e-11. The b-first operations stop at `Seeds` as in c645, and a - b at `Build`. The pin refuses all of it.
+
+**Corpus.** A side-channel log wherever the linear rule picks a root other than the end. In the tests of scx-surface, scx-boolean, scx-local, scx-make, scx-prismatic and scx-offset (2755, all pass), it fires 2205 times. In 1846 of those the root is within 1e-12 of the end. 28 move it 1e-2 or more, all in tests that still meet their closed forms (hair_through, thin_lens, pin_move_pm1_8c, ops_cases tolerance blocks, the cleanup crease tests).
+
+In the corpora it fires on one booleans row by more than 1e-6 (21687-insert-intersect-chamfered-block-corner#7, 1.5e-4, still `built truth`) and on blend replay cases eight times (0.06 to 0.075, ends 2.6e-6 to 5.2e-6 off). Neither moves its result.
+- 21687#7 measures 2.286585285 either way. That is against the truth of 2.2865796601054 and the pin's 2.286579660, so the 5.6e-6 gap is main's, not this change's. It costs one more unit of work, 886 against 885.
+- In the blend cases, a corner turned 5e-5 or 1e-4 degree off straight, the root is the corner at t = 1 and the end 0.06 to 0.075 past it. The volumes are bit-identical (5380.683914755819 against the closed form 5380.683914755818); the replay records no pin volume.
+
+Blessing every corpus (booleans, fillets, blend, step, offset, cadir, defeature, sketch, p21) changes no count file.
+
+Among the 40 near-coincident-boxes cases, beside the three above, four change only which face a refusal names (4af6, aeec, b2a6, ec1f). None builds less. The 24 near-steinmetz cases are unchanged.
+
+**Tests.**
+- `scx-surface` `intersect::a_line_at_a_shallow_angle_crosses_a_plane_at_its_root_not_its_end`: a line at 6e-6 against a plane, its end 7e-6 off, is hit at the crossing.
+- `scx-boolean` `boxes_a_hair_apart::turned_a_hair_the_union_and_the_common_are_exact`: c645's union and common against the clipped-polygon truth, each with the contract check.
+
+Both fail on main: the first hits the end, the second refuses with `LooseSection`.
+
+**Sampled.** None. **Solidcore bugs.** None new. The pin's a - b refusal is a pin refusal, not a wrong answer.
 ## PF953 A as built (2026-12-04): a step's rail run past the cove onto the face beyond
 
 **The case.** The step on the union of two blocks, the narrow one standing on the wide one, both under one cove (a cylinder of radius 5) that runs up the front of both. The step's edge, along y = 29 at z = 10, is chamfered or rounded. At the cove the rail on the step's top leaves onto the cove, the one end face round the vertex. From a size of about 1 the rail on the narrow block's side runs past the cove onto that block's front, the plane x = -4.9, which the cove meets tangentially. On main the end was refused (`EndFaces`, an `Unrolled` `Leaves` overflow) for chamfers and rounds of 1, 2 and 3.9.
