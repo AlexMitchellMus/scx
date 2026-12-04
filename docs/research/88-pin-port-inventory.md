@@ -22850,3 +22850,23 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 **Tests.** New in scx-blend `remove_nurbs`: an upright cylinder with its top rim rounded and its top face converted to its exact NURBS image; the round is identified as a closed ring and comes off to the sharp cylinder (volume to 1e-9, faces, `Class::Solid`). Removed: none. Not covered: the same with the wall as NURBS. The closed NURBS wall's own seam lies at the rail's ends and the tangency proof stays undecided (`Precision`), so identify reports `TangencyUndecided`; recorded as a test gap.
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## Fix mass StepControl at a net's end as built (12-04): the line's end span is read
+
+The body is a 20 x 20 x 6 box, its vertical edge rounded R8, then the bottom chain along that corner rounded R5.9. Its volume at relative accuracy 1e-12 stopped with `Defect(StepControl)` on the foot round's face. That face is a blend net: degree 3 along the corner with triple knots about 4e-4 apart, quadratic rational across. At 1e-9 it answered 2059.8958015370595. The pin answers 2059.895801537053 at both accuracies.
+
+**Cause.** An inner integral at the net's upper end, `u = pi/2` (and one ulp past it), stepped by about 7e-12 relative within two ulps of `v`. That is the rounding of the short spans' partial `S_u`, as for 88 `PF99`. The last attempt reads that rounding from the net's polygon (`Polygon::along`) over `(u, u.next_up())`, "the span at `u` from above". At the domain's upper end no span lies there, so the bound read nothing and halving never passed. The line itself is evaluated on the last span there.
+
+**Fix.** A new `read_span` (scx-mass `face.rs`) gives the range the line is actually read on: just above `u`, and at or past either end of the domain the end span. `Inner::at` reads the polygon bound over it. Nothing else changes. Only a face whose earlier attempts gave up reaches the last attempt, so every other face's result is the same bits.
+
+**Result.** At 1e-12 the volume is 2059.8958015370595 ± 3.39e-7, within its stated error of the pin's value. At 1e-9 it is unchanged.
+
+This is not a pin port. The pin passes the same pieces by holding each to the whole face's scale (`kronrod_integrate_with`). scx keeps the per-piece share and reads the net's rounding, as 88 `PF38` and `PF99` built.
+
+**Tests.**
+- `face::tests::a_line_at_a_nets_end_reads_its_end_span` (scx-mass): the bound over the range above the end reads 0, and `read_span` at and past both ends reads the whole span's bound.
+- `rounded_foot_volume::a_rounded_foot_of_a_rounded_corner_has_its_volume_at_1e_12` (scx-blend): the body at 1e-9 and 1e-12, each within its stated error of the pin's value.
+
+No tests were removed.
+
+Sampled: none. Solidcore bugs: none.
