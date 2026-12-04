@@ -1044,9 +1044,9 @@ fn rounds_wider_than_the_rim_fill_the_gap_at_uneven_corners() {
 }
 
 /// Rounds that fit the rim at unequal corners (`1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges`)
-/// are blended a million millimetres out as in place (row `PF837`): where the gap's
-/// Booleans do not finish there, the corner answers its refusal from before, `NotMirror`, and
-/// the rail runs out at its end face as it did.
+/// are blended a million millimetres out as in place (row `PF837`): their rails leave past the
+/// planar end face, so they run out there (row `BL23`) and the crease trim does not fill the
+/// gap, in place or far (row `PF985`).
 #[test]
 fn rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin() {
     let b = Basin::rim(1.0);
