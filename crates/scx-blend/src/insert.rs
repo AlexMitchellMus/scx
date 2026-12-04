@@ -2872,23 +2872,28 @@ fn once_routed(
     let mut fills = Vec::new();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         if let CornerRoute::ViaSetback { event, why, .. } = route {
-            let fill = corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(
-                |cause| match cause {
-                    FillError::Hole(h)
-                        if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
-                    {
-                        InsertError::ViaSetback {
-                            vertex: *vertex,
-                            event: *event,
-                            why: *why,
-                        }
-                    }
-                    cause => InsertError::Fill {
+            let fill =
+                corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
+                    // a corner no fill takes: the pin builds no Setback there (`classify_setback`;
+                    // rows BL14g, PF1005)
+                    let via = InsertError::ViaSetback {
                         vertex: *vertex,
-                        cause,
-                    },
-                },
-            )?;
+                        event: *event,
+                        why: *why,
+                    };
+                    match cause {
+                        FillError::Hole(h)
+                            if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
+                        {
+                            via
+                        }
+                        FillError::BelowG2 { .. } | FillError::UnlikeSections { .. } => via,
+                        cause => InsertError::Fill {
+                            vertex: *vertex,
+                            cause,
+                        },
+                    }
+                })?;
             fills.push((*vertex, fill));
         }
     }
