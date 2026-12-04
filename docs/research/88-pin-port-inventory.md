@@ -19931,6 +19931,34 @@ This is the chain's work, which the pin does as well: about 22 Krawczyk tests an
 
 **Sampled.** None new. `Owed::FootNet` keeps its site and kind: its net is still sampled. **Solidcore bugs.** None. The pin's chain stops near 0.42 R on a sphere: this is a limit of its method, not a wrong answer.
 
+## brep port slice 3 as built (2026-12-04): the seam turn back decided up front (PF1024)
+
+Area builder `brep`, branch `area-brep-3`.
+
+**Built.** `scx-brep` `seam::turn_back` now decides each face from the draft before it writes anything. It returns `TurnedBack { back, kept }`, where each kept face carries a typed `Kept` cause:
+- `CarriedWhole`: the face's split seam was carried whole.
+- `Replaced`: the face is gone, or no longer holds the turned surface.
+- `Moved`: a moved edge or vertex has changed since the turn.
+- `Wraps`: a face that did not wrap now has a seam edge.
+- `Crossing { edge }`: the input seam would cross that edge.
+- `OnAxis`: the input seam would not clear the pieces on the axis.
+- `Lift(LiftGone)`: for a seam end that the turn moved off a feature. `LiftGone` is one of `SeamMoved`, `LeftGone`, `LandedShared` or `LoopChanged`.
+
+For a lifted seam end, the carry back is planned in full first (`lift::plan_back`, `plan_move`): the seam loop's new uses and the seam's end are read from the draft alone. Before this, the move was written, tried, and the draft put back with the face skipped when the move or the rim join failed.
+
+Once a face is decided, a refusal is an error and is not skipped:
+- the exact writer's refusal is `SeamError::Pcurves`, as before;
+- the rim arc's join refusing is the new `SeamError::Join { face, cause: Refusal }`, of class Unsupported.
+
+The refused face is left unchanged. The pin's `seams_back` turns every seam on the turned surface back and propagates its errors. Here a face that the decision keeps stays turned, with its cause. The callers (scx-blend `seams_back`, and the scx-offset and scx-local seam backs) read `back`.
+
+**Tests.**
+- `scx-brep` `seam`: the clear room is in neither list, and the face that a second turn replaced is kept as `Kept::Replaced`.
+- `scx-make` `seam_turn` (#24728's lifted seams): an operation that cut a moved edge leaves the turned seam as `Kept::Moved`, with nothing written. The other turn-back assertions now read `.back`.
+
+**Cost.** The decision reads the same records as before. A lifted face plans its loop walk once and no longer clones the draft for the move.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-feet port slice 8 as built (2026-12-04): the strip from the root to each toe proved on its face (#15130)
 
 **What.** On a joint between faces (two parts, or two faces of one part that share no edge), the pin checks more than the toes at the check stations. It also proves that each toe's strip, from the root to the toe, lies on its face over the whole joint (`FootBlend::toes_on_bodies`, `strip_off_face`, `strip_cover`, `StripCover`). Until now scx read the toes at the stations only. A hole or a pocket under the strip between two stations went unseen.
