@@ -5,7 +5,7 @@ booleans/1195-text-cut-into-plate#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/13-split-body-by-a-plane#6 built pin pin=built
 booleans/13-split-body-by-a-plane#13 built pin pin=built
 booleans/13462-rod-cut-by-two-counter-wound-channel-coils#9 built sampled owed=NurbsEdgeFoot pin=built
-booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16 unsupported nurbs pin=built
+booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16 built sampled owed=NurbsEdgeFoot pin=built
 booleans/1355-concentric-hole-through-drilled-recess#6 built truth+pin pin=built
 booleans/1647-box-cylinder-general-intersect#6 built truth+pin pin=built
 booleans/1649-crossing-cylinders-union-far-from-origin#6 built truth+pin pin=built
