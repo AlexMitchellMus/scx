@@ -22887,6 +22887,17 @@ This slice ports the last kind of the pin's curve property analysis, `TangentToC
   No tests were removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## curve port slice 11 as built
+
+The nearest and the farthest points of two curves (row `PT410`, the one answer of the pin's `Curve::global_curve_solve` for `Minimize`, `Maximize`, `ProjectedMinimize` and `ProjectedMaximize` with `SolutionRequested::Single`): `scx_curve::pair::Curve::pair_extreme(over, other, other_over, PairGoal, Seen, tol, budget, stop) -> Result<PairAnswer, PropertyError>`.
+
+- The pin's route is its global solver over the two curves' caches with a Newton solve per pair of leaves. Here the same branch and bound runs over pairs of parameter ranges, each inside one piece of its curve, with the distance over each pair enclosed: the box of the points, met with the second-order form `f(m) + ∇f(m)·Δ + ΔᵀH(box)Δ/2` of `f = |W|²`. Near an extreme inside the ranges the gradient vanishes, so the bound closes as the square of the widths. The box alone closes as the width, so it would need about 10⁹ pairs at 1e-9.
+- The ranges' corners are evaluated first. A pair that cannot beat the best answer by more than `tol` is dropped, and the most promising pair is halved, on the curve whose points spread wider. The search ends when nothing left can beat the best by more than `tol`. The answer's distance is then within `tol` of the extreme, proved, and no Newton step is needed.
+- `Seen::Along(UnitVec3)` is the projected distance. The pin's `opt_vectors[0]` scales it by `|n|²`; a unit view is taken here.
+- Cost: halvings per solve at tol 1e-9 on the nine truth cases are 0 to 260.
+- Mapping-only decisions: `is_segment_line` is `Curve::line_within` (control-point hull, not samples). `approx_circ_arc` is `fit_within`, as its body `approx_circ_arc_with_crv_data` already is.
+- Left of `global_curve_solve`: `All` (every local extreme), `Normalize` (common normals, `FindCcNormalEnfo`), `AtDistance`, the directed, signed, rayfire, projected-tangency and signed-angle operations, and the intersections (`Curve::meetings`, PF694).
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
@@ -23237,6 +23248,43 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 
 **Sampled.** None new. **Solidcore bugs.** None.
 
+## io port slice 14 as built
+
+Loops of one face that touch at a vertex. Some systems write a hole whose rim touches the
+face's outer loop at one point (or two holes that touch) as bounds of their own. scx refused
+such a face (`VertexOnTwoLoops`). The pin (`assembly::touching::join`) joins them into one loop
+through the vertex twice, the form ISO 10303-42 and the kernel take. Two loops that each pass
+once through a vertex, both running the way their place has them, are walked as one: along the
+first to the vertex, round the second, then on along the first. Loops that touch at two vertices,
+form a ring or meet three at a vertex cut the face, so they are left as written and still refused.
+
+`scx_step::assemble::touching::join` is the pin's function, generic over the vertex id, with its
+three tests. `join_touching` wires it into `write_faces` after the outer loop is placed first:
+- a loop is sound where it alone bounds a region and is the outer loop, or alone bounds none
+  and is not;
+- two uses at one vertex start at one place where their uv starts are less than half a period
+  apart in each periodic direction (the pin's test, which also compares half a range across a
+  direction with no period: at one vertex that never differs).
+A joined face records `Note::LoopsJoined`. Faces with no vertex on two loops are not asked
+anything more.
+
+Tests added (`scx-step`): the pin's `a_hole_touching_the_outer_loop_is_walked_at_the_vertex`,
+`loops_that_touch_as_a_tree_are_one_loop` and
+`loops_that_cut_the_face_or_meet_three_at_a_vertex_are_left` (unit);
+`holes_that_touch_the_outer_loop_at_a_vertex_are_one_loop_with_it` (one hole, then two, against
+the square's area less the holes') and `a_hole_touching_the_outer_loop_twice_is_left_as_written`
+(still `vertex_on_two_loops`). Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::touching::join` -> `scx_step::assemble::touching::join` (ported).
+- `touching::find` -> `scx_step::assemble::touching::find` (ported).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Cost.** One map of the faces' loop starts per face; the soundness and place checks run only
+where a vertex is on two loops. Over the scx-step, scx-cadir, scx-iges, scx-make and
+scx-difftest tests (1538, all passed, no count file moved), 4 faces had a vertex on two loops:
+2 were joined (the new test's) and 2 were left as written, as before.
 ## bodyq port slice 5 as built (2026-12-05): drafted walls (#23826)
 
 **Mapping.**
@@ -23511,6 +23559,24 @@ No tests were removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
+
+**Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
+
+**Mapping.**
+- `prism::profile::Region2::extent_along` -> `scx_planar::Loop2::extent_along` (whole: the outer loop, the pin's holes lie inside it so never change the extent; `d` is a `UnitVec2`, so the non-unit refusal cannot occur; `None` becomes a typed `ProfileError`: `Tolerance`, `EmptyLoop`, `Malformed`, `NotTight`).
+- `prism::profile::seg_max_along` -> `scx_planar::Seg2::max_along` (whole).
+- `prism::profile::span_max_along` -> `scx_planar::profile::span_max_along` (whole, private; hull-and-halve, `MAX_EXTENT_PIECES` = 4096 as the pin).
+- `prism::profile::simple_loops_with_data`, `simple_loops` -> `scx_planar::simple_loops` (whole; one function, data `()` for none).
+- `Seg2::spans` (and `halves`, `point_of`, the homogeneous `H2`), which these need and `Seg2` lacked: `scx_planar::Seg2::spans`.
+- `solidcore_ops::prism::region_extent_along` stays not-ported (an ops forwarder over the pin's `Region2`; waits on its caller).
+- The callers in the pin are `prism::sheet` (the sheet-to-region reader), which scx lacks: `short_line` waits on it too. `scx_sheetmetal::cross::extent_along` is a second copy over its own `Seg` type, left as it is.
+
+**Tests.** The pin's `a_region_reaches_along_a_direction_as_far_as_its_outer_loop` ported against closed forms (rectangle, half disc both ways round, cubic bulge top 3, conic quarter along the diagonal; its holes case has no loop-level counterpart), the refusals named by type, and a figure eight split by `simple_loops` with its data in order (`tests/profile_extent.rs`). None removed.
+
+**Cost.** New functions with no caller in scx yet: no change to any corpus case.
+
+**Sampled.** None. **Solidcore bugs:** none found.
 ## brep port slice 12 as built (2026-12-05): continuity across a NURBS or blend face (PT400b, part 2)
 
 `scx_bodyq::continuity` proves G0, G1 and G2 across an edge with a face that has no closed-form field (a NURBS face, a blend on its placed net), reading that face through the edge's use on it as slice 11's tangency does (`net_use::NetUse`). This is the pin's G2 route (`query::tangent_edge::g2_within`, `Use::bend_on`, `across`): the normal section's curvature across the edge, from the net's partials to second order and the pcurve's direction. Along a piece, the partials are Taylor sums in one knot cell (order `N + 2`) or the cells' hull; at a point they are enclosures over the pcurve's box. G0 compares the two faces' feet: a field's foot of the curve's point, or a net's point at its pcurve's.
@@ -23605,3 +23671,20 @@ Costs (instructions:u, main 0ae1e2130 against this):
 thousand knots for a spindle torus) is sampled, owing the new `Owed::TraceOnRound` (wire
 130): the rails' certificate at the pin's step across the net's knot lines, and the net's
 span certificates. **Solidcore bugs.** None.
+
+## brep port slice 14 as built (2026-12-05): radial sectors, blend edge uses and the straight search, checked against scx (ledger only)
+
+This slice changes no code. It checks 44 `partial` brep keys against the scx code that took over their behaviour, and marks each `ported` or `replaced` with the function that now does it. The coordinator ruled the two ledger fixes below OK.
+
+- **Straight direction search (22 keys, `prism::measure`).** `straight_candidates`, `inside`, `lean`, `accepted`, `canonical` and the rest of the search were ported one for one in `scx_bodyq::straight::search` (PF14, #22066). `face_run` and `straying_scale` were ported in `scx_bodyq::straight`. The ledger pointed them at `recognize::prism::prism_section` by mistake. `face_straying` is not dead code: the pin's blend `run_out` calls it. It moves from `not-needed` to `ported`. scx also proves an extrusion straight along its direction, where the pin returns `None`.
+- **Radial sectors (10 keys, `topology::edge`).** These are `find_radial_sector` (and its `_between` and `_of_curve` forms), the linked-list edits `insert_after`, `on_a_list`, `add_oriented_eu_pair`, `reset_primary_edgeuse` and `insert_manifold_edge_end`, `number_face_occurances` and `orient_edge_sequence`. The pin finds the sector for one new edge use at a time, by binormals and then step-offs, and splices it into a linked list that has a primary use. scx writes an edge's radial order whole, as a list of fins (`Draft::adjacency_mut`). `scx_boolean::pinch::order_fins` orders the fins by their leaving directions `σ N × T`; tangent faces are ordered by their bends (BO22). `scx_brep::check::radial::order` then checks the order. A chain is not oriented by reversing edges: each `Link` records the direction it runs.
+- **Blend edge use (4 keys).** `blend_edgeuse` and its `_unless` and `_or_why` forms, and `shell_step_off_status`, are replaced by `scx_blend::chain::sides` (the knife-edge rule, which the pin calls `sector_sides`). It refuses `NotTwoFaces`, `Smooth` and `Osculating` by name. Two differences from the pin:
+  - scx reads the faces at the edge's middle, not at 0.34.
+  - scx treats faces as tangent only when they are tangent to rounding. The pin also refuses a crease under the 89.5° `CREASE_ANGLE` as tangent. scx rounds such a crease. A crease under half a degree is a real edge (truth over pin), and its round is checked like any other.
+- **Edge-use binormals and step-offs (10 keys, `topology::edgeuse::p2`, `p3`).** These are `evaluate_binormal`, `evaluate_binormal_uv`, the step-off family, `is_convex_radial_sector`, `is_tangent_sector` and `calc_sector_angle`. scx reads the leaving direction and normal at the edge (`scx_blend::chain::read`). Where faces are tangent it reads their normal curvatures, so it needs no point stepped off into the face. Tangent and sharp sectors in the checker are `scx_check::radial`'s.
+
+Left in these files: `whole_turn_seam` (PF80). In `edgeuse::p2`: `surface_global_point_solve`, `is_edgeuse_side_in_surface` and `has_dog_leg_near_pole`. In `edgeuse::p3`: the normalized-evaluate family and the drop-curve helpers. Those last two groups go with vertex uses and pcurves, the next slice.
+
+No tests were added or removed.
+
+Sampled: none. Solidcore bugs: none.
