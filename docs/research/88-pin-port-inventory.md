@@ -23825,3 +23825,52 @@ Left in these files: `whole_turn_seam` (PF80). In `edgeuse::p2`: `surface_global
 No tests were added or removed.
 
 Sampled: none. Solidcore bugs: none.
+
+### blend-feet port slice 17 as built (12-04): a ball wider than a face by its definition; welds across parts (PF118)
+
+**A ball wider than a face.** The pin names a round's size when its ball is wider than a
+face by that face's definition (`ball_wider_than_a_face_along_the_edge`,
+`narrower_than_the_ball_by_definition`, `BlendQuadric::narrower_than_a_ball`): a sphere, or
+a torus by its tube, curves toward the ball by one over its radius at every point, so a ball
+of a larger radius on its inner side cannot touch it without cutting into it. scx found no
+section at the first station and refused with a bare `TraceError::Station`. Now, where the
+first station finds no section, `scx_blend::trace::wider_than_a_face` reads each support
+of a constant circular round at its seed: the ball's centre (along the normal on the
+support's side) past the sphere's centre, or the torus tube's nearest circle point, by more
+than the tolerance. The lesser such face radius is named as `TraceError::TooTight { face,
+offset, fits }` (kind `Refused`), the size below which the ball fits. A procedural face that
+is a sphere or torus of revolution is not judged here (the pin reads it as one).
+
+**Welds across parts (PF118, the pin's #25238).** scx's beads already build a weld that
+runs across three parts (a gusset on a plate against a post). The pin's three tests are
+ported: the weld's volume, its rebuild from the parts read back (equal bytes at three
+heights), and joints whose ends link within the tolerance grouped whatever their order.
+
+| pin | scx | mapping |
+|---|---|---|
+| `blend::fillet_exact::ball_wider_than_a_face_along_the_edge` | `scx_blend::trace::wider_than_a_face` | ported |
+| `blend::fillet_exact::narrower_than_the_ball_by_definition` | `scx_blend::trace::wider_than_a_face` | partial (a procedural surface of revolution is not judged) |
+| `blend::fillet_exact::class::BlendQuadric::narrower_than_a_ball` | `scx_blend::trace::wider_than_a_face` | ported |
+
+**Tests.**
+- New: `scx-blend/tests/ball_wider.rs`. A bowl (sphere R4) rounded at its floor's edge
+  builds at r 1, and at r 4.5 and 6 is refused `TooTight` naming 4 (3.9 is not). A trough
+  (torus tube R2) builds at r 0.5, and at 2.5 is refused naming 2.
+- New: `scx-weld/tests/among.rs`, the pin's three #25238 tests.
+- Changed: `still_ball::a_second_radius_off_the_first_is_no_still_ball`. A second round
+  1e-3 wider than the first round's tube is now refused `TooTight` naming 2 (it was a bare
+  `Station` refusal); the narrower and within-tolerance cases are unchanged.
+- Removed: none.
+
+Costs: the check runs only where the first station has already failed, so built paths do no
+added work (instructions:u, slice 16's tip against this):
+
+| test | slice 16 | this slice |
+|---|---|---|
+| still-ball corner | 8.91858G | 8.91859G |
+| hole rim | 59.772M | 59.768M |
+| dome | 155.196M | 155.192M |
+| ball wider than a bowl (new) | - | 30.460M |
+| ball wider than a trough's tube (new) | - | 47.606M |
+
+**Sampled.** None. **Solidcore bugs.** None.
