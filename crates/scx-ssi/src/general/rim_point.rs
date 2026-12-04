@@ -9,7 +9,11 @@
 //! steps of 1, 5, 25 and so on, grows faster than its length while the other surface is past
 //! its own end or behind the side.
 //!
-//! Where the normals are parallel, the relative second form decides (the pin compares the two
+//! Where the normals are parallel and no direction leads into both patches, they only touch,
+//! whatever their curvatures: two pieces of one smooth wall that meet in a corner. The pin
+//! intersects whole surfaces and does not meet such a pair.
+//!
+//! Otherwise the relative second form decides (the pin compares the two
 //! Dupin indicatrices, which is the same question): definite is a touch, of rank one is a
 //! curve along its null direction, anything else is a start.
 //!
@@ -75,6 +79,26 @@ impl<'s> Here<'s> {
         (det > 0.0).then(|| Vec2::new((g * x - f * y) / det, (e * y - f * x) / det))
     }
 
+    /// The sides the point is on: the unit direction square to each into the patch, in the
+    /// tangent plane, and the unit tangent along it.
+    fn walls(&self) -> Option<Vec<(Vec3, Vec3)>> {
+        let mut out = Vec::new();
+        for (at, ivl, inward, along) in [
+            (self.uv.x, self.e.x_interval(), self.du, self.dv),
+            (self.uv.y, self.e.y_interval(), self.dv, self.du),
+        ] {
+            let along = along.normalized()?.as_vec();
+            let square = (inward - along * inward.dot(along)).normalized()?.as_vec();
+            if (at - ivl.min()).abs() <= EFF_ZERO {
+                out.push((square, along));
+            }
+            if (at - ivl.max()).abs() <= EFF_ZERO {
+                out.push((-square, along));
+            }
+        }
+        Some(out)
+    }
+
     /// The sides the point is on that are tangent to the other surface, u's first: the
     /// direction into the patch, and the side's tangent. `None` where one is a seam.
     fn tangent_sides(&self, other: Vec3, tol: f64) -> Option<Vec<(Vec3, Vec3)>> {
@@ -137,6 +161,8 @@ pub(super) fn only_touches(
     let across = a.n.cross(b.n);
     let (dir, crosses) = if across.length() > EFF_ZERO_RAD {
         (across * (1.0 / across.length()), true)
+    } else if apart(&a, &b).ok_or(Cut::Undecided)? {
+        return Ok(true);
     } else {
         match contact(&a, &b)? {
             Shape::Point => return Ok(true),
@@ -185,6 +211,25 @@ pub(super) fn only_touches(
         }
     }
     Ok(false)
+}
+
+/// Whether no direction of the tangent plane the two share leads into both patches, or along a
+/// side of either into the other. A common part of the two would have such a direction at the
+/// point.
+fn apart(a: &Here, b: &Here) -> Option<bool> {
+    let mut sides = a.walls()?;
+    sides.extend(b.walls()?);
+    // If any direction does, so does one along a side. Directions within the pin's zero angle
+    // (`EFF_ZERO_RAD`, at which the normals were read as parallel) are one: a side within it of
+    // the other patch's is shared.
+    let met = sides.iter().any(|&(_, along)| {
+        [along, -along].iter().any(|d| {
+            sides
+                .iter()
+                .all(|(inward, _)| d.dot(*inward) >= -EFF_ZERO_RAD)
+        })
+    });
+    Some(!sides.is_empty() && !met)
 }
 
 /// How two surfaces with one tangent plane stand to each other at the point.

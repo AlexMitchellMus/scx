@@ -260,13 +260,13 @@ fn a_chamfer_ends_on_the_squarer_wall_however_the_body_lies() {
         let b = moved(&body, &m).unwrap();
         let q = m.point(middle(0.25));
         let out = built(&b, &[ask(&b, q, Kind::Chamfer(1.0))], want, m.name);
-        // a cap of its own on the wall's plane (the pin ends the chamfer on the wall itself)
+        // the cap on the wall's plane is part of the wall, as the pin's is (row PF934)
         let counts = [
             out.faces().count(),
             out.edges().count(),
             out.vertices().count(),
         ];
-        assert_eq!(counts, [14, 31, 19], "{}", m.name);
+        assert_eq!(counts, [13, 30, 19], "{}", m.name);
     }
 }
 

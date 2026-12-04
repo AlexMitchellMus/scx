@@ -12,7 +12,7 @@
 // The operands' geometry and the truth the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -111,5 +111,82 @@ fn turned_a_hair_the_union_and_the_common_are_exact() {
             (v - want).abs() <= 1e-9 * want,
             "{op:?}: {v} against {want}"
         );
+    }
+}
+
+/// Two axis-aligned blocks whose faces lie 1e-10 to 1e-5 apart, some exactly at the
+/// resolution (brep-conformance `near-coincident-boxes-c9bc03df1c67d591` and `-dbdf7af7224bb68e`,
+/// `PF941`). An edge of one hits the other's near face past its corner, by just over the
+/// reach: no contact, not a defect. The union and the common in either order come back as
+/// one block, within the resolution over the area of the truth (the intervals' overlap).
+/// Their differences, slabs thinner than the resolution, are refused (`ThinnerThanResolution`).
+#[test]
+fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
+    let cases: [([f64; 3], [f64; 3], [f64; 3]); 2] = [
+        (
+            [
+                2.068_364_799_304_868_4,
+                6.271_660_551_222_19,
+                5.314_753_654_122_437,
+            ],
+            [1e-7, 1e-7, 2e-7],
+            [
+                2.068_374_699_304_868_6,
+                6.271_660_401_222_19,
+                5.314_753_454_222_437,
+            ],
+        ),
+        (
+            [
+                1.903_191_526_405_597_6,
+                9.951_704_303_429_239,
+                3.308_807_553_663_422_5,
+            ],
+            [-1e-10, 2e-7, -1e-9],
+            [
+                1.903_181_526_505_597_6,
+                9.951_704_053_429_237,
+                3.308_807_354_663_422_5,
+            ],
+        ),
+    ];
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    for (sa, ob, sb) in cases {
+        let fa = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let fb = Frame::new(Point3::new(ob[0], ob[1], ob[2]), Vec3::Z, Vec3::X).unwrap();
+        let blk = |f: &Frame, s: [f64; 3]| block(f, s.map(Length::from_mm), &doc).unwrap().body;
+        let (a, b) = (blk(&fa, sa), blk(&fb, sb));
+        let span = |i: usize| (sa[i].min(ob[i] + sb[i]) - 0.0_f64.max(ob[i])).max(0.0);
+        let common = span(0) * span(1) * span(2);
+        let (va, vb) = (sa.iter().product::<f64>(), sb.iter().product::<f64>());
+        let area = 2.0 * (sa[0] * sa[1] + sa[1] * sa[2] + sa[0] * sa[2]);
+        let union = va + vb - common;
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            for (op, want) in [(BooleanOp::Union, union), (BooleanOp::Intersect, common)] {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(x, y, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+                scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+                    .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+                let v = volume(&done.body);
+                assert!(
+                    (v - want).abs() <= zone * area,
+                    "{op:?}: {v} against {want}"
+                );
+            }
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let e = boolean(x, y, BooleanOp::Subtract, &mut cx)
+                .map(|_| ())
+                .unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+                ),
+                "{e:?}"
+            );
+        }
     }
 }
