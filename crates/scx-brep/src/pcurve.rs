@@ -385,6 +385,39 @@ impl Draft {
         self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact(&[]))
     }
 
+    /// What `face` holds, for [`Draft::exact_loops_kept`]: each curve use's pcurve and
+    /// recorded bound as they are, so a rewrite of the face resolves only the uses of the
+    /// edges it changed, and needs no exact pcurve for the others. They are kept for the
+    /// face's own surface: a caller giving the face another starts from
+    /// [`KeptUses::new`]. `None` for a face the draft does not hold.
+    #[must_use]
+    pub fn kept_uses(&self, face: FaceId, doc: &Document) -> Option<KeptUses> {
+        let zone = doc.resolution().zone().mm();
+        let mut kept = KeptUses::new();
+        for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                continue;
+            };
+            // A pole's segment is made from its neighbours, which may move.
+            let Some(view) = self.edge(u.edge) else {
+                continue;
+            };
+            if !matches!(view.shape(), Some(EdgeShape::Curve { .. })) {
+                continue;
+            }
+            let kind = Kind::Curve {
+                pc: curve.clone(),
+                interval: *interval,
+                projected: false,
+                bound: u.bound.clone(),
+                proof: None,
+            };
+            let item = Item::new(&view, u.sense, kind, zone);
+            kept.items.insert((u.edge, u.sense == Sense::Forward), item);
+        }
+        Some(kept)
+    }
+
     /// Writes every use of `face` with its exact pcurve from its edge, as
     /// [`Draft::exact_loops`] gives for the face's own surface, edges and senses; the
     /// uses' edges and senses, and so the fins, stay as they are. All or nothing.
@@ -619,19 +652,16 @@ impl Draft {
         mode: &mut Mode<'_>,
     ) -> Result<Item, PcurveWriteError> {
         let zone = res.zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
         let view = self.edge(edge).ok_or_else(|| Absent {
             entity: edge.into(),
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
-        let re = reach(view.accuracy());
-        let vertex = |v: Option<crate::view::Vertex<'_, crate::view::Drafting<'_>>>| {
-            v.map(|v| (v.point(), reach(v.accuracy())))
-        };
-        let ends = match sense {
-            Sense::Forward => [vertex(view.start()), vertex(view.end())],
-            Sense::Reversed => [vertex(view.end()), vertex(view.start())],
-        };
+        let re = reach(view.accuracy(), zone);
+        let start = match sense {
+            Sense::Forward => view.start(),
+            Sense::Reversed => view.end(),
+        }
+        .map(|v| (v.point(), reach(v.accuracy(), zone)));
         let given = match &*mode {
             Mode::Fit(f) => f
                 .given
@@ -724,7 +754,7 @@ impl Draft {
                 }
             }
             EdgeShape::Collapsed => {
-                let pole = ends[0].and_then(|(p, rv)| {
+                let pole = start.and_then(|(p, rv)| {
                     poles(surface)
                         .into_iter()
                         .flatten()
@@ -740,7 +770,7 @@ impl Draft {
                         proof: None,
                     },
                     _ => Kind::Collapsed {
-                        pole: pole.or_else(|| match (surface, ends[0]) {
+                        pole: pole.or_else(|| match (surface, start) {
                             (Surface::Nurbs(n), Some((p, rv))) => net_pole(n, p, zone + re + rv),
                             _ => None,
                         }),
@@ -748,21 +778,13 @@ impl Draft {
                 }
             }
         };
-        // The use's own reach: the zone, or its fitted bound where that is past it.
-        let ru = match &kind {
-            Kind::Curve { bound: Some(b), .. } => b.acc.length().mm().max(zone),
-            _ => zone,
-        };
-        let budget = |e: &Option<(Point3, f64)>| ru + re + e.map_or(0.0, |(_, rv)| rv);
-        let (start_budget, end_budget) = (budget(&ends[0]), budget(&ends[1]));
-        Ok(Item {
-            edge,
-            sense,
-            kind,
-            start_budget,
-            end_budget,
-        })
+        Ok(Item::new(&view, sense, kind, zone))
     }
+}
+
+/// A recorded accuracy's reach: `zone`, or the record where it is past that.
+fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
+    r.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
 
 /// [`Draft::loop_uses`]' placing: the uses `items` of loop `lp` placed in uv, each pcurve
@@ -963,6 +985,35 @@ struct Item {
     /// fitted bound past it), its edge's and its vertex's.
     start_budget: f64,
     end_budget: f64,
+}
+
+impl Item {
+    /// `edge`'s use in `sense` resolved to `kind`, with its ends' budgets.
+    fn new(
+        edge: &crate::view::Edge<'_, crate::view::Drafting<'_>>,
+        sense: Sense,
+        kind: Kind,
+        zone: f64,
+    ) -> Self {
+        let own = match &kind {
+            Kind::Curve { bound, .. } => reach(bound.as_deref(), zone),
+            Kind::Collapsed { .. } => zone,
+        } + reach(edge.accuracy(), zone);
+        let budget = |v: Option<crate::view::Vertex<'_, crate::view::Drafting<'_>>>| {
+            own + v.map_or(0.0, |v| reach(v.accuracy(), zone))
+        };
+        let (start, end) = match sense {
+            Sense::Forward => (edge.start(), edge.end()),
+            Sense::Reversed => (edge.end(), edge.start()),
+        };
+        Self {
+            edge: edge.id(),
+            sense,
+            kind,
+            start_budget: budget(start),
+            end_budget: budget(end),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

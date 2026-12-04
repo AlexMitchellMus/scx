@@ -27,6 +27,7 @@
 //!   keep a piece there, each such piece gets a point loop at the touch's vertex
 //!   ([`cells::touches`]).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::pcurve::moved_by_periods;
@@ -1252,9 +1253,11 @@ fn vertices(m: &mut Imprint) {
 /// Joins two edges that meet at a vertex no other edge ends at, run on along one curve and
 /// bound the same faces the same way: the vertex goes.
 ///
-/// Each join rewrites its faces' pcurves; the uses it did not change are kept from the
-/// face's last write ([`KeptUses`], PF34), so a face of `n` joins resolves each use about
-/// once rather than `n` times (a helix wall's joins made the union quadratic in the turns).
+/// Each join rewrites its faces' loops, resolving only the joined edge's uses: the others
+/// keep the pcurves and bounds the face holds ([`KeptUses`]). A face of `n` joins so writes
+/// each use about once rather than `n` times (PF34: a helix wall's joins made the union
+/// quadratic in the turns), and a joined top, with edges up to a zone off it and so without
+/// an exact pcurve, still loses the vertices on its straight runs (PF605).
 fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), BooleanError> {
     let mut kept = BTreeSet::new();
     let mut uses: BTreeMap<FaceId, KeptUses> = BTreeMap::new();
@@ -1511,7 +1514,10 @@ fn apply_join(
                     .collect()
             })
             .collect();
-        let kept = uses.entry(f).or_default();
+        let kept = match uses.entry(f) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?),
+        };
         kept.forget(j.keep);
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
             Ok(w) => written.push(w),
