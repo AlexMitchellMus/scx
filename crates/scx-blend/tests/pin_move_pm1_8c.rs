@@ -688,7 +688,6 @@ fn refused_at_its_end<T>(got: &Result<T, InsertError>) -> bool {
 /// (1 - pi/4) rho^2 over their lengths past the corner's cube (20, 10 and 10, less rho each)
 /// and that cube less the ball's eighth, rho^3 (1 - pi/6).
 #[test]
-#[ignore = "Open: the split at C (research 88 PF117, #25385); the ledge alone rolls over"]
 fn a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split() {
     let (r1, r2, rho) = (1.0, 0.4, 0.5);
     let twin = stair_twin_of_four_edges();

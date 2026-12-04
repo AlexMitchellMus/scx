@@ -218,18 +218,15 @@ fn round(body: &Brep, at: &[Point3], r: f64) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    // the contract is the input's to keep: a crowned wall's NURBS round, its image over a box
-    // a rounding (3e-14) past the quarter, has a sliver span on which the volume's sign is
-    // not decided before the round (row PF995)
-    let proved = scx_check::contract(body, &mut cx, Contacts::Refused).is_ok();
+    // the input keeps the contract, a crowned wall's NURBS round too (its image over a box a
+    // rounding past the quarter has a span 3e-14 wide, row PF1020)
+    scx_check::contract(body, &mut cx, Contacts::Refused).unwrap();
     let body = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?
         .done
         .body;
     let report = scx_check::check(&body, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    if proved {
-        scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
-    }
+    scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
     Ok(body)
 }
 
@@ -479,14 +476,30 @@ fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
 }
 
 /// A chain that ends at the still ball, at one end or both, stays refused: the pin refuses
-/// each of these too.
+/// each of these too. Where the end the first link would join at is open, the ball's zone is
+/// open there (the plane square to the edge misses the centre): refused before the march as
+/// a collapsed offset, naming the first round's radius less the fit margin (row `PF952`,
+/// `ball_zone_open_at_an_end`). Joined there, and open only at the other end, whose plane
+/// holds the centre, the zone is closed and the march refuses.
 #[test]
 fn an_open_end_at_the_still_ball_is_refused() {
     for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
         let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
         let [a, m, b] = chain(wall, first, 2.0);
         for (n, picks) in [vec![m], vec![a, m], vec![m, b]].iter().enumerate() {
-            marched(&format!("{wall:?} {first:?} {n}"), &round(&one, picks, 2.0));
+            let what = format!("{wall:?} {first:?} {n}");
+            let got = round(&one, picks, 2.0);
+            if n == 1 {
+                marched(&what, &got);
+                continue;
+            }
+            match got {
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::OffsetCollapses { fits, .. },
+                    ..
+                })) => assert!(fits < 2.0 && fits > 1.95, "{what}: {fits}"),
+                got => panic!("{what}: {got:?}"),
+            }
         }
     }
 }
