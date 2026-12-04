@@ -4,7 +4,8 @@
 #
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
 # are most of the work, so each has a 32 vCPU Blacksmith runner, and so has `bench-compile` (main only);
-# the small jobs stay on GitHub's. Those three keep no cargo cache: it would hold only the dependencies.
+# the small jobs stay on GitHub's. `tests` and `difftest` keep their target/ on a sticky disk that only main
+# writes (docs/02-testing.md 8.10); `bench-compile` keeps none.
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 name: ci
 on:
@@ -18,8 +19,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Line tables keep panic backtraces; full debug info only slows the compile and link.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -40,7 +39,30 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.150
+      # target/ from main's last build (docs/02-testing.md 8.10): a Blacksmith sticky disk that only a push
+      # to main commits; branches mount a clone and never write back. The key holds the job, the
+      # toolchain and the profile, so a change of any of them starts a clean disk.
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-tests-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: ${{ github.ref == 'refs/heads/main' && 'on-change' || 'false' }}
+      # Marks only the files that differ from the tree the disk was built from; anything wrong with the
+      # disk is a clean build, not a failure.
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo xtask tests # every library and test kit and xtask's tests: nextest, then the doctests
+      - name: Seal the build directory
+        if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
+        run: cargo xtask warm-target seal --target target
 
   xplat:
     name: xplat (${{ matrix.name }})
@@ -80,9 +102,32 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.150
+      # target/ from main's last build (docs/02-testing.md 8.10): a Blacksmith sticky disk that only a push
+      # to main commits; branches mount a clone and never write back. The key holds the job, the
+      # toolchain and the profile, so a change of any of them starts a clean disk.
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-difftest-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: ${{ github.ref == 'refs/heads/main' && 'on-change' || 'false' }}
+      # Marks only the files that differ from the tree the disk was built from; anything wrong with the
+      # disk is a clean build, not a failure.
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo nextest run -p scx-difftest # no doctests in the crate
       - run: cargo nextest run -p scx-testkit --test nurbs --run-ignored only # the full sweeps `tests` skips
       - run: cargo nextest run -p scx-testkit --test ssi_truth --run-ignored only # the SSI truths' full sweeps
+      - name: Seal the build directory
+        if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
+        run: cargo xtask warm-target seal --target target
       # The SSI corpus score is not run here: the corpus is not in the pin's public mirror (it sits
       # outside solidcore/), and a full score takes about 10 minutes. It runs locally (04, 11-27).
 

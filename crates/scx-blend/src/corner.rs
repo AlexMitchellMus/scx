@@ -2638,11 +2638,7 @@ fn room(
             .and_then(|c| clearing(body, plan, asks, c.blended(), e, far).ok())
             .map_or(0.0, |c| c.least)
     };
-    let zone = body.resolution().zone().mm();
-    let tol = edge
-        .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
-    Ok(length - claim - ROOM_MARGIN * tol)
+    Ok(length - claim - ROOM_MARGIN * crate::chain::accuracy(body, edge))
 }
 
 /// An edge's rails at a corner: on each face (fin order) the rail's distance from the edge

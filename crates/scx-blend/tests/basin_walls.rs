@@ -339,12 +339,6 @@ fn a_rim_between_nurbs_walls_is_blended_on_their_planes() {
     }
 }
 
-/// The faces, and how many more edges than vertices: an edge left in pieces on one line adds
-/// to both, a strip between two edges on one line does not.
-fn shape(b: &Brep) -> [usize; 2] {
-    [b.faces().count(), b.edges().count() - b.vertices().count()]
-}
-
 #[test]
 fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
     for case in CASES {
@@ -356,7 +350,7 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
             let body = relations::moved(&body, &map).unwrap();
             let got = run(&body, edges.clone(), case.2, case.3).unwrap();
             sound(&got.done.body);
-            assert_eq!(shape(&got.done.body), shape(&straight));
+            assert_eq!(counts(&got.done.body), counts(&straight));
             let (v, a) = measures(&got.done.body);
             assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
             assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
@@ -485,11 +479,11 @@ fn a_rail_resting_on_another_edge_ends_there() {
     let body = lofted(b, [0.0; 4]);
     let e = rim(&body, b, 0);
     let zone = body.resolution().zone().mm();
-    for (s, map, mirrored) in [
-        (1.0, None, false),
-        (0.31, Some(relations::scaled("scaled", 0.31)), false),
-        (1.0, Some(relations::turned()), false),
-        (1.0, Some(relations::mirrored()), true),
+    for (s, map) in [
+        (1.0, None),
+        (0.31, Some(relations::scaled("scaled", 0.31))),
+        (1.0, Some(relations::turned())),
+        (1.0, Some(relations::mirrored())),
     ] {
         let body = map.map_or_else(|| body.clone(), |m| relations::moved(&body, &m).unwrap());
         for (zones, want) in [
@@ -507,16 +501,7 @@ fn a_rail_resting_on_another_edge_ends_there() {
                 Err(e) => panic!("{s} {zones}: {e:?}"),
             };
             sound(&out);
-            if mirrored {
-                // two pairs of pieces on one line stay apart there (PF904)
-                assert_eq!(
-                    shape(&out),
-                    [want[0], want[1] - want[2]],
-                    "mirrored {zones}"
-                );
-            } else {
-                assert_eq!(counts(&out), want, "{s} {zones}");
-            }
+            assert_eq!(counts(&out), want, "{s} {zones}");
             // the front edge stays where it was, and the chamfer meets the front's plane off
             // it by at most this, along 60: what the faces' integral then lacks
             let gap = if zones > -1.0 {

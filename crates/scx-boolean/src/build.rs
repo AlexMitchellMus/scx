@@ -14,7 +14,8 @@
 //!   two surfaces has its loops written exact on the survivor's.
 //! - **Vertices.** An edge no kept face bounds goes, and a vertex no edge ends at; a
 //!   vertex left between two edges on one curve, bounding the same faces, goes too: the
-//!   edges are one. Two circles that are one circle in two frames are one curve.
+//!   edges are one, whichever way each is stored (lines and circles; PF904). Two circles that
+//!   are one circle in two frames are one curve.
 //! - **Shells.** Each set of kept faces connected across edges two faces bound bounds one
 //!   solid region, with a shell on each side: the shells of its lowest face of `a` where it
 //!   has one, else new ones. An edge more than two bound (the result touching itself or
@@ -1287,7 +1288,7 @@ fn vertices(m: &mut Imprint) {
 }
 
 /// Joins two edges that meet at a vertex no other edge ends at, run on along one curve and
-/// bound the same faces the same way: the vertex goes.
+/// bound the same faces the same way, whichever way each line is stored: the vertex goes.
 ///
 /// Each join rewrites its faces' pcurves; the uses it did not change are kept from the
 /// face's last write ([`KeptUses`], PF34), so a face of `n` joins resolves each use about
@@ -1403,27 +1404,108 @@ struct Join {
     faces: Vec<FaceId>,
 }
 
-fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId) -> Option<Join> {
-    let (g0, g1) = (m.draft.edge(e0)?, m.draft.edge(e1)?);
-    // `first` runs into `v`, `second` out of it.
-    let (first, second) = if g0.ends()[1] == v && g1.ends()[0] == v {
-        (g0, g1)
-    } else if g1.ends()[1] == v && g0.ends()[0] == v {
-        (g1, g0)
-    } else {
-        return None;
-    };
-    if first.ends()[0] == v || second.ends()[1] == v {
+/// The one line two pieces of line lie on, `a` running into their vertex and `b` out of it,
+/// and its interval from `a`'s start to `b`'s end: `a`'s line if `keep_a`, else `b`'s. Both
+/// must run the same way, and every end of both lie within `reach` of that line.
+pub(crate) fn lines_run_on(
+    (l0, i0): (&scx_curve::Line, Extent1d),
+    (l1, i1): (&scx_curve::Line, Extent1d),
+    keep_a: bool,
+    reach: f64,
+) -> Option<(scx_curve::Line, Extent1d)> {
+    if l0.direction().dot(l1.direction()) <= 0.0 {
         return None;
     }
-    let key = |f: scx_brep::Fin| (f.face, f.sense == Sense::Forward);
-    let mut fa: Vec<_> = first.fins().map(key).collect();
-    let mut fb: Vec<_> = second.fins().map(key).collect();
+    let line = if keep_a { l0 } else { l1 };
+    let ends = [
+        l0.point(i0.min()),
+        l0.point(i0.max()),
+        l1.point(i1.min()),
+        l1.point(i1.max()),
+    ];
+    let off = |p: scx_num::vector3d::Point3| {
+        (p - line.origin()).cross(line.direction()).length() / line.direction().length()
+    };
+    if ends.into_iter().any(|p| off(p) > reach) {
+        return None;
+    }
+    // On the kept line: its parameter at the far end of the other.
+    let t = |p: scx_num::vector3d::Point3| {
+        (p - line.origin()).dot(line.direction()) / line.direction().length_squared()
+    };
+    let (s, e) = (t(l0.point(i0.min())), t(l1.point(i1.max())));
+    Some((*line, Extent1d::new(s, e)?))
+}
+
+/// The edge run the other way, `C'(t) = C(-t)`, its interval negated: exact for a line and a
+/// circle (the same points to the bit). `None` for every other curve.
+pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)> {
+    let back = match curve {
+        Curve::Line(l) => Curve::Line(l.reversed()),
+        Curve::Circle(c) => Curve::Circle(c.reversed()),
+        _ => return None,
+    };
+    Some((back, Extent1d::new(-i.max(), -i.min())?))
+}
+
+/// How `e0` and `e1` become one at `v`, if they run on there.
+///
+/// Which way an edge is stored says nothing about the solid: a section line runs along the
+/// cross product of its planes' normals, which a mirror turns over against the operands' own
+/// edges. So where both run into `v`, or both out of it, the edge that goes is read
+/// [`backwards`] (PF904), its ends swapped and its fins' senses turned, and then tested as
+/// any other; the edge kept is never turned, so its uses' senses stand. Two pieces that fold
+/// back on each other have opposite directions once one is turned, and stay apart.
+fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId) -> Option<Join> {
+    let (keep, gone) = (m.draft.edge(e0.min(e1))?, m.draft.edge(e0.max(e1))?);
+    let closed = |e: [VertexId; 2]| e[0] == e[1];
+    if closed(keep.ends()) || closed(gone.ends()) {
+        return None;
+    }
+    let runs_in = keep.ends()[1] == v;
+    let turned = runs_in == (gone.ends()[1] == v);
+    let (
+        Some(EdgeShape::Curve {
+            curve: ck,
+            interval: ik,
+        }),
+        Some(EdgeShape::Curve {
+            curve: cg,
+            interval: ig,
+        }),
+    ) = (keep.shape(), gone.shape())
+    else {
+        return None;
+    };
+    let (back, gone_ends);
+    let (cg, ig) = if turned {
+        back = backwards(cg, *ig)?;
+        gone_ends = [gone.ends()[1], gone.ends()[0]];
+        (&back.0, &back.1)
+    } else {
+        gone_ends = gone.ends();
+        (cg, ig)
+    };
+    let mut fa: Vec<_> = keep
+        .fins()
+        .map(|f| (f.face, f.sense == Sense::Forward))
+        .collect();
+    let mut fb: Vec<_> = gone
+        .fins()
+        .map(|f| (f.face, (f.sense == Sense::Forward) != turned))
+        .collect();
     fa.sort();
     fb.sort();
     if fa != fb || fa.is_empty() {
         return None;
     }
+    // `first` runs into `v`, `second` out of it.
+    let (first, second) = if runs_in { (keep, gone) } else { (gone, keep) };
+    let ((c0, i0), (c1, i1), ends) = if runs_in {
+        ((ck, ik), (cg, ig), [keep.ends()[0], gone_ends[1]])
+    } else {
+        ((cg, ig), (ck, ik), [gone_ends[0], keep.ends()[1]])
+    };
     // A vertex in a pole zone of a face the edges bound stays (BO33b): it is the end a use
     // passing that near the pole needs, the joined edge would pass the pole without one.
     let at = m.draft.vertex(v)?.point();
@@ -1437,21 +1519,6 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     if beside {
         return None;
     }
-    let (
-        Some(EdgeShape::Curve {
-            curve: c0,
-            interval: i0,
-        }),
-        Some(EdgeShape::Curve {
-            curve: c1,
-            interval: i1,
-        }),
-    ) = (first.shape(), second.shape())
-    else {
-        return None;
-    };
-    let keep = first.id().min(second.id());
-    let gone = first.id().max(second.id());
     let (curve, interval) = if c0 == c1 {
         (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
     } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
@@ -1472,40 +1539,18 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         if first.accuracy() != second.accuracy() {
             return None;
         }
-        let d0 = l0.direction();
-        let d1 = l1.direction();
-        if d0.dot(d1) <= 0.0 {
-            return None;
-        }
-        let line = if keep == first.id() { l0 } else { l1 };
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
-        let ends = [
-            l0.point(i0.min()),
-            l0.point(i0.max()),
-            l1.point(i1.min()),
-            l1.point(i1.max()),
-        ];
-        let off = |p: scx_num::vector3d::Point3| {
-            (p - line.origin()).cross(line.direction()).length() / line.direction().length()
-        };
-        if ends.into_iter().any(|p| off(p) > reach) {
-            return None;
-        }
-        // On the kept line: its parameter at the far end of the other.
-        let t = |p: scx_num::vector3d::Point3| {
-            (p - line.origin()).dot(line.direction()) / line.direction().length_squared()
-        };
-        let (s, e) = (t(l0.point(i0.min())), t(l1.point(i1.max())));
-        (Curve::Line(*line), Extent1d::new(s, e)?)
+        let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
+        (Curve::Line(line), i)
     } else {
         return None;
     };
     Some(Join {
-        keep,
-        gone,
+        keep: keep.id(),
+        gone: gone.id(),
         curve,
         interval,
-        ends: [first.ends()[0], second.ends()[1]],
+        ends,
         faces: fa.into_iter().map(|f| f.0).collect(),
     })
 }
