@@ -543,6 +543,20 @@ pub enum Owed {
     /// points on a plane and the gap search on the rest end with neither answer: a curve proved
     /// past the reach is refused. Owed: that gap enclosed within the reach.
     CurveOnSurface,
+    /// A round's net up to the start of its closing piece at a vanishing end (research 80
+    /// `BL52d`) on a support with no closed form, a NURBS or procedural face (row PF840,
+    /// `Ctx::vanishes_on_a_net` in scx-blend geom.rs, chosen from the run and its supports
+    /// before the net is built): fitted by the pin's sampled fit (`blend::fillet_solver`,
+    /// `test_span_accuracy`), each span's distance from the exact sections read at its sample
+    /// points and the span halved while over. Toward the end the supports turn tangent, the
+    /// station system turns singular, and the span's series widen faster than its length
+    /// narrows, so the certified net stops at the bisection floor over hundreds of spans (383
+    /// of 4139 on the concave-first peg at r 2, after about 2 s), and on a net support no rail
+    /// has a closed form to stand in for the net's bound: nothing bounds the net near the
+    /// vanishing end. Owed: a bound of the net near the
+    /// end that does not go through the station system's inverse there, as the closing
+    /// piece's backward bound does past it.
+    VanishingNet,
     /// An order-2 fill of a corner of one convexity between planes (row `PF911`, the pin's
     /// `blend_setback.rs` `fill_hole_with` and its caller's #13775 rerun) whose interior map no
     /// degree from 5 to 9 is certified to bend one way at: the pin's certificate
@@ -556,7 +570,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -603,6 +617,7 @@ impl Owed {
         Self::RailEnd,
         Self::MovedRound,
         Self::CurveOnSurface,
+        Self::VanishingNet,
         Self::ConvexFill,
     ];
 
@@ -656,6 +671,7 @@ impl Owed {
             Self::RailEnd => "RailEnd",
             Self::MovedRound => "MovedRound",
             Self::CurveOnSurface => "CurveOnSurface",
+            Self::VanishingNet => "VanishingNet",
             Self::ConvexFill => "ConvexFill",
         }
     }
@@ -681,7 +697,7 @@ impl Owed {
             Self::RailsCross => {
                 "solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect"
             }
-            Self::TraceAtSeam | Self::MitreNet | Self::TraceContraction => {
+            Self::TraceAtSeam | Self::MitreNet | Self::TraceContraction | Self::VanishingNet => {
                 "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy"
             }
             Self::FarNetSpan => {

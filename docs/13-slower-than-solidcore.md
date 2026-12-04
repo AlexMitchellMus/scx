@@ -19,6 +19,21 @@ Each entry gives:
 
 ## Entries
 
+### A hollow lofted tube cut in half and joined (PF693, booleans/1140, 2026-12-04)
+
+scx `pf1140` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh booleans <case> pf1140`: user-mode instructions on one core.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 | 41.0G | 97.6G | 2.38 |
+| sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 (under the limit, for comparison) | 30.0G | 34.1G | 1.14 |
+
+**Where the time goes.** A flat profile of the case: most of it is interval enclosures of NURBS patches (`scx-nurbs-surface` `enclose`, `taylor` and `homogeneous`, and interval products). They are reached from the edge/face search (`scx-surface` `nurbs_hits`) and from the face/face survey (`scx-ssi` `general`). The scx figure includes the contract check and the volume. No split by stage was taken. On main the case was refused, after 135.6G (case-cost, main 6ee724238). The two rulings of pf1140 (merging a sliver into its neighbour, and reading a crossing at a corner) do not add searches. They let the case finish.
+
+**Ideas left** (estimates): the pin answers these pairs by tolerance with no proof. A cheaper exclusion before the certified edge/face search, with a box test on the patch hulls against the curve's pieces, might save part of it (not measured).
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
 ### A chamfer that ends where its support is split (PF937, 2026-12-04)
 
 scx `pf937` against solidcore 08ddd4cd09. 23831's edges 22 and 31 chamfered alone. User-mode instructions of the one
@@ -273,6 +288,21 @@ second now keeps every run that starts where it did. That took 2.9G off.
 
 **Follow-up:** PF840d, post-parity. The measurements are in research 88, "PF840 as built".
 
+### The concave round first, then the front (PF840b, 2026-12-04)
+
+The op alone (recorder and difftest runs, one pinned core, instructions:u), main b35134fef against branch `pf840b`, solidcore 08ddd4cd09. Both cases were refused before, at 0.17G and 0.16G.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-peg-concave-round-then-front-round-r2#3` | 2.510G | refused | 34.532G | 13.8 |
+| `report-peg-concave-round-r3-then-front-round-r1-5#3` | 4.272G | refused | 28.588G | 6.7 |
+
+**Where the time goes.** A profile of the r 2 case puts about 60% in the blend net's series arithmetic under the certified rail march (`Tracer::march`, `knot_at_once`, `rail_span`, the station system's `system_series`), as in PF840 above, and about 10% in the volume (`scx_mass`), which the method counts with the op. The net's own fit is the pin's sampled one here (`Owed::VanishingNet`), so the certified net no longer costs anything.
+
+**What was tried.** Nothing on the march: the same idea as PF840d (fewer spans for the same proven bound) applies.
+
+**Follow-up:** PF840d, post-parity. The measurements are in research 88, "PF840b as built".
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
@@ -514,6 +544,25 @@ graph was taken, so the split between the cap's cut and the rails is not known.
 **Ideas left:** as PF936's.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
+
+### A NURBS side lying in a plane (PF907 group 2, 2026-12-04)
+
+Instructions of the operation alone (`coord/pin-cost.sh booleans <case>`), branch `pf907g2` ff86ce5cb. scx refused it before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6` | 3.814G | 11.88G (whole case), refused | 17.394G, built | 4.56 |
+
+**Where the time goes.** Most of the cost comes before this row's step: main already spends 11.88G on the whole case to
+refuse it (3.33 times the pin, in the PF800 table below). The rim step on the plane's image adds about 5.6G. A flat profile
+puts most of it in interval enclosures of the rational 3 x 7 patch (`Ivl` products, `piece_in`, `ders_basis`). No call graph
+was taken, so the split between the survey that refuses first, the stretches' `pcurve_edge_gap` and the search of the rest
+is not known.
+
+**Ideas left (estimates):** skip the survey of a pair whose NURBS side the rim step takes whole; a cheaper enclosure of
+high-degree rational pieces (shared with PF755).
+
+**Follow-up:** none yet. The measurements are in research 88, "PF907 group 2 as built".
 
 ## Refused cases that cost more than before
 
