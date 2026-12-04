@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The ops measures of [`scx_bodyq::material_sides_at`], [`scx_bodyq::classify_with_normals`],
-//! [`scx_bodyq::face_plane_normal`], [`scx_bodyq::levels_along`] and
+//! [`scx_bodyq::face_plane_normal`], [`scx_bodyq::face_square_level`],
+//! [`scx_bodyq::levels_along`] and
 //! [`scx_bodyq::edge_points`] on bodies whose answers are known in closed form.
 
 #![allow(
@@ -11,9 +12,9 @@
 )]
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, ClassifiedPoint, MaterialSides, NormalFace, classify_with_normals,
-    distance_across_surface, edge_points, face_normal_at, face_plane_normal, levels_along,
-    material_sides_at,
+    BodyqError, BodyqRefusal, ClassifiedPoint, MaterialSides, NormalFace, SquareFaceLevel,
+    classify_with_normals, distance_across_surface, edge_points, face_normal_at, face_plane_normal,
+    face_square_level, levels_along, material_sides_at,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -161,6 +162,43 @@ fn a_plane_face_has_its_outward_normal_and_a_round_wall_none() {
         &Stop::new(),
     );
     assert_eq!(wall.unwrap(), None);
+}
+
+/// After the pin's kernel `a_plane_square_to_the_direction_is_found_at_its_signed_level`: the
+/// 10 mm cube's top, z = 10, seen from an origin at z = 0.5 along +z (any length of direction)
+/// is at 9.5 and along -z at -9.5; a direction tilted past the model tolerance, a side, and a
+/// round wall have none; a direction of no length is refused.
+#[test]
+fn a_plane_square_to_the_direction_is_found_at_its_signed_level() {
+    let c = cube();
+    let o = p(5.0, 5.0, 0.5);
+    let level = |body: &Brep, f, d: Vec3| {
+        face_square_level(body, f, d, o, &mut Budget::unlimited(), &Stop::new())
+    };
+    let at = |d: Vec3| level(&c.body, c.faces.top, d).unwrap().map(|l| l.level);
+    assert_eq!(at(v(0.0, 0.0, 3.0)), Some(9.5));
+    assert_eq!(at(v(0.0, 0.0, -1.0)), Some(-9.5));
+    assert_eq!(at(v(1e-6, 0.0, 1.0)), None);
+    assert_eq!(at(v(1.0, 0.0, 0.0)), None);
+    let side = level(&c.body, c.faces.sides[1], v(0.0, 0.0, 1.0)).unwrap();
+    assert_eq!(side, None);
+    let top = level(&c.body, c.faces.top, v(0.0, 0.0, 1.0))
+        .unwrap()
+        .unwrap();
+    assert!(top.tolerance > 0.0 && top.tolerance < 1e-3, "{top:?}");
+    assert!(matches!(top, SquareFaceLevel { level, .. } if level == 9.5));
+    assert_eq!(
+        level(&c.body, c.faces.top, v(0.0, 0.0, 0.0)),
+        Err(BodyqError::Refused(BodyqRefusal::NoDirection))
+    );
+    let cy = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &Document::default(),
+    )
+    .unwrap();
+    assert_eq!(level(&cy.body, cy.faces.wall, v(0.0, 0.0, 1.0)), Ok(None));
 }
 
 /// Whether the levels `got` hold `want` and lie within twice the document's resolution of it:
