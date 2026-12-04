@@ -16,6 +16,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use std::borrow::Cow;
 
+use crate::corner::WallCut;
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::foot::Planar;
 use crate::room::{Strip, room};
@@ -122,6 +123,20 @@ pub fn bead(
     run: &BeadRun,
     cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
+    bead_cut(body, joint, crown, run, &[], cx)
+}
+
+/// [`bead`] with the blocks a neighbour's wall cuts from it afterwards at an inside corner
+/// ([`WallCut`]): a toe inside one of them counts as on its face (the pin's
+/// `toes_on_faces_except`), as the cut removes it.
+pub(crate) fn bead_cut(
+    body: &Brep,
+    joint: Joint,
+    crown: Crown,
+    run: &BeadRun,
+    cuts: &[WallCut],
+    cx: &mut Cx<'_>,
+) -> Result<Bead, BeadError> {
     let refused = |r| BeadError::Refused(r);
     let res = cx.doc.resolution();
     if body.resolution() != res {
@@ -142,7 +157,7 @@ pub fn bead(
             .uses()
             .all(|u| matches!(u.face().surface(), Surface::Plane(_)));
     let (Curve::Line(line), true) = (curve, straight) else {
-        return crate::foot::bead_along(body, joint, crown, run, Planar::No, cx);
+        return crate::foot::bead_along(body, joint, crown, run, Planar::No, cuts, cx);
     };
     let start = line.point(interval.min());
     let (len, along) = (line.point(interval.max()) - start)
@@ -211,7 +226,7 @@ pub fn bead(
         Err(BeadError::Unsupported(BeadUnsupported::ObtuseToe { .. }))
             if matches!(joint.legs, Legs::Distances(_)) =>
         {
-            return crate::foot::bead_along(body, joint, crown, run, Planar::No, cx);
+            return crate::foot::bead_along(body, joint, crown, run, Planar::No, cuts, cx);
         }
         // spans or shaped ends: the foot blend's build, the planar section's legs and its
         // refusal, which names a fit only where the spans hold their ends at it
@@ -221,7 +236,7 @@ pub fn bead(
                 legs: Legs::Distances(legs),
                 ..joint
             };
-            return crate::foot::bead_along(body, joint, crown, run, Planar::Refused(e), cx);
+            return crate::foot::bead_along(body, joint, crown, run, Planar::Refused(e), cuts, cx);
         }
         made => made?,
     };
@@ -230,7 +245,7 @@ pub fn bead(
             legs: Legs::Distances(section.legs()),
             ..joint
         };
-        return crate::foot::bead_along(body, joint, crown, run, Planar::Fits, cx);
+        return crate::foot::bead_along(body, joint, crown, run, Planar::Fits, cuts, cx);
     }
     let legs = section.legs();
     for (side, leg) in [&first, &second].into_iter().zip(legs) {
@@ -241,11 +256,12 @@ pub fn bead(
             into: side.into,
             len,
             zone: zone.mm(),
+            slack: crate::corner::slack(legs.map(Length::mm)),
         };
         let Some(face) = body.face(side.face) else {
             return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
         };
-        let room = room(face, id, &strip, &mut budget)?;
+        let room = room(face, id, &strip, cuts, &mut budget)?;
         if leg.mm() > room + zone.mm() {
             return Err(refused(BeadRefusal::LegPastFace {
                 face: side.face,

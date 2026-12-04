@@ -79,7 +79,7 @@ pub(super) struct Toe {
     t: f64,
     root: Point3,
     tangent: Vec3,
-    foot: Point3,
+    pub(super) foot: Point3,
     pub(super) uv: Point2,
     root_uv: Point2,
 }
@@ -774,6 +774,7 @@ mod tests {
             supports: [support(0, floor), support(1, wall)],
             breaks: vec![0.0, 10.0],
             within: vec![[0.0, 10.0]],
+            cuts: Vec::new(),
             owed: Owed::FootNet,
         }
     }
