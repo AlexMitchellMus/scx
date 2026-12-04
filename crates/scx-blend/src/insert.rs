@@ -2258,6 +2258,7 @@ fn passes(
                     asks,
                     tolerance,
                     choice.kept(),
+                    plan,
                     budget,
                     cx.stop,
                 )

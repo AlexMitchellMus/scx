@@ -752,17 +752,29 @@ pub(crate) fn plan_across_seams_after(
 
 /// Row `BL23`: [`plan`] with each leave past its planar end face ([`Plan::beyond`]) run out
 /// at the end face (row `BL35`'s end) instead of an overflow. Asked only where the overflow's
-/// roll or crease refused, so a blend the roll builds keeps its route and its work.
+/// roll or crease refused, so a blend the roll builds keeps its route and its work. `before`
+/// is that plan, of the same asks traced as `kept` says: a chain it traced on its own faces,
+/// each link from its middle, is not traced again (row `PF840`).
 pub(crate) fn plan_run_out(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,
     kept: Kept<'_>,
+    before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, true, false, kept, false, None,
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        true,
+        false,
+        kept,
+        false,
+        Some(before),
     )
     .0
 }
@@ -958,18 +970,28 @@ fn plan_body(
         };
         let mut seams = Vec::new();
         let mut rolled = Vec::new();
-        // row PF22-e: the plan before traced this chain as across seams
         let traced_before = before
             .and_then(|b| b.chains.get(index))
             .filter(|b| b.chain == chain)
-            .and_then(|b| b.trace.as_ref())
-            .filter(|t| neighbours && t.across_seams());
-        let traced = if let Some(t) = traced_before {
+            .and_then(|b| b.trace.as_ref());
+        // row PF22-e: the plan before traced this chain as across seams; row PF840: or, for a
+        // plan not across seams, on its own faces as this one would
+        let same = traced_before.filter(|t| t.across_seams() && (neighbours || !t.off(body)));
+        let traced = if let Some(t) = same {
             *tried |= t.off(body);
             Ok(t.clone())
         } else if neighbours {
             let (t, off) = trace_tried(
-                body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                body,
+                &chain,
+                &a.size,
+                a.section,
+                tolerance,
+                kept,
+                traced_before,
+                &rims,
+                budget,
+                stop,
             );
             *tried |= off;
             t
@@ -985,7 +1007,7 @@ fn plan_body(
         // where it is off a face of every link and this one is not
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. })
-                if traced_before.is_none()
+                if same.is_none()
                     && !chain.is_closed()
                     && chain.links().len() > 1
                     && !crate::insert::along_every_link(body, &chain, face) =>
@@ -995,7 +1017,8 @@ fn plan_body(
                     Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
                 let again = if neighbours {
                     let (t, off) = trace_tried(
-                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                        body, &other, &a.size, a.section, tolerance, kept, None, &rims, budget,
+                        stop,
                     );
                     *tried |= off;
                     t
