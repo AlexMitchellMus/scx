@@ -57,6 +57,7 @@ mod rims;
 mod sampled;
 mod shared;
 mod solve;
+mod tangent;
 mod traced;
 mod tube;
 mod valley;
@@ -186,10 +187,19 @@ fn moved(
     ) {
         Ok(t) => Ok((t, None)),
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
-        Err(e) if sampled => match rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
-            Some((t, owed)) => Ok((t, Some(owed))),
-            None => Err(e),
-        },
+        Err(e) if sampled => {
+            // The pin's order: the curves along the sides with the marcher's, then its
+            // tangent curve pass where a valley refused.
+            if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
+                return Ok((t, Some(owed)));
+            }
+            if matches!(e, SsiError::Untraced { .. } | SsiError::Singular { .. })
+                && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+            {
+                return Ok((t, Some(owed)));
+            }
+            Err(e)
+        }
         Err(e) => Err(e),
     };
     match local {

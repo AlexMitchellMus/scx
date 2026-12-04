@@ -109,3 +109,34 @@ pub fn with_nurbs_image_over(body: &Brep, f: FaceId, pad: f64) -> Brep {
         .unwrap();
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
+
+/// The edge whose curve passes through `p` within its interval.
+pub fn edge_through(b: &Brep, p: [f64; 3]) -> scx_brep::EdgeId {
+    let p = Point3::new(p[0], p[1], p[2]);
+    b.edges()
+        .find(|e| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+                return false;
+            };
+            let Ok(inv) = curve.invert_within(p, None, &mut Budget::unlimited(), &Stop::new())
+            else {
+                return false;
+            };
+            let f = inv.foot();
+            if f.distance > 1e-7 {
+                return false;
+            }
+            let mut t = f.at;
+            if let Some(per) = curve.domain().period() {
+                while t < interval.min() - 1e-9 {
+                    t += per;
+                }
+                while t > interval.max() + 1e-9 {
+                    t -= per;
+                }
+            }
+            t >= interval.min() - 1e-9 && t <= interval.max() + 1e-9
+        })
+        .unwrap_or_else(|| panic!("no edge through {p:?}"))
+        .id()
+}

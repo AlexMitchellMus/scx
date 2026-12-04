@@ -3,7 +3,11 @@
 //! strips): C1 takes the strip's derivative across the section as is, from any of its sides;
 //! G1 keeps its direction with the magnitudes of the sections' end chords, by a constant or a
 //! linear function (the latter raising the degree along the sections); rational strips are
-//! met in homogeneous space; a flat G1 strip is refused; removal keeps the bound.
+//! met in homogeneous space; a flat G1 strip is refused; removal keeps the bound. With rails the
+//! skin's first and last rows are the rails on one knot vector, a rational section is
+//! reparametrised to its rails' weights, a G1 strip is made tangent to a single rail in
+//! homogeneous space, and the pin's refusals (no parameters, a section off its rail, a C1
+//! strip unlike its rail) are typed.
 
 #![allow(
     missing_docs,
@@ -88,6 +92,7 @@ fn how(degree: usize, strips: [Option<Strip<'_>>; 2]) -> StripSkin<'_> {
         params: None,
         knots: None,
         strips,
+        rails: [None, None],
         removal: None,
     }
 }
@@ -281,4 +286,245 @@ fn removal_takes_the_knots_a_ruled_skin_does_not_need() {
         let p = removed.surface.point([0.5, v], ABOVE).unwrap();
         assert!((p[2] - 3.0 * v).abs() < 1e-9, "{v}: {p:?}");
     }
+}
+
+fn pt(s: &NurbsSurface<3>, uv: [f64; 2]) -> P {
+    s.jet::<1>(uv, BELOW).unwrap().get(0, 0).unwrap()
+}
+
+/// The quadratic Bezier rail from `a` to `b` through `m` at the middle.
+fn rail_through(a: P, m: P, b: P, weights: Option<&[f64]>) -> NurbsCurve<3> {
+    let mid = [
+        2.0 * m[0] - 0.5 * (a[0] + b[0]),
+        2.0 * m[1] - 0.5 * (a[1] + b[1]),
+        2.0 * m[2] - 0.5 * (a[2] + b[2]),
+    ];
+    curve(&[a, mid, b], weights)
+}
+
+const TS: [f64; 3] = [0.0, 0.5, 1.0];
+
+fn with_rails<'a>(
+    strips: [Option<Strip<'a>>; 2],
+    rails: [Option<&'a NurbsCurve<3>>; 2],
+) -> StripSkin<'a> {
+    StripSkin {
+        params: Some(&TS),
+        rails,
+        ..how(3, strips)
+    }
+}
+
+fn arcs(w: &[f64]) -> Vec<NurbsCurve<3>> {
+    [(1.0, 0.0), (1.2, 1.0), (1.5, 2.0)]
+        .iter()
+        .map(|&(r, z)| curve(&[[r, 0.0, z], [r, r, z], [0.0, r, z]], Some(w)))
+        .collect()
+}
+
+#[test]
+fn rails_become_the_first_and_last_rows_on_one_knot_vector() {
+    let cs = sections();
+    let k = kv(2, &[0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0]);
+    let r0 = NurbsCurve::new(
+        k.clone(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.05, 0.0, 0.4],
+            [0.1, 0.05, 1.2],
+            [0.0, 0.2, 2.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let r1 = NurbsCurve::new(
+        k,
+        vec![
+            [2.0, 0.0, 0.0],
+            [2.05, 0.0, 0.3],
+            [2.1, 0.1, 1.3],
+            [1.9, 0.0, 2.2],
+        ],
+        None,
+    )
+    .unwrap();
+    let Skinned { surface, through } =
+        skin_strips(&cs, &with_rails([None, None], [Some(&r0), Some(&r1)])).unwrap();
+    assert_eq!(
+        surface.knot_vector(ParamAxis::V).knots(),
+        &[0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0]
+    );
+    for v in [0.1, 0.3, 0.6, 0.9] {
+        assert!(close(
+            pt(&surface, [0.0, v]),
+            r0.point(v, Approach::Below).unwrap(),
+            1e-14
+        ));
+        assert!(close(
+            pt(&surface, [1.0, v]),
+            r1.point(v, Approach::Below).unwrap(),
+            1e-14
+        ));
+    }
+    // A polynomial section is not checked against its rails (as the pin): the bound reports
+    // how far the rail misses the middle section's start.
+    let miss = len({
+        let (a, b) = (r0.point(0.5, Approach::Below).unwrap(), cs[1].points()[0]);
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    });
+    assert!(miss > 0.01 && through >= miss, "{miss} {through}");
+    // Removal keeps the rails' knot.
+    let removed = skin_strips(
+        &cs,
+        &StripSkin {
+            removal: Some(1e-3),
+            ..with_rails([None, None], [Some(&r0), Some(&r1)])
+        },
+    )
+    .unwrap();
+    assert!(
+        removed
+            .surface
+            .knot_vector(ParamAxis::V)
+            .knots()
+            .contains(&0.3)
+    );
+}
+
+#[test]
+fn a_rational_section_is_reparametrised_to_its_rails_weights() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let cs = arcs(&[1.0, h, 1.0]);
+    // Through the sections' starts at 0, 1/2, 1 with weight 3/2 in the middle.
+    let r0 = curve(
+        &[[1.0, 0.0, 0.0], [1.175, 0.0, 1.0], [1.5, 0.0, 2.0]],
+        Some(&[1.0, 2.0, 1.0]),
+    );
+    let r1 = rail_through([0.0, 1.0, 0.0], [0.0, 1.2, 1.0], [0.0, 1.5, 2.0], None);
+    let Skinned { surface, through } =
+        skin_strips(&cs, &with_rails([None, None], [Some(&r0), Some(&r1)])).unwrap();
+    assert!(through < 1e-12, "{through}");
+    let w = surface.weights().unwrap();
+    assert_eq!(w.get(0, 1), Some(&2.0));
+    // The middle section, as a point set: its quarter point reparametrised lies on the arc.
+    for u in [0.25, 0.5, 0.75] {
+        let p = pt(&surface, [u, 0.5]);
+        assert!((len([p[0], p[1], 0.0]) - 1.2).abs() < 1e-12 && (p[2] - 1.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_g1_strip_is_made_tangent_to_its_one_rail_in_homogeneous_space() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let w = [1.0, h, 1.0];
+    let cs = arcs(&w);
+    let r0 = rail_through([1.0, 0.0, 0.0], [1.2, 0.0, 1.0], [1.5, 0.0, 2.0], None);
+    let t = [0.15, 0.0, 1.0];
+    let d = [
+        [0.8 * t[0], 0.0, 0.8 * t[2]],
+        [0.1, 0.1, 0.9],
+        [0.0, 0.1, 1.2],
+    ];
+    // The strip's inner row weighs 1.3 at the rail, its boundary 1: G1 in space, not in
+    // homogeneous space.
+    let inner = [1.3, h, 1.0];
+    let mut pts = Vec::new();
+    let mut ws = Vec::new();
+    for (i, p) in cs[0].points().iter().enumerate() {
+        pts.push([p[0] - d[i][0], p[1] - d[i][1], p[2] - d[i][2]]);
+        pts.push(*p);
+        ws.extend([inner[i], w[i]]);
+    }
+    let strip = NurbsSurface::new(
+        cs[0].knot_vector().clone(),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        Net::new(3, 2, pts).unwrap(),
+        Some(Net::new(3, 2, ws).unwrap()),
+    )
+    .unwrap();
+    let s = Strip {
+        surface: &strip,
+        side: Boundary::VMax,
+        continuity: Continuity::G1,
+    };
+    let Skinned { surface, through } =
+        skin_strips(&cs, &with_rails([Some(s), None], [Some(&r0), None])).unwrap();
+    assert!(through < 1e-12, "{through}");
+    // Across the first section the skin leaves along the strip's direction, at the rail too.
+    for u in [0.0, 0.5, 1.0] {
+        let a = dv(&surface, [u, 0.0], ABOVE);
+        let b = dv(&strip, [u, 1.0], BELOW);
+        assert!(len(cross(a, b)) <= 1e-12 * len(a) * len(b), "{u}");
+        assert!(a.iter().zip(&b).map(|(x, y)| x * y).sum::<f64>() > 0.0);
+    }
+}
+
+#[test]
+fn rails_need_the_sections_parameters() {
+    let cs = sections();
+    let r0 = rail_through([0.0; 3], [0.1, 0.0, 1.0], [0.0, 0.2, 2.0], None);
+    let how = StripSkin {
+        params: None,
+        ..with_rails([None, None], [Some(&r0), None])
+    };
+    assert_eq!(
+        skin_strips(&cs, &how).unwrap_err(),
+        SkinError::RailsNeedParams
+    );
+}
+
+#[test]
+fn a_rational_section_off_its_rail_is_refused() {
+    let cs = arcs(&[1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]);
+    let r0 = rail_through([1.0, 0.0, 0.0], [1.3, 0.0, 1.0], [1.5, 0.0, 2.0], None);
+    let e = skin_strips(&cs, &with_rails([None, None], [Some(&r0), None])).unwrap_err();
+    assert!(
+        matches!(e, SkinError::SectionOffRail { section: 1, rail: 0, distance } if (distance - 0.1).abs() < 1e-12),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_c1_strip_unlike_its_rail_is_refused() {
+    let cs = sections();
+    let r0 = rail_through([0.0; 3], [0.1, 0.0, 1.0], [0.0, 0.2, 2.0], None);
+    // The rail leaves at (0.4, -0.2, 2); the strip's derivative there is (0.4, -0.2, 1.9).
+    let strip = strip_below(&cs[0], |i| match i {
+        0 => [0.4, -0.2, 1.9],
+        _ => [0.3, 0.1, 1.8],
+    });
+    let s = Strip {
+        surface: &strip,
+        side: Boundary::VMax,
+        continuity: Continuity::C1,
+    };
+    let e = skin_strips(&cs, &with_rails([Some(s), None], [Some(&r0), None])).unwrap_err();
+    assert_eq!(
+        e,
+        SkinError::StripRailC1 {
+            section: 0,
+            rail: 0
+        }
+    );
+    // Matching it, the skin follows both.
+    let strip = strip_below(&cs[0], |i| match i {
+        0 => [0.4, -0.2, 2.0],
+        _ => [0.3, 0.1, 1.8],
+    });
+    let s = Strip {
+        surface: &strip,
+        ..s
+    };
+    let Skinned { surface, .. } =
+        skin_strips(&cs, &with_rails([Some(s), None], [Some(&r0), None])).unwrap();
+    assert!(close(
+        dv(&surface, [0.0, 0.0], ABOVE),
+        [0.4, -0.2, 2.0],
+        1e-13
+    ));
+    assert!(close(
+        dv(&surface, [1.0, 0.0], ABOVE),
+        [0.3, 0.1, 1.8],
+        1e-13
+    ));
 }
