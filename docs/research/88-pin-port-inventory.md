@@ -19704,6 +19704,40 @@ One new test: `a_spline_doubling_back_on_its_line_is_not_straight`. Removed: non
 
 **Left in `geom/spline_space.rs`.** `Interpolant::complete`, `embed`, `tensor_fit`, `contract` and `Monotone::with_end_factors` are still open. They extend `scx_make::patch` (`across::fit_across`, `gordon::monotone`), so they will be ported with the patch code.
 
+## offset port slice 1 as built (12-04): crossing loops on replace_faces' result
+
+Ruling A' (coordinator, 12-04): the pin's `offset_executive::crossing_loops` is ported onto `replace_faces`' result (scx's form of the pin's offset temporary); the pin's merge is already `scx_boolean::merge`. The temporary-building keys stay `replaced`.
+
+**Built.** `crates/scx-local/src/crossing.rs` (new), `resolve_crossing_loops(body, faces, cx)`: for each plane face of `faces` whose loops are proved to cross (`Region::new` gives a crossing between two loops), on the main path after the faces are built and before the checks:
+
+1. the crossings (closed-form meets of the loops' line and circle carriers in the plane's frame), each edge split there and the two vertices merged into one;
+2. each stretch's winding just left of it (the other loops' winding at its middle plus its own loop's): 1 bounds the face, 0 is a lens, anything else is not built;
+3. each lens by its walls (`lens_kind`, the pin's `walls_part_at_crossings`): walls leaving the face on opposite sides keep the lens as a reversed plane face (#18374, the boss's underside past the drafted side); walls on one side are cut along their surfaces' meet (`Work::section`), its pieces chained from crossing to crossing on both walls' regions, an edge hanging into the lens from a stretch's inner vertex (a seam) cut at a junction of the meet (the pin's `edge_through`, `vertex_on`), and each wall's runs through the lens rerouted along the meet (`rerouted`, the pin's `cut_wall`); the lens's edges go (#18301).
+
+Callers: `scx_offset::join::extended` (the moved plane faces of more than one loop) and `scx_local::draft_faces` (the touched faces). In the draft, a vertex on a face the resolution rebuilt lies on the band's cap, so `in_band` passes it over (the cube's corners over the drafted rim in #18374). A face of a kind not built is left as it was, for the existing checks to refuse: no catch-and-retry, no new Defect. `loops.rs` gives `use_segment` and `plane_point` to both.
+
+**Cases.** #18301 (`pin_move_pm1_4c::a_cones_top_moved_up_past_a_holes_reach_opens_the_hole_through_the_side`, was ignored): builds, solid, volume to 1e-9 of the closed form, and the pin's four point classes. #18374 (`crossing_loops::a_cylinder_with_a_boss_near_its_rim_drafts_under_the_boss`): builds, solid, volume to 1e-9, 9 faces as the pin. Left open: the #18301 rim-touching input (scx-boolean, Defect NearWithoutBoundary, boolean area); S8075 (each hole wall's meet with the drafted side runs on through the hole's floor, the pin's `cut_passing_walls` across a third face; the draft then refuses NoClosedForm as before); solidcore#1442 at 2 refuses `TopologyChanges` where the pin names `WallsTouch`.
+
+**Not built (ledger `partial`):** one-loop faces (`classify_one_loop`), touches (`walls_touch`, `loop_touches_at`), lenses of more than two stretches, a face coming apart, `floor_is_cavity` / `under_an_opening`, `extend_walls_across`, `wall_strip`.
+
+Mapping (ledger keys updated, rule `PI-offset`):
+
+- `crossing_loops::OffsetExecutive::resolve_crossing_loops -> scx_local::crossing::resolve_crossing_loops (whole)`
+- `crossing_loops::OffsetExecutive::resolve_crossing_loops_of_face -> scx_local::crossing::resolve_face (partial: the kinds above)`
+- `crossing_loops::cut_at_crossings_refusing_touch -> scx_local::crossing::resolve_face (partial: the touch refusal)`
+- `crossing_loops::OffsetExecutive::walls_part_at_crossings -> scx_local::crossing::lens_kind (whole)`
+- `crossing_loops::OffsetExecutive::split_walls_at_crossings -> replaced by resolve_face's split and merged crossing vertex`
+- `crossing_loops::OffsetExecutive::walls_across -> replaced by lens_kind's fin across each lens use`
+- `crossing_loops::OffsetExecutive::wall_through -> replaced by lens_kind (one wall per stretch)`
+- `crossing_loops::OffsetExecutive::cut_passing_walls -> scx_local::crossing::resolve_face Lens::Cut (partial: a meet through a third face)`
+- `crossing_loops::OffsetExecutive::cut_wall -> scx_local::crossing::rerouted (partial: meets past other wall edges)`
+- `crossing_loops::edge_through -> scx_local::crossing::resolve_face (whole)`
+- `crossing_loops::vertex_on -> scx_local::crossing::merge_into (partial: an existing vertex at the point)`
+- `crossing_loops::face_vertices -> replaced by scx_brep::Vertex::edges`
+- `crossing_loops::OffsetExecutive::share_face_places -> replaced by Draft::derive and Changes`
+- `crossing_loops::OffsetExecutive::on_input_face -> not needed: error context only, scx refusals name the face`
+
+sampled: none (closed-form carrier meets; the cut's meet is `Work::section`'s existing route). solidcore bugs: none new.
 ## io port slice 7 as built (2026-12-04): seams of bands on closed B-spline faces (PF121, `spline_axis_in`)
 
 A face on a B-spline surface closed round one parameter can come bounded by two rims and no seam edge. The pin's `seams::spline_axis_in` (`Kind::Iso`) gives it a seam along the surface's iso line. scx used to wait (`Waits::Seamless`), for two reasons. Its seam pass lifted loops only through closed-form pcurves, which a NURBS face has none of. And its seam curve was a circle through three points, which is not on a general spline.
