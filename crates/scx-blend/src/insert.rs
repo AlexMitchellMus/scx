@@ -931,6 +931,21 @@ fn blend_clean(
     }
     let before = cx.scratch.charged();
     let first = blend_placed(body, asks, opts, cx);
+    // a free end with no crossing where its support's split ends, or a contact past the split:
+    // blended once more with the split out, on what the first blend left of the budget, and the
+    // split put back where it was not passed; if that is refused too the first refusal stands
+    // (rows `PF937`, `PF899`)
+    if let Err(refused) = &first
+        && let Some(on) = crate::split_support::merged(body, asks, opts, refused, cx)
+    {
+        let mut budget = cx.budget();
+        budget.charge(cx.scratch.charged().saturating_sub(before))?;
+        return match crate::split_support::blend_merged(&on, opts, &mut budget, cx) {
+            Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
+            Ok(Some(made)) => Ok(made),
+            _ => first,
+        };
+    }
     // an end refused as crowded or as running out, where a closed face's own seam ends:
     // blended once more with such seams turned away, on what the first blend left of the
     // budget, and if that is refused too the first refusal stands (row `PF915`)
@@ -980,7 +995,7 @@ fn blend_off(
 }
 
 /// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
-fn blend_placed(
+pub(crate) fn blend_placed(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -2839,6 +2854,7 @@ fn once_routed(
             .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
         refuse_ends(
+            body,
             plan,
             routes,
             &fills,
@@ -2987,7 +3003,7 @@ fn once_routed(
             }
             // a crowded end's free cap (row BL14i)
             (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
-                if let Some(cap) = crate::free_cap::free_cap(body, plan, *v, *e) {
+                if let Ok(Some(cap)) = crate::free_cap::free_cap(body, plan, *v, *e) {
                     budget.charge(1)?;
                     caps.push(cap);
                 }
@@ -3437,6 +3453,7 @@ fn continued(
 /// overflow's run is the overflow's; an end face that does not cut both rails needs a cap),
 /// and a cut at a vertex of more than three edges.
 fn refuse_ends(
+    body: &Brep,
     plan: &Plan,
     routes: &[(VertexId, CornerRoute)],
     fills: &[(VertexId, CornerFill)],
@@ -3462,8 +3479,13 @@ fn refuse_ends(
                                 | CornerRoute::ConcaveNxN
                         )
                     );
+                    // so is the leave at a stepped turn (row PF528): the rail ends where the
+                    // two chamfers meet, short of it or run on past it
                     if let Some(&o) = unsettled
                         && !mixed
+                        && !plan
+                            .corner(*vertex)
+                            .is_some_and(|c| crate::turn::stepped(body, plan, c))
                     {
                         return Err(InsertError::Overflow(Box::new(o)));
                     }
@@ -3762,6 +3784,8 @@ impl Insert<'_> {
         let mut cuts = Vec::new();
         let mut capped = Vec::new();
         let mut spokes = Vec::new();
+        // each side face's cut, its blend face's chain and run, and how far off its pcurves are
+        let mut side_cuts = Vec::new();
         let mut crests = Vec::new();
         // the corners whose two end faces' shared edge is not at the vertex (row BL7n-b)
         let mut past: Vec<(VertexId, EdgeId)> = Vec::new();
@@ -3852,6 +3876,7 @@ impl Insert<'_> {
                             face,
                             ribs: two,
                             cut_first,
+                            off,
                         } => {
                             let [mitre, cut] = &**two;
                             let shared = self.shared(*vertex, Some(*slot), mitre)?;
@@ -3860,6 +3885,7 @@ impl Insert<'_> {
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.grow(*face, cut)?;
                             cuts.push((*face, id, on_face.clone(), cut.over()));
+                            side_cuts.push((id, *face, (c, r), *off));
                             let chain = if *cut_first {
                                 vec![id, shared]
                             } else {
@@ -4219,6 +4245,14 @@ impl Insert<'_> {
         }
         for face in touched {
             self.fit_face(face, &new_edges)?;
+        }
+        for (id, face, (c, r), [on_blend, on_face]) in side_cuts {
+            let blend = ids.get(c).and_then(|x| x.get(r)).copied();
+            for (face, off) in [(blend, on_blend), (Some(face), on_face)] {
+                if let (Some(face), Some(off)) = (face, off) {
+                    self.stands_off(face, id, off)?;
+                }
+            }
         }
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
@@ -5677,6 +5711,22 @@ impl Insert<'_> {
         if let (Some(rec), Some(g)) = (rib.sampled.as_ref(), self.draft.edge_mut(id)) {
             g.accuracy = Some(Arc::clone(rec));
         }
+    }
+
+    /// Records that `face`'s use of edge `id` is at most `off` from it, at any size: a use
+    /// with no bound is read as exact.
+    fn stands_off(&mut self, face: FaceId, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let bound = certified(off).map_err(|Uncertified| bad.clone())?;
+        self.draft
+            .edit_face(face, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == id {
+                        u.bound = Some(Arc::clone(&bound));
+                    }
+                }
+            })
+            .ok_or(bad)
     }
 
     /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
@@ -7728,9 +7778,14 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
     if b <= tol {
         return Ok(None);
     }
+    certified(b).map(Some)
+}
+
+/// The record of a use proved to be within `b` of its edge.
+fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
     let length = Length::from_mm(b);
     let acc = Accuracy::new(length).ok_or(Uncertified)?;
-    Ok(Some(Arc::new(Recorded {
+    Ok(Arc::new(Recorded {
         acc,
         basis: Basis::Certified(Cert {
             claim: Claim::PcurveOnSurface,
@@ -7738,7 +7793,7 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
             method: Method::Krawczyk,
             reads: Reads::NONE,
         }),
-    })))
+    }))
 }
 
 /// The recorded accuracy of a use on a sampled net: far out, its certificate stopped at the

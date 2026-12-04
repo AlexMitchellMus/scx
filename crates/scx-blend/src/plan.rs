@@ -42,7 +42,9 @@
 //! end of its edge leaves before its corner: an [`Overflow::Leaves`]. A rail whose first foot
 //! is off its face ([`TraceError::StartsOutside`]) is an [`Overflow::Off`], and its chain has
 //! no trace. A run whose leaves cannot be certified (a rail meeting its face's boundary
-//! without a clean crossing, as across a smooth edge) is an [`Overflow::Unsettled`].
+//! without a clean crossing, as across a smooth edge) is an [`Overflow::Unsettled`]; a smooth
+//! edge the ball rolls on past onto a face of the chain's next link is settled, as one of the
+//! run's [`Leave`]s ([`onto_links`], row `PF528`).
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,7 +240,8 @@ pub enum Overflow {
     /// The leaves of the chain's run `run` could not be certified: a rail meets its face's
     /// boundary without a clean crossing ([`TraceError::NoCrossing`] or
     /// [`TraceError::Grazing`]), as where a rail runs across a smooth edge onto a tangent
-    /// face. The run's other ends keep their leaves; settling it is the overflow rows' work.
+    /// face that no next link of the chain borders ([`onto_links`]). The run's other ends keep
+    /// their leaves; settling it is the overflow rows' work.
     Unsettled {
         /// The chain's index in [`Plan::chains`].
         chain: usize,
@@ -480,6 +483,62 @@ fn roll_on(
         from = piece + i;
     }
     Ok(seams)
+}
+
+/// The leaves of run `k` of `t` with the crossings of smooth seams onto analytic faces read
+/// too ([`crate::leave`]'s fences, as [`plan_across_seams`]), where the ball rolls on past
+/// each such crossing onto a face of the chain's next link ([`roll_on_next`]); `None` where
+/// one of them has no next link, as at an end in `open` (those with a rail no crossing was read
+/// for) where the chain ends, or they do not settle (row `PF528`: at an oblique join a rail
+/// crosses the smooth edge between its support and the next link's before the links meet, as
+/// the pin's `OnExtendEdge` pieces). The run's own trace is kept: only
+/// the read of its ends is widened.
+fn onto_links(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    bridged: [bool; 2],
+    open: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Leave>>, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(None);
+    };
+    let vertices = ends(body, run.edge())?;
+    // an end with no link at its vertex has none to roll on to: nothing is read again
+    for (v, open) in vertices.into_iter().zip(open) {
+        if !open {
+            continue;
+        }
+        let mut link = false;
+        for (j, other) in t.runs().iter().enumerate() {
+            link |= j != k && ends(body, other.edge())?.contains(&v);
+        }
+        if !link {
+            return Ok(None);
+        }
+    }
+    let ls = match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
+        Ok(ls) => ls,
+        Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let linked = |l: &Leave| {
+        let [a, b] = l.t();
+        vertices.get(l.end()).is_some_and(|&vertex| {
+            let at = Crossing {
+                t: 0.5 * (a + b),
+                end: l.end(),
+                vertex,
+                onto: l.onto(),
+                rail: l.rail(),
+            };
+            roll_on_next(body, t.runs(), k, at).is_some()
+        })
+    };
+    Ok(ls.iter().filter(|l| l.smooth()).all(linked).then_some(ls))
 }
 
 /// The plan of a blend (the module docs).
@@ -919,7 +978,16 @@ fn plan_body(
                         open,
                     } = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)
                         .map_err(|cause| PlanError::trace(ask, cause))?;
-                    if let Some(cause) = unsettled {
+                    let rolled = if !neighbours
+                        && matches!(unsettled, Some(TraceError::NoCrossing { .. }))
+                    {
+                        onto_links(body, &t, k, bridged, open, budget, stop)?
+                    } else {
+                        None
+                    };
+                    if let Some(on) = rolled {
+                        ls = on;
+                    } else if let Some(cause) = unsettled {
                         overflows.push(Overflow::Unsettled {
                             chain: index,
                             run: k,

@@ -350,7 +350,10 @@ impl<'a> At<'a> {
         )?;
         for hit in hits {
             let met = match hit {
-                CurveSurfaceHit::Point { point, .. } => self.inside(point, share, stop)?,
+                CurveSurfaceHit::Point { point, t, .. } => {
+                    self.inside(point, share, stop)?
+                        && self.crosses_inside(curve, interval, t, share, stop)?
+                }
                 // the curve runs along the rib: an end of the stretch is inside the rib, or
                 // the stretch holds all of it
                 CurveSurfaceHit::Overlap { t } => {
@@ -365,6 +368,37 @@ impl<'a> At<'a> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether the contact at `t` is on the rib, clear of its ends, by the crossings it stands
+    /// for where it stands for any ([`crate::apart`], row `PF947`): the edge two end faces
+    /// share ends the rib, and its old vertex can be within the zone of the blend beside it.
+    fn crosses_inside(
+        &self,
+        curve: &Curve,
+        interval: &Extent1d,
+        t: f64,
+        share: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Unsettled> {
+        let at = crate::apart::crossings(
+            curve,
+            interval,
+            self.surface,
+            &self.on_blend,
+            t,
+            self.res,
+            share,
+            stop,
+        )
+        .map_err(|_| Unsettled::Stopped)?;
+        let none = at.is_empty();
+        for (_, p) in at {
+            if self.inside(p, share, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(none)
     }
 
     /// Whether `p` is on the rib, clear of its ends.
