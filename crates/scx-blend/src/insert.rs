@@ -7967,7 +7967,7 @@ mod tests {
     #[test]
     fn an_ask_s_first_face_is_carried_to_the_piece_each_edge_bounds() {
         let at = scx_testkit::bodies::made::block(
-            &scx_num::frame::Frame::WORLD,
+            &Frame::WORLD,
             [Length::from_mm(1.0); 3],
             &scx_brep::Document::default(),
         )
