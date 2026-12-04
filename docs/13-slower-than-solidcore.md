@@ -203,3 +203,10 @@ so later work may have changed them. The benchmarks will show where they stand.
 
 For `every-block-cylinder-crease-top-edge-after-arc-round-r1#3`, about half the time left was in proving the blend's surface to
 its tolerance, where solidcore samples it. PF755 step 2 is a cheaper proof.
+
+Found on 2026-12-04 while measuring PF820. Instructions of the one blend call on one core. It was 163.8M (3.04) on
+main 365ed9321, before the cheaper bracket of a rail's exit (research 88, PF819). The rest has not been profiled.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `report-chamfer-slanted-side-into-upright-corner#5` | 53.86M | 112.5M | 2.09 | PF903 |
