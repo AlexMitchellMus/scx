@@ -63,6 +63,15 @@ pub enum BodyqRefusal {
         /// The edge asked about.
         edge: EdgeId,
     },
+    /// A rim edge meets the plane of an outline inside it, and the outline meets the surface
+    /// of the face across the edge nowhere within the edge's coincidence
+    /// ([`outline_cuts`](crate::outline_cuts)).
+    NoCut {
+        /// The rim edge.
+        edge: EdgeId,
+        /// The face across it.
+        face: FaceId,
+    },
     /// An edge collapsed to a point: there is no curve to run along.
     Collapsed {
         /// The edge asked about.
@@ -299,6 +308,7 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::BadOption { .. }) => "bad_option",
             Self::Refused(BodyqRefusal::Tolerance) => "tolerance",
             Self::Refused(BodyqRefusal::OneSided { .. }) => "one_sided",
+            Self::Refused(BodyqRefusal::NoCut { .. }) => "no_cut",
             Self::Refused(BodyqRefusal::Collapsed { .. }) => "collapsed",
             Self::Refused(BodyqRefusal::NoDirection) => "no_direction",
             Self::Refused(BodyqRefusal::NotPositive) => "not_positive",
@@ -395,6 +405,9 @@ impl fmt::Display for BodyqError {
             }
             Self::Refused(BodyqRefusal::OneSided { edge }) => {
                 write!(f, "{edge}: fewer than two faces meet there")
+            }
+            Self::Refused(BodyqRefusal::NoCut { edge, face }) => {
+                write!(f, "{edge}: the outline meets {face} nowhere near it")
             }
             Self::Refused(BodyqRefusal::Collapsed { edge }) => {
                 write!(f, "{edge}: collapsed to a point")

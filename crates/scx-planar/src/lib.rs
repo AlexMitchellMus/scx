@@ -11,6 +11,8 @@
 //!   inside the outer loop and apart; the outer loop is made counter-clockwise and the
 //!   holes clockwise;
 //! - [`Loop`]: a closed loop of a region, with its signed area;
+//! - [`eroded`]: regions with their parts narrower than a width worn away, as the common part
+//!   of nine moved copies ([`eroding_copies`]);
 //! - [`Region::classify`]: a point inside, outside or on the boundary, by winding number;
 //! - [`PlanarError`]: the one cause a profile is refused for;
 //! - [`polyline_crossings`], [`polyline_closest`], [`tangent_segment_circle`] and
@@ -30,6 +32,8 @@
 //!   needs that no two moved segments meet (research 78 `TA3b`);
 //! - [`fill`]: a channel between two walls filled and closed by a flat, convex, blended or
 //!   concave face, as a validated region (research 88 PT34);
+//! - [`bridge`]: the line touching two walls (a line or an arc each) from one side, and the walls
+//!   cut back to it, ready for [`fill`] (#18500);
 //! - [`wire3d`]: the planar loops 3-D sketch wires close in planes of their own, and the round
 //!   of a corner between two 3-D lines (research 88 PT40);
 //! - [`spline`]: sketch splines through fit points or over control points, open or closed,
@@ -49,12 +53,14 @@
 mod arc_conversion;
 mod boolean;
 mod bounds;
+pub mod bridge;
 pub mod cell_grid;
 mod cert;
 mod contact;
 pub mod control_spline;
 mod cross;
 mod ellipse_arc;
+mod erode;
 pub mod error;
 pub mod fill;
 mod fit;
@@ -84,7 +90,8 @@ pub use arc_conversion::{
     ellipse_support, exact_piece, finite_degrees, finite_span, path_shapes, recognized_path,
 };
 pub use boolean::{
-    Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on, regions_overlap,
+    Atom, Bbox, CHORDED, RegionBooleanError, RegionOp, RegionPiece, boolean, boolean_chorded,
+    point_on, regions_overlap,
 };
 pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
@@ -92,6 +99,7 @@ pub use bounds::{
 };
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
+pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::{Clearance, smooth_joint, walls_apart};
@@ -115,7 +123,7 @@ pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
-pub use region::{Loop, Place, Region};
+pub use region::{Loop, Place, Region, touching_pairs};
 pub use scx_num::frame::Sense;
 pub use segment::Segment;
 pub use sketch_projection::{

@@ -29,6 +29,7 @@ use crate::curved::{
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
+use crate::guided::FaceGuides;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::{Ask, TessSpec};
 use crate::stats::{PlanStats, RefusedFace, Unshaped};
@@ -195,12 +196,36 @@ pub fn plan(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats), TessError> {
+    plan_with(body, spec, &[], &[], budget, stop)
+}
+
+/// [`plan`] with `stations[e]` made samples of the edge of slot `e`, and each of `guides`
+/// (sorted by face) held as triangle sides of its face, its points written to it (the pin's
+/// `plan_with_stations`, [`crate::guided`]). A guided face meshed by another rule than the
+/// grid's is refused.
+pub(crate) fn plan_with(
+    body: &Brep,
+    spec: &TessSpec,
+    stations: &[Vec<f64>],
+    guides: &[FaceGuides],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Mesh, PlanStats), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
     let grids = Grids::new(body);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
-        match work_of(face, spec, &grids) {
+        let guided = guides
+            .binary_search_by_key(&face.id(), FaceGuides::face)
+            .ok()
+            .and_then(|k| guides.get(k));
+        let work = match (work_of(face, spec, &grids), guided) {
+            (Some(Work::Grid(grid, None)), Some(g)) => Some(Work::Grid(grid, Some(g))),
+            (_, Some(_)) => None,
+            (work, None) => work,
+        };
+        match work {
             Some(work) => {
                 if let Some(k) = keep.get_mut(face.id().index()) {
                     *k = true;
@@ -219,6 +244,7 @@ pub fn plan(
         spec,
         |f| kept(&keep, f),
         &grids,
+        stations,
         Some(&mut stats.unsampled_edges),
         budget,
         stop,
@@ -265,6 +291,7 @@ pub fn plan(
                 spec,
                 |f| ids.binary_search(&f).is_ok(),
                 &grids,
+                stations,
                 Some(&mut Vec::new()),
                 budget,
                 stop,
@@ -335,7 +362,7 @@ fn plan_all(
                     match work {
                         Work::Plane(_) => round.planar += 1,
                         Work::Curved(_) => round.curved += 1,
-                        Work::Grid(_) => round.grid += 1,
+                        Work::Grid(..) => round.grid += 1,
                     }
                     if let Some(angle) = points.unshaped {
                         round.unshaped.push(Unshaped {
@@ -391,7 +418,7 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
     } else if let Some(rules) = Rules::of(surface, spec) {
         Some(Work::Curved(rules))
     } else {
-        grids.of(face, spec).map(Work::Grid)
+        grids.of(face, spec).map(|g| Work::Grid(g, None))
     }
 }
 
@@ -670,7 +697,9 @@ fn mesh_face(
             Err(TessError::Defect(TessDefect::Duplicate { face: face.id() }))
         }
         Work::Curved(rules) => curved_face(mesh, lines, face, rules, points, budget, stop),
-        Work::Grid(grid) => grid_face(mesh, lines, face, grid, points, budget, stop),
+        Work::Grid(grid, guides) => {
+            grid_face(mesh, lines, face, grid, *guides, points, budget, stop)
+        }
     }
 }
 
@@ -1087,15 +1116,18 @@ fn off_edges(mesh: &Mesh, chords: &mut Vec<[u32; 2]>) {
 enum Work<'b> {
     Plane(&'b Plane),
     Curved(Rules),
-    Grid(&'b Grid),
+    /// Under its grid, with the display guides it holds.
+    Grid(&'b Grid, Option<&'b FaceGuides>),
 }
 
 /// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.
+#[allow(clippy::too_many_arguments)]
 fn grid_face(
     mesh: &mut Mesh,
     lines: &Lines<'_>,
     face: Face<'_>,
     grid: &Grid,
+    guides: Option<&FaceGuides>,
     s: &mut Points,
     budget: &mut Budget,
     stop: &Stop,
@@ -1124,9 +1156,16 @@ fn grid_face(
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> =
         if grid.ask().is_set() { &sized } else { &plain };
+    // Display guides: placed as constraints after the crease lines, so a crossing of one
+    // splits both, then read back off the triangles.
+    if let Some(g) = guides {
+        g.place(mesh, lines, face, s, grid, budget)?;
+    }
+    let from = mesh.triangles.len();
     refine(
         mesh, face, s, grid.scale, chord, bound, grid.zone, None, budget, stop,
-    )
+    )?;
+    guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
 
 /// Buffers reused from face to face.

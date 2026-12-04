@@ -88,6 +88,7 @@ mod crossing_ends;
 mod end_fits;
 mod error;
 mod fill;
+mod fit;
 mod flat;
 mod free_cap;
 mod geom;
@@ -103,6 +104,7 @@ mod open_corners;
 mod overflow;
 mod own_splits;
 mod plan;
+mod planar_bands;
 mod planar_fill;
 mod query;
 mod rib_march;
@@ -118,6 +120,7 @@ mod touch;
 mod trace;
 mod turn;
 mod unroll;
+mod vertex_chamfer;
 mod wedge;
 
 pub use chain::{Chain, Link, sides};
@@ -128,6 +131,7 @@ pub use corner::{
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
@@ -151,3 +155,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
+pub use vertex_chamfer::{
+    VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
+    vertex_chamfers, vertex_corner,
+};

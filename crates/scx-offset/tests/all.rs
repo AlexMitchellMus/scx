@@ -29,6 +29,7 @@ mod offset_topology;
 mod pf87_shells;
 mod pin_fix_pf44;
 mod pin_fix_pf756;
+mod pin_fix_pf885;
 mod pin_move_pm1_2c;
 mod pin_move_pm1_3a;
 mod pin_move_pm1_3b;

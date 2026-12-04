@@ -33,6 +33,7 @@ mod block;
 mod cavity;
 mod cone;
 mod cylinder;
+mod editable;
 mod error;
 mod extrude;
 mod face;
@@ -69,6 +70,7 @@ pub use block::{BlockFaces, block};
 pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
 pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
+pub use editable::{Editable, EditableError, EditableUnsupported, editable_sheet};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
 pub use extrude::{ExtrudeFaces, Span, extrude};
 pub use face::{Bound, face};
@@ -81,11 +83,11 @@ pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     AcrossFace, CORNER_TOLERANCE, CoonsCurve, CoonsData, CoonsFaces, Corners, CurvatureJump,
     CurvedFaces, G1_ANGLE, GordonFaces, GordonFit, HeldGordonFaces, HeldLoftFaces, InnerJoin,
-    LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MIN_CURVES, MIN_SIDES, NSidedFaces, Neighbour,
-    OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, TWIST_TOLERANCE, Tangency,
-    TangentFaces, chain_side, coons, coons_bicubic, coons_chamfer, cross_derivative,
-    fit_cross_ends, gordon, gordon_across, loft_curves, loft_curves_across, n_sided,
-    n_sided_curvature, n_sided_tangent,
+    LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MAX_STRENGTH, MIN_CURVES, MIN_SIDES, MIN_STRENGTH,
+    NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported,
+    TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic, coons_chamfer,
+    cross_derivative, fit_cross_ends, gordon, gordon_across, loft_curves, loft_curves_across,
+    n_sided, n_sided_curvature, n_sided_tangent,
 };
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
