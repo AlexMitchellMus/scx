@@ -37,7 +37,7 @@ use scx_p21::{P21Error, Writer};
 
 pub use error::{BodyCause, Unwritable, WriteError};
 pub use topology::{Layout, layout, sheet};
-pub use validation::{FileValidation, Validation, validation_properties};
+pub use validation::Validation;
 
 use topology::Fault;
 
@@ -265,13 +265,20 @@ fn context(w: &mut Writer, units: [u64; 3], uncertainty: f64) -> Result<u64, P21
     ]))
 }
 
-fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
-    let milli = Param::Enum("MILLI".into());
-    let mm = w.add(Instance::complex(vec![
+/// The millimetre, shared: the one every context and derived unit names.
+pub(crate) fn millimetre(w: &mut Writer) -> Result<u64, P21Error> {
+    w.add(Instance::complex(vec![
         Record::new("LENGTH_UNIT", vec![]),
         Record::new("NAMED_UNIT", vec![Param::Derived]),
-        Record::new("SI_UNIT", vec![milli, Param::Enum("METRE".into())]),
-    ]))?;
+        Record::new(
+            "SI_UNIT",
+            vec![Param::Enum("MILLI".into()), Param::Enum("METRE".into())],
+        ),
+    ]))
+}
+
+fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
+    let mm = millimetre(w)?;
     let rad = w.add(Instance::complex(vec![
         Record::new("NAMED_UNIT", vec![Param::Derived]),
         Record::new("PLANE_ANGLE_UNIT", vec![]),

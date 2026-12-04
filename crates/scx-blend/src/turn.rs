@@ -1865,8 +1865,10 @@ pub(crate) fn exact_mitre(
             stop,
         );
     }
-    // two plane rounds of unequal radii (row `PF933`): their section in closed form
-    if let Some((curve, over)) = tee_section([fa, fb], [x, c], reach, res, budget, stop)? {
+    // two plane rounds of unequal radii (row `PF933`): their section in closed form, the
+    // class decided before it is asked (row `PF1004`)
+    if tee(body, [fa, fb]) {
+        let (curve, over) = tee_section([fa, fb], [x, c], reach, res, budget, stop)?;
         return end_exact(
             body,
             all,
@@ -1897,23 +1899,46 @@ pub(crate) fn exact_mitre(
     )
 }
 
-/// The section of two plane rounds of unequal radii turning on one support (row `PF933`)
-/// from the side point `ends[0]` to the shared rails' crossing `ends[1]`, where it closes
-/// in closed form. The pin marches the two surfaces (`calc_nx2_vert_fillet_x_fillet`,
-/// `srf_srf_intersection`). Two cylinders of radii `R > r` tangent to one plane, with
-/// square axes, stand `R - r` apart along that plane's normal. The smaller touches the
-/// larger from inside where the shared rails cross. That is the tangent tee, whose section
-/// is a nodal quartic through that point, exact and certified ([`scx_ssi::analytic`],
-/// research 74 §82).
+/// Whether faces `f` are two plane rounds of unequal radii in the tangent tee (row
+/// `PF1004`), decided on the input doubles before any section is asked: both surfaces are
+/// cylinders, the faces share a rail on a plane support, and the cylinders' axes are exactly
+/// square and exactly `R - r` apart ([`analytic::tangent_tee`]). Then [`tee_section`] is
+/// their mitre's section and nothing else is; off the class by any rounding (turned bodies,
+/// radii that are no doubles), the march is.
+fn tee(body: &Brep, [fa, fb]: [&BlendFace; 2]) -> bool {
+    let (Surface::Cylinder(ca), Surface::Cylinder(cb)) = (&fa.surface, &fb.surface) else {
+        return false;
+    };
+    let on_plane = fa.rails.iter().any(|r| {
+        fb.rails.iter().any(|q| q.face == r.face)
+            && body
+                .face(r.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    });
+    on_plane && analytic::tangent_tee(ca, cb)
+}
+
+/// The section of two plane rounds of unequal radii turning on one support (row `PF933`),
+/// in the tangent tee ([`tee`], row `PF1004`), from the side point `ends[0]` to the shared
+/// rails' crossing `ends[1]`, where it closes in closed form. The pin marches the two
+/// surfaces (`calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). Two cylinders of
+/// radii `R > r` tangent to one plane, with square axes, stand `R - r` apart along that
+/// plane's normal. The smaller touches the larger from inside where the shared rails cross.
+/// That is the tangent tee, whose section is a nodal quartic through that point, exact and
+/// certified ([`scx_ssi::analytic`], research 74 §82).
 ///
 /// Each lobe runs from the node back to it, so the crossing is at either end of a lobe's
 /// piece. The run taken has its other end at the side point, and its middle on both rounds
 /// between their rails ([`between_rails`]). An end's tangent may lie square to an axis
 /// (the side point's is in the side face's plane), so no climb is read from its signs.
 ///
-/// `None` where the pair is not the tee to the bit: the axes are not square, or the radii
-/// and the axes' offset differ by any rounding (turned bodies), which the march takes. Also
-/// `None` where not exactly one run qualifies.
+/// # Errors
+///
+/// The pin refuses where its march finds no curve (`SurfIntFailure`); here the class is
+/// decided, so a section that does not close is refused, never marched:
+/// [`CornerError::TeeUnanswered`] where the closed form is not answered within a sixteenth
+/// of the tolerance; [`CornerError::TeeRuns`] where not exactly one run qualifies;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 fn tee_section(
     f: [&BlendFace; 2],
     ends: [Point3; 2],
@@ -1921,22 +1946,19 @@ fn tee_section(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Curve, Extent1d)>, CornerError> {
+) -> Result<(Curve, Extent1d), CornerError> {
     let [fa, fb] = f;
-    let (Some(ExactRound::Cylinder(_)), Some(ExactRound::Cylinder(_))) = (&fa.exact, &fb.exact)
-    else {
-        return Ok(None);
-    };
     let (Some(da), Some(db)) = (face_box(fa), face_box(fb)) else {
-        return Ok(None);
+        return Err(CornerError::TeeUnanswered);
     };
-    let Closed::Solved(Intersection::Pieces { curves, .. }) =
-        analytic::intersect(&fa.surface, &da, &fb.surface, &db, [Accuracy::ZERO; 2], res)
-    else {
-        return Ok(None);
-    };
+    let curves =
+        match analytic::intersect(&fa.surface, &da, &fb.surface, &db, [Accuracy::ZERO; 2], res) {
+            Closed::Solved(Intersection::Pieces { curves, .. }) => curves,
+            Closed::Solved(_) => Vec::new(),
+            _ => return Err(CornerError::TeeUnanswered),
+        };
     let [x, c] = ends;
-    let mut found = None;
+    let mut found = Vec::with_capacity(1);
     for piece in curves
         .iter()
         .filter(|p| p.near == Length::ZERO && matches!(p.curve, Curve::Nurbs(_)))
@@ -1962,14 +1984,15 @@ fn tee_section(
             };
             let mid = curve.point(over.mid());
             if f.iter().all(|g| between_rails(g, mid, reach)) {
-                if found.is_some() {
-                    return Ok(None);
-                }
-                found = Some((curve.clone(), over));
+                found.push((curve.clone(), over));
             }
         }
     }
-    Ok(found)
+    let runs = found.len();
+    match <[_; 1]>::try_from(found) {
+        Ok([one]) => Ok(one),
+        Err(_) => Err(CornerError::TeeRuns { runs }),
+    }
 }
 
 /// The box in face `f`'s `uv` its rails' ends span, widened by half its size each way: the
@@ -2414,10 +2437,10 @@ fn exact_side_turn(
     }
     let cut_over = crate::corner::short_arc(u0, u1).ok_or(CornerError::Shape)?;
     // two plane rounds of unequal radii (row `PF933`): their section in closed form, its
-    // pcurves on each round; else the march, sampled
-    let (curve, over, [on_s, on_d], sampled) = if let Some((curve, over)) =
-        tee_section([fs, fd], [fv, c], reach, res, budget, stop)?
-    {
+    // pcurves on each round, the class decided before it is asked (row `PF1004`); else the
+    // march, sampled
+    let (curve, over, [on_s, on_d], sampled) = if tee(body, [fs, fd]) {
+        let (curve, over) = tee_section([fs, fd], [fv, c], reach, res, budget, stop)?;
         let on =
             |f: &BlendFace| pcurve_of(&curve, &f.surface, over, res).map_err(CornerError::Pcurve);
         let on = [on(fs)?, on(fd)?];
@@ -3036,5 +3059,88 @@ mod section_tests {
             side: [1.0, -1.0],
         };
         assert!(s.meet(0.5, [0.0, 0.0]).is_none());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tee_tests {
+    //! Row `PF1004`: two rounds in the tangent tee, radius 1 along x and radius 2 along y, both
+    //! on the plane `z = 0`, so their axes are square and 1 apart and the node is the origin.
+    //! Once the class is decided, a section with no run between its ends is refused by name,
+    //! not marched.
+
+    use core::f64::consts::FRAC_PI_2;
+
+    use scx_brep::{EdgeId, FaceId, VertexId};
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::ExactRound;
+    use scx_surface::{Cylinder, Surface};
+
+    use super::{BlendFace, FaceEnd, FaceRail, tee_section};
+    use crate::corner::CornerError;
+
+    /// A round of radius `r` about the axis `z` at height `r` over the origin, its rails
+    /// a quarter turn apart, the box of its parameters spanning `[-5, 5]` along the axis.
+    fn round(r: f64, z: Vec3, x: Vec3) -> BlendFace {
+        let frame = Frame::new(Point3::new(0.0, 0.0, r), z, x).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        let rail = |a: f64| {
+            let (p, q) = (
+                c.from_step(Point2::new(a, -5.0)),
+                c.from_step(Point2::new(a, 5.0)),
+            );
+            FaceRail {
+                face: FaceId::from_raw(0),
+                curve: Curve::Line(Line::new(c.point(p), z).unwrap()),
+                over: Extent1d::new(-5.0, 5.0).unwrap(),
+                on_blend: Curve2::Line(Line2::new(p, (q - p) * 0.1).unwrap()),
+                on_support: Curve2::Line(Line2::new(p, (q - p) * 0.1).unwrap()),
+                closed_form: true,
+                bound: None,
+                pole: false,
+            }
+        };
+        let end = FaceEnd::Corner {
+            vertex: VertexId::from_raw(0),
+        };
+        BlendFace {
+            edge: EdgeId::from_raw(0),
+            surface: Surface::Cylinder(c),
+            exact: Some(ExactRound::Cylinder(c)),
+            proof: None,
+            sampled: None,
+            rails: [rail(0.0), rail(FRAC_PI_2)],
+            ends: [end.clone(), end],
+        }
+    }
+
+    #[test]
+    fn a_tee_section_with_no_run_between_its_ends_is_refused_not_marched() {
+        let small = round(1.0, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let big = round(2.0, Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let (Surface::Cylinder(a), Surface::Cylinder(b)) = (&small.surface, &big.surface) else {
+            unreachable!()
+        };
+        assert!(scx_ssi::analytic::tangent_tee(a, b));
+        let far = [Point3::new(50.0, 50.0, 50.0), Point3::ORIGIN];
+        let got = tee_section(
+            [&small, &big],
+            far,
+            1e-6,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(got, Err(CornerError::TeeRuns { runs: 0 })),
+            "{got:?}"
+        );
     }
 }

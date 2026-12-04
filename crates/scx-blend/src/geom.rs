@@ -549,6 +549,15 @@ pub enum GeomError {
         /// The rail's face.
         face: FaceId,
     },
+    /// The chain's end link `edge` lies past the chain's end (row `PF997`): the run before it
+    /// leaves across its supports' side edges at that end, onto `face`, and the end face's cut
+    /// of the round runs across their join onto the end link's round, which is not built yet.
+    PastEnd {
+        /// The end link.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+    },
     /// A rail that runs out at an end face (row `BL35`) does not cross its support's edge on
     /// `face`, or crosses it beyond the edge's end ([`crate::runout`]).
     RunOut {
@@ -677,6 +686,7 @@ impl GeomError {
             | Self::CapShort { .. }
             | Self::EndPlane { .. }
             | Self::AtSeam { .. }
+            | Self::PastEnd { .. }
             | Self::RunOut { .. }
             | Self::PoleEnd { .. }
             | Self::HandOff { .. }
@@ -707,6 +717,7 @@ impl GeomError {
             Self::CapShort { .. } => "geom_cap_short",
             Self::EndPlane { .. } => "geom_end_plane",
             Self::AtSeam { .. } => "geom_rail_at_seam",
+            Self::PastEnd { .. } => "geom_past_end",
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
             Self::PoleEnd { .. } => "geom_pole_end",
@@ -769,6 +780,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along the closed edge stops at the face's seam instead of \
                  running on across it"
+            ),
+            Self::PastEnd { .. } => write!(
+                f,
+                "the round runs past the chain's end, where the end face cuts it across the \
+                 join onto the end link's round, which is not built (row PF997)"
             ),
             Self::RunOut { .. } => write!(
                 f,
@@ -895,6 +911,13 @@ pub(crate) fn chain_faces(
     let mut blends = Vec::with_capacity(n);
     // every run's face made ready before any is built (row `BL47d`), so a chain refused
     // there builds none of its faces
+    // row PF997: the end face's cut across the join onto the link past the chain's end
+    if let Some(p) = planned.past_end() {
+        return Err(GeomError::PastEnd {
+            edge: p.link,
+            face: p.face,
+        });
+    }
     let mut ready_all = Vec::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
         stop.check()?;
@@ -1362,7 +1385,7 @@ fn ready(
                 }
             }
             // two rounds ending apart (row BL38b)
-            // the later round's cap is built into its wall (row PF993)
+            // each round's cap is built into its wall where it has one (rows PF993, PF1018)
             Some(CornerKind::Turn) => {
                 crate::free_cap::two_caps(body, plan, v).is_some_and(|caps| {
                     *wall = caps.iter().find(|c| c.edge == e).and_then(|c| c.wall);

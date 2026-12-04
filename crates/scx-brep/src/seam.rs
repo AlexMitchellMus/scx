@@ -1367,6 +1367,7 @@ pub struct Turned {
     joins: Vec<EdgeJoin>,
     carried_whole: bool,
     slid: bool,
+    lifted: Option<(lift::Lifted, EdgeShape)>,
 }
 
 impl Turned {
@@ -1409,8 +1410,8 @@ impl Turned {
         &self.joins
     }
 
-    /// Whether the face's loops were rebuilt, its split seam carried as one edge or its
-    /// seam's end moved off a feature: [`turn_back`] keeps the turned seam.
+    /// Whether the face's loops were rebuilt or its split seam carried as one edge:
+    /// [`turn_back`] keeps the turned seam.
     #[must_use]
     pub const fn carried_whole(&self) -> bool {
         self.carried_whole
@@ -1421,6 +1422,13 @@ impl Turned {
     #[must_use]
     pub const fn slid(&self) -> bool {
         self.slid
+    }
+
+    /// Whether an end of the seam moved off a feature onto an arc of the rim
+    /// ([`Region::Features`]); [`turn_back`] carries it back and joins the arc again.
+    #[must_use]
+    pub const fn lifted(&self) -> bool {
+        self.lifted.is_some()
     }
 }
 
@@ -1529,6 +1537,7 @@ pub fn turn_seam(
             neighbours: Vec::new(),
             joins: Vec::new(),
             carried_whole: false,
+            lifted: None,
             slid: false,
         });
     };
@@ -1592,6 +1601,7 @@ pub fn turn_seam(
         neighbours,
         joins: Vec::new(),
         carried_whole: false,
+        lifted: None,
         slid,
     })
 }
@@ -1670,6 +1680,7 @@ fn turn_split(
         joins,
         carried_whole: true,
         slid: false,
+        lifted: None,
     })
 }
 
@@ -1707,11 +1718,15 @@ fn turn_lifted(
         return Err(refusal);
     };
     let (edges, vertices, neighbours) = moves(draft, &grown, frame, &lift.lay, rot, by, face)?;
+    // The seam's shape before the turn, for the turn back: `edges` holds it grown.
+    let Some(input) = read.edges.get(lift.seam_index()).map(|e| e.shape.clone()) else {
+        return Err(refusal);
+    };
     let backup = draft.clone();
     let write = |draft: &mut Draft| {
-        if !lift.carry(draft, face, onto) {
+        let Some(lifted) = lift.carry(draft, face, onto) else {
             return Err(refusal);
-        }
+        };
         let shapes: Vec<_> = edges.iter().map(|(id, _, to)| (*id, to.clone())).collect();
         let points: Vec<_> = vertices.iter().map(|&(id, _, to)| (id, to)).collect();
         write_all(
@@ -1722,11 +1737,15 @@ fn turn_lifted(
             &shapes,
             &points,
         )
+        .map(|()| lifted)
     };
-    if let Err(e) = write(draft) {
-        *draft = backup;
-        return Err(e);
-    }
+    let lifted = match write(draft) {
+        Ok(l) => l,
+        Err(e) => {
+            *draft = backup;
+            return Err(e);
+        }
+    };
     let joins = chain::join_inner(draft, &[lift.left], doc);
     Ok(Turned {
         face,
@@ -1737,8 +1756,9 @@ fn turn_lifted(
         vertices,
         neighbours,
         joins,
-        carried_whole: true,
+        carried_whole: false,
         slid: true,
+        lifted: Some((lifted, input)),
     })
 }
 
@@ -1887,7 +1907,12 @@ fn moves(
 /// Returns the faces turned back, in `turned`'s order; the others keep the turned seam.
 /// On an untouched face the turn back restores every record bit for bit (the exact writer
 /// writes the same pcurves again), so a turn and its turn back leave no change. A face
-/// whose split seam was carried whole ([`Turned::carried_whole`]) keeps the turned seam.
+/// whose split seam was carried whole ([`Turned::carried_whole`]) keeps the turned seam. A
+/// seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the vertex it
+/// left and the rim's arc joined again where it landed, as the pin's `seams_back` turns every
+/// seam back to its input ruling and joins at the turned seam's ends; the features at the
+/// vertex it left do not block it, and a face where that vertex is gone, or the landed vertex
+/// holds other edges, keeps the turned seam.
 ///
 /// # Errors
 ///
@@ -1930,8 +1955,20 @@ pub fn turn_back(
             }
         } else {
             let input = (-t.by).rem_euclid(1.0);
-            if lay
+            // A lifted seam's input ruling ends on the features at the vertex it left.
+            let rest: Vec<usize> = lay
                 .rest
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    t.lifted.as_ref().is_none_or(|(l, _)| {
+                        read.edges
+                            .get(i)
+                            .is_none_or(|e| !e.ends.contains(&l.left()))
+                    })
+                })
+                .collect();
+            if rest
                 .iter()
                 .any(|&i| hull_of(&read, &frame, &[i], 0.0).holds(input))
             {
@@ -1949,27 +1986,53 @@ pub fn turn_back(
             if !axis_clear(
                 &read,
                 &frame,
-                &hull_of(&read, &frame, &lay.rest, 0.0),
+                &hull_of(&read, &frame, &rest, 0.0),
                 input,
                 tolerance,
             ) {
                 continue;
             }
         }
-        write_all(
-            draft,
-            *doc,
-            (t.face, t.was.clone()),
-            &t.neighbours,
-            &t.edges
-                .iter()
-                .map(|(id, before, _)| (*id, before.clone()))
-                .collect::<Vec<_>>(),
-            &t.vertices
-                .iter()
-                .map(|&(id, before, _)| (id, before))
-                .collect::<Vec<_>>(),
-        )?;
+        let shapes: Vec<_> = t
+            .edges
+            .iter()
+            .map(|(id, before, _)| match &t.lifted {
+                Some((l, input)) if *id == l.seam() => (*id, input.clone()),
+                _ => (*id, before.clone()),
+            })
+            .collect();
+        let points: Vec<_> = t
+            .vertices
+            .iter()
+            .map(|&(id, before, _)| (id, before))
+            .collect();
+        let write = |draft: &mut Draft| {
+            write_all(
+                draft,
+                *doc,
+                (t.face, t.was.clone()),
+                &t.neighbours,
+                &shapes,
+                &points,
+            )
+        };
+        if let Some((l, _)) = &t.lifted {
+            let backup = draft.clone();
+            let Some(carried) = lift::back(draft, t.face, l) else {
+                *draft = backup;
+                continue;
+            };
+            if let Err(e) = write(draft) {
+                *draft = backup;
+                return Err(e);
+            }
+            if carried.join(draft, *doc).is_none() {
+                *draft = backup;
+                continue;
+            }
+        } else {
+            write(draft)?;
+        }
         back.push(t.face);
     }
     Ok(back)
