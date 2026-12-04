@@ -499,3 +499,43 @@ fn a_circle_in_the_xy_plane_is_square_to_x_or_y_at_its_quarter_turns() {
         .unwrap();
     close(&at(&zs), &[0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2], 1e-14);
 }
+
+fn circles(c: &Curve, over: Extent1d) -> Vec<f64> {
+    let zs = c
+        .tangent_circles(
+            over,
+            p(0.0, 0.0, 0.0),
+            UnitVec3::X,
+            1e-12,
+            &mut Budget::new(1 << 20),
+            &Stop::new(),
+        )
+        .unwrap();
+    zs.iter().map(|z| 0.5 * z.start() + 0.5 * z.end()).collect()
+}
+
+#[test]
+fn circles_tangent_to_the_x_axis_at_the_origin_and_to_a_line() {
+    // the line x = 3: the circles about (0, 3) and (0, -3) of radius 3 touch it at y = 3 and
+    // y = -3, one on each branch of the pin's flip
+    let l = line(p(3.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    close(&circles(&l, ext(-10.0, 10.0)), &[-3.0, 3.0], 1e-12);
+}
+
+#[test]
+fn circles_tangent_to_the_x_axis_at_the_origin_and_to_a_circle() {
+    // the unit circle about (0, 2): the circles about (0, 1/2) of radius 1/2 and about
+    // (0, 3/2) of radius 3/2 touch it at (0, 1) and (0, 3)
+    let frame = Frame::new(
+        p(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+    close(
+        &circles(&c, ext(0.0, TAU)),
+        &[FRAC_PI_2, 3.0 * FRAC_PI_2],
+        1e-9,
+    );
+}

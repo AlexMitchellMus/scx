@@ -21892,3 +21892,19 @@ This is the curve area port of the circle half of the pin's `BSplineCurve::creat
   - No tests were removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+
+## curve port slice 10 as built (12-05): TangentToCircle
+
+This slice ports the last kind of the pin's curve property analysis, `TangentToCircle`. The two slice 5 rows (`CurvePropertyEfo::evaluate`, `global_property_analysis_into`) are now `ported`. The 150-sample comb only displays the property, so it is not needed.
+
+- **The kind.** The pin evaluates `f = (C − p)·(C' + |C'| t)`. `t` is the line's direction, flipped where the closest points of the line and the curve's tangent line lie ahead of one point and behind the other. For parallel lines, `t` is flipped where the tangents oppose. So `f` jumps at each flip, and a zero search over it sees false crossings there.
+- **Here.** `Property::TangentCircle { at, dir }` is the unflipped branch, `f = (C − at)·(u + dir)`, a distance. `Curve::tangent_circles` searches both branches, `dir` and `−dir`, each whole and certified. It keeps each zero only on its own side of the flip, decided by the pin's test at the zero's middle. Results come back in order, with stretches joined.
+- **Against the pin.** The pin's direction is any vector. Here it is unit, because the condition only means "two equal tangent lengths" for a unit direction. At a flip the pin's function jumps, so its search can report a crossing there that is no tangent circle. Here the branches are continuous, so no such crossing can appear.
+- **Tests.** Two new tests in `crates/scx-curve/tests/property_truth.rs`:
+  - the line `x = 3`: circles about `(0, ±3)` touch it at `y = ±3`, one on each branch;
+  - the unit circle about `(0, 2)`: circles of radius 1/2 and 3/2 touch it at `(0, 1)` and `(0, 3)`.
+  
+  No tests were removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
