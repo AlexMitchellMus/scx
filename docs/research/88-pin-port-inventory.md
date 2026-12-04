@@ -13831,7 +13831,7 @@ User instructions of the shell alone, one pinned core, least of 3 or more, relea
 | PF770 | #24797 | The chamfer of the hole's rim builds at both places, to the pin's volumes ("PF770 as built"). The shell is still refused at both, where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
 | PF771 | #25032 | A dome split down to its base now builds (PF771 as built). A dome in two true half spheres, each with its own stored sphere, is refused. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
 | PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines), which is not what is missing here. Three things are: the two branches' march needs its own seeds at the node (written, unmerged), their certificate needs to allow for the gap between them (written, unmerged), and the smooth seam between two walls that continue each other was refused past it. The last waited for PF742, which is built now; whether its seam answers this one is not measured yet |
-| PF773 | #24407 | The ball's octant and the cylinder's NURBS dome are offset and shelled ("PF773 as built"). A tight corner's net has a pole and is no revolution, and is still refused. It needs a normal at the pole in the general offset's fit and certificate. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` |
+| PF971 | #24407 | The ball's octant and the cylinder's NURBS dome are offset and shelled ("PF773 as built"). A tight corner's net has a pole and is no revolution, and is still refused. It needs a normal at the pole in the general offset's fit and certificate. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` |
 | PF774 | #25120 | Built since, below ("PF774 as built"): the half torus notched on its seam shells at the pin's volume. The torus's chart did not have to move |
 
 None of the refusals is a wrong answer.
@@ -15733,11 +15733,9 @@ The corpora (fillets, blend_replay and booleans, 980 cases), PF770's tip against
 - `general/tests/field.rs`: a plane through a net's pole, at 16 leans and turns, is traced as the whole circle.
 - `nurbs_hits.rs`: a line through a pole crosses there once, one beside it is met where it meets the sphere, and one that touches it is no crossing.
 
-**Open.** solidcore's tests of tight corners (`tight_corner_face_offsets_in_both_directions`, `tight_corner_filleted_parts_shell_in_both_directions`) are not ported. A tight corner's net has a pole and is no revolution, so it needs a normal at the pole in the general offset's fit and certificate. Row PF773 stays open for them.
+**Open.** solidcore's tests of tight corners (`tight_corner_face_offsets_in_both_directions`, `tight_corner_filleted_parts_shell_in_both_directions`) are not ported. A tight corner's net has a pole and is no revolution, so it needs a normal at the pole in the general offset's fit and certificate. PF971 is the row for them.
 
 Sampled: none added. Solidcore bugs: none.
-
-
 
 ## PF836 as built (2026-12-04)
 
