@@ -2044,3 +2044,105 @@ fn a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole() {
     assert_eq!(owed, Some(Owed::SeamWinding));
     near(vol(&s), 2.0 / 3.0 * PI * a * r * r);
 }
+
+/// A patch of the elliptic tube of [`stretched_rational`] (semi-axes 7.5 along x and 5 along
+/// y about (1, 2)), written as its exact rational B-spline over the angles `0..turn` (a turn
+/// for the closed tube, half a turn for an open half), between the angles `t0` and `t1` and
+/// the heights 2 and 8: two arcs of its ellipses and two of its straight lines, alone as a
+/// sheet.
+fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
+    let (a, bb) = (7.5, 5.0);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(bb), Sense::Forward).unwrap());
+    let whole = round.domain().u.period().unwrap();
+    let n = round
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, whole * turn, 10.0).unwrap())
+        .unwrap();
+    let mut w = W::default();
+    let surface = stretched_rational(&mut w, &n, a / bb);
+    let at = |t: f64, z: f64| [1.0 + a * fmath::cos(t), 2.0 + bb * fmath::sin(t), z];
+    let [p00, p10, p11, p01] = [at(t0, 2.0), at(t1, 2.0), at(t1, 8.0), at(t0, 8.0)];
+    let [v00, v10, v11, v01] = [p00, p10, p11, p01].map(|p| w.vertex(p));
+    let arc = |w: &mut W, z: f64, s: u64, e: u64| {
+        let ax = w.axis([1.0, 2.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let el = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(bb)));
+        w.add(format!("EDGE_CURVE('',#{s},#{e},#{el},.T.)"))
+    };
+    let bottom = arc(&mut w, 2.0, v00, v10);
+    let top = arc(&mut w, 8.0, v01, v11);
+    let right = w.line_edge((v10, p10), (v11, p11), true);
+    let left = w.line_edge((v00, p00), (v01, p01), true);
+    let oes = [
+        w.oe(bottom, true),
+        w.oe(right, true),
+        w.oe(top, false),
+        w.oe(left, false),
+    ];
+    let bx = w.bound(&oes, true, true);
+    let face = w.face(&[bx], surface, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('patch',(#{shell}))"));
+    w.file(&[item])
+}
+
+/// The pin's `reseam` (`reseamed`, `gap_middle_of`): a face lying across a closed spline's
+/// seam with no seam edge. The pin moves the patch's start into the widest gap its boundary
+/// leaves; scx lifts the loop across the period as it is, so the face is built on the patch
+/// as written, with the area of the same patch lying away from the seam (the ellipse's
+/// mirror image across its minor axis).
+#[test]
+fn a_patch_across_a_closed_splines_seam_is_built_as_one_away_from_it() {
+    let across = built(&elliptic_patch(1.0, -PI / 6.0, PI / 6.0));
+    let away = built(&elliptic_patch(1.0, 5.0 * PI / 6.0, 7.0 * PI / 6.0));
+    assert_eq!(across.faces.len(), 1);
+    let (x, y) = (sheet_area(&across), sheet_area(&away));
+    assert!((x - y).abs() < 1e-9 * y, "{x} against {y}");
+}
+
+/// The pin's `extend` (`extended`, `MAX_EXTENSION`): a face whose edges run a little past
+/// its spline patch's knot range (the open half tube, the face from just before its start, or
+/// to just past its end) is built on the patch continued by its end pieces, with a note,
+/// and has the area of the same patch on the closed tube, which reaches it. Past five percent
+/// of the end span (a quarter turn) the patch is not continued and the face waits, as the
+/// pin refuses it.
+#[test]
+fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
+    for (t0, t1) in [(-0.001, 0.4), (-0.05, 0.4), (PI - 0.4, PI + 0.01)] {
+        let s = built(&elliptic_patch(0.5, t0, t1));
+        let truth = sheet_area(&built(&elliptic_patch(1.0, t0, t1)));
+        let x = sheet_area(&s);
+        assert!(
+            (x - truth).abs() < 1e-9 * truth,
+            "{t0} {t1}: {x} against {truth}"
+        );
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::PatchContinued { .. })),
+            "{t0} {t1}: {:?}",
+            s.notes
+        );
+    }
+    let on = built(&elliptic_patch(0.5, 0.0, 0.4));
+    assert!(
+        !on.notes
+            .iter()
+            .any(|n| matches!(n, Note::PatchContinued { .. }))
+    );
+    let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
+    assert!(
+        matches!(
+            past,
+            BuildError::Pending {
+                waits: Waits::PcurveFit,
+                ..
+            }
+        ),
+        "{past:?}"
+    );
+}

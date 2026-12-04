@@ -5,7 +5,8 @@
 //!
 //! Built so far:
 //!
-//! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
+//! - [`remove_faces`] (LO2): faces taken away with the gap left open, the regions they parted
+//!   merged.
 //! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
 //!   around them with its topology kept.
 //! - [`move_faces`] (LO4): analytic faces moved by a rigid motion or offset along their
@@ -35,6 +36,7 @@ mod cvs;
 mod delete;
 pub mod dome;
 mod draft;
+mod edge_edit;
 mod error;
 mod extend;
 mod fans;
@@ -65,8 +67,13 @@ pub use draft::{
     AXIS_ALONG_PULL, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION, MissedWall,
     PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, draft_faces, missed_wall,
 };
+pub use edge_edit::{
+    EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
+};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
+pub use extend::{
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet, mate_sheet_edge,
+};
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use project_trim::{
@@ -74,7 +81,7 @@ pub use project_trim::{
     project_and_trim,
 };
 pub use reach::SupportReach;
-pub use remove::{NoItems, Removal, remove_faces};
+pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
     ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
     touching_loops_hold,

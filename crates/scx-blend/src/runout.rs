@@ -50,6 +50,10 @@ use scx_surface::blend::Support;
 
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
+mod past_side;
+
+pub(crate) use past_side::fit as past_side_fit;
+
 /// The samples of the scan for the crossing's sign change.
 const SCAN: usize = 32;
 
