@@ -17585,3 +17585,52 @@ Sampled: none. Solidcore bugs: none new.
 **Cost** (`instructions:u`, op only, size 1, one pinned core, best of 3; branch, main, pin, in millions). Line rim, bend 30: chamfer 102.5, 63.5, 248.5; round 213.2, 64.5, 2789.9. Bend 10: chamfer 61.3, refused 59.0, 44.7 (1.37x the pin); round 71.3, 61.9, 2784.0. Bar, bend 30: chamfer 175.2, 65.4, 1800.2; round 426.8, 66.3, 4607.8. Bend 10: chamfer 63.0, refused 60.7, 43.5 (1.45x the pin); round 72.8, 63.6, 2750.5. Above main because main capped where the pin runs on and cuts; every case is within 1.5x the pin. Corpora (`case-cost.sh`, main 6ee72423 against this branch, 980 cases): total 6560.4 to 6560.2 Ginstr, no case over 1.2x and no refused case up more than 2%.
 
 **Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
+
+## PF933 as built (2026-12-04): unequal rounds turning at a sharp edge are mitred
+
+**Cause.** `corner::classify` sent a turn (two rounds meeting a sharp third edge) to the setback when its radii differed (`sizes` gave `UnequalSizes`), so `setback::turn_hole` filled it. The pin sets no corner back unless every edge at the vertex is blended (`classify_setback`, three or more edges, all of them in the solver). A turn has a sharp edge, so the pin mitres it whatever the radii, through `calc_nx2_vert_fillet_x_fillet` and `srf_srf_intersection` of the two rounds.
+
+**Built.** The route is decided by topology, up front:
+
+- In `classify`'s `closed`, a turn no longer reads `sizes`. It goes to the mitre unless a setback is asked on any of its edges, the sharp one included. The pin refuses a setback asked there; scx keeps its setback and fill, as before.
+- In `mitre`, where the two rounds' axes do not meet (`meet_two` finds them apart) and the rounds share a support face (`shares_support`), the turn goes to `turn::exact_mitre`, the same unequal-radii path as the pin's.
+- Section: two plane rounds of unequal radii on one support have square axes `R - r` apart. That is scx-ssi's nodal tangent tee, an exact rational quartic. `turn::tee_section` takes it from `analytic::intersect` where the class holds to the bit. It takes the one lobe run from the side point to the node at the shared rails' crossing, with its middle between both rounds' rails. Elsewhere (turned bodies, radii that are not exact doubles) the section is the march, as before, Sampled under `Owed::RibTangentEnd`.
+- Beside a reflex angle (the step), the shallower round's side rail meets the deeper cylinder past its end. `turn::past_end` takes that meeting in closed form, the nearer root of the line–cylinder quadratic. `line_crossing` and `line_foot` place the shared rails' crossing on the rails' lines, and every rail is run on (`trim_rail_at`), not trimmed. This is decided by where that root lies, not by a retry.
+
+Equal rounds are unchanged: their axes meet, and their ellipse is kept. An asked setback is unchanged bit for bit.
+
+**Truth.** With `L_r(s) = r - sqrt(2 r s - s^2)` and `I = ∫_0^{min(a,b)} L_a L_b ds` (Gauss–Legendre after `s = t^2`): block [0,10]^3 `V = 1000 - 10 (a^2 + b^2)(1 - π/4) + I`; step `V = 9000 - (15 a^2 + 10 b^2)(1 - π/4) - I`.
+
+| Case | Closed form | Solidcore | scx (branch) | Faces |
+|---|---|---|---|---|
+| block 1, 2 | 989.523406342361 | 989.523406342 | tee, to 1e-11 | 8 |
+| block 2, 0.5 | 990.955006943747 | 990.955006944 | tee, to 1e-11 | 8 |
+| block 1, 1 | 995.803833608 | 995.803833608 | (equal, unchanged) | 8 |
+| step 2, 1 | 8984.724373265 | 8984.724373265 | to 1e-11 | 10 |
+| step 1, 2 | 8987.943400814 | 8987.943400814 | to 1e-11 | 10 |
+| block 5, 9 / 9, 9.9 / 3, 9.99 | | 800.070930921 / 696.361601154 / 779.582885209 | to 1e-11 | 8 |
+| block 0.1, 9 | | 826.169139717 | march, 4e-11 | 8 |
+| step 2, 9 / 9, 2 / 9.5, 9.9 / 1, 12 | | 8807.728543819 / 8725.106836728 / 8411.731501344 / 8685.624478784 | to 1e-11 | 10 |
+
+**Refusals.** Where the pin refuses, scx refuses with a typed cause: block (10, 5) and (5, 10) (pin `Fillet Face Creation Error`; scx `CornerSolve` / `Trim`), step (12, 1) (pin `Vertex Computation Failure`; scx `Unrolled`).
+
+**Tests** (`tests/unequal_turn.rs`): `the_closed_form_is_the_pins`; `unequal_rounds_turning_at_a_sharp_edge_are_mitred` (full check); `the_mitre_is_the_same_asked_either_way_mirrored_and_placed_anyhow` (both orders, both corners, four placements, turned at the march's 1e-7); `the_volume_is_continuous_through_equal_radii`; `unequal_rounds_beside_a_reflex_angle_are_mitred` (full check); `rounds_near_the_faces_size_are_the_pins`; `a_mitre_that_does_not_fit_is_refused`. These were removed on purpose, because the pin mitres these cases and scx no longer fills them: `turn_setback::unequal_rounds_turning_at_a_sharp_edge_are_filled` (it proved the fill of an unequal turn) and `mixed_setback::unequal_rounds_beside_a_reflex_angle_end_on_the_face` (the same at the step, now in `unequal_turn`). `corner::every_corner_gets_a_route` now expects the mitre for every turn.
+
+**A refusal whose cause moves.** `basin_walls::unlike_blends_at_an_uneven_corner_are_refused` (PF837): rounds of 4 and 3 on two rim edges of the lofted basin. These were refused `UnequalSizes` before a plane was looked for; now they are refused `NotPlanar`, because the walls are NURBS and not proved planes along the corner. It stays a refusal, on main and here. Whether the pin mitres this turn on NURBS walls is not measured; that is open.
+
+**Corpus.** No row moves. With bless set, the fillets, blend replay, cadir replay, defeature replay and step replay count files came back unchanged, and offset replay and slice7 pass.
+
+**Cost.** User instructions of one blend call, release, one P-core. Main is 96fe82f09; on main the built cases were the setback fill.
+
+| Case | Main | Branch | Solidcore |
+|---|---|---|---|
+| block 1, 2 | 28.8M (fill) | 9.15M | 1318M |
+| block 2, 0.5 | 28.8M (fill) | 9.45M | 1301M |
+| step 2, 1 | 32.9M (fill) | 9.46M | 1330M |
+| step 1, 2 | 32.9M (fill) | 9.26M | 1349M |
+| block 10, 5 (refused) | 45.7M | 48.5M | 143M |
+| step 12, 1 (refused) | 5.80M | 0.46M | 140M |
+
+Block (10, 5) now refuses after the section is built, at the trim, rather than in the setback solve: +6%, a third of the pin's refusal.
+
+**Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
