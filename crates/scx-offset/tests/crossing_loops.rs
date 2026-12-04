@@ -10,6 +10,7 @@
 //!   under the opening).
 //! - solidcore#3329: a drafted boss shelled open at its top (a region under no opening).
 //! - solidcore#1442: walls that touch without crossing are refused; apart or crossing build.
+//! - solidcraft#16983: a rib thinner than two walls, its top turned inside out, stays solid.
 
 #![allow(
     clippy::unwrap_used,
@@ -484,4 +485,51 @@ fn a_side_moved_onto_a_holes_wall_is_refused_as_walls_that_touch() {
     // Short of the hole, the side builds.
     let near_ = with_cx(|cx| offset_faces(&b, &[(side, mm(-2.5))], Join::Extend, cx)).unwrap();
     assert_eq!(class(&near_.body), Class::Solid);
+}
+
+/// solidcraft#16983: a 40 x 20 x 10 box with a 3 x 10 rib along its back face (y 0..3,
+/// z 10..20), the rib's two top edges rounded r 0.75, shelled in open at the bottom. Walls of
+/// 1.6 and 2, thicker than half the rib, leave it solid: the rib's sides' offsets cross, so
+/// the offset of its top turns inside out (the pin's `classify_one_loop`), and its rounds'
+/// offsets collapse. The cavity is `(40 - 2t) x (20 - 2t) x (10 - t)`; the body is the box and
+/// the rib less the rounds' `(1 - pi/4) r^2` over the length.
+#[test]
+fn a_rib_thinner_than_two_walls_stays_solid() {
+    let b = op(
+        &block([0.0; 3], [40.0, 20.0, 10.0]),
+        &block([0.0, 0.0, 10.0], [40.0, 3.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let edges: Vec<_> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve, interval, ..
+            } => {
+                let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+                (p.z - 20.0).abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9
+            }
+            scx_brep::EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 2, "the rib's top edges");
+    let ask = scx_blend::BlendAsk {
+        edges,
+        size: scx_blend::Size::Radius(mm(0.75)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let b =
+        with_cx(|cx| scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx))
+            .unwrap()
+            .done
+            .body;
+    let bottom = flat_at(&b, 0.0, 1e-9);
+    let body = 40.0 * 20.0 * 10.0 + 40.0 * 3.0 * 10.0 - 2.0 * (1.0 - PI / 4.0) * 0.75 * 0.75 * 40.0;
+    for t in [1.6, 2.0] {
+        let want = body - (40.0 - 2.0 * t) * (20.0 - 2.0 * t) * (10.0 - t);
+        let s = with_cx(|cx| shell(&b, &[bottom], mm(-t), Join::Extend, cx)).unwrap();
+        assert_eq!(class(&s.body), Class::Solid, "wall {t}");
+        near(&format!("wall {t}"), vol(&s.body), want, 1e-9).unwrap();
+    }
 }
