@@ -53,6 +53,8 @@
 //!   [`CREASE_TOL`] by the Hermite remainder, or the bead is refused.
 //! - [`tear_slit`] is the cut a tear relief makes along a zone's end; [`same_circle`] whether two
 //!   circles are one hole.
+//! - [`hole_masses`] and [`flat_hole_masses`] are what a perforation field's holes take out of
+//!   the part, bent with its bends; [`cut_holes`] which holes go through the solid.
 //!
 //! [`fold`] places a development's panels and bends in space from one root per piece: each
 //! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
@@ -71,6 +73,7 @@ pub mod hermite;
 mod holes;
 mod joint;
 mod outline;
+mod perforation;
 mod refusal;
 mod relief;
 mod rigid;
@@ -104,6 +107,10 @@ pub use joint::{
     Relief, Rip, Tail, ZoneEnds,
 };
 pub use outline::{Outline, OutlineError, OutlineFault};
+pub use perforation::{
+    CutHole, FieldCut, FieldHole, HOLE_WORK, HoleBend, HoleMass, HoleRefusal, TOUCH, Tensor3,
+    cut_holes, flat_hole_masses, hole_masses,
+};
 pub use refusal::{
     JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetDefect, SheetError,
 };
