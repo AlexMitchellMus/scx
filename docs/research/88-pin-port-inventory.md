@@ -20616,3 +20616,38 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 - None removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 9 as built (2026-12-04): a vertex chamfered by a plane (PF85), the unchecked rows decided
+
+**What.**
+
+- The pin's kernel `vertex_chamfer` (#24866) with ops `vertex_chamfer::plan` and `describe` is now in `scx_blend`. At a corner of three straight edges, `corner_cuts` finds:
+  - the point at each distance along its edge;
+  - the plane through those points, facing the vertex;
+  - the corner tetrahedron's volume and the chamfer triangle's area, in closed form;
+  - a tool for the caller to cut from the body with a Boolean. Its base is twice the triangle, on the plane, and its apex lies past the vertex.
+
+  The distances go to the edge most along X, then to the one of the other two most along Y, then to the last. Ties within the pin's `AXIS_TIE` are broken by the edges' other components and their far ends, never by listing order. `vertex_corner` reads a body vertex's edges and their far ends, and `vertex_chamfers` reads and plans in one call. As in the pin, the Boolean belongs to the caller.
+- The pin's unchecked-geometry rows are marked not needed, per the 12-04 ruling: scx certifies on every make, and there is no unchecked switch. They are `blend_definition::adopt_unchecked`, `is_unchecked`, `Body::unchecked_faces` and `Body::prove_unchecked`; `body::Body::from_record_unchecked`; and `session::certifying` (with its `Restore`), `set_thread_certify` and `certifies`.
+- `prism::bridge_walls` stays not ported. It forwards to the kernel's `prism::bridge`, which belongs to the planar area.
+
+**Differences from the pin.**
+
+- *The pick.* The pin's corner carried the point the vertex was picked at, and refused a pick farther than a reach from its vertex. An scx corner names its `VertexId`. A vertex the body does not have, or a vertex point that is not finite, is `NoVertex`.
+- *The refusal.* It is the typed `VertexChamferRefusal`, and its `Display` gives the ops `describe` sentences. The pin's ops gave only the sentence.
+- *The constants.* The pin's `AXIS_TIE` (1e-9) and its flatness factor (1e-9 of the distances' product) are kept, with comments naming them.
+
+**Tests.**
+
+- In `crates/scx-blend/tests/vertex_chamfer.rs`, the pin's seven `vertex_chamfer_plan` tests on the same corners:
+  - a box corner with one distance;
+  - X, then Y, then Z;
+  - a corner that is not square;
+  - two corners on one edge;
+  - the refusals;
+  - edges an ulp apart, in any order;
+  - small unequal distances.
+- Also there: a block's corner read from the body, with a missing vertex and an overlap.
+- None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
