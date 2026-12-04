@@ -224,6 +224,18 @@ pub enum LoftRefusal {
     /// An angle or a strength on a loft that is not a plain loft through sections (rails,
     /// guides, spirals, or to a point).
     LeaveNotPlain,
+    /// A point given on a loft's section is not on it: a segment that is not there, a fraction
+    /// outside 0 to 1 or not a number, or (at an end) not on the loft's end within the model
+    /// tolerance.
+    PointOffSection {
+        /// Which section.
+        section: usize,
+    },
+    /// The loft has no derivative along or across an end section at a point of it.
+    EndNoDerivative {
+        /// Which end.
+        end: End,
+    },
     /// Two rails meet a section at one point (within the resolution).
     RailsMeet {
         /// Which section.
@@ -483,6 +495,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::LeaveFolds { .. }) => "loft_end_folds",
             Self::Refused(LoftRefusal::LeaveDegree { .. }) => "loft_end_degree",
             Self::Refused(LoftRefusal::LeaveNotPlain) => "loft_end_leave_not_plain",
+            Self::Refused(LoftRefusal::PointOffSection { .. }) => "loft_point_off_section",
+            Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
@@ -666,6 +680,14 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::LeaveNotPlain) => write!(
                 f,
                 "an angle or strength at a loft end is taken by a plain loft or sheet only"
+            ),
+            Self::Refused(LoftRefusal::PointOffSection { section }) => {
+                write!(f, "the point given is not on section {section}")
+            }
+            Self::Refused(LoftRefusal::EndNoDerivative { end }) => write!(
+                f,
+                "the loft has no derivative at the point given on the {} section",
+                end.name()
             ),
             Self::Refused(LoftRefusal::RailsMeet { section }) => {
                 write!(f, "two rails meet section {section} at one point")
