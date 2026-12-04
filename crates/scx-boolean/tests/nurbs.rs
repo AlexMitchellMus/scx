@@ -305,7 +305,7 @@ fn slits(f: &scx_brep::Face<'_>) -> usize {
 ///   becomes one wall again with the seam in its loop once each way.
 ///
 /// The pin keeps a ring of wall pieces apart, at the seam and at the plain cuts alike. The pipe
-/// cut in two bodies and united again is still refused before this (an edge on the net's face).
+/// cut in two bodies and united again is refused before this (`PF935`).
 #[test]
 fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
     let doc = Document::default();
