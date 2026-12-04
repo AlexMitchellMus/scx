@@ -4,6 +4,7 @@
 #
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
 # are most of the work, so each has a 32 vCPU Blacksmith runner; the small jobs stay on GitHub's.
+# Those two keep no cargo cache: it would hold only the dependencies, a few seconds of their builds.
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 name: ci
 on:
@@ -36,10 +37,6 @@ jobs:
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
       - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: tests
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.150
@@ -80,10 +77,6 @@ jobs:
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
       - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: difftest
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.150
