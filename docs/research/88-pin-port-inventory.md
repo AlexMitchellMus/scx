@@ -19641,3 +19641,23 @@ One new test: `a_spline_doubling_back_on_its_line_is_not_straight`. Removed: non
 **Sampled.** None. **Solidcore bugs.** None.
 
 **Left in `geom/spline_space.rs`.** `Interpolant::complete`, `embed`, `tensor_fit`, `contract` and `Monotone::with_end_factors` are still open. They extend `scx_make::patch` (`across::fit_across`, `gordon::monotone`), so they will be ported with the patch code.
+
+## io port slice 7 as built (2026-12-04): seams of bands on closed B-spline faces (PF121, `spline_axis_in`)
+
+A face on a B-spline surface closed round one parameter can come bounded by two rims and no seam edge. The pin's `seams::spline_axis_in` (`Kind::Iso`) gives it a seam along the surface's iso line. scx used to wait (`Waits::Seamless`), for two reasons. Its seam pass lifted loops only through closed-form pcurves, which a NURBS face has none of. And its seam curve was a circle through three points, which is not on a general spline.
+
+- `seam::nurbs_seam`: the seam on a NURBS surface is `NurbsSurface::iso` at the shared parameter, brought into the knots' domain by whole periods. It is exact up to the rounding of a knot insertion. It runs from one end to the other over the other parameter, reversed where it runs down, and it must stay inside that parameter's domain. The pin takes the line at the closed parameter's first knot, where the control points are the curve's. The knot insertion gives the line through any vertex, so the seam joins the loops at their own vertices, or splits a rim where the line crosses it. That is the same rule the analytic bands follow.
+- `seam::feet`: on a NURBS face, a use with no closed-form pcurve is lifted through the feet (`Surface::invert`, each started from the last) of its 16 samples. Each foot is moved by whole periods next to the one before, and the polyline through them is the use's pcurve for the seam pass only. The face's real pcurves are still written by the writer (the certified uv line, or the fitter).
+- `Assembler::foot_crossing`: where a band's seam meets the second rim between its vertices, the crossing on the polyline is refined by bisection on the feet themselves. So the split vertex and the seam's end are one point of the edge.
+- `seams` takes the build's budget and stop, which the inversions are charged to. The gaps' budget is now made before the seam pass rather than after it.
+
+Mapping:
+- `solidcore_step::assembly::seams::spline_axis_in` -> `scx_step::assemble::seam::nurbs_seam` (partial: a seam to a pole of a closed spline, the pin's pole detection over 8 samples, still waits).
+- `solidcore_step::assembly::seams::spline_axis` -> `scx_step::assemble::seam::nurbs_seam` (partial, as above).
+
+Tests added:
+- `scx-step` `tests/analytic.rs` `a_closed_spline_band_with_no_seam_edge_gets_its_iso_line_as_seam`: an elliptic tube (semi-axes 7.5 and 5, height 10) whose side is the exact rational B-spline of the elliptic cylinder, which is no quadric, so nothing recognises it. It is bounded by its two rim ellipses with no seam edge, and the top rim's vertex is either on the bottom's line or opposite it (the rim is then split). Checks: no recognition, no raise, one NURBS seam edge, two or three edges, and volume `pi a b h` (375 pi).
+
+Removed: none.
+
+**Cost.** Added work: on a face on a closed NURBS surface with no edge used twice (one the file left without a seam), each loop is now lifted through 17 inversions per use, each warm-started from the last. That is plus about 60 bisection inversions per crossing where a rim is split. Faces with a written seam (an edge used twice) return before any lifting, as before. Analytic faces are unchanged. Before this slice those faces either waited or, where their loops did not wind, were left as they were after no work. The second group now pays the 17 inversions per use and then finds no winding loop. **Sampled.** None new: the seam is the surface's exact iso curve, and the feet only place it (where a split vertex lands is a bisection on the edge's own points). **Solidcore bugs.** None.

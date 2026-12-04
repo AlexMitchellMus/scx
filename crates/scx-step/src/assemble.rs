@@ -529,8 +529,8 @@ impl<'a> Assembler<'a> {
     /// later task reads ([`BuildError::Pending`]), or records that do not finish.
     pub fn finish(mut self, cx: &mut Cx<'_>) -> Result<(Brep, Assembled)> {
         self.split_at_poles()?;
-        self.seams()?;
         let mut budget = cx.budget();
+        self.seams(&mut budget, cx.stop)?;
         self.gaps(&mut budget, cx.stop)?;
         let shells = self.shells()?;
         self.write_faces(

@@ -1336,6 +1336,106 @@ fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     assert!(b.recognized[0].deviation.mm() <= 1e-7);
 }
 
+/// An elliptic tube (semi-axes 7.5 along x and 5 along y about (1, 2), z from 0 to 10) whose
+/// side is the exact rational B-spline of that elliptic cylinder, closed round its axis, and
+/// bounded by its two rim ellipses with no seam edge (the pin's #22870 family; PF121's
+/// `spline_axis_in`): the read joins the rims along the spline's own iso line, and the solid is
+/// `pi a b h`. The top rim's vertex is on the bottom's line, or opposite it, when the top rim is
+/// split where the seam meets it.
+#[test]
+fn a_closed_spline_band_with_no_seam_edge_gets_its_iso_line_as_seam() {
+    let (a, bb, h) = (7.5, 5.0, 10.0);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(bb), Sense::Forward).unwrap());
+    let turn = round.domain().u.period().unwrap();
+    let n = round
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, h).unwrap())
+        .unwrap();
+    for top_opposite in [false, true] {
+        let mut w = W::default();
+        let (rows, cols) = (n.points().nrows(), n.points().ncols());
+        let mut rows_of_points = Vec::new();
+        let mut rows_of_weights = Vec::new();
+        for i in 0..rows {
+            let mut pts = Vec::new();
+            let mut ws = Vec::new();
+            for j in 0..cols {
+                let mut p = n.points().points()[i * cols + j];
+                p[0] = 1.0 + (p[0] - 1.0) * a / bb;
+                pts.push(format!("#{}", w.pt(p)));
+                ws.push(real(n.weights().unwrap().points()[i * cols + j]));
+            }
+            rows_of_points.push(format!("({})", pts.join(",")));
+            rows_of_weights.push(format!("({})", ws.join(",")));
+        }
+        let knots = |ax: ParamAxis| {
+            let kv = n.knot_vector(ax);
+            let (k, m): (Vec<f64>, Vec<usize>) = kv.breakpoints().unzip();
+            let k: Vec<_> = k.into_iter().map(real).collect();
+            let m: Vec<_> = m.iter().map(usize::to_string).collect();
+            (kv.degree(), m.join(","), k.join(","))
+        };
+        let (ud, um, uk) = knots(ParamAxis::U);
+        let (vd, vm, vk) = knots(ParamAxis::V);
+        let surface = w.add(format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE({ud},{vd},({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+             B_SPLINE_SURFACE_WITH_KNOTS(({um}),({vm}),({uk}),({vk}),.UNSPECIFIED.)\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+            rows_of_points.join(","),
+            rows_of_weights.join(",")
+        ));
+        let rim = |w: &mut W, z: f64, x: f64| {
+            let v = w.vertex([1.0 + a * x, 2.0, z]);
+            let ax = w.axis([1.0, 2.0, z], [0.0, 0.0, 1.0], [x, 0.0, 0.0]);
+            let e = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(bb)));
+            w.add(format!("EDGE_CURVE('',#{v},#{v},#{e},.T.)"))
+        };
+        let eb = rim(&mut w, 0.0, 1.0);
+        let et = rim(&mut w, h, if top_opposite { -1.0 } else { 1.0 });
+        let (ob, ot) = (w.oe(eb, true), w.oe(et, false));
+        let bounds = [w.bound(&[ob], true, true), w.bound(&[ot], false, true)];
+        let wall = w.face(&bounds, surface, true);
+        let ob = w.oe(eb, false);
+        let bottom_bound = w.bound(&[ob], true, true);
+        let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let bottom = w.face(&[bottom_bound], bottom_plane, false);
+        let ot = w.oe(et, true);
+        let top_bound = w.bound(&[ot], true, true);
+        let top_plane = w.plane([1.0, 2.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let top = w.face(&[top_bound], top_plane, true);
+        let shell = closed_shell(&mut w, &[bottom, wall, top]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        assert!(s.recognized.is_empty(), "{:?}", s.recognized);
+        assert!(s.raised.is_empty(), "{:?}", s.raised);
+        assert_eq!(s.faces.len(), 3);
+        // The rims, plus the top's second piece where it is split.
+        let pieces = if top_opposite { 3 } else { 2 };
+        assert_eq!(s.edges.len(), pieces, "{top_opposite}");
+        // The seam is the spline's iso line, the one NURBS curve.
+        let seams: Vec<_> = s
+            .body
+            .edges()
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(_),
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(seams.len(), 1, "{top_opposite}");
+        near(vol(&s), PI * a * bb * h);
+    }
+}
+
 /// SP5 (74 §67): the cylinder of `cylinder` (radius 5 about (1, 2), 0 to 10 high) with each
 /// circle written as the rational quadratic B-spline of the circle (nine points, closed,
 /// from the seam's corner counter-clockwise): each circle edge is its written spline, whole
