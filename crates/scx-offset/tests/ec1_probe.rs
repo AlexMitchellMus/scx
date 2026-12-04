@@ -300,6 +300,24 @@ fn equal_bore_cross(offset: f64) -> Result<Brep, String> {
     run(&bore, &cyl_on(&f, 3.0, 22.0), BooleanOp::Subtract)
 }
 
+/// The volume two bores of radius 3 at right angles share, their axes `d` apart: the slice at
+/// `y` is a rectangle of sides `2 sqrt(9 - y^2)` and `2 sqrt(9 - (y - d)^2)`, over
+/// `y = m - h cos t` between `d - 3` and `3`, by Simpson's rule.
+fn crossed_bores(d: f64) -> f64 {
+    let (m, h) = (0.5 * d, 3.0 - 0.5 * d);
+    let f = |t: f64| {
+        let y = m - h * t.cos();
+        let p = (9.0 - y * y).max(0.0) * (9.0 - (y - d) * (y - d)).max(0.0);
+        4.0 * p.sqrt() * h * t.sin()
+    };
+    let n = 65536;
+    let dt = PI / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|k| if k % 2 == 1 { 4.0 } else { 2.0 } * f(dt * f64::from(k)))
+        .sum();
+    (f(0.0) + f(PI) + inner) * dt / 3.0
+}
+
 /// A bore crossed by an equal-radius cylinder whose axis misses the bore's by 1e-5: the Steinmetz
 /// solid of the two bores, to within the miss. At the tolerance itself the axes are no longer
 /// snapped to meet (the snap must now clear the tolerance by the rounding), and the general
@@ -308,9 +326,10 @@ fn equal_bore_cross(offset: f64) -> Result<Brep, String> {
 fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_refused_by_name() {
     let want = 8000.0 - 2.0 * PI * 9.0 * 20.0 + 16.0 * 27.0 / 3.0;
     refused(&equal_bore_cross(1e-5), "Unresolved");
-    // At 1e-3 a section piece's chart band on a bore spans half a period or more: the pcurve
-    // fitter's limit, a typed refusal (`BO40a`), no longer `Defect(Loops)`.
-    refused(&equal_bore_cross(1e-3), "Unsupported(Pcurve");
+    // At 1e-3 a section piece's angle on a bore swings by half a turn or more and back; its
+    // pcurve is fitted on one copy of the angle, and the crossing builds.
+    let apart = 8000.0 - 2.0 * PI * 9.0 * 20.0 + crossed_bores(1e-3);
+    truth(&equal_bore_cross(1e-3), apart, 1e-9);
     // exactly crossing, and a miss far inside the tolerance, both build
     truth(&equal_bore_cross(0.0), want, 1e-9);
     truth(&equal_bore_cross(1e-7), want, 1e-9);

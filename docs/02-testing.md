@@ -340,6 +340,43 @@ so a misspelt setting cannot quietly run the full sweep or nothing.
   pairs of a family show (cone against sphere, say, where the family also holds cyl against sphere)
   is for CI to find. All 17 laws and every family each law has are present.
 
+### 8.7 One test program per big crate (TB1, 12-04)
+
+A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
+(`autotests = false` and one `[[test]]` in its `Cargo.toml`). Each file of `tests/` is a module of
+it, so an edit to the crate's library relinks one test executable and not one per file (research 82
+section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx-boolean`, `scx-surface`, `scx-bodyq`, `scx-offset`, `scx-planar`, `scx-local`, `scx-check`, `scx-mass`, `scx-brep`, `scx-sketch`.
+
+- **Run one file's tests:** `cargo nextest run -p scx-blend law::` (the module name is the file's
+  stem, a prefix of the test name), or one test, `cargo nextest run -p scx-blend law::some_test`.
+  `cargo test -p scx-blend --test all law::` does the same under cargo. Filters on a test name
+  gain the module prefix; `binary(algebra)` is now `test(/^algebra::/)`.
+- **Add a test file:** create `tests/<name>.rs` and run `cargo xtask test-list` (it rewrites the
+  sorted `mod <name>;` list in `tests/all.rs`, or add the line by hand). A file `all.rs` does not
+  list is never compiled or run, so `cargo xtask lint` fails on it, and on a listed file that is
+  gone.
+- **Each test still runs in its own process** under nextest, so statics, environment variables and
+  working directory are per test; under `cargo test` the tests of the whole crate share one process
+  (and one thread pool).
+- **Measured (TB1, 12-04; CPU s user+sys, mean of two real edits, incremental on, no sccache):**
+
+  | Edit, then `cargo test -p X --tests --no-run` | before | after |
+  |---|---|---|
+  | one library file: scx-blend / scx-make / scx-boolean | 10.8 / 8.2 / 6.6 | 2.6 / 2.0 / 1.75 |
+  | one test file: scx-blend / scx-make / scx-boolean | 0.6 / 0.65 / 0.7 | 2.4 / 3.0 / 1.8 |
+
+  Test executables: 78, 66 and 53 files of 11.5, 6.8 and 5.4 GB become one file each of 183, 146
+  and 122 MB.
+- **Editing one test file costs more than before**, as the whole test program is one crate: for
+  `scx-blend` 0.6 to 2.4 CPU s, `scx-make` 0.65 to 3.0, `scx-boolean` 0.7 to 1.8. (A first
+  measurement of `scx-make` read 30 CPU s; three repeats on main read 3.0 and it was not
+  reproduced.) The smaller crates converted since (TB2) gain 1 to 2 s on a library edit and cost
+  under 1 s more on a test edit.
+- A file's inner attributes (`#![allow(...)]`) apply to its module; a directory `tests/x/main.rs`
+  is listed with `#[path = "x/main.rs"]`. A helper shared by several files is a directory
+  `tests/x/mod.rs`: `all.rs` declares it once (`mod x;`, written by `test-list`) and the files that
+  use it say `use crate::x;`, as a `mod x;` in each file would load it again under that file.
+
 ### 8.8 Debug info off, opt-level kept (TB4, 12-04)
 
 `[profile.dev]` (which the test profile inherits) is `opt-level = 2` and `debug = 0`. Four profiles
@@ -383,42 +420,31 @@ have alone). The six builds became three; each remaining build is one feature ch
 testkit feature other than these) keeps its crate in a build of its own: `build_key` in `xtask` and
 its unit test hold this.
 
-### 8.7 One test program per big crate (TB1, 12-04)
+### 8.10 The build directory kept between CI runs (TB5, 12-04)
 
-A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
-(`autotests = false` and one `[[test]]` in its `Cargo.toml`). Each file of `tests/` is a module of
-it, so an edit to the crate's library relinks one test executable and not one per file (research 82
-section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx-boolean`, `scx-surface`, `scx-bodyq`, `scx-offset`, `scx-planar`, `scx-local`, `scx-check`, `scx-mass`, `scx-brep`, `scx-sketch`.
+The `tests` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
+from the last committed snapshot) instead of building every scx crate from nothing. Only a push to
+main commits the disk; a branch or pull request mounts a clone and never writes back, so nothing a
+branch builds can reach main's disk. A fork that sets `CI_RUNNER` has no disk and builds clean, as
+before. The key holds the repository, the job, a hash of `rust-toolchain.toml` and one of the
+`[profile]` tables of `Cargo.toml`, so another toolchain or profile starts a clean disk.
 
-- **Run one file's tests:** `cargo nextest run -p scx-blend law::` (the module name is the file's
-  stem, a prefix of the test name), or one test, `cargo nextest run -p scx-blend law::some_test`.
-  `cargo test -p scx-blend --test all law::` does the same under cargo. Filters on a test name
-  gain the module prefix; `binary(algebra)` is now `test(/^algebra::/)`.
-- **Add a test file:** create `tests/<name>.rs` and run `cargo xtask test-list` (it rewrites the
-  sorted `mod <name>;` list in `tests/all.rs`, or add the line by hand). A file `all.rs` does not
-  list is never compiled or run, so `cargo xtask lint` fails on it, and on a listed file that is
-  gone.
-- **Each test still runs in its own process** under nextest, so statics, environment variables and
-  working directory are per test; under `cargo test` the tests of the whole crate share one process
-  (and one thread pool).
-- **Measured (TB1, 12-04; CPU s user+sys, mean of two real edits, incremental on, no sccache):**
+`cargo xtask warm-target prepare --target target [--writer]` runs before the build. A fresh checkout
+gives every file the checkout's time, and cargo would rebuild every workspace crate whatever the disk
+holds; `prepare` keeps `git ls-files -s` of the tree the disk was built from in `target/.warm-index`,
+sets every tracked file and directory to an old time, and sets every file whose blob differs from
+that tree (or that it lacks) to now. Cargo then rebuilds exactly the crates whose files changed,
+and what depends on them: a source, an `include_str!` data file and a build script's input alike
+(cargo's own file lists tie each file to its crate). A deleted or renamed file marks its directory.
+The writer (main) records the tree at once and lists the files it marked in `.warm-pending`;
+`cargo xtask warm-target seal` clears the list once the build and tests passed, so a failed main run
+leaves its files marked for the next. A missing or unreadable index, another toolchain (`rustc -vV`,
+`cargo --version`) or profile variable, or a disk over 85% full empties it for a clean build: never a
+failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
+`include_str!` file, build script input, deleted test file, other toolchain, damaged index).
 
-  | Edit, then `cargo test -p X --tests --no-run` | before | after |
-  |---|---|---|
-  | one library file: scx-blend / scx-make / scx-boolean | 10.8 / 8.2 / 6.6 | 2.6 / 2.0 / 1.75 |
-  | one test file: scx-blend / scx-make / scx-boolean | 0.6 / 0.65 / 0.7 | 2.4 / 3.0 / 1.8 |
-
-  Test executables: 78, 66 and 53 files of 11.5, 6.8 and 5.4 GB become one file each of 183, 146
-  and 122 MB.
-- **Editing one test file costs more than before**, as the whole test program is one crate: for
-  `scx-blend` 0.6 to 2.4 CPU s, `scx-make` 0.65 to 3.0, `scx-boolean` 0.7 to 1.8. (A first
-  measurement of `scx-make` read 30 CPU s; three repeats on main read 3.0 and it was not
-  reproduced.) The smaller crates converted since (TB2) gain 1 to 2 s on a library edit and cost
-  under 1 s more on a test edit.
-- A file's inner attributes (`#![allow(...)]`) apply to its module; a directory `tests/x/main.rs`
-  is listed with `#[path = "x/main.rs"]`. A helper shared by several files is a directory
-  `tests/x/mod.rs`: `all.rs` declares it once (`mod x;`, written by `test-list`) and the files that
-  use it say `use crate::x;`, as a `mod x;` in each file would load it again under that file.
+To force a clean run, set the repository variable `WARM_SALT` to a new value: it is part of the key,
+so the next run on any branch finds no disk (and main commits a new one).
 
 ### 8.1 Benchmarks (`scx-bench`)
 

@@ -7,9 +7,9 @@
 // Upstream record (verbatim from the last): Upstream: none (not in SMLib). SolidCraft's open
 // Surface Loft sections, moved into the kernel so no application builds it.
 // Changes: the sheet is the solid loft's skin and is cut into faces by the solid loft's writer
-// ([`Grid`]), which makes flat walls planes. Closed sections on parallel planes in order are
-// skinned at their heights, as the solid's are, not at their chord lengths; the sheet's walls
-// are then the solid's. An open section's piece is halved by length, not by its parameter.
+// ([`Grid`]), which makes flat walls planes. Closed plane sections are skinned at the
+// parameters the solid's are (`slab`; the pin's sheet is always at chord lengths), so the
+// sheet's walls are the solid's. An open section's piece is halved by length, not by its parameter.
 // Sections that meet inside the sheet, or whose flat walls cross themselves, are refused (the
 // pin writes a sheet that touches itself). Errors are typed.
 
@@ -33,17 +33,17 @@ use scx_brep::FaceId;
 use scx_brep::op::Cx;
 
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::Param;
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
-use scx_nurbs_surface::fit::{Edge, grid_parameters};
+use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::build::{LoftCertificate, MAX_DEGREE, PARALLEL, heights};
+use super::build::{LoftCertificate, MAX_DEGREE};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Grid, Points, mean, one_point};
 use super::nurbs;
 use super::section::{Piece, Placed, Section, faces_back, pieces_in};
+use super::slab::{SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
@@ -54,6 +54,8 @@ use crate::{Made, PatchSide};
 /// The most curves the sections of a lofted sheet may have in all.
 pub const MAX_SECTION_CURVES: usize = 16_384;
 
+/// How far (as a sine) two closed sections' normals may be apart for their planes to be parallel.
+const PARALLEL: f64 = 1e-12;
 /// Points read in each knot span of a closed section for its area and its middle.
 const SPAN_SAMPLES: usize = 8;
 /// How far (relative) two sections' weights may differ and be one: how they change round two
@@ -530,23 +532,19 @@ fn sheet(
             }));
         }
     }
-    let v = match planes(rows, round).and_then(|p| heights(&p)) {
-        Some(v) => v,
-        None => {
-            grid_parameters(&net, Param::ChordLength)
-                .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-                .0
-        }
-    };
     let open = Skin::Open {
         start: Edge::Point,
         end: Edge::Point,
     };
     cx.stop.check()?;
     let degree = degree.min(rows.len() - 1);
+    let planes = planes(rows, round);
+    let (_, made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
+        Ok(skin(&wires, v, degree, &open)?)
+    })?;
     let Skinned {
         surface, through, ..
-    } = skin(&wires, &v, degree, &open).map_err(LoftError::from)?;
+    } = made;
     let points = points(&surface, [round, across], zone);
     met_inside(&surface, rows, zone)?;
     let domain = surface.domain();
@@ -641,11 +639,10 @@ fn sources(rows: &[Row], u: &[f64]) -> Vec<SectionCurve> {
     out
 }
 
-/// The closed sections' planes, with the normals on the side of the last section, for
-/// [`heights`]; none unless every section is closed and in a plane, or a point.
-fn planes(rows: &[Row], round: bool) -> Option<Vec<(Point3, Option<Vec3>)>> {
-    let all: Vec<(Point3, Option<Vec3>)> = rows
-        .iter()
+/// The closed sections' planes for [`skinned`]; none unless every section is closed and in a
+/// plane, or a point.
+fn planes(rows: &[Row], round: bool) -> Option<Vec<SectionPlane>> {
+    rows.iter()
         .map(|r| {
             if let Some((p, n)) = r.plane {
                 return Some((p, Some(n)));
@@ -654,15 +651,7 @@ fn planes(rows: &[Row], round: bool) -> Option<Vec<(Point3, Option<Vec3>)>> {
             let first = *at.first()?;
             (round && at.iter().all(|&p| p == first)).then_some((first, None))
         })
-        .collect::<Option<_>>()?;
-    let (&(first, _), &(last, _)) = (all.first()?, all.last()?);
-    let n = all.iter().find_map(|&(_, n)| n)?;
-    let sign = if n.dot(last - first) < 0.0 { -1.0 } else { 1.0 };
-    Some(
-        all.into_iter()
-            .map(|(p, n)| (p, n.map(|n| n * sign)))
-            .collect(),
-    )
+        .collect()
 }
 
 /// Refuses closed sections whose weights change round them by unlike factors: the skin's first

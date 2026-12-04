@@ -30,7 +30,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::TraceError;
-use crate::chain::{Chain, Measured, curve_of};
+use crate::chain::{Chain, Measured, accuracy, curve_of};
 use crate::size::Size;
 
 /// The most pieces [`widest_wedge`] splits an edge into. A piece's enclosure narrows in
@@ -77,7 +77,7 @@ pub(crate) fn unfold(
     let tolerance = links
         .iter()
         .filter_map(|l| body.edge(l.edge()))
-        .map(|e| e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone)))
+        .map(|e| accuracy(body, e))
         .fold(zone, f64::max);
     let margin = FOLD_MARGIN * tolerance;
     let ring = chain.is_closed() && links.len() == 1;
