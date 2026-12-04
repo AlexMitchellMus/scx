@@ -26,7 +26,8 @@
 //! | `loft_blend::section_frames` | [`scx_make::section_frames`] (duplicate) |
 //! | `boundary_network::boundary_surface` | [`boundary_surface`]: Coons (two curves each way) and Gordon (more), G0; a loft through curves in one direction is `scx_make::loft_curves`, its first and last curve held G1 or G2 against an edge's face `scx_make::loft_curves_across` (row `PT37c`, Sampled [`Owed::BoundaryContinuity`](scx_num::cert::Owed::BoundaryContinuity)); an edge chain is `scx_make::chain_side`; a network's first and last curve of one direction held G1 or G2 `scx_make::gordon_across` (row `PT37d`, the cross curves kept exact; held curves both ways [`BridgeUnsupported::EdgeContinuity`] as in the pin) |
 //! | `boundary_network::boundary_join` | [`boundary_join`] |
-//! | `boundary_network::{SketchChain, Polyline, EdgeChain, EdgeFaces, resample, cuts_on, face_of, input_gap}` | not ported: [`CurveSource`] takes curves as [`scx_make::PatchSide`], points as [`CurveSource::Points`] (a cubic through them) and the patch's own certificate replaces `input_gap` |
+//! | `boundary_network::{SketchChain, EdgeChain, EdgeFaces, cuts_on, face_of, input_gap}` | not ported: [`CurveSource`] takes curves as [`scx_make::PatchSide`] and the patch's own certificate replaces `input_gap` |
+//! | `nurbs::network::sources::Polyline::new`, `resample` | `side_of` on [`CurveSource::Points`] (a cubic through them by chord length, repeated points dropped, past [`MAX_WIRE_POINTS`] resampled) and `resample` whole |
 //!
 //! Every surface is the core's, certified to its stations ([`Bridged::through`]); only a loft
 //! held against a face owes a proof ([`Owed::BoundaryContinuity`](scx_num::cert::Owed::BoundaryContinuity), its continuity is the
@@ -117,7 +118,7 @@ pub enum BridgeError {
         /// The v curves.
         vs: usize,
     },
-    /// A curve's points are not 2 to 10000 finite points.
+    /// A curve's points are not finite, or fewer than two distinct ones.
     Points {
         /// The curve.
         curve: usize,
@@ -244,7 +245,9 @@ impl fmt::Display for BridgeError {
                 f,
                 "a boundary surface takes 2 and 2 or at least 2 curves each way, not {us} and {vs}"
             ),
-            Self::Points { .. } => f.write_str("a curve's points are not 2 to 10000 finite points"),
+            Self::Points { .. } => {
+                f.write_str("a curve's points are not finite or are fewer than two distinct points")
+            }
             Self::NoSharedEdge => f.write_str("the two surfaces share no edge"),
             Self::NoFace { .. } => f.write_str(
                 "a curve held for continuity is not an edge or an edge chain: it has no face",
@@ -781,11 +784,61 @@ pub struct BoundaryCurve {
     pub order: EndOrder,
 }
 
+/// Most points a curve through points follows; a longer list is resampled (the pin's
+/// `sources::MAX_WIRE_POINTS`).
+pub const MAX_WIRE_POINTS: usize = 400;
+
+/// At most `max` points evenly along the polyline `pts` by arc length, its ends kept (the
+/// pin's `sources::resample`).
+fn resample(pts: &[Point3], max: usize) -> Vec<Point3> {
+    if pts.len() <= max || max < 2 {
+        return pts.to_vec();
+    }
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0);
+    let mut total = 0.0;
+    for w in pts.windows(2) {
+        if let [a, b] = w {
+            total += a.distance(*b);
+            cum.push(total);
+        }
+    }
+    (0..max)
+        .filter_map(|i| {
+            let at = total * i as f64 / (max - 1) as f64;
+            let j = cum
+                .partition_point(|c| *c <= at)
+                .saturating_sub(1)
+                .min(pts.len().saturating_sub(2));
+            let (c0, c1) = (*cum.get(j)?, *cum.get(j + 1)?);
+            let w = if c1 > c0 {
+                ((at - c0) / (c1 - c0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (p, q) = (*pts.get(j)?, *pts.get(j + 1)?);
+            Some(p + (q - p) * w)
+        })
+        .collect()
+}
+
 fn side_of(k: usize, c: &BoundaryCurve, doc: Document) -> Result<PatchSide, BridgeError> {
     match &c.source {
         CurveSource::Side(s) => Ok(s.clone()),
         CurveSource::Points(pts) => {
-            if !(2..=10_000).contains(&pts.len()) || !pts.iter().all(|p| point_ok(*p)) {
+            // The pin's `Polyline::new`: points within 1e-9 of the one before dropped (the
+            // pin's constant), a long list resampled to `MAX_WIRE_POINTS`.
+            if !pts.iter().all(|p| point_ok(*p)) {
+                return Err(BridgeError::Points { curve: k });
+            }
+            let mut clean: Vec<Point3> = Vec::with_capacity(pts.len());
+            for &p in pts {
+                if clean.last().is_none_or(|q| q.distance(p) > 1e-9) {
+                    clean.push(p);
+                }
+            }
+            let pts = resample(&clean, MAX_WIRE_POINTS);
+            if pts.len() < 2 {
                 return Err(BridgeError::Points { curve: k });
             }
             let data: Vec<[f64; 3]> = pts.iter().map(|p| [p.x, p.y, p.z]).collect();

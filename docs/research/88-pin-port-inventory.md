@@ -20560,3 +20560,34 @@ Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the f
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** One site: `Source::fit` (`GuidedFit`, wire 110). The fit is accepted once its two-way distance, read at stations (`Source::measure`, the pin's method), is within tolerance. Owed: that distance enclosed over the whole trim. `singular_corner` is a flag that the docs say certifies nothing, and the regularity proof's candidate directions are only proposed; outward Bernstein bounds decide. **Solidcore bugs.** None.
+
+## nurbs port slice 1 as built (12-04): the held fit refined where it misses, points followed as the pin
+
+Area `nurbs` (brief area-port-1204), first slice. The pin's curve network (`nurbs::network`) fits every curve and every cross-boundary field in one common cubic space per direction, refined where a fit misses (#24605), checked at the quarter points and the midpoint of each span (#24831). scx keeps every curve exact (`scx_make::patch::gordon`, `across`), so the only fits are the derivatives across a held curve (`across::fit_across`). Before this slice that fit doubled every span until every quarter point was within `1e-4` of the derivative's largest size. It now follows the pin's refinement:
+- the start mesh is the old one (`ceil(8 / intervals)` equal parts of each base interval), bit for bit, so a held fit that met its tolerance there is built as before;
+- each round checks every span at 1/4, 1/2 and 3/4 and splits only the spans that miss; the mesh is then graded so neighbours differ by at most a factor two (`Mesh::grade`), except across the start mesh's intervals and across a joint where a derivative jumps;
+- the joints are the held curve's knots of multiplicity at least its degree (where a chain's edges meet, or a corner); a joint is a corner where the one-sided linear extrapolations differ by more than the tolerance (`breaks_at`, the pin's field branch);
+- at the last level of equal spans or past it a miss only at the midpoint is split; a quarter-point miss beside a corner refuses; a coarser neighbour is split with the miss and it is judged later; a judged miss refuses where half its polyline is shorter than `tol / (2 KINK_QUARTER sin(TANGENT_TOL / 2))` or its half width is below `2e-12`; past 512 spans refuses. Every refusal is `PatchUnsupported::AcrossFit { curve }`.
+
+Not carried, with reasons: the pin's lean rule and `LeansOffFace` belong to a fitted curve (none here); the G2 end floor (`G2_END_FLOOR`) belongs to an end with given derivatives, which the held fits never have until conditions on both families land (then `Mesh::grade` takes the floor flag).
+
+`CurveSource::Points` now follows the pin's `sources::Polyline::new`: points within 1e-9 of the one before are dropped, more than `MAX_WIRE_POINTS` (400) are resampled evenly by arc length (`resample`), and the 10000-point cap is gone (the pin has none). A list that leaves fewer than two points is `BridgeError::Points`.
+
+**Mapping.**
+- `nurbs::network::Mesh::{parts, interval, at, breaks, width, split}` -> `scx_make::patch::across::Mesh::<same>` (whole)
+- `nurbs::network::Mesh::grade` -> `across::Mesh::grade` (partial: the G2 end floor, see above)
+- `nurbs::network::breaks_at` -> `across::breaks_at` (whole for fields; the curve-tangent branch not needed: curves are exact)
+- `nurbs::network::breaks_at_joint` -> `across::breaks_at_joint` (whole)
+- `nurbs::network::not_fitted`, `named` -> replaced by `PatchUnsupported::AcrossFit`
+- `nurbs::network::fit_direction` -> `across::fit_across` (partial: end derivatives, the G2 end floor)
+- `nurbs::network::dist_to_segment` -> replaced by `gordon::crossings` (interval subdivision) and `FaceAlong::frame`'s samples
+- `nurbs::network::Piece::{new, param}` -> replaced by `scx_make::patch::unit` (curves on their own parameter, no arc-length table)
+- `nurbs::network::Track::joint_params` -> replaced by `across::joints_of`
+- `nurbs::network::{joint_breaks, sorted_breaks}` -> replaced by `across::network_holds`'s base
+- `nurbs::network::sources::Polyline::new` -> `scx_surfacing::bridge::side_of` (whole); `<Polyline as NetCurve>::point` replaced by the `PatchSide`; `sources::resample` -> `bridge::resample` (whole)
+
+**Tests.** New: `across::mesh_tests` (5: the unrefined mesh is the equal cuts bit for bit, a split keeps every break, grading leaves neighbours within a factor two, grading crosses neither a corner nor the start mesh's intervals, a field breaks where it jumps and not where it turns smoothly), and `bridge::a_held_fit_is_refined_only_where_it_misses` (a loft from a sheet's edge to a line with a narrow bump: spans split near the bump, the last quarter keeps the start eighths, fewer spans than equal spans at the finest width, the sheet's normal held along the whole edge). The pin PRs' tests (`curves_that_turn_tightly_near_their_ends_are_lofted`, `a_tight_smooth_turn_is_split_past_the_last_equal_level`, `fillets_between_lines_are_lofted`, `a_corner_beside_a_short_piece_is_refused`, `the_start_mesh_is_not_graded_between_its_intervals`, `a_lean_is_named_only_where_it_accounts_for_the_misfit`, `a_corner_that_misses_only_at_a_midpoint_is_split`) fit curves by arc length; scx keeps the curves exact, so they are not portable as such; the start-mesh grading one is covered by `grading_crosses_neither_a_corner_nor_the_start_mesh`. Removed: none.
+
+**Cost** (instructions:u, one pinned core, best of 3, whole test; main 8bff8c22 vs branch): loft held G1 7.410M -> 7.469M (+0.8%), loft held G2 9.161M -> 9.240M (+0.9%), network held G1 24.498M -> 24.627M (+0.5%), network held G2 10.737M -> 10.786M (+0.5%), the bump loft 24.88M -> 12.71M (-49%); refused: held loft refusals 1.320M -> 1.322M (+0.2%), held network refusals 4.623M -> 4.656M (+0.7%: the midpoint sample of the fit before a later refusal). No corpus case reaches the held fits. The pin's op is not measured: these are unit networks with no pin record.
+
+**Sampled.** None new: the held fits stay under `Owed::BoundaryContinuity`. **Solidcore bugs:** none.
