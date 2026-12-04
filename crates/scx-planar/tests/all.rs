@@ -25,6 +25,7 @@ mod pin_ports;
 mod placement;
 mod point_identity;
 mod polyline;
+mod profile_extent;
 mod profiles;
 mod recognition;
 mod region_boolean;
