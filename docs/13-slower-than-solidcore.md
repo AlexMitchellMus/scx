@@ -824,3 +824,19 @@ one core; solidcore's on its body of the same shape (research 88, "PF962 as buil
 
 - Where the time goes: not profiled. Main refused the call after 330.3M at 1.0.
 - Tried: nothing.
+
+Found on 2026-12-04 (PF693, the step). **A refused call that now goes further before it is refused.** Whole case,
+user instructions (case-cost), 2c0cccc8a against main 569a02bad. Refused before and after. Two face pairs that meet
+only at a corner are now answered as a touch (`Owed::BoundaryCurve`), so the Boolean goes on to pairs main never
+reached. Follow-up: PF986.
+
+| Case | Before | After | Ratio |
+|---|---|---|---|
+| `3604-cut-with-g2-swept-tool-along-projected-edge` | 19.0G | 180.0G | 9.47 |
+
+- Where the time goes, timed per face pair with the step's two answers in: main refuses at the 11th pair. On the
+  branch the step answers it and the 14th (64 ms each); the 15th pair, which main never reaches, takes 12.8 s in the
+  certified search (`loops::Survey::plans`, its critical-point roots, `gap::pcurve_edge_gap`) and is answered; the
+  17th is refused, then the step spends 0.98 s finding no answer for it.
+- Ideas left: find why the 15th pair's critical-point survey costs 12.8 s; and make the step give up at once on a
+  pair where no side of one patch runs along the other, before its search of the rest.

@@ -17041,6 +17041,87 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 
 **Sampled.** None. **Solidcore bugs.** None new.
 
+## PF693 as built, the step (2026-12-04): two NURBS patches one of whose sides lies along the other
+
+This is the pin's boundary-curve step for a face pair the certified intersection refuses. The two 1140 rows need it and are not built by it alone: see "Open".
+
+**What 1140 showed.** An instrumented pin ran both cases. Its plane test (`do_boundary_plane_test`) answers `Unknown` on all 24 and 28 of its calls, so it answers none of these pairs. The boundary-curve step ends each pair of nets with exactly one curve and no start point: 4 coincident and 4 touching in `sweeps/1140`, 2 coincident, 2 tangent and 4 touching in `booleans/1140`, each within 1.5e-13.
+
+**Built** (`scx-ssi`, `general/`).
+
+- `rims.rs`: the stretches of the sides of each patch that lie along the other, and the single points where a side meets it. From the pin's `find_boundary_start_points_under`, `add_boundary_curve` and `compute_curve_type`.
+- `rim_point.rs`: whether a point is only a touch or the start of a curve. From `classify_boundary_point`.
+- `rim_curves.rs`: the answer. The search of the rest is the survey that was there, over the parts of its pairs away from what is found (`Candidates::leave_found`), not a second search.
+- `general::intersect_sampled` gives that answer with `Owed::BoundaryCurve` where `general::intersect` refuses. `intersect` keeps its meaning: a proof or a refusal. One private body is behind both.
+
+**Where it differs from the pin.**
+
+- *The order.* The pin asks the boundary first and for every pair. Here the step runs only after the certified path has refused, and never after the budget or the stop. An answered pair has a proof already, and keeps its bits and its cost. Inside the step the pin's order holds: a coincident stretch ends the search unless a start is left, and after a tangent stretch or a touch the rest is searched.
+- *No answer.* The step gives none, and the refusal stands, when a side could not be decided, when there is neither a stretch nor a touch, when a start is on no curve found, when a marched curve runs along a stretch, and when the search of the rest refuses. The pin goes on from the starts it has.
+- *The tolerance* is the resolution's zone. The pin's is its trace's approximation tolerance, 5e-6 on 1140, so a side the pin takes may have no stretch here.
+
+**The conditions, with their limits.** `EFF_ZERO` is 1e-12 and `EFF_ZERO_SQRT` 1e-6.
+
+| The pin's condition | Limit | Here |
+|---|---|---|
+| the sides' order: min u, min v, max u, max v, the first surface's first | | the same |
+| a degenerate side is left out | `EFF_ZERO` | the same |
+| a side whose box is clear of the intersection's box is left out | the tolerance | clear of the other patch's box |
+| a single value at a pole of either surface is left out | the tolerance | the same |
+| a range is a stretch when it is longer than a part of the side | 1/100 | the same (`is_long`) |
+| the distances at its two ends, each at least `EFF_ZERO`, have a ratio | 0.01 to 100 | the same (`is_even`) |
+| its middle is on no curve found already | the tolerance | the same |
+| a shorter range is a point at the nearer end, unless the start is on the other patch's side | `EFF_ZERO` | the same |
+| that point is refined over the range grown by a part of the side | `EFF_ZERO_SQRT` | by nearest points, kept while nearer |
+| the stretch is dropped on both surfaces, each drop within the tolerance | the tolerance | the same, the distance computed over the whole stretch |
+| the kind is read at the middle, then at 14 other places | curvatures and normals to 1e-4 | the same (`kind`) |
+| the deviation recorded is the larger of the two drops | | each surface's own, with nothing added |
+| starts on a stretch are removed | the tolerance | the same |
+| a start on the other patch's side too is taken last (edge crossings) | 100 `EFF_ZERO` | no order: every start must be on a curve found |
+
+**The kinds of point.**
+
+- Where the normals differ, the gap walk is the pin's: steps of 1, 5, 25 and so on from 50 times the tolerance. A side counts as tangent within `deg2rad(2.0)` read as degrees, so (2 pi / 180) degrees, 6.09e-4 rad.
+- Where they are parallel, the relative second form decides, where the pin compares two Dupin conics. Definite is a touch. Of rank one is a curve along its null direction, and a touch only where both small steps leave a patch. Anything else is a start.
+- A side that is a closed patch's seam is never read as a touch. The pin's `beside_seam` branch is not ported: the point stays a start.
+- A touching point of the curve/surface search is any point of its range within the tolerance. It is moved by Newton to where the side is really tangent before it is read. The pin's own solver ends there.
+
+**Flat enough.** The pin leaves out a pair of cache leaves near a curve already found. Here a pair is cut until both pieces are as flat as such a leaf: their width across at most 1/40 of their size and their corners' normals within 20 degrees of the middle's, or 1/15 and 40 degrees where both degrees are at most 2. The width is the certified enclosure's, so a piece may be cut once more than the pin's. The pin's smallest ratio of sides (0.001) isn't used.
+
+**Who calls which.** Only the Boolean's face/face stage (`face_face_sampled`, called by `boolean.rs`) takes a sampled answer. It records the `Owed` on an edge of the pair even when the pair leaves no section: a sampled "nothing" is seen in `sampled_warnings`. Every other caller is on `intersect` and refuses as before.
+
+| Caller | Why it stays |
+|---|---|
+| `scx-ssi` `lib.rs`, `views.rs` | their answer has no place for an `Owed` |
+| `scx-boolean` imprint, section, split and intersect (`face_face`) | wire bodies have no place for it, and an imprint's empty list of changes means "nothing changed" |
+| `scx-blend` `turn.rs`, `geom.rs`, `rib_march.rs` | they have their own step where the proof declines |
+| `scx-bodyq` `project.rs`, `scx-local` `replace.rs` | refuse as before |
+| `scx-check` `cross.rs` | a sampled answer must not become "clean": the pair stays undecided |
+
+**How a pair is cut.** `leave_found` cuts a piece across the side it is longer along in space, at the fraction 0.4846 of it. The survey's own halving does neither, and both were needed:
+
+- It picks the cut that narrows what its proof looks at. On a sheet with `z = y^2 (3 - y)` neither cut narrows that, and one side was cut down to 1e-319 without the piece becoming flat.
+- A curve that runs along a cut lies on the side of the pieces on both sides of it, and the survey refuses it where rounding puts it outside both. Cutting at the middle made that of a crossing at 3/4 of a patch. The same refusal exists without this step: a plain crossing along the middle line of a patch is `Unresolved` (`z = y^2 (3 - y)` over `y` in `2..4` against a floor). It is not changed here: PF961.
+
+**What stops the cutting.** Each cut takes about half of the longer side, so both sides of a piece go down. A piece ends flat, or with its box no larger than the resolution, after about `log2(size / resolution)` cuts of each side. Every part is charged to the budget.
+
+**A march that lands short of an edge** (a commit of its own). Found by the test of a crossing beside a tangent side. A walk in whole steps of the longest length ended a unit or two in the last place short of where the curve leaves the patch. It had no room for a next step, or the edge's seed was used already, and a plain crossing was refused as `Stalled`. A step that lands within rounding (16 units in the last place) of an edge its tangent points out of is now solved on that edge and ends there (`March::short_of`). This is in every march, not only this step's. Test: `tests/march.rs`, `a_step_that_lands_short_of_an_edge_ends_on_it`, at a wall's end, at a floor's corner with both its sides within 2 units in the last place of the point, and where the wall ends at that corner too, in both orders and turned. Before the fix, 46 of its 3672 calls were refused.
+
+**A curve whose feet run along one parameter line** (`scx-surface`, `nurbs_hits.rs`, `Search::foot_at`). Where two patches stand on one grid, a side of one leaves the other along a parameter line of it. The box that holds its feet is then as narrow as its rounding, no proof closed inside it, and the side was `Undecided`: the step had no answer for the two halves of a drum. There is now one more try, over that box and the one about Newton's foot together. It runs only where the search was undecided, so what it answered keeps its bits. Test: `a_curve_over_one_parameter_line_is_decided`.
+
+**Tests** (`scx-ssi`, `general/tests/`). `rims.rs`: the limits of a stretch (1/100, the ratio of 100, both drops), of a kind, and of its 15 places. `rim_point.rs`: 13 kinds of point, and a seam. `rim_curves.rs`: a shared side that is crossed, touched and run on, a foot inside the other patch, a touch alone, a crossing beside a touch, a crossing beside a crossed side and beside a tangent one, a proved answer kept to the bit at the same cost, a refusal kept, the budget and the stop. `leave_found.rs`: what is left out and what stays, the limits of a flat piece. Each in both orders, in place and turned where the place matters. `scx-boolean` `tests/nurbs.rs`: the two halves of a drum with NURBS walls united, both orders, in place and turned, to the closed volume, and the sampled warning. The angle limit of a tangent side has no test just inside and just outside: no input was found where it changes a right answer.
+
+**Sampled.** `Owed::BoundaryCurve` (106), at `faceface.rs` `face_face_sampled`. Solidcore bugs: none.
+
+**Rows and costs.** Measured on all four corpora (fillets, booleans, blend replay, and the other replays: offset, defeature, cadir, sketch, step), before and after each commit. The landing (cc11c2b5d, against main 2bb60200d) and the branch (2c0cccc8a, against main 569a02bad) change no outcome and no last digit of any volume or area. Instruction counts (case-cost, 980 cases, both sides): the landing 9412.0 against 9412.0 Ginstr, ratio 1.000; the branch 9425.4 against 9587.2, ratio 1.017. The landing has no case over the threshold. The branch has one: `booleans/3604` is refused before and after, and goes from 19.0G to 180.0G because two corner pairs are now answered and the Boolean reaches pairs main never did (docs/13, PF986). No corpus case owes `BoundaryCurve` on the branch: the step answers none of the corpus's refused pairs yet. Its cases are the tests above and the two 1140 rows on `pf1140`.
+
+**Open.**
+
+- The two 1140 rows are not built by this step alone. On this branch `sweeps/1140` stops at a pair of patches that meet in one corner, where the two walls agree to second order; `booleans/1140` stops earlier, at stage 2, edge 73 of A against face 5 of B (`Undecided` at t = 44.30). Both are taken up on a branch of their own (`pf1140`): there `sweeps/1140` builds at the pin's volume, and `booleans/1140` stops further on, at edge 3 of B against face 30 of A.
+- PF961: a plain crossing along a patch's middle line is refused as `Unresolved`.
+- The seam branch the pin calls `beside_seam` is not ported (above).
+- The angle limit of a tangent side has no test on either side of it (above).
+- 3604 needs the pin's plane test (`do_boundary_plane_test`, `Owed::BoundaryPlane`), later.
 ## PF978 as built (2026-12-04): two rounds that run out on one face from either side
 
 **The case.** 12342, the part of PF899b: a wall 4 wide (x from 16 to 20) on a base 7 wide, the ledge's top at z = -40. The wall's upright edge at (20, 20) is rounded 1 and the ledge's at (23, 20) is rounded 5. Both rounds run out on the ledge's top (`EndKind::RunsOut`), the wall's at its end vertex (20, 20, -40) and the ledge's at (23, 20, -40), from either side of the end face. Neither ends on the other's end face, so PF899b's `covered` proof has no partner, and the insert refused the pair (`PastFace`, edge 11, face 2).

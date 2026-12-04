@@ -50,6 +50,9 @@ mod march;
 mod net;
 mod patch;
 mod pieces;
+mod rim_curves;
+mod rim_point;
+mod rims;
 mod sampled;
 mod shared;
 mod solve;
@@ -69,6 +72,7 @@ pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -111,6 +115,8 @@ use crate::error::{SingularKind, SsiError};
 /// The pair is worked in its own frame (74 §85.2): moved exactly near the origin when it
 /// sits far from it, and the answer moved back with the rounding of that move added to its
 /// bounds, so a pair certifies alike wherever it is placed.
+///
+/// Never a sampled answer: [`intersect_sampled`] is the one that may give one.
 pub fn intersect(
     a: &Surface,
     ae: &Extent2d,
@@ -122,13 +128,74 @@ pub fn intersect(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    let moved =
+    moved(a, ae, b, be, acc, res, within, false, budget, stop).map(|(t, _)| t)
+}
+
+/// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
+/// PF693): the sides that lie along the other patch, the points where a side only touches it,
+/// and the survey's method away from both.
+///
+/// A pair [`intersect`] answers is answered alike, with `None`. With `Some` the answer is
+/// sampled, and what is missing to prove it is the [`Owed`]'s:
+///
+/// - an empty field of [`Traced`] is no proof that there is nothing of that kind;
+/// - whether the surfaces cross or touch along a curve ([`Branch::contact`]) is read at one
+///   point of it;
+/// - the [`Certificate`] of a side that lies along the other patch bounds its distance from
+///   the surfaces, [`CurveBound::ToIntersection`] too, not from their intersection.
+///
+/// The caller must record the [`Owed`] with whatever it builds on the answer, an empty one
+/// included; one with no place to record it calls [`intersect`].
+///
+/// # Errors
+///
+/// As [`intersect`], whose refusal it keeps where the step gives no answer.
+pub fn intersect_sampled(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    moved(a, ae, b, be, acc, res, within, true, budget, stop)
+}
+
+/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+fn moved(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    let local =
         local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
-    match moved {
-        Some((l, la, lb)) => intersect_here(&la, ae, &lb, be, acc, res, within, budget, stop)
-            .map_err(|e| l.error(e))
-            .and_then(|t| l.traced(t)),
-        None => intersect_here(a, ae, b, be, acc, res, within, budget, stop),
+    let mut here = |a: &Surface, b: &Surface| match intersect_here(
+        a, ae, b, be, acc, res, within, budget, stop,
+    ) {
+        Ok(t) => Ok((t, None)),
+        Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
+        Err(e) if sampled => match rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
+            Some(t) => Ok((t, Some(Owed::BoundaryCurve))),
+            None => Err(e),
+        },
+        Err(e) => Err(e),
+    };
+    match local {
+        Some((l, la, lb)) => {
+            let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
+            Ok((l.traced(t)?, owed))
+        }
+        None => here(a, b),
     }
 }
 
@@ -273,13 +340,28 @@ fn marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    let found = survey.candidates();
-    let tol = found.tolerance();
+    let tol = survey.candidates().tolerance();
     // Two patches on one basis whose rims are shared meet along the rims alone, when the
     // proof of 73 §36 closes; the survey would refuse at their corners.
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
+    surveyed(a, ae, b, be, survey, swap, budget, stop)
+}
+
+/// The survey's pairs settled, and the curves through its seeds and nodes marched.
+fn surveyed(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    survey: &Survey,
+    swap: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    let found = survey.candidates();
+    let tol = found.tolerance();
     // A valley refuses the whole intersection: its least point, a contact of order above 2
     // (singular) before one of order 2 (a curve to trace).
     let valleys = survey.valleys(budget, stop)?;
