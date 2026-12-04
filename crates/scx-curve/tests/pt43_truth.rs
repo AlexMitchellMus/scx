@@ -359,3 +359,54 @@ fn arcs_join_end_to_end() {
         ArcError::Join(JoinRefusal::Empty)
     );
 }
+
+/// A polynomial cubic through `n + 1` points of the quarter circle of radius `r` about the
+/// origin: each span the Hermite cubic of its ends and tangents, parameterised apart from the
+/// circle's angle.
+fn cubic_along(r: f64, n: u32) -> Curve {
+    let h = FRAC_PI_2 / f64::from(n);
+    let k = 4.0 / 3.0 * (h / 4.0).tan();
+    let mut pts = Vec::new();
+    let mut knots = vec![0.0; 4];
+    for i in 0..n {
+        let (a, b) = (h * f64::from(i), h * f64::from(i + 1));
+        let p = |t: f64| [r * t.cos(), r * t.sin()];
+        let d = |t: f64| [-r * t.sin(), r * t.cos()];
+        let (pa, pb, da, db) = (p(a), p(b), d(a), d(b));
+        if i == 0 {
+            pts.push([pa[0], pa[1], 0.0]);
+        }
+        pts.push([pa[0] + k * da[0], pa[1] + k * da[1], 0.0]);
+        pts.push([pb[0] - k * db[0], pb[1] - k * db[1], 0.0]);
+        pts.push([pb[0], pb[1], 0.0]);
+        if i + 1 < n {
+            knots.extend([b / h; 3]);
+        }
+    }
+    knots.extend([f64::from(n); 4]);
+    let knots = KnotVector::new(3, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+}
+
+/// An arc and a cubic fitted along it, parameterised apart, within a radius just past twice
+/// the cubic's sampled distance from the circle: the circle certificate proves them near both
+/// ways (the pin's `hausdorff_about_circle` in `proved_near`), and no radius below the sampled
+/// distance is proved.
+#[test]
+fn an_arc_and_a_cubic_along_it_are_near_by_the_circle_certificate() {
+    let r = 1.15;
+    let arc = circle([0.0; 3], r);
+    for n in [2, 8] {
+        let cubic = cubic_along(r, n);
+        let (ia, ib) = (ext(0.0, FRAC_PI_2), ext(0.0, f64::from(n)));
+        let mut sampled = 0.0_f64;
+        for i in 0..=4000 {
+            let p = cubic.point(f64::from(n) * f64::from(i) / 4000.0);
+            sampled = sampled.max((p.x.hypot(p.y) - r).abs());
+        }
+        let radius = 2.0 * sampled + 1e-12;
+        assert!(near(&arc, ia, &cubic, ib, radius), "n = {n}");
+        assert!(near(&cubic, ib, &arc, ia, radius), "n = {n}");
+        assert!(!near(&cubic, ib, &arc, ia, 0.99 * sampled), "n = {n}");
+    }
+}

@@ -5,10 +5,11 @@
 //! every turn that keeps it on the dip leaves the dip split at a vertex whose offset may not
 //! exist.
 //!
-//! On a cylinder or a cone the seam is a ruling. Turned to an angle that no feature covers,
-//! it meets its loop again on one arc of the rim (a circle about the axis): that arc is
-//! split there, the seam ends at the new vertex, and the feature's edges run on past the
-//! vertex the seam left.
+//! On a cylinder or a cone the seam is a ruling, on a sphere a meridian from a pole (row
+//! `PF39`: a notch cut down from a sphere's flat rim at its seam). Turned to an angle that
+//! no feature covers, it meets its loop again on one arc of the rim (a circle about the
+//! axis): that arc is split there, the seam ends at the new vertex, and the feature's edges
+//! run on past the vertex the seam left.
 
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
@@ -21,6 +22,61 @@ use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin, Refusal};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord};
+
+/// Whether `c` is a meridian of a surface of revolution about `frame`'s axis: its centre on
+/// the axis and its plane through it, each within `reach`.
+fn meridian(c: &scx_curve::Circle, frame: &Frame, reach: f64) -> bool {
+    let z = frame.z().as_vec();
+    let w = c.frame().origin() - frame.origin();
+    let off = (w - z * w.dot(z)).length();
+    let tilt = c.frame().z().as_vec().dot(z).abs() * c.radius().mm();
+    off <= reach && tilt <= reach
+}
+
+/// The parameter at which the seam `curve` over `interval`, run on past its ends, stands at
+/// height `h` along `frame`'s axis: a ruling's by its linear height, a meridian's by the
+/// root of `centre + A cos(t - phi) = h` on the half turn between the poles that holds the
+/// seam (its height is monotone there). `None` for any other curve, or a height the
+/// meridian does not reach.
+fn at_height(curve: &Curve, interval: Extent1d, frame: &Frame, h: f64) -> Option<f64> {
+    let z = frame.z().as_vec();
+    let (lo, hi) = (interval.min(), interval.max());
+    let s = match curve {
+        Curve::Line(_) => {
+            let height = |t: f64| (curve.point(t) - frame.origin()).dot(z);
+            let (h0, h1) = (height(lo), height(hi));
+            lo + (hi - lo) * ((h - h0) / (h1 - h0))
+        }
+        Curve::Circle(c) => {
+            let r = c.radius().mm();
+            let sign = match c.sense() {
+                Sense::Forward => 1.0,
+                Sense::Reversed => -1.0,
+            };
+            let (ax, ay) = (
+                c.frame().x().as_vec().dot(z) * r,
+                sign * c.frame().y().as_vec().dot(z) * r,
+            );
+            let amp = fmath::hypot(ax, ay);
+            let phi = fmath::atan2(ay, ax);
+            let k = (h - (c.frame().origin() - frame.origin()).dot(z)) / amp;
+            if !(k.abs() <= 1.0) {
+                return None;
+            }
+            let a = fmath::acos(k);
+            // the half turn between the poles that holds the seam: past `phi` (the top) on
+            // one side or the other, its height monotone there; the root on that half, the
+            // turn nearest the seam's middle
+            let turn = core::f64::consts::TAU;
+            let mid = 0.5 * (lo + hi);
+            let off = (mid - phi + 0.5 * turn).rem_euclid(turn) - 0.5 * turn;
+            let t = if off >= 0.0 { phi + a } else { phi - a };
+            t + turn * ((mid - t) / turn).round()
+        }
+        _ => return None,
+    };
+    s.is_finite().then_some(s)
+}
 
 /// A seam to move off a feature.
 pub(super) struct Lift {
@@ -47,7 +103,7 @@ pub(super) struct Onto {
 }
 
 /// The seam of `lay` as one to move off a feature: a cylinder's or cone's one seam, a
-/// ruling, of whose two ends exactly one is left out to make the layout one the turn can
+/// ruling, or a sphere's, a meridian, of whose two ends exactly one is left out to make the layout one the turn can
 /// carry. `None` for any other shape.
 pub(super) fn off_feature<I>(
     rec: &FaceRecord,
@@ -60,22 +116,20 @@ pub(super) fn off_feature<I>(
 where
     I: Iterator<Item = (EdgeId, [VertexId; 2], bool)>,
 {
-    if !matches!(read.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
-        return None;
-    }
     let &[seam] = lay.seams.as_slice() else {
         return None;
     };
     let e = read.edges.get(seam)?;
-    if e.uses != 2
-        || !matches!(
-            e.shape,
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        )
-    {
+    let EdgeShape::Curve { curve, .. } = &e.shape else {
+        return None;
+    };
+    // a cylinder's or cone's ruling, or a sphere's meridian (row `PF39`)
+    let shaped = match (&read.surface, curve) {
+        (Surface::Cylinder(_) | Surface::Cone(_), Curve::Line(_)) => true,
+        (Surface::Sphere(_), Curve::Circle(c)) => meridian(c, frame, e.reach),
+        _ => false,
+    };
+    if e.uses != 2 || !shaped {
         return None;
     }
     let mut holding = rec
@@ -148,7 +202,7 @@ impl Lift {
 
     /// The one arc the seam turned by `rot` ends on, and the face read with the seam grown
     /// (or shrunk) to it. No feature covers the new angle, so between its other end and the
-    /// one arc that holds the angle the ruling lies inside the face. `None` where no arc or
+    /// one arc that holds the angle the ruling (or meridian) lies inside the face. `None` where no arc or
     /// more than one holds the angle, or the seam would be no longer than its reach.
     pub(super) fn onto(
         &self,
@@ -158,17 +212,11 @@ impl Lift {
     ) -> Option<(Onto, FaceRead)> {
         let (seam, end) = self.seam;
         let e = read.edges.get(seam)?;
-        let EdgeShape::Curve {
-            curve: curve @ Curve::Line(_),
-            interval,
-        } = &e.shape
-        else {
+        let EdgeShape::Curve { curve, interval } = &e.shape else {
             return None;
         };
         let z = frame.z().as_vec();
-        let height = |t: f64| (curve.point(t) - frame.origin()).dot(z);
         let (lo, hi) = (interval.min(), interval.max());
-        let (h0, h1) = (height(lo), height(hi));
         let mut found = None;
         for a in self.arcs.iter().filter_map(|&i| read.edges.get(i)) {
             let EdgeShape::Curve {
@@ -178,12 +226,9 @@ impl Lift {
             else {
                 return None;
             };
-            // The ruling's parameter at the arc's height, and the point there, turned.
+            // The seam's parameter at the arc's height, and the point there, turned.
             let h = (c.frame().origin() - frame.origin()).dot(z);
-            let s = lo + (hi - lo) * ((h - h0) / (h1 - h0));
-            if !s.is_finite() {
-                return None;
-            }
+            let s = at_height(curve, *interval, frame, h)?;
             let p = rot.point(curve.point(s));
             let w = p - c.frame().origin();
             let (x, y) = (w.dot(c.frame().x().as_vec()), w.dot(c.frame().y().as_vec()));
@@ -228,13 +273,14 @@ impl Lift {
     /// the new one ([`plan_move`]). The new vertex, and the seam's end that moved to it, as
     /// [`Lifted`] records them; `None` where it could not, and the caller puts the draft back.
     pub(super) fn carry(&self, draft: &mut Draft, face: FaceId, onto: Onto) -> Option<Lifted> {
-        let (w, _) = draft.split_edge(onto.arc, onto.t).ok()?;
+        let (w, piece) = draft.split_edge(onto.arc, onto.t).ok()?;
         let lifted = Lifted {
             seam: self.id,
             end: self.seam.1,
             left: self.left,
             landed: w,
             at: self.at,
+            split: [onto.arc, piece],
         };
         let relink = plan_move(draft, face, &lifted, self.left, w)?;
         relink.apply(draft, face);
@@ -256,9 +302,17 @@ pub(super) struct Lifted {
     landed: VertexId,
     /// The loop of the face that holds the seam.
     at: usize,
+    /// The rim's arc split at `landed`, and the new edge past it.
+    split: [EdgeId; 2],
 }
 
 impl Lifted {
+    /// The rim's arc the seam's end split, and the new edge from the landed vertex on to
+    /// the arc's old end.
+    pub(super) const fn split(&self) -> [EdgeId; 2] {
+        self.split
+    }
+
     /// The seam.
     pub(super) const fn seam(&self) -> EdgeId {
         self.seam

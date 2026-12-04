@@ -786,7 +786,7 @@ fn at_smooth_end(
     let others = others_at(body, v, &[e])?;
     let mut smooth = false;
     for &g in &others {
-        smooth |= runs_on(body, e, g, v).map_err(|cause| PlanError::Read { edge: g, cause })?;
+        smooth |= continues_at(body, e, g, v);
     }
     Ok(smooth
         && !others.iter().any(|o| bend_of.contains_key(o))
@@ -2220,7 +2220,9 @@ fn other_end(body: &Brep, e: EdgeId, v: VertexId) -> Result<VertexId, PlanError>
 }
 
 /// Whether edge `o` continues `e` (of bend `mine`) at their vertex `v`: tangent there, open,
-/// and of its convexity.
+/// and of its convexity. An edge whose own faces meet tangentially at `v` (a flat side running
+/// onto a round end, a shallow crease) has no convexity and continues nothing (the pin's
+/// `continuing_edges`, its `check_tangential_edgeuse_at_vertex` test).
 #[allow(clippy::too_many_arguments)]
 fn bend_runs_on(
     body: &Brep,
@@ -2233,8 +2235,32 @@ fn bend_runs_on(
     stop: &Stop,
 ) -> Result<bool, PlanError> {
     Ok(!is_closed(body, o)?
-        && runs_on(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })?
+        && continues_at(body, e, o, v)
+        && !crate::corner::tangent_at(body, o, v, budget, stop).map_err(|cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            _ => PlanError::Stopped,
+        })?
         && character(body, o, size, budget, stop)? == Character::Sharp(mine))
+}
+
+/// Whether `o` runs on from `e` at their vertex `v`: it leaves `v` opposite to `e` within the
+/// pin's fillet tangency, 10 degrees (`continuing_edges`, the fork's `EndAtSmoothVertex`
+/// test: `leave_e . leave_o < -cos(tangency)`). Two edges leaving the same way meet in a
+/// cusp, which nothing continues; a closed edge or one with no tangent there leaves no way.
+fn continues_at(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId) -> bool {
+    let closed = |x: EdgeId| body.edge(x).is_none_or(|x| x.start().id() == x.end().id());
+    if closed(e) || closed(o) {
+        return false;
+    }
+    let sin = crate::corner::PIN_TANGENCY_SIN;
+    let cos = (1.0 - sin * sin).sqrt();
+    match (
+        crate::runout::leaving(body, e, v),
+        crate::runout::leaving(body, o, v),
+    ) {
+        (Some(a), Some(b)) => a.dot(b) < -cos,
+        _ => false,
+    }
 }
 
 /// Whether the blend of `run` ends at `seam`, a rail's crossing of a smooth seam, where the
