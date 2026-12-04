@@ -440,6 +440,12 @@ pub enum InsertError {
         /// The support.
         face: FaceId,
     },
+    /// A support two of whose edges lie on each other where two rails run together, in the
+    /// middle of it (row `PF833`): without the stretch it would fall in two, which is not built.
+    Strip {
+        /// The support.
+        face: FaceId,
+    },
     /// Whether two edges of a support lie on one curve (the strip or ring between them of
     /// no width) is not decided: their certified distance straddles the reach (research 80,
     /// `EC2b`). Sampled feet would guess.
@@ -539,6 +545,7 @@ impl InsertError {
             | Self::WrapSeam { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
+            | Self::Strip { .. }
             | Self::OneCurve { .. }
             | Self::Unbounded { .. }
             | Self::AtSeam { .. }
@@ -594,6 +601,7 @@ impl InsertError {
             Self::PastFace { .. } => "blend_past_face",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
+            Self::Strip { .. } => "blend_strip",
             Self::OneCurve { .. } => "blend_one_curve",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
@@ -769,6 +777,10 @@ impl fmt::Display for InsertError {
             Self::Ring { .. } => write!(
                 f,
                 "the face is left a ring of no width between two closed edges"
+            ),
+            Self::Strip { .. } => write!(
+                f,
+                "the face is left a strip of no width between two rails that run together"
             ),
             Self::OneCurve { .. } => write!(
                 f,
@@ -3709,6 +3721,8 @@ struct Knot {
     t: f64,
     vertex: VertexId,
     support: FaceId,
+    /// Whether the two rails run together from here (row `PF833`).
+    along: bool,
 }
 
 /// Where a rail is cut at an edge that crosses it ([`Insert::crossings`]): its parameter, how
@@ -4236,6 +4250,7 @@ impl Insert<'_> {
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
+        self.lies_on_itself(&knots, budget)?;
         let mut pinched: Vec<(FaceId, VertexId)> =
             knots.iter().map(|k| (k.support, k.vertex)).collect();
         pinched.sort_unstable();
@@ -4560,6 +4575,7 @@ impl Insert<'_> {
                     t: at.t,
                     vertex,
                     support,
+                    along: m.along,
                 });
             }
         }
@@ -7092,8 +7108,9 @@ impl Insert<'_> {
     /// at one point, [`Insert::reend`]) leaves its faces' loops and is removed, its two ends
     /// one vertex; a face left with one loop of two uses on coincident edges (two rails that
     /// meet tangent, or a rail on the edge across) is removed and its two edges merged into
-    /// one, which takes the other's uses in the faces beside. Nothing runs where no edge
-    /// collapsed. `new_edges` gains each kept edge and `touched` the faces beside it, so
+    /// one, which takes the other's uses in the faces beside. Where the two rails run together
+    /// only part of the way, the face keeps the rest and loses the fold ([`Insert::unfold`]).
+    /// Nothing runs where no edge collapsed. `new_edges` gains each kept edge and `touched` the faces beside it, so
     /// their pcurves are fitted.
     fn consume(
         &mut self,
@@ -7109,6 +7126,7 @@ impl Insert<'_> {
         collapsed.sort_unstable();
         collapsed.dedup();
         let mut hit: Vec<FaceId> = Vec::new();
+        let mut turns: Vec<VertexId> = Vec::new();
         for x in collapsed {
             budget.charge(1)?;
             let Some(e) = self.draft.edge(x) else {
@@ -7128,6 +7146,7 @@ impl Insert<'_> {
                 hit.push(f);
             }
             self.draft.remove_edge(x);
+            turns.push(a);
             if a != b {
                 // an old vertex outlives a new one, a new one a corner (removed at the end)
                 let rank = |v: VertexId| {
@@ -7143,12 +7162,16 @@ impl Insert<'_> {
                     (a, b)
                 };
                 self.merge_vertex(gone, keep)?;
+                for v in turns.iter_mut().filter(|v| **v == gone) {
+                    *v = keep;
+                }
             }
         }
         hit.sort_unstable();
         hit.dedup();
         for face in hit {
             budget.charge(1)?;
+            self.unfold(face, &mut turns, touched, new_edges, budget)?;
             let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
                 continue;
             };
@@ -7185,22 +7208,133 @@ impl Insert<'_> {
                 }
                 continue;
             };
-            // the input body's edge outlives a new one; else the first made
-            let started = |e: EdgeId| new_edges.contains(&e);
-            let [p, q] = pair;
-            let (keep, gone) = if (started(q), q) < (started(p), p) {
-                (q, p)
-            } else {
-                (p, q)
-            };
             self.draft
                 .remove_face(face)
                 .ok_or(InsertError::Loop { face })?;
             self.gone.push(face);
-            self.ridge(keep, gone, budget)?;
-            let beside = self.merge_edge(face, gone, keep)?;
-            touched.extend(beside);
-            new_edges.push(keep);
+            self.one_edge(face, pair, touched, new_edges, budget)?;
+        }
+        Ok(())
+    }
+
+    /// The edges of `pair`, on one curve with the same ends and no longer `face`'s, made one:
+    /// the input body's edge outlives a new one, else the first made.
+    fn one_edge(
+        &mut self,
+        face: FaceId,
+        [p, q]: [EdgeId; 2],
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let started = |e: EdgeId| new_edges.contains(&e);
+        let (keep, gone) = if (started(q), q) < (started(p), p) {
+            (q, p)
+        } else {
+            (p, q)
+        };
+        self.ridge(keep, gone, budget)?;
+        let beside = self.merge_edge(face, gone, keep)?;
+        touched.extend(beside);
+        new_edges.push(keep);
+        Ok(())
+    }
+
+    /// The folds of `face`'s loops (row `PF833`): two neighbouring uses that turn back at a
+    /// vertex of `turns`, where an edge collapsed, with the same ends and proved on one curve
+    /// ([`Insert::coincident`]), leave their loop and their edges become one. The fold may go on
+    /// from their other vertex, so that joins `turns`. A loop of two uses is a whole face's
+    /// ([`Insert::consume`]).
+    fn unfold(
+        &mut self,
+        face: FaceId,
+        turns: &mut Vec<VertexId>,
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        while let Some((l, k, pair, far)) = self.fold(face, turns, budget)? {
+            budget.charge(1)?;
+            self.draft
+                .edit_face(face, |rec| {
+                    if let Some(l) = rec.loops.get_mut(l) {
+                        l.uses.rotate_left(k);
+                        l.uses.drain(..2);
+                    }
+                })
+                .ok_or(InsertError::Loop { face })?;
+            turns.push(far);
+            self.one_edge(face, pair, touched, new_edges, budget)?;
+        }
+        Ok(())
+    }
+
+    /// The first fold of `face` ([`Insert::unfold`]): its loop, its first use, its two edges
+    /// and the vertex they come from and go back to.
+    fn fold(
+        &self,
+        face: FaceId,
+        turns: &[VertexId],
+        budget: &mut Budget,
+    ) -> Result<Option<(usize, usize, [EdgeId; 2], VertexId)>, InsertError> {
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(None);
+        };
+        for (l, (uses, ends)) in rec.loops.iter().zip(self.use_ends(rec)).enumerate() {
+            let n = uses.uses.len();
+            if n < 3 {
+                continue;
+            }
+            for k in 0..n {
+                let j = (k + 1) % n;
+                let (Some(u), Some(w), Some(Some([far, v])), Some(Some([at, back]))) =
+                    (uses.uses.get(k), uses.uses.get(j), ends.get(k), ends.get(j))
+                else {
+                    continue;
+                };
+                if v == at
+                    && far == back
+                    && far != v
+                    && u.edge != w.edge
+                    && turns.contains(v)
+                    && self.coincident([u.edge, w.edge], budget)? == Some(true)
+                {
+                    return Ok(Some((l, k, [u.edge, w.edge], *far)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other where rails run together
+    /// (`along` in `knots`, row `PF833`): its two sides of the stretch have nothing between
+    /// them. Taking the stretch out where no edge collapsed at its end, in the middle of the
+    /// face, would part the face in two, which is not built.
+    fn lies_on_itself(&self, knots: &[Knot], budget: &mut Budget) -> Result<(), InsertError> {
+        let mut on: Vec<FaceId> = knots
+            .iter()
+            .filter(|k| k.along)
+            .map(|k| k.support)
+            .collect();
+        on.sort_unstable();
+        on.dedup();
+        for face in on {
+            let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+                continue;
+            };
+            let edges: Vec<EdgeId> = rec
+                .loops
+                .iter()
+                .flat_map(|l| l.uses.iter().map(|u| u.edge))
+                .collect();
+            for (k, &p) in edges.iter().enumerate() {
+                for &q in edges.iter().skip(k + 1) {
+                    budget.charge(1)?;
+                    if p != q && self.coincident([p, q], budget)? != Some(false) {
+                        return Err(InsertError::Strip { face });
+                    }
+                }
+            }
         }
         Ok(())
     }
