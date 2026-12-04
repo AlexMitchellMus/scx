@@ -219,6 +219,8 @@ certified. None has been tried.
 
 **Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
 
+**PF1008 (2026-12-04).** One net now, run on past both ends before it is built, as solidcore does: 100.7G against main's 157.5G and solidcore's 17.6G (5.7 times; `pin-cost.sh` on the pin 08ddd4cd09). The ideas below for the second net are spent; the certificate's cost remains.
+
 ### A round on the larger end of a circle loft (PF717, 2026-12-04)
 
 Instructions of the operation alone, user mode, release, one pinned core, main 365ed9321 against branch `pf717`.
@@ -582,6 +584,26 @@ is not known.
 high-degree rational pieces (shared with PF755).
 
 **Follow-up:** none yet. The measurements are in research 88, "PF907 group 2 as built".
+
+### Nets run on past every cut end (PF1008, 2026-12-04)
+
+scx `pf1008` against solidcore 08ddd4cd09 and main 9f0b69e2, user-mode instructions on one core: solidcore's op with `coord/pin-cost.sh fillets <case>`, main and scx with `coord/case-cost.sh`.
+
+| Case | solidcore | main | scx | Ratio |
+|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 7.82G | 20.97G | 131.2G | 16.8 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | 5.98G | 7.27G | 29.35G | 4.9 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 7.35G | 62.31G | 185.8G | 25.3 |
+
+**Why.** As solidcore does, the trace is run on past every end cut by one end face before the net is built, by half the trace's span, so that the end face's cut can run past where the rails leave (research 88 "PF1008 as built"). On these three the cut lies within the rails' span, so main's narrower net held it, and the net over the run-on part is built and certified for nothing. On the 1207 bar the run-on is 426 march spans and about 1600 more net spans than main's 2137; on the crease block, 1886 of its 5673 net spans stop at the bisection floor, all in the run-on part.
+
+**Where the time goes.** In a profile of the 1207 r0-5 case, the net certificates' series arithmetic (`scx_surface::blend::net::ser` mul, add, sub) takes about 45%, the patch enclosures (`scx_nurbs_surface::enclose`) about 10%, as in PF891's entry.
+
+**Tried.** Bounding the net only over the spans the face keeps (built: it keeps the crease block building) leaves the cost, since every span is still certified when the net is made. Nothing else was tried in the time.
+
+**Ideas left** (estimates). Run on only as far as the end face's cut can reach: a span past the end whose sections all lie clear of the end face (for a plane, every section's hull on the far side) ends the run-on, since the cut is one curve from rail to rail and cannot pass it; on square ends that is one or two spans, and these three would cost about main's. Or certify the run-on spans only where a cut lies on them. A cheaper certificate (PF755) helps both.
+
+**Follow-up:** PF1026.
 
 ## Refused cases that cost more than before
 
