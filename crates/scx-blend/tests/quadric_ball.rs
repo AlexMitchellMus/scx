@@ -28,6 +28,12 @@
 //! quotes from its fork, 2134.9123, is 2.5e-6 less; the test calls it a known failure and does
 //! not check it.)
 
+//! **The knife edge's other corner** (the pin's `three_edges_together_end_on_the_corner_ball`, the
+//! fillets corpus's `851-fillet-three-edges-at-knife-edge-arc-corner`): the top, the front and a
+//! concave wall of radius 21 that is tangent to the back. At a height the section is bounded by
+//! a line, the ball's circle and the wall's, inset together, its area in closed form; the top
+//! 2 mm by Gauss's rule.
+
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -492,6 +498,67 @@ fn drum_volume() -> f64 {
         + 0.5 * ((FRAC_PI_2 - beta) * arc(t) * t + FRAC_PI_2 * 2.0 * side(t))
         + 0.5 * beta * arc(b) * b;
     steiner(v, s, m, r)
+}
+
+/// A plate 10 high whose corner is hollowed by a circle of radius 21 about (62 1/6, -21).
+fn knife() -> Case {
+    let (tip, big, r) = (62.0 + 1.0 / 6.0, 21.0_f64, 2.0);
+    let side = frame([tip, -big, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let disc = with_cx(|cx| scx_make::cylinder(&side, mm(big), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let part = cut(&block([0.0, -big, 0.0], [tip, 0.0, 10.0]), &disc);
+    let cx = tip - (23.0_f64 * 23.0 - r * r).sqrt();
+    // the area under a circle of radius `rho` to `u` from its centre
+    let under = |rho: f64, u: f64| {
+        0.5 * (u * (rho * rho - u * u).max(0.0).sqrt()
+            + rho * rho * fmath::asin((u / rho).clamp(-1.0, 1.0)))
+    };
+    // the section where the ball's is of radius `w`, by y: the ball's circle, then the wall's
+    let area = |w: f64| {
+        let inset = r - w;
+        let wall = big + inset;
+        let foot = r * wall / 23.0;
+        cx * (foot - inset) + under(w, foot - r) - under(w, -w) + tip * (big - foot)
+            - (under(wall, big) - under(wall, foot))
+    };
+    let top = |t: f64| r * fmath::cos(t) * area(r * fmath::cos(t));
+    Case {
+        name: "knife",
+        part,
+        picks: [
+            [20.0, -big, 10.0],
+            [tip - big, -big, 5.0],
+            [
+                tip - big * core::f64::consts::FRAC_1_SQRT_2,
+                -big + big * core::f64::consts::FRAC_1_SQRT_2,
+                10.0,
+            ],
+        ]
+        .map(p)
+        .to_vec(),
+        r,
+        volume: 8.0 * area(r) + integral(top, 0.0, FRAC_PI_2),
+        within: 1e-10,
+        counts: (10, 21, 13),
+        balls: vec![p([cx, -19.0, 8.0])],
+    }
+}
+
+/// Every order of the three picks, moved and mirrored.
+#[test]
+fn the_knife_edge_plate_s_corner_is_a_ball() {
+    let mut case = knife();
+    assert!((case.volume - 9_524.343_805_690).abs() < 1e-8);
+    for _ in 0..3 {
+        case.picks.rotate_left(1);
+        for backwards in [false, true] {
+            case.judge(None, backwards);
+        }
+    }
+    for m in [rel::mirrored(), rel::turned()] {
+        case.judge(Some(&m), false);
+    }
 }
 
 #[test]

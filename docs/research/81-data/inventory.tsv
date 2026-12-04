@@ -11500,9 +11500,9 @@ sc-tests	solidcore/crates/solidcore/tests/fork_6eecf04_law_corner_parameters.rs:
 sc-tests	solidcore/crates/solidcore/tests/fork_6eecf04_law_corner_parameters.rs::a_laws_corners_are_its_knots_where_the_slope_jumps	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/fork_6eecf04_law_corner_parameters.rs::an_edge_interval_or_edge_map_with_no_length_or_not_finite_is_refused	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/fork_701da4b_small_box_variable_corner.rs::fork_701da4b_small_box_corner_builds	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-tests	solidcore/crates/solidcore/tests/fork_7048946_ball_curved_faces.rs::cone_frustum_corners_are_balls_some_certified	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-tests	solidcore/crates/solidcore/tests/fork_7048946_ball_curved_faces.rs::d_pocket_corners_are_balls_on_the_concave_cylinder	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-tests	solidcore/crates/solidcore/tests/fork_7048946_ball_curved_faces.rs::d_prism_corners_are_balls_on_the_cylinder	N	step 9 (01 §10.2), research 80 BL1-BL27	high
+sc-tests	solidcore/crates/solidcore/tests/fork_7048946_ball_curved_faces.rs::cone_frustum_corners_are_balls_some_certified	P	scx-blend built; quadric_ball.rs::corners_of_one_plane_are_balls (PF898)	high
+sc-tests	solidcore/crates/solidcore/tests/fork_7048946_ball_curved_faces.rs::d_pocket_corners_are_balls_on_the_concave_cylinder	P	scx-blend built; quadric_ball.rs::corners_of_a_cylinder_and_two_planes_are_balls (PF898)	high
+sc-tests	solidcore/crates/solidcore/tests/fork_7048946_ball_curved_faces.rs::d_prism_corners_are_balls_on_the_cylinder	P	scx-blend built; quadric_ball.rs::corners_of_a_cylinder_and_two_planes_are_balls (PF898)	high
 sc-tests	solidcore/crates/solidcore/tests/fork_7959c0e_round_on_a_round.rs::a_net_with_a_knot_removed_is_enclosed_on_its_definition	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/fork_7959c0e_round_on_a_round.rs::round_on_a_definition_is_its_definition	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/fork_856b54e_tangent_end.rs::concave_chamfer_ends_at_its_tangent_ends	N	step 9 (01 §10.2), research 80 BL1-BL27	high
@@ -12290,7 +12290,7 @@ sc-tests	solidcore/crates/solidcore/tests/issue_2401_refusal_sizes.rs::the_middl
 sc-tests	solidcore/crates/solidcore/tests/issue_2401_refusal_sizes.rs::the_tray_s_seams_at_their_rounds_radius_build	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2403_chain_over_end_curve.rs::arc_then_top_front_ends_on_the_corner_ball	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2403_chain_over_end_curve.rs::the_flat_end_arc_still_ends_on_its_corner_ball	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-tests	solidcore/crates/solidcore/tests/issue_2403_chain_over_end_curve.rs::three_edges_together_end_on_the_corner_ball	N	step 9 (01 §10.2), research 80 BL1-BL27	high
+sc-tests	solidcore/crates/solidcore/tests/issue_2403_chain_over_end_curve.rs::three_edges_together_end_on_the_corner_ball	P	scx-blend built; quadric_ball.rs::the_knife_edge_plate_s_corner_is_a_ball (PF898)	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2403_chain_over_end_curve.rs::top_front_then_upright_ends_on_the_corner_ball	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2404_build_near_size_bound.rs::a_chamfer_leaving_a_strip_below_resolution_is_refused_with_the_size_that_keeps_it	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2404_build_near_size_bound.rs::a_chamfer_leaving_a_strip_the_part_resolves_builds	N	step 9 (01 §10.2), research 80 BL1-BL27	high
