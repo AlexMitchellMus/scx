@@ -20371,10 +20371,15 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 - `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`, from the pin. A block's foot and a rod's foot are built in one call. Each bead is byte for byte the one built alone; the block's crown is a plane; the volumes are the triangle along 20 and the ring by Pappus.
 - `a_span_over_the_whole_edge_is_the_whole_bead`, from the pin's narrow-face test, its #25102 part, with the difference above.
 - `a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit`, from the #25102 follow-up. Legs 4 and a sagitta of 3 are refused with the rod's overhang bound, (c/2) tan 22.5° = 1.1716, within 2e-4 below. Both beads build at that fit.
+**Corpora, cost.** New entry points only; no route changes. **Sampled.** None. **Solidcore bugs.** None.
 
-The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no port, because scx has one bead function. Its crown cases are scx's existing closed-form tests.
+## ops port slice 6 as built (2026-12-04): what a pick on an edge means for an extrusion's end; cancellation; app feature rows deferred
 
-**Costs.** No code changed.
+**What.**
+- New `scx_bodyq::edge_end` (`edge_end`, `EdgeEnd`, `MAX_PICK_TOLERANCE`): the pin's ops `pick::edge_end`, which the application's extrusion To a point reads. It says what a point picked for the end of an extrusion stands for when it lies on or near an edge:
+  - `Face`: the one face there the extrusion does not run along;
+  - `Both`: faces that each could end it but meet at a crease, so the pick's own level stands;
+  - `NotEdge`: anything else.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
@@ -20519,6 +20524,85 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## Forms port slice 6 as built (12-04): display guides held as triangle sides
+
+Area port (Forms, PF858, research 92), slice 6. It ports the pin's `mesher/guided.rs` into scx-tess. The result is a display mesh of a body of spline rectangles whose triangle sides run along given paths, for a profile drawn on a Forms skin. The route was ruled 12-04 (coordinator).
+
+**Route, and why it differs.** The pin meshes the whole body first. It then cuts each face's finished triangles so the paths become sides (`cdt::constrain_existing`, on spade). It checks each new cell at four sample points (`qualify`) and refuses a cell past the tolerance. scx-tess has no spade CDT. Here each face's paths go in as slit constraints of the face's own triangulation, inside `grid_face`, before `refine` (`FaceGuides::place`, then `collect`):
+- Each straight uv piece is cut into steps as short as the grid asks of an edge's pcurve, because refinement never adds a point on a constraint.
+- Where two pieces cross, or a piece crosses a crease line, both are split at the pin's intersection formula. The crossing test is the exact `orient2d`, with the pin's 64-ulp guard for near-parallel pieces.
+- So every triangle near a guide is held to the grid's proved chord and angle bound, in place of a sampled check, and none is refused for needing more points.
+- The guides' nodes are those steps and crossings, not the pin's crossings with a finished mesh.
+
+**Mapping.**
+- `mesher::guided::mesh_with_guides -> scx_tess::guided::mesh_with_guides` (whole, by the route above). It takes a `TessSpec`, `Budget` and `Stop` for the pin's tolerance and size.
+- `mesher::guided::rectangle -> scx_tess::guided::rectangle` (whole).
+- `mesher::guided::qualify` is replaced by `refine`'s proved per-triangle bound (`face::grid_face`).
+- `mesher::guided::fail` is replaced by typed causes:
+  - `TessRefusal::Guide { guide, GuideFault }`;
+  - `TessUnsupported::GuidedChart { face, ChartFault }` and `GuideArrangement { face }`;
+  - `TessDefect::GuideLost { face }`.
+- `mesher::edges::insert_parameters -> scx_tess::edge::insert_parameters` (whole).
+- `mesher::plan_with_stations -> scx_tess::face::plan_with` (whole: stations and guides). `plan` is `plan_with` with neither.
+- `mesher::cdt::constrain_existing` is replaced by the slit constraints that `FaceGuides::place` sets before refinement. scx's `cdt::triangulate` holds them.
+
+**Limits, as in the pin.**
+- Every face must be a spline rectangle.
+- The caps are 64 faces, 20 000 stations and 200 000 mesh points.
+- A spec with a smallest angle (shaping) is refused, because shaping would cut the guides' sides; the pin used display specs only.
+
+**Tests.** The pin's guided.rs has no inline tests. The pin's `cdt.rs` tests of `constrain_existing` are not ported, because that function is replaced. New tests:
+- `guides_run_along_triangle_sides_shared_across_the_rim`:
+  - the mesh oracle passes;
+  - every consecutive pair of guide points is a triangle side;
+  - edge stations are the edge curve's points, shared with the side faces;
+  - two paths share one crossing node.
+- `no_guides_is_the_plain_plan`: with no guides, the mesh equals `plan`'s bit for bit.
+- `refusals_name_the_guide_and_fault`.
+- `edge_stations_become_samples_of_their_edge`.
+
+Removed: none.
+
+**plan unchanged.** With no stations and no guides, every path is the old one. A side-channel hash of `plan`'s whole result agrees bit for bit between main and this branch, over 104 bodies: every testkit kind, seeds 0 to 3, chords 0.05 and 0.005 mm. The added work on a plain `plan` is one empty-slice binary search per face and one `.get` per edge.
+
+**Cost on a guided case.** The test block has a C1 bump top, chord 0.005 mm, and two guides, one crossing the other. Release build, main box:
+- `plan`: 21 196 triangles and 10 600 points, in 88 to 100 ms.
+- With the guides: 21 370 triangles (+0.8%) and 10 687 points, in 92 to 95 ms, within the noise.
+- The guides have 38 and 50 nodes.
+
+**Sampled.** None: the guided cells go through `refine`'s proved bound. **Solidcore bugs.** None.
+
+**Forms leftovers, mapped in this slice (ledger only).** These are the remaining ledger keys tagged Forms, outside the Forms files:
+- Ops `ordered_solve::Normal::{new, blocks, add, solve}` are duplicates of `scx_num::ordered_solve`, and its `classify` is replaced by `SolveError`.
+- Ops `rational_rim::{rational_rim_gap, rational_rim_to_native_gap}` are duplicates of `scx_nurbs_surface::rim_coincidence` (slice 2).
+- Ops `spline_space::Interpolant::*` are duplicates of the kernel `Interpolant`'s mapping (`scx_make::patch::across::fit_across`), and its `classify` is replaced by `NurbsError`.
+- Ops `spline_space::embed` is partial: quad_cap's private `embed` (slice 4).
+- `eval::pcurve::{segment_guide, insert_guide_knot, guide_factors}` are replaced by `NurbsSurface::restrict` and `NurbsCurve::trimmed`.
+- `eval::planar_tensor::PlanarTensor::of` is partial: quad_cap's private `planar_frame`. The ops `face_surface` caller and `parameter_curve`, `parameter_box` and `rectangular_trim` are left; `planar_frame` folds into their port.
+  The edges come from `pick_at` (distance to the curve over its interval or to an end), within the larger of four times the tolerance and the tolerance plus the slack, so every edge the rules read is found. A periodic face's own seam is passed over. The rules are the pin's:
+  - the nearest edge within the tolerance;
+  - an edge between other faces less than four times as far makes the pick none of them;
+  - edges within the slack of the nearest are one pick, their faces together;
+  - faces whose picked edges are all proved tangent (`tangent_all_along` at `SMOOTH_ANGLE`) are one surface, and anything unproved counts as a crease, as the pin's `Some(true)` test.
+
+  The slack is the body's zone (at least 1e-9) plus 1e-7 of its box diagonal; the pin took the record's tolerance.
+- New `scx_surface::sweep_along` (`runs_along`, `SMOOTH_ANGLE`, `ANGLE_TOLERANCE`): the pin's kernel `eval::sweep_along`. A sweep runs along a plane whose normal is square to it and a cylinder whose axis is parallel to it, to `1e-6` on the sine or cosine. The ledger had it as not-needed, with no caller; ops `pick::edge_end` calls it.
+
+**Decided, no code.**
+- ops `cancel` (4 rows): replaced by `scx_num::budget::Stop`, the caller's flag passed by reference to every routine. There is no thread-local scope; nested work shares one `Stop`.
+- The application's feature-crate rows (`plate_contact`, `scan_align`, `machinability`, `section_reach`, `bore_copies`, `frame_trim`, `develop`, `cam`; 62 not-ported rows) are SolidCraft feature math, not the pin's solidcore (coordinator ruling 12-04). They stay not-ported, each with the scx crate it would join, noted "deferred: app feature crate, not in pin".
+
+**Tests.**
+- `scx-bodyq/tests/edge_end.rs`:
+  - `an_edge_pick_for_an_extrusion_takes_the_face_that_ends_it`, on the 10 x 20 x 30 box;
+  - `an_edge_pick_between_a_plane_and_a_curved_face_at_an_angle_is_both`, on the world cylinder, plus its seam passed over.
+
+  Both are the pin's ops tests.
+- `scx-surface/tests/sweep_along.rs`: the pin's kernel tests `a_sweep_runs_along_planes_holding_it_and_cylinders_about_it` and `the_angle_tolerance_decides_a_nearly_held_direction`. The pin's `PlaneThrough` and the not-finite direction cases have no scx counterpart: a direction is a `UnitVec3`.
+- None removed.
+
+**Corpora, cost.** New entry points only. **Sampled.** None. **Solidcore bugs.** None.
+
 ## Forms port slice 4 as built (12-04): fills, linkage, regularity, quad caps and recharts
 
 Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the fill family: the Coons fill of four directed rows, the guided fit's tensor basis, G^n linkage jets, the outward-rounded regularity proof of a rational cap, quad caps from four exact rim sides, and the recharts (Duffy triangles and the source charts of a guided fit, with its guide loop).
@@ -20583,3 +20667,44 @@ Area `record-small`: ledger rows of `record`, `planar`, `algo`, `mesh`, `hlr`, `
 **Sampled.** None. The `third_join` tolerance is the pin's, ported with its comment.
 
 **Solidcore bugs.** None.
+
+## Forms port slice 5 as built (12-04): matching, surface replacement, transforms and view queries
+
+Area port (Forms, PF858, research 92), slice 5, on top of slice 4. It adds the last kernel Forms files and the ops logic that was more than record conversion: one damped Form Match step, how supports qualify for replacing a planar face by a skin (with the ops `replacement_contacts`), weighted cage moves with soft-selection weights, and the viewport picking queries (with the ops `RayFrame::nearest`).
+
+**Crate.** `FormsError` gains `Fit`, which carries the refusals of the damped fit (`scx_num::regularized`) as the pin passed them on. Unit directions in these four files keep the pin's absolute `1e-9` cut off through `curves::PinUnit`, not scx's `normalized` (`1e-12`).
+
+**Mapping.**
+- `geom::form_match::*` (11 keys) -> `scx_forms::matching::<same>` (whole). `bad` is replaced by `error::invalid`.
+  - Jets are `SurfaceJet<Vec3, 2>`.
+  - The fit is `scx_num::regularized::damped_least_squares`, whose `MAX_ROWS` is the pin's 2304-row cap.
+  - The jet's normal and two-direction curvature are new public helpers, `matching::{jet_normal, jet_curvature}`, with the pin's relative cut offs.
+- `geom::form_surface_replace::*` (10 keys) -> `scx_forms::surface_replace::<same>` (whole).
+  - `maximum_height` reads a cylinder, cone, sphere or torus as the pin did, as a revolution: the exact NURBS form over the face's heights, or the whole meridian (sphere, torus), profile row 0, turned about the axis.
+  - The pin's `closed` flag on its surface records is recomputed by a private test (clamped knots, end rows equal within `1e-9` of the net's size).
+- `eval::form_transform::*` (17 keys) -> `scx_forms::transform::<same>` (whole). `falloff` is replaced by the `Falloff` enum (`Smooth`, `Linear`, `Sharp`); the pin took a number and refused one past 2.
+- `eval::forms_view_queries::*` (26 keys) -> `scx_forms::view_queries::<same>` (whole).
+  - `Bounds::union` is a duplicate of `Extent3d::union`.
+  - `Bounds::valid` is replaced by the `Extent3d` invariant.
+  - `Bounds::coordinates` is not needed: the bounds are read through `Extent3d::min_at` and `max_at`.
+  - `Bounds::center` is `center`, keeping the pin's `a*0.5 + b*0.5`.
+- Ops `form_surface_replace::replacement_contacts -> scx_forms::surface_replace::replacement_contacts` (whole).
+  - It takes the pin's tolerance range `1e-9..=0.1`, its caps of 8192 corners and 16384 rim edges, and its cut-plane path.
+  - Its supports are `SupportFace` records, which replace the ops `SupportFace::height`.
+- Ops `forms_view_queries::RayFrame::nearest -> scx_forms::view_queries::RayFrame::nearest` (whole): the nearest hit over a list of triangles.
+- The other ops keys of these four files (33) are not needed: they convert record types. The ops `weights` calls `check_weight_limits` before it converts, which the kernel `weights` does as well.
+
+**Tests.** All 12 of the pin's tests are ported: matching 3, surface_replace 2, transform 3, view_queries 4. In the soft-weight test, a radius that is not a number now expects `FormsError::Invalid`. New tests:
+- the jet's normal and curvature are the fundamental forms;
+- a closed net has no hull;
+- a revolution is bounded by its turned profile;
+- the analytic kinds are bounded as the pin's revolutions;
+- a skin over an opening qualifies for its contacts, and one under it does not;
+- the falloffs are the pin's three choices;
+- a ray hits a triangle from either side, with `RayFrame::nearest`.
+
+Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
+
+**Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.

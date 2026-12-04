@@ -12,7 +12,7 @@
 //! Conservative regularity proof for a positive rational tensor cap.
 //!
 //! Bernstein convex hulls enclose the reduced rational normal everywhere.
-//! Exact input knot restrictions use outward interval insertion ([`tiles`]).
+//! Exact input knot restrictions use outward interval insertion (the private `tiles`).
 //! A work limit or uncertain sign refuses the chart; samples never establish acceptance.
 //!
 //! An exactly zero normal is permitted only at an original chart corner. Every
