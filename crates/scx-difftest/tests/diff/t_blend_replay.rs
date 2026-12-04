@@ -192,7 +192,7 @@ fn minus(a: &Brep, b: &Brep) -> Brep {
 }
 
 /// The distance from `p` to the edge's curve.
-fn edge_distance(body: &Brep, e: EdgeId, p: Point3) -> f64 {
+pub(crate) fn edge_distance(body: &Brep, e: EdgeId, p: Point3) -> f64 {
     let Some(edge) = body.edge(e) else {
         return f64::INFINITY;
     };
