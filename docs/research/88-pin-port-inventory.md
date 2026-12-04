@@ -23488,3 +23488,15 @@ Kept as the pin skins them, the ovals at 3, 4 and 5 off would be 16026.37, 16039
 **Tests removed, on purpose.** `lofts_that_would_cross_their_own_ends_take_the_heights` proved that the three squares, the same upside down, and the four squares were made at the planes' heights. It is replaced by the refusal test. **Tests changed.** `a_closed_sheet_is_the_solid_loft_s_walls` now holds the sheet and the solid of those squares to the same refusal. `an_angle_into_the_sections_plane_is_refused` takes squares shifted 6 and 9, because those shifted 7 and 8 are refused before their angle is read.
 
 **Solidcore bugs.** `loft-crosses-its-own-end`: the scx line is updated.
+
+## local-make port slice 16 as built (12-05): PF1055, Gordon curves cut at their outer crossings
+
+**What was wrong.** A Gordon curve that runs on past an outer curve of the other family was refused (`PatchRefusal::Overhang`). The pin's network runs each curve from its first crossing to its last (`network_params`) and reads its derivatives from inside that span (`Track::ders`, #24482), so it builds.
+
+**Now.** `patch::gordon::strand` cuts such a curve at its outer crossings (`NurbsCurve::trimmed`, exact) and rescales its crossings to 0 and 1. A curve whose outer crossings are within the zone of its ends is kept whole, as before. `PatchRefusal::Overhang` (`patch_overhang`) is removed: nothing gives it now. Derivatives were already exact and taken from inside each strand, so #24482's stencil fix has nothing to change.
+
+**Tests.** Added `gordon::curves_running_past_the_outer_curves_are_cut_at_their_crossings`: a middle curve from x = −0.5, an outer one running on to x = 1.5 and an outer v-curve from y = −1 give the unit square, with its corners at the outer crossings. Removed on purpose: the overhang half of `crossings_out_of_order_and_overhangs_are_refused`, which proved the refusal. Its order half stays as `crossings_out_of_order_are_refused`.
+
+**Costs.** Nothing new runs where no curve overhangs: two end distances, which the refusal test already took. Where a curve does overhang, it pays for one trim and one homogeneous form, and those networks used to be refused.
+
+**Sampled.** No site. Solidcore bugs: none.
