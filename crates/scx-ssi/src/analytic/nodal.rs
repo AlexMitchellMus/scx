@@ -57,9 +57,10 @@
 //! round above never touches its plane to the bit (its radii are sums). Off the touch by a
 //! `gap` the section near the node is `v^2 / 2r - u^2 / 2d = gap`, two branches that pass the
 //! node at `sqrt(2 r gap - gap^2)` or `sqrt(2 d gap - gap^2)`, whichever side the plane is
-//! on; along the rest of the curve they are nearer, by the surfaces' angle. A plane leaning
-//! by `tilt` along the axis moves it by at most another `tilt r` at each place, and the node
-//! by as much. So the section stands within `sqrt(2 max(r, d) gap) + 2 tilt r` of the nodal
+//! on; along the rest of the curve they are nearer, by the surfaces' angle. The node is
+//! put under the torus's point whose normal is the plane's, so that a plane leaning by `tilt`
+//! along the axis changes nothing there, and elsewhere stands at most `tilt r` off the upright
+//! one (`r` is the curve's height), which is taken twice for the angle. So the section stands within `sqrt(2 max(r, d) gap) + 2 tilt r` of the nodal
 //! curve, and that curve is the answer where this, rounded up, is within the tolerance and a
 //! [`SMALL`]th of `r` and `d`. Each curve states it ([`IntersectionCurve::near`]), and
 //! whatever keeps the curve records it. Any other plane is the next closed form's.
@@ -416,8 +417,9 @@ pub(super) fn torus_plane(
     let d = bi - ri;
     let two = Ivl::from(2.0);
     let at = dot(sub(ivp(p0), o), nv);
-    let near = if touches(axes, [big, small], (n, p0)) {
-        0.0
+    // The node, and how far the section may stand from the curve through it.
+    let (p, near) = if touches(axes, [big, small], (n, p0)) {
+        (add(o, scale(nv, at)), 0.0)
     } else {
         let tilt = Ivl::from(dot(nv, zv).mag());
         let square = (one - tilt * tilt).sqrt();
@@ -429,11 +431,14 @@ pub(super) fn torus_plane(
         if !(near <= tol && near * SMALL <= inner.min(small)) {
             return None;
         }
-        near
+        // The torus's point nearest the plane, where its normal is the plane's, dropped onto it.
+        let side = Ivl::from(if at.mid() < 0.0 { -1.0 } else { 1.0 });
+        let flat = unit(sub(nv, scale(zv, dot(nv, zv))));
+        let out = add(scale(flat, side * bi), scale(nv, at - side * square * bi));
+        (add(o, out), near)
     };
     let x = unit(cross(zv, nv));
     let z = cross(nv, x);
-    let p = add(o, scale(nv, at));
     // N = D p + 2 d sqrt(R r) cos phi x + r sqrt(R d) sin 2phi z, D = (d + R)/2 + (d - R)/2
     // cos 2phi.
     let half = Ivl::from(0.5);

@@ -6,8 +6,9 @@
 //! Hand-derived truth: the part past the wall, over the meridian disk `rho = R - r cos(t)`, is
 //! an arc of `2 acos((R - r) / rho)`, so
 //! `V = 4 r^2 int_0^pi rho acos((R - r) / rho) sin^2(t) dt`, an entire integrand on the closed
-//! interval, taken by Simpson's rule at 4,000 steps and at 2,000 (they agree to `1e-12`). The
-//! torus is `2 pi^2 R r^2`.
+//! interval, taken by Simpson's rule at 4,000 steps and at 2,000 (they agree to `1e-10`). The
+//! torus is `2 pi^2 R r^2`. The pin builds each of these, at the touch and at each offset, to the
+//! same volumes within `1e-12` of their size, as [`PIN`] has them, with one or two faces more.
 //!
 //! A wall off the touch by less than opens the node past the tolerance gives the same eight,
 //! and each edge records how far it may stand from the section. It moves the volume by the
@@ -98,47 +99,74 @@ fn past(n: u32) -> f64 {
     4.0 * SMALL * SMALL * (f(0.0) + f(PI) + sum) * h / 3.0
 }
 
-/// Every op of the pair, both ways round, each under the contract and its closed form; the
-/// distances the edges record.
-fn all(off: f64, map: Option<&Affine>) -> Vec<f64> {
+/// The pin's volume of each op at the touch, its operands placed as [`pair`]'s.
+const PIN: [f64; 3] = [919.0905615426244, 2239.1828468059703, 18239.18284680597];
+
+/// Every op of the pair, both ways round, each under the contract, its closed form and the
+/// pin's volume. Each edge of the eight records its distance from the section where the wall is
+/// off the touch, by no less than the node's opening, and nothing where it is on it.
+fn all(off: f64, map: Option<&Affine>) {
     let doc = Document::default();
     let [ring, block] = pair(off, map, &doc);
     let (cap, whole) = (past(4000), 2.0 * PI * PI * BIG * SMALL * SMALL);
     assert!((cap - past(2000)).abs() <= 1e-9);
     let slab = 40.0 * 20.0 * 20.0;
-    let mut stated = Vec::new();
-    for (a, b, op, want) in [
-        (&ring, &block, BooleanOp::Intersect, cap),
-        (&block, &ring, BooleanOp::Intersect, cap),
-        (&ring, &block, BooleanOp::Subtract, whole - cap),
-        (&block, &ring, BooleanOp::Subtract, slab - cap),
-        (&ring, &block, BooleanOp::Union, whole + slab - cap),
-        (&block, &ring, BooleanOp::Union, whole + slab - cap),
+    // The wall's own distance past the touch, as its doubles have it.
+    let gap = (BIG - SMALL + off - (BIG - SMALL)).abs();
+    let opens = |gap: f64| (2.0 * (BIG - SMALL).max(SMALL) * gap).sqrt();
+    // At most the opening of a gap wider by the rounding of lengths near 20.
+    let (opening, most) = (opens(gap), 1.001 * opens(gap + 4e-14));
+    for (a, b, op, want, pin) in [
+        (&ring, &block, BooleanOp::Intersect, cap, PIN[0]),
+        (&block, &ring, BooleanOp::Intersect, cap, PIN[0]),
+        (&ring, &block, BooleanOp::Subtract, whole - cap, PIN[1]),
+        (
+            &block,
+            &ring,
+            BooleanOp::Subtract,
+            slab - cap,
+            slab - PIN[0],
+        ),
+        (&ring, &block, BooleanOp::Union, whole + slab - cap, PIN[2]),
+        (&block, &ring, BooleanOp::Union, whole + slab - cap, PIN[2]),
     ] {
+        let what = format!("{op:?} at {off}");
         let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let body = boolean(a, b, op, &mut cx)
-            .unwrap_or_else(|e| panic!("{op:?} at {off}: {e:?}"))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .body;
         let v = volume(&body);
-        eprintln!(
-            "{op:?} {off}: {v} {want} {:e} f{} e{} v{}",
-            v - want,
-            body.faces().count(),
-            body.edges().count(),
-            body.vertices().count()
-        );
-        scx_check::contract(&body, &mut cx, Contacts::Listed)
-            .unwrap_or_else(|e| panic!("{op:?} at {off}: contract: {e:?}"));
-        assert!(
-            (v - want).abs() <= 1e-7 * want,
-            "{op:?} at {off}: {v} against {want}"
-        );
-        for e in body.edges() {
-            let _ = (e, &mut stated);
+        let stated: Vec<f64> = body
+            .edges()
+            .filter_map(|e| e.accuracy())
+            .map(|r| match r.basis {
+                Basis::Certified(c) => {
+                    assert_eq!(
+                        (c.claim, c.method),
+                        (Claim::CurveToIntersection, Method::Interval)
+                    );
+                    r.acc.length().mm()
+                }
+                _ => panic!("{what}: {r:?}"),
+            })
+            .collect();
+        scx_check::contract(&body, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{what}: contract: {e:?}"));
+        assert!((v - want).abs() <= 1e-9 * want, "{what}: {v}, not {want}");
+        assert!((v - pin).abs() <= 1e-9 * want, "{what}: {v}, the pin {pin}");
+        if map.is_none() && gap == 0.0 {
+            assert!(stated.is_empty(), "{what}: {stated:?}");
+        } else if map.is_none() {
+            assert!(stated.len() >= 2, "{what}: {stated:?}");
+            for s in stated {
+                assert!(
+                    s >= opening && s <= most,
+                    "{what}: {s} for {opening} to {most}"
+                );
+            }
         }
     }
-    stated
 }
 
 #[test]
@@ -146,9 +174,18 @@ fn a_wall_touching_the_inner_equator() {
     all(0.0, None);
 }
 
+/// The last opens the node by a tenth less than the `1e-5` the two bodies meet within.
 #[test]
 fn a_wall_just_off_the_inner_equator() {
     for off in [1e-13, -1e-13, 2e-12, -2e-12] {
         all(off, None);
     }
+}
+
+/// Turned and moved, the touch is off by the placing's rounding.
+#[test]
+fn a_wall_touching_the_inner_equator_turned_and_moved() {
+    let turn = Affine::rotation(Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7);
+    let map = Affine::translation(Vec3::new(13.0, -4.0, 5.0)) * turn.unwrap();
+    all(0.0, Some(&map));
 }

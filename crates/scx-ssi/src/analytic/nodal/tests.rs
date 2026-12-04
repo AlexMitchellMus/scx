@@ -366,6 +366,22 @@ impl Section {
         (x2 >= 0.0).then(|| Point3::new(side * x2.sqrt(), y, z))
     }
 
+    /// The section's point near the node at `x` from it across the axis, above or below.
+    fn beside(&self, x: f64, side: f64) -> Option<Point3> {
+        let [big, small] = self.radii;
+        let mut z = 0.0;
+        for _ in 0..4 {
+            let y = (self.at - z * self.nz) / self.normal().y;
+            let out = x.hypot(y) - (big - small);
+            z = side * (out * (2.0 * small - out)).max(0.0).sqrt();
+            if out < 0.0 {
+                return None;
+            }
+        }
+        let y = (self.at - z * self.nz) / self.normal().y;
+        Some(Point3::new(x, y, z))
+    }
+
     /// The distance of `p` from the section away from the node: steps onto the plane and the
     /// torus together, by their gradients.
     fn off(&self, p: Point3) -> f64 {
@@ -396,12 +412,12 @@ impl Section {
 fn a_plane_near_the_inner_equator_states_how_far() {
     let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
     let none = [Accuracy::ZERO; 2];
-    let tol = coincident(res, none[0], none[1]).length().mm();
+    let tol = coincident(res, none[0], none[1]).mm();
     let placed = [
         frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         frame([31.0, -17.0, 5.5], [2.0, -1.0, 3.0], [1.0, 5.0, 1.0]),
     ];
-    for radii in [[23.0, 2.0], [10.0, 5.0], [10.0, 7.5]] {
+    for radii in [[23.0_f64, 2.0], [10.0, 5.0], [10.0, 7.5]] {
         let [big, small] = radii;
         let inner = big - small;
         // The plane's distance past the touch whose opening is `part` of the tolerance.
@@ -449,8 +465,13 @@ fn a_plane_near_the_inner_equator_states_how_far() {
                     let far = measured(&s, curves, &back, node);
                     // The dense points stand for the section to a thousandth of the opening.
                     assert!(far <= 1.002 * stated, "{what}: {far} past {stated}");
+                    // Past the touch the branches open along the axis, short of it across; the
+                    // bound is the wider of the two.
                     if lean == 0.0 {
-                        assert!(far >= 0.9 * stated, "{what}: {far} of {stated}");
+                        let reach = if side > 0.0 { small } else { inner };
+                        let opening = (2.0 * reach * gap(part)).sqrt();
+                        assert!(far >= 0.99 * opening, "{what}: {far} of {opening}");
+                        assert!(stated <= 1.01 * part * tol, "{what}: {stated}");
                     }
                 }
             }
@@ -495,6 +516,7 @@ fn measured(
         for i in -1000..=1000 {
             let psi = 0.5 * TAU + 2.0 * NEAR / small * f64::from(i) / 1000.0;
             truth.extend(s.point(psi, side));
+            truth.extend(s.beside(2.0 * NEAR * f64::from(i) / 1000.0, side));
         }
     }
     let off = |from: &[Point3], to: &[Point3]| {
