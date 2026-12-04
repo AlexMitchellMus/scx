@@ -66,7 +66,9 @@ pub use draft::{
     PULL_ACROSS_PLANE, draft_faces,
 };
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
+pub use extend::{
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet, mate_sheet_edge,
+};
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use project_trim::{

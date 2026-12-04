@@ -601,6 +601,8 @@ impl fmt::Display for ExtendRefusal {
             }
             Self::Flips(_) => "an edge's moved ends meet or cross",
             Self::Crosses(_) => "a face's grown loops cross or touch",
+            Self::NoSection(_) => "the face's surface does not meet the mating surface",
+            Self::OnMating(_) => "the face's surface is the mating surface",
             Self::TooFar(_) => {
                 "the face's surface cannot be continued that far past the edge's side"
             }

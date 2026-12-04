@@ -21148,3 +21148,32 @@ Area builder `brep`, branch `area-brep-7`. This ports the pin's `vertex_fans::sp
 - `remove_vertexuse` and `post_insert_vertexuse`: not needed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 8 as built (2026-12-04): a sheet's edge mated to a surface
+
+Area builder `brep`, branch `area-brep-8`. This ports the pin's `MateLaminaEdgeToSurface` (`brep::p2::mate_lamina_edge_to_surface`).
+
+**Built.** `scx_local::mate_sheet_edge(sheet, edge, mating, cx)` returns `Done<Extended>`. It runs on `extend_sheet`'s planner, with the given surface as the wall:
+- The edge's new curve is the piece of its face's surface's section with `mating` nearest the edge's middle. The section comes from `scx_ssi` closed forms first, else the general method's certified branches, as `replace` takes them (`Work::section_of`, now shared by both). Only hits on that piece count.
+- Each neighbour is first cut back on its own curve where it crosses `mating` between its ends, taking the crossing nearest the moved corner. Otherwise it is carried forward as the extension carries it (a line or conic on its own curve, a curved neighbour on a plane by its end tangent). An arc cut back keeps its ends inside its old interval.
+- A corner already on `mating` stays, so an edge on it is left as it is.
+- Refusals: `ExtendRefusal::NoSection` where the surfaces do not meet in the work box (the pin's `NoMatingCurve`) and `ExtendRefusal::OnMating` where they are one surface. `NoEdge`, `NotBoundary` and `OtherDocument` are as for `extend_sheet`.
+
+**Differences from the pin.**
+- **No sampled step.** The pin samples the edge's distance at 21 points, extends the face's surface by 1.5 times the largest distance and the neighbours' uv curves by ten times their length, and takes the first section curve both extended neighbours hit. Here the work box (the body's box grown by its diagonal and twice the corners' distance from the surface) bounds the search, and the piece is picked by distance. There is no factor and no sampled step.
+- **Face surfaces.** The face's surface must be analytic (plane, cylinder, cone, sphere or torus), whose continuation is itself. A NURBS or procedural face is `ExtendUnsupported::Surface`; the pin extends such a surface, so the row is partial.
+- **Unused parameter.** The pin's `uv_curve_extension_factor` is unused upstream and is not taken.
+
+**Tests.** `scx-local` `mate` has 7 tests, each area in closed form on the 10 by 10 square sheet:
+- a plane beyond the edge (150) and a plane inside it (60);
+- a leaning plane (a trapezoid, 115);
+- a cylinder of radius 12 that grows one neighbour and cuts the other back, the edge on the circle (`5√44 + 72 asin(5/6)`);
+- a quarter disc whose arc is cut back (`50π/3 − 2.5√75`);
+- an edge already on the surface, which stays;
+- the refusals.
+
+`edge_through` moved from the `extend` tests into the shared test helpers; no test was removed.
+
+**Ledger.** `mate_lamina_edge_to_surface`: partial (NURBS and procedural faces).
+
+**Sampled.** None. **Solidcore bugs.** None.
