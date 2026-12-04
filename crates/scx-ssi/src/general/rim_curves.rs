@@ -100,6 +100,8 @@ impl Pair<'_> {
                 starts.push(p.point);
             }
         }
+        // A start at a touch already found is that point again.
+        starts.retain(|p| touches.iter().all(|t| (t.point - *p).length() > tol));
         if found.stretches.is_empty() && touches.is_empty() {
             return Err(Cut::Undecided);
         }
