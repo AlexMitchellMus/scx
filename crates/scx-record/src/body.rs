@@ -205,6 +205,7 @@ tags! {
         MovedRound = 103, "moved_round";
         CoincidentPatches = 105, "coincident_patches";
         BoundaryCurve = 106, "boundary_curve";
+        VanishingNet = 98, "vanishing_net";
     }
 }
 
@@ -410,6 +411,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::RailEnd => OwedKind::RailEnd,
                 Owed::MovedRound => OwedKind::MovedRound,
                 Owed::CurveOnSurface => OwedKind::CurveOnSurface,
+                Owed::VanishingNet => OwedKind::VanishingNet,
             });
         }
     }
@@ -675,6 +677,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::RailEnd => Owed::RailEnd,
                 OwedKind::MovedRound => Owed::MovedRound,
                 OwedKind::CurveOnSurface => Owed::CurveOnSurface,
+                OwedKind::VanishingNet => Owed::VanishingNet,
             },
         },
     };

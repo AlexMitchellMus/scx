@@ -28,14 +28,24 @@
 //! definition's, as the ask names a setback; the case's volume is what holds that.
 //!
 //! **The grid.** `U` rows graded cubically toward both `u` ends, where the tangent end is,
-//! by `V` columns. A closing face with no two such supports has no truth here,
-//! and fails.
+//! by `V` columns.
+//!
+//! **Other supports** (a plane, a net: the peg's front face and its fitted concave round,
+//! row PF840). A round with no two such supports is read row by row against the two faces
+//! its rails lie on, by their own nearest points: the ball's centre is the first rail's
+//! point moved `r` along its face's normal, and must stand `r` from the second face; each
+//! point of the row must stand `r` from the centre, in the plane of the centre and the two
+//! rail points (where those are further apart than the zone). So the round is checked
+//! against the ball tangent to the body's own faces, whatever they are; a chamfer has no
+//! truth here, and fails.
 
 use scx_brep::{Brep, FaceId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
 
@@ -240,12 +250,11 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
                 }
             }
         }
-        let (spine, [c1, c2]) = best.ok_or_else(|| {
-            format!(
-                "forward: face {:?} has no two supports with a truth here around it",
-                f.id()
-            )
-        })?;
+        let Some((spine, [c1, c2])) = best else {
+            let at = |i: usize, j: usize| at(i, j);
+            footed(body, f.id(), &at, (!chord).then_some(r), zone)?;
+            continue;
+        };
         let (mut most, mut rail) = (0.0f64, 0.0f64);
         for i in 0..=U {
             for j in 0..=V {
@@ -465,4 +474,103 @@ impl Spine {
         }
         best
     }
+}
+
+/// [`check`] of the round `face` by its rails' faces' own nearest points (module docs, "Other
+/// supports"): `at(i, j)` is the grid's point, `r` the ball's radius (`None` for a chamfer).
+fn footed(
+    body: &Brep,
+    face: FaceId,
+    at: &dyn Fn(usize, usize) -> Point3,
+    r: Option<f64>,
+    zone: f64,
+) -> Result<(), String> {
+    let none = || format!("forward: face {face:?} has no two supports with a truth here around it");
+    let r = r.ok_or_else(none)?;
+    let near = |s: &Surface, p: Point3| {
+        let foot = *s
+            .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+            .ok()?
+            .foot();
+        Some((foot.distance, foot.at))
+    };
+    // the faces beside it, and the one each rail lies on
+    let Some(f) = body.face(face) else {
+        return Err(none());
+    };
+    let mut beside: Vec<FaceId> = f
+        .loops()
+        .flat_map(|l| l.uses())
+        .flat_map(|u| u.edge().ends())
+        .filter_map(|v| body.vertex(v))
+        .flat_map(|v| {
+            v.edges()
+                .flat_map(|e| e.fins().map(|x| x.face))
+                .collect::<Vec<_>>()
+        })
+        .filter(|&g| g != face)
+        .collect();
+    beside.sort_unstable();
+    beside.dedup();
+    let on = |p: Point3| {
+        beside
+            .iter()
+            .filter_map(|&g| {
+                let s = body.face(g)?.surface();
+                near(s, p).map(|(d, _)| (d, g))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (Some((_, g1)), Some((_, g2))) = (on(at(U / 2, 0)), on(at(U / 2, V))) else {
+        return Err(none());
+    };
+    let (Some(s1), Some(s2)) = (
+        body.face(g1).map(|x| x.surface().clone()),
+        body.face(g2).map(|x| x.surface().clone()),
+    ) else {
+        return Err(none());
+    };
+    if g1 == g2 {
+        return Err(none());
+    }
+    let (mut most, mut rail) = (0.0f64, 0.0f64);
+    for i in 0..=U {
+        let (a, b) = (at(i, 0), at(i, V));
+        let (Some((da, ua)), Some((db, _))) = (near(&s1, a), near(&s2, b)) else {
+            return Err(none());
+        };
+        rail = rail.max(da).max(db);
+        let n = s1
+            .normal(ua, [Approach::Above; 2])
+            .ok_or_else(none)?
+            .as_vec();
+        // the centre on the side that stands `r` from the second face
+        let mut best = (f64::INFINITY, a);
+        for c in [a + n * r, a - n * r] {
+            if let Some((d, _)) = near(&s2, c) {
+                let e = (d - r).abs();
+                if e < best.0 {
+                    best = (e, c);
+                }
+            }
+        }
+        let (spine, c) = best;
+        most = most.max(spine);
+        let plane = (a - c).cross(b - c);
+        let flat = (b - a).length() > zone && plane.length() > 0.0;
+        for j in 0..=V {
+            let p = at(i, j);
+            most = most.max(((p - c).length() - r).abs());
+            if flat {
+                most = most.max((p - c).dot(plane).abs() / plane.length());
+            }
+        }
+    }
+    if !(most <= zone && rail <= zone) {
+        return Err(format!(
+            "forward: face {face:?} is {most:e} off the ball on its faces, its rails {rail:e} off \
+             them (zone {zone:e})"
+        ));
+    }
+    Ok(())
 }
