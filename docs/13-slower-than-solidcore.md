@@ -934,6 +934,22 @@ its segments as they are. Both are a few microseconds a call; a handle asks once
 
 **Follow-up:** none. The measurements are in research 88, "PF123 slice 5 as built".
 
+### The lens past a concave chain's end (PF997b, 2026-12-04)
+
+Instructions of the operation alone (user instructions, one core), branch `pf997b` 4f9757a7a; before
+from case-cost against main 889451f82.
+
+| Case | Before | Now | solidcore | Ratio |
+|---|---|---|---|---|
+| `cov-fillet-exact-cylinders-touching-at-a-point-r1#3` | 3.786G, refused | 19.0G, built | 17.17G | 1.11 |
+
+**Where the time goes.** Before, the run before the join and the end link were traced and then refused (`geom_past_end`).
+Now the nets, the end cuts, the lens and the contract check follow. No profile was taken.
+
+**Ideas left.** Profile the built case. Not tried.
+
+**Follow-up:** none filed. The measurements are in research 88, "PF997b as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
