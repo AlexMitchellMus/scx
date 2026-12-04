@@ -13,6 +13,10 @@
 //!   a line's wall is a plane normal to the axis, a cylinder or a cone (the revolve's snap
 //!   rules), an arc's a sphere, a ring torus or a horn torus. A helix piece needs the
 //!   procedural kind and is [`Unsupported::HelixPiece`].
+//! - **Collinear lines joined** (the pin's `join_collinear_path_lines`, #24492): a run of
+//!   line pieces on one line with no corner between them is swept as that one line, so its
+//!   walls are one face each; [`SweepFaces::walls`] still has an entry per piece given, each
+//!   piece of a run naming the run's walls.
 //! - **Sections shared.** Each joint's section (the profile placed there) is one set of
 //!   vertices and edges, used by the walls either side and by a cap. The edge joining a
 //!   profile vertex across a piece is a line on a line piece and a circle about the axis on
@@ -79,7 +83,8 @@ pub struct SweepFaces {
     pub start: Option<FaceId>,
     /// The cap at the path's end, its front facing on along it; none for a closed path.
     pub end: Option<FaceId>,
-    /// The walls, `[piece][loop][segment]`: each path piece's in order; loop 0 is the
+    /// The walls, `[piece][loop][segment]`: each path piece's in order (the pieces of a run
+    /// of collinear lines all name the run's one wall); loop 0 is the
     /// profile's outer loop and loop `1 + k` hole `k`, each segment at its index as given to
     /// [`Region::new`], whichever way the region turned the loop. A sweep with a twist or
     /// an end scale has one entry for the whole path: each wall runs its length. A segment
@@ -111,9 +116,11 @@ pub(crate) fn build(
     path: &Path,
     doc: Document,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    let plan = Plan::new(profile, frame, path, doc)?;
+    let joined = Joined::of(path, doc);
+    let plan = Plan::new(profile, frame, joined.path.as_ref().unwrap_or(path), doc)
+        .map_err(|e| joined.named(e))?;
     let mut build = Build::new(&plan, Assembly::new(&doc)?);
-    let walls = build.walls()?;
+    let walls = joined.spread(build.walls()?);
     let (start, end) = if plan.closed {
         (None, None)
     } else {
@@ -122,6 +129,230 @@ pub(crate) fn build(
     Ok(Made {
         body: build.asm.finish()?,
         faces: SweepFaces { start, end, walls },
+    })
+}
+
+/// A path with each run of consecutive line pieces that lie on one line joined into that one
+/// line (the pin's `join_collinear_path_lines`, #24492 and #24563): the walls swept along a
+/// run are then one face each, not one per piece with an edge between faces on one surface,
+/// and a short piece inside a run is no edge of its own (it was [`Refusal::ShortPiece`],
+/// where the pin builds).
+///
+/// A run ([`collinear_run`]) is two or more line pieces with no corner between them, each
+/// starting within the resolution of where the last ended, every joint within the
+/// resolution of the line through the run's ends with the run going one way
+/// ([`joints_on_line`]), every piece running along that line ([`legs_along_line`]) with its
+/// tangent the line's to the frames' G1 rule ([`tangents_kept`], stricter than the pin), so
+/// the profile is placed along the joined line as it was along the pieces. The joined path
+/// is the given one to the resolution. A run is not joined across a closed path's seam.
+struct Joined {
+    /// The joined path; `None` when nothing joins.
+    path: Option<Path>,
+    /// By given piece, its piece of the joined path.
+    of: Vec<usize>,
+    /// By joined piece, the first given piece it stands for.
+    first: Vec<usize>,
+}
+
+impl Joined {
+    fn of(path: &Path, doc: Document) -> Self {
+        let zone = doc.resolution().zone().mm();
+        let joints: Vec<(Piece, Option<Corner>)> =
+            path.joints().map(|(p, _, c)| (*p, c.copied())).collect();
+        let straight: Vec<Straight> = joints
+            .iter()
+            .map(|(p, c)| Straight {
+                ends: match *p {
+                    Piece::Line { from, to } => Some((from, to)),
+                    Piece::Arc { .. } | Piece::Helix { .. } => None,
+                },
+                after_corner: c.is_some(),
+            })
+            .collect();
+        let mut pieces = Vec::with_capacity(joints.len());
+        let mut of = Vec::with_capacity(joints.len());
+        let mut first = Vec::with_capacity(joints.len());
+        let mut i = 0;
+        while let Some(&(piece, _)) = joints.get(i) {
+            first.push(i);
+            // a run starts at a line piece (collinear_run reads only lines)
+            let end = if let Some((end, from, to)) = collinear_run(&straight, i, zone) {
+                pieces.push(Piece::Line { from, to });
+                end
+            } else {
+                pieces.push(piece);
+                i + 1
+            };
+            of.extend(core::iter::repeat_n(pieces.len() - 1, end - i));
+            i = end;
+        }
+        let unjoined = || Self {
+            path: None,
+            of: (0..joints.len()).collect(),
+            first: (0..joints.len()).collect(),
+        };
+        if pieces.len() == joints.len() {
+            return unjoined();
+        }
+        // The joined path keeps the given one's corners and closure: its lines' tangents are
+        // each run's pieces' to the G1 rule, so a joint the frames read smooth stays smooth.
+        // Where rounding takes one past the rule, the path is swept as given.
+        let res = doc.resolution();
+        match Path::new(&pieces, res) {
+            Ok(p)
+                if p.corners().count() == path.corners().count()
+                    && p.is_closed(res) == path.is_closed(res) =>
+            {
+                Self {
+                    path: Some(p),
+                    of,
+                    first,
+                }
+            }
+            Ok(_) | Err(_) => unjoined(),
+        }
+    }
+
+    /// `e` with the joined path's piece it names read as the first given piece it stands for.
+    fn named(&self, e: MakeError) -> MakeError {
+        let given = |piece: usize| self.first.get(piece).copied().unwrap_or(piece);
+        match e {
+            MakeError::Refused(r) => MakeError::Refused(match r {
+                Refusal::TightArc {
+                    piece,
+                    radius,
+                    reach,
+                } => Refusal::TightArc {
+                    piece: given(piece),
+                    radius,
+                    reach,
+                },
+                Refusal::MitresMeet { piece } => Refusal::MitresMeet {
+                    piece: given(piece),
+                },
+                Refusal::ShortPiece { piece, length } => Refusal::ShortPiece {
+                    piece: given(piece),
+                    length,
+                },
+                Refusal::ArcTurn { piece, angle } => Refusal::ArcTurn {
+                    piece: given(piece),
+                    angle,
+                },
+                other => other,
+            }),
+            MakeError::Unsupported(Unsupported::HelixPiece { piece }) => {
+                MakeError::Unsupported(Unsupported::HelixPiece {
+                    piece: given(piece),
+                })
+            }
+            other => other,
+        }
+    }
+
+    /// The walls by joined piece, by given piece: each piece of a run names the run's walls.
+    fn spread(&self, walls: Vec<Vec<Vec<Wall>>>) -> Vec<Vec<Vec<Wall>>> {
+        if self.path.is_none() {
+            return walls;
+        }
+        self.of
+            .iter()
+            .filter_map(|&j| walls.get(j).cloned())
+            .collect()
+    }
+}
+
+/// A path piece as [`collinear_run`] reads it.
+#[derive(Debug, Clone, Copy)]
+struct Straight {
+    /// Its ends, for a line piece.
+    ends: Option<(Point3, Point3)>,
+    /// Whether a corner comes before it.
+    after_corner: bool,
+}
+
+/// The run of line pieces starting at `i` that lies on one line, given each piece's ends
+/// (`None` for a piece that is not a line) and the corners: no corner inside the run, each next piece starting
+/// within `zone` of where the run ends, every joint (where a piece ends and where the next
+/// starts) within `zone` of the line through the run's ends with the run going one way
+/// ([`joints_on_line`]), and every piece running along that line ([`legs_along_line`]). The
+/// polyline is then that line to `zone`: the distance to a line is convex along each
+/// straight piece, so it is largest at the pieces' ends. `Some((end, start, last))` for a run
+/// of two pieces or more (the pieces `i..end`, from `start` to `last`); `None` for a run of
+/// one. The pin's `collinear_run`, for a path (`legs_along`).
+fn collinear_run(straight: &[Straight], i: usize, zone: f64) -> Option<(usize, Point3, Point3)> {
+    let (start, mut last) = straight.get(i)?.ends?;
+    let mut end = i + 1;
+    let mut joints = Vec::new();
+    let mut legs = vec![(start, last)];
+    while let Some(&Straight {
+        ends: Some((next_start, next_end)),
+        after_corner: false,
+    }) = straight.get(end)
+    {
+        let mut trial = joints.clone();
+        trial.push(last);
+        trial.push(next_start);
+        let mut trial_legs = legs.clone();
+        trial_legs.push((next_start, next_end));
+        if next_start.distance(last) > zone
+            || !joints_on_line(start, next_end, &trial, zone)
+            || !legs_along_line(start, next_end, &trial_legs, zone)
+            || !tangents_kept(start, next_end, &trial_legs)
+        {
+            break;
+        }
+        joints = trial;
+        legs = trial_legs;
+        last = next_end;
+        end += 1;
+    }
+    (end > i + 1).then_some((end, start, last))
+}
+
+/// Whether the line from `start` to `end` passes within `zone` of every point of `joints`,
+/// each lying strictly between the two ends along it: the polyline through them is that line
+/// to `zone`, running one way (the pin's `joints_on_line`).
+fn joints_on_line(start: Point3, end: Point3, joints: &[Point3], zone: f64) -> bool {
+    let d = end - start;
+    let len2 = d.dot(d);
+    if !(len2.is_finite() && len2 > 0.0) {
+        return false;
+    }
+    joints.iter().all(|&j| {
+        let along = (j - start).dot(d);
+        let off = (j - start) - d * (along / len2);
+        along > 0.0 && along < len2 && off.length() <= zone
+    })
+}
+
+/// Whether every leg `(p, q)` of `legs` has the unit tangent of the line from `start` to
+/// `end` to the frames' G1 rule ([`G1_TANGENTS`]): the joined line leaves and arrives as its
+/// pieces did, so the profile's placement at the path's start and every corner stay as they
+/// were. Stricter than the pin, which joins legs turning up to `zone` over the run's length:
+/// there the frames see a corner, and a corner is kept.
+fn tangents_kept(start: Point3, end: Point3, legs: &[(Point3, Point3)]) -> bool {
+    let Some(d) = (end - start).normalized() else {
+        return false;
+    };
+    legs.iter().all(|&(p, q)| {
+        (q - p)
+            .normalized()
+            .is_some_and(|t| (t.as_vec() - d.as_vec()).length() <= G1_TANGENTS)
+    })
+}
+
+/// Whether every leg `(p, q)` of `legs` runs along the line from `start` to `end`: the leg's
+/// direction, carried the line's length, stays within `zone` of the line's,
+/// `|(q - p) x (end - start)| <= zone |q - p|` (the line's length times the sine of the angle
+/// between them). A short leg whose ends lie within `zone` of the line can still run across
+/// it; a sweep along the joined line would then turn its profile by that angle less (the
+/// pin's `legs_along_line`).
+fn legs_along_line(start: Point3, end: Point3, legs: &[(Point3, Point3)], zone: f64) -> bool {
+    let d = end - start;
+    legs.iter().all(|&(p, q)| {
+        let leg = q - p;
+        let across = leg.cross(d).length();
+        across.is_finite() && across <= zone * leg.length()
     })
 }
 

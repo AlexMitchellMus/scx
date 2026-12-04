@@ -89,6 +89,14 @@ pub enum NurbsSurfaceError {
         /// The direction.
         axis: ParamAxis,
     },
+    /// The surface is closed across the ends of `axis` but not smooth there: the partial
+    /// along `axis` on one side is not the other's times one positive factor at every
+    /// parameter across ([`NurbsSurface::seam_moved`](crate::NurbsSurface::seam_moved)). Its
+    /// seam is a crease, part of the shape, and is not moved.
+    SeamCrease {
+        /// The direction.
+        axis: ParamAxis,
+    },
     /// The transform's matrix has a coefficient that is infinite or NaN.
     AffineNotFinite,
     /// A transformed control point, or its homogeneous point, overflowed to infinity.
@@ -561,6 +569,7 @@ impl NurbsSurfaceError {
             | Self::BadWeights(_)
             | Self::Degenerate { .. }
             | Self::NotClosed { .. }
+            | Self::SeamCrease { .. }
             | Self::NoSurfaces
             | Self::AffineNotFinite => ErrorKind::Refused,
             Self::Restrict(c) => c.kind(),
@@ -581,6 +590,7 @@ impl NurbsSurfaceError {
             Self::Basis { .. } => "basis_unevaluable",
             Self::Degenerate { .. } => "evaluation_not_finite",
             Self::NotClosed { .. } => "not_closed",
+            Self::SeamCrease { .. } => "seam_crease",
             Self::Edit { .. } => "line_edit_failed",
             Self::AffineNotFinite => "affine_not_finite",
             Self::Overflow(_) => "transform_overflow",
@@ -630,6 +640,9 @@ impl fmt::Display for NurbsSurfaceError {
             Self::Edit { axis, .. } => write!(f, "the edit along {axis} failed"),
             Self::NotClosed { axis } => {
                 write!(f, "the surface is not proved closed across its {axis} ends")
+            }
+            Self::SeamCrease { axis } => {
+                write!(f, "the surface's {axis} seam is a crease, not smooth")
             }
             Self::AffineNotFinite => f.write_str("the transform is not finite"),
             Self::Overflow(c) => write!(f, "the transform overflows: {c}"),
@@ -707,7 +720,8 @@ impl std::error::Error for NurbsSurfaceError {
             | Self::Collapse(_)
             | Self::NoSurfaces
             | Self::Defect { .. }
-            | Self::NotClosed { .. } => None,
+            | Self::NotClosed { .. }
+            | Self::SeamCrease { .. } => None,
         }
     }
 }
@@ -847,6 +861,7 @@ mod tests {
             NurbsSurfaceError::NoSurfaces,
             NurbsSurfaceError::Defect { why: "a test" },
             NurbsSurfaceError::NotClosed { axis: ParamAxis::U },
+            NurbsSurfaceError::SeamCrease { axis: ParamAxis::V },
         ]
     }
 

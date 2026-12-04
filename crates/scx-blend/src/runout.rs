@@ -39,7 +39,9 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -123,10 +125,34 @@ fn shape(
             .find(|l| l.rail() == j && l.end() == end)
             .map(Leave::onto)
     };
-    match corner.others() {
+    // a support's own seam that ends at the vertex, running on from the end face's edge on
+    // that support, is in the end (the pin's seam side, #2843): the rail ends on the seam
+    // ([`crossing`]) and the end face is the other side's
+    let seams: Vec<(FaceId, EdgeId)> = supports
+        .iter()
+        .filter_map(|&s| own_seam(body, s, v).map(|x| (s, x.id())))
+        .collect();
+    let others: Vec<EdgeId> = corner
+        .others()
+        .iter()
+        .copied()
+        .filter(|x| !seams.iter().any(|(_, y)| y == x))
+        .collect();
+    let others = match &others[..] {
+        [_, _] => others,
+        _ => corner.others().to_vec(),
+    };
+    match &others[..] {
         [a, b] => {
             let ((sa, f), (sb, g)) = (off(faces(*a)?)?, off(faces(*b)?)?);
             if f != g || sa == sb {
+                return None;
+            }
+            if !seams.iter().all(|&(s, seam)| {
+                [(sa, *a), (sb, *b)]
+                    .iter()
+                    .any(|&(t, x)| t == s && runs_on(body, x, seam, v))
+            }) {
                 return None;
             }
             let mut ran_out = false;
@@ -324,18 +350,15 @@ pub(crate) fn crossing(
         Ok(Inversion::Inside(foot))
             if matches!(curve, Curve::Nurbs(_)) && foot.at == near && foot.distance > 0.0 =>
         {
-            return past_vertex(
+            return beyond(
                 body,
-                s,
-                f,
-                curve,
-                near,
-                [start, reached],
+                (s, support, f, v),
+                (curve, near),
+                ([start, reached], t),
                 reach,
                 budget,
                 stop,
-            )
-            .map(|t| (t, true));
+            );
         }
         Ok(Inversion::Inside(f)) => (f.distance, None),
         // past the end nearer the point (by distance: a periodic curve's parameter wraps)
@@ -345,18 +368,15 @@ pub(crate) fn crossing(
             if df < dn {
                 (df, Some(foot.distance))
             } else if matches!(curve, Curve::Nurbs(_)) {
-                return past_vertex(
+                return beyond(
                     body,
-                    s,
-                    f,
-                    curve,
-                    near,
-                    [start, reached],
+                    (s, support, f, v),
+                    (curve, near),
+                    ([start, reached], t),
                     reach,
                     budget,
                     stop,
-                )
-                .map(|t| (t, true));
+                );
             } else {
                 (foot.distance, None)
             }
@@ -454,6 +474,83 @@ fn on_surface(
         lo = (t, g);
     }
     Err(Missed::NoCrossing)
+}
+
+/// The end of a rail `s` (on face `support`) that runs past the vertex `v` along its edge on
+/// the end face `f` (`curve`, its vertex end at `near`), crossed at `t` of the scan `span`.
+/// Where the support's own seam ends at `v` (a closed face whose seam runs on from the
+/// vertex, as the end face's edge does: the pin's seam side, #2843, the end face picked from
+/// the side edge that is not the seam) the rail crosses the seam there, and ends on it where
+/// the end face's surface, continued past the face, holds that point to the reach (the pin's
+/// end face extended over the seam, `finish_nx1_end`); a point off either refuses. Else
+/// [`past_vertex`]'s crossing of the end face's surface.
+#[allow(clippy::too_many_arguments)]
+fn beyond(
+    body: &Brep,
+    (s, support, f, v): (&Support, FaceId, FaceId, VertexId),
+    (curve, near): (&Curve, f64),
+    (span, t): ([f64; 2], f64),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, bool), Missed> {
+    let Some(seam) = own_seam(body, support, v) else {
+        return past_vertex(body, s, f, curve, near, span, reach, budget, stop).map(|t| (t, true));
+    };
+    let EdgeShape::Curve { curve, interval } = seam.shape() else {
+        return Err(Missed::NoCrossing);
+    };
+    let p = s.surface().point(s.rail().point(t));
+    let on = match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(Inversion::Inside(foot)) => foot.distance,
+        Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(Missed::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => return Err(Missed::NoCrossing),
+    };
+    let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+    let off = match fs.invert(p, None, None, budget, stop) {
+        Ok(i) => (p - i.into_foot().point).length(),
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(Missed::Stopped),
+        Err(_) => return Err(Missed::NoCrossing),
+    };
+    // past the end face, on its surface continued: the rib is cut on it there (row TB16)
+    if on <= reach && off <= reach {
+        Ok((t, true))
+    } else {
+        Err(Missed::NoCrossing)
+    }
+}
+
+/// The seam in the run-out end of `e` at `v` ([`end_face`]'s, the pin's seam side, #2843): a
+/// support's own seam ending at `v`, which re-ends where its rail crosses it. `None` where the
+/// end is no run-out end or no seam is in it.
+pub(crate) fn seam_in_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<EdgeId> {
+    end_face(body, plan, v, e)?;
+    let (run, _) = run_of(plan, e)?;
+    run.faces()
+        .iter()
+        .find_map(|&s| own_seam(body, s, v).map(scx_brep::Edge::id))
+}
+
+/// Whether edge `x` runs on into edge `y` at their common vertex `v`: they leave `v`
+/// opposite ways, within the kernel's angle (`PARALLEL_ANGLE_RAD`, the pin's
+/// `SM_ANG_TOL_RAD`).
+fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
+    match (leaving(body, x, v), leaving(body, y, v)) {
+        (Some(a), Some(b)) => a.dot(b) <= -fmath::cos(PARALLEL_ANGLE_RAD),
+        _ => false,
+    }
+}
+
+/// The edge at `v` whose two fins are both on `face`: the face's own seam ending there.
+pub(crate) fn own_seam(body: &Brep, face: FaceId, v: VertexId) -> Option<scx_brep::Edge<'_>> {
+    let mut seams = body.vertex(v)?.edges().filter(|x| {
+        let mut fins = x.fins();
+        matches!((fins.next(), fins.next(), fins.next()), (Some(a), Some(b), None) if a.face == face && b.face == face)
+    });
+    let seam = seams.next()?;
+    seams.next().is_none().then_some(seam)
 }
 
 /// The crossing of a rail that runs past vertex end `near` of a bounded side-edge curve,

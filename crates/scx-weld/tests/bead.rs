@@ -493,24 +493,6 @@ const UP_ROD: f64 = 4.0;
 /// z = 0, and the joint between them, the circle of radius [`ROD`] at z = 0.
 fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
     let doc = Document::default();
-    let plate = {
-        let r = [
-            p(-30.0, -30.0),
-            p(30.0, -30.0),
-            p(30.0, 30.0),
-            p(-30.0, 30.0),
-        ];
-        let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
-        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
-        extrude(
-            &region,
-            &Frame::WORLD,
-            Span::new(mm(-10.0), Length::ZERO),
-            &mut PlainCx::new().cx(&doc),
-        )
-        .unwrap()
-        .body
-    };
     let rod = {
         let arc = |a: Point2, b: Point2| Segment::Arc {
             centre: p(0.0, 0.0),
@@ -532,11 +514,46 @@ fn rod_on_plate() -> (Brep, EdgeId, FaceId) {
         .unwrap()
         .body
     };
+    on_plate(&rod)
+}
+
+/// A ball of radius [`ROD`] about the origin half sunk in the plate: the joint is its
+/// equator and the ball rises [`ROD`] above the plate.
+fn ball_on_plate() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let ball = scx_make::sphere(&Frame::WORLD, mm(ROD), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    on_plate(&ball)
+}
+
+/// `body` joined to a 60 square plate whose top is z = 0, the joint between them the
+/// circle of radius [`ROD`] about the z axis at z = 0, and the plate's top.
+fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let plate = {
+        let r = [
+            p(-30.0, -30.0),
+            p(30.0, -30.0),
+            p(30.0, 30.0),
+            p(-30.0, 30.0),
+        ];
+        let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(-10.0), Length::ZERO),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = scx_boolean::boolean(&plate, &rod, scx_boolean::BooleanOp::Union, &mut cx)
+    let body = scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
     let joint = body
@@ -647,6 +664,68 @@ fn rod_bead_sagitta_past_its_bound_names_the_fit() {
         assert!(fit.mm() < bound + 1e-12);
         close(fit.mm(), bound, 1e-9);
     }
+}
+
+/// Pin `a_leg_past_the_end_of_a_rod_is_refused_with_the_leg_that_fits` and
+/// `a_toe_past_its_face_is_refused_with_the_leg_that_fits`: a leg past the face's end names
+/// the largest leg that keeps its toe on the face, and that leg builds. The rod stands 20
+/// above the plate and the plate reaches 20 past the rod's side along its axes.
+#[test]
+fn rod_leg_past_its_face_names_the_leg_that_fits() {
+    let (body, edge, plate) = rod_on_plate();
+    for (d, i) in [([ON_PLATE, 25.0], 1), ([25.0, UP_ROD], 0)] {
+        let err = run(&body, rod_joint(edge, plate, legs(d[0], d[1])), Crown::Flat).unwrap_err();
+        let BeadError::Refused(refusal) = &err else {
+            panic!("{err:?}")
+        };
+        let fit = refusal
+            .largest_leg(mm(0.0))
+            .unwrap_or_else(|| panic!("{err:?}"));
+        assert!(fit.mm() <= 20.0 && fit.mm() > 19.9, "{err:?}");
+        let mut d = d;
+        d[i] = fit.mm();
+        let bead = run(&body, rod_joint(edge, plate, legs(d[0], d[1])), Crown::Flat)
+            .unwrap_or_else(|e| panic!("{} fits: {e:?}", fit.mm()));
+        assert_solid(&bead.done.body);
+    }
+}
+
+/// Pin #23874: a leg up a ball past its reach finds no toe, and the refusal names the
+/// largest leg with a toe found and its foot proved, just short of the antipode `2 ROD`
+/// away. A toe that far has run over the pole, where the face's parameters leave its
+/// domain, so that leg is refused as a toe off the face with the room up to the pole,
+/// `√2 ROD`, as the pin's toe check wraps only a periodic parameter. (A toe at the pole
+/// itself is not certified.)
+#[test]
+fn ball_leg_past_its_reach_names_the_leg_that_fits() {
+    let (body, edge, plate) = ball_on_plate();
+    let err = run(
+        &body,
+        rod_joint(edge, plate, legs(ON_PLATE, 25.0)),
+        Crown::Flat,
+    )
+    .unwrap_err();
+    let BeadError::Refused(refusal @ BeadRefusal::NoToe { .. }) = &err else {
+        panic!("{err:?}")
+    };
+    let fit = refusal
+        .largest_leg(mm(0.0))
+        .unwrap_or_else(|| panic!("{err:?}"));
+    assert!(fit.mm() < 2.0 * ROD && fit.mm() > 1.99 * ROD, "{err:?}");
+    let err = run(
+        &body,
+        rod_joint(edge, plate, legs(ON_PLATE, fit.mm())),
+        Crown::Flat,
+    )
+    .unwrap_err();
+    let BeadError::Refused(refusal @ BeadRefusal::ToeOffFace { .. }) = &err else {
+        panic!("{err:?}")
+    };
+    let room = refusal
+        .largest_leg(mm(0.0))
+        .unwrap_or_else(|| panic!("{err:?}"));
+    let pole = core::f64::consts::SQRT_2 * ROD;
+    assert!(room.mm() <= pole && room.mm() > pole - 1e-5, "{err:?}");
 }
 
 #[test]

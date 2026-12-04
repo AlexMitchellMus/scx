@@ -3610,7 +3610,12 @@ fn refuse_ends(
                     let cliff = plan.corner(*vertex).map(crate::Corner::kind)
                         == Some(CornerKind::Join(JoinKind::Cliff));
                     let crowd = crowded.iter().any(|c| c.vertex == *vertex);
-                    if !cliff && !crowd && plan.end_others(*vertex).map_or(0, |c| c.len()) != 2 {
+                    // a support's own seam in a run-out end re-ends on its rail (#2843)
+                    let seam = crate::runout::seam_in_end(body, plan, *vertex, f.edge());
+                    let others = plan
+                        .end_others(*vertex)
+                        .map_or(0, |c| c.iter().filter(|&&x| Some(x) != seam).count());
+                    if !cliff && !crowd && others != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
