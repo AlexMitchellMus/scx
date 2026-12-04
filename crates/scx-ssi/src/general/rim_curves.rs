@@ -1,0 +1,340 @@
+// Written for solidcorex. Apache-2.0.
+//! The intersection of two NURBS patches one of whose sides lies along the other, or touches
+//! it (row PF693): the pin's answer from `find_boundary_start_points_under` and
+//! `find_interior_curves`, for a pair the survey refuses.
+//!
+//! 1. [`rims`] finds the stretches of the sides that lie along the other patch, and the points
+//!    where a side meets it.
+//! 2. Each such point is a touch, or the start of a curve ([`only_touches`]).
+//! 3. The search of the rest is the survey's, over the parts of its pairs away from what is
+//!    found ([`Candidates::leave_found`](super::Candidates::leave_found)). As in the pin it
+//!    does not run after a stretch along which the surfaces coincide, unless a start is left.
+//!
+//! There is no answer, and the survey's refusal stands, when a side could not be decided, when
+//! there is neither a stretch nor a touch, when a start is on no curve found, when a marched
+//! curve runs along a stretch, and when the search of the rest refuses.
+//!
+//! Patches that share a region beside a stretch ([`region`](super::region)) have it in
+//! [`Traced::coincident`], and the stretches round it are no curves.
+//!
+//! The answer is sampled, and owes `Owed::BoundaryCurve`, or `Owed::CoincidentPatches` with a
+//! shared region: the stretches are ranges a search
+//! gives, a stretch's kind is read at one point, a touch is told from a start by steps, and the
+//! strip beside what is found is not searched.
+
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::math::EFF_ZERO_SQRT;
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsCurve;
+use scx_surface::{Aim, Surface, point_curve_gap};
+
+use super::loops::Survey;
+use super::net::up;
+use super::pieces::PiecePair;
+use super::region::Region;
+use super::rim_point::only_touches;
+use super::rims::{Cut, Kind, RimPoint, Stretch, StretchEnd, normal, on_stretch, ordered, rims};
+use super::shared::{line_on, slope};
+use super::traced::{
+    Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, SharedRegion, Touch, Traced,
+};
+use super::{key, surveyed};
+use crate::error::SsiError;
+
+/// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
+/// `None` where this gives no answer. Either order of the operands gives the same bits.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn trace(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Traced, Owed)>, SsiError> {
+    let swap = key(b, be) < key(a, ae);
+    let order = usize::from(swap);
+    let pair = Pair {
+        s: ordered(order, [a, b]),
+        e: ordered(order, [ae, be]),
+        acc: ordered(order, acc),
+        res,
+        swap,
+    };
+    match pair.answer(budget, stop) {
+        Ok(t) => Ok(Some(t)),
+        Err(Cut::Undecided) => Ok(None),
+        Err(Cut::End(e)) => Err(e),
+    }
+}
+
+/// The two patches in the one order they are worked in; `swap` when it is not the caller's.
+struct Pair<'s> {
+    s: [&'s Surface; 2],
+    e: [&'s Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    swap: bool,
+}
+
+impl Pair<'_> {
+    /// `pair`, given in this order, in the caller's, or the other way about.
+    fn turned<T>(&self, pair: [T; 2]) -> [T; 2] {
+        ordered(usize::from(self.swap), pair)
+    }
+
+    fn answer(&self, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
+        let tol = self.res.zone().mm();
+        let mut found = rims(self.s, self.e, self.res, budget, stop)
+            .map_err(Cut::End)?
+            .filter(|r| r.undecided.is_empty())
+            .ok_or(Cut::Undecided)?;
+        // Every stretch is left out of the search; those round a shared region are no curves.
+        let beside = found.stretches.clone();
+        let region = Region::of(self.s, self.e, &found.stretches, self.res, budget, stop)?;
+        if let Some(r) = &region {
+            found.stretches = r.others(found.stretches);
+        }
+        let (mut touches, mut starts) = (Vec::new(), Vec::new());
+        for p in &found.points {
+            if only_touches(self.s, self.e, p, tol, budget, stop)? {
+                touches.push(self.touch(p));
+            } else {
+                starts.push(p.point);
+            }
+        }
+        if region.is_none() && found.stretches.is_empty() && touches.is_empty() {
+            return Err(Cut::Undecided);
+        }
+        let mut out = Traced::default();
+        let ends_search = found.stretches.iter().any(|s| s.kind == Kind::Coincident);
+        if region.is_some() || !ends_search || !starts.is_empty() {
+            out = self.rest(&found.stretches, &touches, region.as_ref(), budget, stop)?;
+        }
+        for b in &out.branches {
+            let mid = b.curve_at_middle();
+            if on_stretch(mid, &beside, tol, budget, stop)? {
+                return Err(Cut::Undecided);
+            }
+        }
+        for p in starts {
+            if !on_branch(p, &out.branches, tol, budget, stop)? {
+                return Err(Cut::Undecided);
+            }
+        }
+        let mut kept = Vec::new();
+        for t in out.touches {
+            if !on_stretch(t.point, &beside, tol, budget, stop)? {
+                kept.push(t);
+            }
+        }
+        for t in touches {
+            let again = kept.iter().any(|k| (k.point - t.point).length() <= tol);
+            if !again && !on_branch(t.point, &out.branches, tol, budget, stop)? {
+                kept.push(t);
+            }
+        }
+        out.touches = kept;
+        for s in &found.stretches {
+            out.branches.push(self.branch(s).ok_or(Cut::Undecided)?);
+        }
+        let Some(r) = region else {
+            return Ok((out, Owed::BoundaryCurve));
+        };
+        let at = r.at.into_iter().map(|uv| self.turned(uv)).collect();
+        out.coincident.push(SharedRegion::InBothFaces(at));
+        Ok((out, Owed::CoincidentPatches))
+    }
+
+    /// The survey's answer over the parts of its pairs away from what is found.
+    fn rest(
+        &self,
+        stretches: &[Stretch],
+        touches: &[Touch],
+        region: Option<&Region<'_>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Traced, Cut> {
+        let ([a, b], [ae, be]) = (self.s, self.e);
+        let tol = self.res.zone().mm();
+        let mut survey =
+            Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
+        let met = |pair: &PiecePair, flat: bool| {
+            let at = pair.region();
+            touches.iter().any(|t| at.contains_point(t.point, tol))
+                || stretches
+                    .iter()
+                    .any(|s| runs_through(&s.curve, s.over, &at, tol))
+                || region.is_some_and(|r| !flat || r.is_shared(pair))
+        };
+        survey
+            .candidates_mut()
+            .leave_found(&met, budget, stop)
+            .map_err(Cut::End)?;
+        surveyed(a, ae, b, be, &survey, self.swap, budget, stop).map_err(|e| match e {
+            SsiError::Budget(_) | SsiError::Stopped => Cut::End(e),
+            _ => Cut::Undecided,
+        })
+    }
+
+    /// A touch: midway between the side's point and the other surface's.
+    fn touch(&self, p: &RimPoint) -> Touch {
+        let [a, b] = self.s;
+        let [ua, ub] = p.uv;
+        let (pa, pb) = (a.point(ua), b.point(ub));
+        Touch {
+            point: pa + (pb - pa) * 0.5,
+            uv: self.turned(p.uv),
+        }
+    }
+
+    /// A stretch as a curve of the answer.
+    fn branch(&self, s: &Stretch) -> Option<Branch> {
+        let Curve::Nurbs(curve) = &s.curve else {
+            return None;
+        };
+        let mut curve = curve.as_ref().clone();
+        let [a, b] = self.s;
+        let [pa, pb] = &s.pcurves;
+        let mut reach = s.reach;
+        let mut drawn = Vec::with_capacity(2);
+        let sides = self.s.into_iter().zip(self.e).zip(&s.pcurves);
+        for (((s, e), pc), reach) in sides.zip(&mut reach) {
+            drawn.push(match pc {
+                Curve2::Nurbs(c) => c.as_ref().clone(),
+                Curve2::Line(l) => {
+                    let Surface::Nurbs(n) = s else {
+                        return None;
+                    };
+                    let size = n
+                        .points()
+                        .points()
+                        .iter()
+                        .flatten()
+                        .fold(0.0_f64, |m, c| m.max(c.abs()));
+                    let round = gamma(64) * (size + slope(n, e)? * e.max_dimension());
+                    *reach = Length::from_mm(up(reach.mm() + up(round)));
+                    line_on(curve.knot_vector(), |t| l.point(t))?
+                }
+                _ => return None,
+            });
+        }
+        let mut ends = s.ends.map(|e| End::Rim(self.rim(s, &e)));
+        let cross = s.kind == Kind::Crossing;
+        if cross {
+            // Along `n_a x n_b` in the caller's order.
+            let t = s.over.mid();
+            let (na, nb) = (normal(a, pa.point(t))?, normal(b, pb.point(t))?);
+            let step = 1.0e-3 * s.over.length();
+            let tangent = s.curve.point(t + step) - s.curve.point(t - step);
+            if (tangent.dot(na.cross(nb)) < 0.0) != self.swap {
+                curve = curve.reversed();
+                drawn = drawn.iter().map(NurbsCurve::reversed).collect();
+                ends.reverse();
+            }
+        }
+        let drawn: [NurbsCurve<2>; 2] = drawn.try_into().ok()?;
+        let [start, end] = ends;
+        let far = reach[0].max(reach[1]);
+        Some(Branch {
+            curve: Arc::new(curve),
+            pcurves: self.turned(drawn.map(|c| Curve2::Nurbs(Arc::new(c)))),
+            ends: Ends::Open { start, end },
+            certificate: Certificate {
+                curve: if cross {
+                    CurveBound::ToIntersection(far)
+                } else {
+                    CurveBound::ToSurfaces(far)
+                },
+                on_surface: self.turned(reach.map(OnSurface::Within)),
+            },
+        })
+    }
+
+    /// Whose extent a stretch's end leaves, in the caller's order: that of the patch whose
+    /// side it is, and the other's where the end is on its boundary too.
+    fn rim(&self, s: &Stretch, end: &StretchEnd) -> Rim {
+        let on = self.e.iter().zip(end.uv).all(|(e, uv)| {
+            e.is_point_on_boundary(uv, EFF_ZERO_SQRT * e.max_dimension())
+                .0
+        });
+        if on {
+            Rim::Both
+        } else if (s.on.0 == 0) != self.swap {
+            Rim::A
+        } else {
+            Rim::B
+        }
+    }
+}
+
+impl Branch {
+    /// The 3D curve's point at the middle of its parameter.
+    fn curve_at_middle(&self) -> Point3 {
+        let (lo, hi) = self.curve.knot_vector().ends();
+        Curve::Nurbs(Arc::clone(&self.curve)).point(0.5 * (lo + hi))
+    }
+}
+
+/// Whether `p`, within `tol` of the intersection, is on one of `branches`: no farther than
+/// `tol` and the branch's own bound together.
+fn on_branch(
+    p: Point3,
+    branches: &[Branch],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
+    for b in branches {
+        let allowance = tol + b.certificate.curve.to_surfaces().mm();
+        let (lo, hi) = b.curve.knot_vector().ends();
+        let over = Extent1d::new(lo, hi).ok_or(Cut::Undecided)?;
+        let aim = Aim::Decide {
+            allowance,
+            width: 1e-3 * tol,
+        };
+        let curve = Curve::Nurbs(Arc::clone(&b.curve));
+        let gap = point_curve_gap(p, &curve, &over, aim, budget, stop)?;
+        if gap.exceeds(allowance) == Some(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `curve` over `over` comes within `tol` of `region`, by its boxes, halved until one
+/// near it is no larger than the region.
+fn runs_through(curve: &Curve, over: Extent1d, region: &Extent3d, tol: f64) -> bool {
+    let size = region.max_length().max(tol);
+    let mut stack = vec![(over.min(), over.max())];
+    while let Some((a, b)) = stack.pop() {
+        let p = curve.enclose_over(a, b);
+        let Some(bbox) = Extent3d::hull([
+            Point3::new(p.x.lo, p.y.lo, p.z.lo),
+            Point3::new(p.x.hi, p.y.hi, p.z.hi),
+        ]) else {
+            return true;
+        };
+        if bbox.are_disjoint(region, tol) {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if bbox.max_length() <= size || !(a < m && m < b) {
+            return true;
+        }
+        stack.extend([(m, b), (a, m)]);
+    }
+    false
+}

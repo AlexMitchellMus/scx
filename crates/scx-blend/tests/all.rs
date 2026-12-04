@@ -50,6 +50,7 @@ mod moved;
 mod near_straight;
 mod neighbour;
 mod nurbs_support;
+mod open_round_seam;
 mod over_ledge;
 mod overflow;
 mod own_splits;

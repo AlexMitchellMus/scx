@@ -3043,8 +3043,19 @@ impl Ctx<'_> {
                 .min(0.5 * (period - interval.length()).max(0.0)),
             _ => interval.length(),
         };
+        // where `x` runs on from the round's edge as a fitted edge's faces say (row PF840),
+        // the round touches both end faces' surfaces along the corner and crosses `x`'s line
+        // on both its sides. The faces are past the corner, so the cuts meet there: never
+        // behind it
+        let [s, t] = shared.ends();
+        let smooth = |v: VertexId| {
+            self.body.edge(e).is_some_and(|y| y.ends().contains(&v))
+                && matches!(crate::chain::runs_on_by_fit(self.body, e, x, v), Ok(true))
+        };
+        let back = if smooth(s) { 0.0 } else { reach };
+        let on = if smooth(t) { 0.0 } else { reach };
         let mut wide =
-            Extent1d::new(interval.min() - reach, interval.max() + reach).unwrap_or(interval);
+            Extent1d::new(interval.min() - back, interval.max() + on).unwrap_or(interval);
         // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
         // theirs ([`Ctx::end_box`]) and as the pin extends the edge (row `PT11h`)
         let mut curve = curve.clone();
