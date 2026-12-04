@@ -191,17 +191,21 @@ impl Wall {
     }
 }
 
-/// The edge through `p`.
+/// The edge through `p`: the nearest, within 1e-4 (a fitted end curve stands off its true
+/// middle by up to some 1e-6 times the part's scale; no other edge comes near).
 fn edge_at(body: &Brep, p: Point3) -> EdgeId {
     body.edges()
-        .find(|e| match e.shape() {
+        .filter_map(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => curve
                 .invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
-                .is_ok_and(|i| i.foot().distance < 1e-6),
-            EdgeShape::Collapsed => false,
+                .ok()
+                .map(|i| (i.foot().distance, e.id())),
+            EdgeShape::Collapsed => None,
         })
+        .filter(|(d, _)| *d < 1e-4)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
         .unwrap()
-        .id()
+        .1
 }
 
 /// One call rounding the edges through `at` at `r`.
@@ -300,8 +304,9 @@ fn judge(what: &str, body: &Brep, wall: Wall, r: f64, map: Option<&Map>) {
     assert!((v - want).abs() < 1e-9 * want, "{what}: {v} {want}");
 }
 
-/// The corners whose first round ends in a curve with exact tangents: a round along the front
-/// ends on a curved wall in a fitted curve, which the next edges don't run on from to rounding.
+/// Every wall with each edge first. A round along the front ends on a curved wall in a fitted
+/// curve whose end tangents stand up to 7.6e-4 rad off the next edges' (row PF979): the chain
+/// runs on through them by the pin's tangency tolerance, as through any joint under 10 degrees.
 fn corners() -> impl Iterator<Item = (Wall, First)> {
     [
         Wall::Hollow,
@@ -311,7 +316,6 @@ fn corners() -> impl Iterator<Item = (Wall, First)> {
     ]
     .into_iter()
     .flat_map(|w| [First::Front, First::Arc, First::Upright].map(|f| (w, f)))
-    .filter(|(w, f)| matches!(w, Wall::Slant(_)) || *f != First::Front)
 }
 
 /// The face of the first round, as wide as the ball of radius `r`.
@@ -373,6 +377,8 @@ fn the_still_ball_moves_with_its_part() {
     for map in rel::maps() {
         for (wall, first) in [
             (Wall::Hollow, First::Arc),
+            (Wall::Hollow, First::Front),
+            (Wall::Crown, First::Front),
             (Wall::Slant(1.2), First::Front),
             (Wall::Slant(2.2), First::Arc),
         ] {
@@ -427,7 +433,10 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
 /// part's approximation tolerance (`5e-9` at the default): each alone, and the two together.
 #[test]
 fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
-    for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
+    // a NURBS front round on a curved wall is refused `Undecided` before the still ball is
+    // read (row PF995)
+    let curved_front = |w: &Wall, f: &First| !matches!(w, Wall::Slant(_)) && *f == First::Front;
+    for (wall, first) in corners().filter(|(w, f)| *f != First::Upright && !curved_front(w, f)) {
         let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
         let go = |lift: f64, d: f64| {
             round(
