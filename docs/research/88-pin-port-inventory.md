@@ -13830,7 +13830,6 @@ User instructions of the shell alone, one pinned core, least of 3 or more, relea
 |---|---|---|
 | PF770 | #24797 | The chamfer of the hole's rim builds at both places, to the pin's volumes ("PF770 as built"). The shell is still refused at both, where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
 | PF771 | #25032 | A dome split down to its base now builds (PF771 as built). A dome in two true half spheres, each with its own stored sphere, is refused. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
-| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines), which is not what is missing here. Three things are: the two branches' march needs its own seeds at the node (written, unmerged), their certificate needs to allow for the gap between them (written, unmerged), and the smooth seam between two walls that continue each other was refused past it. The last waited for PF742, which is built now; whether its seam answers this one is not measured yet |
 | PF971 | #24407 | The ball's octant and the cylinder's NURBS dome are offset and shelled ("PF773 as built"). A tight corner's net has a pole and is no revolution, and is still refused. It needs a normal at the pole in the general offset's fit and certificate. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` |
 | PF774 | #25120 | Built since, below ("PF774 as built"): the half torus notched on its seam shells at the pin's volume. The torus's chart did not have to move |
 
@@ -15884,6 +15883,32 @@ The corpora with PF774's change in as well (fillets, blend_replay and booleans, 
 **Rows.** With PF771's, above.
 
 Sampled: none. Solidcore bugs: none.
+
+## PF772 as built (12-04): an edge that runs through a crossing node
+
+**The fault.** A loft from a circle to a rectangle, shelled open at both ends (solidcore's #24967). The two walls at a corner are tangent at the circle and cross along the rest of the ruling. Their offsets, as certified fits, are met by a second branch of their own intersection close to the circle, at a node 0.031 above the floor, and the corner runs through that node. solidcore cuts the corner where the neighbour's offset meets it at a shallow angle (`grazing_end`). scx has no such cut to make. It stopped at four other places, one behind the other.
+
+**The trace** (`scx-ssi`, `general/march.rs`). The fits miss each other at the node by a gap within the coincidence, so their true intersection there is a hyperbola and the node's arcs are its asymptotes. A seed on a knot line lies off the arc by up to `err^2 / x` (`err` the node's error, `x` the distance from the node), which can be far over the coincidence. The march took such a seed for another branch and stalled. A node's first and last spans now claim the seeds within that bound (`seeds_at_node`).
+
+**The certificate** (`general/march/certify.rs`). A span from the node no longer than twice the node's error has no point of the curve on the plane across its middle, so it cannot be split. It is answered with its bound by the node.
+
+**The replacement** (`scx-local`, `replace.rs`, `replace/nodes.rs`).
+
+- An arc that ends at a crossing is held to what an edge needs: its proved distance from both surfaces (under 1e-6 here). Its distance to the true intersection is 0.037 here, since the surfaces nearly touch, and it was refused for that.
+- Two arcs that leave a crossing along opposite directions are one curve, and are joined (`nodes::through`). The corner is then one section from the floor to the top.
+- Of the two curves through the node, a vertex takes the one that runs along its old edge (`along`). That section places the vertex before any other does: the floor's section with one wall meets the other wall at next to no angle, and put the corner 0.005 off.
+
+**The smooth seam** (`scx-offset`, `smooth.rs`). The long walls are in two halves that continue each other at `x = 0`. The edge there is a straight ruling that the loft stores as a net's column. `moved_edges` reads it as the line it is, and moves it along the shared normal.
+
+**The result.** 14 faces, 36 edges and 24 vertices, as solidcore's; the inner walls 2 mm inside along the normals; the full check passes. The volume is 54432.4054 against solidcore's 54432.4014 (7e-8 of it), from the fits of the offsets.
+
+**Corpus rows** (PF773's tip against the branch on it). None moves in fillets, booleans, blend_replay or offset_replay, in outcome, work, volume or area.
+
+**Cost.** The shell call alone, user instructions, one core: 422.3G against solidcore's 100.3G, 4.2 times (docs/13). About 80% is the two checks for faces that cross. It was refused before. The corpora (fillets, blend_replay and booleans, 980 cases), PF773's tip against the branch on it: 9409.9G both, a ratio of 1.000. No case is over 1.2, and no refused case is over by 2%.
+
+**Tests.** `pf87_shells.rs`: solidcore's `a_circle_to_rectangle_loft_shells_open_at_both_ends`. `scx-ssi`'s `march.rs`: a flat and a saddle a gap apart meet at one node with four arcs, at gaps of 0, 3e-7 and 6e-7 either way (3e-7 stalled before). `replace/nodes.rs`: four arcs at a crossing are two curves, arcs at a pole stay arcs, and arcs that would close on themselves are left.
+
+Sampled: none added. Solidcore bugs: none.
 
 ## PF940 as built (2026-12-04): a cavity's shell kept by a lump, and a strip past a turn (PF957 too)
 
