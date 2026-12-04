@@ -16433,6 +16433,42 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 
 Sampled: none. Solidcore bugs: none new.
 
+## PF962 as built (12-04)
+
+Builder PF962, branch `pf962`. A cove's chamfer and a slope's that share the cove, and whose side rails reach the step's sharp edge apart, now end at the step. They were refused `Corner { Turn }` (row `BL22b`). The pin's end there is the `FilletXSideFace` one: one face cut by the other's side face.
+
+**The body.** The test's model keeps the cove as two faces at the step, and PF937 covers that. With the cove as one face, the turn at the step is this row's. The pin's own union keeps the coves apart, so it can't be run on the same input. Its body for this row is cut from one extrusion of the whole outline under one cove, with the two sides taken off by a Boolean: 13 faces, 31 edges, 20 vertices, 33231.90354678 after the step's 4 mm chamfer. scx's stand-in is the test model's union before the split, `merged()` in `scx-blend/tests/stepped_chamfers.rs`: 13, 31 and 20, 33231.9035468. The two have the same volume and the same faces.
+
+**What it does.** The turn is `stepped_mitre`'s (row `PF528`) with one change. There the net's rail on the surface the two share runs on past its support's edge to the cone, and that piece is the net's cut. Here both rails are on the one cove face, so they end where they cross on it. The net ends on the seam alone (`FaceEnd::Rounded`), and the cone is cut by the net's side plane as before. The crossing is the net rail's meeting with the cone over its whole run (`scx_surface::intersect_curve`, every meeting isolated), and it must be the only one, with the cone's rail within the zone of it. Two crossings or none are refused (`CornerError::Apart`). At the route, `turn::stepped` takes the pair where `sides` reads one shared curved support, the side rails apart, the analytic face a chamfer and the net's side face a plane.
+
+**Volumes**, the four edges up the front chamfered, upright, turned and mirrored, every body through the full check:
+
+| Size | scx | Solidcore | Integral |
+|---|---|---|---|
+| 0.5 | 33228.574677137 | 33228.574677112 | 33228.57467714 |
+| 1.0 | 33218.7733396005 | 33218.773339597 | 33218.7733397 |
+
+The integral is "The 23831 chamfer over the cove"'s with the size as a parameter: the offsets held at the size, the side face's chamfer x = 14 - d mitred against it, by Gauss rules split at the fold, 8 and 16 panels agreeing to 1e-7. Faces, edges and vertices are 18, 44 and 28 at both sizes, solidcore's 17, 41 and 26 and the roll-on piece at the other join ("PF528 as built"). From 0.1 to 1.2 every size builds and passes the full check.
+
+**Tests.** `chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cut` (`scx-blend/tests/stepped_chamfers.rs`).
+
+**Sampled.** No new site. The seam is `march_rounds`'s, `Owed::RibTrace`, as at PF528's turn: the same march between the same two kinds of face, owed the same certificate.
+
+**Rows.** None moves: fillets and blend_replay are the same row for row, against main 7b7bb7df7.
+
+**Cost** (`instructions:u`, release, one core). The call alone, the body made before it:
+
+| Size | Main (refused) | Now | Solidcore | Now / solidcore |
+|---|---|---|---|---|
+| 0.5 | 277.5M | 467.3M | 336.9M | 1.39 |
+| 1.0 | 330.3M | 609.6M | 306.5M | 1.99 |
+
+1.0 is over 1.5 times solidcore's and is in docs/13.
+
+The whole corpora, main against the branch: fillets 663.98G and 663.95G, blend_replay 2276.18G and 2276.20G.
+
+Solidcore bugs: none.
+
 ## PF963 as built (2026-12-04)
 
 The `short_end` body whose side leans in by 0.02 or 1e-3 (1.1° and 0.06°) was cut by two walls, x = 10 and the upright's back, where the pin ends the chamfer on x = 10 alone, in all four positions (PF922's table: 34116.731747 against 34116.732893 at 0.02 and size 0.5, 34106.052963 against 34106.126291 at size 2, 34000.127859 against 34000.131625 at 1e-3 and size 2).
@@ -16647,3 +16683,26 @@ No other row of fillets, blend_replay, offset or cadir moves. None of the three 
 
 - The corpora, one run each, before to here: fillets 2183.09 to 2183.37, blend_replay 644.59 to 644.60, offset 20.539 to 20.539, cadir 6.8452 to 6.8451.
 - scx-blend's tests, debug, one run: the unit tests 9.942 to 9.941; `all` 5660.7 to 5690.5 (0.5%), with five tests more.
+## PF940 C as built (2026-12-04): a part's area split at its middle
+
+**Cause.** A face's loop sign is the signed area `∮(u-c)dv`, enclosed part by part (`boundary.rs::part_area`). The first-order form takes `v'`'s width times the part's whole distance from the centre. On a thin band of a moved cylinder that width never shrinks far enough, so the sign stays undecided after every cut. That left the moved common of three thread cases refused.
+
+**Change.** After the first-order form has failed on a part (and only then), `part_area` also encloses it as `(u(m)-c)(v(b)-v(a)) + w(U-u(m))V'`. Here `m` is the part's middle, `U` and `V'` are the part's boxes, and the three point values are the chart's interval values. The split is exact (`∫(u-c)v' = (u(m)-c)∫v' + ∫(u-u(m))v'`), so the answer is intersected with today's form and can only narrow it. The end points are the ones the part's neighbours use, lifted by the same shift across a seam. Where a point value at a pole or a singular spot of the chart isn't bounded, the part keeps today's form.
+
+**Decided signs.** Logging old against new in every face's sign over the workspace suite (corpora included) gave 882,331 signs: 755,252 Greater, 126,969 Less and 110 None, all the same before and after. The thread cases add 7 faces, all on cylinders, that go from undecided to Greater: 2 each in m8 `d45c3ab70dc055d7`, m12-on-the-cone `64f96d45ab98ef64` and m12 `83db98d7527e898a`, and 1 in m8-on-the-shank `a9477b02ed44f8b1`. No decided sign flipped.
+
+**Cases.** The moved common now builds in m8 `d45c3ab7` (within 2.2e-12 of the unmoved), m12-on-the-cone `64f96d45` (within 4.9e-7 of V=74.93) and m12 `83db98d7` (-3.1e-6 of 87.572, about 4e-9 mm over its area). Each checks as its unmoved common does. `a9477b02` still refuses on its NURBS face (PF970). No corpus row moves.
+
+**Tests.** A thin band on a cylinder moved up to 1e4 from the origin is decided in both senses (a clockwise loop is negative). A band thinner than its rounding stays undecided in both senses. Each part's split form holds the integral (Simpson's rule) and narrows most parts by at least half.
+
+**Cost.** User instructions of one runner process per case, release, one core, same host:
+
+| Case | Before | After |
+|---|---|---|
+| thread-runout-m8 `d45c3ab7` (all ops, moved common refused before) | 236.8 G | 273.0 G |
+| crossing-cylinders `a1325ca3` | 72.597 G | 72.617 G |
+| cone-cylinder-coaxial `abd4261b` | 4.181 G | 4.181 G |
+
+The m8 rise is the moved common being built rather than refused.
+
+Sampled: none. Solidcore bugs: none.
