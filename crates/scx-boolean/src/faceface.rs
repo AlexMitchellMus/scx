@@ -49,7 +49,7 @@ use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -221,6 +221,11 @@ pub(crate) struct FaceFace {
     /// other side by the pin's coincident drop, sampled: what builds from them owes
     /// [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange) (80 `BO23m`).
     pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
+    /// The face pairs whose answer is sampled ([`general::intersect_sampled`]), with the proof
+    /// it owes, in the pairs' order: the result owes it wherever it is built from the answer,
+    /// which may be that the faces do not cross, so each pair is recorded even where no section
+    /// of it is left (PF693).
+    pub(crate) sampled: Vec<([FaceId; 2], Owed)>,
 }
 
 impl FaceFace {
@@ -1624,12 +1629,15 @@ impl Found {
     /// sampled against the same bar ([`general::sampled_deviation`], BO40), and kept Sampled
     /// (`Owed::TracedSpan`); one that fails the samples too is refused `Uncertified`: with
     /// the whole zone as the bar the later stages built wrong or undecided bodies (73
-    /// §25.2, §27). `surfaces` are the two the branches were traced on.
+    /// §25.2, §27). `surfaces` are the two the branches were traced on. With `owed`, the answer
+    /// is sampled ([`general::intersect_sampled`]): every branch is kept Sampled at what its
+    /// certificate bounds.
     fn traced(
         t: Traced,
         res: Resolution,
         seams: [[Option<f64>; 2]; 2],
         surfaces: [&Surface; 2],
+        owed: Option<Owed>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, SsiError> {
@@ -1664,7 +1672,14 @@ impl Found {
                 b.pcurves = pcurves;
                 Some(dev)
             } else {
-                None
+                owed.map(|owed| {
+                    let Stated { curve, on_surface } = Stated::of(c);
+                    let [p, q] = on_surface;
+                    Taken {
+                        dev: curve.to_surfaces().mm().max(p).max(q),
+                        owed,
+                    }
+                })
             };
             let node = |e: End| match e {
                 End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
@@ -2024,8 +2039,35 @@ pub(crate) fn face_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
+    stage(ops, found, false, budget, stop)
+}
+
+/// [`face_face`], with the sampled answer of a pair that has no proved one
+/// ([`general::intersect_sampled`]): for a caller that records [`FaceFace::sampled`] in what it
+/// builds.
+///
+/// # Errors
+///
+/// As [`face_face`].
+pub(crate) fn face_face_sampled(
+    ops: Operands<'_>,
+    found: &mut Interference,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceFace, BooleanError> {
+    stage(ops, found, true, budget, stop)
+}
+
+/// [`face_face`], or [`face_face_sampled`] when `sampled`.
+fn stage(
+    ops: Operands<'_>,
+    found: &mut Interference,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceFace, BooleanError> {
     let mut added = Vec::new();
-    let mut out = pairs(ops, found, &mut added, budget, stop)?;
+    let mut out = pairs(ops, found, &mut added, sampled, budget, stop)?;
     found.points.extend(added);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
@@ -2068,13 +2110,14 @@ fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
     }
 }
 
-/// [`face_face`], the branch points made merged points into `added` (numbered after
+/// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
     added: &mut Vec<Point>,
+    sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
@@ -2172,9 +2215,15 @@ fn pairs(
                 let seams = [seams(face_a, wa), seams(face_b, wb)];
                 let within = res.approx();
                 let (na, nb) = (&*ta.0, &*tb.0);
-                let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-                Found::traced(traced, res, seams, [na, nb], budget, stop)
+                let (traced, owed) = if sampled {
+                    general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                } else {
+                    general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                        .map(|t| (t, None))
+                }
+                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+                out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
+                Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
