@@ -97,7 +97,9 @@ pub use bend::{BendMap, JointFrame, Side};
 pub use chart::{Aim, Chart, Flat, Followed};
 pub use contour::{CONTOUR_TOL, ContourRefusal, ContourSide, PARALLEL_TOL, offset_contour};
 pub use corner_tail::{
-    CornerTailRefusal, SetBackRefusal, TAIL_PARALLEL, TAIL_TOL, retarget_corner_tail, set_back_past,
+    CornerTailEdit, CornerTailParent, CornerTailRefusal, MAX_PARENTS, ParentPart, Parents,
+    SetBackRefusal, TAIL_PARALLEL, TAIL_TOL, retarget_corner_tail,
+    retarget_corner_tail_with_history, set_back_past, set_back_past_with_history,
 };
 pub use develop::{
     CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
