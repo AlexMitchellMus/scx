@@ -11731,6 +11731,76 @@ None removed.
 |---|---|
 | PF834 | A knot line the field follows to rounding along part of an edge only: the edge is not flat, and its signs there are still noise |
 
+### PF835 as built (2026-12-03)
+
+Group A of the row: the blends of a sloped basin's rim whose end walls are planes written as NURBS.
+
+**Was.** The basin is a degree-1 loft cut from a slab, so its walls are planes stored as NURBS patches bounded at the walls' edges. A blend of one rim edge ends on the next walls, past their edges, where the net has no surface: `geom_run_out`. With two rim edges chamfered, the corner's faces were put on their planes (BL60), but the walls at the far ends stayed nets, and the corner kept its refusal.
+
+**Now** (`scx_blend::flat`).
+- `Flats::at_ends`: with the faces of the blended edges go the NURBS planes at those edges' ends. Only faces that meet an end vertex of a blended edge are read, and not their neighbours in turn, so it does not spread over a body of NURBS planes. Each is proved a plane by the reading BL60 and BL16n use; none is taken because it is nearly flat.
+- `run_out_flats`: a blend refused with `RunOut` or `RibTrace` at a NURBS end face is tried again on the body so flattened, only where the edge is a proved line and the end face and the edge's own faces are proved planes. If the second try does not finish, the first refusal stands.
+- `flatten` answers nothing where a vertex would move past `approx` (5e-6), or where an edge of a flattened face is neither its old curve nor a proved line where the old one was (`edge_stays`, so within twice that). The result's `Changes` name each face, edge and vertex that moved.
+- `flatten` refused by the local operation now leaves the blend's own refusal, where it answered `blend_flatten`.
+- `kept_lines`: an edge between a face put on its plane and one left a net, whose line is still on both, is taken as it is. It was traced again to about 4,000 control points, which every later step read. It is proved over the whole edge: the curve lies in the hull of its control points, all within half the tolerance of the line; both the line's ends are within half the tolerance of the plane; the pcurve writer bounds the distance to the net. An edge that records an accuracy is met again. Nothing is sampled.
+- `trace/rest.rs`: a rail that rests on another edge of its face, see below.
+- `crease::end_cut`: a NURBS end face not read yet is read before the round is run on past it. One that is a plane was refused as `Cap`. WR-635's bodies need this.
+
+| Case | Volume, mm3 | Closed form | Pin | Area, mm2 (pin) |
+|---|---|---|---|---|
+| 1080 chamfer, as wide as the rim | as the closed form, 1e-9 | 144511.6709537 | 144511.6709579 | 23491.0070270 |
+| 1080 chamfer, half its width | the same | 144527.9067881 | 144527.9067882 | 23495.4929529 |
+| 1080 fillet r0.5 | the same | 144532.9766043 | 144532.9766187 | 23498.8131375 |
+| 5835 chamfer 2, 4 mm rim, two edges | the same | 145957.3269449 | 145957.3270345 | 23467.2284386 |
+
+**A rail that rests on another edge.** The chamfer as wide as the rim has its rail on the slab's front edge. The trace takes a first foot on the boundary as on the face, and one just outside as off it, so rounding chose: traced on, the body had 12/27/18 and the top face kept a strip 60 long and 1e-14 wide between the rail and the front edge; off it, the crease trim gave 12/28/18. The volumes are the same, and `scx_check` finds nothing in the first (PF906). Main had the fault: the same basin at scales 0.1, 0.31, 0.9 and 1.3, and `1080-fillet-notched-block-top-outline-r7#3`, whose R7 ends on the notch's top edge. Now a straight rail on a plane that lies within the zone of another sharp straight edge of the face, over more than the zone, is off the face. Both are straight, so the two ends of the stretch they share decide it. A face the rail uses up (every edge a line, every vertex between the blended edge and the rail, within the zone) is left to the blend, which takes it whole: `every-l-bracket-inside-bend-r35-uses-both-faces#3` (both faces 35 wide, rail at 35), `23831-chamfer-chain-folds-onto-a-step-over-a-cove#6` and `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5` (a 25.89 x 4 face, rail at 4). Without this the three were refused. The edges have to be lines: an arc between two such vertices may run past the rail, and without that condition the half-cylinder test keeps a strip of 42.
+- Scanned on this tree and on main with every case of the two corpora: the four rows are added, the notched block loses its two strips (4.58 each, 13/28/17 and 10584.365507210563 before and after), and no other body's counts, strips or volume (1e-9) move.
+- Where the rail is off the edge by a gap under the zone, the edge stays where it is, and the volume should differ from the closed form by at most about gap x length x height / 3. That bound is reasoned, not measured on its own; the test allows it.
+- The pin builds 12/28/18 at all five scales and mirrored.
+- Not read: a circular rail on a circular edge, and two rails on each other (`blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5` and `#p1_rev1_r0.5` keep such a strip, 46 mm, on main and here).
+
+**Tests** (`crates/scx-blend/tests/basin_walls.rs`; each result passes `scx_check`'s import scope and the contract, and no two straight edges of a face lie on each other).
+- `a_rim_between_nurbs_walls_is_blended_on_their_planes`: the four cases, volume at 1e-9 and area at 1e-7, and that `Changes` tells every move.
+- `a_rim_between_nurbs_walls_turned_about_an_oblique_axis`: the same four turned, and mirrored.
+- `a_curved_wall_at_the_end_is_not_flattened`: the left wall bulged by 1e-4 stays NURBS.
+- `a_rim_chamfer_past_the_slab_front_is_trimmed`: the pin's `a_sloped_basin_rim_chamfer_past_the_slab_front_is_trimmed` and `a_small_sloped_basin_rim_chamfer_is_unchanged` (WR-635).
+- `rounds_on_walls_that_lean_differently_fill_the_gap_at_the_corner`: the pin's `sloped_basin_rim_rounds_fill_the_mitre_gap` (WR-644).
+- WR-644's `sloped_basin_rim_chamfers_fill_the_mitre_gap`: its 4 mm rim is the fourth case; its 1 mm rim is group B's, not ported yet. `an_equal_slope_basin_needs_no_gap` is the corpus row 1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5.
+- `a_rail_resting_on_another_edge_ends_there`: the chamfer 2 and 1.01 zones under the rim's width (the strip of rim is real and kept), and 0.99 under, at, 0.99 over and 2 over; as it is, scaled, turned and mirrored; by counts and volume. Mirrored, the faces and edges less vertices, since PF904's pieces stay apart. Built 2 past or refused `Crease`.
+- `a_rail_beside_an_edge_that_is_not_there_is_not_resting`: a block on the slab's front from x 10 to 90 (the front edge runs beside none of the rail, which is traced as on a wide rim), 10 to 50 and 30 to 60 (beside a part of it, which leaves no strip), by counts and volume.
+- `a_rail_resting_beside_a_second_blended_edge_is_refused_in_either_order`: with the next or the back rim edge the as-wide chamfer is refused `blend_corner` or `blend_unrolled`, the same both ways round.
+- `a_round_that_uses_both_faces_up_takes_them_whole`: the L-bracket, r35, and half a zone under. Two zones under it is `blend_too_large`.
+- `a_face_that_bulges_past_the_rail_is_not_used_up`: a block whose back edge is broken by a half cylinder, chamfered and rounded as wide as the block and 1 narrower.
+- Three unit tests of `kept_lines` in `flat.rs`: just inside and just outside half the tolerance from the old curve and from the plane, and an edge that records an accuracy.
+
+None removed.
+
+**Costs.** User instructions, one core, release build, in Ginstr. The operation alone: the pin's and scx's blend call on the same record, without loading it, the contract check or the volume. Measured before PF889 and PF717 were merged in.
+
+| Case | Pin | scx | scx / pin |
+|---|---|---|---|
+| 1080 chamfer, as wide as the rim | 0.440 | 0.403 | 0.91 |
+| 1080 chamfer, half its width | 0.430 | 0.172 | 0.40 |
+| 1080 fillet r0.5 | 0.159 | 0.170 | 1.07 |
+| 5835 chamfer 2, 4 mm rim, two edges | 0.863 | 0.450 | 0.52 |
+
+- `kept_lines` is what holds the 1 mm rim cases down: the back wall stays a net, and without it the edges it shares with the flattened walls had their pcurves fitted (the fillet was then 3.4 times the pin).
+- The difftest's figure for a built case also holds the contract check and the volume, so it is not the operation's ratio.
+- The fillet's r0.5 figure is the corpus run of its name less that of `...-r0-5-4-edges`, whose name holds it.
+- Refused or built before, main to here: 14283-chamfer-tangent-bore-edges 5.6227 to 5.6254 (1.0005); report-peg-front-chamfer-d1 0.7234 both; cov-junction-boss-tilt-20-root-round 1.3392 both; 20531, both angles together, 39.3419 to 39.3402; 4143-fillet-notch-rim-on-bspline-ramp 27.0049 to 27.0050.
+- The corpora: fillets 2035.13 to 2033.18, blend_replay 616.844 to 616.859, booleans 6772.50 to 6772.54.
+- scx-blend's tests that main has: 4545.65 to 4543.98. The new ones added 368, read before their last assertions were put in.
+
+**Open.**
+- Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`).
+- The transformed corpus, which is not in the gate (PF838). The three 1 mm rim cases hold far. Mirrored, the as-wide chamfer keeps two pairs of collinear pieces unjoined (PF904), and so do `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` and `1080-fillet-sloped-basin-1-mm-rim-r4#3`, which main built before.
+- A rail 1.5 zones past the slab's front edge is refused `blend_crease`; the pin builds it, 12/28/18 and 144511.670306 (PF838).
+- The crease trim's own face replacement does not use `kept_lines`.
+- PF909, strips on main that this does not reach. The scan built every fillets and blend_replay case and looked, in each face, for two edges within the zone of each other at 23 points inside each edge over more than ten zones, so it can miss a short one. It named, besides the notched block above:
+  - `blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5` and `#p1_rev1_r0.5`, 46.75 and 45.83 mm: two rails on each other. Next: the pin on these two.
+  - `blend.rs::blends_join_at_a_near_straight_corner_only_within_the_vertex_check`, `_concave_round` at k0.00115, 0.0015, 0.002, 0.003, 0.005 and 0.01: 0.92 down to 0.26 mm, shorter as the kink grows. Not looked into.
+  - `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.2` and `#bulge48.3`: 0.002 mm. Not looked into.
+
 ## PF855 as built (12-03)
 
 Every ledger row noted "new at pin" was read in the pin and looked for in scx, for all crates but `solidcore-kernel` and `solidcore` (PF856). Mapping only: no library code. 990 rows were `unmapped`, 2 are left.
