@@ -16241,6 +16241,38 @@ Sampled: none new. Solidcore bugs: one new, above.
 **Open.** Call #2 now opens its body and is refused at the chamfer: the wedge at edge 4 is not bounded, as an offset's normal has no enclosure. The second part is the pin's `prepare_closed_chamfer_supports`.
 
 **Sampled.** No site.
+
+## PF960 as built, second part (2026-12-04): the pin's support for a closed chamfer on an offset
+
+**What was wrong.** Once its offset was read, call #2 stopped twice more. First, the widest wedge along edge 4 had no bound, because an offset's normal has no enclosure. Second, a station on the face's fitted net was undecided: that net meets itself at an angle at the section's cut, so a chamfer along the closed rim finds no single end there. The pin traces a chamfer on such a face on a net of its own (`prepare_closed_chamfer_supports`, `OffsetDefinition::closed_chamfer_support`), and scx now does the same.
+
+**The wedge.** `Surface::normal_direction_over` is the base's normal direction over the box on the base, flipped and mapped as the offset is. It is used only by `widest_wedge`, and only where no fold is proved (`Fold::Clear`). An offset's normal is its base's at the same parameters wherever the offset does not fold, so it is the same direction, not a looser one.
+
+**The support (`Offset::closed_chamfer_support`).** It is built only where the pin builds one:
+- a closed edge, chamfer section;
+- an unplaced, unflipped offset of a polynomial NURBS extrusion (degree 1 along the sweep, its rows one translation apart);
+- the definition has a period along the section;
+- the exact section closes smoothly: points within 128 eps, unit tangents within 128 eps;
+- the fitted net's two end normals differ by more than the lesser of the body's tolerance and 1e-9 of the point, scaled by the distance, as the pin tests.
+
+Anywhere else the face's offset is kept, as before.
+
+The net is the cubic Hermite interpolant of the exact section at the fitted net's breaks, each with its own one-sided derivatives, swept linearly as the base is. Its last point and tangent are the first's, taken from the definition's period, so its end rows are equal to the bit and `unroll::closed_axis` holds without being loosened. It is proved within the offset's own bound by the certificate `Offset::from_net` uses (`net_bound`). Otherwise its spans are halved, up to `MAX_SUPPORT_SPANS`, and finally it is refused (`TraceError::Support`). The fit is capped at the body's tolerance, as in the pin.
+
+**The rail's pcurve.** The net is the blend's support only, and the face keeps its exact offset. The rail is traced on the net, unrolled (`TraceAtSeam`, as for any unrolled support). Its pcurve on the face is read against the face's own offset at the pin's stations, each station taken home across the period (`unroll::home` now knows an offset's period). The reach is the traced bound plus the net's certified bound plus the copy's gap (`Run::swapped`), plus the tolerance.
+
+**Tests.**
+- `a_closed_chamfers_support_closes_by_the_period`: on an extruded ring whose fitted net is kinked at the cut, the support's end rows are equal, its tangent is one across the cut, and it is within the proved bound of the offset.
+- `a_closed_chamfers_support_is_only_where_the_pin_makes_one`: a section with a real corner at the cut is left alone, a cylinder's offset is left alone, and a loose tolerance does not hide the kink.
+
+**Case 25210 #2.** It builds sampled (Owed `TraceAtSeam`).
+
+- **Volume:** 801.0400260, 5.0e-6 from the truth 801.040020957 (± 0.0043). The pin's is 801.0400333, 1.24e-5 from it.
+- **Topology:** 7 faces, 8 edges, 5 vertices and 3 regions, as the pin's. scx counts 4 shells to the pin's 2 because scx gives each region side its own shell (the outside, the solid's two, the cavity).
+- **Op cost:** 22.54 Ginstr, against the pin's 47.06 (0.48x).
+
+**Sampled.** `scx_blend::trace`: a run whose support is this net is the pin's sampled trace, Owed `TraceAtSeam`. The proof owed is a certified trace across the seam: the rails' stations on the unrolled net and the pcurve's gap to the exact offset, read at stations and not enclosed. Pin method: `prepare_closed_chamfer_supports` then the solver's sampled march.
+
 ## PF907b as built (12-04): two part walls on one cylinder
 
 `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` is built. A groove runs along a pocket's wall, round its corners. The corner of the pocket is an exact cylinder and the groove's wall there is a net fitted to it, so the two are one surface and the general intersector had no answer (`ssi_pair`).
