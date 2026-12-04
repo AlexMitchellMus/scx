@@ -390,7 +390,6 @@ fn a_pads_corner_on_its_faces_edge_shells_to_its_closed_form() {
 /// or 0.00001 inside it, shelled closed by 0.05: the peg and pad less the void and the pad's
 /// 0.26 square column.
 #[test]
-#[ignore = "Open: scx-boolean cannot build the input, a turned pad whose corner touches a peg's rim (Defect NearWithoutBoundary), research 80 PM1-4-c"]
 fn a_pads_corner_on_a_cylinders_rim_shells_to_its_closed_form() {
     let mut fails = Vec::new();
     for gap in [0.0, 1e-5] {
