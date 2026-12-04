@@ -15,7 +15,7 @@
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback - pin=built NotPlanar
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback - pin=built NotPlanar
 1080-fillet-sloped-basin-1-mm-rim-r4#3 built truth pin=built -
-10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(72) })
+10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 built truth pin=built -
 1113-chamfer-arc-top-edge-full-wall-height#3 built truth pin=built -
 1191-fillet-both-rims-of-a-tube-top#3 built truth pin=built -
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
