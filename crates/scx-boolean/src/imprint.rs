@@ -1071,10 +1071,21 @@ impl Build<'_> {
         let mut loops: Vec<Vec<(Piece, Sense, &EdgeUse)>> = Vec::with_capacity(rec.loops.len());
         let mut changed = side == Side::B;
         let mut shared = false;
+        // Each draft vertex a use starts at, and whether it starts one inside an operand edge
+        // (a cut point): two uses starting at a cut point make a loop that passes it twice.
+        let mut starts: BTreeMap<VertexId, (usize, bool)> = BTreeMap::new();
         for l in &rec.loops {
             let mut out = Vec::with_capacity(l.uses.len());
             for u in &l.uses {
                 let ps = self.uses_of(side, u.edge, u.sense)?;
+                for (k, (p, _)) in ps.iter().enumerate() {
+                    if p.t.is_some() {
+                        let from = if u.sense == Sense::Forward { p.ends[0] } else { p.ends[1] };
+                        let e = starts.entry(from).or_default();
+                        e.0 += 1;
+                        e.1 |= k > 0;
+                    }
+                }
                 changed |= ps.len() > 1 || ps.iter().any(|(p, _)| p.edge != u.edge);
                 shared |= ps.iter().any(|(p, _)| p.shared);
                 out.extend(ps.into_iter().map(|(p, s)| (p, s, u)));
@@ -1111,7 +1122,11 @@ impl Build<'_> {
                 }
             }
         }
-        let written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() {
+        let pinches: BTreeSet<VertexId> = starts
+            .into_iter()
+            .filter_map(|(v, (n, cut))| (n > 1 && cut).then_some(v))
+            .collect();
+        let written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() && pinches.is_empty() {
             let lr = if shared {
                 let seq: Vec<Vec<(EdgeId, Sense)>> = loops
                     .iter()
@@ -1164,6 +1179,7 @@ impl Build<'_> {
                 view.surface(),
                 &boundary,
                 &cuts,
+                &pinches,
                 &poles,
                 &given,
                 operand,
@@ -1209,6 +1225,7 @@ impl Build<'_> {
         surface: &Surface,
         boundary: &[(EdgeId, Sense)],
         cuts: &[EdgeId],
+        pinches: &BTreeSet<VertexId>,
         poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
         given: &[Given],
         operand: scx_brep::Operand,
@@ -1256,42 +1273,16 @@ impl Build<'_> {
                 halves.push(self.half(c, s).ok_or_else(trace_err)?);
             }
         }
-        let mut out: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
-        for (i, h) in halves.iter().enumerate() {
-            out.entry(h.from).or_default().push(i);
+        // The cycles. With no cut, a boundary that passes a cut point twice (a pinch: two of
+        // the face's edges meet within the zone there) is split at it by its own order, each
+        // part a cycle: the parts may cross at the pinch by up to the zone, where no angle
+        // orders them.
+        let cycles = if live.is_empty() && !pinches.is_empty() {
+            pinched_cycles(&halves, pinches)
+        } else {
+            self.walked_cycles(surface, &halves, budget, stop)?
         }
-        let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
-        for &v in out.keys() {
-            let n = self.normal(surface, v, &halves, &out, budget, stop)?;
-            normals.insert(v, n);
-        }
-        // The cycles.
-        let mut used = vec![false; halves.len()];
-        let mut cycles: Vec<Vec<usize>> = Vec::new();
-        for start in 0..halves.len() {
-            if used.get(start).copied().unwrap_or(true) {
-                continue;
-            }
-            let mut cycle = Vec::new();
-            let mut h = start;
-            loop {
-                match used.get_mut(h) {
-                    Some(u) if !*u => *u = true,
-                    Some(_) if h == start => break,
-                    _ => return Err(trace_err()),
-                }
-                cycle.push(h);
-                let at = halves.get(h).ok_or_else(trace_err)?;
-                let cand = out.get(&at.to).ok_or_else(trace_err)?;
-                let n = normals.get(&at.to).copied().ok_or_else(trace_err)?;
-                h = next(&halves, h, cand, n, self.doc.resolution().zone().mm())
-                    .ok_or_else(trace_err)?;
-                if cycle.len() > halves.len() {
-                    return Err(trace_err());
-                }
-            }
-            cycles.push(cycle);
-        }
+        .ok_or_else(trace_err)?;
         // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
         // pole it passes again a new one: [`pole_use`]).
         let mut seqs: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(cycles.len());
@@ -1410,6 +1401,60 @@ impl Build<'_> {
             pieces.push((lr, keeps));
         }
         Ok(pieces)
+    }
+
+    /// The cycles of `halves`, walked from each unused one by the turn at each vertex
+    /// ([`next`]); `None` where a walk does not close.
+    fn walked_cycles(
+        &self,
+        surface: &Surface,
+        halves: &[Half],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Vec<usize>>>, BooleanError> {
+        let mut out: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        for (i, h) in halves.iter().enumerate() {
+            out.entry(h.from).or_default().push(i);
+        }
+        let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
+        for &v in out.keys() {
+            let n = self.normal(surface, v, halves, &out, budget, stop)?;
+            normals.insert(v, n);
+        }
+        // The cycles.
+        let mut used = vec![false; halves.len()];
+        let mut cycles: Vec<Vec<usize>> = Vec::new();
+        for start in 0..halves.len() {
+            if used.get(start).copied().unwrap_or(true) {
+                continue;
+            }
+            let mut cycle = Vec::new();
+            let mut h = start;
+            loop {
+                match used.get_mut(h) {
+                    Some(u) if !*u => *u = true,
+                    Some(_) if h == start => break,
+                    _ => return Ok(None),
+                }
+                cycle.push(h);
+                let Some(at) = halves.get(h) else {
+                    return Ok(None);
+                };
+                let (Some(cand), Some(&n)) = (out.get(&at.to), normals.get(&at.to)) else {
+                    return Ok(None);
+                };
+                let zone = self.doc.resolution().zone().mm();
+                let Some(nh) = next(halves, h, cand, n, zone) else {
+                    return Ok(None);
+                };
+                h = nh;
+                if cycle.len() > halves.len() {
+                    return Ok(None);
+                }
+            }
+            cycles.push(cycle);
+        }
+        Ok(Some(cycles))
     }
 
     fn geometry(&self, e: EdgeId) -> Option<&EdgeGeom> {
@@ -1720,6 +1765,40 @@ fn lens_touch(angle: f64, a: Option<f64>, b: Option<f64>, zone: f64) -> bool {
         return false;
     };
     !turn_tie(a, b) && angle * angle <= 2.0 * zone * (a - b).abs()
+}
+
+/// The cycles of a boundary with no cut, `halves` in its loops' order, split at each of
+/// `pinches` it passes twice: from the second pass back to the first is a cycle of its own.
+/// `None` where the halves do not chain into closed loops.
+fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<Vec<usize>>> {
+    let mut cycles = Vec::new();
+    let mut path: Vec<usize> = Vec::new();
+    for (i, h) in halves.iter().enumerate() {
+        if let Some(&last) = path.last()
+            && halves.get(last)?.to != h.from
+        {
+            return None;
+        }
+        path.push(i);
+        let first = halves.get(*path.first()?)?.from;
+        if h.to == first {
+            cycles.push(core::mem::take(&mut path));
+            continue;
+        }
+        if pinches.contains(&h.to) {
+            let mut k = None;
+            for (j, &q) in path.iter().enumerate().skip(1) {
+                if halves.get(q)?.from == h.to {
+                    k = Some(j);
+                    break;
+                }
+            }
+            if let Some(k) = k {
+                cycles.push(path.split_off(k));
+            }
+        }
+    }
+    path.is_empty().then_some(cycles)
 }
 
 /// The half-edge after `h` among `cand` (leaving `h`'s end), about the normal `n` there:

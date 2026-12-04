@@ -628,9 +628,17 @@ fn judge(
     // common, the first sample's first.
     match (near, along) {
         (None, Some((side, held, first))) => {
+            // A held edge the merge holds both ends on comes first: a piece runs along an
+            // edge only with both ends on it (the pin's `curve_piece_runs_along_edge`). A piece
+            // no longer than the coincidence near a corner is within it of the edge across
+            // the corner too, and may be nearer that one (`PF983`: an arc 1e-3 long beside a
+            // line's end and the arc it meets there).
+            let both = |e: EdgeId| {
+                matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e))
+            };
             let nearest = held
                 .iter()
-                .min_by(|p, q| p.1.total_cmp(&q.1))
+                .min_by(|p, q| both(q.0).cmp(&both(p.0)).then(p.1.total_cmp(&q.1)))
                 .map_or(first, |&(e, _)| e);
             // The samples stop short of the piece's ends: a piece from a point beyond
             // coincidence of the edge to one on it (a stub the merge kept apart from the
@@ -2707,10 +2715,14 @@ fn sections(
         // From a merged point back to it and never past its reach: the point itself, not a
         // curve (`PF770`; the edge's spans drop theirs in `lying`, `PF854`). Where a curve of
         // the pair touches a rim the intersector cuts it twice there, and the scrap between
-        // the cuts has every sample on the rim or beside it.
-        if let ([Some(i), Some(j)], [Some(p), _]) = (ends, at)
-            && i == j
-            && curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
+        // the cuts has every sample on the rim or beside it. So is a piece between two
+        // merged points that never leaves one end's reach: both points cut the curve within
+        // that reach of the one, and the piece is that point (`PF983`: a point a zone off a
+        // wall cuts a section across it where the point beside it does).
+        if let [Some(_), Some(_)] = ends
+            && at.into_iter().flatten().any(|p| {
+                curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
+            })
         {
             continue;
         }
