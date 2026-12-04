@@ -42,6 +42,7 @@ fn erode(regions: &[Region], width: f64) -> Result<Vec<Region>, ErodeError> {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
+    .map(|e| e.regions)
 }
 
 /// The box of the regions' line segments' starts: `[min x, min y, max x, max y]`.

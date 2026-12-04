@@ -5,15 +5,16 @@
 //! | pin | here |
 //! |---|---|
 //! | `eroding_copies`: the regions and eight copies moved `width / 2` along directions 45 degrees apart (the first along x) | [`eroding_copies`] |
-//! | `eroded`: the copies' common part by exact region Booleans at a tolerance, empty as soon as one step is | [`eroded`], by [`boolean`] at the caller's resolution |
+//! | `eroded`: the copies' common part by exact region Booleans at a tolerance, empty as soon as one step is | [`eroded`], by [`boolean_chorded`] at the caller's resolution |
 //! | `Region2::translated` | [`Region`]s rebuilt from [`Segment::translated`] |
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::fmath::{cos, sin};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Vec2;
 
-use crate::boolean::{RegionBooleanError, RegionOp, boolean};
+use crate::boolean::{RegionBooleanError, RegionOp, boolean_chorded};
 use crate::error::PlanarError;
 use crate::region::Region;
 use crate::segment::Segment;
@@ -77,40 +78,56 @@ pub fn eroding_copies(
     Ok(copies)
 }
 
+/// What [`eroded`] left, and on what basis.
+#[derive(Debug, Clone)]
+pub struct Eroded {
+    /// The regions left.
+    pub regions: Vec<Region>,
+    /// `None` where every Boolean was exact; [`crate::boolean::CHORDED`] where an ellipse arc
+    /// or a cubic in the regions was read off chords in one.
+    pub basis: Option<Basis>,
+}
+
 /// What is left of `regions` with their narrow parts worn away: the common part of
-/// [`eroding_copies`], by exact region Booleans at `res`. Never empty when a part is wider
+/// [`eroding_copies`], by region Booleans at `res` (exact; an ellipse arc or a cubic is read off chords, and the answer's `basis` says so). Never empty when a part is wider
 /// than `width`; empty when every part is a straight strip no wider than about 0.92 `width`,
 /// and for no regions.
 ///
 /// # Errors
 ///
 /// As [`eroding_copies`]; [`ErodeError::Boolean`] where a Boolean of the copies does not
-/// answer (an ellipse arc or a cubic in the regions, an undecided meet, the budget or stop).
+/// answer (an undecided meet, the budget or stop).
 pub fn eroded(
     regions: &[Region],
     width: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Region>, ErodeError> {
+) -> Result<Eroded, ErodeError> {
     if regions.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Eroded {
+            regions: Vec::new(),
+            basis: None,
+        });
     }
+    let mut basis = None;
     let mut copies = eroding_copies(regions, width, res)?.into_iter();
     let mut common = copies.next().unwrap_or_default();
     for copy in copies {
         let a: Vec<&Region> = common.iter().collect();
         let b: Vec<&Region> = copy.iter().collect();
-        common = boolean(&a, &b, RegionOp::Intersect, res, budget, stop)
-            .map_err(ErodeError::Boolean)?
-            .into_iter()
-            .map(|p| p.region)
-            .collect();
+        let pieces = boolean_chorded(&a, &b, RegionOp::Intersect, res, budget, stop)
+            .map_err(ErodeError::Boolean)?;
+        basis = basis.or_else(|| pieces.first().and_then(|p| p.basis));
+        common = pieces.into_iter().map(|p| p.region).collect();
         if common.is_empty() {
             break;
         }
     }
-    Ok(common)
+    Ok(Eroded {
+        regions: common,
+        basis,
+    })
 }
 
 /// `r` moved by `shift`, validated again at `res`.
