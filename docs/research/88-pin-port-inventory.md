@@ -12575,11 +12575,11 @@ Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). 
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (inf) | corner.rs | L | |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs` (inf) | insert.rs | L | |
-| Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891; PF110 |
+| Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891 (4143 built 12-04); PF110 |
 
 PF822, PF823, PF824, PF830, PF857 and PF872 describe none of these refusals.
 
-**Solidcore's answers.** Five have no independent volume: 12034, 16654, 22151, 4143 and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
+**Solidcore's answers.** Five have no independent volume: 12034, 16654, 22151, 4143 (it has one since 12-04, "PF892 as built") and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
 
 ### The 23831 chamfer over the cove
 
@@ -13023,7 +13023,7 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 **Open.**
 
 - PF792: certified rail spans across a spine's knots, where it is smooth enough.
-- PF891: 4143, refused after 27G.
+- PF891: 4143, refused after 27G. (Built 12-04, "PF892 as built".)
 - PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
 
 ## PF765 as built (12-03)
@@ -13280,3 +13280,51 @@ The fourth is not one of the stages that match entities, but it refuses what the
 So the pin builds each tie, and the ties are parity gaps: the shelf, the six pins, the drill with the ball first, and the boss's union in a turned frame. The last one's cause is not traced; it is a `Trace`, as the upright shelf's is.
 
 **The boss's two stray vertices have another cause, traced.** `join_plan` does plan the join. `apply_join` gives it up: it writes the merged top's loops again with exact pcurves only (`Draft::exact_loops_kept`), and an edge of that top which the join does not touch is a resolution off the plane, so it is `NeedsFit`. To try: keep the pcurves the face already holds for the edges the join leaves alone, and make only the joined edge's.
+
+## PF892 as built (12-04), with PF766 and PF891
+
+Three changes to the trace and the net of a round, each its own commit. `4143-fillet-notch-rim-on-bspline-ramp#3`, which the pin builds and scx refused, is built.
+
+**PF892: no closing piece shorter than the resolution.** A march whose round closes to a point at a tangent end stopped at its last certified station and closed the rest with one piece, however short. On `cov-junction-tee-equal-round#3` it was 2.7e-6 mm against a resolution of 1e-5. The remainder is now closed from a station at least a resolution back: the one the march held on the way in, where the rails have met no other face since, else the start of the last span that far from the vertex, solved again on its own side. The rails from there to the vertex are proved on their faces by the same certificate as the march, and the close is refused where that fails or a joint or an exit lies between. The pin has the same step (`c2_clean_ends` and `c3_trace_start`, `fillet_solver/p4.rs`): it drops its traced points near a tangent end and starts again from the vertex.
+
+- `cov-junction-tee-equal-round#3` takes the held station at both edges: edge 5 keeps 151 of 267 spans, edge 1 keeps 66 of 176, and the closing pieces are 3.9e-2 and 4.0e-2 mm. It is the only one of the 538 bodies the fillets and blend_replay corpora build that the change reaches. None takes the fallback; the unit test does.
+- Its volume is the same to 2.4e-15 of it (15727.078234656), it passes the full contract, and its flat mesh has no violation and converges to that volume as before: 420, 86.3 and 17.3 short at chords of 0.005, 0.001 and 0.0002 of the diagonal.
+- Its mesh with a smallest angle of 0.2 does not finish, on main's body or on this one (PF910). With a budget of 1e6, main's body comes back `Exhausted` after 110 s and this one after 62 s. With 1e7 neither had finished when stopped after 25 minutes. In a profile taken with the mesher as it was before PF728f, 89% of the time is in `scx_tess::shape::points`. It scans the points taken and the segments, which the budget is not charged for.
+
+**PF766: a rail ends on its spine's knot.** A rail's run ended at the middle of the certified window in which it leaves its face. Where the edge ends on a knot of its NURBS spine, that middle was off the knot by rounding, so the net had a knot inside it and a span about 1e-15 wide. The run now ends on the knot where the window holds it, in `geom::leaves_at`. Other windows keep their middle to the bit. The row named one net. On today's main 12 built bodies have such a knot and change, in the table below. Their nets lose the tiny spans, except `cov-fillet-g2-oblique-three-edge-corner#3`, which moves by 4e-14 only.
+
+**PF891: the net is run on past both ends.** The wall cuts the round at both ends, and at both the rib needs more of the round than the rails reach. scx ran the trace on past the end the refusal named, once. Where the wider net lands that cut and the refusal then names the other end's face, the trace now runs on past that end as well, for one more net. Each end is run on past once at most (`geom::runs_on`). The pin runs on past every open end at once, by half the trace's own span. So does scx at each end now: half of the span as first traced, not of the span already run on.
+
+**4143's volume.** Solidcore gives 27517.057014499 and scx 27517.057014499, 1.1e-10 apart. The case names no truth, so one was worked out on its own: the plate less its slot and its notch is 27603.900382286 by quadrature, and the ball leaves 86.843367787 uncovered at the rim, integrated over the ball's canal from the two offset surfaces and cut at the wall. Three Gauss rules agree to 1e-9. That is 27517.057014499. The difftest holds the call to it (`TRUTHS` in `t_fillets.rs`).
+
+**Other bodies that change.** Solid volumes are equal to 2e-16 of them, meshes have no violation and the same number of triangles at three chords (tee-equal's aside), and their meshes' volumes are within 7e-8 of main's, most within 1e-12. Every other built body of the two corpora is the same to the byte.
+
+Instructions of the whole case, release difftest, one core, main ce8dc93ac against the branch on it:
+
+| Case | Main | Here | Change |
+|---|---|---|---|
+| `3779-chamfer-all-spline-spans#3` | 12.906G | 11.859G | -8.1% |
+| `3779-fillet-all-spline-spans#3` | 8.093G | 7.939G | -1.9% |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 106.322G | 106.285G | 0.0% |
+| `cov-junction-tee-equal-round#3` | 17.390G | 17.269G | -0.7% |
+| the window rim of two cubics, d 0.1 (five rows) | 6.174G | 6.126G | -0.8% |
+| the window rim round, d 0.1 (five rows) | 9.294G | 8.938G | -3.8% |
+| `4143-fillet-notch-rim-on-bspline-ramp#3` | 27.2G, refused | 170.3G, built | |
+
+4143's operation alone is 142.5G, 10.0 times the pin's 14.3G (docs/13). No other body of the corpora is run on past a second end, so none is refused there at a greater cost.
+
+**PF888: `cov-junction-tee-unequal-round#3`.** Its volume is right. The two pipes are 13431.292814845 and the ball adds 3.518548921, integrated over its canal: 13434.811363766, as scx gives and as the pin has. Asked for relative accuracies from 1e-3 to 1e-11, scx answers the same to 4e-12 mm3. The 1.03e-6 of the row does not show in the volume on today's main. The peg of the row, `report-peg-front-curvature-round-r2#3`, was not checked against a volume of its own; its answers at those accuracies differ by 4e-8 mm3 at most.
+
+**Tests.**
+
+- `trace.rs` `a_round_closes_with_no_piece_shorter_than_the_resolution`: remainders just under, at and over the resolution; the held station; the fallback, also where a rail has left its face since the station held; the refusals with no station to go back to.
+- `geom.rs` `a_rail_leaving_at_its_spines_end_knot_ends_on_it`: windows that hold the knot, on their bounds too, and windows that do not, which keep their middle to the bit.
+- `geom.rs` `the_trace_runs_on_past_the_end_a_refusal_names_once`.
+- `t_fillets` holds 4143 to its volume.
+
+**Sampled.** None new. Solidcore bugs: none.
+
+**Open.**
+
+- Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
+- 4143 at 10.0 times the pin, with the ideas in docs/13.
