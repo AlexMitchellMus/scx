@@ -10,6 +10,7 @@ mod delete_reach;
 mod dome;
 mod draft;
 mod draft_roof;
+mod edge_edit;
 mod extend;
 mod fans;
 mod mate;

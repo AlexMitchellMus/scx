@@ -609,6 +609,13 @@ pub enum Owed {
     /// where the surfaces are within the coincidence, which the survey of the rest leaves
     /// out), and that the curve ends on the rim where the trace stopped.
     TangentTrace,
+    /// A NURBS face read as a round by the pin's fillet test (the pin's
+    /// `blend::identify_fillet`, `scx_local::blend` module `nurbs`): its ribs, the iso curves
+    /// across its rails, are read only at the knots, and each is taken for an arc, a line or
+    /// an end interpolant by ten samples. Owed: the whole face enclosed about the round, a
+    /// bound of its distance from the circular section's sweep (or the interpolant's) over
+    /// every rib, not only those at the knots.
+    FilletRibs,
     /// A round's rail rolled over onto an earlier round's face (row `PF80`, the pin's
     /// `roll_over_tangent_edges`) and traced on that round's net, which is its points exactly
     /// but carries a knot line at every one of its own stations (thousands of them): the
@@ -621,7 +628,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -674,6 +681,7 @@ impl Owed {
         Self::SeamWinding,
         Self::GuidedFit,
         Self::TangentTrace,
+        Self::FilletRibs,
         Self::TraceOnRound,
     ];
 
@@ -733,6 +741,7 @@ impl Owed {
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
             Self::TangentTrace => "TangentTrace",
+            Self::FilletRibs => "FilletRibs",
             Self::TraceOnRound => "TraceOnRound",
         }
     }
@@ -840,6 +849,7 @@ impl Owed {
             Self::TangentTrace => {
                 "solidcore::intersect::surface_intersector::tangent_curves::find_tangent_curves"
             }
+            Self::FilletRibs => "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v",
         }
     }
 }
