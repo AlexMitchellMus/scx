@@ -20344,6 +20344,40 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## brep port slice 4 as built (2026-12-04): editable sheets
+
+Area builder `brep`, branch `area-brep-4`. This ports the pin's kernel `editable_sheet`, `face_spline_sheet`, `exact_form_sheet` and `coons_patch_of_loop`, which were partial before.
+
+**Built.** `scx_make::editable_sheet(body, face, cx)` makes a face into a one-face sheet whose surface has a control net, and leaves the body unchanged. It returns `Made<Editable { face, basis }>`, or `None` on a NURBS surface.
+
+- **A plane face** is the Coons patch of its edges. There is one call of `scx_make::coons`, so one net: the one lifted into `scx_nurbs_surface::coons`.
+  - The face has one loop of three or four edges, taken in the loop's order. With three edges, the fourth side is the loop's first point.
+  - A patch that folds (a dart) is refused as `EditableUnsupported::Folds`.
+  - The no-fold test is decided from the net where the net decides. On each span, the Jacobian's sign is that of `det[X, X_u, X_v]` on the homogeneous plane coordinates. This is a non-negative combination of the determinants of the span's points with its `u` and `v` differences, each sign exact (`orient3d`).
+    - If every determinant is `>= 0`, with one `> 0` per span, there is no fold, and the result is exact.
+    - If every determinant is `< 0`, the patch folds.
+    - Otherwise the pin's 5 by 5 grid decides, and the result is Sampled, owing `Owed::CoonsFold` (wire code 109).
+- **Any other face** that is its box in uv is its surface's exact form over that box (`Surface::to_nurbs`), made by `nurbs_sheet`. Here "its box" means one loop whose uses are axis lines, angle lines at one height, or poles on the box's sides.
+  - A face trimmed inside its box is `NotBox`.
+  - A surface with no exact form (a sweep or an offset) is `NoForm`.
+  - The pin asks for the surface's whole natural box. A face that is part of its turn but still a box of its own is made here too: nothing of its boundary is lost (truth over pin).
+- **`nurbs_sheet`'s seamed path** now also takes poles and a surface closed in both parameters, matching the pin's `CreateFaceFromSurface`, which shares coincident sides and drops degenerate ones.
+  - A sphere's form is now one seam from pole to pole, with collapsed pole edges. Before, it went down the generic path, which made two coincident seam edges.
+  - A torus's form is two seam edges, each used twice, and one vertex. Before, it was refused as `NurbsFace`.
+
+**Tests.** `scx-make` `editable_sheet` ports the pin's `face_editable_sheet.rs` and `face_spline_sheet.rs`:
+- the cylinder, cone, sphere and torus forms: net sizes, points on the surface, seam counts, checked as sheets;
+- a face trimmed inside its box is refused, and a part box is made;
+- a spline face gives `None`;
+- the trapezoid and the triangle are exact;
+- the arc-edged face is Sampled;
+- the pentagon and the holed face are refused by name;
+- new: the dart folds.
+
+**Ledger.** The four sheet rows are now ported. The three `face::p4` sector rows had a stale note saying test 37 was not run; it now runs in `scx_check::nest_loops`.
+
+**Sampled.** `Owed::CoonsFold`, for a plane's Coons patch whose net does not decide (in the tests, the arc-edged face). **Solidcore bugs.** None.
+
 ## ops port slice 4 as built (2026-12-04): the sheet split, the axis reads (PF53), the trim, split and datum rows decided
 
 **What.**
