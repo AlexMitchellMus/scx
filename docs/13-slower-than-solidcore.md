@@ -179,6 +179,31 @@ certified. None has been tried.
 
 **Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
 
+### A round on the larger end of a circle loft (PF717, 2026-12-04)
+
+Instructions of the operation alone, user mode, release, one pinned core, main 365ed9321 against branch `pf717`.
+solidcore is 08ddd4cd09. To measure again: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=15858`, counting round the call of `scx_blend::blend_with`; for solidcore, the same round the
+call in the recorder's `pin_run` (`record --all fillets`).
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `15858-round-circle-loft-larger-end-rim#3` | 659M | 980M | 997M | 1.49 / 1.51 |
+
+It was just under the limit, and is now just over it.
+
+**Where the time goes.** The rim laps the cut of the loft's closed net, so the round is solidcore's sampled trace
+(`Owed::TraceAtSeam`). The time was not split by stage. The change is that the net now has its period, and the
+round runs on the net itself, where it ran on an unrolled copy.
+
+**What was tried.** The certified trace and net, which the period makes possible. They hold, but cost 41.2G, 63
+times solidcore.
+
+**Ideas left.** None for the sampled trace: a profile of it comes first.
+
+**Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
+"PF717 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
