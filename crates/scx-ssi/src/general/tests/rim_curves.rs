@@ -399,3 +399,33 @@ fn the_budget_and_the_stop_end_the_step() {
     let out = call(&mut Budget::unlimited(), &stop);
     assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
 }
+
+/// Two pieces of the bowl `z = (x^2 + y^2) / 8` that meet in a corner only, at the origin:
+/// one touch there and no curve, though the two agree to every order.
+#[test]
+fn pieces_of_one_bowl_that_meet_in_a_corner_touch() {
+    let piece = |f: &Frame, x: [f64; 2], y: [f64; 2]| {
+        patch(f, x, y, |i, j| {
+            let (px, py) = (line(x, i), line(y, j));
+            // The control heights of `x^2 / 8` and `y^2 / 8` over the ranges.
+            let h = |[a, b]: [f64; 2], k: usize| [a * a, a * b, b * b][k] / 8.0;
+            [px, py, h(x, i) + h(y, j)]
+        })
+    };
+    each(
+        0,
+        |f| {
+            [
+                piece(f, [0.0, 2.0], [0.0, 2.0]),
+                piece(f, [-2.0, 0.0], [-2.0, 0.0]),
+            ]
+        },
+        |f, t| {
+            assert!(t.branches.is_empty(), "{t:?}");
+            let [p] = &t.touches[..] else {
+                panic!("{t:?}");
+            };
+            assert!(near(p.point, place(f, [0.0; 3]), TOL));
+        },
+    );
+}
