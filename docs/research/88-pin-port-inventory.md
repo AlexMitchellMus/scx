@@ -20242,39 +20242,6 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 **Costs.** No code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
-## ops port slice 3 as built (2026-12-04): open corners, the edge chains, the ops blend rows decided
-
-**What.** Two pieces of ops logic scx did not have, and every remaining ops `blend.rs` row decided.
-
-- New `scx-blend/src/open_corners.rs`: `blend_open`, the pin's `Corners::Open` (the app's `blend_setback_open`, ops `open_corners`). The blend is `blend_with`'s. Each setback corner it fills (a `MadeFill`) is read on the solid for its rim: every edge of a fill face not shared with another face of that fill must lie between the fill face and exactly one other face, outside every fill, and those edges must close one loop. Otherwise `OpenError::NotADisc` names the corner's vertex, as the pin refused a patch that is not a disc. The fills are then taken off together with `scx_local::remove_faces`, which leaves a sheet. Each `Hole` gives its corner's vertex and its edges in loop order. Each edge names the face beside it and whether that face, run counter-clockwise about its outward normal, runs the edge from start to end (the pin's `HoleEdge`). The fill's natural-normal sense is turned by the face's solid side. The holes come in the fills' (plan) order by vertex, where the pin used the order the setbacks were asked by index. No fill gives the solid unchanged, with no holes. The changes are the blend's composed with the removal's (`Changes::then`).
-- New `scx-bodyq/src/edge_chain.rs`, two walks:
-  - `tangent_edge_chain` (ops `tangent::edge_walk`, behind `blend::tangent_chain`). It adds every edge that continues one in the chain within the angle at a shared vertex (`turn_at`). An edge does not join when it is passed over, smooth (`tangent_all_along`), not between two faces, or turning over (`convex_at` proved the other way). An edge the proofs cannot settle joins nothing and is named, the same `Undecided` and `Doubt` as `tangent_face_chain_ordered`. A convexity scx does not read yet (a NURBS face) is named too, where the pin's kernel read it; the chain does not join an edge that may turn over.
-  - `curve_chain` (ops `tangent::curve_chain_ordered`). The same walk on curves alone. It stops at a branch, and a closed edge continues nothing.
-
-  The ledger mapped both pin walks to `tangent_all_along`, the per-edge proof they call; those keys now point here. The angle check is the pin's: strictly between 0 and a right angle. No edges gives an empty chain, as `tangent_face_chain_ordered` does; the pin refused it.
-
-**Mapped, not ported.**
-- The kernel-session plumbing is replaced by the one insert, because scx inserts every chain in one draft and carries ids by `Changes`: the passes, the attribute tags carried across them, session preparation, failure wording, record-index lookups and the TooLarge point.
-- The chamfer-sides and variable-fillet entry points are replaced by `Size::Chamfer` and `Size::Law`.
-- The edge-faces-along forwarders duplicate `scx_blend::edge_faces_along`.
-- The crossing-ends turns and `in_turns` are ported in `insert`, and their running-out fill is `carry_on` (slice 1).
-- `section_fill` is gone from the pin at 08ddd4cd09. The pin's `blend/exact_round.rs` (17 rows), a closed-form fast path for plane rounds placed in front of its fillet sessions, is replaced by the insert itself, which builds every plane round in closed form: plane rounds, the ball where three equal plane rounds meet, and an end cut square.
-
-**Left.**
-- `overflow_first`, and `blend_on_body` and `done` with it: the pin's general route, where the blends that overflow go first on a fresh copy and the rest after, reporting asked edges dropped whole. scx refuses `InsertError::Overflow` there.
-- `chain_alone`: the seams taken off and put back are the kernel rollover rows, blend area.
-- `chamfer_sides_facing*` and `first_faces`: they wait on the kernel `sides_kept_along_chains`, blend area.
-- The carried-faces forwarders: kernel `carried_face`, PT204.
-
-**Tests.**
-- New `scx-blend/tests/open_corners.rs`:
-  - `a_filled_corner_opened_leaves_a_sheet_with_its_hole`: rounds 1, 2 and 3 at a block corner. The result is a sheet whose only free edges are the hole's twelve, chained end to start. Each hole edge's face lies to its left seen from outside, checked by a step along `n x d` from the edge's middle landing on the face.
-  - `a_blend_with_no_filled_corner_is_the_solid_with_no_holes`.
-- New `scx-bodyq/tests/edge_chain.rs`, five tests: the stadium's top outline is one chain by both walks; a passed-over edge stops it; a box edge chains alone; a 0.3 degree kink joins at half a degree and not at 0.2; bad angles and ids are refused.
-- The pin's turn-over and sheet cases need a Boolean or a sheet maker the scx-bodyq tests do not have; they are recorded for later.
-- None removed.
-
-**Corpora, cost.** No blend or Boolean route changes; both are new entry points. **Sampled.** None. **Solidcore bugs.** None.
 
 ## ops port slice 4 as built (2026-12-04): the sheet split, the axis reads (PF53), the trim, split and datum rows decided
 
