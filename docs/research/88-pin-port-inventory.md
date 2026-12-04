@@ -18421,7 +18421,34 @@ Branch `pf997`, slice 1 of row PF997 (items 1 and 2 of three; item 3 is Open).
 
 **Tests.** `touching_pipes::cut_near_the_end_is_refused_until_pf997` (it held `Unrolled { Off, Concave }`) is renamed on purpose to `cut_near_the_end_is_planned_past_the_end`. It now holds `Geom { PastEnd }` (Unsupported), for the cut alone and with the pin's other two cuts, on one curve and on pieces, upright, turned and mirrored. The uncut and deep-cut tests are unchanged (9/21/14 and 10/24/16).
 
-**Open (item 3).** Build the end. The long link ends with the plane's cut from its rail-0 leave to P2, then the join's section from P2 to P1 (shared with the lens), then the plane's cut from P1 to its rail-1 leave. The short link becomes the lens on its own net: the section P1-P2 and the plane's cut around the tip. The plane's loop takes the three pieces between the two side edges' new ends. That needs a cut that stops at an iso section rather than at a rail end (today `round_cut` cuts only between rail ends), and a face with no rails in insert. Note that `trace::past_end` cannot march a net past a join (its limit there is the join's parameter), so the long link's net reaches the join and no further. The lens's net is the short link's own. Then retarget the test to the pin's 16/39/25.
+**Open (item 3).** Build the end. The long link ends with the plane's cut from its rail-0 leave to P2, then the join's section from P2 to P1 (shared with the lens), then the plane's cut from P1 to its rail-1 leave. The short link becomes the lens on its own net: the section P1-P2 and the plane's cut around the tip. The plane's loop takes the three pieces between the two side edges' new ends. That needs a cut that stops at an iso section rather than at a rail end (today `round_cut` cuts only between rail ends), and a face with no rails in insert. Note that `trace::past_end` cannot march a net past a join (its limit there is the join's parameter), so the long link's net reaches the join and no further. The lens's net is the short link's own. Then retarget the test to the pin's 16/39/25. Done 12-04, "PF997b as built".
+
+## PF997b as built (12-04): the end cut across the join and the lens past the chain's end (item 3)
+
+Branch `pf997b`, slice 2 of row PF997 (item 3). Items 1 and 2 are "PF997 as built" above.
+
+**The case.** As in that section. The plan traces the end link past the end and records `PastEnd` (the link, the join, the chain's end, the end face G). Until now geom refused it as `GeomError::PastEnd`.
+
+**Built.**
+- `geom.rs`: a planned past end no longer refuses up front. The run before ends at the join on `EndAt::Lens`. Its trace runs on to the join, so its net holds the join's section. The end link's own run is not built as a round face. `Ctx::lens` intersects the join's section (the net's iso at the join's parameter) with G. It needs exactly two crossings, q0 (nearer rail 0's side) and q1. Then it builds:
+  - the cut of G from rail 0's leave to q0, and from q1 to rail 1's leave (`cut_between`, within the face);
+  - the section narrowed to [q0, q1];
+  - the lens: the end link's closing net over its spans, oriented at its middle, and G's cut of it from q0 round the tip to q1.
+  The face end is `FaceEnd::Lens` (three ribs: cut, section, cut, and the lens). `Ctx::oriented` is factored out of `on_net` so that both use it.
+- `insert.rs`: the three ribs are cut into G's loop between the side edges' new ends, with the section as one edge. The run before's face walks the three as its end. The end link's uses leave the faces beside it and its edge goes. `add_lens` adds the lens face with no rails: the section's pcurve fitted on the lens's own net, and the tip's cut. Its sides are taken from the face before it, and it derives from the end link's edge.
+- `GeomError::PastEnd` (`geom_past_end`) is kept for a lens that cannot be built. That covers a run before on an exact round (not a net), a lens net that is sampled or owed, the section not crossing G twice, and a run ending on a round or pole face.
+- One route: no retry and no new constants. The crossings are a curve and face intersection, and the cuts are the end face cuts every run uses.
+- Pin map: `solidcore-blend fillet_solver/p5/rails_fit.rs::leaves_past_an_end` and `side_edge_ends` (the end across the join) -> `scx_blend::geom::Ctx::lens`, `insert::add_lens` (with items 1 and 2, now full for an open concave chain's end link on a net).
+
+**Counts against the pin.** The row builds at truth: 13442.703130 against the analytic 13442.703130586538 and the pin's 13442.703131. scx gives 13/36/25, the pin 16/39/25. The difference is PF898's `own_splits` (as in "PF898 step 1 as built"), not this slice. At the three vertices the asked edges share, the only other edges are the Boolean's splits between pieces of one cylinder: edge 3 (R10, faces 0 and 6), edge 18 (R10, faces 5 and 6) and edge 7 (R5, faces 1 and 7). scx takes them out, so the R10 pieces become one face and the R5 pieces another. The pin keeps all three. That is exactly 3 faces and 3 edges, with the same 25 vertices. The made faces are the same in both: one round face per link (four, the lens among them). Taking out the splits is equally correct, so the pin's counts are not matched (truth over pin).
+
+**Synthetic (`touching_pipes.rs`).** Cut at the pin's point near the end: 10/24/16 alone, 12/30/20 with the pin's other two cuts. This holds on one curve and on pieces, upright, turned and mirrored, at the analytic volume within 1e-6 and sound. The uncut and deep-cut tests are unchanged (9/21/14, 10/24/16).
+
+**Rows.** fillets: `cov-fillet-exact-cylinders-touching-at-a-point-r1#3` goes from `unsupported geom_past_end` to `built truth`. No other row of any count file was refused `geom_past_end`. Census: case-cost over fillets, booleans and blend_replay (980 cases) changes no other status. The target goes from 3.79G (refused) to 19.0G (built); every other case is within 0.4%, total 5086.2G -> 5101.7G. Against the pin: scx 19.0G, pin 17.17G, ratio 1.11 (docs/13).
+
+**Tests.** `touching_pipes::cut_near_the_end_is_planned_past_the_end` is renamed on purpose to `cut_near_the_end_builds_a_lens_past_the_end`. It held the `Geom { PastEnd }` refusal, and it now holds the built counts and volume in the same placements. No test was removed.
+
+**Sampled.** No new site: a sampled or owed lens net is refused. **Solidcore bugs.** None.
 
 ## PF941 slice 2 (2026-12-04): the pair decision measured; two blocks at the resolution itself left as known refusals
 
@@ -18731,5 +18758,36 @@ Rounds of 1 (pin, scx): 4: 8.784388745056, ...100; -4: 4.780936023537, ...547; 0
 **Cost.** Op only, instructions:u, one pinned core, best of three; main, branch, pin. Chamfer: lean 4 2.240G, 2.598G, 3.251G; -4 3.472G, 3.996G, 9.130G; 0.1 2.271G, 2.589G, 2.684G; 1e-3 2.278G, 2.592G, 2.822G; 0 59.1M, 59.1M, 396M. About 14% over main (the retrace of both links at the section), under the pin everywhere. Rounds of 1: lean 4 2.710G, 2.883G, pin 0.552G; 1e-3 2.451G, 2.669G, pin 0.499G (the round's cost against the pin is PF1016's). case-cost against main: total 1.002; flagged `23831-chamfer-chain-folds-onto-a-step-over-a-cove` 1.32, `report-peg-front-and-concave-rounds-together-r2` and `report-peg-step-...-r2` 1.22 (now joining at crossings 0.9 and 1.6 from the vertex; the retrace). Against the pin (`pin-cost.sh`): peg r2 18.49G against 12.55G (1.47x; main 1.21x), peg r5 18.60G against 14.97G (1.24x), 23831 1.147G against 0.630G (1.82x, both calls and judging, an upper bound; main 1.39x).
 
 **Open.** ±1e-5 offset (no crossing read); the retrace's cost (both links traced again from the section), which puts 23831 over 1.5x the pin; a follow-up row would trace each link once to the section it now ends at instead of again from it.
+
+## io port slice 1 as built (2026-12-04): sweep faces, blend offsets, plane supports, STEP validation properties
+
+**Record (scx-import-sc).**
+- A face of kind `sweep` (pin `brep::sweep`, #23522) reads into `record::sweep::SweepDefinition`: a 3D profile, a screw motion with an optional radial law, stations, half angles, a map and a bound. It was refused as an unknown kind before. It is checked as the pin's `SweepDefinition::validate` is, in the same order and against the pin's own `MAX_STATIONS`, `MAX_LAW` and `MAX_HALF_ANGLE`, with a typed `SweepWhy` for each refusal (`StructureCause::Sweep`). It is built as the pin builds it: on its net (`Kept::Form(Why::Sweep)`), with the definition kept as `Stored` data. The pin attaches it as a label that no evaluation reads.
+- A blend definition of kind `blend_offset` (PF110's other half) reads into `BlendOffsetRecord` and is checked: the blend nested at depth 1, the distance finite and not zero, the net bound finite and not negative. It is built on its form. The `unread` path and `RecordCause::Unread` are gone, since nothing is left unread.
+- A NURBS support's optional `plane` (#24772) reads into `PlaneSupportRecord` and is checked for finite numbers and non-zero scales (`BlendWhy::PlaneSupport`).
+- Schema 4 never holds an offset. A body at schema 4 that has one is refused by name at its face's surface (`Inconsistent`, with the pin's two texts), as the pin's `Brep::validate` does. Before, scx read the version and then dropped it.
+
+**STEP (scx-step).** A new `validation` module ports the pin's `solidcore_step::validation` whole (PF94, #24943, #24955).
+- `read` takes every figure the six item names give, on a part's own shape. It reads complex items and case-insensitive names, and gives volumes and areas in any derived unit of length units.
+- `covered` names the bodies to measure; assemblies are skipped.
+- `check` gives a typed `Mismatch` (`Finding::Differs`, `Moved`, `Unchecked(NotImported | Unmeasured | Opened)`). Its `Display` is the pin's warning text.
+- The pin's `RELATIVE` (1e-3) is ported with its name.
+- One difference, on purpose: a centre whose context names no single length unit is not read. The pin takes millimetres, and in scx nothing defaults to millimetres.
+- The old reader `write::validation_properties` (SI units with no prefix only) is removed, so one reader remains.
+- The writer now spells its measures as the recommended practice does: a `DERIVED_UNIT` of the context's millimetre (`VOLUME_UNIT`, `AREA_UNIT`), the numbers in mm³ and mm². Before, it wrote `SI_UNIT($,.CUBIC_METRE.)`, a name that `si_unit_name` does not have, and no reader of the practice reads it.
+- Nothing calls `check` on the import path yet. It needs a caller to measure the covered bodies (the pin does this in its app import, `step_in`).
+
+**Tests.**
+- New `scx-step/tests/validation.rs`: the pin's six `validation_tests.rs` tests, plus `a_mismatch_names_its_part_figure_and_finding` and `a_centre_without_a_length_unit_is_not_read`.
+- `write.rs`: the two validation tests read through `validation::read`.
+- `validate.rs`: `sweep_definitions_are_checked_for_structure_in_the_pins_order` (every `SweepWhy`, the pin's ten faults among them), `a_blend_offset_is_checked_with_its_blend_and_numbers` (the pin's `a_malformed_offset_is_refused_typed` blend cases) and `a_plane_support_needs_finite_numbers_and_scales`.
+- `build.rs`: a sweep face is built on its form and stored.
+- `record.rs`: `schema_5_reads_as_4_and_names_its_offset_definitions` also checks the version gate (the pin's `a_version_4_record_with_an_offset_is_refused`). Its blend_offset case now expects a refusal of a malformed entry, where before it expected `Unread`.
+- The samples carry a sweep, a blend offset and a plane support, and round-trip.
+- The test writer writes schema 5 for a body with an offset.
+- `record_fuzz`: `law` is optional, as the pin's `Option` makes it.
+- Removed: none.
+
+**Cost.** No corpus case reaches these paths: fillets, booleans and the replays build no record and do not write STEP validation. The added work is one match per face, made only when reading a schema-4 record, plus two shared unit instances in a written STEP file.
 
 **Sampled.** None. **Solidcore bugs.** None.
