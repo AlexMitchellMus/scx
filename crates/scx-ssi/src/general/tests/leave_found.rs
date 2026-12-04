@@ -2,6 +2,8 @@
 //! The parts of a survey's pairs away from what is already found (`Candidates::leave_found`, row
 //! PF693), and how flat a piece must be to be left out whole.
 
+use std::sync::Mutex;
+
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Accuracy;
@@ -92,4 +94,29 @@ fn the_limits_of_a_flat_piece() {
         assert_eq!(looked_at(0.97 * limit), 1, "{quadratic} {limit}");
         assert!(looked_at(1.03 * limit) > 1, "{quadratic} {limit}");
     }
+}
+
+/// A trough `z = 1000 y^2` over a floor, all of it near what is found: its pieces about the
+/// bottom are still bent at a thousandth of its sides, where the pin's cache has its leaves
+/// (row PF1053). They are cut no further, and dropped there, as flat pieces are.
+#[test]
+fn a_piece_is_cut_no_smaller_than_a_leaf_of_the_pin() {
+    let f = &frames()[0];
+    let c = 1000.0;
+    let s = sheet(f, [-1.0, 1.0], [-1.0, 1.0], 0.0, &[c, -c, c]);
+    let fl = floor(f, [-2.0, 2.0], [-2.0, 2.0], 0.0);
+    let least = Mutex::new([f64::INFINITY; 2]);
+    let met = |p: &PiecePair, _| {
+        let mut l = least.lock().unwrap();
+        *l = [l[0].min(p.a.uv.x_length()), l[1].min(p.a.uv.y_length())];
+        true
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut pairs = candidates(&s, &fl);
+    pairs.leave_found(&met, &mut budget, &stop).unwrap();
+    assert!(pairs.pairs().is_empty());
+    let [x, y] = *least.lock().unwrap();
+    // A side of 2 is cut while at least 0.002, at 0.4846 of it.
+    assert!(x >= 0.4846 * 0.002 && y >= 0.4846 * 0.002, "{x} {y}");
+    assert!(y < 0.002, "{y}");
 }

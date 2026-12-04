@@ -22153,3 +22153,38 @@ Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spli
 **Tests.** New in scx-blend `remove_nurbs`: a NURBS round on a block and on a cylinder's rim (the analytic round converted to its exact NURBS image) is identified as `Nurbs`/`Sampled` with `Owed::FilletRibs` and comes off to the sharp body (volume to 1e-9, faces, `Class::Solid`); a NURBS top is no round (`NoRails`). Five unit tests in `blend::nurbs`: a quarter circle from its ends and tangents, tangents off any circle, the Hermite interpolants hold their end jets, a rational quarter circle reads as an arc, a point rib is degenerate. Changed on purpose: scx-local `blend::a_nurbs_face_that_samples_agree_with_a_round_is_not_identified` (a lone NURBS round sheet refused as `Kind`, the old never-sample rule) is now `a_lone_nurbs_round_has_no_rails` (refused as `NoRails`: the pin reads a round only between its tangent neighbours). Removed: none. The pin's two tests are not ported: one checks a direction argument scx's types cannot express, the other the min/max radii solve, which is not needed. The pin has no test that reads a fillet face; scx's variable-radius and Hermite-rib faces are untested end to end (coord/test-gaps.md).
 
 **Sampled.** `Owed::FilletRibs` (121): the ribs are classified from samples (pin method `solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v`). **Solidcore bugs.** None.
+
+## ssi PF1053 as built (2026-12-04): a found pair cut no smaller than a leaf of the pin's cache
+
+**What.** `Candidates::leave_found` (the rule of the pin's `find_interior_curves_from_node_pairs`
+for pairs near a curve already found) cut every met pair until both pieces were flat or no
+larger than the resolution. Two weld bead toes lying on one cylinder within 0.0055–0.0135 of
+each other along a strip (the PF1035 cause B union, `pf1035_branch_beads_leg_22_unite`) have
+pieces that are met but not flat down to the resolution there, so the strip was cut into
+millions of floor-size pairs: over 5.9M pairs looked at in seven minutes, and the union did not
+finish in twenty. The pin never cuts below the leaves of its surface cache
+(`SurfaceCache::test_against_tolerances`, `surface_cache/p2.rs`): a side under 1/1000 of the
+cache domain's (`min_side_length_ratio_uv`) is not split; the other side is split instead
+when it is over 1/100 of the domain's, else the node is a leaf. `split_longer` now keeps that
+rule over the extents the candidate pairs are over (`LEAF_SIDE`, `LEAF_OTHER`, named for the
+pin's constants), and a met pair neither of whose pieces can be cut is dropped, as one at the
+resolution was before.
+
+**Mapping.** `surface_cache::p2::SurfaceCache::test_against_tolerances` (core area): its last
+rule, the smallest side of a leaf, ported into `Candidates::split_longer`, as `is_flat` ported
+its `cache_tolerances` (no ledger state moved: the key is the core area's).
+
+**Results.** The bead union now ends in about 4 s with the survey's own refusal of the strip:
+`Unsupported(SsiPair { .. cause: Unresolved { size: 0.0100 } })` from the search of the rest of
+the pairs (`rim_curves` step 3, the survey), where the pin would run its local solve from the
+middle of each leaf pair away from what is found and trace what it finds (the unported part of
+`find_interior_curves_from_node_pairs`, ledger partial). That search is the next step for the
+union to answer.
+
+**Tests.** Added `a_piece_is_cut_no_smaller_than_a_leaf_of_the_pin`: a trough `z = 1000 y^2`
+over a floor, all of it near what is found, is still bent at a thousandth of its sides; its
+pieces now stop at 0.0017 (side 2), where without the rule they went down to 6e-5 with 3.2
+times the work (146k units against 473k). None removed.
+
+**Sampled.** No new site: the leaf rule is a rule of effort inside `leave_found`, whose answer
+is already sampled (`Owed::BoundaryCurve` on the rim curve answer).
