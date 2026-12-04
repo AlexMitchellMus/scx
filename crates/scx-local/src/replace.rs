@@ -89,12 +89,13 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
-use scx_ssi::general::{self, OnSurface};
+use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+mod nodes;
 mod reach;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
@@ -415,6 +416,7 @@ fn replace_core(
         no_wide: false,
         feet: Feet::default(),
         sampled: Some(Sampled::default()),
+        noded: Vec::new(),
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -885,6 +887,8 @@ pub(crate) struct Work<'a, 'b> {
     /// replacement's own sections, `PT16b`), what was so taken; `None` refuses it
     /// `Uncertified` as before.
     pub(crate) sampled: Option<Sampled>,
+    /// The sections joined through a crossing node ([`nodes::through`]).
+    pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -1740,7 +1744,13 @@ impl Work<'_, '_> {
         for b in t.branches {
             let contact = b.contact();
             let c = &b.certificate;
-            let loose = c.curve.to_surfaces() > within
+            // Beside a crossing node the surfaces nearly touch, and the bound of the curve is
+            // its distance to the node, far more than it is off either surface. What an edge
+            // needs is proved by each side's residual.
+            let noded = matches!(b.ends, Ends::Open { start, end } if [start, end].iter().any(
+                |e| matches!(e, End::Node(n) if t.nodes.get(*n).is_some_and(|n| n.kind == NodeKind::Crossing)),
+            ));
+            let loose = (c.curve.to_surfaces() > within && !noded)
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
@@ -1764,12 +1774,13 @@ impl Work<'_, '_> {
                 {
                     let fit = Arc::new(fit);
                     sampled.curves.push((Arc::clone(&fit), dev));
-                    pieces.push(IntersectionCurve {
+                    let piece = IntersectionCurve {
                         span: fit.domain(),
                         curve: Curve::Nurbs(fit),
                         contact,
                         near: Length::ZERO,
-                    });
+                    };
+                    pieces.push((piece, b.ends));
                     continue;
                 }
                 let at = b
@@ -1778,13 +1789,16 @@ impl Work<'_, '_> {
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
                 return Err(SsiError::Uncertified { at });
             }
-            pieces.push(IntersectionCurve {
+            let piece = IntersectionCurve {
                 curve: Curve::Nurbs(b.curve),
                 span,
                 contact,
                 near: Length::ZERO,
-            });
+            };
+            pieces.push((piece, b.ends));
         }
+        let (pieces, joined) = nodes::through(pieces, &t.nodes);
+        self.noded.extend(joined);
         let touches = t.touches.iter().map(|x| x.point).collect();
         Ok(Trace::Pieces { pieces, touches })
     }
@@ -2035,6 +2049,7 @@ impl Work<'_, '_> {
                 Some(NewCurve::Pieces(ps, _)) => {
                     if let Some(c) = nearest_piece(ps, old, &mut self.feet, self.budget, self.stop)
                     {
+                        let c = self.along(e, v, ps).unwrap_or(c);
                         cands.push((3, c, fins));
                     }
                 }
@@ -2055,7 +2070,9 @@ impl Work<'_, '_> {
             let inv = self.feet.invert(c, old, None, self.budget, self.stop)?;
             return Ok((c.point(inv.foot().at), Vec::new()));
         }
-        cands.sort_by_key(|c| c.0);
+        // Of the sections, one through a crossing node first: the surfaces nearly touch there,
+        // and any other section of one of them meets the other at next to no angle.
+        cands.sort_by_key(|(rank, c, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // Two hits as far from the old point as each other (a line cutting a circle either
@@ -2140,6 +2157,47 @@ impl Work<'_, '_> {
             }
         }
         Ok((p, apex))
+    }
+
+    /// Of two or more sections `ps` joined through a crossing node, which pass about as near the
+    /// old vertex `v`, the one that runs along the old edge `e` there.
+    fn along(
+        &mut self,
+        e: scx_brep::Edge<'_>,
+        v: VertexId,
+        ps: &[IntersectionCurve],
+    ) -> Option<Curve> {
+        let noded: Vec<&Curve> = ps
+            .iter()
+            .map(|p| &p.curve)
+            .filter(|c| self.noded.iter().any(|n| nodes::is(c, n)))
+            .collect();
+        if noded.len() < 2 {
+            return None;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let t = if e.start().id() == v {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let (p, way) = (curve.point(t), curve.jet::<1>(t, Approach::Above).d[0]);
+        noded
+            .into_iter()
+            .filter_map(|c| {
+                let at = self
+                    .feet
+                    .invert(c, p, None, self.budget, self.stop)
+                    .ok()?
+                    .foot()
+                    .at;
+                let d = c.jet::<1>(at, Approach::Above).d[0];
+                Some((d.dot(way).abs() / d.length(), c))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, c)| c.clone())
     }
 
     /// Where a tie between hits is broken toward: the mean of the old corners of the curved

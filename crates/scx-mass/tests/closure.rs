@@ -215,8 +215,9 @@ fn an_exact_body_pays_nothing() {
         .unwrap()
         .draft;
     let b = finish(d);
-    // 6 faces x 4 uses' Green integrals only; the figure is MA1's.
-    assert_eq!(vol(&b, 1e-9).1, 798);
+    // 6 faces x 4 uses' Green integrals only; the figure is PF958's, whose inner integrals on
+    // a plane take the 5-point rule (798 with the 15-point one, MA1's).
+    assert_eq!(vol(&b, 1e-9).1, 378);
 }
 
 /// A cylinder and a cone (with its apex pole) whose lines and circles are off their edges

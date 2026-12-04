@@ -331,19 +331,57 @@ fn a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join
     }
 }
 
-/// Two of the three edges alone: where the rail of the last of them crosses onto the face of
-/// the third, no link of the chain lies there. The run stays unsettled and the blend is
-/// refused, as before row `PF528`.
+/// Two of the three edges alone end at a smooth vertex, the third edge running on from them.
+/// The cap square to the edge there is built where each of its new edges is on its support
+/// (row `PF939`): with the top's edge and the round's, the cap cuts the round's cylinder along
+/// its ruling. The pin takes off the same, with the round's end in one face less (10/22/14).
 #[test]
-fn a_smooth_crossing_onto_a_face_of_no_next_link_stays_unsettled() {
-    for lean in [4.0, -4.0, 0.1, -0.1] {
-        for (which, run) in [([0, 1], 1), ([1, 2], 0)] {
+fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
+    for (lean, off) in [(4.0, 11.729_084_213), (0.1, 10.617_862_869)] {
+        for which in [[0, 1], [1, 0]] {
             let body = leaning(lean);
-            let ask = front(&body, &which);
-            assert_eq!(unsettled(&planned(&body, &ask)), [run], "{lean} {which:?}");
-            let refused = inserted(&body, &ask).unwrap_err();
-            assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
+            let out = inserted(&body, &front(&body, &which)).unwrap();
+            let got = vol(&body) - vol(&out);
+            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            let counts = (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            );
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
         }
+    }
+}
+
+/// The other six asks of two edges are refused at the smooth vertex, as before (row `PF973`;
+/// the pin builds them). With the round's edge and the wall's, the cap would cut the cylinder
+/// at a slant, in an ellipse no spoke is made of. With the top's and the round's at a lean
+/// outward, the rail's crossing at their join is not read beside the tangent edge at the cap.
+#[test]
+fn a_cap_at_a_slant_or_past_an_unread_join_is_refused() {
+    for (lean, which, run) in [
+        (4.0, [1, 2], 0),
+        (0.1, [1, 2], 0),
+        (-4.0, [0, 1], 1),
+        (-4.0, [1, 2], 0),
+        (-0.1, [0, 1], 1),
+        (-0.1, [1, 2], 0),
+    ] {
+        let body = leaning(lean);
+        let ask = front(&body, &which);
+        assert_eq!(unsettled(&planned(&body, &ask)), [run], "{lean} {which:?}");
+        let refused = inserted(&body, &ask).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                InsertError::Corner {
+                    kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
+                    ..
+                }
+            ),
+            "{lean} {which:?}: {refused:?}"
+        );
     }
 }
 

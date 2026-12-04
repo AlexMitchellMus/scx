@@ -259,7 +259,7 @@ Five of those have a solidcore figure near zero, so the difference did not measu
 | Cases | Number | solidcore | scx | Over solidcore |
 |---|---|---|---|---|
 | threads and coils | 40 | 347G | 2168G | 6.2 |
-| `2992-join-disk-and-36-twisted-loft-blades` | 1 | 24.9G | 2358G | 95 |
+| `2992-join-disk-and-36-twisted-loft-blades` | 1 | 24.9G | 2358G (about 262G after PF958) | 95 (about 10.5) |
 | other booleans: lofts, spline revolves, tangent cuts | 17 | 29.5G | 170G | 5.8 |
 | fillets | 33 | 8.3G | 95G | 11 |
 
@@ -289,6 +289,15 @@ the derivatives and 28% in the samples' own sums. In the `18823` chamfer about a
 
 **Ideas left** (estimates, none measured). Evaluate a row of samples of one net together, since a row shares its
 knot span and one parameter's basis. Stop the blades' nets being cut at every knot line where they are smooth enough for a longer span.
+
+**PF958 (2026-12-04).** A face long in `v` is now taken in bands between its `v` breaks, as the pin does, and short
+trim spans and ruled faces try a 5-point rule first. The volume and area calls of 2992 went from about 2,330G to
+about 262G, both less the 69G of reading the case. That is still about 10.5 times solidcore's 24.9G, because the
+blades' section edges carry 626,786 spans, so a blade face has about 16,600 trim pieces against about 190 in
+solidcore. Each piece meets the accuracy at its first try, so the cost is the number of pieces. PF968 is about why the
+sections are written with so many spans. The others in the table, the same calls: `4726` 279G to 200G, `4505` 271G
+to 196G, `016` 157G to 112G, `001` 78.8G to 56.4G, `4879` 34.5G to 5.85G and `4683` 14.5G to 10.3G. These figures
+include reading the case, so they are not comparable with the table's.
 
 **Follow-up:** PF795, which is the enclosure's cells on blend nets whose `u` range passes a break line by a few
 ulps. It covers part of the fillets here. PF930 covers the integral on threads, coils and lofts. The
@@ -419,6 +428,25 @@ Finishing the body is under 2%. About half of the cost was already spent on the 
 form, which would need no search (an estimate, not measured).
 
 **Follow-up:** PF755, a cheaper certificate for the rails. The measurements are in research 88, "PF936 as built".
+
+### A blend capped at a smooth vertex (PF939, 2026-12-04)
+
+Instructions of the operation alone, main 4828884d6 against branch `pf939`. scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| a bar's arc rim alone, chamfer of 1 | 199.5M | 742.5M, refused | 746.1M, built | 3.7 |
+| the same, round of 1 | 232.6M | 741.2M, refused | 745.1M, built | 3.2 |
+| a 10-cube edge's split part, chamfer of 1 | 27.1M | 57.5M, refused | 58.5M, built | 2.2 |
+| a line rim widening past the vertex, chamfer of 1 | 28.9M | 47.0M, refused | 48.6M, built | 1.7 |
+
+**Where the time goes.** The cap adds under 2%. The rest was spent before the refusal: a chamfer of a whole cube
+edge, with no cap, costs 41.9M and its round 1.5M. The chamfer's rail certificate is the cost, as in PF936. No
+profile was taken of the arc rim.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF939 as built".
 
 ## Refused cases that cost more than before
 
@@ -675,6 +703,26 @@ halves are revolutions about one axis, so their meridians, which are curves in o
 
 **Follow-up:** PF773. The measurements are in research 88, "PF773 as built".
 
+### A loft from a circle to a rectangle, shelled open at both ends (PF772, 2026-12-04)
+
+solidcore's #24967: six NURBS walls, 2 mm inward. It was refused before. Instructions of the one shell call, user mode,
+one core. To measure again: `a_circle_to_rectangle_loft_shells_open_at_both_ends` in `scx-offset`'s tests, less the
+same test without the shell.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| the loft, 2 inward | 100.3G | 422.3G | 4.2 |
+
+**Where the time goes.** About 80% is the two checks for faces that cross, most of it in the last one, on the whole
+shell. Two thirds of that one is four pairs of a wall and its own offset, two nets that lie 2 mm apart along their
+whole length and are told apart by boxes. The fits of the offsets take 8% to 18%, and the sections under 2%.
+
+**Ideas left.** Pairs of two inner walls were answered by the first check and are asked again by the last. A wall and
+its own offset could be told apart by the offset's own proof, if the wall's curvature and extent show that no other
+part of it comes within the distance.
+
+**Follow-up:** none. The measurements are in research 88, "PF772 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -735,8 +783,9 @@ solidcore, the case's difftest run less an empty one for scx).
 
 | Case | solidcore | scx | Ratio | Follow-up |
 |---|---|---|---|---|
-| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 4.026G | 11.358G | 2.82 | none yet |
+| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 4.026G | 11.358G | 2.82 | PF958 |
 
-- Where the time goes: 84% is in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
+- Where the time went: 84% was in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
   (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
-- Tried: nothing.
+- PF958 (2026-12-04): the volume and area calls on the result went from 10.49G to 1.14G, so the case is now about
+  2.7G against solidcore's 4.0G. Most of it came from the bands of a face long in `v` (research 88, "PF958 as built").
