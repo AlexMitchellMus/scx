@@ -12642,7 +12642,7 @@ Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). 
 | 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 851: built, "PF901 group 13, 851 as built"; 23831: PF528 |
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
-| 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs` (inf) | insert.rs | L | |
+| 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs`, `blend_setback.rs` (run) | planar_fill.rs, corner.rs | built | PF901 group 16 as built |
 | Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891 (4143 built 12-04); PF110 |
 
 PF822, PF823, PF824, PF830, PF857 and PF872 describe none of these refusals.
@@ -13654,3 +13654,30 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 - Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+## PF901 group 16 as built (12-04)
+
+**What was wrong.** Three curvature-continuous rounds at a step's corner, two convex and one concave (`cov-fillet-g2-mixed-corner#0`), were planned as rounds that meet, and the trace of one against another is refused as procedural: `BL9: plan_trace trace_procedural`. scx had no fill for a corner of both convexities.
+
+**What it does now.** The pin's rule (`blend_corner::setback::classify_setback`, its `mixed` case): where every edge at the corner, three or more, carries a round of one Gⁿ section and constant radius along a line between planes, and they are not of one convexity, all are set back and the corner is one fill of order 2 (`corner::smooth_mixed`). The fill is the pin's `fill_hole_with` at order 2, in `scx-blend/src/planar_fill.rs`: a setback patch per round and the parts of one polynomial map of a regular n-gon, degree 5 to 9, of the least bending energy. Its springs are its own curves on the faces, as the pin's are.
+
+- The certificates are the pin's two, in `planar_fill/saddle.rs`. Every patch's normal is proved regular and to one side of its round's. The fill is proved on the material's side of a face between rounds of one convexity, and off the kept part of a face between a convex and a concave round. Both are decided by Bernstein coefficients, and nothing is sampled.
+- The caller passes the shape it asks of a degree's nets. A corner of one convexity can then take the same fill with the pin's convexity certificate in place of the old G2 fill: PF911.
+- New helpers scx lacked: the affine solutions of an underdetermined system, dense least squares and the triangle of a tall matrix (`scx_num::dense`). The Gauss rule of eight points and the Bernstein basis with derivatives are the fill's own. There was no shared one of either.
+- `scx_surface::net_turns_back` is the body check's own test of a control net, made callable for one net.
+
+**A rail beside a reflex angle (its own commit).** The setback hole took the direction a rail ends on from the other edge's line. At a reflex angle that points off the face. Two circles of sizes 2 and 1, or 1 and 2, on the step's two convex edges with the concave one sharp were refused as a corner that does not close, the rail ends 4 and 2 mm apart. Main refused them; it built no wrong body. They now build, 14 faces, at 8986.389854463 and 8989.661789208. Solidcore mitres the two rounds there, 10 faces, at 8984.724373265 and 8987.943400814. That is BL14f's difference, as ruled: scx sets such a turn back across its sharp edge and fills it.
+
+**Result.** 8997.306465978 against the pin's 8997.306466, 2.5e-12 of it. A quadrature of the finished body's boundary, taken apart from the corner with closed forms for all but the fill's six patches, agrees. The full check finds a solid and the contract holds. Measured on the finished body at every seam and rail of the fill, the normals differ by 3.9e-14 at most and the normal curvatures, in three directions, by 4.9e-13.
+
+**Every fillet row, before and after.** Of the 342 calls of the fillets corpus this one changes its result (unsupported 48 to 47, built without a truth 32 to 33). No other row's result, volume or work units change. `blend_replay`'s 295 cases count the same: 254 built, 5 differ, 23 refused, 13 unsupported.
+
+**Tests.**
+
+- `scx-blend/tests/mixed_setback.rs`: the corner's volume by the quadrature, its G2 seams and rails, and the two rounds beside the reflex angle, which fails on main.
+- `planar_fill/tests.rs`, with the pin's unit tests of each part: the basis; the step's fill, of degree 6 as the pin's, with the pin's centre and equal curvature across its inner sides; the normals' side; the kept face, which a fill carried over it fails; a patch past a plane bounded on itself; the sheet; the refusals, the budget and the stop.
+- `scx-num` `dense`, four tests; `scx-surface` `net_turns_back`.
+
+**Cost.** The operation on the case is 6.30G instructions against the pin's 58.01G, 0.11 times.
+
+**Sampled.** None. The row is proved. Solidcore bugs: none.
