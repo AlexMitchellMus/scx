@@ -39,8 +39,8 @@ pub enum BeadRefusal {
         /// The edge asked.
         edge: EdgeId,
     },
-    /// The edge does not bound exactly two distinct faces of a solid, each with material on
-    /// one side only.
+    /// The edge does not bound exactly two distinct faces, each with material on one side
+    /// only (a solid's) or on neither (a sheet's).
     NotTwoFaces {
         /// The edge.
         edge: EdgeId,

@@ -1140,3 +1140,111 @@ fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
         close(room.mm(), REACH, 1e-12);
     }
 }
+
+// ---- sheets (#24127) -------------------------------------------------------------------
+
+/// `c`'s part with every face but `keep` taken away: a sheet of those two faces, turned over
+/// with `turned` (the pin's `sheet`, `turn_over_sheet`).
+fn sheet_of(c: &Corner, keep: [FaceId; 2], turned: bool) -> Brep {
+    let doc = Document::default();
+    let others: Vec<FaceId> = c
+        .body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !keep.contains(f))
+        .collect();
+    let mut body = scx_local::remove_faces(&c.body, &others, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .done
+        .body;
+    if turned {
+        let mut d = body.edit();
+        d.reverse_sheet(&doc).unwrap();
+        body = d.finish(&doc).unwrap().0;
+    }
+    body
+}
+
+/// Whether every vertex of `b` lies where `side` holds it, within 1e-9.
+fn all_vertices(b: &Brep, side: impl Fn(Point3) -> bool) -> bool {
+    b.vertices().all(|v| side(v.point()))
+}
+
+/// The bead along `edge` of the sheet `body` with legs 5 between faces at a right angle,
+/// flat and convex, with each face first or none named: built whole (the closed form) and
+/// on half the edge (the toes along the joint), each the section's area along its length
+/// and every vertex where `side` holds it.
+fn sheet_beads(body: &Brep, edge: EdgeId, faces: [FaceId; 2], side: impl Fn(Point3) -> bool) {
+    let half = BeadRun::new(&[(0.0, 0.5)], [BeadEnd::Square; 2]).unwrap();
+    for along in [None, Some(faces[0]), Some(faces[1])] {
+        for (crown, area) in [
+            (Crown::Flat, 12.5),
+            (Crown::Convex(mm(1.0)), 12.5 + segment_area(1.0)),
+        ] {
+            for (run, share) in [(BeadRun::whole(), 1.0), (half.clone(), 0.5)] {
+                let what = format!("along {along:?}, {crown:?}, share {share}");
+                let j = Joint {
+                    edge,
+                    legs: legs(5.0, 5.0),
+                    along,
+                };
+                let b = run_along(body, j, crown, &run).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_solid(&b.done.body);
+                let got = volume(&b.done.body);
+                let want = area * LENGTH * share;
+                assert!(
+                    (got - want).abs() <= 1e-9 * want,
+                    "{what}: {got} against {want}"
+                );
+                assert!(all_vertices(&b.done.body, &side), "{what}: off its corner");
+            }
+        }
+    }
+}
+
+/// An L of two sheet faces, the corner's floor and wall: the bead lies in its right angle
+/// (x, y > 0) with either face first or none named, as made and turned over, flat and
+/// convex, exact. Before the pin read the face toward the other, one order was refused as
+/// an outside corner. The pin's
+/// `a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first`.
+#[test]
+fn a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first() {
+    let c = corner(FRAC_PI_2);
+    for turned in [false, true] {
+        let body = sheet_of(&c, [c.floor, c.wall], turned);
+        sheet_beads(&body, c.edge, [c.floor, c.wall], |q| {
+            q.x >= -1e-9 && q.y >= -1e-9
+        });
+    }
+}
+
+/// The corner's outside edge on a sheet of its two faces (the floor and the face down from
+/// its end): on the part the edge is outside, but a sheet's faces have the void on both
+/// sides, so the bead lies in their right angle, where the part's material was
+/// (x < `REACH`, y < 0).
+#[test]
+fn a_sheet_s_bead_lies_in_the_angle_under_180_degrees() {
+    let c = corner(FRAC_PI_2);
+    for turned in [false, true] {
+        let body = sheet_of(&c, [c.floor, c.other], turned);
+        sheet_beads(&body, c.outside, [c.floor, c.other], |q| {
+            q.x <= REACH + 1e-9 && q.y <= 1e-9
+        });
+    }
+}
+
+/// Two sheet faces meeting flat (a straight corner): refused as not an inside corner.
+#[test]
+fn a_flat_sheet_joint_is_refused() {
+    let c = corner(PI - 1e-12);
+    let body = sheet_of(&c, [c.floor, c.wall], false);
+    let j = Joint {
+        edge: c.edge,
+        legs: legs(5.0, 5.0),
+        along: None,
+    };
+    assert!(matches!(
+        run(&body, j, Crown::Flat),
+        Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
+    ));
+}
