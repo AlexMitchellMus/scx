@@ -14612,35 +14612,35 @@ Branch `pf936`. One rim of PF915's slot and post, or of the bar alone, asked on 
 
 The wall of `tests/run_on.rs`, a line into a tangent arc of radius 5, was refused as well and builds now. What the pin takes off it (7, 15, 10): chamfers of 0.5, 1 and 2 take 1.397462735, 5.824944560 and 24.559762658, and rounds 0.587258811, 2.430845275 and 10.169016143. scx's test holds the rounds to their closed form, with the wall as a cylinder and as NURBS.
 
-**Corpora.** Four rows of `blend_replay` move, all `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material` from `End(RunsOut)`: 0.5 is built to truth, 0.45 and 0.48 are built Sampled, and 0.42 is refused later, as `RibTrace`. No row of `fillets` moves because of this. Two of its groove rows were behind in the count file; PF901 group 8 corrected them on main.
+**Corpora.** Four rows of `blend_replay` move, all `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material` from `End(RunsOut)`: 0.5 is built to truth, 0.45 and 0.48 are built Sampled, and 0.42 is refused later, as `Unrolled` at a `Cap` (as `RibTrace` before the merge with PF901 group 8). No row of `fillets` moves because of this. Two of its groove rows were behind in the count file; PF901 group 8 corrected them on main.
 
-**PF947.** At 0.42 and 0.418 the round's first end rib is 0.0034 mm long, from a tangent end. The march stalls 0.00115 mm short of that end, where the normals are under 1e-3 rad apart, and the closing chord is tried only within an eighth of the rib. With that widened to half in an experiment the rib closes, and the round is refused further on, `Unrolled` at a `Cap`. The pin builds both: 47605.603623754 at 0.42 (0.600700334 off) and 47605.609407661 at 0.418 (0.594916426 off), each 9, 23, 16, and its check passes. So it is a parity gap.
+**PF947.** At 0.42 and 0.418 the round's first end rib is 0.0034 mm long, from a tangent end. The march stalls 0.00115 mm short of that end, where the normals are under 1e-3 rad apart, and the closing chord is tried only within an eighth of the rib. With that widened to half in an experiment the rib closes, and the round is refused further on, `Unrolled` at a `Cap`. The pin builds both: 47605.603623754 at 0.42 (0.600700334 off) and 47605.609407661 at 0.418 (0.594916426 off), each 9, 23, 16, and its check passes. So it is a parity gap. Since PF901 group 8 the rib closes at 0.42, and that round is refused at the `Cap` as in the experiment; 0.418 is still `RibTrace`.
 
 **Sampled.** Only `RibTangentEnd`, a tag already in use: one rib on the bar and two on the slots for a round of 0.1, and the upright rounds of 0.45 and 0.48. Rounds of 0.5, 1 and 3 and all chamfers owe nothing.
 
-**Cost** (release, `instructions:u`, one pinned core, best of 3, op only, 1e6 instructions). scx is the mean of ten blends, the pin one blend less its set-up. Before is main at 536c5fb64, which refuses every one of these.
+**Cost** (release, `instructions:u`, one pinned core, best of 3, op only, 1e6 instructions). scx is the mean of ten blends, the pin one blend less its set-up. Before is main at 77e55c3ac, now is this branch merged with it. Before refuses every one of these.
 
 | Body | Section | Pin | Before | Now | Now / pin |
 |---|---|---|---|---|---|
-| bar 50 long | chamfer of 1 | 34.7 | 44.9 | 91.6 | 2.6 |
-| | round of 1 | 655.9 | 45.0 | 97.0 | 0.15 |
-| bar 4.5 long | chamfer of 1 | 36.9 | 43.6 | 89.0 | 2.4 |
-| | round of 1 | 598.2 | 43.8 | 94.2 | 0.16 |
-| upright | round of 0.45 | 3711.0 | 47.6 | 149.7 | 0.04 |
-| | round of 0.48 | 3681.9 | 47.7 | 155.3 | 0.04 |
-| | round of 0.5 | 3746.2 | 47.6 | 112.5 | 0.03 |
+| bar 50 long | chamfer of 1 | 34.8 | 48.3 | 98.7 | 2.8 |
+| | round of 1 | 655.9 | 48.4 | 104.0 | 0.16 |
+| bar 4.5 long | chamfer of 1 | 36.9 | 47.0 | 96.1 | 2.6 |
+| | round of 1 | 598.3 | 47.2 | 101.3 | 0.17 |
+| upright | round of 0.45 | 3711.1 | 47.6 | 136.0 | 0.04 |
+| | round of 0.48 | 3681.6 | 47.6 | 140.1 | 0.04 |
+| | round of 0.5 | 3746.0 | 47.5 | 118.0 | 0.03 |
 
 Refused still:
 
 | Body | Section | Pin | Before | Now | Now / before |
 |---|---|---|---|---|---|
-| bar 4.35 long | chamfer of 1 | 358.2 (refused) | 43.6 | 67.4 | 1.55 |
-| | round of 1 | 1473.9 (refused) | 43.7 | 67.5 | 1.55 |
-| bar 4.3 long | chamfer of 1 | 358.2 (refused) | 43.1 | 67.5 | 1.56 |
-| | round of 1 | 1469.0 (refused) | 43.2 | 67.6 | 1.56 |
-| upright | round of 0.42 | 3107.0 (built) | 48.2 | 95.8 | 1.99 |
+| bar 4.35 long | chamfer of 1 | 358.2 (refused) | 47.0 | 70.7 | 1.50 |
+| | round of 1 | 1473.7 (refused) | 47.1 | 70.9 | 1.51 |
+| bar 4.3 long | chamfer of 1 | 358.2 (refused) | 46.5 | 70.8 | 1.52 |
+| | round of 1 | 1469.2 (refused) | 46.6 | 71.0 | 1.52 |
+| upright | round of 0.42 | 3108.8 (built) | 48.1 | 144.8 | 3.01 |
 
-The chamfer is in 13. Over the corpora nothing else moves: all of `blend_replay` goes from 656.94e9 to 658.59e9, which is the four uprights with their harness (1.68e9, to the noise), and all of `fillets` from 2176.61e9 to 2176.49e9.
+The chamfer is in 13. The corpora were counted before the merge with PF901 group 8, main at 536c5fb64 against this branch, and nothing else moved: all of `blend_replay` goes from 656.94e9 to 658.59e9, which is the four uprights with their harness (1.68e9, to the noise), and all of `fillets` from 2176.61e9 to 2176.49e9.
 
 **Tests.** `tests/bend_ends.rs`: the bar, the slot with the seam in three places and the post in two halves, at four sizes by both sections, each a solid under the contract with its closed form's volume; the reach, just inside and just outside; and one body for each condition failing, with the answer it had before. Those are a rim that turns at the vertex, one that runs on into a concave edge, one that runs on between other faces, and one whose part widens past the vertex. The upright at 0.45 and 0.5 is held to the pin's volumes, and 0.418 and 0.42 to their refusal. Three older tests held a refusal that is gone, and were changed: the wall of `run_on.rs`, the line onto a NURBS round in `plan.rs` (now two tests, one for a hollow round that is still refused), and the end with no seam in `turned_over_sides.rs`, which asks the arc alone now (PF939).
 

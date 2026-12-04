@@ -335,14 +335,14 @@ halved these.
 
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 
-Instructions of the operation alone, main 536c5fb64 against branch `pf936`. scx refused both before.
+Instructions of the operation alone, main 77e55c3ac against branch `pf936` merged with it. scx refused both before.
 
 | Case | solidcore | Before | Now | Over solidcore |
 |---|---|---|---|---|
-| chamfer of 1 on a rim 50 long | 34.7M | 44.9M, refused | 91.6M, built | 2.6 |
-| the same, 4.5 long | 36.9M | 43.6M, refused | 89.0M, built | 2.4 |
+| chamfer of 1 on a rim 50 long | 34.8M | 48.3M, refused | 98.7M, built | 2.8 |
+| the same, 4.5 long | 36.9M | 47.0M, refused | 96.1M, built | 2.6 |
 
-The rounds of the same rims cost 0.15 of solidcore.
+The rounds of the same rims cost 0.16 and 0.17 of solidcore.
 
 **Where the time goes.** By samples of the 50 long chamfer, 38% is the search for where a rail leaves its face
 (`Tracer::first_exit`) and 25% the reading of the leaves at the ends (`leaves_in`), both mostly interval arithmetic.
@@ -379,16 +379,16 @@ They build since PF901 group 8, at 0.60 to 0.76 of solidcore's cost.
 
 ### A rim asked alone, run on and then refused (PF936, 2026-12-04)
 
-Instructions of the operation alone, main 536c5fb64 against branch `pf936`.
+Instructions of the operation alone, main 77e55c3ac against branch `pf936` merged with it.
 
 | Case | Before | Now | Change | solidcore | Ratio |
 |---|---|---|---|---|---|
-| a bar's rim shorter than its run-on (4.35 long), chamfer of 1 | 43.6M | 67.4M | +55% | 358M, refused | 0.19 |
-| the same, round of 1 | 43.7M | 67.5M | +55% | 1474M, refused | 0.05 |
-| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42` | 48.2M | 95.8M | +99% | 3107M, built | 0.03 |
+| a bar's rim shorter than its run-on (4.35 long), chamfer of 1 | 47.0M | 70.7M | +50% | 358M, refused | 0.19 |
+| the same, round of 1 | 47.1M | 70.9M | +51% | 1474M, refused | 0.05 |
+| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42` | 48.1M | 144.8M | +201% | 3109M, built | 0.05 |
 
 **Where the time goes.** The plan used to refuse these at the vertex. It is now complete, and the blend goes on to
-its ends: the bar's is refused where its end is cut (`RunOut`), and the upright's at an end rib (`RibTrace`). No profile was
+its ends: the bar's is refused where its end is cut (`RunOut`), and the upright's at the cap after its ribs (`Cap`). No profile was
 taken of them.
 
 **Ideas left.** Compare the estimated run-on with the limit before tracing. Not tried.
