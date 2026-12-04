@@ -83,6 +83,24 @@
 //! its cut is read for the proof, not taken from an earlier round, so the order of the asks
 //! does not matter.
 //!
+//! **Two rounds that run out on one face from either side** (row `PF978`, pin #12342 with the
+//! wall's round 1 and the ledge's 5). With no overflow in the plan, the wall's round runs out on
+//! the ledge's top from above and the ledge's round from below: each section runs past the face,
+//! and the face's edge the one would run on along is the edge the other's end trims, which the
+//! insert does not build ([`InsertError::PastFace`]). The case is decided once, before anything
+//! is inserted ([`meet`]): two chains end [`EndKind::RunsOut`] at two vertices of three edges
+//! whose end face is one plane, every chain passes the checks here, and every two regions are
+//! proved apart or meet back to back on that face (`apart`). Each region is then capped on the
+//! face's plane, as the pin caps a rail that runs out alone, and taken away in the body's order
+//! of the edges, whatever the order of the asks. The pin reaches the same body by its overflow
+//! passes (`overflow_first`): the ledge's round, which overflows alone, goes first and is
+//! trimmed at its creases and capped; the wall's round goes second on that body, trimmed and
+//! capped the same way. The two regions lie on either side of the plane, so the order does not
+//! change the body, and what each leaves on the plane (the ledge's top, the wall's underside)
+//! meets the other's only where the two caps' arcs cross. Where the test fails the insert
+//! answers as before. A Boolean that then fails (row `PF983`) is the pair's refusal, as before,
+//! with the Boolean's cause ([`RollWhy::Boolean`]).
+//!
 //! **Pieces.** A region that leaves more separate solids than the body had (a boss that
 //! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
 //!
@@ -279,6 +297,9 @@ struct Cut {
     /// A cap where the rail runs out, another round proved to take what stands over it
     /// ([`covered`]).
     covered: bool,
+    /// A cap where the rail runs out, another round's rail running out on the same end face
+    /// from the other side ([`meet`]).
+    met: bool,
     /// At a turn whose rounds do not mirror: the part of the region past this plane.
     gap: Option<Gap>,
 }
@@ -355,6 +376,161 @@ pub(crate) fn crease(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
+    let ready = prepare(body, plan, asks, overflow, Entry::Overflow, budget, cx)?;
+    take(body, plan, ready, budget, cx)
+}
+
+/// How the crease trim was entered: by an overflow of the plan or of the ends, or by
+/// [`meet`]'s test, which also asks every two regions to be proved apart or to meet back to
+/// back on the one end face both run out on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Overflow,
+    Meet,
+}
+
+/// The rounds and their regions, every check passed: what [`take`] takes away.
+struct Ready {
+    overflow: Overflow,
+    entry: Entry,
+    /// A corner of unequal walls whose gap is filled (row `PF837`): its refusal where a
+    /// Boolean does not finish.
+    uneven_at: Option<VertexId>,
+    rounds: Vec<Round>,
+    regions: Vec<(Brep, FaceId)>,
+    /// The end faces each region runs on through, by round.
+    cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
+    /// The faces each region runs off across a cliff, by round (row `BL16-rest`).
+    cliffs_of: Vec<[Option<FaceId>; 2]>,
+    flats: Flats,
+    tol: f64,
+}
+
+/// Rounds whose rails run out on one planar end face from either side (row `PF978`, pin
+/// #12342 wall 1 with ledge 5): with no overflow in the plan, two chains end
+/// [`EndKind::RunsOut`] at two vertices of three edges whose end face is one plane. Each
+/// section runs past the face (the `PT10c` run-on), and the face's edge at one end is the
+/// edge the other end trims, which the insert does not build ([`InsertError::PastFace`]).
+/// Where every chain is the crease trim's (straight circular rounds and chords of line edges
+/// between planes) and every two regions are proved apart or meet back to back on that face,
+/// the body less each region, as [`crease`]. `None`, and nothing charged past the plan's
+/// corners, where the test fails: the insert then answers as before.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`] from the test;
+/// [`InsertError::Crease`] where a Boolean does not finish, and the refusals of the checks
+/// after the Booleans, as [`crease`].
+pub(crate) fn meet(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let Some(overflow) = met_ends(body, plan) else {
+        return Ok(None);
+    };
+    match prepare(body, plan, asks, overflow, Entry::Meet, budget, cx) {
+        Ok(ready) => take(body, plan, ready, budget, cx).map(Some),
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
+/// ([`meet`]), as the [`Overflow::End`] of the first, or `None`.
+fn met_ends(body: &Brep, plan: &Plan) -> Option<Overflow> {
+    if !plan.overflows().is_empty() {
+        return None;
+    }
+    let mut ends: Vec<(usize, VertexId, FaceId)> = Vec::new();
+    for c in plan.corners() {
+        if c.kind() != CornerKind::End(EndKind::RunsOut) {
+            continue;
+        }
+        let ([e], Some(vx)) = (c.blended(), body.vertex(c.vertex())) else {
+            continue;
+        };
+        let Some(chain) = plan
+            .chains()
+            .iter()
+            .position(|p| p.chain().links().iter().any(|l| l.edge() == *e))
+        else {
+            continue;
+        };
+        let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        es.sort_unstable();
+        es.dedup();
+        let Some(g) = end_face(body, *e, &es) else {
+            continue;
+        };
+        if !matches!(
+            body.face(g).map(scx_brep::Face::surface),
+            Some(Surface::Plane(_))
+        ) {
+            continue;
+        }
+        if ends
+            .iter()
+            .any(|&(o, w, f)| o != chain && w != c.vertex() && f == g)
+        {
+            let (chain, vertex, face) = *ends.iter().find(|&&(o, _, f)| o != chain && f == g)?;
+            return Some(Overflow::End {
+                chain,
+                vertex,
+                face,
+                met: None,
+            });
+        }
+        ends.push((chain, c.vertex(), g));
+    }
+    None
+}
+
+/// The one face at a vertex of three edges `es` that is not one of edge `e`'s faces.
+fn end_face(body: &Brep, e: EdgeId, es: &[EdgeId]) -> Option<FaceId> {
+    if es.len() != 3 {
+        return None;
+    }
+    let ours: Vec<FaceId> = body
+        .edge(e)
+        .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
+    let mut theirs: Vec<FaceId> = es
+        .iter()
+        .filter(|x| **x != e)
+        .filter_map(|x| body.edge(*x))
+        .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| !ours.contains(f))
+        .collect();
+    theirs.sort_unstable();
+    theirs.dedup();
+    match theirs[..] {
+        [g] => Some(g),
+        _ => None,
+    }
+}
+
+/// The chain of an overflow.
+const fn overflow_chain(o: &Overflow) -> usize {
+    match *o {
+        Overflow::Leaves { chain, .. }
+        | Overflow::Off { chain, .. }
+        | Overflow::Unsettled { chain, .. }
+        | Overflow::End { chain, .. } => chain,
+    }
+}
+
+/// Every check of the crease trim, and the regions: no Boolean yet.
+fn prepare(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    entry: Entry,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Ready, InsertError> {
     let refuse = |why| InsertError::Unrolled {
         overflow: Box::new(overflow),
         why,
@@ -401,6 +577,11 @@ pub(crate) fn crease(
             };
             rounds.push(r);
         }
+    }
+    // entered by [`meet`]'s test, the regions are taken away in the body's order of their
+    // edges, whatever the order of the asks
+    if entry == Entry::Meet {
+        rounds.sort_by_key(|r| r.edge);
     }
     // a face a round is off that runs on smoothly into the next face is rolled over there,
     // not cut at a crease
@@ -451,7 +632,7 @@ pub(crate) fn crease(
             let cut: Cut = loop {
                 // an end face written as a NURBS surface is read (`flat`) when a cut first
                 // asks for it, and the cut tried again
-                match end_cut(body, plan, &rounds, r, v, &flats, tol) {
+                match end_cut(body, plan, &rounds, r, v, &flats, tol, entry) {
                     Ok(c) => break c,
                     Err(RollWhy::NotPlane { face }) if !flats.tried(face) => {
                         flats.plane(body, face, r.chain, budget, cx)?;
@@ -476,6 +657,8 @@ pub(crate) fn crease(
         }
         ends_of.push(cuts);
     }
+    // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
+    let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     if let Some(chain) = near
         && !all_apart(&rounds, &ends_of, cx.doc.resolution().zone().mm(), budget)?
     {
@@ -536,6 +719,43 @@ pub(crate) fn crease(
         let cliff = cuts.iter().flatten().any(|c| c.cliff.is_some());
         cliffs_of.push(if cliff { r.faces.map(Some) } else { [None; 2] });
     }
+    Ok(Ready {
+        overflow,
+        entry,
+        uneven_at,
+        rounds,
+        regions,
+        cuts_of,
+        cliffs_of,
+        flats,
+        tol,
+    })
+}
+
+/// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
+/// of what they changed.
+fn take(
+    body: &Brep,
+    plan: &Plan,
+    ready: Ready,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    let Ready {
+        overflow,
+        entry,
+        uneven_at,
+        rounds,
+        regions,
+        cuts_of,
+        cliffs_of,
+        flats,
+        tol,
+    } = ready;
+    let refuse = |why| InsertError::Unrolled {
+        overflow: Box::new(overflow),
+        why,
+    };
     // the Booleans, in plan order, their changes composed into one edit of `body`
     // (step `i`'s region is the composed edit's operand `i + 1`)
     let mut at = body.clone();
@@ -574,6 +794,14 @@ pub(crate) fn crease(
             Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
                 return Err(refuse(RollWhy::Cap {
                     vertex: ran_on.unwrap_or(r.ends[0]),
+                }));
+            }
+            // entered by [`meet`]'s test, a Boolean that fails is the pair's refusal, as the
+            // insert refused it before, with the Boolean's cause (row PF983)
+            Err(BooleanError::Defect(cause)) if entry == Entry::Meet => {
+                return Err(refuse(RollWhy::Boolean {
+                    edge: r.edge,
+                    cause,
                 }));
             }
             Err(e)
@@ -1023,6 +1251,7 @@ fn smooth_edge(
 }
 
 /// The plane cutting `r`'s region at its end vertex `v` (module docs).
+#[allow(clippy::too_many_arguments)]
 fn end_cut(
     body: &Brep,
     plan: &Plan,
@@ -1031,6 +1260,7 @@ fn end_cut(
     v: VertexId,
     flats: &Flats,
     tol: f64,
+    entry: Entry,
 ) -> Check<Cut> {
     let Some(vx) = body.vertex(v) else {
         return Err(RollWhy::Crowded { vertex: v });
@@ -1104,7 +1334,7 @@ fn end_cut(
                     (0..2).any(|k| runs_into(body, r, k, &es, at, (*g, n), tol))
                 });
             if kind == EndKind::RunsOut && !into {
-                return covered(body, plan, rounds, r, (v, at), (&es, *g), flats, tol);
+                return covered(body, plan, rounds, r, (v, at), (&es, *g), flats, tol, entry);
             }
             let Some(p) = p else {
                 // a NURBS end face is read first (the caller's `NotPlane` turn): one that is
@@ -1131,7 +1361,9 @@ fn end_cut(
 /// The cap on the planar end face `g` of the round `r` whose rail runs out at `v`, where another
 /// round takes all that would stand over it (row `PF899`, module docs): a round that ends on
 /// `g` from the other side and is proved to [`cover`](covers) the part of `r`'s section past it.
-/// Refused ([`RollWhy::Corner`]) where no round is.
+/// Entered by [`meet`]'s test, also where another chain's round runs out on `g` from the other
+/// side (row `PF978`): each is capped on `g`'s plane ([`plane_cap`]). Refused
+/// ([`RollWhy::Corner`]) where no round is.
 #[allow(clippy::too_many_arguments)]
 fn covered(
     body: &Brep,
@@ -1142,6 +1374,7 @@ fn covered(
     (es, g): (&[EdgeId], FaceId),
     flats: &Flats,
     tol: f64,
+    entry: Entry,
 ) -> Check<Cut> {
     let refused = RollWhy::Corner { vertex: v };
     let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface) else {
@@ -1151,28 +1384,78 @@ fn covered(
         return Err(refused);
     }
     let n: Vec3 = p.frame().z().into();
-    let Ok(cut) = line_cap(plan, r, es, body, (v, false), at, (g, n), tol) else {
-        return Err(refused);
-    };
     let zone = body.resolution().zone().mm();
-    let by = |o: &Round| {
+    let cut = line_cap(plan, r, es, body, (v, false), at, (g, n), tol).ok();
+    let by = |cut: &Cut, o: &Round| {
         o.edge != r.edge
             && o.turned.is_none()
             && o.ends.into_iter().any(|w| {
                 // its own cut there, the same whichever round is cut first
                 plan.corner(w).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace))
-                    && end_cut(body, plan, rounds, o, w, flats, tol)
-                        .is_ok_and(|c| back_to_back(&cut, &c, zone) && covers(body, r, o, &c, zone))
+                    && end_cut(body, plan, rounds, o, w, flats, tol, entry)
+                        .is_ok_and(|c| back_to_back(cut, &c, zone) && covers(body, r, o, &c, zone))
             })
     };
-    if cut.on == Some(g) && rounds.iter().any(by) {
-        Ok(Cut {
+    if let Some(cut) = cut.filter(|c| c.on == Some(g))
+        && rounds.iter().any(|o| by(&cut, o))
+    {
+        return Ok(Cut {
             covered: true,
             ..cut
-        })
-    } else {
-        Err(refused)
+        });
     }
+    // entered by [`meet`]'s test: another chain's round that runs out on `g` from the other
+    // side. Each is capped on `g` itself, as the pin caps a rail that runs out alone (row
+    // PF978), so the two regions meet back to back there.
+    if entry != Entry::Meet {
+        return Err(refused);
+    }
+    let Some(mine) = plane_cap(r, v, at, g, n) else {
+        return Err(refused);
+    };
+    let meets = |o: &Round| {
+        o.chain != r.chain
+            && o.turned.is_none()
+            && o.ends.into_iter().any(|w| {
+                if w == v
+                    || plan.corner(w).map(crate::Corner::kind)
+                        != Some(CornerKind::End(EndKind::RunsOut))
+                {
+                    return false;
+                }
+                let Some(wx) = body.vertex(w) else {
+                    return false;
+                };
+                let mut ws: Vec<EdgeId> = wx.edges().map(scx_brep::Edge::id).collect();
+                ws.sort_unstable();
+                ws.dedup();
+                end_face(body, o.edge, &ws) == Some(g)
+                    && plane_cap(o, w, wx.point(), g, n)
+                        .is_some_and(|c| back_to_back(&mine, &c, zone))
+            })
+    };
+    if rounds.iter().any(meets) {
+        return Ok(mine);
+    }
+    Err(refused)
+}
+
+/// The straight round `r` capped at its end vertex `v` (at `at`) on the plane of end face
+/// `g`, normal `n`, keeping the side the edge runs on to: the pin's cap where a rail runs out
+/// ([`meet`]). `None` where the edge lies along the plane.
+fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<Cut> {
+    let (d, _, _) = at_end(r, v);
+    let s = n.dot(d);
+    (s.abs() > 1e-6).then_some(Cut {
+        at,
+        normal: if s > 0.0 { n } else { -n },
+        past: None,
+        cliff: None,
+        on: Some(g),
+        covered: false,
+        met: true,
+        gap: None,
+    })
 }
 
 /// Whether the two cuts lie on one planar end face, each keeping its own side of it.
@@ -1339,6 +1622,7 @@ fn line_cap(
             cliff,
             on: Some(g),
             covered: false,
+            met: false,
             gap: None,
         });
     }
@@ -1430,6 +1714,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         cliff: None,
         on: None,
         covered: false,
+        met: false,
         gap: None,
     })
 }
@@ -1596,6 +1881,7 @@ fn crease_end(
             cliff: None,
             on: None,
             covered: false,
+            met: false,
             gap: None,
         });
     }
@@ -1716,6 +2002,7 @@ fn turned_cap(
         cliff: None,
         on: None,
         covered: false,
+        met: false,
         gap: None,
     })
 }
@@ -1971,6 +2258,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         cliff: None,
         on: None,
         covered: false,
+        met: false,
         gap: None,
     })
 }
@@ -2001,7 +2289,8 @@ fn all_apart(
 
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
 /// - the two are cut by one plane, each kept on its own side (the mitre where they meet, or
-///   one planar end face both end on where one was capped by [`covered`]'s proof,
+///   one planar end face both end on where one was capped by [`covered`]'s proof, or by
+///   [`meet`]'s, whose cap was proved back to back with the other round's,
 ///   [`back_to_back`]), so they share a face there and nothing else; or
 /// - a plane lies between them, with more than `gap` left. A region lies in the prism on its
 ///   section's triangle (the edge and its two feet, the round bulging towards the edge) cut
@@ -2017,7 +2306,7 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     if rc.iter().any(|a| {
         oc.iter().any(|b| {
             (a.at == b.at && a.normal == -b.normal)
-                || ((a.covered || b.covered) && back_to_back(a, b, gap))
+                || ((a.covered || b.covered || a.met || b.met) && back_to_back(a, b, gap))
         })
     }) {
         return true;
@@ -2151,6 +2440,7 @@ fn uneven(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
         cliff: None,
         on: None,
         covered: false,
+        met: false,
         gap: Some(Gap {
             vertex: v,
             with: o.edge,
@@ -2568,6 +2858,7 @@ mod tests {
             cliff: None,
             on: None,
             covered: false,
+            met: false,
             gap: None,
         };
         let r = Round {

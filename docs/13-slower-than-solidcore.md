@@ -60,6 +60,11 @@ in `pin_run`, through the recorder (`record --all fillets`).
 
 On main these ten were refused, at 0.074G.
 
+Since PF830 (2026-12-04) the edges are built in any order. Walked from the groove's end the chain
+was refused, at 0.043G a call; it now builds at 4.225G, as the other walk does (4.224G), with one
+more trace of the chain the other way before the trim. Measured on `s1p65-top5p1-d0p4`, the operation
+alone, five calls on one body.
+
 `18823-chamfer-slot-wall-edge-running-on-into-a-round` takes the same path and **was already over
 the limit on main**: 4.573G against solidcore's 0.554G, 8.3 times. It is now 4.194G, 7.6 times. It
 is listed here because it is slow for the same reasons, not because it slowed down.
@@ -743,6 +748,24 @@ its own offset could be told apart by the offset's own proof, if the wall's curv
 part of it comes within the distance.
 
 **Follow-up:** none. The measurements are in research 88, "PF772 as built".
+
+### A point in space placed on a loft section (PF123 slice 5, 2026-12-04)
+
+`loft_section_point`, the reader a loft handle uses to put a dragged point back on its section. Instructions in user
+space per pair of calls (a point beside the 100 mm square's first side and one outside a circle of radius 30), the
+difference of 25 and 5 runs over 20, one core, branch pf123e against the pin's `loft_section_point`.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| a point by the square, a point by the circle | 1.7K | 4.0K | 2.3 |
+
+**Where the time goes.** scx reads the section as the loft does (`pieces_in`, the segments put in the section's axes,
+arcs and circles as angles) and asks the loft's own nearest point (`section::nearest`) for each piece. The pin reads
+its segments as they are. Both are a few microseconds a call; a handle asks once a pointer move.
+
+**Ideas left.** Keep the pieces of a section between calls, or read lines and arcs straight from the segments.
+
+**Follow-up:** none. The measurements are in research 88, "PF123 slice 5 as built".
 
 ## Known, not accepted
 

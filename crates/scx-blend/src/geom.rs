@@ -99,7 +99,7 @@ use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationEr
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
-    pcurve_edge_gap, pcurve_of, pcurve_of_projection,
+    pcurve_edge_gap, pcurve_of, pcurve_of_projection, pcurve_through,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -1990,6 +1990,19 @@ impl Ctx<'_> {
         budget.charge(1)?;
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
             return Ok((pc, true, Some(0.0)));
+        }
+        // a still ball's circle inside a NURBS round's domain (row PF896): the iso curve the
+        // run's own pcurve is
+        if self.run.closed().is_some_and(|c| c.pole.is_some())
+            && let Some(pc) = pcurve_through(
+                curve,
+                s.surface(),
+                s.rail().point(over.mid()),
+                over,
+                self.res,
+            )
+        {
+            return Ok((pc, true, Some(self.run.bound())));
         }
         let reach = self.run.bound() + self.tol;
         let ask = Projected {

@@ -440,3 +440,58 @@ fn a_side_of_a_restricted_box_on_a_collapsed_patch_is_the_line() {
     );
     assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
 }
+
+/// A circle that is the iso curve of a quarter of a NURBS cylinder through the given point has the iso line for
+/// its pcurve (`pcurve_through`, row PF896); one a little off the surface, a point off the
+/// circle's iso and the analytic cylinder itself give none.
+#[test]
+fn a_circle_through_a_point_is_its_iso_line() {
+    use scx_curve::Circle;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cylinder, pcurve_through};
+
+    let (o, z, x) = (
+        Point3::new(1.0, -2.0, 0.5),
+        Vec3::new(0.3, 0.4, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let r = 2.0;
+    let k = Cylinder::new(
+        Frame::new(o, z, x).unwrap(),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let dom =
+        scx_num::extent2d::Extent2d::from_bounds(0.0, -1.0, std::f64::consts::PI, 4.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(k.to_nurbs(&dom).unwrap()));
+    let h = 1.25;
+    let f = k.frame();
+    let circle = |radius: f64| {
+        let c = f.origin() + *f.z() * h;
+        Curve::Circle(
+            Circle::new(
+                Frame::new(c, *f.z(), *f.x()).unwrap(),
+                Length::from_mm(radius),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    };
+    let over = Extent1d::new(0.2, 1.3).unwrap();
+    let at = Point2::new(1.5, h);
+    let good = circle(r);
+    let pc = pcurve_through(&good, &nurbs, at, over, res()).unwrap();
+    for i in 0..=20 {
+        let t = over.min() + over.length() * f64::from(i) / 20.0;
+        let uv = pc.point(t);
+        assert!((uv.y - h).abs() < 1e-12, "{t} {uv:?}");
+        let gap = (nurbs.point(uv) - good.point(t)).length();
+        assert!(gap < 1e-12, "{t} {gap}");
+    }
+    assert!(pcurve_through(&circle(r + 1e-4), &nurbs, at, over, res()).is_none());
+    assert!(pcurve_through(&good, &nurbs, Point2::new(1.5, h + 0.5), over, res()).is_none());
+    assert!(pcurve_through(&good, &Surface::Cylinder(k), at, over, res()).is_none());
+}
