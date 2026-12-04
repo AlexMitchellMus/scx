@@ -677,7 +677,7 @@ fn sign(x: Ivl) -> Option<bool> {
 
 /// The pieces of `over`: the curve's breaks inside it, refusing a range that is not the
 /// curve's.
-fn pieces(curve: &Curve, over: Extent1d) -> Result<Vec<f64>> {
+pub(crate) fn pieces(curve: &Curve, over: Extent1d) -> Result<Vec<f64>> {
     let (a, b) = (over.min(), over.max());
     let bad = PropertyError::Range { over };
     if !(a.is_finite() && b.is_finite() && a < b) {
@@ -692,12 +692,12 @@ fn pieces(curve: &Curve, over: Extent1d) -> Result<Vec<f64>> {
     hull_breaks(curve, a, b).ok_or(PropertyError::Breaks)
 }
 
-fn charge(budget: &mut Budget, stop: &Stop) -> Result<()> {
+pub(crate) fn charge(budget: &mut Budget, stop: &Stop) -> Result<()> {
     budget.charge(1).map_err(PropertyError::Exhausted)?;
     stop.check().map_err(|_| PropertyError::Stopped)
 }
 
-fn tolerance(tol: f64) -> Result<f64> {
+pub(crate) fn tolerance(tol: f64) -> Result<f64> {
     if tol.is_finite() && tol > 0.0 {
         Ok(tol)
     } else {
