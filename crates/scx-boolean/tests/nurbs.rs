@@ -817,7 +817,7 @@ fn swollen(body: &Brep, z: [f64; 3], d: f64) -> (Brep, f64) {
 }
 
 /// A film between a net's wall and the cylinder it is read as one with is no solid up to the
-/// wall's proved distance from that cylinder, and one past it is refused as before (PF907b,
+/// wall's proved distance from that cylinder, and one past it is refused as before (`PF907b`,
 /// #4305): a short quarter round less a long one, the first's wall standing off the second's
 /// by `share` of the distance at its middle, whichever of the two is the net.
 #[test]
