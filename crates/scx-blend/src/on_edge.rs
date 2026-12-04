@@ -28,10 +28,15 @@
 //! reaches only the kept face, the face rolled off, the face across and the strip's end
 //! faces. A plan this does not match, or a union that reaches another face, is left to the
 //! routed path (its answer unchanged).
+//!
+//! **Refused.** A ball whose foot is proved off the kept face (on its surface continued past
+//! its boundary, the pin's `rolled_rails_on_their_faces`) touches no face there: the round of
+//! that size does not exist, [`RollWhy::OffFace`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_bodyq::{Lies, curve_lies_on_face};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Origin};
@@ -49,8 +54,9 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{Blend, ExactRound, Section, Side, Size, Support};
 use scx_surface::{Cone, Cylinder, Plane, Surface, pcurve_of};
 
+use crate::carry_on::{stopped, stops};
 use crate::chain::{decide_sides, read};
-use crate::{Bend, BlendAsk, InsertError, MadeFace, MadeFill, Overflow, Plan};
+use crate::{Bend, BlendAsk, InsertError, MadeFace, MadeFill, Overflow, Plan, RollWhy};
 
 /// What [`roll`] answers: the body, its changes, the made faces and fills (none).
 type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
@@ -433,7 +439,8 @@ fn touch(
 }
 
 /// The round's definition: between the kept face and the surface tangent to the ball along
-/// the far edge, checked to be the round built (its exact round about `C`).
+/// the far edge, checked to be the round built (its exact round about `C`); with it, the
+/// ball's foot on the kept face, its rail there.
 fn definition(
     body: &Brep,
     t: &Touch,
@@ -441,7 +448,7 @@ fn definition(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Blend> {
+) -> Option<(Blend, Curve)> {
     let s_kept = body.face(t.kept)?.surface().clone();
     let nq = sub(t.c, t.q);
     let nq = Point2::new(nq.x / t.r, nq.y / t.r);
@@ -533,7 +540,7 @@ fn definition(
         }
         _ => false,
     };
-    ok.then_some(blend)
+    ok.then_some((blend, rail_k))
 }
 
 /// The edge roll of `plan`, where it is one (module docs); `None` leaves the plan to the
@@ -561,9 +568,28 @@ pub(crate) fn roll(
     let Some(def_res) = Resolution::new(res.approx() * 2.0) else {
         return Ok(None);
     };
-    let Some(blend) = definition(body, &t, def_res, tol, budget, cx.stop) else {
+    let Some((blend, rail_k)) = definition(body, &t, def_res, tol, budget, cx.stop) else {
         return Ok(None);
     };
+    // the ball's foot runs on the kept face (the pin's `rolled_rails_on_their_faces`): a foot
+    // proved off that face's trim touches only the face's surface continued, so no ball of
+    // the asked size touches the kept face and the far edge there (WR-631's concave round 8,
+    // whose foot is above the wall's top). Refused by name; a trim the test cannot decide
+    // keeps the roll.
+    match curve_lies_on_face(body, t.kept, &rail_k, t.over, res.approx(), budget, cx.stop) {
+        Ok(Lies::OutsideTrim) => {
+            return Err(InsertError::Unrolled {
+                overflow: Box::new(Overflow::Off {
+                    chain: 0,
+                    edge: t.edge,
+                    face: t.off,
+                }),
+                why: RollWhy::OffFace { face: t.kept },
+            });
+        }
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Ok(_) | Err(_) => {}
+    }
     // the section region P F (arc) Q, counter-clockwise
     let ccw = cross2(sub(t.f, t.p), sub(t.q, t.p)) > 0.0;
     let short = |a: Point2, b: Point2| {
