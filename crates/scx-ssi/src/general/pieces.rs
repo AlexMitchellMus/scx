@@ -46,9 +46,10 @@ use super::field;
 use super::implicit::Implicit;
 use crate::error::SsiError;
 
-/// Where [`Candidates::leave_found`] cuts a piece. A curve that runs along a cut is on a side of
-/// the pieces each way, and the survey refuses it where rounding puts it outside both; curves
-/// along a patch's middle or quarters are common, along this fraction they are not.
+/// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
+/// curve that runs along a cut is on a side of the pieces each way, and the survey refuses it
+/// where rounding puts it outside both. Curves along a patch's middle or quarters are common,
+/// along this fraction and its products they are not.
 const OFF_MIDDLE: f64 = 0.4846;
 
 /// One piece of a surface: a uv rectangle on one Bézier cell (or a part of one) and the
@@ -471,9 +472,9 @@ impl Candidates<'_> {
     ///
     /// The rule is the pin's (`find_interior_curves_from_node_pairs`), on its flat leaves: a
     /// pair near what is found is dropped once both its pieces are flat ([`Self::is_flat`]) or
-    /// no larger than the resolution, and cut until then ([`OFF_MIDDLE`]); a pair away from it
-    /// is kept whole. A second curve within a flat pair's width of one already found is therefore not
-    /// seen: an answer that rests on this is sampled, never a proof.
+    /// no larger than the resolution, and cut until then ([`Self::split_longer`]); a pair away
+    /// from it is kept whole. A second curve within a flat pair's width of one already found is
+    /// therefore not seen: an answer that rests on this is sampled, never a proof.
     ///
     /// Charges one unit per pair looked at and one per part.
     ///
@@ -682,7 +683,9 @@ impl Candidates<'_> {
 
     /// A piece cut across the uv side it is longer along in space, at [`OFF_MIDDLE`] of it.
     /// [`Self::split`] narrows what a proof looks at, and where neither cut narrows that it
-    /// may cut one side for ever; here both lengths go down, so a piece does become flat.
+    /// may cut one side for ever. Here the longer side goes down by about half each time, so
+    /// both do: the piece becomes flat, or its box no larger than the resolution, after about
+    /// `log2(size / resolution)` cuts of each side. [`Self::divide`] stops there.
     fn split_longer(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
         let s = *self.surfaces.get(side)?;
         let mid = p.uv.mid();
