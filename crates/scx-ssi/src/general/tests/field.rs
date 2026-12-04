@@ -1739,7 +1739,7 @@ fn cut_on_the_crest(y: f64, half: f64, along: [f64; 2]) {
         let off = fmath::hypot(p.x - 50.0, p.y - y) - 25.0;
         assert!(off.abs() < 1e-13, "y {y}: {off:e}");
     }
-    for &s in b.curve.knots().iter() {
+    for &s in b.curve.knots() {
         let [p, c] = b.curve.derivs::<2>(s, Approach::Above).unwrap();
         let (p, [cx, cy, cz]) = (p3(p), c);
         let on_round = Vec3::new(0.0, p.y - 30.0, p.z - 70.0);
