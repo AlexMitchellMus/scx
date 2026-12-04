@@ -27,7 +27,11 @@
 //! | `smgu_3x3Copy`, `smgu_4x4Copy` | none: arrays are `Copy` |
 //! | `smgu_SolveQuadraticEqn` | [`crate::polynomial::solve_quadratic`] (the pin's is a one-line forward to it) |
 //! | `smgu_VectorProjectToPlane` | `scx_num::vector3d::Vec3::project_to_plane` (the same expression) |
+//!
+//! Not from `smgu_*`: [`datum`] holds the pin's construction datums (`geom::datum`, #23716),
+//! the planes, lines and points built from other geometry with typed refusals.
 
+pub mod datum;
 pub mod fit;
 pub mod line;
 pub mod plane;

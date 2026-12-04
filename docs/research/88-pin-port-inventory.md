@@ -19482,6 +19482,68 @@ Mapping:
 
 **Sampled.** At the check stations, as the pin reads it and as the toes on their faces are read. No new Owed kind: the stations are the joint's existing `FootNet` sampling. **Solidcore bugs.** None.
 
+## num port slice 1 as built (12-04): construction datums
+
+Area port (ledger area `num`), slice 1: the pin's construction datums (`geom/datum.rs`, `datum/surface.rs`, `datum/curve.rs`, #23716) and `math::plane_onto_line` (#6297). These are planes, lines and points built from other geometry, each refusing with a typed cause where its input has no one answer. scx had only the raw solves (`scx_algo::geom::plane`, `line`).
+
+**Mapping.**
+
+- `geom::datum::{extent, tilt_within, unit_or_no_direction, parallel, check_finite, Line::new, Tolerances::of_model} -> scx_algo::geom::datum::<same> (whole)`
+- `geom::datum::{line_through_points, planes_meet, three_planes, line_meets_plane, lines_closest, plane_through_lines, plane_through_points, plane_through_line_and_point, midplane, plane_perpendicular_through_line, plane_square_to_line, plane_through_point, plane_at_angle, centroid, nearest_point} -> scx_algo::geom::datum::<same> (whole)`
+- `geom::datum::three_plane_point -> scx_algo::geom::datum::three_plane_point (whole; the solve is scx_algo::geom::plane::cramer, now shared with intersect_three_planes)`
+- `geom::datum::Plane::{from_axes, from_normal, new} -> scx_algo::geom::datum::plane_{from_axes, from_normal, new} (whole, returning a Frame)`
+- `geom::datum::Plane::y -> duplicate of scx_num::frame::Frame::y`
+- `math::plane_onto_line -> scx_algo::geom::datum::plane_onto_line (whole; PLANE_ONTO_LINE_SQUARE_SIN kept as the pin's constant)`
+- `datum::surface::{analytic_of, axis_of, centre_of, foot_and_normal, facing_point, around, unit, ensure_finite} -> scx_surface::datum::<same> (whole)`
+- `datum::surface::frame_z -> replaced by scx_surface::datum::axis_of_kind (frame z turned by the sense)`
+- `datum::surface::{normalised, ensure_positive, vec3} -> not needed: scx's surface kinds are checked by their constructors and hold vectors, not record arrays`
+- `datum::curve::{straight, line_of, circle_of, point_at_fraction, point_within, point_at_fraction_of_chain} -> scx_curve::datum::<same> (whole)`
+- `datum::curve::along_by_arc_length -> scx_curve::datum::along_by_arc_length (partial: where the pin's length_reached returns its floor bracket, scx's length_enclosure returns none and the datum refuses LengthNotEnclosed)`
+- `datum::curve::{finite, end_point} -> replaced by scx_curve::datum::ends`; `datum::curve::refuse -> replaced by DatumError`
+- `datum::curve::{euclidean, circle_on} -> not needed: scx's NurbsCurve stores Euclidean points, and a Circle carries its frame`
+
+**Built.**
+
+- One typed `DatumError` in scx-algo. Its kind is `Unsupported` where valid input cannot be certified to the tolerance (`LengthBelowFloor`, `LengthNotEnclosed`, `ArcLengthNotSolved`) and `Refused` otherwise.
+- A datum plane is a `Frame`. Moves that keep the base axes (`plane_through_point`, a parallel `midplane`, `plane_onto_line` with no turn) use `Frame::from_axes` and so keep them to the bit, as the pin's tests check.
+- The curve half takes scx's `Curve` over an `Extent1d`. Lengths come from the curve's NURBS form (`length_enclosure`), and the parameter from `Curve::parameter_at_length`. A circle's axis and a surface kind's axis are its frame's z turned by its sense; the pin's records had no sense.
+- Deviations:
+  - **`LengthNotEnclosed` (new variant).** The pin's `length_reached` returns its narrowest bracket below the width asked, and the datum then refuses `LengthBelowFloor` naming that floor. scx's enclosure gives no floor, so the datum refuses `LengthNotEnclosed { asked }`. The same refusal comes from a parameter solve that does not close (`ArcLengthError::NotEnclosed`).
+  - **`plane_onto_line`.** It skips the turn only when the turn is exactly zero, where the pin skipped any turn with a sine of 1e-12 or less.
+
+**Tests.** All the pin's datum tests are ported:
+- 40 in `scx_algo::geom::datum::tests`, including the pin's `math` test `a_plane_brought_onto_a_line_tilts_the_least_and_holds_it`;
+- 16 in `scx_surface::datum::datum_tests`;
+- 24 in `scx_curve::datum::datum_tests`.
+
+New tests not in the pin:
+- parallel edges span a plane;
+- `plane_square_to_line`;
+- a turn moving the origin about the axis line;
+- NaN angles;
+- reversed cylinder and circle axes;
+- a plane's foot;
+- a torus point on its axis;
+- a sphere reference pointing away.
+
+Not ported:
+- the pin's `the_old_arc_length_solve_is_unchanged` and `an_accuracy_that_is_not_a_positive_length_is_refused`, which test the arc-length solve, not the datums;
+- `normalised_makes_directions_unit`, whose job the kinds' constructors do.
+
+Changed against the pin:
+- The "too fine" refusals are asked at 1e-15. The pin asked at 1e-9, and scx's enclosure reaches 1e-9.
+- At 1e-6, the rational quarter circle's point refuses `LengthNotEnclosed`, where the pin solved it. The test accepts either result. See Open.
+
+Removed: none.
+
+**Open.**
+- `Curve::parameter_at_length` on the rational quarter circle (`quarter_ellipse_nurbs(10, 10)`) does not enclose at accuracy 5e-7, where the pin's `find_parameter_at_arc_length_within` does. This is the curve area's arc length.
+- A floor-reporting length enclosure would restore the pin's `LengthBelowFloor { floor }`.
+- `scx_blend::flat::line_of` is a near-duplicate of `scx_curve::datum::line_of`. It takes the interval-end chord and requires monotone control points, so they are left for the blend area to fold.
+
+**Cost.** `intersect_three_planes` calls the shared `cramer` and does the same operations. Everything else is new code that no existing scx caller reaches yet.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-feet port slice 5 as built (2026-12-04): flat NURBS faces and NURBS lines take the closed-form bead (PF886)
 
 **What.** The pin's `weld_bead::frame` builds the closed-form bead on a straight joint between flat faces even when they are written as B-splines (`straight`, `flat_plane`): some exporters write every plane and line so. scx sent any joint other than a `Curve::Line` between `Surface::Plane`s to the toes' build, which does not prove a concave arc clear of a NURBS support (PF886's corpus case). Now `scx_weld::bead` reads:
