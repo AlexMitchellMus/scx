@@ -51,6 +51,7 @@ use scx_surface::{Plane, Surface};
 use super::connect::SectionPoint;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cells, Grid, Points};
+use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, matched};
@@ -75,6 +76,24 @@ pub enum LoftEnd {
         /// The weight.
         weight: f64,
     },
+    /// The free loft's derivative across the section turned and scaled ([`Leave`]). With
+    /// either end a leave that is not the default, both ends are conditioned (a free end as
+    /// the default leave) and the skin is cubic across the sections; with every leave the
+    /// default the loft is the free one. A plain loft ([`loft`]) takes it; the others refuse
+    /// a leave that is not the default ([`LoftRefusal::LeaveNotPlain`]).
+    Leave(Leave),
+}
+
+impl LoftEnd {
+    /// Whether the end asks nothing of the skin: free, or a default [`Leave`].
+    #[must_use]
+    pub fn is_free(&self) -> bool {
+        match self {
+            Self::Free => true,
+            Self::Leave(l) => l.is_default(),
+            Self::Square { .. } => false,
+        }
+    }
 }
 
 /// How a loft is made.
@@ -199,7 +218,11 @@ fn loft_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    let mut plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    if let Some(leaves) = leave::leaves_of(plan.ends)? {
+        stop.check()?;
+        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves)?;
+    }
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
@@ -244,6 +267,7 @@ fn loft_to_point_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
+    leave::plain_only([start, LoftEnd::Free])?;
     let plan = Plan::build(
         sections,
         [start, LoftEnd::Free],
@@ -343,6 +367,7 @@ impl Plan {
                 }));
             }
         }
+        leave::leaves_of(ends)?;
         let res = doc.resolution().zone().mm();
         let apex = to.apex;
         if apex.is_some_and(|a| !a.is_finite()) {

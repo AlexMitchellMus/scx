@@ -322,7 +322,13 @@ fn lofts_that_stay_between_their_end_planes_keep_their_chord_length_shape() {
     ] {
         let rings: Vec<_> = sections.iter().map(|&(z, r)| ring(z, r)).collect();
         let cx = &mut PlainCx::new();
-        let sheet = loft_sheet(&rings, 3, &mut cx.cx(&Document::default())).unwrap();
+        let sheet = loft_sheet(
+            &rings,
+            3,
+            [scx_make::loft::Leave::default(); 2],
+            &mut cx.cx(&Document::default()),
+        )
+        .unwrap();
         near(within(&sheet.body).abs(), whole, 1e-9);
         let solid = lofted(
             &sections
@@ -559,7 +565,13 @@ fn a_sheet_that_leaves_the_slab_takes_the_heights_too() {
         })
         .collect();
     let cx = &mut PlainCx::new();
-    let sheet = loft_sheet(&rings, 3, &mut cx.cx(&Document::default())).unwrap();
+    let sheet = loft_sheet(
+        &rings,
+        3,
+        [scx_make::loft::Leave::default(); 2],
+        &mut cx.cx(&Document::default()),
+    )
+    .unwrap();
     near(within(&sheet.body).abs(), 499287.6585096414, 1e-9);
 }
 

@@ -876,9 +876,14 @@ fn a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one() {
         let on = Extent1d::new(0.0, 16.0).unwrap();
         vec![PatchSide::new(Curve::Nurbs(curve.into()), on)]
     });
-    let uncut = loft_sheet(&sections, 3, &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let uncut = loft_sheet(
+        &sections,
+        3,
+        [scx_make::loft::Leave::default(); 2],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     // The pin's area of the same sheet.
     let pin = 230082.969612909;
     let (rel, stop) = (RelAccuracy::new(1e-11).unwrap(), Stop::new());

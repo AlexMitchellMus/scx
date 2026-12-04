@@ -43,6 +43,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
+- [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 
 **Wrong intersections, projections and sections**
 
@@ -427,6 +428,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `match_runs` first matches without the connectors, and keeps that match if every connector runs through a column of its vertices (`matched_columns`). That counts columns inside a run, which are no edges.
 - scx: two walls either way. Only an edge the loft already has makes a connector change nothing.
 - Evidence: `scx-make/tests/loft_connectors.rs::a_connector_on_a_smooth_runs_vertex_is_an_edge`; research 88, "PF123 slice 3 as built".
+- Seen: current pin.
+
+### `loft-leave-creases-circles`
+
+**An end angle or strength on a loft through circles creases its walls inside one face.**
+
+- Input: `loft_leaving` of two circles of radius 0.8 at z = 0 and z = 2, both ends at -20 degrees and strength 1.2 (the mild loft of the pin's `a_loft_whose_end_angle_and_strength_fold_its_walls_is_refused`).
+- Truth: the loft is turned about the axis into itself, so its wall is a surface of revolution, smooth everywhere.
+- solidcore: one wall face whose normals either side of each of the circle's double knots (u = 0.25, 0.5, 0.75) differ: by 0 on the sections, 0.055 rad at a tenth of the height and 0.18 rad (about 10 degrees) half way. Its check passes; it does not look for a crease inside a face.
+- Cause: `turned_field` turns each control point's homogeneous field about the section's tangent at that point's own place. A quarter's middle point, its end and the next quarter's middle lie on one line in the circle, but their turned fields do not, so the derivative across the sections jumps at the knot.
+- scx: the same surface (volume 2.9306740147105375 against the pin's 2.9306740147105366), kept for parity; `scx_check` reports the crease (`Crease`, Sampled). PF980 mends the field.
+- Evidence: `scx-make/src/loft/leave.rs::a_leave_creases_a_circle_at_its_knots_as_the_pin_does`; research 88, "PF123 slice 4 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
