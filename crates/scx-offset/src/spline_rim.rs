@@ -175,11 +175,34 @@ pub(crate) fn image_of(e: Edge<'_>) -> Result<Option<Image>, ()> {
 }
 
 /// The parameter of its spline faces' one surface that `e` closes: `e` is used on two iso
-/// lines of it.
+/// lines of it. A joint's pcurve may be a line as a NURBS curve, whose control points are
+/// then all on the iso line.
 pub(crate) fn closes(e: Edge<'_>) -> Option<ParamAxis> {
-    let mut isos = e.uses().filter_map(|u| Iso::of(u.geom()));
-    let (a, b) = (isos.next()?, isos.next()?);
-    (a.axis == b.axis && a.at != b.at).then_some(a.axis)
+    let mut lines = e.uses().filter_map(|u| iso_line(u.geom()));
+    let ((axis, a), (other, b)) = (lines.next()?, lines.next()?);
+    (axis == other && a != b).then_some(axis)
+}
+
+/// The iso line `geom` runs on, exactly: the parameter it holds and its value.
+fn iso_line(geom: &UseGeom) -> Option<(ParamAxis, f64)> {
+    if let Some(iso) = Iso::of(geom) {
+        return Some((iso.axis, iso.at));
+    }
+    let UseGeom::Pcurve {
+        curve: Curve2::Nurbs(c),
+        ..
+    } = geom
+    else {
+        return None;
+    };
+    [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
+        let mut held = c.points().iter().map(|&[u, v]| match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        });
+        let at = held.next()?;
+        held.all(|x| x == at).then_some((axis, at))
+    })
 }
 
 /// The unit tangent of `curve` at `t`.

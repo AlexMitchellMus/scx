@@ -226,6 +226,11 @@ fn nurbs_surface(w: &mut dyn Words, n: &NurbsSurface<3>) {
         .zip(n.weighted_points())
         .map(|(a, b)| (a.points(), b.points()));
     control(w, n.points().points(), rational);
+    // What a parameter past an end of the domain means: two nets apart in this alone are not
+    // the same input.
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        w.word(u64::from(n.period(axis).is_some()));
+    }
 }
 
 fn arcs(w: &mut dyn Words, a: Arcs) {
@@ -731,10 +736,14 @@ impl Edge<'_, Finished> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use std::sync::Arc;
+
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Cylinder, Plane, Surface};
 
     use super::{face_hash, same_face};
@@ -763,6 +772,34 @@ mod tests {
         };
         let f = [face(&mut d, 0.0), face(&mut d, 1.0)];
         (d.finish(&Document::default()).unwrap().0, f)
+    }
+
+    /// Two faces on one closed net, one with its period recorded: a pcurve past the net's end
+    /// is on the one and off the other, so neither stands for the other.
+    #[test]
+    fn a_net_with_a_period_is_another_surface() {
+        let (b, [f, _]) = sheets();
+        let on = |net| {
+            let mut r = b.face(f).unwrap().record().clone();
+            r.surface = Surface::Nurbs(Arc::new(net));
+            fresh(&r)
+        };
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [2.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let (open, closed) = (on(net.clone()), on(net.with_periods()));
+        assert!(same_face(&open, &open.clone()) && same_face(&closed, &closed.clone()));
+        assert!(!same_face(&open, &closed));
+        assert_ne!(face_hash(&open), face_hash(&closed));
     }
 
     #[test]

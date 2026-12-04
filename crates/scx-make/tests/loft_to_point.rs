@@ -157,6 +157,13 @@ fn a_disk_to_a_point_is_the_cone() {
         LoftEnd::Free,
     );
     assert_eq!(m.faces.walls.len(), 1);
+    // The wall goes once round and its box ends at the cut, not a rounding past it: a box past
+    // it is one the intersector has no pieces of.
+    let wall = m.body.face(m.faces.walls[0]).unwrap();
+    let round = wall.surface().domain().u;
+    assert_eq!(round.period(), Some(1.0));
+    let uv = wall.uv_box().unwrap();
+    assert_eq!((uv.min().x, uv.max().x), (0.0, 1.0));
     let got = measure(&m.body);
     assert_near(got.volume, PI * 100.0 * 30.0 / 3.0, 1e-9, "volume");
     let side = PI * 10.0 * (100.0f64 + 900.0).sqrt();

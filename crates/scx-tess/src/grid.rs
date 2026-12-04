@@ -141,7 +141,8 @@ pub(crate) struct Grid {
     /// The net's gap from the surface.
     delta: f64,
     /// The net every bound reads in place of the face's own, where its spans were merged
-    /// ([`coarse`]) or its near poles made poles ([`snap_poles`]); `delta` holds its move.
+    /// ([`coarse`]), its near poles made poles ([`snap_poles`]) or it is read past its cut
+    /// ([`unrolled`]); `delta` holds its move.
     read: Option<Box<NurbsSurface<3>>>,
     /// Bounds on how far the net read's first partials by `u` and `v` lie from the face's
     /// net's, in the scaled `uv`.
@@ -166,7 +167,41 @@ fn net_of(surface: &Surface, lo: Point2, hi: Point2) -> Option<(&NurbsSurface<3>
     }
 }
 
-/// The face's `uv` box: the hull of its pcurves' enclosures, inside the net's domain.
+/// How far past a net's domain, in parts of its length, a face's box is past it only by the
+/// rounding of its pcurves' enclosures.
+const ROUNDING: f64 = 1e-9;
+
+/// The most copies of a periodic net's domain a face's box may meet: a face runs at most once
+/// round, from anywhere in one copy.
+const MAX_COPIES: i32 = 3;
+
+/// `net` over the copies of its domain the box `[lo, hi]` meets along each period, and how far
+/// that is from it; `None` where the box is inside the domain, where the net is what it reads.
+fn unrolled(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<(NurbsSurface<3>, f64)> {
+    let mut out: Option<(NurbsSurface<3>, f64)> = None;
+    for (axis, lo, hi) in [(ParamAxis::U, lo.x, hi.x), (ParamAxis::V, lo.y, hi.y)] {
+        let Some(period) = net.period(axis) else {
+            continue;
+        };
+        let start = net.knot_vector(axis).domain().min();
+        let first = ((lo - start) / period + ROUNDING).floor();
+        let last = ((hi - start) / period - ROUNDING).ceil() - 1.0;
+        if !(first.abs() < 1e6 && last.abs() < 1e6) {
+            continue;
+        }
+        let (first, last) = (first as i32, (last as i32).max(first as i32));
+        if (first, last) == (0, 0) || last - first >= MAX_COPIES {
+            continue;
+        }
+        let (from, gap) = out.as_ref().map_or((net, 0.0), |(n, g)| (n, *g));
+        if let Some((n, g)) = from.repeated(axis, first..=last) {
+            out = Some((n, gap + g));
+        }
+    }
+    out
+}
+
+/// The face's `uv` box: the hull of its pcurves' enclosures.
 fn face_box(face: Face<'_>) -> Option<(Point2, Point2)> {
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -189,15 +224,17 @@ fn face_box(face: Face<'_>) -> Option<(Point2, Point2)> {
             }
         }
     }
-    let d = match face.surface() {
-        Surface::Nurbs(n) => n.domain(),
-        Surface::Procedural(p) => p.net().domain(),
-        _ => return None,
-    };
+    (lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite())
+        .then_some((lo, hi))
+}
+
+/// The box `[lo, hi]` inside the domain of `net`.
+fn within(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<(Point2, Point2)> {
+    let d = net.domain();
     let (dl, dh) = (d.min(), d.max());
     let lo = Point2::new(lo.x.max(dl.x), lo.y.max(dl.y));
     let hi = Point2::new(hi.x.min(dh.x), hi.y.min(dh.y));
-    (lo.x <= hi.x && lo.y <= hi.y && lo.x.is_finite() && hi.y.is_finite()).then_some((lo, hi))
+    (lo.x <= hi.x && lo.y <= hi.y).then_some((lo, hi))
 }
 
 /// The upper bound of an interval vector's length.
@@ -671,7 +708,22 @@ impl Grid {
     pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let surface = face.surface();
         let (lo, hi) = face_box(face)?;
-        let (net, delta) = net_of(surface, lo, hi)?;
+        // A net is read past its cut as the copies of it there.
+        let round = match surface {
+            Surface::Nurbs(n) => unrolled(n, lo, hi),
+            _ => None,
+        };
+        let domain = match (&round, surface) {
+            (Some((n, _)), _) => n,
+            (None, Surface::Nurbs(n)) => n,
+            (None, Surface::Procedural(p)) => p.net(),
+            _ => return None,
+        };
+        let (lo, hi) = within(domain, lo, hi)?;
+        let (net, delta) = match &round {
+            Some((n, gap)) => (n, *gap),
+            None => net_of(surface, lo, hi)?,
+        };
         let chord = spec.chord().mm();
         if 2.0 * delta >= 0.5 * chord {
             return None;
@@ -688,11 +740,14 @@ impl Grid {
                     Some(c.slopes),
                 )
             })
-            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, None))
+            .or_else(|| {
+                let slopes = round.as_ref().map(|_| [0.0; 2]);
+                Self::on(surface, spec, (lo, hi), net, delta, slopes)
+            })
     }
 
     /// [`Grid::of`] on `net`, within `delta` of the surface: the face's own, or one with its
-    /// spans merged, whose first partials are within `slopes` of it.
+    /// spans merged or its copies past its cut, whose first partials are within `slopes` of it.
     fn on(
         surface: &Surface,
         spec: &TessSpec,

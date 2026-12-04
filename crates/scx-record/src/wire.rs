@@ -22,8 +22,10 @@ use crate::tag::{SlotKind, Tag};
 /// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
 ///   read unchanged: version 2 only adds a tag, so the layout is the same.
 /// - 3: adds the blend face that stores its net (row PF729). The kind versions 1 and 2 wrote
-///   is still read, its net built again; this version writes only the new one.
-pub const FORMAT_VERSION: u16 = 3;
+///   is still read, its net built again; later ones write only the new one.
+/// - 4: adds the directions a NURBS surface repeats in (row PF717), a tag before its form.
+///   Earlier versions wrote none, so their closed nets read back without a period.
+pub const FORMAT_VERSION: u16 = 4;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.
