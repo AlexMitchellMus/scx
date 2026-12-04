@@ -26,6 +26,7 @@ use scx_make::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -166,6 +167,52 @@ fn a_run_before_a_corner_is_joined_and_the_corner_kept() {
     assert_eq!(f.walls[0], f.walls[1]);
     assert_ne!(f.walls[1], f.walls[2]);
     assert_near(measure(&b), square_tube(18.0), "L");
+}
+
+/// The pin's `a_path_s_collinear_lines_join_into_one_line` (#24492): lines 1 and 3 long in a
+/// row along z join into the one line 4 long, and the piece after them (here a quarter turn
+/// of radius 5, tangent to the line) keeps its own walls: the bent tube of 4 + 2.5π.
+#[test]
+fn two_lines_in_a_row_join_and_the_arc_after_them_is_kept() {
+    let pieces = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 1.0)),
+        line(p3(0.0, 0.0, 1.0), p3(0.0, 0.0, 4.0)),
+        Piece::Arc {
+            centre: p3(5.0, 0.0, 4.0),
+            axis: UnitVec3::Y,
+            start: p3(0.0, 0.0, 4.0),
+            angle: FRAC_PI_2,
+        },
+    ];
+    let at = plane(Point3::ORIGIN, Vec3::Z, Vec3::X);
+    let (b, f) = swept(&square(2.0), &at, &pieces, &PLAIN).unwrap();
+    assert_eq!(f.walls.len(), 3);
+    assert_eq!(f.walls[0], f.walls[1]);
+    assert_ne!(f.walls[1], f.walls[2]);
+    assert_eq!(b.faces().len(), 10);
+    assert_near(measure(&b), square_tube(4.0 + 2.5 * PI), "line then arc");
+}
+
+/// Where the pin joins and scx does not (the pin's `a_path_s_lines_that_are_not_one_line_stay_apart`,
+/// its last case): a joint 2e-6 off the line through the run's ends is within the pin's
+/// tolerance, so the pin joins the two lines, but their directions differ by more than scx's
+/// corner rule allows, so scx keeps the corner and mitres it. The tube still builds, its
+/// walls each the pieces' own, its volume the square's area times the path's length within
+/// the mitre's (the corner turns 2e-6).
+#[test]
+fn a_joint_off_the_line_is_a_corner_kept_and_mitred() {
+    let k = 2e-6;
+    let pieces = polyline(&[Point3::ORIGIN, p3(k, 0.0, 1.0), p3(0.0, 0.0, 3.0)]);
+    let at = plane(Point3::ORIGIN, Vec3::new(k, 0.0, 1.0), Vec3::X);
+    let (b, f) = swept(&square(2.0), &at, &pieces, &PLAIN).unwrap();
+    assert_ne!(f.walls[0], f.walls[1]);
+    let [v, _] = measure(&b);
+    let length = fmath::hypot(k, 1.0) + fmath::hypot(k, 2.0);
+    assert!(
+        (v - 4.0 * length).abs() <= 1e-9 * v,
+        "{v} vs {}",
+        4.0 * length
+    );
 }
 
 /// A line along x 10 long, a quarter turn of radius 5 about +z to head +y, then 6 along y,
