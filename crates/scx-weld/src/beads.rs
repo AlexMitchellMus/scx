@@ -3,7 +3,7 @@
 //! `LP3-A`: the pin's `beads_among`).
 //!
 //! [`beads`] lays a bead along every picked joint with one crown (a weld has one profile).
-//! A joint is an edge of one part ([`BeadJoint::Edge`], built as [`bead`] builds it) or two
+//! A joint is an edge of one part ([`BeadJoint::Edge`], built as [`bead`](crate::bead()) builds it) or two
 //! faces, of one part or two, along a curve where they meet ([`BeadJoint::Faces`]: a gusset
 //! on a plate against a tube is three joints, gusset and plate, gusset and tube, tube and
 //! plate). Each bead is a function of its own joint, its parts and the crown alone, so the
@@ -33,16 +33,16 @@ use scx_nurbs::Approach;
 use scx_planar::PlanarError;
 use std::borrow::Cow;
 
-use crate::bead::{Bead, Joint, NoItems, bead, bead_cut};
+use crate::bead::{Bead, Joint, NoItems, bead_cut};
 use crate::corner::{self, CornerEnd, CornerWhy, WallCut};
 use crate::error::{BeadError, JointFailure};
-use crate::run::BeadRun;
+use crate::run::{BeadEnd, BeadRun};
 use crate::section::{Crown, Legs};
 
 /// Where one bead of [`beads`] lies.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BeadJoint {
-    /// An edge of `parts[part]`, as [`bead`] takes it.
+    /// An edge of `parts[part]`, as [`bead`](crate::bead()) takes it.
     Edge {
         /// The part the edge is of.
         part: usize,
@@ -108,13 +108,13 @@ impl BeadJoint {
         &self,
         parts: &[&Brep],
         crown: Crown,
+        run: &BeadRun,
         cuts: &[WallCut],
         cx: &mut Cx<'_>,
     ) -> Result<Bead, BeadError> {
         match self {
             Self::Edge { part, joint } => match parts.get(*part) {
-                Some(body) if cuts.is_empty() => bead(body, *joint, crown, &BeadRun::whole(), cx),
-                Some(body) => bead_cut(body, *joint, crown, &BeadRun::whole(), cuts, cx),
+                Some(body) => bead_cut(body, *joint, crown, run, cuts, cx),
                 None => Err(BeadError::Defect(crate::error::BeadDefect::Frame)),
             },
             Self::Faces {
@@ -131,6 +131,7 @@ impl BeadJoint {
                     curve,
                     *interval,
                     crown,
+                    run,
                     cuts,
                     cx,
                 ),
@@ -403,17 +404,19 @@ impl core::fmt::Display for BeadsError {
 impl core::error::Error for BeadsError {}
 
 /// The welds along `joints` on `parts`: a joint that meets no other at a corner is a
-/// [`Weld::Alone`] of its bead, built as [`bead`] builds an edge's and by toes along its
+/// [`Weld::Alone`] of its bead, built as [`bead`](crate::bead()) builds an edge's and by toes along its
 /// curve between faces; joints linked through corners are one [`Weld::Corners`], their
 /// beads cut and wrapped as the corners need and joined (the module docs). All take
-/// `crown`. The welds come in order of each one's first joint; a joint's bead does not
+/// `crown`, and `run`'s spans and ends along each joint (the pin's `spans` and `ends`, one
+/// for every joint; as [`bead`](crate::bead()) takes them). The welds come in order of each one's first joint; a joint's bead does not
 /// depend on the order of the joints, only on the corners its ends meet.
 ///
 /// # Errors
 ///
 /// - [`BeadsError::NoJoints`], [`BeadsError::NoPart`], [`BeadsError::TwiceListed`].
 /// - [`BeadsError::Corner`] for a corner not built, with its cause, read from the joints'
-///   ends before any bead is built.
+///   ends before any bead is built: among them named spans ([`CornerWhy::Spans`]) and a
+///   tapered or rounded end there ([`CornerWhy::ShapedEnd`]).
 /// - [`BeadsError::Joints`] with every joint whose bead (or end at a corner) is refused,
 ///   sorted by joint.
 /// - [`BeadsError::CornerBuild`] where a corner's cut, wrap or join fails.
@@ -424,6 +427,7 @@ pub fn beads(
     parts: &[&Brep],
     joints: &[BeadJoint],
     crown: Crown,
+    run: &BeadRun,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
     if joints.is_empty() {
@@ -463,8 +467,21 @@ pub fn beads(
     let mut planned: Vec<(Point3, Vec<CornerEnd>, Vec<corner::Wrap>)> = Vec::new();
     for c in &corners {
         let mut ends = Vec::with_capacity(c.ends.len());
-        let mut why = None;
+        // the corner pieces join whole runs, square where they meet (the pin's `beads_among`
+        // and `corner_beads`)
+        let [first, last] = run.ends();
+        let shaped = |at_start| (if at_start { first } else { last }) != BeadEnd::Square;
+        let mut why = if run.named_spans() {
+            Some(CornerWhy::Spans)
+        } else if c.ends.iter().any(|&(_, at_start)| shaped(at_start)) {
+            Some(CornerWhy::ShapedEnd)
+        } else {
+            None
+        };
         for &(j, at_start) in &c.ends {
+            if why.is_some() {
+                break;
+            }
             let Some(joint) = joints.get(j) else { continue };
             let Some(legs) = joint.distances() else {
                 why = Some(CornerWhy::Legs);
@@ -518,7 +535,7 @@ pub fn beads(
             continue;
         }
         let mine = cuts.get(i).map_or(&[][..], Vec::as_slice);
-        match joint.bead(parts, crown, mine, cx) {
+        match joint.bead(parts, crown, run, mine, cx) {
             Ok(b) => made.push(Some(b)),
             Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
             Err(error) => {

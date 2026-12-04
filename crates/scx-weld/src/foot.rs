@@ -33,11 +33,12 @@
 
 use std::sync::Arc;
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide, UvSide};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, EntityKind, FaceId, FaceSide, UvSide};
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, SplinePcurve, spline_body};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
@@ -502,6 +503,7 @@ pub(crate) fn bead_between(
     curve: &Curve,
     interval: Extent1d,
     crown: Crown,
+    run: &BeadRun,
     cuts: &[WallCut],
     cx: &Cx<'_>,
 ) -> Result<Bead, BeadError> {
@@ -513,8 +515,11 @@ pub(crate) fn bead_between(
     let sagitta = legs_and_sagitta(l, crown, zone)?;
     let mut joint = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
     joint.cuts = cuts.to_vec();
-    let plan = joint.plan(&BeadRun::whole());
-    joint.check(sagitta, &plan, true, &mut budget, cx)?;
+    let plan = joint.plan(run);
+    joint.within.clone_from(&plan.within);
+    joint
+        .check(sagitta, &plan, true, &mut budget, cx)
+        .map_err(|e| joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx))?;
     cx.stop.check()?;
     joint.build(sagitta, &plan, &mut budget, cx)
 }
@@ -1392,6 +1397,9 @@ impl Joint<'_> {
             }
             near = Some(s);
         }
+        if bound && sagitta > 0.0 {
+            self.toe_normals_clear(legs, plan, budget, cx)?;
+        }
         if bound && sagitta.abs() >= least {
             let fit = if least > 0.0 { least.next_down() } else { 0.0 };
             return Err(BeadError::Refused(BeadRefusal::BeadCutsFace {
@@ -1424,6 +1432,128 @@ impl Joint<'_> {
                     leg: Length::from_mm(leg),
                     at,
                     room,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a convex arc where another face of the joint's part stands over the bead
+    /// beyond a toe (the pin's `toe_normals_clear`): what the supports' own surfaces do not
+    /// answer ([`Self::arc_unproved`]). Below the overhang bound the arc lies on the root's
+    /// side of each toe's normal in the station's plane, and on the bead's side of each
+    /// support's tangent there, so a face reaches it only across one of the toes' normals,
+    /// between the toe and where the two normals meet (no farther than the chord, and the
+    /// chord where they do not meet on the bead's side). At the check stations (sampled, as
+    /// the toes on their faces are; a station not made is skipped, the build refuses it)
+    /// each of those two segments is cast as a ray at the part ([`scx_bodyq::pick`]): the
+    /// first face it meets past the toe, farther than the resolution's zone and not the
+    /// support it starts on, must be the other support or lie beyond the segment. Nothing
+    /// is read on a straight joint between two planes (the planar bead's) or a joint between
+    /// two parts (as the pin's beads between two bodies).
+    fn toe_normals_clear(
+        &self,
+        legs: [f64; 2],
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        let [s1, s2] = &self.supports;
+        let planar = matches!(self.curve, Curve::Line(_))
+            && matches!(s1.surface, Surface::Plane(_))
+            && matches!(s2.surface, Surface::Plane(_));
+        if self.edge.is_none() || planar || !core::ptr::eq(s1.body, s2.body) {
+            return Ok(());
+        }
+        let body = s1.body;
+        let past = cx.doc.resolution().zone().mm();
+        let station = || BeadError::Defect(BeadDefect::Station);
+        let mut near: Option<Station> = None;
+        for t in self.check_stations(&plan.within) {
+            cx.stop.check()?;
+            let Ok(s) = self.try_station(t, legs, near.as_ref(), None, budget, cx)? else {
+                continue;
+            };
+            let [a, b] = s.feet;
+            let chord = (b - a).length();
+            let along = s.tangent.normalized().ok_or_else(station)?.as_vec();
+            // each toe's normal in the station's plane, towards the side the other toe is on
+            let mut normals = [along; 2];
+            for (((m, sup), (&uv, &foot)), other) in normals
+                .iter_mut()
+                .zip(&self.supports)
+                .zip(s.uv.iter().zip(&s.feet))
+                .zip([b, a])
+            {
+                let n = normal_at(sup.surface, uv).ok_or_else(station)?;
+                let mut unit = (n - along * n.dot(along))
+                    .normalized()
+                    .ok_or_else(station)?
+                    .as_vec();
+                if unit.dot(other - foot) < 0.0 {
+                    unit = -unit;
+                }
+                *m = unit;
+            }
+            let [m1, m2] = normals;
+            // where the two normals meet, a + s1 m1 = b + s2 m2: each segment's length
+            let (across, turn) = (b - a, m1.cross(m2).dot(along));
+            let reach = |product: Vec3| {
+                let to_meet = product.dot(along) / turn;
+                if to_meet.is_finite() && to_meet > 0.0 {
+                    to_meet.min(chord)
+                } else {
+                    chord
+                }
+            };
+            let segments = [
+                (a, m1, reach(across.cross(m2)), s1.face, s2.face),
+                (b, m2, reach(across.cross(m1)), s2.face, s1.face),
+            ];
+            near = Some(s);
+            for (toe, normal, length, own, other) in segments {
+                let hits = scx_bodyq::pick(
+                    body,
+                    toe,
+                    normal,
+                    EntityKind::Face,
+                    Length::ZERO,
+                    budget,
+                    cx.stop,
+                )
+                .map_err(|e| match e {
+                    BodyqError::Unsupported(cause) => {
+                        BeadError::Unsupported(BeadUnsupported::FaceBeyondToeUnread { cause })
+                    }
+                    BodyqError::Exhausted { limit } => BeadError::Exhausted(Exhausted { limit }),
+                    BodyqError::Cancelled => BeadError::Stopped,
+                    // the ray is made from a station's toe and its unit normal
+                    _ => station(),
+                })?;
+                let face_of = |h: &scx_bodyq::RayPicked| match h.entity {
+                    Entity::Face(f) => Some(f),
+                    _ => None,
+                };
+                let mut met = hits
+                    .iter()
+                    .filter(|h| h.depth > past && face_of(h).is_some_and(|f| f != own));
+                let Some(first) = met.next() else {
+                    continue;
+                };
+                // (an edge or a vertex is a hit of each face there, at one depth)
+                let at_support = face_of(first) == Some(other)
+                    || met
+                        .take_while(|h| h.depth <= first.depth + past)
+                        .any(|h| face_of(h) == Some(other));
+                if first.depth > length || at_support {
+                    continue;
+                }
+                let Some(face) = face_of(first) else {
+                    continue;
+                };
+                return Err(BeadError::Unsupported(BeadUnsupported::FaceBeyondToe {
+                    face,
+                    at: first.at,
                 }));
             }
         }

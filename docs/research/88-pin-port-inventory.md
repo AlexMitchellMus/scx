@@ -19335,3 +19335,49 @@ Left in `api_brep` for later slices: the pipe's bend check on a free-form path (
 **Cost.** `placement` does the same work as before (the loop moved into `least`); nothing else touches a corpus.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 3 as built (2026-12-04): spans and ends on several joints (PF590), the planar room on spans (PF592)
+
+**What changed (scx-weld).**
+- `beads` takes a `&BeadRun`: the pin's `spans` and `ends`, one for every joint, as `bead_body` and `beads_among` take them.
+  - An edge joint passes it to `bead`, which already took one.
+  - A faces joint now takes it too: `foot::bead_between` plans the run and maps a refusal through `ends_at_fit`, as `bead_along` does.
+- At a corner, the corner pieces join whole runs with square ends:
+  - named spans are refused as `CornerWhy::Spans`, as in the pin's `beads_among`;
+  - a tapered or rounded end there is refused as `CornerWhy::ShapedEnd`, as in the pin's `corner_beads`.
+- PF592 checked:
+  - On spans, a straight joint between planes is built by the toes, because the pin's `planar_and_foot` takes whole runs only. So a leg past its face is `ToeOffFace`, not `LegPastFace`.
+  - Its room (slice 1's `room`) is the whole run's closed-form room less the face's accuracy: 40 against 40 − 2.4e-6 on the test corner. A leg of that size builds.
+  - This is the pin's route; no change was needed.
+
+**Ledger.** `bead_body` and `beads_together` are now ported. The one body for all beads is, by design, a weld per corner group (ruling A).
+
+**Tests.** Removed: none. Added:
+- `tests/beads.rs`:
+  - `spans_and_ends_run_along_every_joint`: the tee's two joints on a middle half are the triangle along half the length. With tapered ends on two spans and a convex crown, each bead has the same bytes as `bead` makes alone with that run.
+  - `spans_or_shaped_ends_at_a_corner_are_refused`: Spans, Taper and Round.
+  - `faces_joints_take_spans`.
+- `tests/corners.rs`: `a_shaped_end_at_a_corner_is_refused` (the pin's test).
+- `tests/bead.rs`: `a_leg_past_its_face_on_spans_names_the_whole_runs_room` (PF592).
+
+**Cost.** Whole runs do the same work: `flat_bead_is_its_triangle` is 10.30M `instructions:u` and `convex_adds_and_concave_takes_the_segment` is 41.87M, as before. No corpus case reaches scx-weld.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+## blend-feet port slice 4 as built (2026-12-04): a face over a convex bead beyond its toe
+
+**What changed (scx-weld).** `foot::Joint::toe_normals_clear` ports the pin's `toe_normals_clear`. It applies to a convex crown along a curved joint of one part, the joints that pass the convex gate (`arc_unproved`).
+- At the check stations, each toe's normal in the station's plane is cast as a ray at the part, using `scx_bodyq::pick` with no aperture.
+- It runs from the toe to where the two normals meet, and no farther than the chord.
+- The first face met, past the resolution's zone and not the ray's own support, must be the other support or lie beyond that point. Otherwise the bead is refused as `BeadUnsupported::FaceBeyondToe { face, at }`, the pin's `WeldGap::FaceBeyondToe`.
+- If the ray query does not answer a face, the bead is refused as `BeadUnsupported::FaceBeyondToeUnread`, carrying the query's cause.
+- Nothing is read on a straight joint between planes, the planar bead's case, or on a joint between two parts, as in the pin.
+- The check runs after the toes and the arc gate and before the sagitta's fit, the pin's order.
+- The pin's "past" is eight times the body's tolerance, the smallest size it builds. Here it is the resolution's zone, scx's smallest size (`BeadRefusal::BelowResolution`).
+- scx-weld now depends on scx-bodyq, which is below it in the layers.
+
+**Tests.** `tests/bead.rs`: `a_convex_bead_under_a_face_beyond_its_toe_is_refused`, the pin's test scaled to the radius-10 rod. A hook stands on the plate 8 beyond the rod, and its lip reaches back over the plate's toe 2.2 up. The convex bead of sagitta 1 is refused, naming a face that is not a support; the flat bead builds. `foot_circle` is split out of `on_plate`. Removed: none.
+
+**Cost.** A convex curved bead casts two rays per check station. `rod_bead_is_the_section_turned_about_the_axis` goes from 2877.5M to 2879.1M `instructions:u` (+0.06%, pinned to one core). Flat and planar beads read nothing new.
+
+**Sampled.** At the check stations, as the pin reads it and as the toes on their faces are read. No new Owed kind: the stations are the joint's existing `FootNet` sampling. **Solidcore bugs.** None.
