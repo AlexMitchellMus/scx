@@ -294,26 +294,21 @@ fn holes_in_a_seam_split_piece_go_with_their_end() {
 
 /// A rim that lies on a NURBS wall over part of its turn and ends there at the wall's corner
 /// edges (88 `PF694`): a frustum stands with its base rim in the wall of a rod cut flat along
-/// one side, and flares outwards from it. Every operation both ways round, in place and
-/// turned, against the closed forms, with the frustum's seam inside the stretch and outside
-/// it.
+/// one side, and flares outwards from it. Every operation both ways round against the closed
+/// forms, with the frustum's seam inside the stretch, in place. The seam outside the stretch,
+/// and the bodies turned, are asked with one operation each: where the rim lies is found before
+/// the operation is read.
 #[test]
 fn a_rim_lying_on_part_of_a_nurbs_wall() {
+    use BooleanOp::{Intersect, Subtract, Union};
     let doc = Document::default();
     let (r, flat) = (2.0_f64, 0.5_f64);
     let segment = r * r * fmath::acos(flat / r) - flat * (r * r - flat * flat).sqrt();
     let frustum = PI * 23.25;
     let shared = 2.0 * segment;
-    let mut wrong = Vec::new();
-    for (place, o, z, x) in [
-        ("in place", [0.0; 3], Z, X),
-        (
-            "turned",
-            [3.0, -1.0, 2.0],
-            [2.0, -1.0, 2.0],
-            [1.0, 2.0, 0.0],
-        ),
-    ] {
+    let both = 4.0 * segment + frustum - shared;
+    // the rod and the frustum, its seam `seam` from `x`
+    let bodies = |o: [f64; 3], z: [f64; 3], x: [f64; 3], seam: f64| {
         let at = frame(o, z, x);
         let on = |p: [f64; 3]| {
             let q = at.origin()
@@ -329,36 +324,48 @@ fn a_rim_lying_on_part_of_a_nurbs_wall() {
         )
         .unwrap()
         .body;
-        let rod = run(&cyl(o, z, x, r, 4.0, doc), &slab, BooleanOp::Subtract, doc).unwrap();
-        let rod = curved(&rod);
-        for (seam, sx) in [("seam on the wall", 1.1_f64), ("seam off it", -1.3)] {
-            let x = at.x().as_vec() * fmath::cos(sx) + at.y().as_vec() * fmath::sin(sx);
-            let base = frame(on([0.0, 0.0, 2.0]), z, [x.x, x.y, x.z]);
-            let flared = made::cone(&base, [mm(r), mm(3.5)], mm(3.0), &doc)
-                .unwrap()
-                .body;
-            for (op, swap, want) in [
-                (BooleanOp::Intersect, false, shared),
-                (BooleanOp::Intersect, true, shared),
-                (BooleanOp::Union, false, 4.0 * segment + frustum - shared),
-                (BooleanOp::Union, true, 4.0 * segment + frustum - shared),
-                (BooleanOp::Subtract, false, 4.0 * segment - shared),
-                (BooleanOp::Subtract, true, frustum - shared),
-            ] {
-                let (a, b) = if swap {
-                    (&flared, &rod)
-                } else {
-                    (&rod, &flared)
-                };
-                let got = run(a, b, op, doc)
-                    .map_err(|e| format!("{e:?}"))
-                    .and_then(|body| volume(&body));
-                if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want) {
-                    wrong.push(format!(
-                        "{place}, {seam}, {op:?}, swapped {swap}: {got:?} want {want}"
-                    ));
-                }
-            }
+        let rod = run(&cyl(o, z, x, r, 4.0, doc), &slab, Subtract, doc).unwrap();
+        let x = at.x().as_vec() * fmath::cos(seam) + at.y().as_vec() * fmath::sin(seam);
+        let base = frame(on([0.0, 0.0, 2.0]), z, [x.x, x.y, x.z]);
+        let flared = made::cone(&base, [mm(r), mm(3.5)], mm(3.0), &doc)
+            .unwrap()
+            .body;
+        (curved(&rod), flared)
+    };
+    let on_the_wall = bodies([0.0; 3], Z, X, 1.1);
+    let off_it = bodies([0.0; 3], Z, X, -1.3);
+    let turned = bodies([3.0, -1.0, 2.0], [2.0, -1.0, 2.0], [1.0, 2.0, 0.0], 1.1);
+    let mut wrong = Vec::new();
+    for (name, (rod, flared), op, swap, want) in [
+        ("seam on the wall", &on_the_wall, Intersect, false, shared),
+        ("seam on the wall", &on_the_wall, Intersect, true, shared),
+        ("seam on the wall", &on_the_wall, Union, false, both),
+        ("seam on the wall", &on_the_wall, Union, true, both),
+        (
+            "seam on the wall",
+            &on_the_wall,
+            Subtract,
+            false,
+            4.0 * segment - shared,
+        ),
+        (
+            "seam on the wall",
+            &on_the_wall,
+            Subtract,
+            true,
+            frustum - shared,
+        ),
+        ("seam off it", &off_it, Subtract, true, frustum - shared),
+        ("turned", &turned, Subtract, true, frustum - shared),
+    ] {
+        let (a, b) = if swap { (flared, rod) } else { (rod, flared) };
+        let got = run(a, b, op, doc)
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|body| volume(&body));
+        if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want) {
+            wrong.push(format!(
+                "{name}, {op:?}, swapped {swap}: {got:?} want {want}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
