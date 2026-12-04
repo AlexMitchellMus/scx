@@ -1376,7 +1376,11 @@ impl<'a> Engine<'a, '_> {
             // hulled over each patch the cell meets, times the cell's area.
             // Along `t` when `u` is on the line, or when `v` is and its range over the cell
             // comes more from the curve's `v` moving along `t` than from `s`: splitting `s`
-            // alone never takes a cell clear of a line the trim itself crosses.
+            // alone never takes a cell clear of a line the trim itself crosses. A cell over a
+            // `u` line goes along `s` instead where its range comes more from `s` than from
+            // `t` (below): each patch read over its own part (`Patch::clip`) is bounded, but
+            // over the whole span of `s` it can be wide (a rational surface's weight over it),
+            // and splitting `t` never narrows that.
             let dv = vb - va;
             let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo);
             let from_s = (s1 - s0) * dv.mag();
@@ -1393,14 +1397,39 @@ impl<'a> Engine<'a, '_> {
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::<SMALL>::in_t(&cu, 1), Ser::in_t(&cv, 1));
             let vv = Self::span_v(ends, &vt, &Ser::var_s(Ivl::new(s0, s1), 1));
+            // `s` held at its middle, read only where it decides the split
+            let rational = patch::net_of(surface).is_some_and(|n| n.weights().is_some());
+            let by_s = rational && on_u && cuts.is_empty() && s0 < s1;
+            let vm = Self::span_v(ends, &vt, &Ser::var_s(Ivl::from(s0 + (s1 - s0) / 2.0), 1));
             let mut range: Option<Ivl> = None;
+            // the widest patch's range, and its range with `s` held
+            let mut widest: Option<(f64, f64)> = None;
             for q in &near {
-                let Some((ut, vv)) = q.clip(&ut, &vv) else {
+                let Some((uq, vq)) = q.clip(&ut, &vv) else {
                     continue;
                 };
-                let phi = eval(fc, &ut, &vv, q.near())?;
+                let phi = eval(fc, &uq, &vq, q.near())?;
                 let r = Self::integrand(&phi, z0, false).at(0, 0);
                 range = Some(range.map_or(r, |x| x.hull(r)));
+                let w = r.hi - r.lo;
+                if by_s
+                    && widest.is_none_or(|(x, _)| w > x)
+                    && let Some((uq, vq)) = q.clip(&ut, &vm)
+                {
+                    let phi = eval(fc, &uq, &vq, q.near())?;
+                    let h = Self::integrand(&phi, z0, false).at(0, 0);
+                    widest = Some((w, h.hi - h.lo));
+                }
+            }
+            // Along `s` where one patch of a rational net makes most of the width and most of
+            // its own comes from `s`; where the patches' ranges differ (a jump across the
+            // line) only `t` narrows the hull, and a polynomial patch's range over `s` is no
+            // wider than its net.
+            if let (Some(r), Some((w, h))) = (range, widest)
+                && 2.0 * w > r.hi - r.lo
+                && 2.0 * h < w
+            {
+                cell.split_t = false;
             }
             let area = (Ivl::from(t1) - Ivl::from(t0)) * (Ivl::from(s1) - Ivl::from(s0));
             let value = range.unwrap_or(Ivl::whole()) * area * Ivl::from(p.sign * w);
