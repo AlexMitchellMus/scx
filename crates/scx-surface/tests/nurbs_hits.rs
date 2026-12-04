@@ -38,7 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
+    Cone, Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
 };
 
 const TOL: f64 = 1e-6;
@@ -494,6 +494,37 @@ fn a_line_touching_a_pole_is_no_crossing() {
             assert_eq!(got[0].2, Contact::Tangent, "{got:?}");
         }
         Err(e) => assert!(matches!(e, SurfaceError::Undecided { .. }), "{e:?}"),
+    }
+}
+
+/// The exact cone's apex is a side of its net that is one point. A line out of the apex,
+/// square to the axis, meets the cone there only: the curve is near the sheet only about the
+/// apex, and that stretch holds the line's end, so it is one crossing at that end (the
+/// pin's answer on the NURB, `Surface::base_global_line_intersect_from`).
+#[test]
+fn a_line_out_of_a_cones_apex_square_to_its_axis_crosses_at_its_end() {
+    for (c, lean) in [
+        (Point3::new(0.0, 0.0, 0.0), 0.25),
+        (Point3::new(0.3, -0.2, 0.1), 0.6),
+    ] {
+        let f = Frame::new(c, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let cone = Cone::new(f, Length::from_mm(0.0), lean, Sense::Forward).unwrap();
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+        let s = Surface::from(Surface::from(cone).to_nurbs(&se).unwrap());
+        let o = [c.x, c.y, c.z];
+        for d in [[1.0, 0.4, 0.0], [-0.3, 1.0, 0.0]] {
+            for (ce, end) in [
+                (Extent1d::new(-3.0, 0.0).unwrap(), 0.0),
+                (Extent1d::new(0.0, 2.0).unwrap(), 0.0),
+            ] {
+                let got = points(&hits(&line(o, d), &ce, &s, &se).unwrap());
+                assert_eq!(got.len(), 1, "{lean} {d:?} {ce:?}: {got:?}");
+                let (t, p, contact) = got[0];
+                assert_eq!(contact, Contact::Crossing, "{lean} {d:?} {ce:?}");
+                assert!((t - end).abs() <= TOL, "{lean} {d:?} {ce:?}: {t}");
+                assert!((p - c).length() <= TOL, "{p:?}");
+            }
+        }
     }
 }
 

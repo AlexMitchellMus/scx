@@ -2352,7 +2352,10 @@ fn pairs(
                     film = ga + gb;
                     f
                 } else {
-                    let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
+                    // Each window is cut to what the intersector reads: a procedural face
+                    // read through its net is cut to the net's knots (`read_as` holds the
+                    // strip past them in the gap).
+                    let (wa, wb) = (one_period(&ta.0, ua), one_period(&tb.0, ub));
                     let seams = [seams(face_a, wa), seams(face_b, wb)];
                     let within = res.approx();
                     let (na, nb) = (&*ta.0, &*tb.0);
