@@ -69,6 +69,21 @@ const SMOOTH_CUT: f64 = 1e-4;
 /// net's own size, a net moved that far off and back.
 const STATED_CLOSURE: f64 = 1e-8;
 
+/// The copies of a periodic net as one net ([`NurbsSurface::repeated`]), and bounds at every
+/// parameter, with the weights in them, on how far it is from the net it was made of, each side
+/// of a knot by itself. All are zero where the net's end rows are equal to the bit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repeated {
+    /// The net, with no period along the axis.
+    pub surface: NurbsSurface<3>,
+    /// On the distance between the points.
+    pub gap: f64,
+    /// On the distance between the first partials by `u` and by `v`.
+    pub slopes: [f64; 2],
+    /// On the distance between the mixed partials.
+    pub twist: f64,
+}
+
 /// An order of smoothness, lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Order {
@@ -465,20 +480,28 @@ impl NurbsSurface<3> {
     }
 
     /// The surface over its domain's copies `copies.start() ..= copies.end()` along `axis`, the
-    /// domain itself being copy 0, as one net with no period there, and a bound on how far it is
+    /// domain itself being copy 0, as one net with no period there, and bounds on how far it is
     /// from this surface: what a caller that reads the knot spans of a box past the cut reads.
     /// `None` where `axis` has no period or the range is empty.
     ///
     /// Each copy's first row is left out for the last row of the one before, the same curve to
-    /// within the bound (the largest distance between their points: the weights are equal), so
-    /// each cut is a knot of multiplicity equal to the degree. The partials by `axis` near a cut
-    /// differ by the degree over the span times that.
+    /// within the gap, so each cut is a knot of multiplicity equal to the degree.
+    ///
+    /// **The bounds.** A copy differs in its first row only, whose points move by `g_j`, at most
+    /// `gap` long, and whose weights stay. So the two surfaces are apart by `A / W`, `A = N_0(t)
+    /// sum w_j B_j g_j` and `W` the weight, which is a convex combination: at most `gap`. With
+    /// `t` along `axis`, `N_0` is zero past the first span and falls there at most at `k`, the
+    /// degree over the span. A derivative across is the degree times differences of neighbours
+    /// over their knots' distance: `l` is the largest such factor. With `r` the largest weight
+    /// over the least and `q = r - 1`, over `W`: `A_t` is at most `k r gap`, `A_s` `2 l r gap`,
+    /// `A_ts` `2 k l r gap`, `W_t` `k q`, `W_s` `l q` and `W_ts` `2 k l q`. The quotient rule
+    /// gives `k (r + q) gap` along, `l (2 r + q) gap` across, and the mixed one.
     #[must_use]
     pub fn repeated(
         &self,
         axis: ParamAxis,
         copies: core::ops::RangeInclusive<i32>,
-    ) -> Option<(Self, f64)> {
+    ) -> Option<Repeated> {
         let period = self.period(axis)?;
         let (from, to) = (*copies.start(), *copies.end());
         if from > to {
@@ -520,7 +543,57 @@ impl NurbsSurface<3> {
         } else {
             self.ends_apart(axis)
         };
-        Some((s, gap * f64::from(to - from)))
+        let (slopes, twist) = if gap > 0.0 {
+            self.row_moves(axis, gap)
+        } else {
+            ([0.0; 2], 0.0)
+        };
+        Some(Repeated {
+            surface: s,
+            gap,
+            slopes,
+            twist,
+        })
+    }
+
+    /// The bounds on the first partials and the mixed one of [`NurbsSurface::repeated`], the
+    /// first row across `axis` having moved by at most `gap`.
+    fn row_moves(&self, axis: ParamAxis, gap: f64) -> ([f64; 2], f64) {
+        // The largest factor of a difference of neighbours among the first `n`.
+        let rate = |axis: ParamAxis, n: usize| {
+            let kv = self.knot_vector(axis);
+            let p = kv.degree();
+            let widths = kv.knots().iter().skip(1).zip(kv.knots().iter().skip(p + 1));
+            let least = widths
+                .take(n)
+                .map(|(a, b)| b - a)
+                .filter(|w| *w > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            p as f64 / least
+        };
+        let net = self.points();
+        let across = other(axis);
+        let k = rate(axis, 1);
+        let l = match across {
+            ParamAxis::U => rate(across, net.nrows() - 1),
+            ParamAxis::V => rate(across, net.ncols() - 1),
+        };
+        let r = self.weights().map_or(1.0, |w| {
+            let (lo, hi) = w
+                .points()
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(a, b), x| (a.min(*x), b.max(*x)));
+            hi / lo
+        });
+        let q = r - 1.0;
+        let up = gap * (1.0 + 32.0 * f64::EPSILON);
+        let (along, over) = (k * (r + q) * up, l * (2.0 * r + q) * up);
+        let twist = k * l * (2.0 * r + 3.0 * r * q + 2.0 * q + 2.0 * q * q) * up;
+        let slopes = match axis {
+            ParamAxis::U => [along, over],
+            ParamAxis::V => [over, along],
+        };
+        (slopes, twist)
     }
 
     /// The largest distance between the points of the first and last rows across `axis`.

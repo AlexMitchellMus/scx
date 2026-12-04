@@ -13133,7 +13133,7 @@ Builder PF717, branch `pf717`, on PF719. The dome of the thicken tests is one cl
 - *The period stays with the net.* An affine image, a reversed net, an exchange of the directions and the record keep it. A periodic direction is never extended.
 - *Record version 4.* A net with a period has one more tag before its form (`periodic_u`, `periodic_v`, `periodic_uv`). A net without one is written as before. Versions 1 to 3 read as before. The reader shows that the ends meet, to 1e-8 of the net's size, and refuses a record that states a period it does not have (`NotClosed`). Blend nets (PF729) go through the same record of a net, so they read back to the bit too. The content hash and comparison see the period.
 - *A jet past the cut* has its derivatives. It had only its point.
-- *A mesh past the cut.* `NurbsSurface::repeated` gives the net over the range the face runs, and the grid is built on that.
+- *A mesh past the cut.* `NurbsSurface::repeated` gives the net over the range the face runs, and the grid is built on that. Where the net's end rows are apart (up to 1e-8 of its size), the copies' partials differ from the net's by the degree over the span times that. `repeated` states the bounds, and an angle bound is charged with them; beside a pole it is the mixed partial's that counts (PF717b).
 - *A box ends at the cut.* A loop's box rounded outward past the cut made every enclosure there take the whole period. `ParamDomain::up_to_cut` takes the rounding off, for nets only.
 - *The cut drops to its exact line.* An edge at the cut, on a net with a period, is the iso line on both sides.
 - *A net with its period has poles.* Where a side across the period is one point, a collapsed edge there gets its segment along that side, as a sphere's pole does, in `u` or in `v`. Before, the writer put a point there and the STEP reader's own segments came from its fitted seams. With the seam exact, a spheroid read back as a net had a loop with no turn at its poles and was refused (`LoopOrientation`). A loop that then lies wholly on another copy of the net is written on the net's own knots.
@@ -13297,6 +13297,55 @@ So the pin builds each tie, and the ties are parity gaps: the shelf, the six pin
 
 **Sampled.** One row, the new one: `MitreNet`, as every mitre of two net rounds. Solidcore bugs: none.
 
+## PF87 as built, part 2: #25032 and the other shells (2026-12-04)
+
+**#25032, a shell open at a face that runs smoothly into a wall.** The capsule open at its dome (124π) and the slot open at its round end built on main already. Three kinds of body did not, or differed from the pin.
+
+- *A round whose crest is on a flat open face* (a box with a rounded top edge, open at its top). The round's offset never reaches the plane. `scx-offset` `bridge.rs` (new) shells the body with that face closed, then cuts the opening through from the cavity's ceiling, so the wall ends in a flat face under the edge, as the pin ends it. It runs only after today's path refuses with `Unsupported`, inward and with `Join::Extend`, and only where the stored cylinder, sphere or torus lies wholly behind the plane and touches it (`crests`). The offset is then the wall's thickness or more from the plane everywhere. If a step refuses, the first refusal stands.
+- *A dome in several faces.* `one_dome` merges open faces that meet on one stored sphere before shelling, so a split does not move the rim: 124π at 1 mm and 662π/3 at 2 mm. The pin gives 106π (`bug:capsule-shell-bridges-split-dome`). Equal spheres stored apart are not merged.
+- *A round whose torus keeps its blend's frame* (the capsule's rounded bottom). `scx-local` `replace.rs` `seam_start` keeps a seam where it stood on the old surface when the new one has its axis and zero angle. It used to go to the new surface's period start, and left the seam beyond the rim behind. A tie between two hits of an edge and a surface is now broken by the edges' middles too, when the corners lie evenly about the point.
+
+| case | pin's volume | scx, relative error | pin's op, 1e9 | scx's op, 1e9 |
+|---|---|---|---|---|
+| capsule open at its dome, 1 mm | 124π | 2e-16 | 9.887 | 0.005 |
+| slot open at its round end | 895.240038 | 3e-16 | 6.447 | 0.033 |
+| box with a rounded top edge, open at its top | 707.553093 | 5e-16 | 3.787 | 0.024 |
+| capsule open at its dome and its rounded bottom | 341.817324 | 7e-16 | 12.935 | 0.022 |
+
+User instructions of the shell alone, one pinned core, least of 3 or more, release. scx's numbers are the mean over the sizes and seams its case runs.
+
+**Refused cases.** A body that offers a bridge and is refused all the same pays for the closed shell it tries: 1.0M to 1.3M instructions more on the three made for it (docs/13). One whose split dome is joined first pays 0.7M more or 1.2M less. Every other refusal is untouched: the bridge asks the open faces' neighbours and stops.
+
+**The other pin shells** are in `pf87_shells.rs`. #24980's boss passes as it is: nothing to build. The others are refused, and each test is ignored under its row with the pin's numbers:
+
+| row | pin PR | what is missing |
+|---|---|---|
+| PF770 | #24797 | With the hole 45 from the side, the chamfer of its rim, before any shell: `Trace Folds`. With it 40 from the side the chamfer builds (779956.5119, the pin's to 7e-12; PF543 had refused it for a time, `RailOff`), and the shell is refused where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
+| PF771 | #25032 | A dome split by a plane down to its base is refused in three of the four shells tried at each seam (and is 124π in the fourth), and so is a dome in two true half spheres. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
+| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines) |
+| PF773 | #24407 | The normal of a NURBS patch at a side that closes to a pole. Shared by the ball's octant, the cylinder's NURBS dome and the tight corners. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` and `scx-offset` `surface.rs` |
+| PF774 | #25120 | The cavity's cut leaves a cylinder and a torus unresolved (size 5.3e-6) near the notch's corner. The pin puts the torus's chart elsewhere first (`torus_chart_in_use`) |
+
+None of the refusals is a wrong answer.
+
+**Open.** Where the open plane cuts the round just below its crest (z 9.1 to 9.999 of 10), the answer is the body less every point nearer than the wall to what stays, as on main, and its rim is round. At the crest it is the pin's flat end. So the answer jumps there.
+
+**Cost of the suites.** User instructions in 1e9, part 1's tip against this, over the tests both have.
+
+| crate | programs | before | after | change |
+|---|---|---|---|---|
+| scx-offset | 40 | 5217.2 | 5217.3 | +0.00% |
+| scx-local | 19 | 1401.7 | 1400.5 | -0.09% |
+| scx-blend | 79 | 3983.1 | 3967.7 | -0.39% |
+| scx-make | 67 | 1557.1 | 1556.1 | -0.06% |
+| scx-repair, scx-stitch, scx-taper, scx-paths | 26 | 868.5 | 868.0 | -0.05% |
+| scx-deform, scx-fabrication, scx-plastic, scx-prismatic | 15 | 136.0 | 136.0 | -0.02% |
+
+The programs that read higher at first were counted again, six times a side, and the table has their least. Two stayed above +0.3%: `offset_shell`, +0.60% (34M, the bridges its refusals try), and `draft_roof`, +0.8% (0.4M). Those that read lower were not counted again.
+
+**Checks.** The shared full run over the merged tip (lint, the tests of the changed crates and of their users, the difftests) and `pin-ledger --check`.
+
+Sampled: none added. Solidcore bugs: `bug:capsule-shell-bridges-split-dome`, already catalogued; its scx line is updated.
 ## PF892 as built (12-04), with PF766 and PF891
 
 Three changes to the trace and the net of a round, each its own commit. `4143-fillet-notch-rim-on-bspline-ramp#3`, which the pin builds and scx refused, is built.
