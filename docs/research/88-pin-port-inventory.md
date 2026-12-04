@@ -17479,6 +17479,8 @@ Equal rounds are unchanged: their axes meet, and their ellipse is kept. An asked
 
 **Tests** (`tests/unequal_turn.rs`): `the_closed_form_is_the_pins`; `unequal_rounds_turning_at_a_sharp_edge_are_mitred` (full check); `the_mitre_is_the_same_asked_either_way_mirrored_and_placed_anyhow` (both orders, both corners, four placements, turned at the march's 1e-7); `the_volume_is_continuous_through_equal_radii`; `unequal_rounds_beside_a_reflex_angle_are_mitred` (full check); `rounds_near_the_faces_size_are_the_pins`; `a_mitre_that_does_not_fit_is_refused`. These were removed on purpose, because the pin mitres these cases and scx no longer fills them: `turn_setback::unequal_rounds_turning_at_a_sharp_edge_are_filled` (it proved the fill of an unequal turn) and `mixed_setback::unequal_rounds_beside_a_reflex_angle_end_on_the_face` (the same at the step, now in `unequal_turn`). `corner::every_corner_gets_a_route` now expects the mitre for every turn.
 
+**A refusal whose cause moves.** `basin_walls::unlike_blends_at_an_uneven_corner_are_refused` (PF837): rounds of 4 and 3 on two rim edges of the lofted basin. These were refused `UnequalSizes` before a plane was looked for; now they are refused `NotPlanar`, because the walls are NURBS and not proved planes along the corner. It stays a refusal, on main and here. Whether the pin mitres this turn on NURBS walls is not measured; that is open.
+
 **Corpus.** No row moves. With bless set, the fillets, blend replay, cadir replay, defeature replay and step replay count files came back unchanged, and offset replay and slice7 pass.
 
 **Cost.** User instructions of one blend call, release, one P-core. Main is 96fe82f09; on main the built cases were the setback fill.
