@@ -201,6 +201,7 @@ tags! {
         FootRamp = 62, "foot_ramp";
         RailMeetings = 100, "rail_meetings";
         RailEnd = 101, "rail_end";
+        MovedRound = 103, "moved_round";
     }
 }
 
@@ -402,6 +403,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::FootRamp => OwedKind::FootRamp,
                 Owed::RailMeetings => OwedKind::RailMeetings,
                 Owed::RailEnd => OwedKind::RailEnd,
+                Owed::MovedRound => OwedKind::MovedRound,
             });
         }
     }
@@ -663,6 +665,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::FootRamp => Owed::FootRamp,
                 OwedKind::RailMeetings => Owed::RailMeetings,
                 OwedKind::RailEnd => Owed::RailEnd,
+                OwedKind::MovedRound => Owed::MovedRound,
             },
         },
     };
