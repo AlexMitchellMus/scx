@@ -13,19 +13,24 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
+
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId};
 use scx_check::{Contacts, Scope, Undecided};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::fmath;
-use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -147,6 +152,23 @@ fn faces_at(b: &Brep, p: Point3, near: f64) -> Vec<(FaceId, usize)> {
         .collect()
 }
 
+/// What the body's warnings say it owes, and where for a vertex.
+fn owed(b: &Brep) -> Vec<(Owed, Option<Point3>)> {
+    sampled_warnings(b)
+        .into_iter()
+        .map(|w| {
+            let WarningKind::Sampled { owed } = w.kind else {
+                panic!("{w:?}");
+            };
+            let at = match w.entity {
+                Entity::Vertex(v) => b.vertex(v).map(scx_brep::Vertex::point),
+                _ => None,
+            };
+            (owed, at)
+        })
+        .collect()
+}
+
 /// No face has a vertex on two of its loops.
 fn loops_apart(b: &Brep) -> bool {
     b.faces().all(|f| {
@@ -180,6 +202,8 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
                     assert_eq!(at.len(), 3, "{case}: {at:?}");
                     assert!(at.iter().all(|f| f.1 == 1), "{case}: {at:?}");
                     assert!(loops_apart(&b), "{case}");
+                    // the touch is proved the only one
+                    assert_eq!(owed(&b), [], "{case}");
                     let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
                     assert!(report.list.is_empty(), "{case}: {report:?}");
                     // the checker's intersector does not resolve the two rounds' tangent
@@ -199,6 +223,121 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
             }
         }
     }
+}
+
+/// A plate's 40 x 40 pocket with a boss whose side towards the wall at x = 20 is an arc of
+/// radius 500, its crest at x = 18 and its ends at y = `-half` and `half`. The wall's foot and
+/// the arc's are each rounded 1, so the two rails touch at (19, 0, 3) and lie within a
+/// vertex's reach of each other for too long a stretch to prove it the only place. What the
+/// finished body owes, and how many warnings the report has.
+fn flat_touch(half: f64) -> (Vec<(Owed, Option<Point3>)>, usize) {
+    let (r, big) = (1.0, 500.0_f64);
+    let plate = boxed([-45.0, -45.0, 0.0], [90.0, 90.0, 8.0]);
+    let pocket = boxed([-20.0, -20.0, 3.0], [40.0, 40.0, 8.0]);
+    let x = 18.0 - big + (big * big - half * half).sqrt();
+    let c = [(x, -half), (x, half), (5.0, half), (5.0, -half)].map(|(x, y)| Point2::new(x, y));
+    let side = Segment::Arc {
+        centre: Point2::new(18.0 - big, 0.0),
+        start: c[0],
+        end: c[1],
+        sense: Sense::Forward,
+    };
+    let segs = vec![
+        side,
+        Segment::line(c[1], c[2]),
+        Segment::line(c[2], c[3]),
+        Segment::line(c[3], c[0]),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(2.0), mm(8.0));
+    let boss = made::extrude(&region, &Frame::WORLD, span, &doc)
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| {
+        let p = boolean(&plate, &pocket, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        boolean(&p, &boss, BooleanOp::Union, cx).unwrap().body
+    });
+    let floor = |p: Point3| (p.z - 3.0).abs() < 1e-9;
+    let edges = edges_where(&body, |p| {
+        floor(p) && ((p.x - 20.0).abs() < 1e-9 || (p.x - 18.0).abs() < 0.4)
+    });
+    assert_eq!(edges.len(), 2);
+    let asks: Vec<BlendAsk> = edges
+        .into_iter()
+        .map(|e| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    let done = with_cx(|cx| blend_with(&body, &asks, &BlendOptions::default(), cx))
+        .unwrap()
+        .done;
+    (owed(&done.body), done.report.warnings.len())
+}
+
+#[test]
+fn a_touch_too_flat_to_prove_is_owed_by_the_finished_body() {
+    let (owed, warnings) = flat_touch(18.0);
+    let [(Owed::RailMeetings, Some(p))] = owed[..] else {
+        panic!("{owed:?}");
+    };
+    assert!((p - Point3::new(19.0, 0.0, 3.0)).length() <= 1e-4, "{p:?}");
+    assert_eq!(warnings, 1);
+}
+
+/// The rails' nearest samples are away from the touch here, so the search misses it (as it did
+/// before row `PF853`; a pair's one search is row `PF785`'s). The rails stay whole, and the
+/// finished body owes their meetings at the first vertex of each, which is in the result.
+#[test]
+fn a_touch_the_search_misses_is_owed_by_the_finished_body() {
+    let (owed, warnings) = flat_touch(10.0);
+    assert_eq!(owed.len(), 2, "{owed:?}");
+    for (o, p) in &owed {
+        let p = p.unwrap();
+        assert_eq!(*o, Owed::RailMeetings);
+        assert!(
+            (p.z - 3.0).abs() < 1e-9 && (p.x - 19.0).abs() < 0.2,
+            "{p:?}"
+        );
+    }
+    assert_eq!(warnings, 2);
+}
+
+/// A blend that replaces a vertex passes on what it owed, so a mixed corner's second pass
+/// keeps what its first one recorded there (row `PF853`).
+#[test]
+fn a_vertex_a_blend_replaces_passes_on_what_it_owes() {
+    let mut d = boxed([0.0; 3], [10.0; 3]).edit();
+    let corner = Point3::new(0.0, 0.0, 10.0);
+    let v = d
+        .vertices()
+        .find(|v| (v.point() - corner).length() < 1e-9)
+        .map(scx_brep::Vertex::id)
+        .unwrap();
+    d.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(mm(2e-6)).unwrap(),
+        basis: Basis::Sampled {
+            owed: Owed::RailMeetings,
+        },
+    }));
+    let body = d.finish(&Document::default()).unwrap().0;
+    let edges = edges_where(&body, |p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9);
+    let round = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let out = with_cx(|cx| blend_with(&body, &[round], &BlendOptions::default(), cx)).unwrap();
+    assert!(out.done.body.vertex(v).is_none(), "the corner is gone");
+    let owed = owed(&out.done.body);
+    assert_eq!(owed.len(), 2, "one at each rail's end there: {owed:?}");
+    assert!(owed.iter().all(|(o, at)| *o == Owed::RailMeetings
+        && at.is_some_and(|p| ((p - corner).length() - 1.0).abs() < 1e-9)));
+    assert_eq!(out.done.report.warnings.len(), 2);
 }
 
 /// `p` turned a quarter about z, `q` times.
