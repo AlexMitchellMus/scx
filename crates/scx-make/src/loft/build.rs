@@ -51,7 +51,7 @@ use scx_surface::{Plane, Surface};
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cells, Grid, Points};
 use super::nurbs;
-use super::section::{Placed, Section, matched};
+use super::section::{Matched, Placed, Section, matched};
 use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
@@ -105,7 +105,8 @@ pub struct LoftFaces {
     pub start: Option<FaceId>,
     /// The cap on the last section; none for a [`loft_to_point`].
     pub end: Option<FaceId>,
-    /// The walls, wall `j` between segment `j` of every matched section.
+    /// The walls, wall `j` between segment `j` of every matched section, or its run `j`
+    /// ([`Section::with_joins`]).
     pub walls: Vec<FaceId>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
@@ -229,7 +230,7 @@ fn loft_to_point_within(
         budget,
         stop,
     )?;
-    if plan.pieces() > 1 {
+    if plan.walls() > 1 {
         return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
     }
     made(&plan, *doc)
@@ -257,6 +258,10 @@ fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
 /// A loft's sections matched and written as curves, with their parameters across the skin.
 pub(super) struct Plan {
     pub(super) placed: Vec<Placed>,
+    /// Whether the sections' pieces are in runs, so that piece `j` of one need not be wall `j`'s.
+    pub(super) runs: bool,
+    walls: usize,
+    /// The sections as curves, wall `j`'s part of each over `[j, j + 1]`.
     pub(super) curves: CompatibleCurves<3>,
     /// The sections' parameters across the skin.
     pub(super) v: Vec<f64>,
@@ -311,7 +316,7 @@ impl Plan {
                 section: sections.len(),
             }));
         }
-        let placed = matched(sections, apex, res, budget, stop)?;
+        let Matched { placed, joins } = matched(sections, apex, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
             // Past the last plane along the loft, or the last wall folds back over it.
             let ahead = (a - last.origin).dot(last.n);
@@ -319,7 +324,13 @@ impl Plan {
                 return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
             }
         }
-        let curves = nurbs::curves(&placed, apex)?;
+        let (curves, walls) = match &joins {
+            Some(joins) => nurbs::runs(&placed, joins, apex, res)?,
+            None => (
+                nurbs::curves(&placed, apex)?,
+                placed.first().map_or(0, |p| p.pieces.len()),
+            ),
+        };
         let planes: Vec<SectionPlane> = placed
             .iter()
             .map(|p| (p.origin, Some(p.n)))
@@ -330,6 +341,8 @@ impl Plan {
         })?;
         Ok(Self {
             placed,
+            runs: joins.is_some(),
+            walls,
             curves,
             v,
             plain,
@@ -339,9 +352,9 @@ impl Plan {
         })
     }
 
-    /// The count of segments of each matched section: the walls.
-    pub(super) fn pieces(&self) -> usize {
-        self.placed.first().map_or(0, |p| p.pieces.len())
+    /// How many walls there are: one for each piece of a matched section, or for each of its runs.
+    pub(super) const fn walls(&self) -> usize {
+        self.walls
     }
 
     /// The skin through `wires` at the parameters `v`, with the plan's ends.
@@ -364,8 +377,8 @@ impl Plan {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
         let dom = skin.domain();
-        // Piece `j` of every section is over `[j, j + 1]`.
-        let us: Vec<f64> = (0..=self.pieces()).map(|j| j as f64).collect();
+        // Wall `j`'s part of every section is over `[j, j + 1]`.
+        let us: Vec<f64> = (0..=self.walls()).map(|j| j as f64).collect();
         let mut asm = Assembly::new(&doc)?;
         let Cells { faces: walls, rows } = Grid {
             skin,

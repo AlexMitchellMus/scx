@@ -66,6 +66,7 @@ mod pinch;
 mod planar;
 mod points;
 mod quadric;
+mod reading;
 mod section;
 mod split;
 mod split_faces;

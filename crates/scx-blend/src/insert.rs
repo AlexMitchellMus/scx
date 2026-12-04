@@ -931,6 +931,21 @@ fn blend_clean(
     }
     let before = cx.scratch.charged();
     let first = blend_placed(body, asks, opts, cx);
+    // a free end with no crossing where its support's split ends: blended once more with the
+    // split out, on what the first blend left of the budget, and the split put back; if that
+    // is refused too the first refusal stands (row `PF937`)
+    if let Err(refused @ InsertError::EndFaces { .. }) = &first {
+        let Some(on) = crate::split_support::merged(body, asks, opts, refused, cx) else {
+            return first;
+        };
+        let mut budget = cx.budget();
+        budget.charge(cx.scratch.charged().saturating_sub(before))?;
+        return match crate::split_support::blend_merged(&on, opts, &mut budget, cx) {
+            Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
+            Ok(Some(made)) => Ok(made),
+            _ => first,
+        };
+    }
     // an end refused as crowded or as running out, where a closed face's own seam ends:
     // blended once more with such seams turned away, on what the first blend left of the
     // budget, and if that is refused too the first refusal stands (row `PF915`)
@@ -980,7 +995,7 @@ fn blend_off(
 }
 
 /// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
-fn blend_placed(
+pub(crate) fn blend_placed(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -2990,7 +3005,7 @@ fn once_routed(
             }
             // a crowded end's free cap (row BL14i)
             (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
-                if let Some(cap) = crate::free_cap::free_cap(body, plan, *v, *e) {
+                if let Ok(Some(cap)) = crate::free_cap::free_cap(body, plan, *v, *e) {
                     budget.charge(1)?;
                     caps.push(cap);
                 }

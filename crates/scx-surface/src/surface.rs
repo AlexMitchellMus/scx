@@ -38,7 +38,7 @@ use scx_num::jet::{CurveJet, SurfaceJet};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{Jets, NurbsSurface};
+use scx_nurbs_surface::{Boundary, Jets, NurbsSurface};
 
 use crate::common::{AxesAt, check_lengths};
 use crate::error::SurfaceError;
@@ -299,6 +299,14 @@ impl Surface {
         };
         // Every surface's sizes passed the same checks the chart makes.
         Chart::new(*frame, sense, kind).ok()
+    }
+
+    /// Whether a NURBS surface's `side` is one point (a pole), to rounding. The closed forms'
+    /// poles are their own ([`Sphere::poles`], [`Cone::pole`]), and a side nothing proves is
+    /// none.
+    #[must_use]
+    pub fn collapsed_side(&self, side: Boundary) -> bool {
+        matches!(self, Self::Nurbs(n) if n.boundary_collapsed(side, 0.0).unwrap_or(false))
     }
 
     /// The parameter's domain: the kind's, and for a NURBS surface its knots' range in
