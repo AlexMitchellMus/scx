@@ -716,7 +716,10 @@ struct Job {
 /// Merges each job whose clip, in one direction, is no wider than the rounding at the knot it
 /// lies against into its neighbour across that knot (the job with the same clip in the other
 /// direction that ends on that knot), so the search never sees the sliver; the neighbour's clip
-/// and box grow to cover it. u first, then v, so a corner sliver goes to its u neighbour and
+/// grows to cover it. Its box stays its own patch's (the sliver's is the whole next patch's
+/// hull): over the sliver the neighbour's patch moves only by rounding, well inside the `tol`
+/// its box is grown by. Only a thin job looks for its neighbour, so the pass is linear in the
+/// jobs where there is no sliver. u first, then v, so a corner sliver goes to its u neighbour and
 /// then, with it, to the v neighbour.
 ///
 /// Such a sliver is a patch the clip reaches only by rounding: a face's uv box made from its
@@ -743,21 +746,25 @@ fn merge_slivers(jobs: &mut Vec<Job>, boxes: &mut Vec<Extent3d>) {
             let [along, across] = turn(s.clip, v);
             let (lo, hi) = (along.lo, along.hi);
             let thin = |k: f64| hi - lo <= KNOT_RANGE_SLACK * k.abs().max(1.0);
-            let next = jobs.iter().enumerate().position(|(n, j)| {
-                let [ja, jc] = turn(j.clip, v);
-                n != i
-                    && jc.lo == across.lo
-                    && jc.hi == across.hi
-                    && ((ja.hi == lo && thin(lo)) || (ja.lo == hi && thin(hi)))
-            });
-            let (Some(n), Some(&b)) = (next, boxes.get(i)) else {
+            // most jobs are no sliver: only a thin one looks for its neighbour
+            let next = (thin(lo) || thin(hi))
+                .then(|| {
+                    jobs.iter().enumerate().position(|(n, j)| {
+                        let [ja, jc] = turn(j.clip, v);
+                        n != i
+                            && jc.lo == across.lo
+                            && jc.hi == across.hi
+                            && ((ja.hi == lo && thin(lo)) || (ja.lo == hi && thin(hi)))
+                    })
+                })
+                .flatten();
+            let Some(n) = next else {
                 i += 1;
                 continue;
             };
-            if let (Some(j), Some(nb)) = (jobs.get_mut(n), boxes.get_mut(n)) {
+            if let Some(j) = jobs.get_mut(n) {
                 let [ja, jc] = turn(j.clip, v);
                 j.clip = turn([ja.hull(along), jc], v);
-                *nb = nb.union(b);
             }
             jobs.remove(i);
             boxes.remove(i);
