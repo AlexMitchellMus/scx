@@ -251,6 +251,28 @@ are closed forms.
 
 **Follow-up:** none filed; the speed work comes after parity.
 
+### A round down the end of a smaller round (PF840, 2026-12-04)
+
+Instructions of the operation alone, user mode, release, one pinned core, main 145098129 against branch `pf840`.
+solidcore is 08ddd4cd09. The case was refused before. Measured as in the entry above, with
+`SCX_FILLETS_ONLY=report-peg-front-round-r1-5-then-concave-round-r3`.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-peg-front-round-r1-5-then-concave-round-r3#3` | 7.107G | refused | 13.778G | 1.94 |
+
+The same shape with both rounds at r 2 is at 1.14 times solidcore.
+
+**Where the time goes.** 95% is the march of the round's rails, and 91% the certificate of each span at a knot
+(`knot_at_once`), in a profile taken before the saving below.
+
+**What was tried.** Each link was traced twice, once for the first plan and once for the plan across seams. The
+second now keeps every run that starts where it did. That took 2.9G off.
+
+**Ideas left.** None tried on the march itself. Fewer spans for the same proven bound come first.
+
+**Follow-up:** PF840d, post-parity. The measurements are in research 88, "PF840 as built".
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
@@ -474,6 +496,25 @@ eleven calls less one, less eleven loads less one, over ten (the difftest's and 
   profile in research 88 (PF511's measurement), so it would serve both.
 - Follow-up: none yet.
 
+### A cap at a slant and a join past a smooth crossing (PF973, 2026-12-04)
+
+Instructions of the operation alone, main c870b6d1f against branch `pf973`, on the leaning block (chamfer 1). scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| lean 4, the round's edge and the wall's | 330.0M | 444.3M, refused | 1388.5M, built | 4.2 |
+| lean 0.1, the same | 308.6M | 544.0M, refused | 2189.2M, built | 7.1 |
+| lean −4, the top's edge and the round's | 386.5M | 655.9M, refused | 2005.1M, built | 5.2 |
+| lean −0.1, the same | 370.8M | 583.9M, refused | 2211.0M, built | 6.0 |
+
+**Where the time goes.** A flat profile of lean 0.1 puts about 60% in interval series products (`blend::net::ser`
+and `patch::Jet2` multiplication, `interval::point_times`), the blend net's certificate, as in PF936 and PF939. No call
+graph was taken, so the split between the cap's cut and the rails is not known.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -515,6 +556,22 @@ its ends, where the bar's is refused as its end is cut (`RunOut`). No profile wa
 **Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
 this table, and is built since PF947.
 
+### A join read before a refusal (PF973, 2026-12-04)
+
+Instructions of the whole case, main 0083992c2 against branch `pf973`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `18823-chain-and-wall-window-…-bands-overlap-refused`, four sizes (s1p75, s1p8, s1p9, s1p95) | 0.605G to 0.606G | 0.618G to 0.619G | +2.1% to +2.3% |
+
+**Where the time goes.** The run ends on a cap at one end and a link at the other, so the planner now reads the
+linked end's crossing with seams. Nothing it reads is kept, and the case is refused later as before. The read was
+over both ends at first (+4.4%). It now covers only the linked end.
+
+**Ideas left.** Ask `roll_on_next` before the read, which needs the crossing it reads. Not tried.
+
+**Follow-up:** none filed. The measurements are in research 88, "PF973 as built".
+
 ### A round that ends a few microns past a crease (PF947, 2026-12-04)
 
 Instructions of the operation alone, main 46eaee8ed against branch `pf947` merged with it.
@@ -539,8 +596,6 @@ Instructions of the operation alone, main 6c01f1025 against branch `pf791`.
 | `cov-fillet-exact-cylinders-touching-at-a-point-r1#3` | 1.665G | 1.892G | +13.6% | 16.019G | 0.12 |
 | `report-peg-front-chamfer-d1-then-concave-chamfer-d2#3` | 0.708G | 0.715G | +0.9% | 0.806G | 0.89 |
 | `cov-junction-boss-tilt-20-root-round#3` | 1.321G | 1.330G | +0.7% | 0.239G | 5.6 |
-| `report-peg-front-round-then-concave-round-r2#3` | 4.043G | 4.064G | +0.5% | 10.150G | 0.40 |
-| `report-fillet-edge-tangent-at-one-end-into-cylinder#3` | 4.073G | 4.093G | +0.5% | 11.026G | 0.37 |
 
 **Where the time goes.** A rail's certified span no longer runs across a knot of the spine, where its bound
 did not hold. The march stops at each knot, and the span after it starts from a series of its own side. The
@@ -549,7 +604,8 @@ first case makes 349 steps where it made 326; the others make 1 to 6 more.
 **Ideas left.** Prove one span across several knots of a spine that is smooth enough there.
 
 **Follow-up:** PF792 for that, PF755 for a cheaper certificate. The measurements are in research 88, "PF791 as
-built".
+built". Two more cases rose by 0.5%, `report-peg-front-round-then-concave-round-r2#3` and
+`report-fillet-edge-tangent-at-one-end-into-cylinder#3`. PF840 builds both.
 
 ### A refused closed saddle, marched knot by knot (PF791, 2026-12-04)
 
