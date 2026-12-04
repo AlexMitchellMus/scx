@@ -27,6 +27,7 @@ use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
@@ -925,5 +926,39 @@ fn rounds_mirrored_at_their_corners_that_overlap_across_are_refused() {
             ),
             "{err:?}"
         );
+    }
+}
+
+/// Far from the origin a rounding puts a net's own side off the plane beside it, and the two
+/// cross partway along it: traced there, the line between them ended short of its end, and the
+/// rim was refused (row PF838). It is kept, so the rim is blended as it is in place.
+#[test]
+fn a_rim_between_nurbs_walls_is_blended_far_from_the_origin() {
+    let b = Basin::rim(1.0);
+    for (s, sec, want) in [
+        (1.0, Section::Chord, [12, 28, 18]),
+        (3.0, Section::Chord, [12, 30, 20]),
+        (4.0, Section::Circle, [12, 30, 20]),
+    ] {
+        let volume = opened_volume(b, [true, false, false, false], s, sec);
+        for body in [basin(b), lofted(b, [0.0; 4])] {
+            let e = rim(&body, b, 0);
+            for d in [1e4, 1e5, 1e6] {
+                let mut m = relations::turned();
+                m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
+                let at = relations::moved(&body, &m).unwrap();
+                let g = run(&at, vec![e], s, sec)
+                    .unwrap_or_else(|e| panic!("{s} {sec:?} at {d:e}: {e:?}"))
+                    .done
+                    .body;
+                sound(&g);
+                assert_eq!(counts(&g), want, "{s} {sec:?} at {d:e}");
+                let got = measures(&g).0;
+                assert!(
+                    (got - volume).abs() <= 1e-9 * volume,
+                    "{s} {sec:?} at {d:e}: {got} against {volume}"
+                );
+            }
+        }
     }
 }
