@@ -38,12 +38,15 @@ use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins, RegionId, VertexId,
 };
+use scx_curve::{Curve, Line, Meeting};
 use scx_make::Span;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -151,10 +154,6 @@ const SQUARE: f64 = 1e-9;
 /// The pin's `run_out::ONE_PRISM_ANGLE`: the most two unit directions may differ by for
 /// [`one_prism`] to take them as one.
 const ONE_PRISM_ANGLE: f64 = 1e-9;
-
-/// The pin's `run_out::SAMPLES`: how many steps along the edge [`fits`] tries the contact
-/// lines at.
-const SAMPLES: u32 = 16;
 
 /// The pin's `run_out::TANGENT`: the least cosine between the edge's line and another edge
 /// leaving its end for [`fits`] to take it as going on tangentially (about half a degree).
@@ -507,7 +506,8 @@ fn one(w: &Wedge, kind: Kind, d: f64) -> Option<RunOut> {
 /// of the edge's ends that is not one of its two faces is curved, no other edge goes on from
 /// it tangentially, and each of its faces holds the band's contact line, `reach` in from the
 /// edge, along the edge from `reach` past its start to `reach` before its end (from its
-/// middle on an edge shorter than twice that), tried at the pin's [`SAMPLES`] steps.
+/// middle on an edge shorter than twice that): exactly ([`band_inside`]), where the pin
+/// tries it at 17 points (its `run_out::SAMPLES` steps).
 fn fits(
     body: &Brep,
     w: &Wedge,
@@ -554,16 +554,61 @@ fn fits(
     let length = (w.end - w.start).length();
     let inset = reach.min(length * 0.5);
     for (&face, &into) in w.faces.iter().zip(&w.into) {
-        // from the ends inwards, where a narrowing face leaves the band first
-        for k in 0..=SAMPLES {
-            let i = if k % 2 == 0 { k / 2 } else { SAMPLES - k / 2 };
-            let at = inset + (length - 2.0 * inset) * (f64::from(i) / f64::from(SAMPLES));
-            let p = w.start + w.along * at + into * reach;
-            match face_contains(body, face, p, budget, cx.stop) {
-                Ok(true) => {}
-                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-                Ok(false) | Err(_) => return Ok(false),
-            }
+        let a = w.start + w.along * inset + into * reach;
+        let b = w.start + w.along * (length - inset) + into * reach;
+        if !band_inside(body, face, a, b, budget, cx)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the segment from `a` to `b`, in the plane of face `face`, lies on the face: its
+/// middle is on the face ([`face_contains`]) and no edge of the face comes within coincidence
+/// of it between its ends ([`Curve::meetings`], proved). A segment whose inside meets no edge
+/// cannot leave the face, so the answer is exact where the pin samples it at 17 points; where the meetings are not proved (an edge touching the segment, or crossing it at
+/// a small angle) or an edge touches its inside, it is no, as the pin's samples may say yes
+/// there: the refusal then stands. A segment of no length is its point.
+fn band_inside(
+    body: &Brep,
+    face: FaceId,
+    a: Point3,
+    b: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mid = a + (b - a) * 0.5;
+    match face_contains(body, face, mid, budget, cx.stop) {
+        Ok(true) => {}
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Ok(false) | Err(_) => return Ok(false),
+    }
+    let (Ok(band), Some(over)) = (Line::through(a, b), Extent1d::new(0.0, 1.0)) else {
+        return Ok(true);
+    };
+    let band = Curve::Line(band);
+    let Some(f) = body.face(face) else {
+        return Ok(false);
+    };
+    let face_acc = f.accuracy().unwrap_or(Accuracy::ZERO);
+    for u in f.uses() {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let acc = e.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
+        let reach = coincident(body.resolution(), acc, face_acc).mm();
+        let met = match band.meetings(over, curve, *interval, reach, budget, cx.stop) {
+            Ok(met) => met,
+            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+            Err(_) => return Ok(false),
+        };
+        let inside = met.meets.iter().any(|m| match m {
+            Meeting::Point { t, .. } => t[0] > 0.0 && t[0] < 1.0,
+            Meeting::Overlap { .. } => true,
+        });
+        if !met.proved || inside {
+            return Ok(false);
         }
     }
     Ok(true)

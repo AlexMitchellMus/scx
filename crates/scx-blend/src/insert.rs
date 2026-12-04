@@ -1074,8 +1074,8 @@ fn blend_uncut(
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
-            // an equal chamfer or a constant round refused or not built: carried on past its
-            // edges' ends until it leaves the part, where every edge is straight between
+            // an equal chamfer or a constant round whose rail runs off its edge's end onto
+            // another face: carried on past its edges' ends until it leaves the part, where every edge is straight between
             // planes and the part falls away past its ends (the pin's `blend_running_out`,
             // tried where the pin tries it: before the full round in turns)
             if carries_on(&refused)
@@ -1089,11 +1089,14 @@ fn blend_uncut(
     }
 }
 
-/// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
-/// on past (its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`): a refusal or a case not
-/// supported, never a defect.
+/// Whether a blend's refusal `e` says the blend runs off its edge's end onto another face:
+/// a rail leaves its face onto a face that does not hold the vertex at that end of the run's
+/// edge ([`Overflow::Leaves`]), an overflow the roll does not build
+/// ([`InsertError::Unrolled`], whatever its [`RollWhy`]). That is the case the carry-on
+/// is for (the pin tries it on its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`);
+/// every other refusal passes through unchanged.
 fn carries_on(e: &InsertError) -> bool {
-    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    matches!(e, InsertError::Unrolled { overflow, .. } if matches!(**overflow, Overflow::Leaves { .. }))
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
