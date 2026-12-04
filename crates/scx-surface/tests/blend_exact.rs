@@ -420,12 +420,19 @@ fn touching(n: Vec3) -> Vec<Surface> {
             Sphere::new(at(c, across), mm(6.0), sense).unwrap(),
         ));
         all.push(cylinder(c, across, 6.0, sense));
-        // sine 3/5 to its axis, its ruling through the foot along `across`
+        // sine 3/5 to its axis, its ruling through the foot along `across`; a reversed cone's
+        // axis is its frame's z turned over
         let m = if o < 0.0 { n } else { -n };
         let (axis, out) = (across * 0.8 - m * 0.6, m * 0.8 + across * 0.6);
         let half = fmath::atan2(0.6, 0.8);
         all.push(Surface::Cone(
-            Cone::new(at(foot - out * 6.0, axis), mm(6.0), half, sense).unwrap(),
+            Cone::new(
+                at(foot - out * 6.0, axis * sense.sign()),
+                mm(6.0),
+                half,
+                sense,
+            )
+            .unwrap(),
         ));
     }
     all

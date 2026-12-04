@@ -89,7 +89,7 @@ use scx_surface::{
 use crate::leave::{self, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
 
-mod still;
+pub(crate) mod still;
 
 use still::Turned;
 
@@ -112,6 +112,9 @@ pub(crate) struct Closed {
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
     pub(crate) pole: Option<Pole>,
+    /// The centre of a ball that stands still along its edge, its blend's spine the ball's
+    /// great circle ([`still`]).
+    pub(crate) still: Option<Point3>,
 }
 
 /// A rail that stays at one point on the spine's axis: the ball's foot there while its
@@ -383,15 +386,18 @@ pub(crate) fn run(
         Some(_) => None,
         None => still::turned(ask, &side, budget, stop)?,
     };
+    let mut centre = None;
     let own;
     let ask = match still {
         Some(Turned {
+            centre: c,
             blend,
             lims,
             tm,
             shape: turned,
         }) => {
             shape = Some(turned);
+            centre = Some(c);
             own = blend;
             &Ask {
                 lims,
@@ -596,6 +602,7 @@ pub(crate) fn run(
             bound,
             leaves,
             pole,
+            still: centre,
         },
     }))
 }

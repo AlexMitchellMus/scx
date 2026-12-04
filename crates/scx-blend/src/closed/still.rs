@@ -17,6 +17,11 @@
 //! ([`crate::trace`]'s `centre`) is a spine the ball's centre moves along at the edge's
 //! parameter; here the centre has no path, and the parameter is the circle's.
 //!
+//! The links beside it meet it in two of its arcs, so each ends where its own section holds
+//! the centre ([`section`]), which is in general not at the vertex they join at: a plate's top
+//! edge runs to the point above the foot of an earlier round, and its ball reaches that round
+//! only further on. They are run again to there, on their faces continued past the edge.
+//!
 //! The pin builds the round so ([`classify_ball_on_collapsed_offset`],
 //! `calc_ball_triangle_fillet_geom`). Like the pin's it needs one collapsed face, not two, an
 //! arc of less than half a turn and a pole off the circle; and here both ends joined.
@@ -29,7 +34,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{FaceId, UvSide, VertexId};
+use scx_brep::{Brep, FaceId, UvSide, VertexId};
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -40,6 +45,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Section, Size, Still, Support};
 use scx_surface::{Recognized, Surface, recognize};
 
@@ -47,12 +53,13 @@ use super::{
     Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, pole_sphere,
     surface_err, up,
 };
-use crate::TraceError;
 use crate::chain::curve_of;
+use crate::{Run, TraceError};
 
 /// The run along the ball's great circle: its blend on that spine, its limits and middle
 /// there, and its shape.
 pub(super) struct Turned {
+    pub(super) centre: Point3,
     pub(super) blend: Blend,
     pub(super) lims: [f64; 2],
     pub(super) tm: f64,
@@ -156,6 +163,7 @@ pub(super) fn turned(
     let mut rails = vec![Rail3::Curve(spine)];
     rails.insert(pk, Rail3::Point);
     Ok(Some(Turned {
+        centre: c,
         blend,
         lims,
         tm: half,
@@ -171,6 +179,52 @@ pub(super) fn turned(
         },
     }))
 }
+
+/// The spine parameter at which the section of `run`, the link beside a still ball at its
+/// `end`, holds that ball's centre `c`: the two rounds meet in the ball's arc there, as the
+/// pin's Join puts it. Past the vertex the links join at, or short of it: where the ball's
+/// rail on the pole's face crosses onto the collapsed face is no point of the edge. `None`
+/// where that is the vertex, to the run's bound, and where no section of the spine's, as far
+/// as it goes, holds the centre.
+pub(crate) fn section(
+    body: &Brep,
+    run: &Run,
+    end: usize,
+    c: Point3,
+) -> Result<Option<f64>, TraceError> {
+    let (_, over) = curve_of(body, run.edge())?;
+    let curve = run.blend().spine();
+    let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
+        return Ok(None);
+    };
+    let mut t = from;
+    for _ in 0..SECTION_STEPS {
+        let jet = curve.jet::<2>(t, Approach::Above);
+        let [d1, d2] = jet.d;
+        let w = jet.point - c;
+        let slope = d1.dot(d1) + w.dot(d2);
+        if !(slope > 0.0) {
+            return Ok(None);
+        }
+        let step = w.dot(d1) / slope;
+        t -= step;
+        let within = match curve.domain() {
+            ParamDomain::Bounded(e) => e.min() <= t && t <= e.max(),
+            _ => true,
+        };
+        if !(within && (t - tm) * (from - tm) > 0.0) {
+            return Ok(None);
+        }
+        if step.abs() * d1.length() <= ROUNDING * (1.0 + c.to_vec().length()) {
+            let moved = (curve.point(t) - curve.point(from)).length();
+            return Ok((moved > run.tolerance() * SHARE).then_some(t));
+        }
+    }
+    Ok(None)
+}
+
+/// Newton steps at most to a section through a centre.
+const SECTION_STEPS: usize = 50;
 
 /// The still ball of the asked blend, with how far the collapsed face is from the surface it
 /// was read as and that surface's radius from the ball's, summed.

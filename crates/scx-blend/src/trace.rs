@@ -286,6 +286,16 @@ impl Run {
         self.closed.as_ref()
     }
 
+    /// Whether the run is joined at `v` to its chain's next link.
+    fn joined_at(&self, v: Option<VertexId>) -> bool {
+        v.is_some_and(|v| {
+            self.ends
+                .iter()
+                .flatten()
+                .any(|e| *e == TraceEnd::Join { vertex: v })
+        })
+    }
+
     /// The closing pieces at the run's start and end where it vanishes there
     /// ([`TraceEnd::Vanishes`]): both rails run straight from the last certified station to
     /// the vertex's feet.
@@ -671,10 +681,38 @@ fn trace_links(
 ) -> Result<Trace, TraceError> {
     let links = chain.links();
     let n = links.len();
-    let mut runs = Vec::with_capacity(n);
+    let mut runs: Vec<Run> = Vec::with_capacity(n);
+    let mut asked = Vec::with_capacity(n);
     let mut restarted = false;
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let go = |e: EdgeId,
+              m: crate::chain::Measured,
+              first: Option<f64>,
+              joins: [Option<VertexId>; 2],
+              beside: [Option<EdgeId>; 2],
+              on: [Option<f64>; 2],
+              budget: &mut Budget| {
+        run(
+            body,
+            rims,
+            e,
+            m,
+            first,
+            joins,
+            beside,
+            size,
+            section,
+            tolerance.mm(),
+            past,
+            neighbours,
+            centred,
+            kept,
+            on,
+            budget,
+            stop,
+        )
+    };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let has_prev = k > 0 || chain.is_closed();
         let has_next = k + 1 < n || chain.is_closed();
@@ -703,27 +741,8 @@ fn trace_links(
         } else {
             [edge_of(next), edge_of(prev)]
         };
-        let go = |on: [Option<f64>; 2], first: Option<f64>, budget: &mut Budget| {
-            run(
-                body,
-                rims,
-                link.edge(),
-                m,
-                first,
-                joins,
-                beside,
-                size,
-                section,
-                tolerance.mm(),
-                past,
-                neighbours,
-                centred,
-                kept,
-                on,
-                budget,
-                stop,
-            )
-        };
+        let go =
+            |on, first, budget: &mut Budget| go(link.edge(), m, first, joins, beside, on, budget);
         let (_, tv) = curve_of(body, link.edge())?;
         // a link of a longer chain whose feet are off its faces at its middle (a wall standing
         // over the chain's end, an end running out past the body's outline) starts where
@@ -778,7 +797,39 @@ fn trace_links(
             r = go(on, first, budget)?;
         }
         *off |= off_own(body, &r);
+        asked.push((m, first, joins, beside, on));
         runs.push(r);
+    }
+    // a link beside a still ball ends on the section through its centre (row `PF896`), which
+    // need not be at the vertex they join at
+    let mut again: Vec<Option<[Option<f64>; 2]>> = vec![None; n];
+    for (k, still) in runs.iter().enumerate() {
+        let Some(c) = still.closed().and_then(|c| c.still) else {
+            continue;
+        };
+        for (j, (r, (_, _, joins, beside, on))) in runs.iter().zip(&asked).enumerate() {
+            if j == k || r.closed().is_some_and(|c| c.still.is_some()) {
+                continue;
+            }
+            for (end, (join, e)) in joins.iter().zip(beside).enumerate() {
+                if *e != Some(still.edge()) || !still.joined_at(*join) {
+                    continue;
+                }
+                budget.charge(1)?;
+                if let Some(t) = closed::still::section(body, r, end, c)?
+                    && let Some(slot) = again.get_mut(j)
+                    && let Some(to) = slot.get_or_insert(*on).get_mut(end)
+                {
+                    *to = Some(t);
+                }
+            }
+        }
+    }
+    for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
+        if let Some(on) = on {
+            *r = go(r.edge(), m, first, joins, beside, on, budget)?;
+            *off |= off_own(body, r);
+        }
     }
     Ok(Trace { runs, restarted })
 }
