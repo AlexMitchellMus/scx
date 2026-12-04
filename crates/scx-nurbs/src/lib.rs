@@ -13,9 +13,9 @@
 //! - curve edits that return new curves: a trim to a range ([`NurbsCurve::trimmed`]),
 //!   clamping, splits at C0 knots and corners, a join of two curves end to end within a
 //!   gap ([`NurbsCurve::joined`]), knot removal within a certified bound
-//!   ([`NurbsCurve::remove_knot`], [`KnotRemoval`]), degree reduction within a certified
-//!   bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]), degenerate runs found and
-//!   removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]), shape tests
+//!   ([`NurbsCurve::remove_knot`], [`NurbsCurve::remove_knots`], [`KnotRemoval`]), degree
+//!   reduction within a certified bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]),
+//!   degenerate runs found and removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]), shape tests
 //!   ([`NurbsCurve::is_line`], [`NurbsCurve::planarity`], [`NurbsCurve::shape`],
 //!   [`NurbsCurve::linear_runs`]) and a linear
 //!   extension past an end ([`NurbsCurve::extended_linearly`]);
