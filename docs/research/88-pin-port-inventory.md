@@ -19336,6 +19336,33 @@ Left in `api_brep` for later slices: the pipe's bend check on a free-form path (
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## surface port slice 3 as built (12-04)
+
+Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 3: extending one side of a B-spline surface by a parameter distance with G1, G2 or ruled (G1R) continuity (the pin's `nurbs::srf_adv::p3::extend_by_param_dist` / `extend_rec`).
+
+**Built.** In scx-nurbs-surface `extend_side.rs`:
+- `NurbsSurface::extended_side(side, to, continuity)` with `SideContinuity::{G1, G2, Ruled}`. The side is turned to the start of u by the exact `turned`/`unturned`, extended there, and turned back. The pin writes each side's branch out; scx has one.
+- G1, G2: the knots between the side and the parameter as far inside as `to` is outside are mirrored past the side; that parameter is first snapped to a knot within `KNOT_SNAP` (the pin's `KNOT_TOL`) and made a knot of multiplicity `p`. Each line's points are reflected in the plane through its boundary point normal to its first leg. A polynomial G2 extension sets the second row by the C2 condition. A rational one sets the first row from the line with the largest weight ratio (the pin's `max_weight_ratio`, inline) and the second by the pin's Shetty-White 4x2 system, solved by `scx_num::dense::least_squares`.
+- Ruled: one ruled span, degree-elevated, before the side; the far row is the pin's line row, or the #21383 homogeneous row (`ruled_far_row`) when the weight ratios differ along the side (`mixed_ratio`).
+- The mirror parameter's inserted copies are removed again within `100 EXTEND_REMOVAL`, then the old side's knot once (G1, ruled) or twice (G2) within `EXTEND_REMOVAL` (the pin's `MODEL_TOL`).
+- A parameter more than `0.9313` of the domain past the side is reached in steps (`0.4671` of the domain first), at most `MAX_EXTEND_DEPTH` deep, as in the pin.
+- `NurbsSurface::extended_over(to, continuity)` covers a box: each side the box reaches past is extended in steps of at most `0.9` of the domain (the pin's `srf_adv::p1::extend_to`). A direction with a proved period is skipped, since the basis lookup already reads any parameter there by whole periods. The pin's `eval_pt_derivs_unbounded` is this extension, made once by the caller (the pin caches it in `UnboundedExtension`), followed by `jet`. The pin tests G1 closure to choose the directions to wrap; scx uses the period the surface carries.
+- Refusals: `Extension { side, cause }` with `ExtendCause::{NotPast, FlatLeg, Correction, TooDeep}`. The pin returns `InvalidInput`, a NURBS failure or `NotConverged`.
+
+**Differences from the pin, by design.** None in the geometry. A parameter that is not finite is refused as `NotPast`. The C-max branch is the existing `NurbsSurface::extended` (the `cmax_points` row).
+
+Mapping:
+- `nurbs::srf_adv::p3::extend_by_param_dist -> scx_nurbs_surface::extend_side::NurbsSurface::extended_side` (whole for G1, G2, G1R; C-max is `NurbsSurface::extended`)
+- `nurbs::srf_adv::p3::extend_rec -> extend_side::extend_start` (whole, the start side; other sides by `turned`)
+- `nurbs::srf_adv::p3::ruled_far_row`, `mixed_ratio`, `shetty_white -> extend_side::{ruled_far_row, mixed_ratio, shetty_white}` (whole)
+- `nurbs::srf_adv::p3::max_weight_ratio -> extend_start` (whole, inline)
+- `nurbs::srf_adv::p1::extend_to -> extend_side::NurbsSurface::extended_over` (whole)
+- `nurbs::srf_adv::p1::eval_pt_derivs_unbounded -> NurbsSurface::extended_over` then `NurbsSurface::jet` (whole; periods as above)
+- `nurbs::srf_adv::p3::combined_weight ->` replaced by the sweeps' weight products (`sweeps::weight`, weight 1 for a polynomial curve)
+
+**Rows.** 9 ledger rows: 5 from `not-ported` and 3 from `partial` (`extend_by_param_dist`, p1 `extend_to`, `eval_pt_derivs_unbounded`) to `ported`; 1 (`combined_weight`) to `replaced`.
+
+**The pin's join on unequal knots across (slice 2 follow-up).** Slice 2's `NurbsSurface::joined` refuses two surfaces whose knot vectors across the joint differ. A probe of the pin's `srf_tool::p3::join` on two biquadratic nets with across knots `[0,0,0,0.5,1,1,1]` and `[0,0,0,0.2,1,1,1]` gave a surface on the first one's knots whose second half is up to 0.0486 off the second surface, at tolerance 1e-6. The distance was found by solving for the second surface's parameters. The pin does not make the pair compatible first, so there is nothing to port; the refusal stays. The fault is `bug:surface-join-ignores-second-knots-across` in docs/12.
 ## blend-feet port slice 3 as built (2026-12-04): spans and ends on several joints (PF590), the planar room on spans (PF592)
 
 **What changed (scx-weld).**
