@@ -21688,3 +21688,35 @@ Branch `area-nurbs-8`, on slice 7. Scope: the pin's `Curve::sum_diff` (`N_CrvSum
   - `Curve::non_rat_first_deriv` is slice 7's `derivative_curve`.
 - Tests (`scx-nurbs` `tests/product.rs`): `sums_and_differences_evaluate_to_the_sum` (the pin's `sum_and_difference`) and `a_sum_of_unlike_curves_is_over_the_longer_domain` (degrees 2 and 3, different knots, a domain three times as long, one rational curve; both orders).
 - The pin's `nlib.crv_adv_p2` goldens record only a sum's output, not its inputs, so they cannot be replayed here.
+
+## nurbs port slice 9 as built
+
+Degree reduction (pin `bezier::reduce_degree`, `degree_reduce_coefs`; `crv_tool::p2`
+`Curve::reduce_degree_once`, `Curve::reduce_degree`), in scx-nurbs `bezier` and the new
+`reduce` module.
+
+- `bezier::reduce` lowers a Bezier piece by one degree by the pin's (5.41)-(5.45) in its
+  order (forward from the left with `alpha_i = p / (p - i)`, backward from the right with
+  `beta_i = p / (i + 1)`, the mean of the two at the middle of an odd degree).
+- `NurbsCurve::reduce_degree_once(tolerance) -> Option<DegreeReduction>` builds A5.11's
+  candidate: every interior knot raised to multiplicity `p`, each Bezier piece reduced, then
+  each knot removed to one copy fewer than the curve had (a simple knot goes), so the curve
+  keeps its smoothness. A rational curve is reduced on its homogeneous points.
+- The tolerance test is a certificate: the candidate is kept only when
+  `deviation::distance` bounds it within the tolerance at every parameter. The pin sums
+  per-span estimates (Bezier error estimate, knot-removal estimates from numerically found
+  basis maxima, a rational tolerance scaled by `w_min / (1 + |P|_max)`); a reduction the
+  estimate passed beyond the tolerance is now refused, one it overestimated is kept.
+- `reduce_degree` repeats, each step certified against the original curve with the whole
+  tolerance (the pin passes `tol - ctol`, the tolerance less the estimates so far).
+- Degree 1, a candidate with weights that are not positive, or one that cannot be bounded:
+  `None`. An unclamped curve: `NurbsError::Unclamped`.
+- The pin's callers (`BSplineCurve::degree_reduction`) stay mapped as replaced (area curve).
+- Tests (scx-nurbs `reduce`): pin ports `an_elevated_curve_reduces_back`,
+  `a_reduction_past_the_tolerance_is_refused`,
+  `reduction_repeats_down_to_the_curve_it_came_from`; new
+  `a_kept_reduction_is_within_the_tolerance_and_as_smooth` (sampled check of the certified
+  bound, knots kept at one copy less), `a_rational_curve_reduces_on_its_homogeneous_points`,
+  `a_bezier_piece_reduces_by_one_degree`,
+  `bad_tolerances_and_unclamped_curves_are_refused`. The pin's `huge_degree_is_an_error`
+  has no counterpart (a `KnotVector` caps the degree at `MAX_DEGREE`).
