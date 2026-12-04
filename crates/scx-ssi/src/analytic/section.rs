@@ -372,6 +372,19 @@ pub(super) fn cone(
         return Some(());
     }
     let den = nz.abs() - s * kk.abs();
+    if den > 0.0 && s != 0.0 {
+        // Less steep than the generators (`den > 0`, so `e > 0`), but by a hair: the generator
+        // nearest the plane leaves it by at most this over the heights. Within the tolerance
+        // that generator is the touch (the depth rule, 63 SS4), as it is for a plane a hair
+        // steeper (below). The exact section is a needle about it or the apex alone, and for a
+        // plane meant to be tangent which of them is the rounding of `nz` and `s kk`.
+        let off = delta.abs() + (v0 - za).abs().max((v1 - za).abs()) * den;
+        if off <= tol {
+            let along = axes.vec(add(scale(e_r, -(nz * kk).signum() * kk), Z));
+            found.line(apex, along, Tangent)?;
+            return Some(());
+        }
+    }
     if nz != 0.0 && den > 0.0 {
         let hc = delta / nz;
         let rc = kk * hc;
