@@ -7,9 +7,9 @@
 //! - arcs and lines give the exact cylinder, the arcs' weights carried into the lines;
 //! - a network whose crossings are not at common parameters is refitted, its curves proved
 //!   within the zone and sampled on it;
-//! - a family's size, a pair not crossing or crossing twice, crossings out of order and a
-//!   curve past the outer curve are refused, as are curves running together; the stop and
-//!   the budget are honoured.
+//! - a family's size, a pair not crossing or crossing twice and crossings out of order are
+//!   refused, as are curves running together; a curve past the outer curves is cut at its
+//!   outer crossings; the stop and the budget are honoured.
 
 #![allow(
     clippy::unwrap_used,
@@ -307,13 +307,47 @@ fn curves_running_together_are_refused() {
 }
 
 #[test]
-fn crossings_out_of_order_and_overhangs_are_refused() {
+fn crossings_out_of_order_are_refused() {
     let (us, mut vs) = square(3);
     vs.swap(1, 2);
     assert_eq!(refusal(&us, &vs), PatchRefusal::Order(0));
-    let (mut us, vs) = square(3);
+}
+
+/// Curves that run on past the outer curves of the other family are cut at their outer
+/// crossings, as the pin's network runs each curve from its first crossing to its last
+/// (#24482): a middle u-curve from x = -0.5, an outer one on to x = 1.5 and an outer v-curve
+/// from y = -1 give the unit square, its corners the outer crossings.
+#[test]
+fn curves_running_past_the_outer_curves_are_cut_at_their_crossings() {
+    let (mut us, mut vs) = square(3);
     us[1] = line(p(-0.5, 0.5, 0.0), p(1.0, 0.5, 0.0));
-    assert_eq!(refusal(&us, &vs), PatchRefusal::Overhang(1));
+    us[2] = line(p(0.0, 1.0, 0.0), p(1.5, 1.0, 0.0));
+    vs[0] = line(p(0.0, -1.0, 0.0), p(0.0, 1.0, 0.0));
+    let (s, f) = made(&us, &vs);
+    all_within(&f);
+    let corners: Vec<Point3> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        .iter()
+        .map(|&(u, v)| at(&s, u, v))
+        .collect();
+    for c in [
+        p(0.0, 0.0, 0.0),
+        p(1.0, 0.0, 0.0),
+        p(0.0, 1.0, 0.0),
+        p(1.0, 1.0, 0.0),
+    ] {
+        assert!(
+            corners.iter().any(|q| q.distance(c) <= zone()),
+            "{c:?} not a corner of {corners:?}"
+        );
+    }
+    for (u, v) in grid() {
+        let q = at(&s, u, v);
+        assert!(q.z.abs() <= zone(), "{q:?}");
+        assert!(
+            (-zone()..=1.0 + zone()).contains(&q.x) && (-zone()..=1.0 + zone()).contains(&q.y),
+            "{q:?}"
+        );
+    }
 }
 
 #[test]

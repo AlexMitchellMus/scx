@@ -384,9 +384,6 @@ pub enum PatchRefusal {
     },
     /// A neighbour's normal or axis is zero or not finite, or its origin not finite.
     Neighbour(usize),
-    /// A Gordon curve runs past an outer curve of the other family: its first or last crossing
-    /// is further than the zone from its end (the u-curves counted first, then the v-curves).
-    Overhang(usize),
     /// A curve held against a face names no edge, an edge not of the body, or one with no
     /// curve.
     NotEdge {
@@ -627,7 +624,6 @@ impl PatchError {
             Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
             Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
             Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",
-            Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
             Self::Refused(PatchRefusal::PastTolerance { .. }) => "patch_past_tolerance",
