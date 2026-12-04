@@ -21988,6 +21988,49 @@ helpers; `geom::spline_space::Monotone::with_end_factors`).
   - Pin tests not ported yet are listed in coord/test-gaps.md (single-curve strength, which is
     below scx's two-curve least; crossing curves moved onto their crossings; G2 with a strength;
     strength at known corners; a section that overhangs its neighbour).
+
+## nurbs port slice 7 as built
+
+Branch `area-nurbs-7`, on slice 6. Scope: the pin's scalar B-spline functions (`funcs_basic`, `funcs_adv`, row PT902 in part) and the Bezier products they use.
+
+- A scalar function is a `NurbsCurve<1>`, and a surface function is a `NurbsSurface<1>`. The pin's `CurveFunction`/`SurfaceFunction` are SMLib's `NL_CFUN`/`NL_SFUN` with separate storage, indices in use, sizing and compaction. All of that maps to the curve and surface types, which own checked values and knots. Evaluation is the types' `point` and `derivs`.
+- `scx-nurbs` `product.rs`:
+  - `NurbsCurve::times(f)` is `f C` (the pin's `multiply_crv`, and `multiply_func` on a `NurbsCurve<1>`). For a rational curve the homogeneous points are scaled and the weights are the curve's own, raised to the product's degree.
+  - `NurbsCurve::reweighted(f)` scales every homogeneous coordinate by `f` (`multiply_crv_4d`), so the points stay where they are and the weights become `f w`.
+  - `NurbsCurve::derivative_curve(d)` is the derivative of a polynomial curve, as a curve of degree `p - d` (`CurveFunction::deriv`).
+  - The product runs the pin's loop with its operation order. The loop extracts each pair of Bezier pieces by insertion, multiplies them with the band matrix (`bezier::elevation_matrix`, the same matrix as the pin's `product_matrix`), and removes knots down to the multiplicity the product keeps, `max(q + m_f, p + m_g)`. It works on scx's `Control` points: `[f64; D]`, or homogeneous points for a rational curve.
+- Deviations:
+  - Nothing is changed in place. The pin rescales the shorter operand's knots inside its caller's object. Here the product is over the longer domain (the curve's on a tie), and both inputs are left as they are.
+  - Ends and knots are compared exactly, not within `1e-12`, so two knots a hair apart stay two, as in `CompatibleCurves`.
+  - There is no degree 0. The pin's constant-factor branch and its constant `p`-th derivative have no counterpart. A derivative order past `p - max(1, m)` is `DerivativeOrder`, where `m` is the largest interior multiplicity. Below that bound the curve's derivative jumps, or its degree would be 0.
+  - A rational factor or a rational derivative curve is the new `NurbsError::Rational`. An unclamped input is `Unclamped`; the pin indexes past such a knot vector.
+  - `reweighted` of a polynomial curve takes unit weights. The pin's 4D product has no weight to scale there, so its answer is `f C`.
+  - The function product rounds as the curve product, `m (f g)` per term; the pin's scalar Bezier product rounds as `(m f) g`.
+- Tests (`scx-nurbs` `tests/product.rs`):
+  - Pin ports: `derivative_curves_match_the_evaluator` (the pin's `deriv_matches_evaluator`), `a_product_of_functions_evaluates_to_the_product`, `a_product_is_over_the_longer_domain` (`product_rescales_shorter_range`), `a_product_past_the_degree_cap_is_refused` (`product_degree_limit`, at scx's cap of 31) and `a_product_with_a_rational_curve` (`product_with_curve`).
+  - New: `derivative_curves_refuse_jumps_and_weights`, `a_product_over_shared_and_repeated_knots_evaluates_to_the_product`, `a_product_refuses_a_rational_factor_and_unclamped_knots`.
+  - `products_agree_with_the_pins_goldens` takes 58 cases of the pin's `nlib.funcs_adv` goldens (SMLib's answers recorded at the pin; `tests/data/funcs_adv_products.txt`). These are functions, polynomial curves and rational curves, given with the inputs as the pin returns them. Every case has the pin's knots, and every coefficient is within `1e-12` of the largest.
+- Pin tests not ported:
+  - `refine_keeps_function` and `refine_errors`: refinement is `insert_knot`, which is already tested.
+  - `product_zero_degree`: there is no degree 0.
+  - `huge_degree_product_is_a_degree_error`: scx's knot vector refuses a degree past 31 when it is built.
+  - The `funcs_basic` sizing tests (`curve_sizing_and_compact`, `surface_sizing`, `*_rejects_unrepresentable_allocations_*`, `surface_sizing_checks_the_whole_grid_*` and `oversized_requests_preserve_*`): storage plumbing with no counterpart.
+  - The evaluation tests (`curve_eval_matches_bernstein`, `curve_derivs`, `surface_eval_bilinear`, `curve_param_out_of_bounds` and `curve_short_values_is_invalid_input`) are the curve's and surface's own evaluation tests.
+- Ledger: 49 keys. The Bezier product rows had been mapped to `bezier::split` and now point at the product. `times_line` in `scx-nurbs-surface` skin strips (a linear factor times the homogeneous curve as a polynomial `NurbsCurve<4>`) can become a call to `times` when that crate's owner next touches it.
+
+## nurbs port slice 8 as built
+
+Branch `area-nurbs-8`, on slice 7. Scope: the pin's `Curve::sum_diff` (`N_CrvSumDiffCrv`, row PT902 in part).
+
+- `NurbsCurve::sum` and `NurbsCurve::difference` (`scx-nurbs` `product.rs`) take the pin's two routes:
+  - polynomial curves are raised to one degree and knot vector (`CompatibleCurves::from_curves`), and their points are added;
+  - when either curve is rational, the result is `(N_a D_b ± N_b D_a) / (D_a D_b)`, built from slice 7's `times` on the numerators (homogeneous points as a polynomial curve) and the denominators (the weights as a function).
+- The domains work as for the products: the sum is over the longer domain (the first curve's on a tie), and the other curve's parameter is mapped onto it. Knots are compared exactly, and neither input changes.
+- Mapping only:
+  - `Curve::reparam_end_weights` is already ported, as `scx_nurbs_surface::skin::rails::end_weights` beside its one caller (the pin's p5 rail weights).
+  - `Curve::non_rat_first_deriv` is slice 7's `derivative_curve`.
+- Tests (`scx-nurbs` `tests/product.rs`): `sums_and_differences_evaluate_to_the_sum` (the pin's `sum_and_difference`) and `a_sum_of_unlike_curves_is_over_the_longer_domain` (degrees 2 and 3, different knots, a domain three times as long, one rational curve; both orders).
+- The pin's `nlib.crv_adv_p2` goldens record only a sum's output, not its inputs, so they cannot be replayed here.
 ## surface port slice 6 as built (12-04)
 
 The pin's `surface/extend.rs` constructions (`Local`), which are Tangent, Curvature and Ruled past one side, are now ported into `scx_nurbs_surface::extend_exact`. This reverses 78 LO1 under parity first (ruled 12-04). The distance solve stays with local-make's `scx_surface::extend_by_distance`.
