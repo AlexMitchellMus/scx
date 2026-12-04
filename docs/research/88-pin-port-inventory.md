@@ -13957,6 +13957,8 @@ Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`
 
 **The fix** (`general/field.rs`, `Out::on_rim`). The chord's cut is the start of a Newton solve for the point where the net side meets the field side's rim line: the net's two parameters and the rim's one, against the two surfaces' gap. It is taken where the gap falls to rounding within 6 steps, the point lies in both extents and it is no further from the chord than the chord's sag. Otherwise the chord's cut stands, with the bound it had. The distance checks on a cut are unchanged, and no tolerance is.
 
+**A scrap at a vertex (`scx-boolean`, `faceface.rs`, `sections`).** With that fix alone two rows of the blend replay stopped building: `a_fin_top_round_past_the_fin_s_sides_...` and `a_fin_top_round_on_a_tube_with_its_seam_elsewhere_...`. Their round is made by two Booleans. In the second, a curve of the pair touches the fin's top at a corner of it, and the intersector cuts it twice there, 5e-7 apart. The scrap between the cuts starts and ends at one merged point. It was judged by samples, which lie on the rim or beside it as the cuts' last digits fall: on main it happened to read as running along the rim, and with the cuts moved by 1e-11 it read as `UndecidedSpan`. A piece from a merged point back to it that is proved to stay within that point's reach (`Curve::stays_within`) is now that point, and no section. An edge's span on a face already followed the rule (PF854, solidcore's `speck_on_vertex`).
+
 **Volumes.** The body is checked in full.
 
 | Hole from the side | scx | solidcore | Apart |
@@ -13976,6 +13978,7 @@ The body before the chamfer, at 40, is 784796.3427679868 in scx and 784796.34276
 
 - `general/tests/field.rs`: a cut lies on both surfaces and on the rim line; so does one whose branch meets the rim at a shallow angle, and one that ends at a corner of the field.
 - `pf87_shells.rs`: `a_holes_rim_40_from_a_rounded_edges_side_is_chamfered` and its neighbour for 45, at solidcore's volumes and with the full check. They are in the slow tier.
+- `scx-blend/tests/fin_top_round.rs`: the two rounds above, with the volume they add by Simpson's rule and the full check. Both are refused with the rim's fix and without the scrap's.
 
 **Open.** Both shells of #24797 are still refused, where the chamfer's net is tested for tangency with its neighbours (`Tangency Unsupported Nurbs`). They stay in row PF770 with solidcore's numbers for a shell 2 inward, each of 22 faces, 56 edges and 36 vertices:
 
