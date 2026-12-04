@@ -944,6 +944,11 @@ fn blend_clean(
     if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {
         return blend_off(off, opts, 0, cx);
     }
+    // a closed face's own seam that ends within an ask's reach of a chain's end, where the
+    // band would cross it: turned clear first (row `PF39`, pin #23810)
+    if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx) {
+        return blend_off(off, opts, 0, cx);
+    }
     // a single open round beside a cylinder whose seam its End may reach: the seam turned
     // into the widest gap the round's edge leaves first, and put back after (pin #24782)
     if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {
@@ -1564,12 +1569,29 @@ fn blend_turned(
                 .find_map(|&x| crate::trace::seam_of_edge(body, x))
             {
                 Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
-                None => Err(refit(body, asks, opts, cx, &choice.clone().given(), e)),
+                // the pin's fits, in the order of its checks: bands that meet
+                // (`refuse_overlapping_bands`, before the build), then a rail that leaves its
+                // face (`largest_size_on_its_faces`); the trial builds only where neither
+                // names one
+                None => Err(
+                    match bands_fit(body, asks, cx).and_then(|b| match b {
+                        Some(b) => Ok(Some(b)),
+                        None => faces_fit(body, asks, cx),
+                    }) {
+                        Ok(Some(refused)) => refused,
+                        Ok(None) => refit(body, asks, opts, cx, &choice.clone().given(), e),
+                        Err(stopped) => stopped,
+                    },
+                ),
             }
         }
-        Err(e @ InsertError::BandsCross { .. }) => {
-            Err(refit(body, asks, opts, cx, &choice.clone().given(), e))
-        }
+        // the pin's fit of rounds whose bands cross (`bands_meet_at`); the trial builds only
+        // where it names none
+        Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => refit(body, asks, opts, cx, &choice.clone().given(), e),
+            Err(stopped) => stopped,
+        }),
         done => done,
     }
 }
@@ -1615,6 +1637,229 @@ fn runs_on_across_seams(
         }
     }
     Ok(out)
+}
+
+/// The pin's fit of blends whose rails leave the faces they roll on
+/// (`FilletExecutive::note_fit_on_its_faces`, `refuse_rollover_past_its_fit`): for each asked
+/// edge of a constant size, the largest size at which its rails stay on its faces
+/// ([`crate::fit::largest_size_on_its_faces`]); where an ask lies past that bound by more
+/// than its edge's accuracy, the refusal [`InsertError::TooLarge`] naming the least such
+/// bound less the pin's fit margin ([`crate::fit::FIT_MARGIN`] accuracies: the bound is open,
+/// at it a rail ends at a point of the boundary). `None` where no asked edge is past its
+/// bound. A law is not sized (no single size).
+fn faces_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let mut budget = cx.budget();
+    let mut least: Option<(f64, EdgeId)> = None;
+    for ask in asks {
+        for &e in &ask.edges {
+            let Some((fit, own)) = edge_fit(body, e, ask, &mut budget, cx.stop)? else {
+                continue;
+            };
+            let Some(edge) = body.edge(e) else {
+                continue;
+            };
+            let accuracy = crate::chain::accuracy(body, edge);
+            // within the edge's accuracy of the bound, the blend is at it, not past it
+            if !(own > fit + accuracy) {
+                continue;
+            }
+            let named = (fit - crate::fit::FIT_MARGIN * accuracy).max(0.0);
+            if least.is_none_or(|(l, _)| named < l) {
+                least = Some((named, e));
+            }
+        }
+    }
+    Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
+}
+
+/// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
+/// [`Size::scale`]; `None` for a law, an edge that does not read, or no bound.
+fn edge_fit(
+    body: &Brep,
+    e: EdgeId,
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, InsertError> {
+    use crate::Size;
+    use crate::fit::FitKind;
+    let own = ask.size.scale().mm();
+    let Some((ball, m)) = edge_ball(body, e, own, budget, stop)? else {
+        return Ok(None);
+    };
+    let (kind, size, ratio) = match &ask.size {
+        Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
+        Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
+        Size::Chamfer(_) => {
+            let Some(wedge) = m.wedge else {
+                return Ok(None);
+            };
+            let Ok(at) = ask.size.at_wedge(e, ball.faces, wedge, ask.section) else {
+                return Ok(None);
+            };
+            if !at.offsets.iter().all(|o| *o > 0.0) {
+                return Ok(None);
+            }
+            (FitKind::Scale, 1.0, at.offsets)
+        }
+        Size::Law(_) => return Ok(None),
+    };
+    let Some(fit) =
+        crate::fit::largest_size_on_its_faces(body, e, &ball, kind, size, ratio, budget, stop)?
+    else {
+        return Ok(None);
+    };
+    // a factor of the offsets is the same factor of the ask's scale
+    Ok(Some(match kind {
+        FitKind::Scale => (fit * own, own),
+        FitKind::Radius | FitKind::Chord => (fit, own),
+    }))
+}
+
+/// The ball a blend of size `own` (mm, the knife-edge rule's scale) rolls on edge `e`, with
+/// the edge's reading; `None` where the edge does not read or has no curve.
+fn edge_ball<'b>(
+    body: &'b Brep,
+    e: EdgeId,
+    own: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(crate::fit::Ball<'b>, crate::chain::Measured)>, InsertError> {
+    use crate::TraceError;
+    let quiet = |r: TraceError| match r {
+        TraceError::Exhausted(x) => Err(InsertError::Exhausted(x)),
+        TraceError::Stopped => Err(InsertError::Stopped),
+        _ => Ok(None),
+    };
+    let chain = match crate::chain::Chain::new(body, &[e]) {
+        Ok(c) => c,
+        Err(r) => return quiet(r),
+    };
+    let Some(m) = crate::chain::measure_chain(body, &chain, own, budget, stop)
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let reading = match &m.reading {
+        Ok(r) => *r,
+        Err(r) => return quiet(*r),
+    };
+    let sides = match crate::chain::sides(body, e, own, budget, stop) {
+        Ok(s) => s,
+        Err(r) => return quiet(r),
+    };
+    let (Some(f0), Some(f1)) = (body.face(reading.faces[0]), body.face(reading.faces[1])) else {
+        return Ok(None);
+    };
+    let (curve, [a, z]) = match crate::chain::curve_of(body, e) {
+        Ok(c) => c,
+        Err(r) => return quiet(r),
+    };
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let closed = edge.start().id() == edge.end().id();
+    let Some(interval) = Extent1d::new(a, z) else {
+        return Ok(None);
+    };
+    let ball = crate::fit::Ball {
+        faces: reading.faces,
+        surfaces: [f0.surface(), f1.surface()],
+        sides,
+        spine: (curve, interval, closed),
+    };
+    Ok(Some((ball, m)))
+}
+
+/// The pin's fit of blends whose bands cross on a face they share
+/// (`creation_bands_meet`, `refuse_overlapping_bands`): for each pair of asked edges that
+/// share a face and no vertex, both rounds of one radius, the radius below which their bands
+/// clear ([`crate::fit::bands_meet_at`], each edge of the pair in turn), and where any is
+/// named, the refusal [`InsertError::TooLarge`] naming the least on its edge (the pin names
+/// it as it is, with no margin: the radius is a closed bound, where the bands just touch).
+/// `None` where no pair names one: chamfers, whose bands on a plane the pin meets in closed
+/// form (`planar_bands`, not yet in scx), laws, and rounds of different radii.
+fn bands_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    use scx_num::math::EFF_ZERO;
+    let mut budget = cx.budget();
+    let mut rolls = Vec::new();
+    for ask in asks {
+        let crate::Size::Radius(r) = ask.size else {
+            continue;
+        };
+        for &e in &ask.edges {
+            let own = r.mm();
+            let Some((ball, _)) = edge_ball(body, e, own, &mut budget, cx.stop)? else {
+                continue;
+            };
+            let (Some(f0), Some(f1)) = (body.face(ball.faces[0]), body.face(ball.faces[1])) else {
+                continue;
+            };
+            let supports = [
+                Arc::new(f0.surface().clone()),
+                Arc::new(f1.surface().clone()),
+            ];
+            let Some(edge) = body.edge(e) else {
+                continue;
+            };
+            let ends = [edge.start().id(), edge.end().id()];
+            let accuracy = crate::chain::accuracy(body, edge);
+            rolls.push((
+                e,
+                ends,
+                own,
+                crate::fit::Rolling {
+                    ball,
+                    supports,
+                    accuracy,
+                },
+            ));
+        }
+    }
+    let mut least: Option<(f64, EdgeId)> = None;
+    for (ea, ends_a, own, this) in &rolls {
+        for (eb, ends_b, other_own, other) in &rolls {
+            if ea == eb || ends_a.iter().any(|v| ends_b.contains(v)) {
+                continue;
+            }
+            // no single size: their radii differ
+            if !((other_own - own).abs() <= EFF_ZERO * (1.0 + own)) {
+                continue;
+            }
+            for (mine, fa) in this.ball.faces.iter().enumerate() {
+                for (theirs, fb) in other.ball.faces.iter().enumerate() {
+                    if fa != fb {
+                        continue;
+                    }
+                    let Some(size) = crate::fit::bands_meet_at(
+                        this,
+                        &other.ball,
+                        mine,
+                        theirs,
+                        *own,
+                        &mut budget,
+                        cx.stop,
+                    )?
+                    else {
+                        continue;
+                    };
+                    if least.is_none_or(|(l, _)| size < l) {
+                        least = Some((size, *ea));
+                    }
+                }
+            }
+        }
+    }
+    Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
 }
 
 /// The failure `first` of the blend of `asks`, named by size where the size is the cause
@@ -3074,7 +3319,7 @@ fn once_routed(
         match (route, c.blended()) {
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), [e]) => {
                 budget.charge(1)?;
-                caps.push(corner::cap(body, plan, *v, *e).ok_or(refused)?);
+                caps.push(corner::smooth_cap(body, plan, *v, *e).ok_or(refused)?);
             }
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
                 return Err(refused);
@@ -5506,6 +5751,40 @@ impl Insert<'_> {
 
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
+    /// The piece of edge `next`'s line from `from` to `to`, both on it within the
+    /// approximation tolerance, at the line's own parameter; `None` where `next` is no line,
+    /// either point is off it, or the line runs from `to` to `from`.
+    fn piece_of_line(&self, next: EdgeId, from: Point3, to: Point3) -> Option<(Curve, Extent1d)> {
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } = &self.draft.edge(next)?.geometry().shape
+        else {
+            return None;
+        };
+        let d = l.direction();
+        let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
+        let (a, b) = (at(from), at(to));
+        let tol = self.res.approx().mm();
+        if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
+            return None;
+        }
+        Some((Curve::Line(*l), Extent1d::new(a, b)?))
+    }
+
+    /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
+    /// same pcurve over its own interval.
+    fn pcurve_on(&self, e: EdgeId, face: FaceId) -> Option<Curve2> {
+        self.draft
+            .edge(e)?
+            .uses()
+            .flatten()
+            .find_map(|u| match u.geom() {
+                UseGeom::Pcurve { curve, .. } if u.face().id() == face => Some(curve.clone()),
+                _ => None,
+            })
+    }
+
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
@@ -5718,7 +5997,18 @@ impl Insert<'_> {
                 .find(|n| n.id == p)
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
-            let (line, unit) = self.spoke(cap, s, at)?;
+            // a split spoke is a piece of the next edge's line, at its parameter, so that the
+            // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
+            // wall's ruling has a closed form only at the wall's own parameter)
+            let piece = match s.kind {
+                SpokeKind::Split => self.piece_of_line(s.next, at, cap.point),
+                _ => None,
+            };
+            let of_next = piece.is_some();
+            let (line, unit) = match piece {
+                Some(piece) => piece,
+                None => self.spoke(cap, s, at)?,
+            };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
                 let id = me.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
@@ -5782,8 +6072,11 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            let on_host = pcurve_of(&line, &surface, unit, self.res)
-                .map_err(|_| InsertError::Loop { face: host })?;
+            let on_host = match of_next.then(|| self.pcurve_on(s.next, host)).flatten() {
+                Some(pc) => pc,
+                None => pcurve_of(&line, &surface, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: host })?,
+            };
             self.close_gap(host, id, on_host, unit)?;
             self.mend_pole(host, id, v)?;
             let on_cap = pcurve_of(&line, plane, unit, self.res)

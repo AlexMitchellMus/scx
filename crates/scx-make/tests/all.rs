@@ -6,6 +6,7 @@ mod block;
 mod closed_form;
 mod closed_solids;
 mod coons_bicubic;
+mod editable_sheet;
 mod extrude;
 mod extrude_general;
 mod face;

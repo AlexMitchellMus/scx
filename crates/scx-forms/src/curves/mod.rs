@@ -80,6 +80,19 @@ pub fn segment_direction(vector: Vec3) -> Option<Vec3> {
     (length > DIRECTION_EPS && length.is_finite()).then(|| vector / length)
 }
 
+/// [`segment_direction`] as a method, for the ports that normalise in a chain (the pin's
+/// `VecExt::normalized`).
+pub(crate) trait PinUnit {
+    /// `self / |self|`, or `None` for a vector not finite or at most the pin's `1e-9` long.
+    fn pin_unit(self) -> Option<Vec3>;
+}
+
+impl PinUnit for Vec3 {
+    fn pin_unit(self) -> Option<Vec3> {
+        segment_direction(self)
+    }
+}
+
 /// Signed component along a direction. For two unit directions this is their alignment.
 #[must_use]
 pub fn component_along(vector: Vec3, direction: Vec3) -> f64 {

@@ -2,7 +2,8 @@
 //! The measures of the pin's ops `measure` that are more than one read (#24278 era app
 //! queries): which sides of a plane through a point enter material ([`material_sides_at`]),
 //! points classified with the face and outward normal of those on the boundary
-//! ([`classify_with_normals`]), a planar face's outward normal ([`face_plane_normal`]), how
+//! ([`classify_with_normals`]), a planar face's outward normal ([`face_plane_normal`]) and level
+//! along a direction square to it ([`face_square_level`]), how
 //! far a body reaches along a plane's normal ([`levels_along`]) and points inside an edge
 //! ([`edge_points`]).
 //!
@@ -11,6 +12,7 @@
 //! | `Body::material_sides_at` (`material_sides_in_body`) | [`material_sides_at`] |
 //! | `Body::classify_points_with_normals` (`classify_with_normals`, `resolve_point_normal`, `find_point_normal`, `normal_from_boundary_hit`) | [`classify_with_normals`] |
 //! | `Body::face_plane_normal` | [`face_plane_normal`] |
+//! | `Body::face_square_level` (the kernel's `face_square_level` with the normal's bound) | [`face_square_level`]: the tilt against [`SQUARE_TILT`] alone, an scx plane's normal carrying no bound of its own |
 //! | `Body::levels_along` | [`levels_along`] |
 //! | `Body::edge_points` | [`edge_points`] |
 //! | `Body::face_normal_at_point`, `face_normal_in_body` | [`face_normal_at`] |
@@ -432,6 +434,64 @@ pub fn face_plane_normal(
     Ok(f.surface()
         .normal(foot.uv, ABOVE)
         .map(|n| n.as_vec() * sign))
+}
+
+/// The tilt below which a planar face's normal is taken for parallel to a direction (the
+/// pin's `MODEL_TOL`, `NL_MTOL`): the length of their cross product.
+pub const SQUARE_TILT: f64 = 1.0e-7;
+
+/// Where a planar face lies along a direction square to it ([`face_square_level`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SquareFaceLevel {
+    /// The signed distance from the origin to the face's plane along the unit direction.
+    pub level: f64,
+    /// The face's coincidence: the distance within which a point is taken for on it.
+    pub tolerance: f64,
+}
+
+/// Where face `face` lies along `direction` when it is a plane square to it (the pin's ops
+/// `Body::face_square_level`): the signed distance from `origin` to the face's plane along the
+/// unit `direction`, measured at a point of the face, and the face's coincidence. `None` for a
+/// face that is not planar ([`face_plane_normal`]) or whose normal's cross with the unit
+/// `direction` is longer than [`SQUARE_TILT`]. The point is where the face's first edge's middle
+/// drops onto it (the pin measures at the face's centroid: on a plane, the same level).
+///
+/// # Errors
+///
+/// Refused for an `origin` or `direction` that is not finite, a `direction` of no length;
+/// those of [`face_plane_normal`].
+pub fn face_square_level(
+    body: &Brep,
+    face: FaceId,
+    direction: Vec3,
+    origin: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SquareFaceLevel>, BodyqError> {
+    finite_point(origin)?;
+    let d = unit3(direction)?;
+    let Some(n) = face_plane_normal(body, face, budget, stop)? else {
+        return Ok(None);
+    };
+    let tilt = n.cross(d).length();
+    if !tilt.is_finite() {
+        return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+    }
+    if tilt > SQUARE_TILT {
+        return Ok(None);
+    }
+    let f = body.face(face).ok_or_else(|| no_face(face))?;
+    let first = f
+        .uses()
+        .find_map(|u| crate::comb::edge_middle(body, u.edge().id()))
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(face),
+        }))?;
+    let on = face_foot(f, first, budget, stop)?.point;
+    Ok(Some(SquareFaceLevel {
+        level: (on - origin).dot(d),
+        tolerance: coincidence(body, f.accuracy()),
+    }))
 }
 
 /// How far `body` reaches along the normal of the plane through `origin` with axes `x` and
