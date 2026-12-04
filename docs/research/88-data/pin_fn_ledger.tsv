@@ -19794,7 +19794,7 @@ solidcore::prism::fill::left_normal	solidcore-sweep	prism/fill.rs	780	3	planar	r
 solidcore::prism::fill::deepest_points	solidcore-sweep	prism/fill.rs	786	10	planar	ported	scx_planar::fill::deepest_points	JUDGED	R10K	PT34 as built
 solidcore::prism::fill::close	solidcore-sweep	prism/fill.rs	801	3	planar	ported	scx_planar::fill::close	JUDGED	R10K	PT34 as built
 solidcore::prism::fill::sagitta_arc	solidcore-sweep	prism/fill.rs	872	4	planar	ported	scx_planar::fill::sagitta_arc	JUDGED	R10K	PT34 as built
-solidcore::prism::fill::shallow	solidcore-sweep	prism/fill.rs	887	35	planar	partial	scx_planar::fill::shallow	JUDGED	R10K	the conic-window term of the arc sweep floor is dropped (the pin's C++ circle builder limit; scx arcs have none), so faces between the zone and the pin's floor build here and are refused there (PT34 as built)
+solidcore::prism::fill::shallow	solidcore-sweep	prism/fill.rs	887	35	planar	ported	scx_planar::fill::shallow	JUDGED	area-record-small	record-small slice 7 (12-04): the conic-window term of the sweep floor is the pin's circle builder's limit, which scx arcs do not have: not needed (scx builds any arc above the zone, floor is the radius bound)
 solidcore::prism::fill::toes	solidcore-sweep	prism/fill.rs	932	35	planar	ported	scx_planar::fill::toes	JUDGED	R10K	PT34 as built
 solidcore::prism::fill::check_face	solidcore-sweep	prism/fill.rs	971	18	planar	ported	scx_planar::fill::check_face	JUDGED	R10K	PT34 as built
 solidcore::prism::fill::unbuilt	solidcore-sweep	prism/fill.rs	992	22	planar	ported	scx_planar::fill::unbuilt	JUDGED	R10K	PT34 as built
@@ -31766,9 +31766,9 @@ solidcore::prism::bridge::touch	solidcore-sweep	prism/bridge.rs	430	38	planar	po
 solidcore::prism::bridge::piece	solidcore-sweep	prism/bridge.rs	470	40	planar	ported	scx_planar::bridge::piece	JUDGED	area-record-small	record-small slice 6 (12-04): whole, in scx idiom (Wall, typed BridgeError, Resolution zone)
 solidcore::prism::fill::margin	solidcore-sweep	prism/fill.rs	263	6	planar	ported	scx_planar::fill::margin	JUDGED	PF855	the same margin
 solidcore::prism::fill::margin_of	solidcore-sweep	prism/fill.rs	272	3	planar	ported	scx_planar::fill::margin_of	JUDGED	PF855	the same margin
-solidcore::prism::fill::close_beside	solidcore-sweep	prism/fill.rs	809	58	planar	not-ported		JUDGED	PF855	(#23749) blended toes whose two sides lie at two levels: scx refuses FillFailure::BlendedToesOffChord; missing the two-level fit
-solidcore::prism::fill::two_level_blend	solidcore-sweep	prism/fill.rs	1257	7	planar	not-ported		JUDGED	PF855	(#23749) blended toes whose two sides lie at two levels: scx refuses FillFailure::BlendedToesOffChord; missing the two-level fit
-solidcore::prism::fill::two_level_fit	solidcore-sweep	prism/fill.rs	1267	26	planar	not-ported		JUDGED	PF855	(#23749) blended toes whose two sides lie at two levels: scx refuses FillFailure::BlendedToesOffChord; missing the two-level fit
+solidcore::prism::fill::close_beside	solidcore-sweep	prism/fill.rs	809	58	planar	ported	scx_planar::fill::close_beside	JUDGED	area-record-small	record-small slice 7 (12-04): whole (#23749), blended toes at two levels
+solidcore::prism::fill::two_level_blend	solidcore-sweep	prism/fill.rs	1257	7	planar	ported	scx_planar::fill::two_level_blend	JUDGED	area-record-small	record-small slice 7 (12-04): whole (#23749), blended toes at two levels
+solidcore::prism::fill::two_level_fit	solidcore-sweep	prism/fill.rs	1267	26	planar	ported	scx_planar::fill::two_level_fit	JUDGED	area-record-small	record-small slice 7 (12-04): whole (#23749), blended toes at two levels
 solidcore::prism::member::crossing_at	solidcore	prism/member.rs	238	6	frames	ported	scx_frames::trim::crossing	MEASURED	PF856	At this pin the file has left solidcore for SolidCraft's feature-frames
 solidcore::prism::member::cut_at	solidcore	prism/member.rs	363	15	frames	ported	scx_frames::trim::to_plane	MEASURED	PF856	At this pin the file has left solidcore for SolidCraft's feature-frames
 solidcore::prism::member::to_point	solidcore	prism/member.rs	383	3	frames	not-ported		MEASURED	PF856	a member trimmed to a point or to a sketch line: scx_frames::trim::Target is a member or a plane. At this pin the file has left solidcore for SolidCraft's feature-frames

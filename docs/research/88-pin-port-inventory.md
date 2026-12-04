@@ -22941,3 +22941,16 @@ After main's delete_faces change, four extrusion cases of `issue_3093_extrusion_
 **Tests.** The pin has no unit test of bridge. Added `tests/bridge.rs`: two equal rounds (toes, normal, depth, pieces against closed forms), a lowered face (toes at `asin(0.75)`), a face at the root (the refusal and its fit builds), a line beside an arc, a line crossing an arc (walls end at one point), and each typed refusal.
 
 **Sampled.** None: the closed forms decide with the zone as the pin does, no sampling. **Solidcore bugs:** none found.
+
+## record-small port slice 7 as built (12-04): blended toes at two levels (fill)
+
+**Mapping.**
+- `prism::fill::close_beside` -> `scx_planar::fill::close_beside` (whole; `close` is `close_beside(.., None)` as in the pin).
+- `prism::fill::two_level_blend` -> `scx_planar::fill::two_level_blend` (whole, the about-the-top form of the #23749 review).
+- `prism::fill::two_level_fit` -> `scx_planar::fill::two_level_fit` (whole: a fit the blends cannot take is refused as `BlendedToesOffChord` with no fit).
+- `prism::fill::shallow` -> `scx_planar::fill::shallow` (not needed for the rest: the conic-window term of its sweep floor is the pin's circle builder's limit, scx arcs have none; the floor stays the radius bound).
+- The build's `beside` (the sides' direction where the chord is not square to the depth normal) replaces scx's `along`; `toes` now asks only whether a depth normal is given; `unbuilt_at` tells two-level toes apart.
+
+**Tests.** Ported from the pin's `prism_fill.rs`: `blended_toes_on_sides_at_two_levels_are_tangent_to_each_side`, `a_two_level_fit_the_blends_cannot_take_is_not_offered`, and `a_two_level_blend_keeps_its_radius_under_a_large_crest_arc` as a unit test of `close_beside` (not through `fill`: that section, blends leaving their sides by 1e-7 under arcs of radius 5e8, is refused by the certified region check, `Section(Touching)` at the default zone and `EndOffCircle` or `Touching` at finer ones; the pin's near-miss check let it build). The radii match the 60-digit values to 1e-9. This is a difference to record: a face at the limit of f64 is a typed refusal here.
+
+**Sampled.** None new. **Solidcore bugs:** none found.
