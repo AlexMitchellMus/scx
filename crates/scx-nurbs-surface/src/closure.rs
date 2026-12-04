@@ -6,7 +6,7 @@
 //! (`SmSurface::IsClosed`), `Surface::is_periodic` (`IsPeriodic`) and
 //! `Surface::calculate_continuities` (`CalculateContinuities`), with the join of two curve
 //! ends they share ([`join`], the pin's `geom_utility::evaluate_curve_continuity` without
-//! its G3 test, which none of these asks for).
+//! its G3 test in [`third_join`], which none of these asks for).
 //!
 //! Every answer is read at samples, as the pin's: six iso lines across the domain for the
 //! seam, one to five iso lines across a knot line. A seam that opens or a knot line that
@@ -28,11 +28,12 @@
 
 use std::sync::Arc;
 
+use scx_algo::geom::line::line_point_distance;
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 
 use crate::{Net, NurbsSurface, ParamAxis};
@@ -159,7 +160,7 @@ fn angle_deg(a: Vec3, b: Vec3) -> f64 {
 }
 
 /// How the ends `a` and `b` join, `None` when their positions are apart (the pin's
-/// `evaluate_curve_continuity`, G3 left out).
+/// `evaluate_curve_continuity`, G3 in [`third_join`]).
 ///
 /// G0: the positions within `EFF_ZERO (1 + |p|max)`. A first derivative shorter than
 /// `EFF_ZERO (1 + |d1|max)` leaves the join at G0. G1: the tangents within `angle_deg`. C1:
@@ -215,6 +216,66 @@ pub fn join(a: &End, b: &End, angle: f64) -> Option<Join> {
         out.parametric = Order::Two;
     }
     Some(out)
+}
+
+/// Whether a join of curve ends also joins in the third derivative, geometrically (G3) and
+/// parametrically (C3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ThirdJoin {
+    /// The third derivatives agree as the Taylor series of one curve does across the join.
+    pub geometric: bool,
+    /// And the third derivatives themselves are within a tenth of the zone tolerance, scaled
+    /// (needs parametric [`Order::Two`]).
+    pub parametric: bool,
+}
+
+/// The third-order grades of the join `grade` of the ends `a` and `b` whose third derivatives
+/// are `third.0` and `third.1` (the G3 and C3 test of the pin's `evaluate_curve_continuity`,
+/// which [`join`] leaves out; `grade` is `join`'s answer for the same ends).
+///
+/// Only a join that is geometrically [`Order::Two`] is tested. G3 is the algebraic Taylor test:
+/// with `a1` the part of `a.d1` along `b.d1` and `a2` the part along it of `a.d2 - a1^2 b.d2`,
+/// the part of `a.d3 - a1^3 b.d3 - 3 a1 a2 b.d2` across `b.d1` must be within the largest of
+/// a tenth of the zone tolerance scaled by the first derivatives, the same by all three
+/// derivatives, and the gaps of the first two orders (each the part of its target across
+/// `b.d1`). A gap or tolerance that is not finite (an overflow) is not G3. C3 is G3 with
+/// parametric `Two` and the third derivatives within a tenth of the zone tolerance, scaled.
+#[must_use]
+pub fn third_join(a: &End, b: &End, third: (Vec3, Vec3), grade: Join) -> ThirdJoin {
+    let none = ThirdJoin {
+        geometric: false,
+        parametric: false,
+    };
+    if grade.geometric != Order::Two {
+        return none;
+    }
+    let (t1, t2) = third;
+    let param_zero = ZONE_DEFAULT / 10.0;
+    let d1_max = max_abs(a.d1).max(max_abs(b.d1));
+    let d2_max = max_abs(a.d2).max(max_abs(b.d2));
+    let d3_max = max_abs(t1).max(max_abs(t2));
+    let across =
+        |target: Vec3| line_point_distance(Point3::new(0.0, 0.0, 0.0), b.d1, target.to_point());
+    let mut tol = param_zero * (1.0 + d1_max);
+    let Some((g1_gap, a1)) = across(a.d1) else {
+        return none;
+    };
+    tol = tol.max(g1_gap);
+    let Some((g2_gap, a2)) = across(a.d2 - b.d2 * (a1 * a1)) else {
+        return none;
+    };
+    tol = tol.max(g2_gap);
+    tol = tol.max(param_zero * (1.0 + d1_max.max(d2_max).max(d3_max)));
+    let g3_target = t1 - t2 * (a1 * a1 * a1) - b.d2 * (3.0 * a1 * a2);
+    // an overflow makes the gap not finite (`None`) or the tolerance infinite: neither passes
+    let geometric = tol.is_finite() && across(g3_target).is_some_and(|(gap, _)| gap <= tol);
+    let parametric = geometric
+        && grade.parametric == Order::Two
+        && (t1 - t2).length() < param_zero * (1.0 + d3_max);
+    ThirdJoin {
+        geometric,
+        parametric,
+    }
 }
 
 /// How far apart the two ends of an iso line may be for the surface to close.

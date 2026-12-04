@@ -35,7 +35,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
-use crate::curved::{Lines, Points};
+use crate::curved::{Lines, Points, split_chains};
 use crate::error::{ChartFault, GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::face::plan_with;
 use crate::grid::{self, Grid};
@@ -116,11 +116,6 @@ pub(crate) struct FaceGuides {
     out: Mutex<Vec<Vec<Point3>>>,
 }
 
-/// A face's guides placed among its points: each path as point indices, crossings included.
-pub(crate) struct Placed {
-    chains: Vec<Vec<u32>>,
-}
-
 impl FaceGuides {
     /// The face.
     pub(crate) const fn face(&self) -> FaceId {
@@ -142,7 +137,7 @@ impl FaceGuides {
         s: &mut Points,
         grid: &Grid,
         budget: &mut Budget,
-    ) -> Result<Placed, TessError> {
+    ) -> Result<(), TessError> {
         let id = face.id();
         let lost = || TessError::Defect(TessDefect::GuideLost { face: id });
         let surface = face.surface();
@@ -169,7 +164,7 @@ impl FaceGuides {
                             .ok_or_else(lost)?
                     }
                 };
-                let end = u32::try_from(local).map_err(|_| lost())?;
+                let end = point_index(id, local)?;
                 let from = chains.last().and_then(|c| c.last()).copied();
                 match from {
                     Some(from) => {
@@ -198,15 +193,24 @@ impl FaceGuides {
             s.segments.push(piece);
             s.segments.push(piece);
         }
-        Ok(Placed { chains })
+        s.guides = chains;
+        Ok(())
     }
 
-    /// Reads the guides of `placed` off the face's triangles, `mesh.triangles[from..]`: each
+    /// Reads the guides placed in `s` off the face's triangles, `mesh.triangles[from..]`: each
     /// piece a run of triangle sides, through the points the triangulation found exactly on
-    /// it, else [`TessDefect::GuideLost`].
+    /// it.
+    ///
+    /// [`TessDefect::GuideLost`] here is a fault of this crate, not of the input: a placed
+    /// piece is a segment given twice, so every triangulation keeps it as triangle sides
+    /// ([`crate::cdt::triangulate`] cuts a segment only at a point exactly on it, which
+    /// [`on_piece`] finds by the same predicate in the same `xy`); refinement adds centroids,
+    /// inside triangles, and takes out no segment's end; and a point it takes out
+    /// ([`Points::drop`]) or a side it cuts ([`crate::curved`]'s `split`) renumbers or cuts
+    /// the chains in `s.guides` with the segments. A pole's triangles left out of the mesh
+    /// leave its side to the pole's other `uv` points, one mesh node.
     pub(crate) fn collect(
         &self,
-        placed: &Placed,
         mesh: &Mesh,
         from: usize,
         face: FaceId,
@@ -221,8 +225,8 @@ impl FaceGuides {
             }
         }
         let node = |k: u32| s.mesh.get(k as usize).copied().flatten().ok_or_else(lost);
-        let mut out = Vec::with_capacity(placed.chains.len());
-        for chain in &placed.chains {
+        let mut out = Vec::with_capacity(s.guides.len());
+        for chain in &s.guides {
             let mut nodes: Vec<u32> = Vec::with_capacity(chain.len());
             if let Some(&first) = chain.first() {
                 nodes.push(node(first)?);
@@ -263,6 +267,17 @@ impl FaceGuides {
         *self.out.lock().map_err(|_| lost())? = out;
         Ok(())
     }
+}
+
+/// Point `k` of a face's points as a mesh index: past `u32`'s the face needs more points than
+/// a mesh indexes, refused as [`crate::curved::refine`] refuses it.
+fn point_index(face: FaceId, k: usize) -> Result<u32, TessError> {
+    u32::try_from(k).map_err(|_| {
+        TessError::Refused(TessRefusal::FaceTooFine {
+            face,
+            needed: k as f64,
+        })
+    })
 }
 
 /// How many even steps the straight `uv` piece from point `a` to point `b` of `s` is cut into
@@ -374,9 +389,9 @@ impl Walk<'_, '_> {
             let f = f64::from(k) / f64::from(n);
             let p = Point2::new(ua.x + (ub.x - ua.x) * f, ua.y + (ub.y - ua.y) * f);
             let next = if let Some(i) = self.s.uv.iter().position(|q| *q == p) {
-                u32::try_from(i).map_err(|_| self.lost())?
+                point_index(self.face, i)?
             } else {
-                let i = u32::try_from(self.s.uv.len()).map_err(|_| self.lost())?;
+                let i = point_index(self.face, self.s.uv.len())?;
                 self.s.push(p, self.surface.point(p), None, false);
                 i
             };
@@ -435,7 +450,7 @@ impl Walk<'_, '_> {
             } else if self.s.uv.contains(&point) {
                 return Err(self.arrangement());
             } else {
-                let m = u32::try_from(self.s.uv.len()).map_err(|_| self.lost())?;
+                let m = point_index(self.face, self.s.uv.len())?;
                 self.s.push(point, self.surface.point(point), None, false);
                 self.split([x, y], m);
                 m
@@ -468,17 +483,7 @@ impl Walk<'_, '_> {
             }
             list.extend(added);
         }
-        for chain in self.chains.iter_mut() {
-            let mut k = 1;
-            while k < chain.len() {
-                let pair = (chain.get(k - 1).copied(), chain.get(k).copied());
-                if pair == (Some(x), Some(y)) || pair == (Some(y), Some(x)) {
-                    chain.insert(k, m);
-                    k += 1;
-                }
-                k += 1;
-            }
-        }
+        split_chains(self.chains, [x, y], m);
     }
 }
 

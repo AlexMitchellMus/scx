@@ -183,6 +183,14 @@ pub enum RollWhy {
         /// The edge.
         edge: EdgeId,
     },
+    /// The ball of a concave round rolling on the far edge of the face it is off (row
+    /// `LP1-NG2`) has its foot on the kept `face`'s surface but off the face itself, past its
+    /// boundary (the pin's `rolled_rails_on_their_faces`): no ball of the asked size touches
+    /// both there. A refusal of the asked size, not a step to come.
+    OffFace {
+        /// The kept face.
+        face: FaceId,
+    },
 }
 
 impl RollWhy {
@@ -190,7 +198,10 @@ impl RollWhy {
     /// left to a later step.
     #[must_use]
     pub const fn refuses(self) -> bool {
-        matches!(self, Self::Folds { .. } | Self::Loose { .. })
+        matches!(
+            self,
+            Self::Folds { .. } | Self::Loose { .. } | Self::OffFace { .. }
+        )
     }
 }
 
@@ -241,6 +252,12 @@ impl fmt::Display for RollWhy {
             }
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
+            }
+            Self::OffFace { .. } => {
+                write!(
+                    f,
+                    "the ball rolling on the far edge touches the kept face off its boundary"
+                )
             }
         }
     }
