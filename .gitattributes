@@ -1,0 +1,3 @@
+# The table of Owed kinds is one line a kind: two branches each adding one merge as a union
+# of lines (scx-num cert.rs, owed_kinds!). Never set union on a file whose entries span lines.
+crates/scx-num/src/cert/owed.rs merge=union
