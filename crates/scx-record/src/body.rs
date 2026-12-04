@@ -199,6 +199,8 @@ tags! {
         TrimShape = 56, "trim_shape";
         SpineFrame = 60, "spine_frame";
         FootRamp = 62, "foot_ramp";
+        RailMeetings = 100, "rail_meetings";
+        RailEnd = 101, "rail_end";
     }
 }
 
@@ -398,6 +400,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::TrimShape => OwedKind::TrimShape,
                 Owed::SpineFrame => OwedKind::SpineFrame,
                 Owed::FootRamp => OwedKind::FootRamp,
+                Owed::RailMeetings => OwedKind::RailMeetings,
+                Owed::RailEnd => OwedKind::RailEnd,
             });
         }
     }
@@ -441,9 +445,9 @@ fn take_body<R: Source>(
     doc: Document,
     limits: Limits,
 ) -> Result<Brep, ReadError> {
-    // Every version `header` accepts (1 to FORMAT_VERSION = 3) is this layout: versions 2
-    // and 3 each only add a surface kind's tag. A version whose layout differs gets its own arm here,
-    // at the record boundary (63 §7.2).
+    // Every version `header` accepts (1 to FORMAT_VERSION = 4) is this layout: versions 2
+    // and 3 each only add a surface kind's tag, version 4 a tag inside a net. A version whose
+    // layout differs gets its own arm here, at the record boundary (63 §7.2).
     let _version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
     let shells = r.slots(limits.slots, |r, _| take_shell(r))?;
@@ -657,6 +661,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::TrimShape => Owed::TrimShape,
                 OwedKind::SpineFrame => Owed::SpineFrame,
                 OwedKind::FootRamp => Owed::FootRamp,
+                OwedKind::RailMeetings => Owed::RailMeetings,
+                OwedKind::RailEnd => Owed::RailEnd,
             },
         },
     };

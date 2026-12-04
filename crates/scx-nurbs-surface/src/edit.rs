@@ -136,6 +136,7 @@ impl<const D: usize> NurbsSurface<D> {
             .zip(self.weighted_points())
             .map(|(w, wp)| (flip(w, axis), flip(wp, axis)));
         Self::from_valid_parts(u, v, flip(self.points(), axis), rational)
+            .with_periods_of(self.periods())
     }
 
     /// This surface on the knot spans of `axis` that `[lo, hi]` meets: those spans' knots and
@@ -206,6 +207,7 @@ impl<const D: usize> NurbsSurface<D> {
             self.points().transposed(),
             rational,
         )
+        .with_periods_of([self.period(ParamAxis::V), self.period(ParamAxis::U)])
     }
 
     /// The same surface turned so that its side `side` is the side `u = u_min`, its first
@@ -297,7 +299,8 @@ impl NurbsSurface<3> {
     /// `Surface::transform`): each control point mapped, the weights and knots kept. A
     /// NURBS surface is an affine combination of its control points, so this is the mapped
     /// surface exactly, up to one rounding of each mapped point; the normal flips when `a`
-    /// reverses orientation.
+    /// reverses orientation. The parameters are the same, so a period
+    /// ([`NurbsSurface::with_period`]) is kept.
     ///
     /// Affine only: under a projective map the control points do not map the surface (the
     /// homogeneous points must be mapped, and the weights change). The pin takes a 4 × 4
@@ -340,7 +343,8 @@ impl NurbsSurface<3> {
             self.knot_vector(ParamAxis::V).clone(),
             points,
             rational,
-        ))
+        )
+        .with_periods_of(self.periods()))
     }
 }
 

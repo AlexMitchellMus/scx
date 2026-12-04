@@ -677,11 +677,8 @@ fn a_nets_offset_is_read_by_its_centred_form() {
 
 /// A closed uniform cubic B-spline through `sides` points of a circle, extruded, in its Bézier
 /// pieces: every inner knot is triple, the curve is twice differentiable in fact and its
-/// offset once. The net's knots are double at the joints it is cut at ([`SurfaceFn::joints`]),
-/// so it needs no knots halved towards one, and is within the aim of the definition.
-#[test]
-fn a_net_is_cut_at_the_joints_of_its_base() {
-    let sides = 8_u32;
+/// offset once.
+fn ring_of_pieces(sides: u32) -> NurbsSurface<3> {
     let on = |j: u32| {
         let a = f64::from(j % sides) * core::f64::consts::TAU / f64::from(sides);
         Vec3::new(
@@ -707,13 +704,22 @@ fn a_net_is_cut_at_the_joints_of_its_base() {
         .iter()
         .flat_map(|p| [[p.x, p.y, 0.0], [p.x, p.y, 5.0]])
         .collect();
-    let base = NurbsSurface::new(
+    NurbsSurface::new(
         KnotVector::new(3, knots).unwrap(),
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
         Net::new(ring.len(), 2, points).unwrap(),
         None,
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// The net of [`ring_of_pieces`]' offset has double knots at the joints it is cut at
+/// ([`SurfaceFn::joints`]), so it needs no knots halved towards one, and is within the aim of
+/// the definition.
+#[test]
+fn a_net_is_cut_at_the_joints_of_its_base() {
+    let sides = 8_u32;
+    let base = ring_of_pieces(sides);
     let over = boxed(0.0, 0.0, f64::from(sides), 1.0);
     let o = try_offset(&Surface::Nurbs(Arc::new(base)), 1.0, over, 1e-5).unwrap();
     assert!(o.proof().is_certified(), "{:?}", o.proof());
@@ -729,6 +735,21 @@ fn a_net_is_cut_at_the_joints_of_its_base() {
         .filter(|&h| h > 0.0)
         .fold(f64::INFINITY, f64::min);
     assert!(least >= 1.0 / 16.0, "a span of {least}");
+}
+
+/// A box that passes a joint by its rounding, as a face's that ends there does, is not cut at
+/// it: the offset was refused, its first knots being a few units apart.
+#[test]
+fn a_joint_at_an_end_of_the_box_is_not_cut_at() {
+    let base = Surface::Nurbs(Arc::new(ring_of_pieces(8)));
+    let past = [3.0_f64.next_down().next_down(), 5.0_f64.next_up().next_up()];
+    for [from, to] in [[3.0, 5.0], past] {
+        let over = boxed(from, 0.0, to, 1.0);
+        assert_eq!(joints(&base, ParamAxis::U, over.x_interval()), vec![4.0]);
+        let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
+        assert!(o.proof().is_certified(), "{:?}", o.proof());
+        assert!(o.bound() <= 1e-5);
+    }
 }
 
 /// A base continued past an end has a knot there of its degree's multiplicity, with the same

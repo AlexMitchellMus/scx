@@ -269,6 +269,31 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// The surface with the periods `[u, v]` of the one it is an image of: the same parameters,
+    /// or the same up to a sign or an exchange. A curve on it may run on past the domain's end
+    /// as on that one, so the period goes with the parameters and is not proved again.
+    pub(crate) const fn with_periods_of(mut self, [u, v]: [Option<f64>; 2]) -> Self {
+        self.period = [u, v];
+        self
+    }
+
+    /// The surface without a period in u (`[0]`) or v (`[1]`) where `open` says so: the same
+    /// points over the domain, which then ends there ([`ParamDomain::Bounded`]).
+    #[must_use]
+    pub fn opened(mut self, open: [bool; 2]) -> Self {
+        for (p, open) in self.period.iter_mut().zip(open) {
+            if open {
+                *p = None;
+            }
+        }
+        self
+    }
+
+    /// The periods in u and v ([`NurbsSurface::period`]).
+    pub(crate) const fn periods(&self) -> [Option<f64>; 2] {
+        self.period
+    }
+
     /// Records the period of `axis` ([`NurbsSurface::with_period`], which proves it).
     pub(crate) fn set_period(&mut self, axis: ParamAxis, period: f64) {
         let k = match axis {

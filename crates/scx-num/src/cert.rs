@@ -487,11 +487,24 @@ pub enum Owed {
     /// bound there. Owed: the pin's proof of the feet under the leg law over the part of the
     /// zone it reaches (`prove_law`, to a quarter of the legs), and the zone's net enclosed.
     FootRamp,
+    /// Whether the rails of two blends on one support meet, and where (row `PF853`, the pin's
+    /// `SessionObjects::split_touching_rails`, `scx_blend::touch`): the pair's nearest samples
+    /// refined, one meeting taken, and the side each keeps read at samples. Given only where
+    /// `scx_curve::Curve::proved_places` does not prove the meetings found to be all, as where
+    /// the rails touch. Owed: every meeting of the two rails enclosed, a touch's included,
+    /// and the rails proved apart beside it.
+    RailMeetings,
+    /// Where a rail ends at, or is cut by, an edge of its support or another round (row
+    /// `PF853`, the pin's `calc_rail_x_edge_with_ops`, `scx_blend`'s run-out ends, rails split
+    /// at an edge and side turns): the first change of side among samples, bisected. Given
+    /// only where that crossing is not proved the only one. Owed: the rail's crossings
+    /// isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
+    RailEnd,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 42] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -532,6 +545,8 @@ impl Owed {
         Self::TrimShape,
         Self::SpineFrame,
         Self::FootRamp,
+        Self::RailMeetings,
+        Self::RailEnd,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -578,6 +593,8 @@ impl Owed {
             Self::TrimShape => "TrimShape",
             Self::SpineFrame => "SpineFrame",
             Self::FootRamp => "FootRamp",
+            Self::RailMeetings => "RailMeetings",
+            Self::RailEnd => "RailEnd",
         }
     }
 
@@ -661,6 +678,10 @@ impl Owed {
             }
             Self::SpineFrame => "solidcore::nurbs::srf_adv::p4::create_b_vectors",
             Self::FootRamp => "solidcore::blend::foot_blend::FootBlend::prove_law",
+            Self::RailMeetings => {
+                "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails"
+            }
+            Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
         }
     }
 }

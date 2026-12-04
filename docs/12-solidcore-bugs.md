@@ -25,6 +25,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
+- [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
+- [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
@@ -56,6 +58,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
 - [`record-round-trip-drifts`](#record-round-trip-drifts): saving and reading a body again and again keeps changing the record.
+
+**Meshes**
+
+- [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
 
 **Curves and surfaces**
 
@@ -132,8 +138,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: a cylinder with a rounded rim and a radial hole of radius 0.5 at z 59, through the round. The side is drafted by 0.5°.
 - Truth: volume 73,333.642, from drafting the plain cylinder and drilling it afterwards.
-- solidcore: a closed, valid-looking solid of volume 73,340.867 with no hole in it, and no error.
-- scx: refuses (`MixedLoops`).
+- solidcore: a closed, valid-looking solid of volume 73,340.867 with no hole in it, and no error. Drafted by 3° it gives 64,086.644 where the truth is 64,081.411.
+- scx: refuses (`AtSeam`, when the round is made again).
 - Evidence: `crates/scx-offset/tests/draft_rounded_rim.rs`, `a_radial_hole_in_the_round_is_never_lost`; research 88, "PF678 as built".
 - Seen: current pin.
 
@@ -198,9 +204,31 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: a shelf shifted by `d` from a pocket wall, `d` from 1.01e-5 to 2e-5.
 - Truth: volume `3968 − 36d`, with the gap left open.
-- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5.
+- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5. At exactly 2e-5 it refuses (status 1001) with the operands swapped, and in both orders when turned in space.
 - scx: keeps the gap: 15 faces, 36 edges, 24 vertices.
 - Evidence: research 88, "PF48/PF49 as built".
+- Seen: current pin.
+
+### `grazing-drill-first-invalid`
+
+**A drill that grazes a rim gives an invalid body when it is the first operand.**
+
+- Input: a ball of radius 2 cut flat at z = 1.2, and a drill of radius 0.19 whose wall passes the seam vertex of the cut's rim by 0.5e-5 to 1.5e-5. The drill is the first operand of the union, the common part or the cut.
+- Truth: the closed-form volume, in a valid body. The ball-first union and common part are the same solids.
+- solidcore: the right volume, in a body with 3 failures in its own check, upright and turned. With the ball first the same solid passes.
+- scx: exact and valid, but for the refusals at one resolution (PF605).
+- Evidence: research 88, "PF605, the design to start from".
+- Seen: current pin.
+
+### `turned-step-union-invalid`
+
+**A union with a step of 2e-5 in a turned frame gives an invalid body.**
+
+- Input: a 20 x 20 x 10 block with two 2 x 2 bosses side by side, 2 and 2.00002 tall, all turned about a skew axis before the unions, the block first.
+- Truth: volume 4016.00008, 13 faces, 30 edges, 20 vertices.
+- solidcore: the right volume with 13 faces, 28 edges and 18 vertices, and 3 failures in its own check. Every shell of it is refused (`Argument`). Upright, or with the operands swapped, it is valid.
+- scx: the exact solid in both frames and both orders.
+- Evidence: research 88, "PF605, the design to start from".
 - Seen: current pin.
 
 ### `wall-chamfer-hair-gap-invalid`
@@ -450,6 +478,19 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the fault was measured on solidcore only.
 - Evidence: [issues-as-filed/j-record-round-trip-not-stable.md](research/issues-as-filed/j-record-round-trip-not-stable.md) (#21927, open when last looked at).
 - Seen: earlier pin.
+
+## Meshes
+
+### `display-mesh-folds`
+
+**The display mesh of a rounded tube under a flange folds back on itself 2835 times.**
+
+- Input: the body of `report-round-branch-tube-under-flange-ledge` after its four rounds of 1, with a diagonal of 163.2. It is meshed at `MeshTolerance::display`, a chord with a turning angle of 20°, for chords from 0.02 to 0.002 of the diagonal.
+- Truth: no two triangles side by side are over 171.9° apart. The body's faces are smooth, and its sharpest edge is a knife edge of 16°, where the normals are 164° apart.
+- solidcore: 2835 pairs over 171.9° apart, in 16,888 triangles at 0.02 to 0.005 and 16,960 at 0.002, with no error and no face named as over its tolerance. With the chord alone it has none.
+- scx: none, at the display setting or with the chord alone.
+- Evidence: the mesh oracle of `scx-testkit` (`mesh::violations`) on both meshes; research 88, "PF905 as built".
+- Seen: current pin.
 
 ## Curves and surfaces
 

@@ -3,25 +3,33 @@
 //! `PF655`, `PF509`): the walls planar or ruled, the volumes against closed forms and the
 //! Steiner integral of the sheet itself.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI, SQRT_2};
 use std::sync::Arc;
 
 use scx_boolean::{Cut, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, UseGeom};
 use scx_check::{Class, Scope};
-use scx_curve::Curve;
-use scx_mass::{RelAccuracy, volume};
+use scx_curve::{Curve, Curve2};
+use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
+use scx_make::{BodyKind, Bound, SplineBody, SplineEdge, SplineFace};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
-use scx_surface::Surface;
+use scx_offset::{
+    Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, offset_faces, shell, thicken,
+};
+use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -386,14 +394,427 @@ fn dome() -> NurbsSurface<3> {
     .unwrap()
 }
 
-/// The volume between `surface` and its offset by `t` along its normal, taken towards
-/// `inside`: the integral of `t - t^2 H + t^3 K / 3` over it, `H` and `K` its mean and Gauss
-/// curvatures, by three Gauss points each way on every one of `cells` in `u` and in `v`.
-fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2]) -> f64 {
-    let s = Surface::Nurbs(Arc::new(surface.clone()));
+/// [`dome`] with its cut at the joint `at` of its sections and its `u` from `start`: the same
+/// surface, the parameter running round it from another place.
+fn dome_from(at: usize, start: f64) -> NurbsSurface<3> {
+    let d = dome();
+    let row = |i: usize| (0..4).map(move |j| (i, j));
+    // 48 rows round, and the first again.
+    let points = (0..49)
+        .flat_map(|i| row((i + 3 * at) % 48))
+        .map(|(i, j)| *d.points().get(i, j).unwrap())
+        .collect();
+    let knots = d.knots(ParamAxis::U).iter().map(|k| k + start).collect();
+    NurbsSurface::new(
+        KnotVector::new(3, knots).unwrap(),
+        d.knot_vector(ParamAxis::V).clone(),
+        Net::new(49, 4, points).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The pieces of `surface` (closed in `u`, 16 long) between the parameters `cuts` after its
+/// start, stitched.
+fn sewn(surface: &NurbsSurface<3>, cuts: [f64; 2]) -> Result<Brep, scx_stitch::StitchError> {
+    joined(&pieces(surface, cuts), scx_stitch::Want::Sheets)
+}
+
+/// The sheets of [`sewn`].
+fn pieces(surface: &NurbsSurface<3>, [a, b]: [f64; 2]) -> Vec<Brep> {
+    let d = surface.domain();
+    let u0 = d.min().x;
+    let piece = |[lo, hi]: [f64; 2]| {
+        let over = Extent2d::from_bounds(u0 + lo, d.min().y, u0 + hi, d.max().y).unwrap();
+        let cx = &mut PlainCx::new();
+        scx_make::nurbs_sheet(
+            surface.clone(),
+            Some(&Bound::Box(over)),
+            &mut cx.cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    };
+    [[0.0, a], [a, b], [b, 16.0]].map(piece).into()
+}
+
+fn joined(parts: &[Brep], want: scx_stitch::Want) -> Result<Brep, scx_stitch::StitchError> {
+    let cx = &mut PlainCx::new();
+    let parts: Vec<&Brep> = parts.iter().collect();
+    scx_stitch::stitch(&parts, want, &mut cx.cx(&Document::default())).map(|s| s.done.body)
+}
+
+/// The flat sheet inside the section of `surface` at `v`, `y` up, its boundary in three edges
+/// meeting at the cut and at `cuts`.
+fn cap(surface: &NurbsSurface<3>, v: f64, cuts: [f64; 2]) -> Brep {
+    let iso = Arc::new(surface.iso(ParamAxis::V, v).unwrap());
+    let u0 = surface.domain().min().x;
+    let at = [0.0, cuts[0], cuts[1], 16.0].map(|u| u0 + u);
+    let on = Surface::Nurbs(Arc::new(surface.clone()));
+    let points: Vec<Point3> = at[..3]
+        .iter()
+        .map(|&u| on.point(Point2::new(u, v)))
+        .collect();
+    let frame = Frame::new(
+        Point3::new(0.0, points[0].y, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let body = SplineBody {
+        points,
+        edges: (0..3)
+            .map(|i| SplineEdge {
+                curve: Curve::Nurbs(iso.clone()),
+                interval: Extent1d::new(at[i], at[i + 1]).unwrap(),
+                ends: [i, (i + 1) % 3],
+                accuracy: None,
+            })
+            .collect(),
+        collapsed: Vec::new(),
+        faces: vec![SplineFace {
+            surface: Surface::Plane(Plane::new(frame)),
+            front: Sense::Forward,
+            loops: vec![(0..3).map(|i| (i, Sense::Forward)).collect()],
+            pcurves: Vec::new(),
+        }],
+        kind: BodyKind::Sheet,
+    };
+    let cx = &mut PlainCx::new();
+    scx_make::spline_body(&body, &cx.cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+/// The turn by 0.7 about a line along (1, 2, 3) off the origin.
+fn turn() -> Affine {
+    Affine::rotation(
+        Point3::new(30.0, -20.0, 10.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        0.7,
+    )
+    .unwrap()
+}
+
+/// Three pieces of a closed net join round it, across its cut too, where their pcurves are a
+/// period apart (PF717: `Defect(Pcurve(LoopOpen { gap: 16 }))` while the pieces' surface had
+/// no period). The faces, edges and vertices are the pin's.
+#[test]
+fn the_pieces_of_a_closed_net_join_across_its_cut() {
+    let turned = dome().transformed(&turn()).unwrap();
+    let cases = [
+        ("the dome", dome(), [6.0, 14.0]),
+        ("turned", turned, [6.0, 14.0]),
+        ("its cut elsewhere", dome_from(5, 0.0), [1.0, 9.0]),
+        ("its start at -5.25", dome_from(0, -5.25), [6.0, 14.0]),
+        ("cuts inside its spans", dome_from(3, 2.5), [3.3, 11.7]),
+    ];
+    for (name, surface, cuts) in cases {
+        let b = sewn(&surface, cuts).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(
+            [b.faces().len(), b.edges().len(), b.vertices().len()],
+            [3, 9, 6],
+            "{name}"
+        );
+        // Every use is on its exact line, the cut's as the others.
+        for e in b.edges() {
+            for u in e.uses() {
+                assert!(
+                    matches!(
+                        u.geom(),
+                        UseGeom::Pcurve {
+                            curve: Curve2::Line(_),
+                            ..
+                        }
+                    ),
+                    "{name}"
+                );
+            }
+        }
+        // Open along the two rims alone: each joint is used twice.
+        let twice = b.edges().filter(|e| e.uses().len() == 2).count();
+        assert_eq!(twice, 3, "{name}");
+        let got = area(
+            &b,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let want = integral(&Surface::Nurbs(Arc::new(surface)), [64, 16], |_, _| 1.0);
+        close(name, got, want, 1e-8 * want);
+    }
+}
+
+/// The same pieces and a flat end at each rim close to a solid: its volume is the flux of
+/// `(x, 0, z) / 2` through the side (none through the ends, whose normal is `y`).
+#[test]
+fn the_pieces_of_a_closed_net_and_its_flat_ends_are_a_solid() {
+    for (name, surface, cuts) in [
+        ("the dome", dome(), [6.0, 14.0]),
+        ("its cut elsewhere", dome_from(5, -5.25), [1.0, 9.0]),
+    ] {
+        let mut parts = pieces(&surface, cuts);
+        parts.extend([0.0, 1.0].map(|v| cap(&surface, v, cuts)));
+        let b = joined(&parts, scx_stitch::Want::Solid).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        sound(&b);
+        assert_eq!(
+            [b.faces().len(), b.edges().len(), b.vertices().len()],
+            [5, 9, 6],
+            "{name}"
+        );
+        let side = Surface::Nurbs(Arc::new(surface));
+        let flux = integral(&side, [64, 16], |uv, n| {
+            let p = side.point(uv);
+            f64::midpoint(p.x * n.x, p.z * n.z)
+        });
+        close(name, vol(&b), flux.abs(), 1e-8 * flux.abs());
+    }
+}
+
+/// The stitched pieces thicken to the layer's volume, the cut off the axis planes and not at a
+/// joint of the pieces' own: 12 faces, 24 edges and 12 vertices, as the pin's.
+#[test]
+fn a_turned_dome_stitched_of_its_pieces_thickens() {
+    let map = turn();
+    let surface = dome_from(5, -5.25).transformed(&map).unwrap();
+    let inside = map.apply(Point3::new(0.0, 120.0, 0.0));
+    let sheet = sewn(&surface, [1.0, 9.0]).unwrap();
+    let how = Thicken::Toward {
+        point: inside,
+        thickness: mm(3.2),
+    };
+    let b = thick(&sheet, how).unwrap();
+    sound(&b);
+    assert_eq!(
+        [b.faces().len(), b.edges().len(), b.vertices().len()],
+        [12, 24, 12]
+    );
+    let truth = layer_truth(&surface, 3.2, inside, [64, 16]);
+    close("the layer", vol(&b), truth, 1e-6 * truth);
+}
+
+/// A net whose end rows are one curve within the zone but not to rounding is not given a
+/// period: its evaluation past an end would jump by the gap.
+#[test]
+fn a_nearly_closed_net_has_no_period() {
+    let d = dome();
+    let shifted = |by: f64| {
+        let mut points: Vec<[f64; 3]> = d.points().points().to_vec();
+        for p in points.iter_mut().skip(48 * 4) {
+            p[2] += by;
+        }
+        d.with_points(Net::new(49, 4, points).unwrap()).unwrap()
+    };
+    for (by, period) in [(0.0, Some(16.0)), (5e-6, None), (1e-3, None)] {
+        let over = Extent2d::from_bounds(0.0, 0.0, 6.0, 1.0).unwrap();
+        let b = scx_make::nurbs_sheet(
+            shifted(by),
+            Some(&Bound::Box(over)),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let face = b.faces().next().unwrap();
+        let Surface::Nurbs(n) = face.surface() else {
+            panic!("a NURBS face");
+        };
+        assert_eq!(n.period(ParamAxis::U), period, "{by}");
+        assert_eq!(n.period(ParamAxis::V), None, "{by}");
+    }
+}
+
+/// A closed net with a crease at its cut takes no period, so its crease is named, and a piece
+/// that starts at the cut has the normal of its own side there: its two layers together are
+/// twice the area.
+#[test]
+fn a_net_creased_at_its_cut_keeps_its_sides_apart() {
+    let ring = [[0.0, 0.0], [20.0, 30.0], [-20.0, 30.0], [0.0, 0.0]];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 10.0]])
+        .collect();
+    let drop = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let sheet = |over: Option<Extent2d>| {
+        scx_make::nurbs_sheet(
+            drop.clone(),
+            over.map(Bound::Box).as_ref(),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    };
+    let whole = thick(&sheet(None), Thicken::Out(mm(0.5)));
+    assert!(
+        matches!(
+            whole,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                SheetWhy::Crease { .. }
+            )))
+        ),
+        "{whole:?}"
+    );
+    let half = sheet(Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0));
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let over = area(
+        &half,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let layers = [Thicken::Out(mm(0.5)), Thicken::In(mm(0.5))].map(|how| {
+        let b = thick(&half, how).unwrap();
+        sound(&b);
+        vol(&b)
+    });
+    close("both layers", layers[0] + layers[1], over, 1e-6 * over);
+}
+
+/// A circular tube of radius 5 about z, from z = 0 to 4: four rational arcs round `u`, the net
+/// with its period, as a STEP file's closed surface has it.
+fn tube() -> NurbsSurface<3> {
+    let (points, weights) = (0..9)
+        .flat_map(|k| {
+            let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * FRAC_PI_4);
+            let (r, w) = if k % 2 == 1 {
+                (5.0 * SQRT_2, FRAC_1_SQRT_2)
+            } else {
+                (5.0, 1.0)
+            };
+            [0.0, 4.0].map(|z| ([r * c, r * s, z], w))
+        })
+        .unzip();
+    let round = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    NurbsSurface::new(
+        KnotVector::new(2, round).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap()
+}
+
+/// A net that comes with its period thickens to the closed form, both ways. Its evaluation over
+/// a box that passes the cut by a rounding lost the derivatives.
+#[test]
+fn a_tube_with_its_period_thickens_to_its_closed_form() {
+    let sheet = scx_make::nurbs_sheet(tube(), None, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body;
+    let aim = sheet.resolution().approx().mm();
+    // The other face's radius, the net's normal being outward. That face is a fit, off by up to
+    // the aim all over.
+    for (what, how, r) in [
+        ("out", Thicken::Out(mm(0.5)), 5.5),
+        ("in", Thicken::In(mm(0.5)), 4.5),
+    ] {
+        let b = thick(&sheet, how).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&b);
+        let want = PI * (r * r - 25.0_f64).abs() * 4.0;
+        close(what, vol(&b), want, aim * 2.0 * PI * r * 4.0);
+    }
+}
+
+/// The wall of a cylinder whose net has its period is refused, when offset or shelled, for its
+/// seam, which the rebuild does not take, not for a fold or a thin wall it does not have.
+#[test]
+fn a_wall_with_its_period_is_refused_for_its_seam() {
+    let wall = tube();
+    let rim = |v| Curve::Nurbs(Arc::new(wall.iso(ParamAxis::V, v).unwrap()));
+    let seam = Curve::Nurbs(Arc::new(wall.iso(ParamAxis::U, 0.0).unwrap()));
+    let edge = |curve, to, ends| SplineEdge {
+        curve,
+        interval: Extent1d::new(0.0, to).unwrap(),
+        ends,
+        accuracy: None,
+    };
+    let (f, b) = (Sense::Forward, Sense::Reversed);
+    let face = |surface, front, loops| SplineFace {
+        surface,
+        front,
+        loops,
+        pcurves: Vec::new(),
+    };
+    let flat = |z| {
+        let at = Point3::new(0.0, 0.0, z);
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        Surface::Plane(Plane::new(Frame::new(at, up, x).unwrap()))
+    };
+    let round = vec![vec![(0, f), (2, f), (1, b), (2, b)]];
+    let body = SplineBody {
+        points: vec![Point3::new(5.0, 0.0, 0.0), Point3::new(5.0, 0.0, 4.0)],
+        edges: vec![
+            edge(rim(0.0), 4.0, [0, 0]),
+            edge(rim(1.0), 4.0, [1, 1]),
+            edge(seam, 1.0, [0, 1]),
+        ],
+        collapsed: Vec::new(),
+        faces: vec![
+            face(Surface::Nurbs(Arc::new(wall.clone())), f, round),
+            face(flat(0.0), b, vec![vec![(0, f)]]),
+            face(flat(4.0), f, vec![vec![(1, f)]]),
+        ],
+        kind: BodyKind::Solid,
+    };
+    let cx = &mut PlainCx::new();
+    let doc = Document::default();
+    let solid = scx_make::spline_body(&body, &cx.cx(&doc)).unwrap().body;
+    close("the solid", vol(&solid), 100.0 * PI, 1e-6);
+    let ids: Vec<_> = solid.faces().map(scx_brep::Face::id).collect();
+    let moved = |d| {
+        offset_faces(
+            &solid,
+            &[(ids[0], mm(d))],
+            Join::Extend,
+            &mut PlainCx::new().cx(&doc),
+        )
+    };
+    let hollow = shell(
+        &solid,
+        &[ids[2]],
+        mm(0.5),
+        Join::Extend,
+        &mut PlainCx::new().cx(&doc),
+    );
+    for (what, r) in [
+        ("out", moved(0.5).map(|_| ())),
+        ("in", moved(-0.5).map(|_| ())),
+        ("shell", hollow.map(|_| ())),
+    ] {
+        assert!(
+            matches!(
+                r,
+                Err(OffsetError::Local(LocalError::Unsupported(
+                    LocalCause::Replace(ReplaceUnsupported::Seam { .. })
+                )))
+            ),
+            "{what}: {r:?}"
+        );
+    }
+}
+
+/// The integral over `surface` of `f` at each point's parameters and unit normal, by three
+/// Gauss points each way on every one of `cells` in `u` and in `v`.
+fn integral(surface: &Surface, cells: [u32; 2], f: impl Fn(Point2, Vec3) -> f64) -> f64 {
     let x = 0.6_f64.sqrt();
     let rule = [(-x, 5.0 / 18.0), (0.0, 8.0 / 18.0), (x, 5.0 / 18.0)];
-    let over = surface.domain();
+    let Surface::Nurbs(net) = surface else {
+        panic!("a net");
+    };
+    let over = net.domain();
     let (w, h) = (
         over.x_length() / f64::from(cells[0]),
         over.y_length() / f64::from(cells[1]),
@@ -405,26 +826,35 @@ fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2
                 over.min().x + w * (f64::from(i) + f64::midpoint(a, 1.0)),
                 over.min().y + h * (f64::from(j) + f64::midpoint(b, 1.0)),
             );
-            let jet = s.jet::<2>(uv, [Approach::Above; 2]);
-            let d = |i, j| jet.get(i, j).unwrap();
-            let (su, sv) = (d(1, 0), d(0, 1));
-            let m = su.cross(sv);
-            let n = m.normalized().unwrap().as_vec();
-            let n = if n.dot(inside - s.point(uv)) > 0.0 {
-                n
-            } else {
-                -n
-            };
-            let (l, k, g) = (d(2, 0).dot(n), d(1, 1).dot(n), d(0, 2).dot(n));
-            let (e, f, o) = (su.dot(su), su.dot(sv), sv.dot(sv));
-            let w2 = m.dot(m);
-            let mean = (e * g - 2.0 * f * k + o * l) / (2.0 * w2);
-            let gauss = (l * g - k * k) / w2;
-            let high = t - t * t * mean + t * t * t * gauss / 3.0;
-            total += p * q * w * h * w2.sqrt() * high;
+            let jet = surface.jet::<1>(uv, [Approach::Above; 2]);
+            let m = jet.get(1, 0).unwrap().cross(jet.get(0, 1).unwrap());
+            total += p * q * w * h * m.length() * f(uv, m.normalized().unwrap().as_vec());
         }
     }
     total
+}
+
+/// The volume between `surface` and its offset by `t` along its normal, taken towards
+/// `inside`: the integral of `t - t^2 H + t^3 K / 3` over it, `H` and `K` its mean and Gauss
+/// curvatures.
+fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2]) -> f64 {
+    let s = Surface::Nurbs(Arc::new(surface.clone()));
+    integral(&s, cells, |uv, n| {
+        let n = if n.dot(inside - s.point(uv)) > 0.0 {
+            n
+        } else {
+            -n
+        };
+        let jet = s.jet::<2>(uv, [Approach::Above; 2]);
+        let d = |i, j| jet.get(i, j).unwrap();
+        let (su, sv) = (d(1, 0), d(0, 1));
+        let (l, k, g) = (d(2, 0).dot(n), d(1, 1).dot(n), d(0, 2).dot(n));
+        let (e, f, o) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let w2 = e * o - f * f;
+        let mean = (e * g - 2.0 * f * k + o * l) / (2.0 * w2);
+        let gauss = (l * g - k * k) / w2;
+        t - t * t * mean + t * t * t * gauss / 3.0
+    })
 }
 
 /// #23139: the dome cut along x = 0 thickens 3.2 inwards as the uncut one does: the cuts run

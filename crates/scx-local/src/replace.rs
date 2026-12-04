@@ -1190,19 +1190,31 @@ impl Work<'_, '_> {
             None
         };
         let boxed = |c: &Option<[Point3; 8]>| c.ok_or(LocalError::from(LocalDefect::NoBox));
+        // The traced sections, by pair of faces.
+        let mut traced: BTreeMap<[FaceId; 2], Vec<IntersectionCurve>> = BTreeMap::new();
         for &e in &changed {
             if curves.contains_key(&e) || collapsed.contains(&e) {
                 continue;
             }
             let [a, b] = self.fins(e)?;
+            let pair = [a.min(b), a.max(b)];
             let c = if seams.contains(&e) {
                 NewCurve::Seam(self.seam(a, e)?)
+            } else if let Some(c) = traced.get(&pair) {
+                // The same two surfaces over the same box: one section, so the pair's edges
+                // lie on one curve and may be joined.
+                NewCurve::Pieces(c.clone(), false)
             } else {
                 match self.section(e, a, b, &boxed(&corners)?)? {
                     NewCurve::Coincident => self.ruling(e, a, b)?,
                     c => c,
                 }
             };
+            if let NewCurve::Pieces(ps, false) = &c
+                && ps.iter().any(|p| matches!(p.curve, Curve::Nurbs(_)))
+            {
+                traced.entry(pair).or_insert_with(|| ps.clone());
+            }
             curves.insert(e, c);
         }
         // The vertices.
@@ -1884,6 +1896,20 @@ impl Work<'_, '_> {
                 }
                 _ => {}
             }
+        }
+        // A vertex inside one section (two edges between the same two faces, such as a seam's
+        // end once the seam has left it) has no third face to place it: it goes to its foot on
+        // the section (#24728; the pin takes a smooth vertex's image).
+        if let [(3, c, around), (3, d, other)] = cands.as_slice()
+            && faces.len() == 2
+            && [around, other].map(Vec::len) == [2, 2]
+            && faces
+                .iter()
+                .all(|f| around.contains(f) && other.contains(f))
+            && c == d
+        {
+            let inv = self.feet.invert(c, old, None, self.budget, self.stop)?;
+            return Ok((c.point(inv.foot().at), Vec::new()));
         }
         cands.sort_by_key(|c| c.0);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();

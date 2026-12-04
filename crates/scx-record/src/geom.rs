@@ -445,9 +445,23 @@ impl<const D: usize> Record for NurbsCurve<D> {
     }
 }
 
-/// The u degree and knots, the v degree and knots, the form, then the net row by row (u
-/// index major) and its weights.
-impl<const D: usize> Record for NurbsSurface<D> {
+tags! {
+    /// What stands before a net's control data: its [`Form`] alone (the same codes and words),
+    /// or the directions it repeats in ([`NurbsSurface::period`]) and then the form. The period
+    /// itself is the domain's length, so only the directions are stored.
+    enum NetHead: "nurbs_form" {
+        Polynomial = 0, "polynomial";
+        Points = 1, "points";
+        Homogeneous = 2, "homogeneous";
+        PeriodicU = 3, "periodic_u";
+        PeriodicV = 4, "periodic_v";
+        PeriodicUv = 5, "periodic_uv";
+    }
+}
+
+/// The u degree and knots, the v degree and knots, the directions it repeats in if any, the
+/// form, then the net row by row (u index major) and its weights.
+impl Record for NurbsSurface<3> {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         put_knots(w, self.knot_vector(ParamAxis::U))?;
         w.line();
@@ -456,6 +470,16 @@ impl<const D: usize> Record for NurbsSurface<D> {
             .weights()
             .zip(self.weighted_points())
             .map(|(w, wp)| (w.points(), wp.points()));
+        let periodic = [ParamAxis::U, ParamAxis::V].map(|a| self.period(a).is_some());
+        if let Some(head) = match periodic {
+            [false, false] => None,
+            [true, false] => Some(NetHead::PeriodicU),
+            [false, true] => Some(NetHead::PeriodicV),
+            [true, true] => Some(NetHead::PeriodicUv),
+        } {
+            w.line();
+            w.tag(head);
+        }
         put_control(w, self.points().points(), rational)
     }
 
@@ -479,31 +503,49 @@ impl<const D: usize> Record for NurbsSurface<D> {
             .checked_mul(cols)
             .ok_or_else(|| ReadError::new(r.at(), ReadCause::Truncated))?;
         r.line();
-        let form: Form = r.tag()?;
-        let data = Net::new(rows, cols, take_points::<R, D>(r, n)?).map_err(fail)?;
+        let (periodic, form) = match r.tag()? {
+            NetHead::Polynomial => ([false, false], Form::Polynomial),
+            NetHead::Points => ([false, false], Form::Points),
+            NetHead::Homogeneous => ([false, false], Form::Homogeneous),
+            head @ (NetHead::PeriodicU | NetHead::PeriodicV | NetHead::PeriodicUv) => {
+                r.line();
+                let (u, v) = (head != NetHead::PeriodicV, head != NetHead::PeriodicU);
+                ([u, v], r.tag()?)
+            }
+        };
+        let data = Net::new(rows, cols, take_points::<R, 3>(r, n)?).map_err(fail)?;
         let weights = match form {
             Form::Polynomial => None,
             Form::Points | Form::Homogeneous => {
                 Some(Net::new(rows, cols, take_weights(r, n)?).map_err(fail)?)
             }
         };
-        match (form, weights) {
+        let net = match (form, weights) {
             (Form::Homogeneous, Some(weights)) => {
                 let s = Self::from_homogeneous(u, v, data, weights).map_err(fail)?;
                 match (s.weights(), s.weighted_points()) {
                     (Some(w), Some(wp))
                         if !products(s.points().points(), w.points(), wp.points()) =>
                     {
-                        Ok(s)
+                        s
                     }
-                    _ => Err(ReadError::new(
-                        at,
-                        ReadCause::NonCanonical { record: "nurbs" },
-                    )),
+                    _ => {
+                        return Err(ReadError::new(
+                            at,
+                            ReadCause::NonCanonical { record: "nurbs" },
+                        ));
+                    }
                 }
             }
-            (_, weights) => Self::new(u, v, data, weights).map_err(fail),
-        }
+            (_, weights) => Self::new(u, v, data, weights).map_err(fail)?,
+        };
+        // A period is never taken on the record's word: the ends are shown to meet.
+        [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .zip(periodic)
+            .filter(|&(_, p)| p)
+            .try_fold(net, |net, (axis, _)| net.with_stated_period(axis))
+            .map_err(fail)
     }
 }
 

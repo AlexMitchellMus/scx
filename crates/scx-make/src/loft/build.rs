@@ -60,6 +60,7 @@ use super::section::{Placed, Section, matched};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
+use crate::face_nurbs::face_surface;
 
 /// The highest degree of a skin across its sections.
 const MAX_DEGREE: usize = 3;
@@ -564,9 +565,8 @@ impl Plan {
                     line(Point2::new(u0, 0.0), y, across)?,
                 ),
             ];
-            walls.push(
-                asm.face_records(Surface::Nurbs(Arc::new(wall)), vec![LoopRecord::new(uses)])?,
-            );
+            walls
+                .push(asm.face_records(face_surface(Arc::new(wall)), vec![LoopRecord::new(uses)])?);
         }
         let cap = |p: &Placed, z: Vec3| {
             Frame::new(p.origin, z, p.a)
