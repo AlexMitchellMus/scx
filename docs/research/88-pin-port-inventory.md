@@ -19863,6 +19863,40 @@ Slice 4 is ledger work only; it changes no code.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
 
+## curve port slice 3 as built (12-04): the pin's length bracket
+
+Area port, curve. 31 ledger rows (1218 pin lines): 17 `ported` (819), 4 `replaced` (87), 10 `duplicate` (312). The ten `length_bound` rows that slice 2 set back to `partial` are now ported (coordinator 12-04).
+
+- **`NurbsCurve::length_bracket(range, width) -> LengthBracket`** (`scx_nurbs::length`, new): the pin's `spline_bound`. The range is cut at its knots. Each knot span is blossomed in difference form (`Span`), with the pin's rounding: `gamma(9p + 3)` for a point and `gamma(9p)` for a weight. Pieces are halved widest first, by their narrowable part `c / cos phi - c`, until one of three things happens:
+  - the width asked is met;
+  - the pieces reach `MAX_PIECES = 1 << 16`, the pin's constant;
+  - the widest piece is mostly rounding.
+
+  A bracket wider than asked is returned with `short: Some(Floor | Cap)`, where the pin returned it beside a refusal (`Reached`). `length_at_most(range, limit, most)` is the pin's `spline_at_most` and `settles`.
+- **Two bounds the pin did not have**, each sound on its own (truth over pin). A piece takes the smaller upper end:
+  - **The speed bound**: the hodograph numerator's mean coefficient over `w_min^2`. It gives an upper end where the cone has none: a chord within its rounding, or a cone reaching a quarter turn.
+  - **A cone coefficient within its rounding of zero** no longer opens the piece. Its share of the tangent is bounded by its size `M`, and `L <= (c + M) / cos phi + M`. The pin left a curve with a stationary end (`x = u^3` at 0) open at every halving, so it had no upper end at all.
+- **`Curve::length_bracket(range, width)`**, `Curve::length_at_most`, `Curve::proved_within` and `Curve::ends_with_rounding` (`scx_curve::nurbs_form`) are the pin's `length_reached`, `proved_length_at_most`, `proved_within` and `ends_with_rounding`.
+  - A line's and a circle's length is speed times span. The circle is on its angle parameter, so the pin's chord form `arc_bound` is not needed.
+  - Every other kind uses its NURBS form.
+  - `proved_within` uses a short bracket's certified upper end, where the pin refused it.
+- **One length bracket.** `crv_proportion`'s own enclosure (Bezier pieces by knot insertion, polygon, derivative and speed bounds) duplicated it and is removed. `extend_keeping_proportion` now uses `length_bracket`, so an unclamped curve is no longer refused (`ProportionError::Unclamped` is gone). `NurbsCurve::length_enclosure(_over)` is gone too; its callers were tests and `arc_length`.
+- **`parameter_at_length`** takes its brackets as they stand, as the pin's `length_reached` does. A bound past the accuracy is refused as `ArcLengthError::BelowFloor { accuracy, floor }` (the pin's `LengthBelowFloor`).
+  - The rational arc now reaches 1e-8; slice 1 reached 1e-4 to 1e-5.
+  - A bisection that reaches the parameter resolution is judged after its bound, the pin's order: a bound past the accuracy is `BelowFloor`, else `NotResolved`.
+  - `scx_curve::datum` takes the same brackets as they stand and refuses with `LengthBelowFloor { asked, floor }` only where the bound passes the tolerance, as the pin. `LengthNotEnclosed` is left for an enclosure that fails outright. The rational quarter circle at a third, asked 1e-6, is now solved (it refused before), and its test requires it. `geom::datum::curve::along_by_arc_length` moves from `partial` to `ported`.
+- **Cost** (instructions:u on one core; no production caller of these paths yet):
+  - `proportion_truth`, the same tests: 192.5M to 209.8M (+9%). Its `a_quarter_circle_grows_by_the_distance` goes from 81.1M to 93.6M.
+  - `arc_length`'s cubic test, the same calls: 0.43G to 10.4G. Each bisection step brackets to `accuracy / 8`, down to the floor, as the pin does, and the 1e-12 refusal case bisects to the floor.
+  - Follow-up: bracket once over the whole span and bisect on its pieces' prefix sums.
+- **Tests:**
+  - `scx-nurbs/tests/length.rs`: 11 tests. They port the pin's `solidcore/tests/curve_length_bound.rs`: arcs (one 1e5 from the origin), the collinear cubic, the parabola and its elevated cubic, the floor, the piece cap on the zigzag, the cone frustum arc's floor law, and limits settled.
+  - The pin's degenerate four-times point is now proved at most 1e-6, not left unsettled.
+  - Also added: `arc_length`'s rational-arc test at 1e-8, `nurbs_form`'s all-kinds bracket test, and the `proved_within` and `length_at_most` test.
+  - The `nurbs_form` all-kinds arc-length accuracy goes from 1e-4 to 1e-6.
+  - Removed on purpose:
+    - `arc_length::a_part_of_the_domain_has_its_own_length_enclosed`. It tested `length_enclosure_over`, which is gone; its cases are in `length.rs`.
+    - The `proportion_truth::refusals` assertion that the enclosure refuses an unclamped curve. That curve is now bracketed, and the test checks it holds the length 1.
 ## ops port slice 1 as built (2026-12-04): a refused chamfer or round carried on past its ends
 
 **What.** The pin builds an equal chamfer or a constant round its kernel refuses or fails to build, on straight edges between two planes that end on curved faces, by carrying the blend's section on along the edge's line until it leaves the part (solidcraft#12316, #22821; the pin's ops `blend_running_out` over the kernel's `run_out` and `straight_wedge`). scx refused these. New `scx-blend/src/carry_on.rs` ports the route: the plan (`plan`, `one`, `fits`, `one_prism`, `wedge`, the pin's constants named in comments), and the ops steps: on a convex edge the part's piece within the section's prism that holds the plan's point is cut away (`cut`, `piece_holding`); on a concave edge the air's piece within it is added, backed by a slab behind the face where that slab is a uniform prism (`backing_slab`, `slab_is_prism`, `slab_fill`), else by each edge face moved out by the reach (`moved_faces_fill`, through `scx_local::move_faces`). The made faces are those holding the middle of each blend's face, their origin the edge; the rest of the changes are the Booleans' composed.
@@ -20023,5 +20057,92 @@ Area port (Forms, PF858, research 92), slice 1. Before the Forms port, the Coons
 **Tests.** Two are added in scx-nurbs-surface: a bilinear net that reproduces its plane, and a rational row carried exactly to the edge. None were removed. The scx-make tests pass unchanged (86 + 599).
 
 **Cost.** No added work: the same arithmetic in one place.
+## ops port slice 3 as built (2026-12-04): open corners, the edge chains, the ops blend rows decided
+
+**What.** Two pieces of ops logic scx did not have, and every remaining ops `blend.rs` row decided.
+
+- New `scx-blend/src/open_corners.rs`: `blend_open`, the pin's `Corners::Open` (the app's `blend_setback_open`, ops `open_corners`). The blend is `blend_with`'s. Each setback corner it fills (a `MadeFill`) is read on the solid for its rim: every edge of a fill face not shared with another face of that fill must lie between the fill face and exactly one other face, outside every fill, and those edges must close one loop. Otherwise `OpenError::NotADisc` names the corner's vertex, as the pin refused a patch that is not a disc. The fills are then taken off together with `scx_local::remove_faces`, which leaves a sheet. Each `Hole` gives its corner's vertex and its edges in loop order. Each edge names the face beside it and whether that face, run counter-clockwise about its outward normal, runs the edge from start to end (the pin's `HoleEdge`). The fill's natural-normal sense is turned by the face's solid side. The holes come in the fills' (plan) order by vertex, where the pin used the order the setbacks were asked by index. No fill gives the solid unchanged, with no holes. The changes are the blend's composed with the removal's (`Changes::then`).
+- New `scx-bodyq/src/edge_chain.rs`, two walks:
+  - `tangent_edge_chain` (ops `tangent::edge_walk`, behind `blend::tangent_chain`). It adds every edge that continues one in the chain within the angle at a shared vertex (`turn_at`). An edge does not join when it is passed over, smooth (`tangent_all_along`), not between two faces, or turning over (`convex_at` proved the other way). An edge the proofs cannot settle joins nothing and is named, the same `Undecided` and `Doubt` as `tangent_face_chain_ordered`. A convexity scx does not read yet (a NURBS face) is named too, where the pin's kernel read it; the chain does not join an edge that may turn over.
+  - `curve_chain` (ops `tangent::curve_chain_ordered`). The same walk on curves alone. It stops at a branch, and a closed edge continues nothing.
+
+  The ledger mapped both pin walks to `tangent_all_along`, the per-edge proof they call; those keys now point here. The angle check is the pin's: strictly between 0 and a right angle. No edges gives an empty chain, as `tangent_face_chain_ordered` does; the pin refused it.
+
+**Mapped, not ported.**
+- The kernel-session plumbing is replaced by the one insert, because scx inserts every chain in one draft and carries ids by `Changes`: the passes, the attribute tags carried across them, session preparation, failure wording, record-index lookups and the TooLarge point.
+- The chamfer-sides and variable-fillet entry points are replaced by `Size::Chamfer` and `Size::Law`.
+- The edge-faces-along forwarders duplicate `scx_blend::edge_faces_along`.
+- The crossing-ends turns and `in_turns` are ported in `insert`, and their running-out fill is `carry_on` (slice 1).
+- `section_fill` is gone from the pin at 08ddd4cd09. The pin's `blend/exact_round.rs` (17 rows), a closed-form fast path for plane rounds placed in front of its fillet sessions, is replaced by the insert itself, which builds every plane round in closed form: plane rounds, the ball where three equal plane rounds meet, and an end cut square.
+
+**Left.**
+- `overflow_first`, and `blend_on_body` and `done` with it: the pin's general route, where the blends that overflow go first on a fresh copy and the rest after, reporting asked edges dropped whole. scx refuses `InsertError::Overflow` there.
+- `chain_alone`: the seams taken off and put back are the kernel rollover rows, blend area.
+- `chamfer_sides_facing*` and `first_faces`: they wait on the kernel `sides_kept_along_chains`, blend area.
+- The carried-faces forwarders: kernel `carried_face`, PT204.
+
+**Tests.**
+- New `scx-blend/tests/open_corners.rs`:
+  - `a_filled_corner_opened_leaves_a_sheet_with_its_hole`: rounds 1, 2 and 3 at a block corner. The result is a sheet whose only free edges are the hole's twelve, chained end to start. Each hole edge's face lies to its left seen from outside, checked by a step along `n x d` from the edge's middle landing on the face.
+  - `a_blend_with_no_filled_corner_is_the_solid_with_no_holes`.
+- New `scx-bodyq/tests/edge_chain.rs`, five tests: the stadium's top outline is one chain by both walks; a passed-over edge stops it; a box edge chains alone; a 0.3 degree kink joins at half a degree and not at 0.2; bad angles and ids are refused.
+- The pin's turn-over and sheet cases need a Boolean or a sheet maker the scx-bodyq tests do not have; they are recorded for later.
+- None removed.
+
+**Corpora, cost.** No blend or Boolean route changes; both are new entry points. **Sampled.** None. **Solidcore bugs.** None.
+## blend-feet port slice 10 as built (2026-12-04): weld beads on sheet bodies (PF42, #24127)
+
+**What.** On a sheet, both sides of a face are the void's. The pin (#24127, `bead_pair`) reads each face from its side whose normal points toward the other face. The bead then lies in the angle under 180 degrees between them, whichever way the sheet's faces run and whichever face comes first. Until now scx refused a sheet's edge as `NotTwoFaces`.
+
+The code:
+
+- `scx_weld::bead::Material` reads where a face's material is: the front, the back, neither (a sheet's face) or both.
+- `bead::sheet_side` picks a sheet face's side toward the other face. It returns `None` where the face's plane holds the other face's direction within the angle zero (a tangent edge, refused as `NotInsideCorner`).
+- The closed-form bead (`bead_cut`) and the toes along the joint (`foot::Joint::of_edge`, through `foot::sheet_sides` at the joint's middle) both read sheet faces this way. A solid's face is read as before.
+
+Differences from the pin:
+
+- The pin's ordered face pair per joint (`Option<[FaceId; 2]>`, in place of `along`) is not ported. Its new refusals are not ported either: no pair on an edge of more than two faces, a pair not two faces of the edge, another face standing in the corner. An edge of more than two faces stays `NotTwoFaces`. scx keeps `along`, which names the first face of the edge's two.
+- The pin's read-only edge-use reads (`read_edge_use`, no trimmed-surface cache written into the part) need no port. scx's reads take `&Brep`.
+
+**Result changes.** Beads on a sheet's edges between two faces now build, where they were refused. Nothing changes on solids.
+
+**Tests.** In `crates/scx-weld/tests/bead.rs`:
+
+- `a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first`, from the pin's test of that name. The L is the corner's floor and wall, the rest of the part taken away (`scx_local::remove_faces`), as made and turned over (`Draft::reverse_sheet`). It runs flat and convex, `along` none or either face, built whole (the closed form) and on half the edge (the toes), checking each volume exactly and that every vertex is in the corner.
+- `a_sheet_s_bead_lies_in_the_angle_under_180_degrees`: the part's outside edge, as a sheet of its two faces, takes its bead where the material was.
+- `a_flat_sheet_joint_is_refused`.
+
+None were removed. The pin's T-of-sheets tests (an edge of three faces) are not ported; see coord/test-gaps.md.
+
+**Costs.** `instructions:u` on one core, slice 8 -> slice 10, on solids:
+
+- square_flat_bead_is_the_right_triangle 4.737M -> 4.744M
+- rod_bead_takes_two_distances 10.897M -> 10.917M
+- square_spans_are_the_prism_over_their_lengths 163.90M -> 163.92M
+
+The sheet route costs one foot drop per sheet face, at the joint's middle.
+
+**docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+## blend-feet port slice 11 as built (2026-12-04): one entry picks the build per bead (PF86, #25102)
+
+**What.** The pin's #25102 and its follow-up make `bead_body` the one entry point. For each bead it picks the exact planar bead where the bead is straight between two planes, square and over the whole edge, and the foot blend otherwise. A crown the planar group refuses names the smallest fit over the foot blend's joints too.
+
+scx was already built this way (row LP3-A): `bead::bead_cut` picks the closed form or the toes for each joint, and `beads::BeadsError::largest_sagitta` reads the fit over every joint's failure. This slice ports the pin's tests and records one difference. No code changes.
+
+**Difference from the pin.** The pin builds a span named over the whole edge (`BeadSpan::WHOLE`) with the foot blend, because only a call with no span named takes the planar bead. In scx, `BeadRun::new(&[(0, 1)], [Square; 2])` is the whole run, the same value as no span (`BeadRun::is_whole`), so the bead is the closed form's. That bead is exact. On a face narrower than the leg it names the room exactly, where the pin's foot blend refuses with no toe at the leg. Under the truth-over-pin rule this is kept.
+
+**Tests.** In `crates/scx-weld/tests/beads.rs`:
+
+- `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`, from the pin. A block's foot and a rod's foot are built in one call. Each bead is byte for byte the one built alone; the block's crown is a plane; the volumes are the triangle along 20 and the ring by Pappus.
+- `a_span_over_the_whole_edge_is_the_whole_bead`, from the pin's narrow-face test, its #25102 part, with the difference above.
+- `a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit`, from the #25102 follow-up. Legs 4 and a sagitta of 3 are refused with the rod's overhang bound, (c/2) tan 22.5° = 1.1716, within 2e-4 below. Both beads build at that fit.
+
+The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no port, because scx has one bead function. Its crown cases are scx's existing closed-form tests.
+
+**Costs.** No code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.

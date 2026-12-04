@@ -87,6 +87,48 @@ struct Side {
     out: Vec3,
 }
 
+/// Which sides of a face its part's material is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Material {
+    /// The front (the natural normal's side) only: a solid's face.
+    Front,
+    /// The back only: a solid's face.
+    Back,
+    /// Neither: a sheet's face, both of its sides the void's.
+    Neither,
+    /// Both: a face inside a solid.
+    Both,
+}
+
+impl Material {
+    /// Where `face`'s material is.
+    pub(crate) fn of(face: scx_brep::Face<'_>) -> Self {
+        let solid = |side| face.shell(side).region().is_solid();
+        match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (true, false) => Self::Front,
+            (false, true) => Self::Back,
+            (false, false) => Self::Neither,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
+/// The side of a sheet's face (unit normal `n`) a bead reads at an edge (the pin's
+/// `bead_pair`, #24127): the normal that points toward the other face (`toward`, the unit
+/// direction from the edge into it), so the bead lies in the angle under 180 degrees
+/// between them whichever way the sheet's faces run. `None` where the face's plane holds
+/// that direction within the angle zero: the faces meet in a tangent edge.
+pub(crate) fn sheet_side(n: Vec3, toward: Vec3) -> Option<Vec3> {
+    let rise = n.dot(toward);
+    if rise.abs() <= EFF_ZERO_RAD * toward.length() {
+        None
+    } else if rise > 0.0 {
+        Some(n)
+    } else {
+        Some(-n)
+    }
+}
+
 /// The bead filling the inside corner at `joint.edge` of `body` with `crown`, as a new body
 /// of its own: the section (the edge's point, the toes at the legs along each face, and the
 /// crown between them) swept along the edge over `run`'s spans, each end square or shaped
@@ -97,6 +139,12 @@ struct Side {
 /// shaped end's zone is as long as the section is high (a taper) or reaches (a round), and
 /// over it the legs and the sagitta shrink to the end's point on the edge. A sagitta past
 /// its bound names its fit only where every span holds its shaped ends at it.
+///
+/// On a sheet (the pin's `bead_pair`, #24127), both sides of a face are the void's: each
+/// face is read from its side toward the other face, so the bead lies in the angle under 180
+/// degrees between them whichever way the sheet's faces run and whichever face `along`
+/// names. An edge of more than two faces is refused as [`BeadRefusal::NotTwoFaces`] (the
+/// pin's face pair on such an edge is not ported).
 ///
 /// # Errors
 ///
@@ -179,6 +227,8 @@ pub(crate) fn bead_cut(
         }));
     }
     let mut sides: Vec<Side> = Vec::with_capacity(2);
+    // whether each is a sheet's face (no material on either side)
+    let mut sheet: Vec<bool> = Vec::with_capacity(2);
     for (u, n) in edge.uses().zip(normals) {
         budget.charge(1)?;
         let face = u.face();
@@ -193,20 +243,33 @@ pub(crate) fn bead_cut(
             .normalized()
             .ok_or_else(|| refused(BeadRefusal::NotTwoFaces { edge: id }))?
             .as_vec();
-        let solid = |side| face.shell(side).region().is_solid();
-        let out = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-            (false, true) => n,
-            (true, false) => -n,
-            _ => return Err(refused(BeadRefusal::NotTwoFaces { edge: id })),
+        // a sheet's face takes its side toward the other face, below
+        let (out, open) = match Material::of(face) {
+            Material::Back => (n, false),
+            Material::Front => (-n, false),
+            Material::Neither => (n, true),
+            Material::Both => return Err(refused(BeadRefusal::NotTwoFaces { edge: id })),
         };
         sides.push(Side {
             face: face.id(),
             into,
             out,
         });
+        sheet.push(open);
     }
     let [mut first, mut second] =
         <[Side; 2]>::try_from(sides).map_err(|_| refused(BeadRefusal::NotTwoFaces { edge: id }))?;
+    // on a sheet both sides of a face are the void's: the one toward the other face
+    let [into1, into2] = [first.into, second.into];
+    for ((this, other), open) in [(&mut first, into2), (&mut second, into1)]
+        .into_iter()
+        .zip(sheet)
+    {
+        if open {
+            this.out = sheet_side(this.out, other)
+                .ok_or_else(|| refused(BeadRefusal::NotInsideCorner { edge: id }))?;
+        }
+    }
     if let Some(f) = joint.along {
         if f == second.face {
             core::mem::swap(&mut first, &mut second);
