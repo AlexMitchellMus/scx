@@ -60,6 +60,11 @@ in `pin_run`, through the recorder (`record --all fillets`).
 
 On main these ten were refused, at 0.074G.
 
+Since PF830 (2026-12-04) the edges are built in any order. Walked from the groove's end the chain
+was refused, at 0.043G a call; it now builds at 4.225G, as the other walk does (4.224G), with one
+more trace of the chain the other way before the trim. Measured on `s1p65-top5p1-d0p4`, the operation
+alone, five calls on one body.
+
 `18823-chamfer-slot-wall-edge-running-on-into-a-round` takes the same path and **was already over
 the limit on main**: 4.573G against solidcore's 0.554G, 8.3 times. It is now 4.194G, 7.6 times. It
 is listed here because it is slow for the same reasons, not because it slowed down.

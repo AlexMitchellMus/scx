@@ -16717,6 +16717,29 @@ A loft whose first try builds runs the code it ran before (the way is one compar
 
 **Sampled.** No site. Solidcore bugs: `loft-crosses-its-own-end`, extended.
 
+## PF830 as built (2026-12-04)
+
+Branch `pf830`. Issue 18823's chain beside a window, its four edges (the slope's link, the window's top edge, the round's link and the groove's) chamfered 0.4 in one call: 12 of the 24 orders were refused where the bands are apart, every order whose first chain link given was the groove's.
+
+**Cause.** The planner builds an open chain from one end, in the direction of the first given link, and the trace stops at the first link whose foot starts off its face (`StartsOutside`). Walked from the slope's end it stops on the groove's link, off the wall (a face of every link), and the plan past the face continues the wall and trims (BL63d, `off_among`). Walked from the groove's end it stops on the slope's link, off the slope, a face of that link alone, so `off_among` gave nothing and the call was refused.
+
+**What was built.** `plan.rs`: an open chain of more than one link whose trace starts off a face not of every link is traced the other way too, and that walk is taken where it starts off a face of every link. Otherwise the first answer stands. Only a chain already off its face pays for it.
+
+**Beside the truth.** Every one of the 24 orders, at s 1.65 and 1.85, builds 4961.453016 against 4961.45291 by quadrature (within 0.003), a solid with two faces more. The two walks differ by 5e-11. The overlapping bands (s 1.75, 1.8, 1.9, 1.95) stay refused in every order.
+
+**What moves.** No row of `fillets` or `blend_replay`; the corpus asks the edges slope first. In scx-blend, `chain_beside_a_window.rs` asks every order in both of its tests.
+
+**Sampled.** No new site or tag. **Solidcore bugs:** none.
+
+**Cost** (release, `instructions:u`, one core, operation alone, the mean of five calls on one body, `s1p65-top5p1-d0p4`). Before is main f5127cc7e.
+
+| Order | Before | Now |
+|---|---|---|
+| slope's link first | 4238M | 4224M |
+| groove's link first | 43M, refused | 4225M |
+
+The pin takes 1.07G on the corpus case (docs/13, PF106).
+
 ## PF972 as built (2026-12-04)
 
 The wall bent round on an R30 cylinder with a plate at each end, the two long edges of its end rounded or chamfered by half its thickness (PF833's shape). main built it with a 36 mm `EdgesOverlap` before PF833, and refused it (`Strip`) after. It now builds to the closed-form volume, and the pin builds it the same.
