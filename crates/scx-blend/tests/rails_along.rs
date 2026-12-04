@@ -231,7 +231,7 @@ fn the_longer_of_two_arcs_is_split_where_the_shorter_ends() {
 /// A plate at each end: the rails run together in the middle of the front, which is two faces
 /// without the stretch. On the straight wall each blend's region is taken away by a Boolean,
 /// which splits the first one's rail. The bent wall's rounds are written as they are, where a face
-/// is not parted: a refusal, not a body whose front lies on itself.
+/// is not parted (row `PF972`): a refusal, not a body whose front lies on itself.
 #[test]
 fn rails_that_run_together_in_the_middle_of_a_face() {
     let straight = joined(

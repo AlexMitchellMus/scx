@@ -441,7 +441,8 @@ pub enum InsertError {
         face: FaceId,
     },
     /// A support two of whose edges lie on each other where two rails run together, in the
-    /// middle of it (row `PF833`): without the stretch it would fall in two, which is not built.
+    /// middle of it (row `PF833`): without the stretch it would fall in two, which is not
+    /// built (row `PF972`).
     Strip {
         /// The support.
         face: FaceId,
@@ -7309,7 +7310,7 @@ impl Insert<'_> {
     /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other where rails run together
     /// (`along` in `knots`, row `PF833`): its two sides of the stretch have nothing between
     /// them. Taking the stretch out where no edge collapsed at its end, in the middle of the
-    /// face, would part the face in two, which is not built.
+    /// face, would part the face in two, which is not built (row `PF972`).
     fn lies_on_itself(&self, knots: &[Knot], budget: &mut Budget) -> Result<(), InsertError> {
         let mut on: Vec<FaceId> = knots
             .iter()
