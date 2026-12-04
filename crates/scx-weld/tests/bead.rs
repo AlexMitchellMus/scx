@@ -585,6 +585,13 @@ fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
     let body = scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
+    let (joint, plate_top) = foot_circle(&body);
+    (body, joint, plate_top)
+}
+
+/// The circle of radius [`ROD`] about the z axis at z = 0 on `body`, and the plate's top
+/// along it.
+fn foot_circle(body: &Brep) -> (EdgeId, FaceId) {
     let joint = body
         .edges()
         .find(|e| {
@@ -605,8 +612,64 @@ fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
         .find(|f| matches!(f.surface(), Surface::Plane(_)))
         .unwrap()
         .id();
-    let joint = joint.id();
-    (body, joint, plate_top)
+    (joint.id(), plate_top)
+}
+
+/// The pin's `a_convex_bead_under_a_face_beyond_its_toe_is_refused`, scaled to the rod of
+/// radius 10: a hook stands on the plate 8 beyond the rod and reaches back over the plate's
+/// toe of legs 4, to 3 from the rod and 2.2 above the plate, above the chord there and below
+/// the arc of a sagitta of 1, which would cut it. The convex bead is not built, naming a
+/// face that is not one of its supports; the flat bead, under the chord, builds.
+#[test]
+fn a_convex_bead_under_a_face_beyond_its_toe_is_refused() {
+    let doc = Document::default();
+    let block = |o: [f64; 3], s: [f64; 3]| {
+        let r = [
+            p(o[0], o[1]),
+            p(o[0] + s[0], o[1]),
+            p(o[0] + s[0], o[1] + s[1]),
+            p(o[0], o[1] + s[1]),
+        ];
+        let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(o[2]), mm(o[2] + s[2])),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let (mut part, _, _) = rod_on_plate();
+    // the hook: a post sunk in the plate, and on it a lip back towards the rod
+    for (o, s) in [
+        ([ROD + 8.0, -8.0, -1.0], [3.0, 16.0, 3.3]),
+        ([ROD + 3.0, -10.0, 2.2], [9.0, 20.0, 2.0]),
+    ] {
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        part = scx_boolean::boolean(&part, &block(o, s), scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+    }
+    let (edge, plate) = foot_circle(&part);
+    let joint = rod_joint(edge, plate, legs(4.0, 4.0));
+    let err = run(&part, joint, Crown::Convex(mm(1.0))).unwrap_err();
+    let BeadError::Unsupported(BeadUnsupported::FaceBeyondToe { face, .. }) = err else {
+        panic!("{err:?}")
+    };
+    let supports: Vec<FaceId> = part
+        .edge(edge)
+        .unwrap()
+        .uses()
+        .map(|u| u.face().id())
+        .collect();
+    assert!(!supports.contains(&face), "{face:?}");
+    let flat = run(&part, joint, Crown::Flat).unwrap();
+    assert_solid(&flat.done.body);
 }
 
 fn rod_joint(edge: EdgeId, plate: FaceId, legs: Legs) -> Joint {

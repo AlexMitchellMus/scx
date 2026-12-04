@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::{EdgeId, FaceId};
 use scx_make::MakeError;
 use scx_num::budget::Exhausted;
@@ -218,6 +219,21 @@ pub enum BeadUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// Along a curved joint of one part, a convex arc where `face`, another face of the part,
+    /// stands over the bead beyond a toe at `at` (an undercut lip, a dovetail, a hem): what
+    /// the supports' own surfaces do not answer (the pin's `FaceBeyondToe`).
+    FaceBeyondToe {
+        /// The face met.
+        face: FaceId,
+        /// Where a toe's normal meets it.
+        at: Point3,
+    },
+    /// Along a curved joint of one part, whether a face stands over a convex arc beyond a
+    /// toe is not read: the ray along a toe's normal met a face the query does not answer.
+    FaceBeyondToeUnread {
+        /// The query's cause.
+        cause: BodyqUnsupported,
+    },
     /// Along a curved joint, the toe on `face` was not found: Newton on its two equations
     /// ended at `residual` (mm) after a last step of `step`, above `tolerance`.
     FootNotConverged {
@@ -357,6 +373,8 @@ impl BeadError {
                 BeadUnsupported::ObtuseToe { .. } => "obtuse_toe",
                 BeadUnsupported::TrimKind { .. } => "trim_kind",
                 BeadUnsupported::ArcOnSupport { .. } => "arc_on_support",
+                BeadUnsupported::FaceBeyondToe { .. } => "face_beyond_toe",
+                BeadUnsupported::FaceBeyondToeUnread { .. } => "face_beyond_toe_unread",
                 BeadUnsupported::FootNotConverged { .. } => "foot_not_converged",
                 BeadUnsupported::NetPastCap { .. } => "net_past_cap",
                 BeadUnsupported::NotCertified { .. } => "not_certified",
@@ -503,6 +521,16 @@ impl fmt::Display for BeadError {
                 BeadUnsupported::ArcOnSupport { .. } => write!(
                     f,
                     "an arc crown on the face is not proved clear of its surface"
+                ),
+                BeadUnsupported::FaceBeyondToe { face, at } => write!(
+                    f,
+                    "face {face:?} stands over the convex bead beyond a toe at ({}, {}, {})",
+                    at.x, at.y, at.z
+                ),
+                BeadUnsupported::FaceBeyondToeUnread { cause } => write!(
+                    f,
+                    "whether a face stands over the convex bead beyond a toe is not read: {}",
+                    BodyqError::Unsupported(cause)
                 ),
                 BeadUnsupported::FootNotConverged {
                     residual,
