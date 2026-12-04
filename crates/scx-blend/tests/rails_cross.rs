@@ -411,7 +411,7 @@ fn turned_peg(wall: Wall, [foot, waist]: [f64; 2], [head, top]: [f64; 2]) -> Bre
                     _ => None,
                 })
             })
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         scx_local::remove_faces(b, &gone, &mut cx)
             .unwrap()
@@ -451,7 +451,7 @@ fn turned_peg_rounded(wall: Wall, ends: [[f64; 2]; 2]) -> Result<Blended, Insert
 
 /// A cusp on a sphere or a torus is not rolled over, as the pin's is not: the seam between the
 /// two rounds' other faces must be straight (its `classify_mixed`), and neither face holds a
-/// line. On a cone it is tried, and its refusal says what stopped it.
+/// line.
 #[test]
 fn a_cusp_whose_seam_is_not_straight_is_not_rolled_over() {
     let sphere = (
@@ -472,17 +472,23 @@ fn a_cusp_whose_seam_is_not_straight_is_not_rolled_over() {
             "{refused:?}"
         );
     }
-    let cone = turned_peg_rounded(Wall::Line, [[10.0, 9.0], [8.0, 20.0]]);
-    assert!(
-        matches!(
-            cone,
-            Err(InsertError::RailsCross {
-                rolled: Some(_),
-                ..
-            })
-        ),
-        "{cone:?}"
-    );
+}
+
+/// On a cone the cusp rolls over: the wall's own seam ends at the cusp, and is turned away
+/// first (row `PF915`). The volume is from neither kernel: the cone and the bar in closed form,
+/// less the front round's strip outside the cone, plus the concave round's section turned about
+/// the axis and cut at the bar's back side, and the concave ball's fill over the front round by
+/// its centre's path. It is good to 1e-7, and the same rule on the cylinder's peg gives the
+/// volumes above at r 2 and 5.
+#[test]
+fn the_cone_s_peg_rolls_over_at_the_cusp() {
+    let out = turned_peg_rounded(Wall::Line, [[10.0, 9.0], [8.0, 20.0]]).unwrap();
+    let got = measure(&out.done.body).unwrap();
+    assert!((got.volume - 11288.786414).abs() < 1e-5, "{got:?}");
+    assert!(sampled_warnings(&out.done.body).iter().all(|w| w.kind
+        == WarningKind::Sampled {
+            owed: Owed::RibTangentEnd
+        }));
 }
 
 /// The peg with its cylinder as its NURBS image.

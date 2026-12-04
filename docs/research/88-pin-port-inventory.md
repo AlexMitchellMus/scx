@@ -14161,7 +14161,7 @@ All four pass the full check and the forward contract. 22151's two end arcs are 
   In `blend_replay`, the four upright rounds of `round_runs_out_past_its_side_edge.rs` (r 0.55 to 0.7). One of 20421's two ribs (its gap 4.3e-6 to 9.7e-7), and the 1207 and every-block crease rows, which had the cubic already, moved within the tolerance.
 - *Ends that keep a leave they lost before:* the 1207 rows, 24060, the two 24691 chamfers, 851 chamfer arc and top front, 851 arc and upright, 851 top front and arc, every-block crease r1 and block-top-edge r2, drafted peg front round, bar top edge running tangent, the peg chamfers, the peg's curvature round, the peg and peg-step rounds, and the branch tube under its flange. Their volumes don't change; the work is 10 to 30 units more.
 
-**Cusps whose end face is something else** (`tests/rails_cross.rs`). A cone rolls over. With a sphere or a torus the seam isn't straight, so `mixed_rounds` never makes a cusp of it, as before. With a net the corner reaches the second pass and refuses there, typed: `RailsCross { rolled: Some(Geom { RibTrace }) }` at r 1 and 2, and `RibNeedsGeneral` at 5. No wrong body.
+**Cusps whose end face is something else** (`tests/rails_cross.rs`). A cone rolls over: 22151, and the cone's peg at r 1, 11288.786407 to an independent 11288.786414, with the full check. The peg's wall has its seam at the cusp, which PF915's turn moves away; before PF915 it was refused. With a sphere or a torus the seam isn't straight, so `mixed_rounds` never makes a cusp of it, as before. With a net the corner reaches the second pass and refuses there, typed: `RailsCross { rolled: Some(Geom { RibTrace }) }` at r 1 and 2, and `RibNeedsGeneral` at 5. No wrong body.
 
 **Tests.** The pin's `a_wing_through_its_cusps_rolls_over_alike_on_either_side` is `t_fillets/wing.rs`: the left wing there, the right one being the corpus row; 55.421658087 mm³ is removed on either side, 5.4e-7 from the independent figure. Added: `an_end_is_tangent_where_the_rails_meet_within_the_tolerance` (just under, at and just over), `a_tangent_end_rib_follows_an_analytic_round`, `a_rail_passes_a_procedural_face_it_is_clear_of_by_the_tolerance` (5 mm and 1.5 tolerances clear, 0.99 refused), and the cusp tests above. None removed.
 
@@ -14178,7 +14178,7 @@ Of the rows built before, the drafted peg's front round falls most (0.776G to 0.
 
 **Open.** A tangent-end rib on a net isn't traced (the net peg above). 22151's cost (docs/13). The pin takes the end face's own splits out at the cusps first (#23441, PF856); scx passes a corner with more than one other edge by. The drafted peg's two rounds still refuse (`MixedRounds`, PF840).
 
-**Sampled.** No new site and no new tag; the three concave-arc rows join `RibTangentEnd`. Solidcore bugs: none. Its volumes on the r=5 and r=7 rows are 4.9e-4 and 1.3e-3 mm³ under the independent ones, 5e-8 and 1.4e-7 of the body.
+**Sampled.** No new site and no new tag; the three concave-arc rows join `RibTangentEnd`. Solidcore bugs: `bug:closing-round-to-tolerance` is new, as a difference by choice. Its volumes on the r=5 and r=7 rows are 4.9e-4 and 1.3e-3 mm³ under the independent ones, 5e-8 and 1.4e-7 of the body; the r=7 row is in `DIFFERS` for it. The three rows' independent volumes are in `TRUTHS`, so each is held to its own; a body with a tag lands `sampled` all the same. The two slots of groups 7 and 11 (`#25`) were written down with no verdict on main; blessed again, they meet their cases' volumes.
 
 ## PF901 group 16 as built (12-04)
 
