@@ -17090,7 +17090,7 @@ On this case the End takes part of the rim the seam slid along, so the seam stay
 | Call | Turn put back | Result against main |
 |---|---|---|
 | fillets `cov-junction-boss-tilt-40-root-round#3` | no | built truth (was `PastFace`) |
-| fillets `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | no | same volume (to 4e-16 rel), 7 faces; 17 edges / 12 vertices, was 16 / 11: the kept seam's foot is a vertex on a rim edge |
+| fillets `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | no | same volume (to 4e-16 rel), 7 faces; 17 edges / 12 vertices, was 16 / 11: the kept seam's foot is a vertex on a rim edge. The pin gives 7 / 14 / 9 (run 12-04 on the recorder at 08ddd4cd09), so main was already 2 edges and 2 vertices over the pin, and the kept seam adds one of each: row PF994 |
 | fillets `every-block-cylinder-crease-concave-arc-r2#3` | yes | the same body |
 | blend_replay `tangent_rollover.rs::a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds` | yes | the same body |
 
