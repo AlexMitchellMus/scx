@@ -139,7 +139,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the traced rib from the exact intersection of the two surfaces (a Krawczyk box per station and a span bound between them), and over each whole step a bound of each pcurve, on its surface, from the rib's curve at the same parameter.
 - Pin method: `solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs:1961`)
-- Sites: 4: `scx-blend/src/geom.rs:3144 (marched_rib)`, `scx-blend/src/insert.rs:6257 (continuation)`, `scx-blend/src/turn.rs:876 (marched_mitre)`, `scx-blend/src/turn.rs:1914 (march_rounds)`
+- Sites: 4: `scx-blend/src/geom.rs:3241 (marched_rib)`, `scx-blend/src/insert.rs:6257 (continuation)`, `scx-blend/src/turn.rs:891 (marched_mitre)`, `scx-blend/src/turn.rs:1929 (march_rounds)`
 - Cases: 13: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16, fillets_count: 23831-chamfer-chain-folds-onto-a-step-over-a-cove#9, fillets_count: 2708-fillet-curvature-continuous-angled-ends#3, fillets_count: 4365-fillet-top-outline-chain-ending-at-boss#3, fillets_count: 4369-fillet-boss-base-arc-running-out-at-outer-wall#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-curvature#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3
 
 ### `OverflowNotLine`
@@ -158,7 +158,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a period-aware rail certificate across the wrap, and the net's span certificates.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 2: `scx-blend/src/geom.rs:3555 (on_net)`, `scx-blend/src/trace.rs:1202 (run)`
+- Sites: 2: `scx-blend/src/geom.rs:3652 (on_net)`, `scx-blend/src/trace.rs:1202 (run)`
 - Cases: 7: fillets_count: 1213-round-end-circle-of-bent-tube#3, fillets_count: 15858-chamfer-spline-loft-larger-end-rim#4, fillets_count: 15858-round-circle-loft-larger-end-rim#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4, fillets_count: 15858-round-spline-loft-equal-sections-rim#4, fillets_count: 15858-round-spline-loft-larger-end-rim#4
 
 ### `RailsCross`
@@ -171,14 +171,14 @@ place leaves that table in the change that does.
 
 - Proof owed: the station system solved in the span's local frame (supports and spine moved by their centre), after which the centred certificate the pin uses (`blend::fillet_section::certificate`) closes as it does in place.
 - Pin method: `solidcore::blend::fillet_section::certificate::gn_certify_span_reusing` (`solidcore-kernel/src/blend/fillet_section/certificate.rs:4351`)
-- Sites: 1: `scx-blend/src/geom.rs:3567 (on_net)`
+- Sites: 1: `scx-blend/src/geom.rs:3664 (on_net)`
 - Cases: none
 
 ### `RibTangentEnd`
 
 - Proof owed: what `Owed::RibTrace` owes away from the end, the pcurves' bound over each whole step or span included, and a bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box exists (the surfaces' normals agree there).
 - Pin method: `solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs:705`)
-- Sites: 3: `scx-blend/src/geom.rs:3142 (marched_rib)`, `scx-blend/src/turn.rs:872 (marched_mitre)`, `scx-blend/src/turn.rs:1912 (march_rounds)`
+- Sites: 3: `scx-blend/src/geom.rs:3239 (marched_rib)`, `scx-blend/src/turn.rs:887 (marched_mitre)`, `scx-blend/src/turn.rs:1927 (march_rounds)`
 - Cases: 24: blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.45, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.48, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.55, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.6, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.65, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.7, fillets_count: 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3, fillets_count: 1207-fillet-bar-top-edge-after-boss-arc-round#3, fillets_count: 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12, fillets_count: 851-fillet-arc-and-upright#3, fillets_count: 851-fillet-top-front-and-arc#3, fillets_count: every-block-cylinder-crease-top-edge-after-arc-round-r1#3, fillets_count: every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3, fillets_count: every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3, fillets_count: report-drafted-peg-front-round-r2#3, fillets_count: report-fillet-bar-top-edge-running-tangent-into-cylinder#3, fillets_count: report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5, fillets_count: report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5, fillets_count: report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5, fillets_count: report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3, fillets_count: report-fillet-concave-arc-bar-top-into-cylinder#3, fillets_count: report-peg-front-curvature-round-r2#3, fillets_count: report-peg-step-front-round-r2#3
 
 ### `NurbsEdgeFoot`
@@ -192,7 +192,7 @@ place leaves that table in the change that does.
 
 - Proof owed: each span's certificate (the Hermite bound of the certified net), which on NURBS supports takes about seventy times the spans the sampled fit needs.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 1: `scx-blend/src/geom.rs:3558 (on_net)`
+- Sites: 1: `scx-blend/src/geom.rs:3655 (on_net)`
 - Cases: 12: blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.002, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.02, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.05, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.1, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.2, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.002, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.02, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.05, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.1, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2, fillets_count: 12034-round-loft-square-to-circle-circular-rim#0, fillets_count: 3779-fillet-all-spline-spans#3
 
 ### `TracedSpan`
@@ -206,7 +206,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the marched cut from the two exact surfaces (a Krawczyk box per station and a span bound between them, as `Owed::RibTrace`).
 - Pin method: `solidcore::blend::fillet_geom::p5::FilletBrep::calc_fillet_int_side_face_with_context_and_error_info` (`solidcore-blend/src/blend/fillet_geom/p5.rs:1740`)
-- Sites: 1: `scx-blend/src/corner.rs:3505 (side_turn)`
+- Sites: 1: `scx-blend/src/corner.rs:3591 (side_turn)`
 - Cases: 2: blend_replay_count: boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet, fillets_count: 851-fillet-top-front-and-upright#3
 
 ### `MatchSeam`
@@ -269,7 +269,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the rails' certificate at about the pin's step, the station system enclosed in the support's local frame about the span so the far centre cancels.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 2: `scx-blend/src/geom.rs:3552 (on_net)`, `scx-blend/src/trace.rs:1492 (march_run)`
+- Sites: 2: `scx-blend/src/geom.rs:3649 (on_net)`, `scx-blend/src/trace.rs:1492 (march_run)`
 - Cases: 2: fillets_count: 14283-chamfer-tangent-bore-edges#3, fillets_count: 14755-round-between-cone-and-plane-chamfers#0
 
 ### `ProjectFit`
@@ -381,7 +381,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the two ribs from their exact intersections (PF526).
 - Pin method: `solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge` (`solidcore-blend/src/blend/blend_corner/end.rs:3789`)
-- Sites: 1: `scx-blend/src/geom.rs:2976 (crest_march)`
+- Sites: 1: `scx-blend/src/geom.rs:3073 (crest_march)`
 - Cases: 3: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.2, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.3, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.5
 
 ### `FacesJoint`
@@ -423,7 +423,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the rail's crossings isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
 - Pin method: `solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops` (`solidcore-blend/src/blend/fillet_solver/p3.rs:1427`)
-- Sites: 4: `scx-blend/src/insert.rs:3393 (open_run_outs)`, `scx-blend/src/insert.rs:4342 (rails)`, `scx-blend/src/insert.rs:4364 (rails)`, `scx-blend/src/turn.rs:2270 (exact_side_turn)`
+- Sites: 4: `scx-blend/src/insert.rs:3393 (open_run_outs)`, `scx-blend/src/insert.rs:4342 (rails)`, `scx-blend/src/insert.rs:4364 (rails)`, `scx-blend/src/turn.rs:2285 (exact_side_turn)`
 - Cases: none
 
 ### `MovedRound`

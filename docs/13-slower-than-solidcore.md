@@ -740,3 +740,15 @@ solidcore, the case's difftest run less an empty one for scx).
 - Where the time goes: 84% is in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
   (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
 - Tried: nothing.
+
+Found on 2026-12-04 while building PF962. Main refused this call. Instructions of the four-edge chamfer up the front
+of the stepped cove model, the cove one face (`scx-blend/tests/stepped_chamfers.rs`, `merged()`), the call alone, on
+one core; solidcore's on its body of the same shape (research 88, "PF962 as built").
+
+| Call | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| chamfer 1.0 | 306.5M | 609.6M | 1.99 | none yet |
+| chamfer 0.5 | 336.9M | 467.3M | 1.39 | none needed |
+
+- Where the time goes: not profiled. Main refused the call after 330.3M at 1.0.
+- Tried: nothing.
