@@ -21869,3 +21869,26 @@ This is the curve area port of the circle half of the pin's `BSplineCurve::creat
   No tests were removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+
+## curve port slice 9 as built (12-05): Hermite fairing and zero stretches
+
+- **Fairing.** The pin's `BSplineCurve::fair_blend_curve_derivatives` is ported as `scx_curve::blend::fair_hermite`. It covers 1 ledger row, `ported`.
+  - It returns the two ends' scales. The pin edits the tangent and higher-derivative arrays in place. Here the caller scales an end's `k`-th derivative by that end's scale to the power `k`.
+  - The pin's check of two points and two tangents is now the types: two-element arrays.
+  - It keeps the pin's construction. The tangents are scaled to three equal control legs, from the least positive root of the pin's quadratic. With `no_inflection`, both scales are cut by the fraction where an inner leg crosses the far end's plane, square to the tangents' plane. A fraction under the pin's `0.03` is not taken.
+  - The pin's unit errors are typed `BlendError`s: `NoTangent`, `Coincident`, and the new `Parallel`, for parallel tangents under the inflection test.
+  - The pin's callers are in the blend area (fillet geometry, the curve blend solver). They can call it as they port.
+- **Zero stretches.** `Curve::property_zeros` now proves a piece within the tolerance by the centred form `F(m) + F'(m)(t − m) + F''(ξ)/2 (t − m)²` as well as by the plain enclosure. For a property that changes sign, the form's width shrinks as the cube of the piece's width.
+  - So a stationarity property that is zero along a whole range is one `Zero::Along` stretch, as the pin answers. Examples are a circle seen down its axis from the axis, and `Foot` at a circle's centre.
+  - Before this slice, the search ran out of its budget on these cases (the slice 7 limit).
+  - Only pieces whose slope encloses zero reach the test, so crossings are found as before.
+- **Tests.**
+  - `crates/scx-curve/tests/blend_deform.rs` has 3 new tests:
+    - the pin's `fair_blend` case with its three equal legs, worked out exactly;
+    - a cut that removes an S;
+    - the refusals.
+  - `crates/scx-curve/tests/point_solve_truth.rs` has 1 new test: both zero-everywhere cases.
+  - No tests were removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
