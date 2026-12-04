@@ -4572,6 +4572,13 @@ impl Insert<'_> {
                     self.rings.push(r.face());
                 }
                 if is_piece {
+                    // a piece to its run's own end (row PF1002): the seam it rolled on over
+                    // now ends where the rails cross it, the part past them taken
+                    if let Some((seam, v)) = self.end_seam(f.edge())
+                        && self.draft.edge(seam).is_some_and(|x| x.ends().contains(&v))
+                    {
+                        self.reend(seam, v, v, budget)?;
+                    }
                     self.splice_piece(r.face(), &news, [first, last], ends[0])?;
                     continue;
                 }
@@ -4738,6 +4745,18 @@ impl Insert<'_> {
             .iter()
             .zip(ends)
             .any(|(end, v)| matches!(end, FaceEnd::Seam { vertex, .. } if *vertex != v))
+    }
+
+    /// The seam a roll-on's piece to its run's own end on `e` rolled on over (row `PF1002`,
+    /// [`crate::trace::Toward::End`]), and the vertex it rolled on toward.
+    fn end_seam(&self, e: EdgeId) -> Option<(EdgeId, VertexId)> {
+        let planned = corner::planned_of(self.plan, e)?;
+        let runs = planned.trace()?.runs();
+        planned
+            .seams()
+            .iter()
+            .find(|s| s.next.is_none() && runs.get(s.run).is_some_and(|r| r.edge() == e))
+            .map(|s| (s.boundary, s.at.vertex))
     }
 
     /// A roll-on piece's rail (row `BL47b`) put in its support's loop: between the two uses
