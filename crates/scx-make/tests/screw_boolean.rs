@@ -72,7 +72,12 @@ fn thread(walls: Walls, turns: f64) -> Brep {
 
 /// The rod about the y axis, radius `r`, from `y = -10` to `10`.
 fn rod(r: f64) -> Brep {
-    let f = frame([0.0, -10.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]);
+    rod_with_seam(r, [0.6, 0.0, 0.8])
+}
+
+/// [`rod`] with its seam in the direction `x`.
+fn rod_with_seam(r: f64, x: [f64; 3]) -> Brep {
+    let f = frame([0.0, -10.0, 0.0], [0.0, 1.0, 0.0], x);
     cylinder(
         &f,
         Length::from_mm(r),
@@ -158,6 +163,31 @@ fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
             &run(&t, &rod(5.5), BooleanOp::Subtract),
             PI * (36.0 - 30.25),
         );
+    }
+}
+
+/// The same rod through a thread a hair over a turn long, the rod's seam at the thread's start
+/// (PF940). Its wall outside the thread is a strip winding once round with its two ends
+/// overlapping in height, so it spans more than the rod's period while it covers each place
+/// once. The check read the span and refused the body. Outside the rod is
+/// `turns pi (36 - 30.25)`, inside it `turns pi (30.25 - 25)`.
+#[test]
+fn a_rod_through_a_thread_a_hair_over_a_turn() {
+    let core = PI * 30.25 * 20.0;
+    for walls in [Walls::Pieces, Walls::Joined] {
+        for turns in [1.001, 1.0058, 1.02] {
+            let (t, r) = (thread(walls, turns), rod_with_seam(5.5, [1.0, 0.0, 0.0]));
+            let (over, inside) = (turns * PI * 5.75, turns * PI * 5.25);
+            for (what, a, b, op, want) in [
+                ("united", &t, &r, BooleanOp::Union, core + over),
+                ("rod less", &r, &t, BooleanOp::Subtract, core - inside),
+                ("thread less", &t, &r, BooleanOp::Subtract, over),
+                ("common", &t, &r, BooleanOp::Intersect, inside),
+            ] {
+                let what = format!("{walls:?} {turns} {what}");
+                assert_cut_within(&what, &run(a, b, op), want, 1e-6);
+            }
+        }
     }
 }
 

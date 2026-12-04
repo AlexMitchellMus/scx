@@ -62,7 +62,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
-use scx_curve::{Circle, Curve, Curve2, Ellipse};
+use scx_curve::{Circle, Curve, Curve2, Ellipse, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
@@ -75,12 +75,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
-use scx_surface::{PcurveError, Plane, Sphere, Surface, SurfaceError, pcurve_of};
+use scx_surface::{
+    Aim, PcurveError, Plane, Sphere, Surface, SurfaceError, curve_surface_gap, pcurve_of,
+};
 
 pub use swept::SweptRefusal;
 pub(crate) use swept::swept_turn;
 
-use crate::TraceError;
 use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
@@ -88,6 +89,7 @@ use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan,
     PlanError, Rib,
 };
+use crate::{TraceEnd, TraceError};
 
 /// How a turn of two rounds is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,12 +497,19 @@ pub fn classify(
                 via(event, SetbackWhy::Crowded)
             }
         }
-        CornerKind::End(kind @ EndKind::AtSmooth { .. }) => {
+        CornerKind::End(kind @ EndKind::AtSmooth { edge }) => {
             let event = CornerEvent::End(kind);
+            // where the edge runs on between two other faces, both supports end at `v`: the pin
+            // asks for no cap there (its `continuing_edges`) and ends the blend past the vertex.
+            // Those ends keep the cap of a plane round, and no more take one (row PF939)
+            let along = |e: EdgeId| match (faces_on(body, e), faces_on(body, edge)) {
+                (Some(a), Some(b)) => a.iter().any(|f| b.contains(f)),
+                _ => false,
+            };
             match blended {
-                [e] if ball_round(plan, asks, *e)
-                    && plane_round(body, *e)
-                    && cap(body, plan, v, *e).is_some() =>
+                [e] if (along(*e) || (ball_round(plan, asks, *e) && plane_round(body, *e)))
+                    && cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
+                    && join_read(body, plan, v, *e) =>
                 {
                     CornerRoute::Built(event)
                 }
@@ -2205,6 +2214,102 @@ pub(crate) fn cap_by(
     })
 }
 
+/// The curve of a cap's spoke from its rail's end `at` to the vertex `point`, and its
+/// interval: a line, or on a cylinder that the cap's `plane` cuts square to its axis (the
+/// round's edge one of its rulings), the arc the plane cuts. Where the plane cuts a curved
+/// `support` otherwise the line is off it, which [`spokes_hold`] refuses.
+pub(crate) fn spoke_curve(
+    plane: &Surface,
+    point: Point3,
+    kind: SpokeKind,
+    support: &Surface,
+    at: Point3,
+) -> Option<(Curve, Extent1d)> {
+    if let (SpokeKind::Lean, Surface::Cylinder(c), Surface::Plane(p)) = (kind, support, plane) {
+        let axis = Vec3::from(c.frame().z());
+        if axis.cross(Vec3::from(p.frame().z())).length() <= FLUSH {
+            let o = c.frame().origin();
+            let centre = o + axis * (point - o).dot(axis);
+            return arc(centre, axis, c.radius().mm(), at, point).ok();
+        }
+    }
+    let line = Line::through(at, point).ok()?;
+    Some((Curve::Line(line), Extent1d::new(0.0, 1.0)?))
+}
+
+/// The most points [`spoke_holds`] evaluates to prove one spoke on its support: a line or an
+/// arc on a plane or a cylinder takes a few.
+const SPOKE_WORK: u64 = 4096;
+
+/// Whether each new edge of `cap` is proved on its support ([`spoke_holds`]). A spoke that is
+/// a piece of the support's own edge ([`SpokeKind::Split`]) is on it already.
+fn spokes_hold(body: &Brep, cap: &Cap) -> bool {
+    let res = body.resolution();
+    cap.spokes.iter().all(|s| {
+        s.along()
+            || body.face(s.face).is_some_and(|f| {
+                spoke_holds(&cap.plane, cap.point, s.kind, f.surface(), s.foot, res)
+            })
+    })
+}
+
+/// Whether the spoke from `foot` to `point` ([`spoke_curve`]) is proved on `support` as the
+/// edge it becomes: its gap to it certified within the approximation tolerance all along,
+/// rounding counted, and its pcurve there of a closed form ([`pcurve_of`]) that lifts onto it
+/// within the same. A line on a plane, a ruling, or the arc where the plane cuts a cylinder
+/// square; a line's miss from its plane's or ruling's pcurve is affine along it, so the lifting
+/// check's samples at its ends bound it.
+fn spoke_holds(
+    plane: &Surface,
+    point: Point3,
+    kind: SpokeKind,
+    support: &Surface,
+    foot: Point3,
+    res: Resolution,
+) -> bool {
+    let near = res.approx().mm();
+    spoke_curve(plane, point, kind, support, foot).is_some_and(|(curve, over)| {
+        curve_surface_gap(
+            &curve,
+            &over,
+            support,
+            Aim::Against(near),
+            &mut Budget::new(SPOKE_WORK),
+            &Stop::new(),
+        )
+        .is_ok_and(|g| g.upper() <= near)
+            && pcurve_of(&curve, support, over, res).is_ok()
+    })
+}
+
+/// Whether each rail of `e`'s run that leaves its face at the end away from `v`, where the
+/// chain runs on into its next link, has its crossing there read. Beside the tangent edge a cap
+/// is cut on, a rail has no crossing, and the plan then reads none of the run's crossings of
+/// smooth edges: one at the join is missing too, and with it the section the links meet on.
+fn join_read(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> bool {
+    let Some((edge, chain)) = body.edge(e).zip(planned_of(plan, e)) else {
+        return false;
+    };
+    let (end, at) = if edge.start().id() == v {
+        (1, edge.end().id())
+    } else {
+        (0, edge.start().id())
+    };
+    if !matches!(plan.corner(at).map(Corner::kind), Some(CornerKind::Join(_))) {
+        return true;
+    }
+    let runs = chain.trace().map_or(&[][..], crate::Trace::runs);
+    runs.iter()
+        .zip(chain.leaves())
+        .filter(|(run, _)| run.edge() == e)
+        .all(|(run, read)| {
+            run.ends().iter().enumerate().all(|(j, rail)| {
+                !matches!(rail.get(end), Some(TraceEnd::Boundary { .. }))
+                    || read.iter().any(|l| l.rail() == j && l.end() == end)
+            })
+        })
+}
+
 /// The faces on `e`, sorted, each once.
 fn faces_on(body: &Brep, e: EdgeId) -> Option<Vec<FaceId>> {
     let mut f: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
@@ -3761,7 +3866,7 @@ fn trim_both(
 
 /// The straight rib from `p` to `q`.
 fn segment(p: Point3, q: Point3) -> Result<(Curve, Extent1d), CornerError> {
-    let line = scx_curve::Line::through(p, q).map_err(|_| CornerError::Shape)?;
+    let line = Line::through(p, q).map_err(|_| CornerError::Shape)?;
     let over = Extent1d::new(0.0, 1.0).ok_or(CornerError::Shape)?;
     Ok((Curve::Line(line), over))
 }
@@ -4726,4 +4831,117 @@ pub(crate) fn setback(
         out.push(x);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod spokes {
+    use scx_num::units::Length;
+    use scx_surface::Cylinder;
+
+    use super::*;
+
+    const R: f64 = 10.0;
+
+    /// The frame at `o` whose normal leans off z by `tilt` towards x.
+    fn frame(o: Point3, tilt: f64) -> Frame {
+        let z = Vec3::new(fmath::sin(tilt), 0.0, fmath::cos(tilt));
+        Frame::new(o, z, Vec3::new(0.0, 1.0, 0.0)).unwrap()
+    }
+
+    fn cylinder(tilt: f64) -> Surface {
+        let c = Cylinder::new(
+            frame(Point3::ORIGIN, tilt),
+            Length::from_mm(R),
+            Sense::Forward,
+        );
+        Surface::Cylinder(c.unwrap())
+    }
+
+    fn res() -> Resolution {
+        Resolution::DEFAULT
+    }
+
+    fn holds(plane: &Surface, support: &Surface, point: Point3, foot: Point3) -> bool {
+        spoke_holds(plane, point, SpokeKind::Lean, support, foot, res())
+    }
+
+    /// A line on a plane: its far end stands `h` off it, within the approximation tolerance and
+    /// past it by a part in a thousand.
+    #[test]
+    fn a_line_is_held_to_a_plane_within_the_approximation_tolerance() {
+        let support = Surface::Plane(Plane::new(frame(Point3::ORIGIN, 0.0)));
+        let cut = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        for (h, on) in [(0.0, true), (0.999, true), (1.001, false)] {
+            let foot = Point3::new(0.0, 3.0, h * res().approx().mm());
+            assert_eq!(holds(&cut, &support, Point3::ORIGIN, foot), on, "{h}");
+        }
+    }
+
+    /// A ruling is held, and a line that drifts off it by up to the approximation tolerance at
+    /// its far end, short or long. Past that it is refused, though a short one is near the
+    /// cylinder: no edge on the cylinder has such a line.
+    #[test]
+    fn a_line_on_a_cylinder_is_held_along_a_ruling_only() {
+        let support = cylinder(0.0);
+        // a plane through the axis
+        let axial = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let at = |angle: f64, z: f64| Point3::new(R * fmath::cos(angle), R * fmath::sin(angle), z);
+        let drift = res().approx().mm() / R;
+        for z in [1.0, 40.0] {
+            assert!(holds(&axial, &support, at(0.0, 0.0), at(0.0, z)));
+            assert!(holds(&axial, &support, at(0.0, 0.0), at(0.9 * drift, z)));
+            assert!(!holds(&axial, &support, at(0.0, 0.0), at(1.1 * drift, z)));
+        }
+        assert!(!holds(&axial, &support, at(0.0, 0.0), at(0.5, 0.0)));
+    }
+
+    /// The arc where a plane cuts a cylinder square is held. Off square by more than rounding no
+    /// arc is made, and the line that would stand for the ellipse is off the cylinder.
+    #[test]
+    fn a_square_cut_is_held_and_a_slanted_one_is_not() {
+        let cut = Surface::Plane(Plane::new(frame(Point3::ORIGIN, 0.0)));
+        let (a, b) = (
+            Point3::new(R, 0.0, 0.0),
+            Point3::new(R * fmath::cos(0.5), R * fmath::sin(0.5), 0.0),
+        );
+        for (tilt, on) in [
+            (0.0, true),
+            (0.9 * FLUSH, true),
+            (1.1 * FLUSH, false),
+            (1e-3, false),
+        ] {
+            assert_eq!(holds(&cut, &cylinder(tilt), a, b), on, "{tilt}");
+        }
+    }
+
+    /// A great circle of a sphere is a cap's cut too, and no spoke is made of it.
+    #[test]
+    fn a_line_is_not_held_to_a_sphere() {
+        let s = Sphere::new(
+            frame(Point3::ORIGIN, 0.0),
+            Length::from_mm(R),
+            Sense::Forward,
+        );
+        let cut = Surface::Plane(Plane::new(frame(Point3::ORIGIN, 0.0)));
+        let (a, b) = (
+            Point3::new(R, 0.0, 0.0),
+            Point3::new(R * fmath::cos(0.3), R * fmath::sin(0.3), 0.0),
+        );
+        assert!(!holds(&cut, &Surface::Sphere(s.unwrap()), a, b));
+    }
 }
