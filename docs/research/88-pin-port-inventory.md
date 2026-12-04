@@ -18565,6 +18565,36 @@ Builder PF994, branch `pf994`. Fillets `16654-fillet-tube-joint-across-a-chamfer
 
 **Sampled.** No new site; the joined edge keeps the continuation's `RibTrace`. **Solidcore bugs.** None new.
 
+## PF1014 as built (12-04): a closed support's own seam in a run-out end
+
+Builder PF1014, branch `pf1014`. Fillets `report-drafted-peg-front-and-concave-rounds-together-r2#5` (the rest of PF999).
+
+**Cause.** With the cusp's split taken out (PF999) the merged cone's seam runs on from V3 = (40, 8 + R0, 10), R0 = 8 - 10 tan 5 degrees, the concave arc's other end, along the generator the back face's tangent line edge ends on. The second pass's round between the top and the cone runs out there: its rail on the top leaves onto the back face, its rail on the cone crosses the generator past V3, on the seam. `runout::end_face` wanted the end face's two edges alone at the vertex and refused the third, the seam (`Corner End(RunsOut)`, BL10). On main the case refused as `blend_rails_cross` with that reason (the count row said `blend_mixed_rounds`; re-blessed).
+
+**The pin's route.** `fillet_corner/topology.rs` `make_nx1_corner_topology` marks a side edge that is a tangent seam with no face across it reaching the other side edge as `seam_side` (#2843): "the rail ends on the seam as on any edge of opposite convexity, and the end face is the one past the other side edge"; `nx1_end.rs` `finish_nx1_end` then picks the end face from the side edge that is not the seam and extends it over the round.
+
+**Built** (`scx-blend` `runout.rs`, `insert.rs`).
+- `runout::shape` leaves a support's own seam (`own_seam`: both fins on the one closed face) out of the end where the rest is the end face's two edges and the seam runs on from that support's edge on the end face (`runs_on`: they leave the vertex opposite ways within `PARALLEL_ANGLE_RAD`, the pin's `SM_ANG_TOL_RAD`). Without the run-on test the tube-with-fin replays (`tangent_rollover.rs::a_fin_top_*`, seam square to the fin's top plane) took the route and failed in the insert instead of rolling over or refusing as before.
+- `runout::crossing`: where the run-out rail passes the vertex end of its edge on the end face, and that support's seam is in the end, the rail ends on the seam (`beyond`): its crossing point must lie on the seam within the trace's reach (`4 tol + run.bound()`, as every run-out end) and on the end face's surface, continued, within the same reach; otherwise refused as before (`NoCrossing`). The end is then the TB16 crossing past the face: the rib is cut on the end face's surface continued, the end face's edge is continued to the rail's end (`extend_past`, joined back by PF994's `Insert::continued`), and the seam re-ends there (the corner's re-end, `Insert::reend`).
+- `insert` end check: a `Cut` end counts the end's edges without that seam (`runout::seam_in_end`).
+
+Not ported: the pin's seam side for a tangent seam between two faces (scx's PT15g crowded shape takes that vertex today); filed as Open.
+
+**pin -> scx.**
+- `solidcore::blend::fillet_corner::topology::FilletCorner::make_nx1_corner_topology` (the `seam_side` block) -> `scx_blend::runout::shape`, `runs_on`, `own_seam` (partial: a support's own seam only).
+- `solidcore::blend::fillet_corner::topology::nx1_end::FilletCorner::finish_nx1_end` (end face from the non-seam side) -> `scx_blend::runout::beyond`, `seam_in_end` (partial: as above).
+
+**Corpus.** Every corpus re-blessed (fillets, blend_replay, defeature, cadir, offset_replay, booleans): one row moved, this case, `unsupported` -> `built sampled owed=RibTangentEnd`. The tube-with-fin replays keep their rows.
+
+**Volume.** scx 8277.104393, the pin 8277.104323 (7.0e-5, 8.5e-9 relative, inside the corpus's bar). No closed form. The pin's test compares the volume removed (14.507801 here) with its build of the same peg with the cone in one face, 14.507855941242, at 2e-5; its own two builds agree to 1.53e-5. On the straight peg (`report-peg-front-and-concave-rounds-together-r2#5`), where PF840's independent quadrature gives 9399.3832659, scx builds 9399.383266 and the pin 9399.383181 (8.5e-5 low); the drafted peg's gap to the pin has the same sign and size. So the ported test holds the pin's figure to the corpus's bar against the pin, not the pin's 2e-5.
+
+**Tests.** `t_fillets::the_drafted_peg_s_rounds_together_build_through_the_cusp`, the pin's `issue_2953_drafted_peg::the_rounds_together_build_through_the_cusp`: the case's blend builds, its contract holds, it removes the pin's one-face volume to the corpus's bar, and the cone's seam ends over the top on the generator through V3 (on the round's rail), not at V3. The pin's `body_for_the_picture` (an ignored render helper) is not portable. No test removed.
+
+**PF915's foot alone.** On PF889's slot and post with the wall's seam down a cusp (`scx-blend` `tests/turned_over_sides.rs`), the foot's chamfer alone runs out at the cusp with the seam running on from the wall's tangent edge to the bar's side: the shape this route takes. It now builds there with the seam where it is, the pin's seam side, instead of being refused `End(RunsOut)` and retried with the seam turned (PF915). The volume is the same to 3e-14 relative (16296.972916842 at 1 and 1, as the pin's); the body has one edge and one vertex fewer (8, 17, 11), as the seam is not moved. On the notched post, where PF915 could not turn the seam and the foot alone was refused, it now builds: what it adds is the foot's bevel, 13.7876, as on the post without the notch (the notch is below the bevel). All four chamfers there are still refused `ViaSetback` (`Crowded`), and with the seam down the cusp all four and the convex three are still built by PF915's turn, unchanged. Three tests changed with this, none removed: `a_seam_down_a_cusp_is_turned_out_of_the_way` (the foot alone's counts), `the_turned_seam_keeps_its_ids_and_clears_the_band` (the foot alone's seam stays, with its ids) and `a_refused_turn_is_refused` (the foot alone builds, judged by its contract and volume).
+
+**Cost.** The pin 5.70G, scx 13.86G (2.43 times; docs/13, "The drafted peg's front and concave rounds together"). Case-cost against main 889451f82: corpus total 5074.4G -> 5083.6G (1.002); the only case flagged is this one, 4.43G refused -> 13.86G built. No refused case costs more.
+
+**Sampled.** No new site: the rib marched on the continued end face keeps the march's own tag (`RibTrace`, or `RibTangentEnd` from a tangent end, `geom.rs` `marched_rib`) and the continued edge TB16's `RibTrace`; the case reports `RibTangentEnd`. **Solidcore bugs.** None.
 ## PF996 as built (12-04): the split past the contact decided before the blend
 
 **What was wrong.** PF899a's half of `scx_blend::split_support` was a blend again after a refusal: the blend ran, and only where it was refused `Overflow::Off` was a copy with the split merged out blended a second time, its result kept only if a proof after it (`passed`) held, else the first refusal stood.

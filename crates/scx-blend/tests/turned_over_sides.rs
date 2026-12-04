@@ -13,8 +13,7 @@
 use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, InsertError, SetBack,
-    SetbackWhy, Size, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, SetBack, SetbackWhy, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
@@ -449,7 +448,10 @@ fn middle(body: &Brep, e: EdgeId) -> Point3 {
 
 /// The post's seam comes down to a cusp, a fourth edge there, at either cusp: it is turned away
 /// and the chamfers are the ones of the post whose seam is far from them (row `PF915`), all
-/// four, the convex ones and the foot alone, on the part as it is, mirrored and turned.
+/// four and the convex ones, on the part as it is, mirrored and turned. The foot alone runs out
+/// at the cusp with the seam running on from the wall's tangent edge: the seam is that end's
+/// edge of the wall and the chamfer's rail ends on it, as the pin's seam side (row `PF1014`), so
+/// it stays where it is, one edge and one vertex fewer than with it turned.
 #[test]
 fn a_seam_down_a_cusp_is_turned_out_of_the_way() {
     let whole = POST + 50.0 * 2.0 * R * R;
@@ -461,7 +463,7 @@ fn a_seam_down_a_cusp_is_turned_out_of_the_way() {
                 for (middles, counts, v) in [
                     (&MIDDLES[..], (11, 25, 16), truth(d, h)),
                     (&MIDDLES[..3], (10, 22, 14), rims(d, h)),
-                    (&MIDDLES[3..], (8, 18, 12), whole + foot(d, h, false)),
+                    (&MIDDLES[3..], (8, 17, 11), whole + foot(d, h, false)),
                 ] {
                     let name = format!("{y} {} {d} / {h}, {}", m.name, middles.len());
                     let asks = [ask(&body, &m, middles, sides(d, h))];
@@ -511,7 +513,8 @@ fn a_wall_in_two_faces_is_chamfered_as_one() {
 
 /// The seam stays turned and keeps its ids, and is clear of the blend: with the foot asked it
 /// goes to the post's outer side whichever cusp it was at, not to the middle of the foot, which
-/// is as far from both cusps.
+/// is as far from both cusps. With the foot alone it is not turned: the chamfer ends on it where
+/// it is (row `PF1014`), and it keeps its ids.
 #[test]
 fn the_turned_seam_keeps_its_ids_and_clears_the_band() {
     for y in [R, -R] {
@@ -520,13 +523,17 @@ fn the_turned_seam_keeps_its_ids_and_clears_the_band() {
             panic!("one seam")
         };
         assert!((middle(&body, seam).y - y).abs() < 1e-9);
-        for middles in [&MIDDLES[..], &MIDDLES[3..]] {
+        for (middles, turned) in [(&MIDDLES[..], true), (&MIDDLES[3..], false)] {
             let asks = [ask(&body, &Map::IDENTITY, middles, sides(1.0, 1.0))];
             let out = run(&body, &asks, &BlendOptions::default()).unwrap();
             let after = own_seams(&out.done.body);
             assert_eq!(after, [(seam, wall)], "{y}");
             let at = middle(&out.done.body, seam);
-            assert!((at.x - 35.0).abs() < 1e-9 && at.y.abs() < 1e-9, "{at:?}");
+            let to = if turned { (35.0, 0.0) } else { (25.0, y) };
+            assert!(
+                (at.x - to.0).abs() < 1e-9 && (at.y - to.1).abs() < 1e-9,
+                "{at:?}"
+            );
             on_their_edges(&out.done.body, wall);
         }
     }
@@ -676,8 +683,9 @@ fn an_end_with_no_seam_is_capped_and_no_seam_turned() {
 /// Where a turn is refused its refusal is the answer: the chamfers are not built together
 /// instead, which is the wrong solid (`bug:turned-over-chamfers-at-a-seam-built-together`).
 /// Here the post's seam comes down to a cusp and has nowhere to go: a notch in the post leaves
-/// under 6 degrees beside each cusp, less than the foot's band. The first refusal stands, the
-/// convex edges' for all four and the foot's for it alone.
+/// under 6 degrees beside each cusp, less than the foot's band. The first refusal stands for all
+/// four, the convex edges'. The foot alone needs no turn: its chamfer ends on the seam where it
+/// is (row `PF1014`), and what it adds is the foot's bevel, the notch being below it.
 #[test]
 fn a_refused_turn_is_refused() {
     let at = Map::IDENTITY;
@@ -699,17 +707,12 @@ fn a_refused_turn_is_refused() {
                 ),
                 "{err:?}"
             );
-            let err = refused(&MIDDLES[3..]);
-            assert!(
-                matches!(
-                    err,
-                    InsertError::Corner {
-                        kind: CornerKind::End(EndKind::RunsOut),
-                        ..
-                    }
-                ),
-                "{err:?}"
-            );
+            let asks = [ask(&body, &at, &MIDDLES[3..], |_| size)];
+            let out = run(&body, &asks, &BlendOptions::default()).unwrap();
+            within(|cx| scx_check::contract(&out.done.body, cx, Contacts::Refused).unwrap());
+            assert_eq!(own_seams(&body), own_seams(&out.done.body), "{y}");
+            let (got, v) = (mass(&out.done.body), mass(&body) + foot(1.0, 1.0, false));
+            assert!((got - v).abs() < 1e-9 * v, "{y}: {got}, {v}");
         }
     }
 }
