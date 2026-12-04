@@ -30,6 +30,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
@@ -52,8 +53,8 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
 use scx_surface::blend::{ExactRound, Section, Size};
 use scx_surface::{
-    Closed, CurveKind, Cylinder, Definition, PcurveAim, PcurveError, PcurveFitError, Plane,
-    Surface, SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
+    Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError,
+    PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
 };
 
 use crate::corner::{At, CornerError};
@@ -95,8 +96,9 @@ pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     })
 }
 
-/// Whether one of two analytic faces is a cone or a plane: no circular round is either, so
-/// the face is a chord's or a chamfer's.
+/// Whether one of two analytic faces is a cone or a plane: a chord's or a chamfer's. The one
+/// circular round that is a cone is a varying one between two planes, and a turn it is at has
+/// no curved support.
 pub(crate) fn chamfered(faces: [&ExactRound; 2]) -> bool {
     faces
         .iter()
@@ -1516,13 +1518,105 @@ fn end_exact(
 /// rails' crossing), and its run between them. `None` where the two surfaces have none.
 ///
 /// Two surfaces can meet in several pieces (a cone's two nappes, two conics). The one taken
-/// has both ends on it within `reach`, and is on the two faces between them. A cone or
-/// cylinder chamfer's rails are circles about its axis, so its face is the surface between
-/// two heights along the axis. A height is a linear function along a conic: it turns once on
-/// a parabola or on a branch of a hyperbola, and twice, half a turn apart, on an ellipse. So
-/// where the curve climbs the same way at both ends of a run under half a turn, it climbs all
-/// along it, and is between the two rails.
+/// has both ends on it within `reach`, and is on the two faces between them, by what the
+/// faces' rails are:
+///
+/// - *A cone or a cylinder on two circles* is its surface between two heights along its axis.
+///   A height is a linear function along a conic: it turns once on a parabola or on a branch
+///   of a hyperbola, and twice, half a turn apart, on an ellipse. So where the curve climbs
+///   the same way at both ends of a run under half a turn, it climbs all along it, and is
+///   between the two rails.
+/// - *A plane on two lines* is a strip, from a straight edge, and the other face is one of
+///   the kind above, whose edge is a circle on the shared support. On a shared plane that
+///   axis is square to the support, so to the strip's rails: the strip is the plane between
+///   two heights, and the climb settles it too. On a shared cylinder the straight edge is a
+///   ruling, so the rails are along the axis and the plane is parallel to it: the curve's
+///   height turns only where the plane is nearest the axis, and the way across the strip is
+///   measured from there. So where the height climbs all along the run, the run goes across
+///   the strip one way. A straight edge on a cone has no analytic chamfer.
+/// - *A plane on two circles* is a flat ring, from a circle whose two setbacks end at one
+///   height. The other face can be about another axis (two circles on one sphere), and its
+///   climb says nothing of the ring: [`meets_ring`] looks for the rails along the run.
+///
+/// # Errors
+///
+/// [`CornerError::Leaves`] where the run leaves a flat ring between its ends (the march would
+/// follow the same curve); [`CornerError::Shape`] where the ring is not decided;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 fn section(
+    f: [&BlendFace; 2],
+    ends: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Curve, Extent1d)>, CornerError> {
+    let Some((curve, over)) = climbing(f, ends, reach, res) else {
+        return Ok(None);
+    };
+    for g in f {
+        if matches!(g.surface, Surface::Plane(_))
+            && meets_ring(g, (&curve, over), reach, res, budget, stop)?
+        {
+            return Err(CornerError::Leaves { edge: g.edge });
+        }
+    }
+    Ok(Some((curve, over)))
+}
+
+/// Whether the run `over` of `curve`, in the plane of the chamfer face `f` and between its
+/// rails at its two ends, meets a circular rail of it further than `reach` from both.
+fn meets_ring(
+    f: &BlendFace,
+    (curve, over): (&Curve, Extent1d),
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let ends = [over.min(), over.max()].map(|t| curve.point(t));
+    for rail in &f.rails {
+        let Curve::Circle(c) = &rail.curve else {
+            continue;
+        };
+        // the plane's curve meets the circle where it meets the cylinder on it
+        let wall = Cylinder::new(*c.frame(), c.radius(), Sense::Forward)
+            .map_err(|_| CornerError::Shape)?;
+        // a whole turn of its arc lengths, about the circle's height
+        let turn = Extent2d::from_intervals(
+            Extent1d::new(0.0, TAU * c.radius().mm()).ok_or(CornerError::Shape)?,
+            Extent1d::new(-1.0, 1.0).ok_or(CornerError::Shape)?,
+        );
+        let hits = scx_surface::intersect_curve(
+            curve,
+            &over,
+            &Surface::Cylinder(wall),
+            &turn,
+            res,
+            budget,
+            stop,
+        )
+        .map_err(|e| match e {
+            SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
+            SurfaceError::Stopped => CornerError::Stopped,
+            _ => CornerError::Shape,
+        })?;
+        let away = |h: &CurveSurfaceHit| match h {
+            CurveSurfaceHit::Point { point, .. } => {
+                ends.iter().all(|e| !((*point - *e).length() <= reach))
+            }
+            CurveSurfaceHit::Overlap { .. } => true,
+        };
+        if hits.iter().any(away) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The piece the chamfer faces `f` meet in with both `ends` on it within `reach`, and its run
+/// between them, climbing all along it on each cone and cylinder ([`section`]).
+fn climbing(
     f: [&BlendFace; 2],
     ends: [Point3; 2],
     reach: f64,
@@ -1579,7 +1673,8 @@ fn section(
 /// # Errors
 ///
 /// [`CornerError::Apart`] where the side rails end apart, the shared rails do not cross,
-/// or a rail end misses the mitre's end; [`CornerError::Trace`] where the march finds no
+/// or a rail end misses the mitre's end; [`CornerError::Leaves`] where the closed form
+/// leaves a flat ring between its ends; [`CornerError::Trace`] where the march finds no
 /// rib between the two ends; [`CornerError::Trim`] and [`CornerError::Pcurve`] for the
 /// rails and the rib; [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
@@ -1613,7 +1708,7 @@ pub(crate) fn exact_mitre(
     }
     if let (Some(ea), Some(eb)) = (&fa.exact, &fb.exact)
         && chamfered([ea, eb])
-        && let Some((curve, over)) = section([fa, fb], [x, c], reach, res)
+        && let Some((curve, over)) = section([fa, fb], [x, c], reach, res, budget, stop)?
     {
         return end_exact(
             body,

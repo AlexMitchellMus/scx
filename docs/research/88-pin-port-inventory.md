@@ -13286,6 +13286,7 @@ So the pin builds each tie, and the ties are parity gaps: the shelf, the six pin
 **What changed (`turn.rs`, `corner.rs`).**
 - `chord_turn` also routes two analytic chamfers, one of them a cone or a plane, whose side rails leave at one point. A net with an analytic face, and side rails that end apart, are refused as before.
 - `section` takes the mitre from `analytic::intersect` over both faces' boxes. Two surfaces can meet in two branches, on two nappes, or in one branch with two arms. The piece taken has both of the corner's points on it, and runs between the rails of both faces.
+- A plane chamfer between two circles is a flat ring, and the other chamfer can be about another axis (both on one ball). The other's climb doesn't show that the mitre stays on the ring, and a larger chamfer's mitre does cut back over the inner circle. `meets_ring` looks for the rails along the mitre, and the corner is refused `CornerError::Leaves` where it meets one between its ends. A plane chamfer between two lines needs no such check: `section`'s doc has the reason.
 - Where there is no closed form (two cones not as steep as each other), the mitre is marched, as two analytic rounds on one curved support already were, and is sampled.
 - `crossing`, which finds where the two shared rails meet, alternated feet for 64 steps. Rails at a shallow angle were still 9e-5 mm apart then, and the corner was refused `Apart`. It now goes on along the tangents where the steps run out. Rails that settle within the 64 steps get the same point as before.
 
@@ -13295,7 +13296,7 @@ So the pin builds each tie, and the ties are parity gaps: the shelf, the six pin
 
 The body is 4.2e-7 over the integral because the arc's top rail has radius 22.9999999957, not 23: `geom::analytic_rail` moves the spine through the traced foot at the run's middle, and the foot is 4.3e-9 off. It is not the turn's: the arc chamfered alone has the same rail, to the last digit, before and after this change. So the plate's test allows 1e-8 on points and 1e-6 on the volume, where the other exact mitres are held to 1e-9 on points.
 
-**Tests.** `tests/chamfer_turn.rs`, against closed forms: the three conics on a hollow and a crowned wall, with the asks in both orders; a hyperbola with its other branch, on the other nappe, in reach; the two arms of one branch at the two ends of a half disc; the arc with the upright at its end; two arcs; moved copies; the case's plate.
+**Tests.** `tests/chamfer_turn.rs`, against closed forms: the three conics on a hollow and a crowned wall, with the asks in both orders; a hyperbola with its other branch, on the other nappe, in reach; the two arms of one branch at the two ends of a half disc; the arc with the upright at its end; two arcs; moved copies; the case's plate; a ball with a flat ring and a cone, built at four sizes and refused at two where the mitre leaves the ring.
 
 **Count rows.** One moves: the case, to built truth.
 

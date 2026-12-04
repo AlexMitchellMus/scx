@@ -4,7 +4,7 @@
 //! Their side rails leave at one point of the sharp edge, and the mitre is the conic the two
 //! surfaces meet in.
 //!
-//! The parts are prisms `0 <= z <= H` over plane profiles, and the chamfers are on the top's
+//! The parts, but for the ball of [`ring_turn`], are prisms `0 <= z <= H` over plane profiles, and the chamfers are on the top's
 //! edges, all as deep (`d`) below it. At `w` above `z = H - d` a chamfer set back `e` on the
 //! top has moved its wall by `e w / d`, so the section there is the profile with each
 //! chamfered wall moved, an area in closed form, and the volume is its integral.
@@ -12,7 +12,8 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, CornerError, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
@@ -22,8 +23,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -57,7 +58,11 @@ fn edge_at(body: &Brep, p: Point3) -> EdgeId {
 
 /// The plane face normal to the axis `n` (0, 1 or 2) at `at` along it.
 fn plane_at(body: &Brep, n: usize, at: f64) -> FaceId {
-    let pick = |x: f64, y: f64, z: f64| [x, y, z][n];
+    let pick = |x: f64, y: f64, z: f64| match n {
+        0 => x,
+        1 => y,
+        _ => z,
+    };
     body.faces()
         .find(|f| match f.surface() {
             Surface::Plane(p) => {
@@ -230,8 +235,8 @@ fn front_turn(wall: Wall, near: f64, [e1, e2, d]: [f64; 3], map: Option<&Map>) -
     let area = |w: f64| {
         let (y0, q) = (e1 * w / d, R + s * e2 * w / d);
         match wall {
-            Wall::Hollow => 0.5 * (20.0 - y0).powi(2) - sector(y0, q),
-            Wall::Crown => sector(y0, q) - 0.5 * (near - y0).powi(2),
+            Wall::Hollow => 0.5 * fmath::powi(20.0 - y0, 2) - sector(y0, q),
+            Wall::Crown => sector(y0, q) - 0.5 * fmath::powi(near - y0, 2),
         }
     };
     let q = R + s * e2;
@@ -354,7 +359,7 @@ fn the_mitre_is_the_branch_the_corner_is_on() {
     assert!(matches!(c, Curve::Hyperbola(_)), "{c:?}");
     // the other branch: past the apex, where the plane is further out than the cone
     let apex = H + d * (R - e2) / e2;
-    let end = Point3::new(((R - e2).powi(2) - e1 * e1).sqrt(), e1, H);
+    let end = Point3::new((fmath::powi(R - e2, 2) - e1 * e1).sqrt(), e1, H);
     let far = Point3::new(R, 0.0, H - d);
     let nearest = (1..4000)
         .filter_map(|i| {
@@ -455,7 +460,7 @@ fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
             // what the two take where the cone is at `q` from the axis: the strip to `q`, and
             // the upright's part past it, up to where its line is at `q` too
             let taken = |q: f64| {
-                let disc = (xa * m).powi(2) - (1.0 + m * m) * (xa * xa - q * q);
+                let disc = fmath::powi(xa * m, 2) - (1.0 + m * m) * (xa * xa - q * q);
                 let y = (-xa * m - s * disc.max(0.0).sqrt()) / (1.0 + m * m);
                 let line = xa * y + 0.5 * m * y * y;
                 let circle = 0.5 * (y * (q * q - y * y).sqrt() + q * q * fmath::asin(y / q));
@@ -623,5 +628,209 @@ fn a_mirrored_and_a_turned_part_chamfer_the_same() {
         }
         arcs_turn(false, [1.0, 1.0, 1.0], 1e-9, Some(&m));
         arcs_turn(true, [1.0, 2.0, 1.0], 1e-5, Some(&m));
+    }
+}
+
+/// `a` and `b` joined by `op`.
+fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx).unwrap().body
+}
+
+/// The integral of `f` from `lo` to `hi`, for an `f` with square-root ends: the midpoint rule
+/// over a parameter that leaves both ends flat.
+fn between(lo: f64, hi: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 400;
+    let h = 1.0 / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) * h;
+            let x = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+            let d = 30.0 * t * t * (1.0 - t) * (1.0 - t);
+            f(lo + (hi - lo) * x) * d * (hi - lo) * h
+        })
+        .sum()
+}
+
+/// What [`ring_turn`] gives and should.
+struct Ring {
+    body: Result<Brep, InsertError>,
+    /// The volume it should have, where its mitre stays on the ring.
+    volume: f64,
+    /// The mitre's least distance from the bore's axis. It starts 4 from it.
+    least: f64,
+}
+
+/// A piece of a ball of radius 10: over `z = 2`, past `y = -3`, with a countersunk bore up the
+/// z axis. The bore's rim is chamfered to a flat ring at one height, from radius 4 to 7, and
+/// the ball's edge on the cut `y = -3` to a cone about the y axis, which leaves the cut at
+/// the ring's inner circle. `off` is how far the point over the cone's two feet is from the
+/// cut, so a larger one is a larger chamfer. The two chamfers share the ball, about different axes, and
+/// turn round the bore's edge on the cut.
+fn ring_turn(off: f64) -> Ring {
+    let (big, floor, cut, inner, outer): (f64, f64, f64, f64, f64) = (10.0, 2.0, -3.0, 4.0, 7.0);
+    let height = (big * big - outer * outer).sqrt();
+    // the bore's radius at a height
+    let wall = |z: f64| inner + 0.5 * (z - height);
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let (ex, ez) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let frame = |o: Point3, z: Vec3, x: Vec3| Frame::new(o, z, x).unwrap();
+    let ball = made::sphere(&frame(Point3::ORIGIN, ex, -ez), mm(big), &doc)
+        .unwrap()
+        .body;
+    let kept = made::block(
+        &frame(Point3::new(0.0, cut, floor), ez, ex),
+        [mm(20.0); 3],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let bore = made::cone(
+        &frame(Point3::new(0.0, 0.0, 1.0), ez, -ex),
+        [mm(wall(1.0)), mm(wall(12.0))],
+        mm(11.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let part = joined(&ball, &kept, BooleanOp::Intersect);
+    let part = joined(&part, &bore, BooleanOp::Subtract);
+
+    // the setbacks of the point `r` inside two faces of outward normals `n`
+    let setbacks = |[m, n]: [[f64; 2]; 2], [r0, r1]: [f64; 2]| {
+        let cos = -Vec2::from(m).dot(Vec2::from(n));
+        let sin = (1.0 - cos * cos).sqrt();
+        [(r1 + r0 * cos) / sin, (r0 + r1 * cos) / sin]
+    };
+    // the rim, in (distance from the z axis, z): `t` above the ring. The point over both feet
+    // is on the ball's radius to the outer one, and square to the bore's wall at the inner
+    let t = {
+        let (a, b) = (1.25, inner + 2.0 * height);
+        let c = inner * inner + height * height - big * big;
+        (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)
+    };
+    let rim = [inner + 0.5 * t, height + t];
+    let s = (inner + 2.0 * height) / (outer + 2.0 * height);
+    let steep = 5f64.sqrt();
+    let rim_back = setbacks(
+        [[rim[0] / big, rim[1] / big], [-2.0 / steep, 1.0 / steep]],
+        [big * (1.0 - s), height * (1.0 - s) * steep],
+    );
+    // the cut's edge, in (distance from the y axis, y)
+    let near = (inner * inner - cut * cut + height * height).sqrt();
+    let reach = fmath::hypot(near, cut + off);
+    let round = (big * big - cut * cut).sqrt();
+    let side_back = setbacks([[round / big, cut / big], [0.0, -1.0]], [big - reach, off]);
+    // the cone's radius at a `y`, up to its far circle on the ball
+    let (far, end) = (near * big / reach, (cut + off) * big / reach);
+    let cone = |y: f64| near + (far - near) * (y - cut) / (end - cut);
+
+    let sphere = part
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    // the middle of the one edge whose points are all `on`
+    let middle = |on: &dyn Fn(Point3) -> f64| {
+        let found: Vec<Point3> = part
+            .edges()
+            .filter_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let at =
+                    |i: i32| curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+                (0..=8).all(|i| on(at(i)).abs() < 1e-6).then(|| at(4))
+            })
+            .collect();
+        assert_eq!(found.len(), 1);
+        *found.first().unwrap()
+    };
+    let cuts = [
+        (middle(&|p| p.z - rim[1]), sphere, rim_back),
+        (
+            middle(&|p| (p.y - cut).abs() + (fmath::hypot(p.x, p.z) - round).abs()),
+            sphere,
+            side_back,
+        ),
+    ];
+
+    // the section at a height: from the bore out to the cone or the ball, over `y`
+    let area = |z: f64| {
+        let (w, r) = (wall(z), (big * big - z * z).sqrt());
+        let across = |y: f64| {
+            let out = if y < end {
+                fmath::powi(cone(y), 2) - z * z
+            } else {
+                r * r - y * y
+            };
+            out.max(0.0).sqrt() - (w * w - y * y).max(0.0).sqrt()
+        };
+        let mut at = vec![cut, end, w, r];
+        // where the bore is inside the cut, its far side too
+        if w < -cut {
+            at.push(-w);
+        }
+        at.sort_by(f64::total_cmp);
+        at.iter()
+            .zip(at.iter().skip(1))
+            .map(|(&lo, &hi)| between(lo, hi, across))
+            .sum::<f64>()
+    };
+    let touches = height + 2.0 * (-cut - inner);
+    let least = (0..=1000)
+        .map(|i| {
+            let y = cut + (end - cut) * f64::from(i) / 1000.0;
+            (fmath::powi(cone(y), 2) - height * height + y * y).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min);
+    Ring {
+        body: chamfered(&part, &cuts, None),
+        volume: between(floor, touches, area) + between(touches, height, area),
+        least,
+    }
+}
+
+/// A flat ring and a cone about another axis (both chamfers of one ball): the cone's climb
+/// says nothing of the ring, so a mitre that climbs all along the cone can still cut across
+/// the ring's inner circle, over the bore. Where it stays on the ring the part is the one
+/// the two cuts leave; where it doesn't, the corner is refused.
+#[test]
+fn a_mitre_stays_on_the_flat_ring_it_crosses() {
+    for off in [1.0, 2.0, 4.0, 4.5] {
+        let ring = ring_turn(off);
+        assert!(ring.least > 4.0 - 1e-9, "{off}: {}", ring.least);
+        let body = ring.body.unwrap();
+        let got = mass(&body);
+        assert!(
+            (got - ring.volume).abs() < 1e-6,
+            "{off}: {got}, not {}",
+            ring.volume
+        );
+        let counts = [
+            body.faces().count(),
+            body.edges().count(),
+            body.vertices().count(),
+        ];
+        assert_eq!(counts, [8, 17, 11], "{off}");
+        assert!(sampled_warnings(&body).is_empty(), "{off}");
+    }
+    for off in [5.0, 6.0] {
+        let ring = ring_turn(off);
+        assert!(ring.least < 4.0 - 1e-3, "{off}: {}", ring.least);
+        assert!(
+            matches!(
+                ring.body,
+                Err(InsertError::CornerSolve {
+                    cause: CornerError::Leaves { .. },
+                    ..
+                })
+            ),
+            "{off}: {:?}",
+            ring.body
+        );
     }
 }

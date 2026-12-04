@@ -2748,6 +2748,12 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// The curve two chamfer faces meet in leaves one of them, a flat ring between two
+    /// circles, before it is across (row `PF901`).
+    Leaves {
+        /// The chamfer's edge.
+        edge: EdgeId,
+    },
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
@@ -2786,6 +2792,10 @@ impl fmt::Display for CornerError {
             Self::Shape => write!(f, "a rib or ball has no closed form"),
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
+            Self::Leaves { .. } => write!(
+                f,
+                "the mitre of two chamfers leaves the face of the edge between its ends"
+            ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
             Self::Fit { bound } => write!(
                 f,
