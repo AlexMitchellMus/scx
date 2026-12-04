@@ -16,8 +16,8 @@
 //! - **any other kind** (a NURBS curve, and the open conics, which are B-spline kinds
 //!   there) is joined as B-splines: both curves' exact nets over their edges joined end to
 //!   start, the joint knot taken out where the two pieces are one span, and a joined curve
-//!   that is a line read back as one (`create_analytic_curve`; its circle read-back is the
-//!   curve row PT902).
+//!   that is a line or a circular arc read back as one (`create_analytic_curve`: the arc
+//!   proved within the pin's scaled zero, [`Curve::as_arc`]).
 //!
 //! Where the two edges are on one curve value the pin's coincidence branch extends the
 //! interval; here that is [`Draft::join_edges_at`](super::Draft::join_edges_at)'s run-on,
@@ -34,6 +34,7 @@ use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
@@ -239,7 +240,12 @@ fn t_of(i: Extent1d, into: bool) -> f64 {
 }
 
 /// Both curves' exact nets joined end to start (`NurbsCurve::joined`), the joint knot taken
-/// out where it can be, and a line read back as one.
+/// out where it can be, and a line or a circular arc read back as one (the pin's
+/// `create_analytic_curve`, its arc within the scaled zero `EFF_ZERO (1 + |C|∞)` of the
+/// point at `0.456789` of the interval, the pin's constants). The arc is read back only
+/// onto an edge with a recorded accuracy, which grows by the scaled zero: an exact edge
+/// has nowhere to record that the circle is not its curve to the bit, so it keeps the
+/// joined B-spline.
 fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<Joined, Why> {
     let (Ok(a), Ok(b)) = (
         first.curve.nurbs_over(first.interval),
@@ -254,7 +260,22 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
     let (joined, merged) = merge_joint(joined, a.domain().max(), gap, recorded);
     let interval = joined.domain();
     let curve = Curve::Nurbs(Arc::new(joined));
-    let curve = curve.as_line().map_or(curve, Curve::Line);
+    if let Some(line) = curve.as_line() {
+        return Ok(Joined {
+            curve: Curve::Line(line),
+            interval,
+            grown: 0.5 * moved + merged,
+        });
+    }
+    let probe = curve.point(interval.min() + 0.456_789 * interval.length());
+    let scaled_zero = EFF_ZERO * (1.0 + probe.max_dimension());
+    if recorded && let Some((circle, angles)) = curve.as_arc(interval, scaled_zero) {
+        return Ok(Joined {
+            curve: Curve::Circle(circle),
+            interval: angles,
+            grown: 0.5 * moved + merged + scaled_zero,
+        });
+    }
     Ok(Joined {
         curve,
         interval,
