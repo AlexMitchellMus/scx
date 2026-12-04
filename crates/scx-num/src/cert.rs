@@ -625,11 +625,20 @@ pub enum Owed {
     /// `scx_nurbs::deviation` gives for a curve), so that every crossing and touch of the exact
     /// curves, and no other, is one the chords show.
     ChordArrangement,
+    /// The size a refused blend names as its fit (the pin's `fit_size` searches,
+    /// `scx_blend`'s `fit`): where two rounds' bands meet, read by the ball's gap at 32
+    /// stations along the spine and golden steps between them, then bisected on the radius;
+    /// and where a rail leaves its faces, read at 33 stations and golden steps along each
+    /// face boundary. A meeting between stations, or a second one inside a step, is not
+    /// seen. A caller rebuilds at the size named. Owed: an enclosure of the touching
+    /// radius (the least radius at which the ball reaches the other band or the face
+    /// boundary over the whole spine), not a search at stations.
+    FitSize,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 55] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -684,6 +693,7 @@ impl Owed {
         Self::TangentTrace,
         Self::FilletRibs,
         Self::ChordArrangement,
+        Self::FitSize,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -744,6 +754,7 @@ impl Owed {
             Self::TangentTrace => "TangentTrace",
             Self::FilletRibs => "FilletRibs",
             Self::ChordArrangement => "ChordArrangement",
+            Self::FitSize => "FitSize",
         }
     }
 
@@ -848,6 +859,7 @@ impl Owed {
             }
             Self::FilletRibs => "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v",
             Self::ChordArrangement => "solidcore::prism::profile::flat_pieces",
+            Self::FitSize => "solidcore::blend::fillet_executive::session::fit_size::bands_meet_at",
         }
     }
 }

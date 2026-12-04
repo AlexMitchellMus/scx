@@ -213,6 +213,7 @@ tags! {
         TangentTrace = 117, "tangent_trace";
         FilletRibs = 121, "fillet_ribs";
         ChordArrangement = 125, "chord_arrangement";
+        FitSize = 129, "fit_size";
     }
 }
 
@@ -426,6 +427,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::TangentTrace => OwedKind::TangentTrace,
                 Owed::FilletRibs => OwedKind::FilletRibs,
                 Owed::ChordArrangement => OwedKind::ChordArrangement,
+                Owed::FitSize => OwedKind::FitSize,
             });
         }
     }
@@ -699,6 +701,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::TangentTrace => Owed::TangentTrace,
                 OwedKind::FilletRibs => Owed::FilletRibs,
                 OwedKind::ChordArrangement => Owed::ChordArrangement,
+                OwedKind::FitSize => Owed::FitSize,
             },
         },
     };
