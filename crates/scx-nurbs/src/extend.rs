@@ -27,8 +27,8 @@
 //!
 //! At the pin, the Natural mode of `Surface::extended_by_distance` (`surface/extend.rs`) keeps
 //! the source's net and knots bit for bit and appends spans after the end knot at
-//! multiplicity `p`, as here; its distance solve and its Tangent, Curvature and Ruled modes
-//! are not ported.
+//! multiplicity `p`, as here. Its Tangent, Curvature and Ruled modes are
+//! `scx_nurbs_surface::SideRows`; its distance solve is not here.
 
 use scx_num::extent1d::Extent1d;
 
