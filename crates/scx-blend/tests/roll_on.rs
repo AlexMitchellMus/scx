@@ -387,7 +387,7 @@ fn a_join_is_read_where_the_run_ends_on_a_cap_past_a_smooth_crossing() {
 }
 
 /// The area of `out`'s faces on surfaces none of `body`'s faces has: the faces a blend made.
-fn new_area(body: &Brep, out: &Brep) -> f64 {
+pub(crate) fn new_area(body: &Brep, out: &Brep) -> f64 {
     let old: Vec<&Surface> = body.faces().map(scx_brep::Face::surface).collect();
     (out.faces())
         .filter(|f| !old.contains(&f.surface()))

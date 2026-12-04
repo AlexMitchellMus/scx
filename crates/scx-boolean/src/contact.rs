@@ -54,6 +54,47 @@ fn within(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     ))
 }
 
+/// `hits` with the overlaps that one overlap of `wide` covers taken as one, from the first
+/// one's start to the last one's end; other hits as they are.
+fn bridged(hits: Vec<CurveSurfaceHit>, wide: &[CurveSurfaceHit]) -> Vec<CurveSurfaceHit> {
+    let runs: Vec<Extent1d> = wide
+        .iter()
+        .filter_map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => Some(*t),
+            CurveSurfaceHit::Point { .. } => None,
+        })
+        .collect();
+    let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
+    let mut joined: Vec<Option<(usize, Extent1d)>> = vec![None; runs.len()];
+    for h in hits {
+        let CurveSurfaceHit::Overlap { t } = h else {
+            out.push(h);
+            continue;
+        };
+        let Some(k) = runs
+            .iter()
+            .position(|r| r.min() <= t.min() && t.max() <= r.max())
+        else {
+            out.push(h);
+            continue;
+        };
+        match joined.get_mut(k) {
+            Some(Some((at, span))) => {
+                *span = span.union(t);
+                if let Some(CurveSurfaceHit::Overlap { t: o }) = out.get_mut(*at) {
+                    *o = *span;
+                }
+            }
+            Some(slot) => {
+                *slot = Some((out.len(), t));
+                out.push(h);
+            }
+            None => out.push(h),
+        }
+    }
+    out
+}
+
 /// Where on its operand a member of a contact lies.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum On {
@@ -700,47 +741,55 @@ fn ef(
     let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
-    // The overlap is read over the face's box grown by how far two copies of one curve may
-    // be apart: the edge's recorded accuracy and the face's. The face's box is where its own
-    // copy reaches, so the edge's copy may pass that box's side by as much where the curve
-    // turns along it (a hole's edge at its lowest point); read in the exact box, the span
-    // stops short there and its end meets no point. Not by the whole reach: at a corner
-    // where an edge leaves the face, the span would then run on past the corner's point by
-    // the reach, a piece whose open end is no point either.
+    let read = |uv_box: &Extent2d,
+                budget: &mut Budget|
+     -> Result<(Vec<CurveSurfaceHit>, bool), BooleanError> {
+        Ok(match given.edge(side, e, f) {
+            None => intersect_curve_ranged(curve, interval, &surface, uv_box, res, budget, stop)
+                .map_err(on_surface)?,
+            Some(lies) => {
+                let hits =
+                    match curve_on_surface(curve, interval, &surface, uv_box, res, budget, stop)
+                        .map_err(on_surface)?
+                    {
+                        OnSurface::Proved(t) | OnSurface::Isolated(t) => t
+                            .into_iter()
+                            .map(|t| CurveSurfaceHit::Overlap { t })
+                            .collect(),
+                        OnSurface::Leaves(hits) => match lies {
+                            Lies::Stated(fact) => return Err(false_fact(fact)),
+                            Lies::Implied => hits,
+                        },
+                    };
+                (hits, false)
+            }
+        })
+    };
+    let (mut hits, ranged) = read(&uv_box, budget)?;
+    // Two copies of one curve, the edge's and the face's, may be apart by their recorded
+    // accuracies. The face's box is where its own copy reaches, so the edge's copy may pass
+    // that box's side by as much where the curve turns along it (a hole's edge at its
+    // lowest point), and the overlap read in the exact box breaks there into pieces whose
+    // inner ends meet no point. Where one run read over the box grown by those accuracies
+    // covers several pieces, they are one overlap. Only the gaps are bridged: the ends stay
+    // the exact box's, as at a corner where the edge leaves the face a grown run would go
+    // on past the corner's point.
     let apart = acc
         .zip(parts.accuracy)
         .map(|(p, q)| p.sum(q))
         .or_else(|| acc.or(parts.accuracy).map(Accuracy::length))
         .map_or(0.0, Length::mm);
-    let uv_box = if apart > 0.0 {
-        within(&surface, grown_by(&surface, uv_box, apart)).unwrap_or(uv_box)
-    } else {
-        uv_box
-    };
-    let mut ranged = false;
-    let hits = match given.edge(side, e, f) {
-        None => {
-            let (hits, r) =
-                intersect_curve_ranged(curve, interval, &surface, &uv_box, res, budget, stop)
-                    .map_err(on_surface)?;
-            ranged = r;
-            hits
-        }
-        Some(lies) => {
-            match curve_on_surface(curve, interval, &surface, &uv_box, res, budget, stop)
-                .map_err(on_surface)?
-            {
-                OnSurface::Proved(t) | OnSurface::Isolated(t) => t
-                    .into_iter()
-                    .map(|t| CurveSurfaceHit::Overlap { t })
-                    .collect(),
-                OnSurface::Leaves(hits) => match lies {
-                    Lies::Stated(fact) => return Err(false_fact(fact)),
-                    Lies::Implied => hits,
-                },
-            }
-        }
-    };
+    let pieces = hits
+        .iter()
+        .filter(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
+        .count();
+    if apart > 0.0
+        && pieces > 1
+        && let Some(grown) = within(&surface, grown_by(&surface, uv_box, apart))
+    {
+        let (wide, _) = read(&grown, budget)?;
+        hits = bridged(hits, &wide);
+    }
     for h in hits {
         match h {
             CurveSurfaceHit::Point {
