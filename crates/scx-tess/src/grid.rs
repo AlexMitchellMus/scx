@@ -13,12 +13,19 @@
 //!
 //! `R` the radius of the triangle's smallest enclosing circle (`sum w_i |p_i - c|² - |p - c|²`
 //! for its centre `c`, at most `R²`). Every point of the triangle is that close to a point of
-//! the surface, and every point of the surface over it to a point of the triangle. `M` comes
-//! from the interval enclosures of the second partials over the triangle's `uv` box
-//! ([`NurbsSurface::partials_over`]): `max(|S_uu|, |S_vv|) + |S_uv|` in the scaled `uv` the
-//! face is triangulated in (`2 |d_u d_v| <= |d|²`). A procedural face's net is within its
-//! bound `delta` of the surface at the same `uv`, which adds `2 delta`: once for the corners,
-//! once for the point.
+//! the surface, and every point of the surface over it to a point of the triangle. `M` is
+//! the largest eigenvalue of `[[|S_uu|, |S_uv|], [|S_uv|, |S_vv|]]` in the scaled `uv` the face
+//! is triangulated in, each bounded over the triangle's `uv` box from the control points
+//! ([`NurbsSurface::second_partials_most`]). A procedural face's net is within its bound
+//! `delta` of the surface at the same `uv`, which adds `2 delta`: once for the corners, once
+//! for the point.
+//!
+//! **Merged spans.** A net fitted or marched to a tolerance has many short spans joined at knots
+//! where it is only C0 by its multiplicity and smooth but for the fit's own small jumps. Its
+//! spans are merged first where that moves it by at most [`MERGE`] of the chord ([`coarse`]), and
+//! every bound reads the merged net, `delta` holding its gap: the jumps of the partials at the
+//! knots dropped, at the crossings of two such lines too, are in that gap, at each parameter.
+//! A knot line where the surface bends by more stays, and is a crease.
 //!
 //! **Points.** Each knot span of the face's box gets a staggered lattice whose side is
 //! [`SIDE`] of the equilateral side the span's `M` allows (`R = side / sqrt 3`), kept clear of
@@ -35,7 +42,9 @@
 //! `tr = |s_u|² + |s_v|²` and `det = |n|²` taken as interval lower bounds. A triangle passes
 //! when `τ` times its longest scaled side is at most `a`: along each side the normal turns at
 //! most `a`. The lattice side is cut to `SIDE·a/τ`. On a procedural face with `delta > 0`
-//! the turn is the net's, not the exact surface's.
+//! the turn is the net's, not the exact surface's. A merged net's first partials are within
+//! known slopes of the face's, so its normals lean by a bounded `tilt`, charged at both ends of
+//! a side.
 //!
 //! **Poles.** Where `det` vanishes along a side of the domain whose row of control points is
 //! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the
@@ -52,10 +61,13 @@
 //! of its triangle's side. A crease the boundary crosses between samples (away from a pole)
 //! is refused under an angle bound, and read as before under the chord alone.
 
-use scx_brep::{Face, UseGeom};
+use core::cell::OnceCell;
+
+use scx_brep::{Brep, Face, UseGeom};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
+use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::sqrt;
 use scx_nurbs_surface::{About, Boundary, Net, NurbsSurface, ParamAxis};
@@ -65,7 +77,7 @@ use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
 };
 use crate::spec::{Ask, TessSpec};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, Coarse};
 
 /// How many times a span's box is quartered to prove its weights positive.
 const DEPTH: u32 = 4;
@@ -75,6 +87,13 @@ const CELL: f64 = 8.0;
 
 /// The most cells one span is cut into each way.
 const MAX_PARTS: usize = 64;
+
+/// How near its largest value at a point a span's bound is brought ([`Grid::tight`]), as a
+/// ratio of the lattice sides the two allow.
+const TIGHT: f64 = 0.85;
+
+/// The most boxes cut in two for that.
+const SPLITS: usize = 48;
 
 /// The most cells one face's grid may hold.
 const MAX_CELLS: usize = 1 << 20;
@@ -86,6 +105,14 @@ const ISOLATE_DEPTH: u32 = 20;
 /// How near a crease, in parts of the box's span across it, a boundary point is moved onto
 /// it: a pcurve's crossing bisected to its last bit lands within rounding of the line.
 const SNAP: f64 = 1e-9;
+
+/// The share of the chord bound a face's net may move, along each parameter, as its knot spans
+/// are merged ([`coarse`]): it costs a cubic's spans little (they go as its fourth root) and
+/// the chord's room little.
+pub(crate) const MERGE: f64 = 1.0 / 128.0;
+
+/// The most a merged net's normals may lean from the face's under an angle bound, radians.
+const MAX_TILT: f64 = 0.05;
 
 /// The most lattice points one face may be given before it is too fine.
 const MAX_POINTS: f64 = 4.0e6;
@@ -113,9 +140,12 @@ pub(crate) struct Grid {
     hi: Point2,
     /// The net's gap from the surface.
     delta: f64,
-    /// The NURBS net with its near poles made poles ([`snap_poles`]), which every bound
-    /// reads in place of the face's own; `delta` holds the move.
-    snapped: Option<Box<NurbsSurface<3>>>,
+    /// The net every bound reads in place of the face's own, where its spans were merged
+    /// ([`coarse`]) or its near poles made poles ([`snap_poles`]); `delta` holds its move.
+    read: Option<Box<NurbsSurface<3>>>,
+    /// Bounds on how far the net read's first partials by `u` and `v` lie from the face's
+    /// net's, in the scaled `uv`.
+    slopes: [f64; 2],
     /// The cells' cuts in `u` and `v`, ascending, from the box's edge to its edge.
     us: Vec<f64>,
     vs: Vec<f64>,
@@ -177,24 +207,48 @@ fn norm(v: [Ivl; 3]) -> f64 {
 }
 
 /// A box's bounds in the scaled `uv`: `m` on `|D²S[d, d]| / |d|²`, and `turn` on the rate
-/// the unit normal turns, `|dN| / |d|` (infinite where no angle bound is asked).
+/// the unit normal turns, `|dN| / |d|` (infinite where no angle bound is asked), and `tilt` on
+/// the angle between the normals of the net read and of the face's (0 where none is asked).
 #[derive(Clone, Copy, Debug)]
 struct Bend {
     m: f64,
     turn: f64,
+    tilt: f64,
+    /// About what `m` is somewhere in the box, so no smaller box's bound makes up for it: 0
+    /// where that is not known.
+    reached: f64,
 }
 
 impl Bend {
     const NONE: Self = Self {
+        reached: 0.0,
         m: f64::INFINITY,
         turn: f64::INFINITY,
+        tilt: f64::INFINITY,
     };
-    const ZERO: Self = Self { m: 0.0, turn: 0.0 };
+    const ZERO: Self = Self {
+        reached: 0.0,
+        m: 0.0,
+        turn: 0.0,
+        tilt: 0.0,
+    };
 
     fn max(self, o: Self) -> Self {
         Self {
             m: self.m.max(o.m),
             turn: self.turn.max(o.turn),
+            tilt: self.tilt.max(o.tilt),
+            reached: self.reached.max(o.reached),
+        }
+    }
+
+    /// The smaller of each, both bounding one box.
+    fn min(self, o: Self) -> Self {
+        Self {
+            m: self.m.min(o.m),
+            turn: self.turn.min(o.turn),
+            tilt: self.tilt.min(o.tilt),
+            reached: self.reached.min(o.reached),
         }
     }
 }
@@ -412,8 +466,8 @@ fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
 }
 
 /// The bounds over the box `[lo, hi]` in the scaled `uv` (see [`Bend`]), or `None` where the
-/// enclosure fails, or, with `turn` asked, where the normal's rate has no bound (the first
-/// partials may be parallel over the box).
+/// enclosure fails, or, with `turn` asked (given the net's [`Grid::slopes`]), where the normal's
+/// rate has no bound (the first partials may be parallel over the box).
 ///
 /// **The turn.** In the scaled `uv` with first fundamental form `G`, `|II(d, d)| = |N .
 /// D²S[d, d]| <= m |d|²`, so every principal curvature is at most `m / lambda_min(G)`, and
@@ -424,7 +478,7 @@ fn bend_over(
     lo: Point2,
     hi: Point2,
     scale: (f64, f64),
-    turn: bool,
+    turn: Option<[f64; 2]>,
     poles: &[Pole],
 ) -> Option<Bend> {
     // A box past the domain by a pcurve's rounding is read at the domain's edge: the
@@ -433,26 +487,33 @@ fn bend_over(
     let (dl, dh) = (d.min(), d.max());
     let lo = Point2::new(lo.x.clamp(dl.x, dh.x), lo.y.clamp(dl.y, dh.y));
     let hi = Point2::new(hi.x.clamp(dl.x, dh.x), hi.y.clamp(dl.y, dh.y));
-    let j = net
-        .partials_over::<2>(
-            [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)],
-            0,
-            About::Middle,
-        )
-        .ok()?;
-    let (uu, uv, vv) = (norm(j.get(2, 0)?), norm(j.get(1, 1)?), norm(j.get(0, 2)?));
+    let uv = [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)];
+    let jet = || net.partials_over::<2>(uv, 0, About::Middle).ok();
     let (a, b) = scale;
-    let m = (uu / (a * a)).max(vv / (b * b)) + uv / (a * b);
-    let m = m * (1.0 + 8.0 * f64::EPSILON);
+    // The largest eigenvalue of the form `[[uu, uv], [uv, vv]]` on `(|d_u|, |d_v|)`.
+    let m_of = |[uu, uv, vv]: [f64; 3]| {
+        let (uu, uv, vv) = (uu / (a * a), uv / (a * b), vv / (b * b));
+        (0.5 * (uu + vv) + hypot(0.5 * (uu - vv), uv)) * (1.0 + 16.0 * f64::EPSILON)
+    };
+    let (m, reached) = if let Some([most, some]) = net.second_partials_most(uv) {
+        (m_of(most), m_of(some))
+    } else {
+        let j = jet()?;
+        let m = m_of([norm(j.get(2, 0)?), norm(j.get(1, 1)?), norm(j.get(0, 2)?)]);
+        (m, 0.0)
+    };
     if !m.is_finite() {
         return None;
     }
-    if !turn {
+    let Some([eu, ev]) = turn else {
         return Some(Bend {
             m,
             turn: f64::INFINITY,
+            tilt: 0.0,
+            reached,
         });
-    }
+    };
+    let j = jet()?;
     let su = j.get(1, 0)?.map(|c| c.times_point(1.0 / a));
     let sv = j.get(0, 1)?.map(|c| c.times_point(1.0 / b));
     let n = cross(su, sv);
@@ -471,36 +532,28 @@ fn bend_over(
             turn = turn.min(t);
         }
     }
-    turn.is_finite().then_some(Bend { m, turn })
+    // `n = s_u x s_v` moves at most `c` when the partials move `eu` and `ev`; the unit normal
+    // turns by at most `asin(c / |n|)`, itself at most `pi/2` times its sine.
+    let tilt = if eu > 0.0 || ev > 0.0 {
+        let c = eu * nv + ev * nu + eu * ev;
+        HALF_PI * c / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
+    } else {
+        0.0
+    };
+    (turn.is_finite() && tilt < MAX_TILT).then_some(Bend {
+        m,
+        turn,
+        tilt,
+        reached,
+    })
 }
 
-/// [`bend_over`], the box quartered up to [`DEPTH`] times where it fails: the largest.
-fn bend_split(
-    net: &NurbsSurface<3>,
-    lo: Point2,
-    hi: Point2,
-    scale: (f64, f64),
-    turn: bool,
-    poles: &[Pole],
-    depth: u32,
-) -> Option<Bend> {
-    if let Some(b) = bend_over(net, lo, hi, scale, turn, poles) {
-        return Some(b);
-    }
-    if depth == 0 {
-        return None;
-    }
-    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-    let mut out = Bend::ZERO;
-    for (a, b) in [
-        (lo, mid),
-        (Point2::new(mid.x, lo.y), Point2::new(hi.x, mid.y)),
-        (Point2::new(lo.x, mid.y), Point2::new(mid.x, hi.y)),
-        (mid, hi),
-    ] {
-        out = out.max(bend_split(net, a, b, scale, turn, poles, depth - 1)?);
-    }
-    Some(out)
+/// A box `[lo, hi]` and its bounds.
+type Part = (Point2, Point2, Bend);
+
+/// The largest bounds over `parts`.
+fn largest(parts: &[Part]) -> Bend {
+    parts.iter().fold(Bend::ZERO, |m, p| m.max(p.2))
 }
 
 /// A knot line of the net strictly inside the face's box where the surface is only C0 (its
@@ -565,6 +618,52 @@ fn cuts(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
+/// A net with its spans merged ([`coarse`]), how far it is from the one it stands for, and how
+/// far its first partials by `u` and `v` are.
+struct Merged {
+    net: NurbsSurface<3>,
+    gap: f64,
+    slopes: [f64; 2],
+}
+
+/// `net` with its knot spans merged along `u` and then `v`, each within `tolerance`
+/// ([`NurbsSurface::coarsened`]), the gaps added; `None` where none merge.
+fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Merged> {
+    let u = net.coarsened(ParamAxis::U, tolerance);
+    let v = u
+        .as_ref()
+        .map_or(net, |u| &u.shape)
+        .coarsened(ParamAxis::V, tolerance);
+    let moved = |c: &Option<Coarse<NurbsSurface<3>>>| {
+        c.as_ref().map_or([0.0; 3], |c| [c.gap, c.slope, c.across])
+    };
+    let ([a, uu, uv], [b, vv, vu]) = (moved(&u), moved(&v));
+    Some(Merged {
+        gap: a + b,
+        slopes: [uu + vu, uv + vv],
+        net: v.or(u)?.shape,
+    })
+}
+
+/// The grids of a body's faces under one [`TessSpec`], each built when first asked for: a face
+/// and each of its edges read the same one.
+#[derive(Debug)]
+pub(crate) struct Grids(Vec<OnceCell<Option<Box<Grid>>>>);
+
+impl Grids {
+    pub(crate) fn new(body: &Brep) -> Self {
+        Self(vec![OnceCell::new(); body.face_slots()])
+    }
+
+    /// [`Grid::of`] `face`, of the body, under the one spec these are asked with.
+    pub(crate) fn of(&self, face: Face<'_>, spec: &TessSpec) -> Option<&Grid> {
+        self.0
+            .get(face.id().index())?
+            .get_or_init(|| Grid::of(face, spec).map(Box::new))
+            .as_deref()
+    }
+}
+
 impl Grid {
     /// The rules of the NURBS (or procedural) `face` under `spec`, or `None` when it has no
     /// bound: not a NURBS kind, no net over its box, second partials that cannot be
@@ -572,22 +671,56 @@ impl Grid {
     pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let surface = face.surface();
         let (lo, hi) = face_box(face)?;
-        let (net, mut delta) = net_of(surface, lo, hi)?;
+        let (net, delta) = net_of(surface, lo, hi)?;
+        let chord = spec.chord().mm();
+        if 2.0 * delta >= 0.5 * chord {
+            return None;
+        }
+        // Under an angle bound a merged net can fail where the net does not, beside a pole.
+        coarse(net, MERGE * chord)
+            .and_then(|c| {
+                Self::on(
+                    surface,
+                    spec,
+                    (lo, hi),
+                    &c.net,
+                    delta + c.gap,
+                    Some(c.slopes),
+                )
+            })
+            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, None))
+    }
+
+    /// [`Grid::of`] on `net`, within `delta` of the surface: the face's own, or one with its
+    /// spans merged, whose first partials are within `slopes` of it.
+    fn on(
+        surface: &Surface,
+        spec: &TessSpec,
+        (lo, hi): (Point2, Point2),
+        net: &NurbsSurface<3>,
+        mut delta: f64,
+        slopes: Option<[f64; 2]>,
+    ) -> Option<Self> {
         let zone = spec.resolution().zone().mm();
         // Under an angle bound, a NURBS side that is a pole to within the zone is made one.
         let snapped = match (spec.angle(), surface) {
-            (Some(_), Surface::Nurbs(n)) => snap_poles(n, lo, hi, zone).map(Box::new),
+            (Some(_), Surface::Nurbs(_)) => snap_poles(net, lo, hi, zone),
             _ => None,
         };
         if snapped.is_some() {
             delta += zone;
         }
-        let net = snapped.as_deref().unwrap_or(net);
+        let read = match snapped {
+            Some(n) => Some(Box::new(n)),
+            None => slopes.map(|_| Box::new(net.clone())),
+        };
+        let net = read.as_deref().unwrap_or(net);
         let chord = spec.chord().mm();
         if 2.0 * delta >= 0.5 * chord {
             return None;
         }
         let scale = scale(surface, lo, hi)?;
+        let [eu, ev] = slopes.unwrap_or([0.0; 2]);
         let mut grid = Self {
             chord,
             zone,
@@ -603,7 +736,8 @@ impl Grid {
             lo,
             hi,
             delta,
-            snapped: None,
+            read: None,
+            slopes: [eu / scale.0, ev / scale.1],
             us: Vec::new(),
             vs: Vec::new(),
             m: Vec::new(),
@@ -613,23 +747,21 @@ impl Grid {
         let us = cuts(net, ParamAxis::U, lo.x, hi.x);
         let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
-        let turn = grid.angle.is_some();
         let mut parts_u = vec![1usize; nu];
         let mut parts_v = vec![1usize; nv];
+        // Each span's bounds, `v` fastest.
+        let mut spans = Vec::with_capacity(nu * nv);
+        let mut boxes = Vec::new();
         for (i, wu) in us.windows(2).enumerate() {
             for (j, wv) in vs.windows(2).enumerate() {
                 let ([u0, u1], [v0, v1]) = (wu, wv) else {
                     continue;
                 };
-                let m = bend_split(
-                    net,
-                    Point2::new(*u0, *v0),
-                    Point2::new(*u1, *v1),
-                    scale,
-                    turn,
-                    &grid.poles,
-                    DEPTH,
-                )?;
+                let (a, b) = (Point2::new(*u0, *v0), Point2::new(*u1, *v1));
+                boxes.clear();
+                grid.boxes(net, a, b, DEPTH, &mut boxes)?;
+                let m = grid.tight(net, a, b, &mut boxes);
+                spans.push(m);
                 let mut side = grid.side(m);
                 // The size field at the cell's middle: a cell it asks less of is cut finer.
                 if grid.ask.is_set() {
@@ -671,25 +803,107 @@ impl Grid {
         if (grid.us.len() - 1) * (grid.vs.len() - 1) > MAX_CELLS {
             return None;
         }
-        for wv in grid.vs.windows(2) {
-            for wu in grid.us.windows(2) {
+        let owners = |parts: &[usize]| -> Vec<usize> {
+            let of = |(i, &n): (usize, &usize)| core::iter::repeat_n(i, n);
+            parts.iter().enumerate().flat_map(of).collect()
+        };
+        let (of_u, of_v) = (owners(&parts_u), owners(&parts_v));
+        for (wv, &j) in grid.vs.windows(2).zip(&of_v) {
+            for (wu, &i) in grid.us.windows(2).zip(&of_u) {
                 let ([u0, u1], [v0, v1]) = (wu, wv) else {
                     continue;
                 };
-                let m = bend_split(
-                    net,
-                    Point2::new(*u0, *v0),
-                    Point2::new(*u1, *v1),
-                    scale,
-                    turn,
-                    &grid.poles,
-                    DEPTH,
-                )?;
+                let span = *spans.get(i * nv + j)?;
+                // A span that is one cell has its bound.
+                let m = if parts_u.get(i) == Some(&1) && parts_v.get(j) == Some(&1) {
+                    span
+                } else {
+                    let (a, b) = (Point2::new(*u0, *v0), Point2::new(*u1, *v1));
+                    boxes.clear();
+                    grid.boxes(net, a, b, DEPTH, &mut boxes)?;
+                    largest(&boxes).min(span)
+                };
                 grid.m.push(m);
             }
         }
-        grid.snapped = snapped;
+        grid.read = read;
         Some(grid)
+    }
+
+    /// [`bend_over`] the box `[lo, hi]` under these rules.
+    fn over(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Bend> {
+        let turn = self.angle.map(|_| self.slopes);
+        bend_over(net, lo, hi, self.scale, turn, &self.poles)
+    }
+
+    /// The bounds of `net` over the box `[lo, hi]`, quartered up to `depth` times where they
+    /// fail, each part onto `parts`.
+    fn boxes(
+        &self,
+        net: &NurbsSurface<3>,
+        lo: Point2,
+        hi: Point2,
+        depth: u32,
+        parts: &mut Vec<Part>,
+    ) -> Option<()> {
+        if let Some(b) = self.over(net, lo, hi) {
+            parts.push((lo, hi, b));
+            return Some(());
+        }
+        let depth = depth.checked_sub(1)?;
+        let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+        for (a, b) in [
+            (lo, mid),
+            (Point2::new(mid.x, lo.y), Point2::new(hi.x, mid.y)),
+            (Point2::new(lo.x, mid.y), Point2::new(mid.x, hi.y)),
+            (mid, hi),
+        ] {
+            self.boxes(net, a, b, depth, parts)?;
+        }
+        Some(())
+    }
+
+    /// The bounds of `net` over the box `[lo, hi]`, cut into `parts`, with `m` brought near its
+    /// largest value there where it asks for a lattice finer than the box: the part of the
+    /// largest is halved until a value reached allows a lattice side within [`TIGHT`] of its
+    /// own.
+    fn tight(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2, parts: &mut Vec<Part>) -> Bend {
+        let whole = largest(parts);
+        let (su, sv) = self.scale;
+        if self.side(whole) >= ((hi.x - lo.x) * su).max((hi.y - lo.y) * sv) {
+            return whole;
+        }
+        for _ in 0..SPLITS {
+            let at = largest(parts).reached;
+            let Some((worst, &(a, b, bend))) = parts
+                .iter()
+                .enumerate()
+                .max_by(|(_, x), (_, y)| x.2.m.total_cmp(&y.2.m))
+            else {
+                break;
+            };
+            if at >= TIGHT * TIGHT * bend.m {
+                break;
+            }
+            let (u, v) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+            // The halves across `u` or across `v`, whichever brings the bound down more.
+            let halves = [
+                (Point2::new(u, b.y), Point2::new(u, a.y)),
+                (Point2::new(b.x, v), Point2::new(a.x, v)),
+            ]
+            .into_iter()
+            .filter_map(|(to, from)| {
+                Some([
+                    (a, to, self.over(net, a, to)?),
+                    (from, b, self.over(net, from, b)?),
+                ])
+            })
+            .min_by(|x, y| largest(x).m.total_cmp(&largest(y).m));
+            let Some(halves) = halves else { break };
+            parts.swap_remove(worst);
+            parts.extend(halves);
+        }
+        largest(parts)
     }
 
     /// The cells' indices `[lo, hi)` along one axis that meet `[a, b]`.
@@ -737,7 +951,7 @@ impl Grid {
         if let Some(a) = self.angle
             && bend.turn > 0.0
         {
-            s = s.min(SIDE * a / bend.turn);
+            s = s.min(SIDE * (a - 2.0 * bend.tilt).max(0.5 * a) / bend.turn);
         }
         if let Some(e) = self.edge {
             s = s.min(SIDE * e);
@@ -817,12 +1031,11 @@ impl Grid {
             return Ok(held(sag));
         }
         // The cells' bounds are too loose for this triangle: its own box's.
-        let (net, delta) = match self.snapped.as_deref() {
+        let (net, delta) = match self.read.as_deref() {
             Some(n) => (n, self.delta),
             None => net_of(surface, lo, hi).ok_or("net")?,
         };
-        let turn = self.angle.is_some();
-        let bend = bend_over(net, lo, hi, self.scale, turn, &self.poles).ok_or("bend")?;
+        let bend = self.over(net, lo, hi).ok_or("bend")?;
         let sag = self.sag(bend, delta, r2).ok_or("sag")?;
         if self.turns(bend, long2) {
             return Ok(held(sag));
@@ -841,7 +1054,7 @@ impl Grid {
     /// squared longest side `long2` (scaled `uv`) under `bend`; true with no angle bound.
     fn turns(&self, bend: Bend, long2: f64) -> bool {
         self.angle
-            .is_none_or(|a| bend.turn * sqrt(long2) <= a * (1.0 + SLACK))
+            .is_none_or(|a| bend.turn * sqrt(long2) + 2.0 * bend.tilt <= a * (1.0 + SLACK))
     }
 
     /// The squared longest side of the `uv` triangle, scaled.
@@ -1441,7 +1654,8 @@ mod tests {
             lo: Point2::new(0.0, 0.0),
             hi: Point2::new(1.0, 1.0),
             delta: 0.0,
-            snapped: None,
+            read: None,
+            slopes: [0.0; 2],
             us: vec![0.0, 1.0],
             vs: vec![0.0, 0.5, 1.0],
             m: vec![Bend::ZERO; 2],

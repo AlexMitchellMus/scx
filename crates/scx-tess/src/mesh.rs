@@ -22,7 +22,7 @@ const STRETCH: f64 = 4.0 * RIGID;
 /// in edge id order, then each face's interior points. Every triangle and polyline names its
 /// points by index into it, so two faces meeting at an edge share the edge's indices: a
 /// closed body gives a closed mesh (research 72 §6.2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh {
     /// The points.
     pub positions: Vec<Point3>,
@@ -142,10 +142,12 @@ pub struct EdgePolyline {
     /// The edge.
     pub edge: EdgeId,
     /// The point indices, start vertex to end vertex in the edge's own sense; a closed edge
-    /// starts and ends at the same index; a collapsed edge is its vertex twice.
+    /// starts and ends at the same index; a collapsed edge is its vertex twice. A straight edge
+    /// another one runs back along has that one's end vertex inside it, and the two share the
+    /// points between.
     pub points: Vec<u32>,
     /// The proved bound on the distance between the polyline and the edge's curve, each
-    /// way; zero for a line or a collapsed edge.
+    /// way; zero for a line or a collapsed edge, but for a line's distance from a vertex inside it.
     pub chord: Length,
 }
 
