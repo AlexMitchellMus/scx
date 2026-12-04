@@ -12,6 +12,7 @@ mod draft;
 mod draft_roof;
 mod extend;
 mod fans;
+mod mate;
 mod move_faces;
 mod net_edit;
 mod outcome;
