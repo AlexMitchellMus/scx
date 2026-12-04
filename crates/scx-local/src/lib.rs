@@ -35,6 +35,7 @@ mod cvs;
 mod delete;
 pub mod dome;
 mod draft;
+mod edge_edit;
 mod error;
 mod extend;
 mod fans;
@@ -65,8 +66,13 @@ pub use draft::{
     AXIS_ALONG_PULL, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION, MissedWall,
     PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, draft_faces, missed_wall,
 };
+pub use edge_edit::{
+    EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
+};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
+pub use extend::{
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet, mate_sheet_edge,
+};
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use project_trim::{

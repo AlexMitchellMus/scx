@@ -62,6 +62,7 @@ mod enclose;
 mod error;
 mod eval;
 mod eval_over;
+mod extend_exact;
 mod extend_side;
 pub mod fair;
 #[cfg(test)]
@@ -99,6 +100,7 @@ pub use error::{
     CollapseCause, EnclosureCause, ExtendCause, NetCause, NurbsSurfaceError, RestrictCause,
     WeightCause,
 };
+pub use extend_exact::{ExactContinuity, Growth, MAX_MIRROR_STEPS, SideExtension, SideRows};
 pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuity};
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
