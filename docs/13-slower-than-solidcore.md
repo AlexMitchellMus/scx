@@ -675,6 +675,26 @@ halves are revolutions about one axis, so their meridians, which are curves in o
 
 **Follow-up:** PF773. The measurements are in research 88, "PF773 as built".
 
+### A loft from a circle to a rectangle, shelled open at both ends (PF772, 2026-12-04)
+
+solidcore's #24967: six NURBS walls, 2 mm inward. It was refused before. Instructions of the one shell call, user mode,
+one core. To measure again: `a_circle_to_rectangle_loft_shells_open_at_both_ends` in `scx-offset`'s tests, less the
+same test without the shell.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| the loft, 2 inward | 100.3G | 422.3G | 4.2 |
+
+**Where the time goes.** About 80% is the two checks for faces that cross, most of it in the last one, on the whole
+shell. Two thirds of that one is four pairs of a wall and its own offset, two nets that lie 2 mm apart along their
+whole length and are told apart by boxes. The fits of the offsets take 8% to 18%, and the sections under 2%.
+
+**Ideas left.** Pairs of two inner walls were answered by the first check and are asked again by the last. A wall and
+its own offset could be told apart by the offset's own proof, if the wall's curvature and extent show that no other
+part of it comes within the distance.
+
+**Follow-up:** none. The measurements are in research 88, "PF772 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

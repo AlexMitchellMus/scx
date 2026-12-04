@@ -225,6 +225,7 @@ pub fn extend_sheet(
             no_wide: false,
             feet: crate::feet::Feet::default(),
             sampled: None,
+            noded: Vec::new(),
         },
         d,
         corners: [Point3::ORIGIN; 8],

@@ -362,6 +362,49 @@ fn a_cylinder_cut_into_lunes_merges_its_wall() {
     }
 }
 
+/// Gives all the faces at a pole one collapsed edge, as a face split at its pole has: each
+/// generated lune has its own.
+fn share_poles(d: &mut Draft) {
+    let poles: Vec<(EdgeId, VertexId)> = d
+        .edges()
+        .filter(|e| e.shape() == Some(&EdgeShape::Collapsed))
+        .map(|e| (e.id(), e.start().unwrap().id()))
+        .collect();
+    let mut first: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
+    for (e, v) in poles {
+        let keep = *first.entry(v).or_insert(e);
+        if keep == e {
+            continue;
+        }
+        let (_, adj) = d.remove_edge(e).unwrap();
+        for fin in adj.fins {
+            d.edit_face(fin.face, |r| {
+                for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == e {
+                        u.edge = keep;
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn lunes_that_share_their_poles_merge_to_one_face() {
+    // Merged, the face passes each pole once, with one use of the pole's edge over the whole
+    // turn, and keeps one meridian as its seam.
+    for n in [2, 3, 5, 12] {
+        let mut d = generate(Kind::Sphere, 3, n).unwrap().draft;
+        share_poles(&mut d);
+        checked(&d);
+        let report = d.heal(&none(), &doc()).unwrap();
+        let counts = (d.faces().count(), d.edges().count(), d.vertices().count());
+        assert_eq!(counts, (1, 3, 2), "n {n}: {report:?}");
+        assert_eq!(d.faces().next().unwrap().uses().count(), 4, "n {n}");
+        checked(&d);
+    }
+}
+
 #[test]
 fn a_bar_of_a_thousand_pieces_with_one_kept_cut() {
     // The pin's 4,100-edge bar (`heal_and_offset_face_handle_more_than_max_points`): a

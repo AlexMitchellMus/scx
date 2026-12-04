@@ -285,11 +285,9 @@ fn a_boss_two_walls_wide_holds_no_cavity_and_a_wider_one_does() {
 
 /// #24967 (solidcore#3495), the pin's
 /// `a_circle_to_rectangle_loft_shells_open_at_both_ends`. At each corner's ruling the offsets
-/// of the two walls touch 0.031 above the floor and two branches of their intersection cross
-/// there. The trace stalls beside that node; past it the smooth seam between two walls that
-/// continue each other is refused too.
+/// of the two walls touch by the floor, and a second branch of their intersection crosses the
+/// corner there, 0.031 above the floor. The corner runs on through that node.
 #[test]
-#[ignore = "PF772: the walls' offsets cross at a node beside which the trace stalls"]
 fn a_circle_to_rectangle_loft_shells_open_at_both_ends() {
     let b = loft3495();
     let made = shelled(&b, &[top(&b, 0.0), top(&b, 100.0)], -2.0);
@@ -473,7 +471,6 @@ fn nurbs_dome_shells(t: f64, want: f64) {
 /// beside it, open at the flat face. The notch's wall and the torus's offset meet in a curve
 /// about 0.1 across on a torus 1000 across.
 #[test]
-#[ignore = "PF774: the cavity's cut leaves a cylinder and a torus unresolved"]
 fn a_half_torus_notched_at_its_seam_shells() {
     let torus = with_cx(|cx| scx_make::torus(&at([0.0; 3]), mm(500.0), mm(0.5), cx))
         .unwrap()

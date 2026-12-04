@@ -163,7 +163,7 @@ fn loft_guided_within(
     let doc = cx.doc;
     let stop = cx.stop;
     check_tolerance(tolerance, *doc)?;
-    let plan = Plan::new(sections, how, *doc, budget, stop)?;
+    let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
     guided(&plan, guides, tolerance, *doc, budget, stop)
 }
 
