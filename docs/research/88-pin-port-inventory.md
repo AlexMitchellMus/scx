@@ -19400,3 +19400,31 @@ A face not proved flat keeps scx's route to the toes' build. The pin refuses tha
 **Costs.** `instructions:u` on one core, before and after: square_flat_bead_is_the_right_triangle 4.731M -> 4.738M, leg_past_the_face_names_its_room 3.518M -> 3.525M, convex_crown_is_the_cylinder_through_both_toes 17.876M -> 17.883M (about 6.5k each: the line and flat reads of a plain corner).
 
 **Sampled.** None: the flat and straight proofs are hull bounds. **Solidcore bugs.** None.
+
+## blend-feet port slice 6 as built (2026-12-04): a shaped end's zone is proved under its leg law (PF591)
+
+**What.** The pin proves a weld bead's feet on every segment, including a tapered or rounded end's zone. There it uses the zone's leg law (`prove_law`, `LegLaw`, `FootRamp::at_share`): over the zone, from the whole section to where the legs have fallen to `PROOF_LEG_SHARE` (0.25) of the weld's, each piece's leg is enclosed between its two ends' legs (the law is monotone over a zone). The stations nearer the tip are searched, because the feet close on the root there. Until now scx proved the whole-leg segments only and searched every zone station.
+
+`scx_weld::foot::proof` now has the pin's route:
+
+- `LegLaw` (`whole`, `at`, `leg`, `proved`);
+- `Joint::prove_law(law, a, b)`, which replaces `prove_segment`;
+- `side_pieces`, `side_work` and `prove_work` take the law. `side_work` sets each piece's reach from the smaller leg at either end under the law. `prove_piece` takes the leg as an interval.
+
+`Ramp::at_share` is the inverse of `Ramp::share`. The build proves every segment under its own law. `SegmentProof::within` records the part proved, and `try_station` searches a station outside it instead of refusing it as unproved. The leg search's proof (`size.rs`) takes `LegLaw::whole`, as before. `Owed::FootRamp`'s description now says that only the tip's quarter and the zone's net are still owed.
+
+**Result changes.** None in the tests: every shaped-end test builds as before. The zone's stations are now solved from the proved pieces, with the same feet, to within the solver's tolerance.
+
+**Tests.** `foot::proof::tests::a_shaped_end_s_zone_is_proved_under_its_leg_law` checks a taper from 4 to its tip at 0:
+
+- it is proved over exactly `[1, 4]`;
+- each side's pieces cover that range;
+- a station inside it gets the closed-form feet at the law's legs;
+- a station at 0.5, past the proof, is searched;
+- a round's proof reaches `1 - sqrt(1 - 1/16)` of the zone, where the legs are 1.25.
+
+The pin has no unit test of `prove_law`. Its shaped-end tests are already ported (`tapered_ends_take_a_third_of_their_zone`, `rounded_ends_take_two_thirds_of_their_zone`, `a_tapered_end_s_toes_are_checked_under_its_leg_law`), and they now run through the proof.
+
+**Costs.** `instructions:u` on one core, before and after: tapered_ends_take_a_third_of_their_zone 690.0M -> 693.2M (+0.5%), rounded_ends_take_two_thirds_of_their_zone 227.9M -> 244.8M (+7.4%), rod_shaped_spans_take_less_than_square 778.7M -> 798.3M (+2.5%), a_tapered_end_s_toes_are_checked_under_its_leg_law 144.8M -> 148.4M (+2.5%). This is the proof's work over each zone, which the pin does as well. A round's zone takes the most: its legs fall fastest near the full section, so its pieces are short.
+
+**Sampled.** Unchanged site and kind (`Owed::FootRamp`): what is owed is now smaller, as described above. **Solidcore bugs.** None.

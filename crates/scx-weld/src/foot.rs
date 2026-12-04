@@ -24,7 +24,8 @@
 //! the fit, owed [`Owed::FootNet`]; the pin's certified nets and its enclosed sagitta bound
 //! are not ported. The toes are proved over each segment before its stations are solved
 //! (row `FB-b`, the [`proof`] module), and every station of the segment solves its feet from
-//! the proved pieces ([`Joint::piece_foot`]).
+//! the proved pieces ([`Joint::piece_foot`]); a shaped end's zone is proved under its leg law
+//! to a quarter of the legs (PF591), its stations nearer the tip searched.
 //!
 //! The sagitta is read at 32 check stations ([`Joint::check_stations`]): each station's
 //! bound, the least of them, as the pin's `sagitta_fit` reads it. An arc is made only on
@@ -62,7 +63,7 @@ use crate::section::{Crown, Legs};
 mod proof;
 mod size;
 
-use proof::SegmentProof;
+use proof::{LegLaw, SegmentProof};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
 const NEWTON_STEPS: usize = 40;
@@ -776,6 +777,8 @@ impl Joint<'_> {
             uv: [Point2::new(0.0, 0.0); 2],
             root_uv: [Point2::new(0.0, 0.0); 2],
         };
+        // a station the proof does not reach (a shaped end's zone near its tip) is searched
+        let proof = proof.filter(|p| p.within[0] <= t && t <= p.within[1]);
         for (i, &z) in legs.iter().enumerate() {
             let near_root = near.and_then(|n| n.root_uv.get(i).copied());
             let made = if let Some(pieces) = proof.and_then(|p| p.sides.get(i)) {
@@ -2017,15 +2020,18 @@ impl Joint<'_> {
             None
         };
         let built = built(self.owed)?;
-        // the feet proved over each segment at the whole legs first: every station of it is
-        // solved from them; a zone's are searched
+        // the feet proved over each segment first, a shaped end's zone under its leg law
+        // (the pin's `prove_law`): every station of it is solved from them, but a zone's
+        // nearer its tip than the proof reaches, which are searched
         let mut proofs = Vec::with_capacity(segs.len());
         for seg in &mut segs {
-            if seg.piece.ramp.is_none() {
-                cx.stop.check()?;
-                seg.proof = Some(proofs.len());
-                proofs.push(self.prove_segment(seg.piece.a, seg.piece.b, budget, cx)?);
-            }
+            cx.stop.check()?;
+            let law = LegLaw {
+                legs: self.legs(),
+                ramp: seg.piece.ramp,
+            };
+            seg.proof = Some(proofs.len());
+            proofs.push(self.prove_law(law, seg.piece.a, seg.piece.b, budget, cx)?);
         }
         let proof_of = |seg: &Seg| seg.proof.and_then(|i| proofs.get(i));
         let mut points: Vec<Point3> = Vec::with_capacity(3 * cuts.len());
