@@ -17,8 +17,8 @@
 //! rounding (01 §2.1). What is accepted is within the body's resolution: `pcurve_of`'s
 //! lifting check runs at the approximation tolerance, half the zone, at 9 parameters. A line
 //! or a conic misses sinusoidally, at most `1 / cos(pi / 8)` of the larger sampled miss between
-//! two of them, so its pcurve is within the zone everywhere. A spline may do anything there: on
-//! an analytic surface it is bounded over the whole edge ([`between_samples`]), and one that no
+//! two of them, so its pcurve is within the zone everywhere. A spline may do anything there: it
+//! is bounded over the whole edge ([`between_samples`]), and one that no
 //! bound decides owes [`Owed::CurveOnSurface`].
 //!
 //! The rules it keeps (07 §3 rule 5, 63 §6.7, the checks of [`finish`](crate::finish)):
@@ -1127,12 +1127,12 @@ fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
     WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64))
 }
 
-/// How a spline edge on an analytic surface stands to a pcurve that meets it to rounding at
+/// How a spline edge stands to a pcurve that meets it to rounding at
 /// the samples of [`Standing::Exact`], between them ([`between_samples`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Between {
     /// Within a thousandth of the zone of it everywhere, the width a line or conic's own gap
-    /// is searched to, or not a spline on an analytic surface.
+    /// is searched to.
     Exact,
     /// Proved within this distance of it.
     Within(Length),
@@ -1140,12 +1140,17 @@ pub enum Between {
     Off(Bracket),
     /// Neither: the search ended first.
     Undecided,
+    /// Not looked at here: a line or a conic, which the writer's own rule bounds where it
+    /// makes the form (the module's sinusoidal miss on an analytic surface, the certified iso
+    /// of a NURBS face's conic row). It proves nothing by itself.
+    NotHere,
 }
 
 /// Whether `curve` stays within `reach` of `pc`'s image on `surface` over all of `over`,
 /// for a pcurve found on it at samples alone (research 91, row 1). Nine samples say nothing
 /// of a spline between them, which has as many freedoms as control points. A spline on a
-/// plane is bounded by its control points, any other by [`pcurve_edge_gap`].
+/// plane is bounded by its control points, on any other surface, a NURBS or procedural one
+/// too, by [`pcurve_edge_gap`]. A curve that is no spline is [`Between::NotHere`].
 #[must_use]
 pub fn between_samples(
     surface: &Surface,
@@ -1155,10 +1160,8 @@ pub fn between_samples(
     zone: Length,
     reach: Length,
 ) -> Between {
-    if !matches!(curve, Curve::Nurbs(_))
-        || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_))
-    {
-        return Between::Exact;
+    if !matches!(curve, Curve::Nurbs(_)) {
+        return Between::NotHere;
     }
     let (zone, reach) = (zone.mm(), reach.mm());
     let fine = zone / 1024.0;
@@ -1222,7 +1225,8 @@ fn between_bound(
 ) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
     let [zone, reach] = [zone, re].map(Length::from_mm);
     match between_samples(surface, pc, curve, interval, zone, reach) {
-        Between::Exact => Ok(None),
+        // a line or conic's form is bounded where it was made
+        Between::Exact | Between::NotHere => Ok(None),
         Between::Within(gap) => Ok(certified(gap)),
         Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),
         Between::Undecided => Ok(undecided(reach)),

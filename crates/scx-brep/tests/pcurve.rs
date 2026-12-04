@@ -1431,3 +1431,45 @@ fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
     };
     assert_eq!((r.acc.length(), r.basis), (zone, basis));
 }
+
+/// A NURBS face is searched between the samples as an analytic one is: a spline on its side
+/// row, the side's line its pcurve, the odd corners of its 16 straight pieces `h` off the
+/// face. On it, it is exact; inside the zone, the distance is proved; past it, it is off.
+/// A circle, which the writer's own rule bounds, is not looked at.
+#[test]
+fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
+    let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [16.0, 0.0, 0.0],
+        [16.0, 1.0, 0.0],
+    ];
+    let patch = NurbsSurface::new(lin(), lin(), Net::new(2, 2, net).unwrap(), None).unwrap();
+    let s = Surface::Nurbs(Arc::new(patch));
+    let side =
+        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let row = |h: f64| {
+        spline(
+            1,
+            (0..=16)
+                .map(|k| [f64::from(k), 0.0, if k % 2 == 1 { h } else { 0.0 }])
+                .collect(),
+        )
+    };
+    let (over, zone) = (span(0.0, 1.0), doc().resolution().zone());
+    assert_eq!(
+        between_samples(&s, &side, &row(0.0), over, zone, zone),
+        Between::Exact
+    );
+    let got = between_samples(&s, &side, &row(3e-6), over, zone, zone);
+    let Between::Within(d) = got else {
+        panic!("{got:?}")
+    };
+    assert!((3e-6 * (1.0 - 1e-6)..3.01e-6).contains(&d.mm()), "{d:?}");
+    let got = between_samples(&s, &side, &row(1.0), over, zone, zone);
+    assert!(matches!(got, Between::Off(_)), "{got:?}");
+    let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), FWD).unwrap());
+    let got = between_samples(&s, &side, &circle, over, zone, zone);
+    assert_eq!(got, Between::NotHere);
+}

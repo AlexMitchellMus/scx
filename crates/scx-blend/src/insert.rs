@@ -5748,7 +5748,7 @@ impl Insert<'_> {
             .ok_or(bad)
     }
 
-    /// Checks between the samples each new spline edge the body calls exact on an analytic face
+    /// Checks between the samples each new spline edge the body calls exact on its face
     /// ([`between_samples`]): one proved past the zone is refused, and one not decided owes
     /// [`Owed::CurveOnSurface`] on that use. Only [`pcurve_of`]'s forms are looked at: a traced
     /// or a fitted pcurve came with its own proof, not recorded inside the tolerance, or with
@@ -5780,7 +5780,8 @@ impl Insert<'_> {
                     continue;
                 }
                 match between_samples(face.surface(), pc, curve, *interval, zone, zone) {
-                    Between::Exact | Between::Within(_) => {}
+                    // only splines come here
+                    Between::Exact | Between::Within(_) | Between::NotHere => {}
                     Between::Off(_) => {
                         let face = face.id();
                         return Err(InsertError::Unbounded { edge, face });
