@@ -45,6 +45,7 @@ mod chart;
 pub mod chart_invert;
 mod conic;
 mod curve;
+pub mod datum;
 mod edit;
 mod error;
 mod extent;

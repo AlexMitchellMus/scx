@@ -103,6 +103,7 @@ mod common;
 mod cone;
 mod cover;
 mod cylinder;
+pub mod datum;
 mod edit;
 mod enclose;
 mod error;
