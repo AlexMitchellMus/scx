@@ -18633,4 +18633,34 @@ The G2, G2, G3 row: the pin's `BlendCurve` holds every Gⁿ section, so its one-
 
 **Open.** The pin's G2 turn mitre (equal rounds, 995.802875202; scx fills, 995.215743442); letting the turn through to scx's mitre fails today (`Mitre Unresolved`, `CornerSolve Apart`). The pin's unequal G2 turn failure and its TooLarge on an unequal split-edge join, both where scx builds or refuses otherwise (suspected pin limits, not yet in docs/12). The circle-among-Gⁿ corner with an asked setback, which the pin fills at order 1 (G1) and scx now refuses `UnlikeSections`; main built it on the old G2 fill (963.031497987, not in any corpus).
 
+## PF1022 as built (2026-12-04): an edge is off a face only when its certified distance says so
+
+**Cause.** pf605j's stepped boss (`zone_apart.rs`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`), turned, the high top 1 - 1e-10 zones above the low one. Before PF990 all four orders of that step refused `Defect(Trace)`, as every step within 1e-9 of one zone in the turned frame does (PF605, open): each top's front edge was a cut on the other box's face between the same two vertices as that face's own edge, the 2-gon PF990 names. PF990's `line_on_line` now runs each front edge along the other: both ends are vertex-to-vertex merged points (gaps 9.99999999976e-6 and 9.99999999891e-6), so the call is exact at the merge's resolution, as for the basin. One top's face then takes the other top's edge. In two orders (high first, `a` the operand with the high box) the loops' writer reads that edge within the zone of the low top's plane, takes a fitted pcurve, and the union builds 12/27/18: the two tops stay two faces on one shared edge, and the side faces' top runs keep the vertex where it ends (`analytic::intersect` reads the two planes apart, so the tops do not merge). In the other two orders the writer reads the low edge 1.0000000000731646e-5 off the high top's plane, 7.3e-16 past the coincidence, and `write_loops` returned `Defect(Loops)` on that one rounded sample. The certified distance (`curve_surface_gap`, width zone/64) is [9.99999999418e-6, 1.00000000172e-5]: no reading of it says which side of the zone the edge lies. The true distance is 9.999999999e-6.
+
+**Change.** `imprint.rs` `write_loops` (PF606's path) takes the certified gap before judging. The edge is off the face, a defect of the stage that put it there, only where the sample is past the coincidence and the gap's lower end is too (or no gap can be had, as before). Where the gap straddles the coincidence, its bound is unproven: `Unsupported(Pcurve)`, the refusal a certified gap past the coincidence already gives a few lines below. A gap inside it is recorded as before. An edge written twice keeps its old answer. No new constant, no tolerance moved, no catch-and-retry: one test reads the certified value in place of the rounded one. `line_on_line` is unchanged; PF990's basin still builds 12/28/18.
+
+Considered and left:
+- Restricting `line_on_line` (for example to cut pieces, not whole edges merged vertex to vertex) would give back the four `Defect(Trace)` refusals. The basin's pieces have the same shape: two parallel straight edges a zone apart, each judged against the other's two faces. The 2-gon defect is the one PF990 removed, so this restores a defect with no reason of its own.
+- Recording the gap's upper end (1.0000000017e-5) as the edge's accuracy and writing on would build these two orders as 12/27/18. It accepts a gap up to zone/64 past the coincidence, which widens a tolerance. Not done.
+- Building as the pin does (13/30/20, both tops with the riser) needs one decision at the tie for the planes, edges and loops alike. That is PF605's open work.
+
+**Rows moved.** All are refusals at an exact one-zone tie, moving from `Defect(Loops)` to `Unsupported(Pcurve)` (named `no_exact_pcurve`):
+- stepped boss, turned, step 1 - 1e-10 zones, high first swap true and low first swap false (2 rows). The other two orders still build 12/27/18.
+- PF740's two pins under a plate, turned, overlap within 2e-11 of one zone, one order (6 rows; `two_pins_a_zone_apart_join_a_plate`). The writer read the edge 1.0000000000010001e-5 off; gap [9.99999993e-6, 1.00000007e-5].
+- `ops_cases::a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`, d = 1e-5. Read 1.0000000000010001e-5; gap [9.9999998e-6, 1.0001134e-5].
+
+**Corpus.** A side-channel log wherever the new rule declines a defect. Across the full nextest of scx-boolean, scx-make, scx-blend, scx-offset, scx-local and scx-difftest (3212 tests, all corpora included), it fires only in the three tests above (9 calls). No count file moves.
+
+**Tests.** `zone_apart.rs`: the stepped boss now counts the tie's `Defect(Trace)` rows (24, was 26 with `Defect(Loops)`) apart from the `Unsupported(Pcurve)` rows (2, new), with stray 2 as before. The two pins' 6 open rows assert `Unsupported(Pcurve)` in place of `Defect(Loops)`. `ops_cases.rs`: the drill's known `Loops` defect at d = 1e-5 is now the expected refusal `no_exact_pcurve`. Each fails on main. No test removed. No pin PR: the pin builds the stepped boss's tie with both tops (its own tolerances).
+
+**Cost.** The Boolean alone (the last operation of each row), user instructions, one pinned core, best of 3, op only:
+
+| Case | Main | pf1022 |
+|---|---|---|
+| stepped boss, 1 - 1e-10 zones, high first swap true | 5.11M (Defect) | 5.75M (refused, +12.5%) |
+| two pins, one zone, turned | 14.89M (Defect) | 15.13M (refused, +1.6%) |
+| drill on the cut ball's seam, d = 1e-5 | 62.38M (Defect) | 66.08M (refused, +5.9%) |
+
+The added work is the certified gap the defect path used to skip; it decides the answer, so there is no cheaper exact test in front of it. Paths that build are unchanged. `case-cost.sh` main d48d2f59 against bbc653a9, 980 cases: 4324.5 Ginstr on both sides, no case over threshold.
+
 **Sampled.** None. **Solidcore bugs.** None.
