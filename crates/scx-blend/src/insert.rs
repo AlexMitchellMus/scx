@@ -1784,9 +1784,12 @@ fn edge_ball<'b>(
 /// clear ([`crate::fit::bands_meet_at`], each edge of the pair in turn), and where any is
 /// named, the refusal [`InsertError::TooLarge`] naming the least on its edge (the pin names
 /// it as it is, with no margin: the radius is a closed bound, where the bands just touch).
-/// Chamfers whose bands meet on a plane they share are fitted in closed form
-/// ([`chamfer_bands_fit`]), and the least of either is named. `None` where no pair names one:
-/// chamfers off a plane, laws, and rounds of different radii.
+/// A chamfer whose offsets are one rolls the ball of that offset here too, its fit named in
+/// its own size by their ratio (the pin's `bands_meet_at` on a chamfer solver), except a pair
+/// of chamfer bands on a plane they share: those are fitted in closed form
+/// ([`chamfer_bands_fit`]), never by the search. The least of either is named. `None` where
+/// no pair names one: laws, chamfers of unequal offsets off a plane, and blends of different
+/// radii.
 fn bands_fit(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1794,13 +1797,24 @@ fn bands_fit(
 ) -> Result<Option<InsertError>, InsertError> {
     use scx_num::math::EFF_ZERO;
     let mut budget = cx.budget();
+    let (chamfers, every) = chamfered_edges(body, asks, &mut budget, cx.stop)?;
     let mut rolls = Vec::new();
     for ask in asks {
-        let crate::Size::Radius(r) = ask.size else {
-            continue;
+        // a round's radius, or a chamfer whose offsets are one: its ball's, the fit named in
+        // the ask's own size by their ratio
+        let radius = |e: EdgeId| match ask.size {
+            crate::Size::Radius(r) => Some((r.mm(), 1.0)),
+            crate::Size::Law(_) => None,
+            _ => {
+                let (c, scale) = chamfers.iter().find(|(c, _)| c.edge == e)?;
+                let [o0, o1] = c.offsets.map(f64::abs);
+                ((o0 - o1).abs() <= EFF_ZERO * (1.0 + o0) && o0 > 0.0).then(|| (o0, scale / o0))
+            }
         };
         for &e in &ask.edges {
-            let own = r.mm();
+            let Some((own, factor)) = radius(e) else {
+                continue;
+            };
             let Some((ball, _)) = edge_ball(body, e, own, &mut budget, cx.stop)? else {
                 continue;
             };
@@ -1825,12 +1839,14 @@ fn bands_fit(
                     supports,
                     accuracy,
                 },
+                factor,
             ));
         }
     }
     let mut least: Option<(f64, EdgeId)> = None;
-    for (ea, ends_a, own, this) in &rolls {
-        for (eb, ends_b, other_own, other) in &rolls {
+    let chamfer_of = |e: EdgeId| chamfers.iter().find(|(c, _)| c.edge == e).map(|(c, _)| c);
+    for (ea, ends_a, own, this, factor) in &rolls {
+        for (eb, ends_b, other_own, other, _) in &rolls {
             if ea == eb || ends_a.iter().any(|v| ends_b.contains(v)) {
                 continue;
             }
@@ -1841,6 +1857,12 @@ fn bands_fit(
             for (mine, fa) in this.ball.faces.iter().enumerate() {
                 for (theirs, fb) in other.ball.faces.iter().enumerate() {
                     if fa != fb {
+                        continue;
+                    }
+                    // two chamfer bands on a plane meet in closed form, never by the search
+                    if let (Some(ca), Some(cb)) = (chamfer_of(*ea), chamfer_of(*eb))
+                        && crate::planar_bands::supports(body, ca, cb, [mine, theirs])
+                    {
                         continue;
                     }
                     let Some(size) = crate::fit::bands_meet_at(
@@ -1855,6 +1877,7 @@ fn bands_fit(
                     else {
                         continue;
                     };
+                    let size = size * factor;
                     if least.is_none_or(|(l, _)| size < l) {
                         least = Some((size, *ea));
                     }
@@ -1862,7 +1885,8 @@ fn bands_fit(
             }
         }
     }
-    if let Some((fits, edge)) = chamfer_bands_fit(body, asks, &mut budget, cx.stop)?
+    if let Some((fits, edge)) =
+        chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?
         && least.is_none_or(|(l, _)| fits < l)
     {
         least = Some((fits, edge));
@@ -1870,24 +1894,19 @@ fn bands_fit(
     Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
 }
 
-/// The pin's fit of chamfers whose bands meet on a planar face they share
-/// (`creation_bands_meet`, its `planar_bands` arm): for each pair of asked chamfers that
-/// share no vertex, on each face each rests on, where their bands are two planar bands on one
-/// face ([`crate::planar_bands::supports`]) that overlap at the asked size, the scale at which
-/// they touch ([`crate::planar_bands::contact`]), named in the size of the first edge's ask.
-/// The least over the pairs, with its edge; `None` where no pair names one. Every other asked
-/// edge is a neighbour whose strip a witness keeps clear of. A call of chamfers alone whose
-/// offsets are not all one names its scales with the pin's margin.
-fn chamfer_bands_fit(
-    body: &Brep,
+/// Each asked chamfer edge (a chord section that is not a law) as its bands are read, with
+/// its ask's size, and whether every ask is one: the edge's faces and sides from its ball at
+/// that size, its setbacks and offsets at its measured wedge. An edge with no wedge or ball
+/// is left out.
+fn chamfered_edges<'b>(
+    body: &'b Brep,
     asks: &[BlendAsk],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, EdgeId)>, InsertError> {
-    use crate::planar_bands::{Chamfered, contact, corner_band, supports};
-    use scx_num::math::EFF_ZERO;
+) -> Result<(Vec<(crate::planar_bands::Chamfered<'b>, f64)>, bool), InsertError> {
+    use crate::planar_bands::Chamfered;
     use scx_surface::blend::Section;
-    let mut chamfers: Vec<(Chamfered<'_>, f64)> = Vec::new();
+    let mut chamfers = Vec::new();
     let mut every = true;
     for ask in asks {
         let chamfer = ask.section == Section::Chord && !matches!(ask.size, crate::Size::Law(_));
@@ -1926,6 +1945,27 @@ fn chamfer_bands_fit(
             ));
         }
     }
+    Ok((chamfers, every))
+}
+
+/// The pin's fit of chamfers whose bands meet on a planar face they share
+/// (`creation_bands_meet`, its `planar_bands` arm): for each pair of asked chamfers that
+/// share no vertex, on each face each rests on, where their bands are two planar bands on one
+/// face ([`crate::planar_bands::supports`]) that overlap at the asked size, the scale at which
+/// they touch ([`crate::planar_bands::contact`]), named in the size of the first edge's ask.
+/// The least over the pairs, with its edge; `None` where no pair names one. Every other asked
+/// edge is a neighbour whose strip a witness keeps clear of. A call of chamfers alone whose
+/// offsets are not all one names its scales with the pin's margin.
+fn chamfer_bands_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    chamfers: &[(crate::planar_bands::Chamfered<'_>, f64)],
+    every: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, EdgeId)>, InsertError> {
+    use crate::planar_bands::{contact, corner_band, supports};
+    use scx_num::math::EFF_ZERO;
     if chamfers.len() < 2 {
         return Ok(None);
     }
@@ -1942,8 +1982,8 @@ fn chamfer_bands_fit(
     let blended: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let ends_of = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
     let mut least: Option<(f64, EdgeId)> = None;
-    for (a, own) in &chamfers {
-        for (b, _) in &chamfers {
+    for (a, own) in chamfers {
+        for (b, _) in chamfers {
             let (Some(ends_a), Some(ends_b)) = (ends_of(a.edge), ends_of(b.edge)) else {
                 continue;
             };

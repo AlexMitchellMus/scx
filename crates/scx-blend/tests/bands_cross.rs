@@ -722,3 +722,23 @@ fn chamfers_on_a_skewed_land_name_where_their_bands_touch() {
         }
     }
 }
+
+/// Equal chamfers whose bands meet on a face that is not a plane's band pair (a hole rim's
+/// band is bounded by a cylinder) name the size where the bands touch as the rounds of the
+/// same offset do (the pin's `bands_meet_at` on the chamfers' ball): two hole rims 9.5 apart
+/// at 1.75 and a boss foot 6 from an edge at 1.5, to 1e-9 and never past it, and the size
+/// named builds.
+#[test]
+fn chamfers_whose_bands_meet_off_a_plane_name_where_they_touch() {
+    for (case, (b, p), exact) in [
+        ("two holes", two_holes(9.5), 1.75),
+        ("boss by an edge", boss_by_edge(6.0), 1.5),
+    ] {
+        let fits = match run(&b, &both(p, &Ask::Chamfer(2.0))) {
+            Err(InsertError::TooLarge { fits, .. }) => fits,
+            other => panic!("{case}: {:?}", other.map(|b| vol(&b))),
+        };
+        assert!(fits <= exact && fits > exact - 1e-9, "{case}: {fits}");
+        builds(case, &b, &both(p, &Ask::Chamfer(fits)), 1e-7);
+    }
+}
