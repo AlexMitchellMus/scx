@@ -1338,6 +1338,38 @@ fn feature_lines(manifest: &str) -> Vec<String> {
     out
 }
 
+/// The builds a crate can share, from its [`feature_lines`] (TB4, 12-04): two crates share a build
+/// when they get the same *effective* features, so that no crate is built with a feature it would
+/// not have alone:
+/// - `scx-testkit`'s `relations` enables `bodies`, so `features = ["relations"]` and
+///   `["bodies", "relations"]` are one group; `bodies` alone stays apart from it (a crate that asks
+///   only for `bodies` must still compile without the relations items), as do crates without testkit
+///   features;
+/// - `proptest`'s lines are left out: only the crates that name it see its features, so sharing a
+///   build with crates that do not changes nothing for any of them;
+/// - any other line (a first-party crate's features, say) keeps its crate in a group of its own
+///   kind, as written.
+fn build_key(manifest: &str) -> Vec<String> {
+    let mut key = Vec::new();
+    for line in feature_lines(manifest) {
+        if line.contains("scx-testkit") {
+            let class = if line.contains("\"relations\"") {
+                "scx-testkit: relations (and so bodies)"
+            } else if line.contains("\"bodies\"") {
+                "scx-testkit: bodies"
+            } else {
+                // a feature this does not know: its own group
+                line.as_str()
+            };
+            key.push(class.to_string());
+        } else if !line.contains("proptest") {
+            key.push(line);
+        }
+    }
+    key.sort();
+    key
+}
+
 /// One cargo build of tests: the packages it selects and its target selection.
 struct Build {
     packages: Vec<String>,
@@ -1345,8 +1377,8 @@ struct Build {
 }
 
 /// The tests of `libs` (and, with `extras`, xtask's) under
-/// `cargo nextest`. The crates are split into builds by [`feature_lines`], so each crate keeps the
-/// features `cargo test -p <crate>` gives it and nothing is rebuilt; each build's test binaries
+/// `cargo nextest`. The crates are split into builds by [`build_key`], so each crate keeps the
+/// features it would have alone (or ones that only add what it cannot see) and nothing is rebuilt; each build's test binaries
 /// are listed (which builds them), the lists are merged, and one `cargo nextest run
 /// --binaries-metadata` runs every test of every build in one pool of `NEXTEST_TEST_THREADS`
 /// (default: the cores), so a long single-threaded test never leaves the rest of the machine idle
@@ -1358,7 +1390,7 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool) -> Result<(), Strin
     for lib in libs {
         let manifest = read(&root.join("crates").join(lib).join("Cargo.toml"))?;
         by_features
-            .entry(feature_lines(&manifest))
+            .entry(build_key(&manifest))
             .or_default()
             .push(lib.clone());
     }
@@ -1581,6 +1613,34 @@ mod tests {
                 "[dev-dependencies] t = { path = \"t\", features = [\"bodies\"] }",
             ]
         );
+    }
+
+    #[test]
+    fn crates_share_a_build_only_when_no_check_is_lost() {
+        let t = |f: &str| {
+            format!("[dev-dependencies]\nscx-testkit = {{ path = \"../t\", features = [{f}] }}\n")
+        };
+        let p = "[dev-dependencies]\nproptest = { version = \"1\", default-features = false, features = [\"std\"] }\n";
+        let none = "[package]\nname = \"a\"\n";
+        // proptest alone is the no-feature build; with bodies it is the bodies build
+        assert_eq!(build_key(p), build_key(none));
+        assert_eq!(
+            build_key(&format!("{p}{}", t("\"bodies\""))),
+            build_key(&t("\"bodies\""))
+        );
+        // relations enables bodies: the two spellings are one build
+        assert_eq!(
+            build_key(&t("\"relations\"")),
+            build_key(&t("\"bodies\", \"relations\""))
+        );
+        // bodies alone, relations and none stay apart
+        assert_ne!(build_key(&t("\"bodies\"")), build_key(&t("\"relations\"")));
+        assert_ne!(build_key(&t("\"bodies\"")), build_key(none));
+        assert_ne!(build_key(&t("\"relations\"")), build_key(none));
+        // a first-party feature, or a feature testkit has but this does not know, is its own build
+        let algo = "[dependencies]\nscx-algo = { path = \"../a\", features = [\"trace\"] }\n";
+        assert_ne!(build_key(algo), build_key(none));
+        assert_ne!(build_key(&t("\"newthing\"")), build_key(none));
     }
 
     #[test]
