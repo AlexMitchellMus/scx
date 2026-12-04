@@ -22619,6 +22619,75 @@ This slice ports the off-range half of the pin's `eval/collapse.rs` (PT64, LP2):
 - the rational bound over its strip.
 
 The pin's jump test is not ported because scx refuses those knots. Its homogeneous overflow test of `partial_bound` is not ported because the storage is Euclidean. No tests were removed.
+
+## surface port slice 9 as built (12-04)
+
+This slice ports the pin's distance solve in `surface/extend.rs` for the Tangent, Curvature and Ruled continuations of a NURBS net. Local-make's slice 5 built Natural and left the three mirrors refused (`ContinuationNotBuilt`). They are now built, in `scx_surface::extend::mirror` (private), and `extend_by_distance` dispatches every mode but Natural to it.
+
+**The construction.** Each ask grows the side's rows by `SideRows::grown` (Tangent, Curvature, Ruled), or by `SideRows::ruled_product` for Ruled's product form. Each ask's rows differ (the steps mirror the last), so no single curve carries every ask. Natural keeps local-make's certified bisection on its one continued iso.
+
+**The measure.** The length is the certified `NurbsCurve::length_bracket` of the grown surface's iso across the side at the box's middle. It is asked `REL` (`ACROSS_STOP / 2`) times the distance wide. A bracket short of the distance is asked again `REL` times its own length wide, because the pin's enclosure is relative to the length it measures. Mapping from the pin's `Across` parts:
+- the bracket narrowed to the stop is converged;
+- a bracket held wider by its rounding (`Short::Floor`) counts where it is at most `1e-6 d` wide (the pin's `ROUNDING`);
+- a bracket the piece cap stopped (`Short::Cap`) is not converged.
+
+**The solve** (`solve`, the pin's): the first ask is the range times `d` over the source's length; then a bracket and Illinois steps.
+- A non-positive weight bounds the bracket. The longest positive ask is found by bisection, with back-offs from it.
+- A length not measured to the stop bounds the bracket where a shorter measured ask reaches `d`.
+- `exact`, `says`, `allowance` (`stop_allowance`), `workable` and `reaches` are the pin's, on a `Measured` bracket.
+
+**Refusals**, by name (all `Refused`), each naming a workable distance where one was found:
+- `SideNotAtFormEnd { at, end }`: the box's side is not the end of the net (the pin's inner box refusal);
+- `BelowLeastStep { distance }`: the side's least step is proved past `d`. The pin answers `None` and leaves the side as it is;
+- `WeightVanishes { workable }`;
+- `NotExact { workable }`. Ruled tries the product form first and names the longer of the two distances.
+
+`scx_local::extend` maps these:
+- `SideNotAtFormEnd` to `ExtendUnsupported::Continuation`;
+- `BelowLeastStep` to `ExtendRefusal::BelowResolution`;
+- `NotExact` to `ExtendUnsupported::NotExact`;
+- `WeightVanishes` to `ExtendRefusal::TooFar`.
+
+**Gap from the pin.** `length_bracket` halves its pieces, so it closes slower than the pin's differenced enclosure (`Surface::length_across_side`, PT47, not ported). On a curved cubic row, past a length of about 8 it stops at its piece cap short of the stop. There the pin meets the pin test's 30, and scx refuses `NotExact`, naming a distance of about 7.7 that was measured to the stop. Asking for exactly that distance solves anew, and near the cap it can itself be refused, naming a distance a little shorter. Porting the pin's length across a side would close this gap.
+
+**Rows.** 12 ledger rows:
+- `extended_by_distance`, `exact`, `says`, `stop_allowance`, `workable`, `reaches`, `below_resolution`, `below_least_step`, `solve`, `finish`, `not_exact`: ported;
+- `extended_by_distance_at`: partial. Offset surfaces stay with `offset_extended`, and `offset_extended` and `widened` stay not-ported.
+
+**Tests.**
+- In `crates/scx-surface/tests/extend.rs`, ported from the pin's: a quadratic's Curvature is its natural continuation; Tangent is the mirror of the boundary piece; a circle mirrors tangent and curvature continuous; Curvature across interior knots (Tangent past the range at 7, and 30 refused naming its workable distance, as above); Ruled on a rational row and on a polynomial row is the tangent line; Ruled with differing end weight ratios reaches any distance (the product form); a rounding-sized mirror is below the least step.
+- `bad_asks_by_a_distance_are_refused` changed: its `ContinuationNotBuilt` assertion is removed on purpose, because the continuation is now built. It now asserts `SideNotAtFormEnd` for an inner box.
+- Unit test `a_length_says_met_short_past_or_unproved` in `mirror.rs`.
+- In `crates/scx-local/tests/extend.rs`, `a_nurbs_sheet_not_grown_natural_is_unsupported` is removed on purpose, because the continuation is built. It is replaced by `a_nurbs_sheet_grows_tangent_or_curvature_continuous`.
+
+Sampled: none. Solidcore bugs: none.
+
+## surface port slice 10 as built (12-05)
+
+This slice is small: the cover of a region across a sweep's seam, the volume map's pseudo box, and three rows judged.
+
+**Cover across a sweep's turns** (the pin's #23441: `sweeps_in_closed_form`, `sweep_turn_window`, `cover_step_inversion_in`). The pin's cover drops onto the surface over its maximum analytic domain, one turn. Its fix searches a cone, or a torus or revolution with a planar generator, over every turn holding the surface's angles, and picks the turn nearest the guess. Here `Surface::covers` drops onto the whole surface (`Surface::invert` with no domain), every turn. So a region below a cone's seam, or a torus quarter across it, is covered as any region is, and the three rows are not needed. Test `a_region_across_or_below_the_seam_of_a_sweep_is_covered` (in `crates/scx-surface/src/cover/tests.rs`) holds it: the half of a cone at -pi to 0, a region across a cone's seam, and a torus region across its seam.
+
+**The volume's pseudo box** (`evaluate_bounding_box_simple`). The axis box was `BSplineVolume::bound`. The pin's pseudo box is now `BSplineVolume::pseudo_bound`, the hull of the lattice on a basis made from the corner control points at `w = 0`:
+- the first axis is `(P_000 - P_m00) + (P_0n0 - P_mn0)`;
+- the second is toward `(P_000 - P_0n0) + (P_m00 - P_mn0)` (`make_unit_ortho_vectors`);
+- the coordinate axes are used where the first is within `EFF_ZERO` of nothing.
+
+Test `pseudo_bound_lies_on_the_lattice_directions`: a lattice turned 30 degrees has the turned unit cube as its box, of volume 1, while its axis box is larger. A lattice flat in U is boxed on the axes, and a box past the domain gets none.
+
+**Rows.** 7 ledger rows:
+- `evaluate_bounding_box_simple`: ported.
+- `fixup_knots`: replaced by `KnotVector` validation in `BSplineVolume::new`, as the nurbs area mapped `fixup_knot_vector`.
+- `evaluate_iso_parametric_curve_simple`: not needed. The pin's always refuses because its volume evaluator is built off.
+- `grid_pts_normals`: not needed. The grid's points are `eval_grid`. Its only pin callers, the offset's sample grids, are replaced by `scx_offset::net::certified_offset_net`, which fits without sampled normals.
+- The three cover rows: not needed, as above.
+
+**Left, with reasons.**
+- `offset_extended`: an offset's extension refits its net (`Offset::new` takes an aim, a budget and a stop), which `extend_by_distance` does not carry. `Procedural::extended` refuses offsets (`NotExtendable`).
+- `math::det::asinh` and `acosh`: correctly rounded `fmath` functions are scx-num's work. `scx_curve::open_conic` has few-ulp crate-private ones.
+- `Sphere::seam_start_axes`: its caller is the sphere-cone intersection (ssi).
+
+Tests: the two above were added; none were removed. Sampled: none. Solidcore bugs: none.
 ## Fix GuideLost as built (12-04): guided chains follow mending
 
 Forms slice 6 put display guides into a face's triangulation as slit constraints
