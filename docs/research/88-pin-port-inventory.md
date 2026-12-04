@@ -12626,5 +12626,6 @@ The fourth is not one of the stages that match entities, but it refuses what the
 
 - The six pin rows `two_pins_a_zone_apart_join_a_plate` counts: `Defect(Loops)`. Cause read: the rim already matched to the wall is refused in `write_loops` for a miss of 1.0000000000010001e-5 against 1e-5.
 - The shelf at exactly 1e-5, left out of `a_shifted_shelf_joins_across_the_coincidence_window`: `Defect(Trace)`.
-- The drill at one resolution, `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`: `Defect(Loops)`.
+- The drill of `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it` at 1 and 1 + 1e-12 resolutions: `Defect(Loops)`, the same miss to the last digit.
+- The same drill at 1 + 1e-11 (1 + 1e-10 turned in space): `Defect(Piece)`. `ve` measures the rim's seam vertex 8e-17 outside the resolution of the drill's rim, `on_rim` 6e-16 inside it, so the rim's stretch runs along an edge its end is not on.
 - To stay as they are: `20780...#0`, `cone_seam_touched_by_a_round_tool_within_the_zone`, `cylinders_overlapping_by_the_tolerance`, `a_bottom_moves_past_two_pins_overlapping_by_the_zone`.
