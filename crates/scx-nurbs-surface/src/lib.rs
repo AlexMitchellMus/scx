@@ -88,7 +88,7 @@ pub use enclose::{About, Expansion};
 pub use error::{
     CollapseCause, EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause,
 };
-pub use fold::{FoldCertificate, NotProvedReason};
+pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
 pub use net::Net;
 pub use surface::{Boundary, NurbsSurface, ParamAxis};

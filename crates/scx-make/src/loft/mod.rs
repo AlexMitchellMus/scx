@@ -15,6 +15,7 @@ mod free;
 mod grid;
 mod guide;
 mod hull;
+mod leave;
 mod nurbs;
 mod pair;
 mod rails;
@@ -33,6 +34,7 @@ pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use error::{End, LoftDefect, LoftError, LoftRefusal};
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
+pub use leave::{LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave};
 pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
     pair,

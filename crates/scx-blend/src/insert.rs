@@ -5178,25 +5178,13 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval: a line, or
-    /// on a cylinder the cap's plane cuts square to its axis (the round's edge one of its
-    /// rulings), the arc the plane cuts. Where the plane cuts a curved support otherwise no
-    /// spoke is built: the line is off the support, and its pcurve there refuses it.
+    /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
+    /// ([`corner::spoke_curve`]).
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
-        let bad = InsertError::Rib { vertex: cap.vertex };
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
-        if let (SpokeKind::Lean, Some(Surface::Cylinder(c)), Surface::Plane(p)) =
-            (s.kind, support, &cap.plane)
-        {
-            let axis = Vec3::from(c.frame().z());
-            if axis.cross(Vec3::from(p.frame().z())).length() <= corner::FLUSH {
-                let o = c.frame().origin();
-                let centre = o + axis * (cap.point - o).dot(axis);
-                return corner::arc(centre, axis, c.radius().mm(), at, cap.point).map_err(|_| bad);
-            }
-        }
-        let line = Line::through(at, cap.point).map_err(|_| bad.clone())?;
-        Ok((Curve::Line(line), Extent1d::new(0.0, 1.0).ok_or(bad)?))
+        support
+            .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at))
+            .ok_or(InsertError::Rib { vertex: cap.vertex })
     }
 
     /// Adds `cap`'s face on its rib `rib` (over `over`) and its two spokes (row `BL10`): each

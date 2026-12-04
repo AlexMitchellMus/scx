@@ -277,9 +277,14 @@ fn thickened_closed_loft() -> Brep {
         vec![PatchSide::new(Curve::Nurbs(curve.into()), on)]
     };
     let sections = [section(&WIDE, 0.0), section(&NARROW, 60.0)];
-    let sheet = loft_sheet(&sections, 1, &mut PlainCx::new().cx(&Document::default()))
-        .unwrap()
-        .body;
+    let sheet = loft_sheet(
+        &sections,
+        1,
+        [scx_make::loft::Leave::default(); 2],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
     // outside: a point above the loft's top, beyond its wall
     let how = Thicken::Toward {
         point: Point3::new(0.0, 30.0, 100.0),

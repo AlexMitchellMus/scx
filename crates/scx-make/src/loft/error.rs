@@ -175,6 +175,55 @@ pub enum LoftRefusal {
         /// A section it is at the end of.
         section: usize,
     },
+    /// A [`Leave`](super::Leave)'s strength is not a number above 0 and below
+    /// [`LEAVE_STRENGTH_BELOW`](super::LEAVE_STRENGTH_BELOW).
+    LeaveStrength {
+        /// Which end.
+        end: End,
+        /// The strength given.
+        value: f64,
+    },
+    /// A [`Leave`](super::Leave)'s angle is not a number within
+    /// [`LEAVE_MOST_ANGLE`](super::LEAVE_MOST_ANGLE) either way.
+    LeaveAngle {
+        /// Which end.
+        end: End,
+        /// The angle given (radians).
+        value: f64,
+    },
+    /// An end with an angle or a strength beside one square to its section.
+    LeaveBesideSquare,
+    /// An angle at an end section whose control points do not lie in one plane, or that
+    /// sweeps no area about its normal.
+    LeaveOffPlane {
+        /// Which end.
+        end: End,
+    },
+    /// The loft leaves an end along the section's plane, or its angle turns a corner of it
+    /// into the plane: no side to turn towards.
+    LeaveTurnedFlat {
+        /// Which end.
+        end: End,
+    },
+    /// The walls of a loft with an angle or a strength at an end are not proved free of
+    /// zero normals: they may fold.
+    LeaveFolds {
+        /// Whether the first end's leave is not the default.
+        first: bool,
+        /// Whether the last end's leave is not the default.
+        last: bool,
+    },
+    /// An angle or a strength on a sheet lofted at a degree below the cubic across its
+    /// sections ([`loft_sheet`](super::loft_sheet)).
+    LeaveDegree {
+        /// The degree asked.
+        degree: usize,
+        /// How many sections.
+        sections: usize,
+    },
+    /// An angle or a strength on a loft that is not a plain loft through sections (rails,
+    /// guides, spirals, or to a point).
+    LeaveNotPlain,
     /// Two rails meet a section at one point (within the resolution).
     RailsMeet {
         /// Which section.
@@ -219,6 +268,10 @@ pub enum LoftRefusal {
         /// Which segment.
         segment: usize,
     },
+    /// The walls and caps enclose their volume on the wrong side: the sections run one way at
+    /// the first and the other way over most of the loft. [`loft`](super::loft) has then been made
+    /// both ways round; a loft to a point or along rails or guides is made one way only.
+    InsideOut,
     /// A loft to a point's apex is not past the last section's plane along the loft: within
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).
     ApexNotAhead,
@@ -422,6 +475,14 @@ impl LoftError {
             }
             Self::Refused(LoftRefusal::RailsCross { .. }) => "loft_rails_cross",
             Self::Refused(LoftRefusal::ConnectorAtEnd { .. }) => "loft_connector_at_end",
+            Self::Refused(LoftRefusal::LeaveStrength { .. }) => "loft_end_strength",
+            Self::Refused(LoftRefusal::LeaveAngle { .. }) => "loft_end_angle",
+            Self::Refused(LoftRefusal::LeaveBesideSquare) => "loft_end_leave_beside_square",
+            Self::Refused(LoftRefusal::LeaveOffPlane { .. }) => "loft_end_angle_off_plane",
+            Self::Refused(LoftRefusal::LeaveTurnedFlat { .. }) => "loft_end_turned_flat",
+            Self::Refused(LoftRefusal::LeaveFolds { .. }) => "loft_end_folds",
+            Self::Refused(LoftRefusal::LeaveDegree { .. }) => "loft_end_degree",
+            Self::Refused(LoftRefusal::LeaveNotPlain) => "loft_end_leave_not_plain",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
@@ -430,6 +491,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
             Self::Refused(LoftRefusal::FreeForm { .. }) => "loft_hull_free_form",
+            Self::Refused(LoftRefusal::InsideOut) => "loft_inside_out",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -562,6 +624,49 @@ impl fmt::Display for LoftError {
                 f,
                 "connector {connector} is at the end of section {section} but not of every section"
             ),
+            Self::Refused(LoftRefusal::LeaveStrength { end, value }) => write!(
+                f,
+                "the {} section's strength {value} is not a number above 0 and below 3",
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::LeaveAngle { end, value }) => write!(
+                f,
+                "the {} section's angle {value} is not a number within 85 degrees either way",
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::LeaveBesideSquare) => write!(
+                f,
+                "an end with an angle or a strength beside an end square to its section"
+            ),
+            Self::Refused(LoftRefusal::LeaveOffPlane { end }) => write!(
+                f,
+                "an angle at the {} section needs a section that lies in a plane",
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::LeaveTurnedFlat { end }) => write!(
+                f,
+                "the {} section's angle turns the loft into the section's plane",
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::LeaveFolds { first, last }) => {
+                let at = match (first, last) {
+                    (true, true) => "at both ends",
+                    (true, false) => "at the first section",
+                    _ => "at the last section",
+                };
+                write!(
+                    f,
+                    "the loft's walls may fold with the angle and strength {at}: lower the strength or the angle"
+                )
+            }
+            Self::Refused(LoftRefusal::LeaveDegree { degree, sections }) => write!(
+                f,
+                "an angle or strength at a loft end needs the cubic loft across its sections, not degree {degree} through {sections}"
+            ),
+            Self::Refused(LoftRefusal::LeaveNotPlain) => write!(
+                f,
+                "an angle or strength at a loft end is taken by a plain loft or sheet only"
+            ),
             Self::Refused(LoftRefusal::RailsMeet { section }) => {
                 write!(f, "two rails meet section {section} at one point")
             }
@@ -593,6 +698,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::FreeForm { section, segment }) => write!(
                 f,
                 "segment {segment} of section {section} is an elliptical arc or a cubic, which a hull loft does not take"
+            ),
+            Self::Refused(LoftRefusal::InsideOut) => write!(
+                f,
+                "the loft is inside out: its first step runs against the rest of it"
             ),
             Self::Refused(LoftRefusal::ApexNotAhead) => write!(
                 f,
