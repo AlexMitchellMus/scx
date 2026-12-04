@@ -20344,6 +20344,40 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## brep port slice 4 as built (2026-12-04): editable sheets
+
+Area builder `brep`, branch `area-brep-4`. This ports the pin's kernel `editable_sheet`, `face_spline_sheet`, `exact_form_sheet` and `coons_patch_of_loop`, which were partial before.
+
+**Built.** `scx_make::editable_sheet(body, face, cx)` makes a face into a one-face sheet whose surface has a control net, and leaves the body unchanged. It returns `Made<Editable { face, basis }>`, or `None` on a NURBS surface.
+
+- **A plane face** is the Coons patch of its edges. There is one call of `scx_make::coons`, so one net: the one lifted into `scx_nurbs_surface::coons`.
+  - The face has one loop of three or four edges, taken in the loop's order. With three edges, the fourth side is the loop's first point.
+  - A patch that folds (a dart) is refused as `EditableUnsupported::Folds`.
+  - The no-fold test is decided from the net where the net decides. On each span, the Jacobian's sign is that of `det[X, X_u, X_v]` on the homogeneous plane coordinates. This is a non-negative combination of the determinants of the span's points with its `u` and `v` differences, each sign exact (`orient3d`).
+    - If every determinant is `>= 0`, with one `> 0` per span, there is no fold, and the result is exact.
+    - If every determinant is `< 0`, the patch folds.
+    - Otherwise the pin's 5 by 5 grid decides, and the result is Sampled, owing `Owed::CoonsFold` (wire code 109).
+- **Any other face** that is its box in uv is its surface's exact form over that box (`Surface::to_nurbs`), made by `nurbs_sheet`. Here "its box" means one loop whose uses are axis lines, angle lines at one height, or poles on the box's sides.
+  - A face trimmed inside its box is `NotBox`.
+  - A surface with no exact form (a sweep or an offset) is `NoForm`.
+  - The pin asks for the surface's whole natural box. A face that is part of its turn but still a box of its own is made here too: nothing of its boundary is lost (truth over pin).
+- **`nurbs_sheet`'s seamed path** now also takes poles and a surface closed in both parameters, matching the pin's `CreateFaceFromSurface`, which shares coincident sides and drops degenerate ones.
+  - A sphere's form is now one seam from pole to pole, with collapsed pole edges. Before, it went down the generic path, which made two coincident seam edges.
+  - A torus's form is two seam edges, each used twice, and one vertex. Before, it was refused as `NurbsFace`.
+
+**Tests.** `scx-make` `editable_sheet` ports the pin's `face_editable_sheet.rs` and `face_spline_sheet.rs`:
+- the cylinder, cone, sphere and torus forms: net sizes, points on the surface, seam counts, checked as sheets;
+- a face trimmed inside its box is refused, and a part box is made;
+- a spline face gives `None`;
+- the trapezoid and the triangle are exact;
+- the arc-edged face is Sampled;
+- the pentagon and the holed face are refused by name;
+- new: the dart folds.
+
+**Ledger.** The four sheet rows are now ported. The three `face::p4` sector rows had a stale note saying test 37 was not run; it now runs in `scx_check::nest_loops`.
+
+**Sampled.** `Owed::CoonsFold`, for a plane's Coons patch whose net does not decide (in the tests, the arc-edged face). **Solidcore bugs.** None.
+
 ## ops port slice 4 as built (2026-12-04): the sheet split, the axis reads (PF53), the trim, split and datum rows decided
 
 **What.**
@@ -20945,6 +20979,61 @@ Removed: none.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
 
+## nurbs port slice 2 as built (12-04): row PF1036, a rational iso's length met to 1e-9 d
+
+Row PF1036 said `extend_by_distance` Natural on a rational NURBS face refused where the pin
+meets `1e-9 d`, because the rational arc-length enclosure stopped near `1e-6` wide. On main the
+arc length is now bracketed by `NurbsCurve::length_bracket` (scx-nurbs `length`, the pin's
+`length_bound` port), which `parameter_at_length` bisects on, and that bracket narrows on a
+rational quadratic to its rounding floor (below `1e-8` on a unit quarter circle). So the row
+needs no new code: the pin's test is ported and passes.
+
+- Test added: scx-surface `extend::natural_by_a_distance_continues_a_rational_circle_on_itself`,
+  the Natural part of the pin's `a_circle_continues_on_itself_and_mirrors_tangent_and_curvature_continuous`:
+  the radius-2 rational quarter circle continued by an arc of 1 stays on the circle within
+  `1e-12`, ends at angle `pi/2 + 0.5` within `1e-7`, and the bound is within `1e-9 d`. The
+  Tangent and Curvature parts wait for those continuations (`ContinueAs::Tangent`,
+  `ContinueAs::Curvature` are not built). The pin's `natural_carries_a_bound_that_holds_the_closed_form`
+  is not portable yet: it reads the longest distance a `NotExact` refusal names, which scx's
+  `extend_by_distance` does not name.
+- Cost: the new test is 9.4G instructions (the certified bisection at `1e-9 d`); the existing
+  parabola test is 18.0G. Nothing on a build path changed.
+- Sampled: none. Solidcore bugs: none.
+## brep port slice 5 as built (2026-12-04): project and trim (PT310)
+
+Area builder `brep`, branch `area-brep-5`. This ports the pin's `SmBrep::ProjectAndTrim` (`brep::p10`) and its side test (`brep::p1::side_of_curve`). `SmApiProjectAndTrim` was mapped to `project_curve_onto_body` before, which projects without trimming.
+
+**What the pin does.** The pin intersects each face with the curve's linear sweep along the direction (`CreateParallelProjectionCurves`) and merges the curves into the faces. Unless the mode is Split, each face then gets a side:
+- first by a vote of its vertices, then of its edges' middles;
+- on a tie, or when the vote falls on both sides, or when an imprinted edge is used twice by one loop, by the face's nearest point to the line through the reference along the direction.
+
+KeepPoint deletes the faces on the other side from the reference. DeletePoint deletes the faces on the reference's side. A point is on the right where `(tangent x (point - foot)) . direction <= 0`. On the curve, along its tangent, or beyond its ends, the side is open.
+
+**Built.** `scx_local::project_and_trim(body, curve, extent, along, reference, trim, cx)` returns `ProjectTrimmed { done, removed }`.
+
+- **The sweep sheet.** The sweep is one face reaching past the body's box on both sides:
+  - a line gives a plane strip;
+  - an arc about the direction gives a cylinder strip (the new `scx_boolean::curve_sweep::exact_strip`, from the strips PF25 already had);
+  - any other curve gives `scx_make::ruled` between the curve moved back and forward. A closed curve on this path is `ProjectTrimUnsupported::ClosedSweep`.
+- **Imprint.** The sheet is imprinted with `scx_boolean::imprint(.., Imprint::Edges, ..)`. The edges it made are the created edges whose origins include the sheet.
+- **The side test.** It uses the exact image of the curve on the plane square to the direction (`scx_surface::project_curve`) and the certified foot (`Curve::invert_within`). The pin's minimiser can miss the foot (its #13679 check, `nearer_inside_than_at_ends`); the certified foot cannot, so that check is replaced.
+- **The tie face's point.** If `scx_bodyq::face_line_hits` finds where the reference line meets the face, that point is used. Otherwise, on a plane face, it is the nearest point of its boundary's images. A curved face the line misses is `ProjectTrimUnsupported::LineMisses`, because its nearest point may lie on its silhouette, which the boundary does not hold.
+- **Removal.** The faces are removed with `remove_faces`, and the changes chain.
+
+**Truth over pin.**
+- The open zone is the on-curve tolerance, not a sampled band.
+- The foot is certified.
+- No slit is kept where an imprinted edge ends inside a face.
+
+**Tests.** `scx-local` `project_trim` uses a `[0, 10]^3` cube:
+- a line across the top swept down: Split keeps ten faces (area 600), KeepPoint leaves 260, DeletePoint leaves 340, and the reversed line still keeps the reference's side;
+- a whole circle swept down: KeepPoint keeps the two disks (`18 pi`), DeletePoint the rest;
+- the refusals by name: no direction, a line along the direction, a reference on the curve.
+
+**Ledger.**
+- Ported: `p10` `create_parallel_projection_curves`, `project_and_trim`, `project_and_trim_body`, `faces_to_delete`, `side_vote`, `ends_inside`, `find_side_of_curve`; `p1` `find_side_of_curve` and `side_of_curve`; and `api_trim_ops::project_and_trim`, which is retargeted.
+- Partial: `p10::point_from_solution`, because of the curved-face silhouette case.
+- Replaced: `p1::nearer_inside_than_at_ends`.
 ## io port slice 10 as built
 
 The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
@@ -21046,3 +21135,35 @@ Area port (blend-removal, from the blend-exec slice notes above). The pin's fill
 - Removed: none.
 
 **Sampled.** None. The extension is exact, and the traced sections are on `delete`'s certified path, with `Work::sampled` set to `None`. **Solidcore bugs.** None.
+## brep port slice 6 as built (2026-12-04): a face cut along its surface's knots
+
+Area builder `brep`, branch `area-brep-6`. This ports the pin's `SmBrep::SubdivideFaceAtDiscontinuities` and `subdivide_face_at_knots` (`brep::p10`).
+
+**Built.** `scx_local::subdivide_face(body, face, lines, cx)` returns `Subdivided { done, faces, cut, basis }`. `KnotLines` picks the knots:
+- `Every`: every interior knot of a NURBS surface, both directions. This is the pin at `SM_CT_CINFINITY`.
+- `UpTo(join)`: the knots whose join (`knot_joins`, the pin's `CalculateContinuities`) is at most the given one on the pin's ladder, which orders by parametric order and then geometric (`C0 < G1 < G1G2 < C1 < C1G2 < C2`). A knot that no iso line was read across counts as below all of them. The joins are read at samples, so the result is Sampled, owing `Owed::SurfaceClosure`, as theirs are.
+- `At { u, v }`: the given parameters strictly inside the domain, sorted, each cut once. On a surface that is not NURBS, the iso lines are those of its exact NURBS image over the face's uv box (`Surface::to_nurbs`, same uv).
+
+All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::imprint_curves`. When no knot is picked, the body is returned as it was, and the face is its one region.
+
+**Differences from the pin.**
+- **The V pass.** The pin's V pass counts the U knots (WR-589). Here every V knot is cut.
+- **Null spans.** The pin's null-span clean-up of the edge curves is not needed. The imprint meets the lines with the edges' pcurves in uv.
+- **Joins above C2.** These are not told apart.
+- **Surfaces that are not NURBS.** They have no knots for `Every`/`UpTo`.
+- **Closed iso lines.** An iso line that closes on itself across a seam (a cylinder's circle at one height) is `SubdivideUnsupported::ClosedIso`. This is decided before the imprint, because the imprint's uv route does not yet give it a pcurve in one piece; it read such a line as a curve that misses the face.
+
+**Tests.** `scx-local` `subdivide` has 9 tests:
+- the pin's `subdivide_face_v_knots.rs` degree-1 grids, with their closed-form face counts and vertex grids (6, 2, 2);
+- by joins, a flat sheet is not cut at C0, and a bent sheet is cut at its crease only (and at every knot at the top of the ladder);
+- given knots;
+- a plane face is unchanged;
+- a cylinder wall is cut at one angle, and its circle is `ClosedIso`;
+- the refusals.
+
+**Ledger.**
+- `subdivide_face_at_discontinuities`: ported.
+- `subdivide_face_at_knots` and `subdivide_face_body`: partial, because of `ClosedIso`.
+- `trim_null_segment`: not needed.
+
+**Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
