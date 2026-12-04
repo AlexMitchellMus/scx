@@ -543,11 +543,20 @@ pub enum Owed {
     /// points on a plane and the gap search on the rest end with neither answer: a curve proved
     /// past the reach is refused. Owed: that gap enclosed within the reach.
     CurveOnSurface,
+    /// An order-2 fill of a corner of one convexity between planes (row `PF911`, the pin's
+    /// `blend_setback.rs` `fill_hole_with` and its caller's #13775 rerun) whose interior map no
+    /// degree from 5 to 9 is certified to bend one way at: the pin's certificate
+    /// (`certify::certified_convex`, its fundamentals' signs from Bernstein coefficients halved
+    /// six times) is a degree preference only, and where no degree passes the least that builds
+    /// is taken, as the pin takes it. Recorded on the fill's spokes. Owed: the fill's shape
+    /// proved at that degree (a deeper subdivision or an exact sign of its fundamentals), or
+    /// the setbacks grown to the least that certifies (the pin's open question, #13775).
+    ConvexFill,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -594,6 +603,7 @@ impl Owed {
         Self::RailEnd,
         Self::MovedRound,
         Self::CurveOnSurface,
+        Self::ConvexFill,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -646,6 +656,7 @@ impl Owed {
             Self::RailEnd => "RailEnd",
             Self::MovedRound => "MovedRound",
             Self::CurveOnSurface => "CurveOnSurface",
+            Self::ConvexFill => "ConvexFill",
         }
     }
 
@@ -741,6 +752,7 @@ impl Owed {
             Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
             Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
             Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
+            Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
         }
     }
 }
