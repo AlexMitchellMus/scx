@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
-use super::sampled;
 use super::t_booleans::{bucket, rel};
+use super::{boundaries, sampled};
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, SizeError, TurnChoice,
     edge_faces_along,
@@ -80,6 +80,7 @@ use crate::pin_cache::{self, Dec, Pins};
 mod deviation;
 mod forward;
 mod read_back;
+mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNT: &str = include_str!("fillets_count.txt");
@@ -113,7 +114,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 5] = [
+const DIFFERS: [(&str, &str); 6] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
     (
@@ -124,6 +125,10 @@ const DIFFERS: [(&str, &str); 5] = [
     (
         "report-chamfer-slanted-side-front-upright-corner#17",
         "PF922",
+    ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
+        "bug:closing-round-to-tolerance",
     ),
 ];
 
@@ -136,6 +141,17 @@ const DIFFERS: [(&str, &str); 5] = [
 /// the two offsets (9 from the notch's axis, 4 under the ramp), cut at the wall. 12 by 16, 20
 /// by 30 and 30 by 50 Gauss points agree to 1e-9.
 ///
+/// `22151-fillet-wing-cusps-tangent-chain-r2#5` (row `PF901`): the body with the convex rounds
+/// alone by its level slices' areas, 121943.728741256, and what the concave ball leaves of the
+/// groove it rolls in, 37.094246809, over its centre's path: on the circle over the top, then on
+/// the curve both 2 off the cone and 4 from the line's round's axis, the rays from the centre cut
+/// at the cone, the round and the top. The rule on one, two and four pieces agrees to 6e-6.
+///
+/// `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` and its r 5 and r 7 (row
+/// `PF901`): the bar and the cylinder in closed form, less the front round's strip, plus the
+/// concave round along the back half of the arc and the ball's fill in front by its centre's
+/// path. Two splits of the rule agree to 1e-6.
+///
 /// `every-pocket-rim-edges-r2#3` and `every-pocket-floor-and-rim-edges-r2#3`
 /// (`bug:mitred-round-turn`): the cases mitre the two rim rounds at each corner of the pocket,
 /// which takes `r³ (5/3 - π/2)` there. The ball turning about the corner's edge takes the
@@ -143,11 +159,17 @@ const DIFFERS: [(&str, &str); 5] = [
 /// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
 /// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
-const TRUTHS: [(&str, usize, f64, f64); 3] = [
+const TRUTHS: [(&str, usize, f64, f64); 7] = [
     (
         "4143-fillet-notch-rim-on-bspline-ramp",
         3,
         27517.057014499,
+        ACCURACY,
+    ),
+    (
+        "22151-fillet-wing-cusps-tangent-chain-r2",
+        5,
+        121980.822988,
         ACCURACY,
     ),
     ("every-pocket-rim-edges-r2", 3, 20911.749780915474, ACCURACY),
@@ -155,6 +177,24 @@ const TRUTHS: [(&str, usize, f64, f64); 3] = [
         "every-pocket-floor-and-rim-edges-r2",
         3,
         20994.522664680597,
+        ACCURACY,
+    ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-solver-residues",
+        5,
+        9584.0539953,
+        ACCURACY,
+    ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues",
+        5,
+        9484.8707744,
+        ACCURACY,
+    ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues",
+        5,
+        9368.9535799,
         ACCURACY,
     ),
 ];
@@ -752,6 +792,7 @@ fn landed(e: &InsertError) -> Land {
 
 fn scx_run(c: &Call) -> Land {
     let land = scx_built(c, |body, work, asks, cx| {
+        boundaries::look(&body);
         let contract = scx_check::contract(&body, cx, scx_check::Contacts::Refused)
             .map(|_| ())
             .map_err(|e| format!("{e:?}"))
@@ -1104,6 +1145,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
                         let Some(c) = cs.get(i) else { break };
                         let key = format!("{}#{}", c.case, c.index);
                         live(&format!("start {key}"));
+                        boundaries::enter("fillets", &key);
                         let scx = match HANGS.iter().find(|(k, _)| *k == key) {
                             Some((_, why)) => Land::Failed((*why).to_owned()),
                             None => guarded(|| scx_run(c)),
@@ -1483,6 +1525,7 @@ fn fillets_corpus_progress() {
         .join("fillets_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("fillets: {} calls; scx {by:?}; pin {pin_by:?}", rows.len());
+    fails.extend(boundaries::settle("fillets"));
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(COUNT_FILE, &count).unwrap();
         assert!(fails.is_empty(), "{}", fails.join("\n"));

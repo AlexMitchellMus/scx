@@ -224,7 +224,8 @@ fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
 /// least chord speed across the box in each direction, the same `scale` in both. A direction
 /// that repeats is grown to one period at most.
-fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
+#[must_use]
+pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
     let (u, v) = (fb.x_interval(), fb.y_interval());
     let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
     // The least chord speed across the box in one direction, at the other's ends and middle.

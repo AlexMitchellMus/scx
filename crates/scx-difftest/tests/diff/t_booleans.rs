@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
-use super::sampled;
+use super::{boundaries, sampled};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -811,6 +811,7 @@ fn scx_run(c: &Call) -> Land {
     };
     match r {
         Ok(d) => {
+            boundaries::look(&d.body);
             let empty = d.body.faces().next().is_none();
             Land::Built(Shape {
                 empty,
@@ -1051,6 +1052,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(c) = cs.get(i) else { break };
+                        boundaries::enter("booleans", &c.key);
                         let scx = match HANGS.iter().find(|(k, _)| *k == c.key) {
                             Some((_, why)) => Land::Failed((*why).to_owned()),
                             None => guarded(|| scx_run(c)),
@@ -1132,6 +1134,7 @@ fn booleans_corpus_progress() {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("booleans_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("booleans: {} calls; scx {by:?}", rows.len());
+    fails.extend(boundaries::settle("booleans"));
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(COUNT_FILE, &count).unwrap();
         assert!(fails.is_empty(), "{}", fails.join("\n"));
