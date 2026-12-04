@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Weld beads meeting at a corner (the pin's `corner_beads`, #17916, the welds epic #15132),
+//! Weld beads meeting at a corner (the pin's `corner_beads`, #17916),
 //! ported from the pin's `blend_bead_section.rs` `mod corners`: walls `HIGH` high on a floor,
 //! a bead on each wall's foot. At an inside corner the beads are joined as they are; below
 //! 90 degrees each is first cut at the other's wall. At an outside corner the first bead's
