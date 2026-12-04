@@ -111,15 +111,17 @@ struct State {
 }
 
 impl State {
-    /// The unit tangent here, along `along`'s side; `None` where the surfaces touch.
-    fn tangent(&self, along: Vec3) -> Option<Vec3> {
+    /// The cross product of the two unit normals; `None` where a surface has none.
+    fn turn(&self) -> Option<Vec3> {
         let [a, b] = self.at;
         let (na, nb) = (a.su.cross(a.sv), b.su.cross(b.sv));
         let (la, lb) = (na.length(), nb.length());
-        if !(la > 0.0 && lb > 0.0) {
-            return None;
-        }
-        let d = na.cross(nb) * (1.0 / (la * lb));
+        (la > 0.0 && lb > 0.0).then(|| na.cross(nb) * (1.0 / (la * lb)))
+    }
+
+    /// The unit tangent here, along `along`'s side; `None` where the surfaces touch.
+    fn tangent(&self, along: Vec3) -> Option<Vec3> {
+        let d = self.turn()?;
         let len = d.length();
         // Under a thousandth of a radian between the normals: tangent surfaces.
         if len.is_nan() || len <= 1e-3 {
@@ -449,7 +451,8 @@ const MAX_SPANS: usize = 1024;
 const SECTION_STEPS: usize = 40;
 
 /// The rib of the round `a` and end surface `b` from `ends[0]` to `ends[1]` where one end
-/// is a tangent end (the two surfaces touch there), solved section by section from that
+/// is a tangent end (the two surfaces touch there; the flatter one, where both normals' angles
+/// are under the limit), solved section by section from that
 /// end outward and never marched into it: the pin's `tangent_end_rib` (WR-600, row
 /// `PT11d`). The section parameter `sigma` of `a` is the one its circles run by: a
 /// cylinder's first, a torus's second, and of any other the one across which the ends lie on
@@ -467,7 +470,7 @@ const SECTION_STEPS: usize = 40;
 /// # Errors
 ///
 /// [`Miss::Exhausted`] and [`Miss::Stopped`] as the budget and `stop` say; else
-/// [`Miss::Declined`] where neither or both ends are tangent ends, an end is off either
+/// [`Miss::Declined`] where neither end is a tangent end, an end is off either
 /// surface by more than `reach`, no parameter of `a` is the section's or the ends lie on one
 /// section,
 /// the rib does not reach its other end, or no station count gives it within `tol`.
@@ -499,7 +502,16 @@ pub(crate) fn from_tangent_end(
     let reverse = match (start.tangent(chord), fin.tangent(chord)) {
         (None, Some(_)) => false,
         (Some(_), None) => true,
-        _ => return Err(Miss::Declined),
+        // a rib so short that the surfaces have hardly turned apart at its other end (row
+        // `PF947`): the flatter end is the tangent one, and the stations and the gap say
+        // whether the rib is one
+        (None, None) => {
+            let (Some(a), Some(b)) = (start.turn(), fin.turn()) else {
+                return Err(Miss::Declined);
+            };
+            b.length() < a.length()
+        }
+        (Some(_), Some(_)) => return Err(Miss::Declined),
     };
     let (tan, other, p_tan, p_other) = if reverse {
         (fin, start, p1, p0)
@@ -1314,6 +1326,44 @@ mod tests {
             &Stop::new(),
         );
         assert_eq!(got.err(), Some(Miss::Declined));
+    }
+
+    /// Both ends tangent and no rib between them: along a ruling where the plane touches the
+    /// cylinder, the surfaces do not turn apart anywhere; and where a cylinder across touches
+    /// the first twice, the normals are parallel at both ends and the cut between them is a
+    /// half turn of an ellipse on either side.
+    #[test]
+    fn two_tangent_ends_are_declined() {
+        let a = cylinder(2.0);
+        let touching = plane(Point3::new(2.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let across =
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap());
+        let p = Point3::new;
+        for (b, ends) in [
+            (&touching, [p(2.0, 0.0, 0.0), p(2.0, 0.0, 3.0)]),
+            (&across, [p(2.0, 0.0, 0.0), p(-2.0, 0.0, 0.0)]),
+        ] {
+            let round =
+                Extent2d::from_corners(Point2::new(-4.0, -4.0), Point2::new(4.0, 4.0)).unwrap();
+            let got = from_tangent_end(
+                &a,
+                b,
+                [None, None],
+                &round,
+                ends.map(|q| feet(&a, b, q)),
+                TOL,
+                1e-6,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            );
+            assert_eq!(got.err(), Some(Miss::Declined));
+        }
     }
 
     /// A far end a unit off the cut (the plane across the axis meets the cylinder in one

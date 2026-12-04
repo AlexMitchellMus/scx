@@ -32,6 +32,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
+- [`round-over-a-crease-gets-a-sliver-face`](#round-over-a-crease-gets-a-sliver-face): a round that ends across the crease of two others gets an extra two-edged face, and the body is invalid.
 - [`boss-on-chamfered-corner-dropped`](#boss-on-chamfered-corner-dropped): chamfering a corner that a boss stands on removes the boss without a word.
 - [`pocket-corner-on-chamfer-line-non-manifold`](#pocket-corner-on-chamfer-line-non-manifold): a chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
@@ -88,6 +89,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-pairing-band-misses-walk-end`](#loft-pairing-band-misses-walk-end): a loft finds no way to pair two outlines that can be paired.
 - [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 - [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
+- [`round-refused-just-past-a-crease`](#round-refused-just-past-a-crease): a round is refused at radii from 0.41745 to 0.4175, and built just below and just above.
 
 **Solver, boxes and queries**
 
@@ -302,6 +304,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the exact solid.
 - Evidence: research 80, "BL59 as built".
 - Seen: earlier pin.
+
+### `round-over-a-crease-gets-a-sliver-face`
+
+**A round that ends across the crease of two others gets an extra two-edged face, and the body is invalid.**
+
+- Input: a box 60 x 40 x 20, its top edge at y = 40 rounded by 5, then its top edge at x = 60 by 3, then the upright edge at (60, 40) by r, with r from 0.4257 to 0.427.
+- Truth: 9 faces, 21 edges and 14 vertices. The round ends across the two top rounds, and the crease between them meets it once on its way. What comes off is 0.618223212 at r = 0.426 and 0.621168661 at 0.427, by two independent integrals (one over the plan, one over the height) that agree to 1e-9.
+- solidcore: 10 faces, 23 edges and 15 vertices. The tenth face has two edges, both between the point where the crease crosses the round, (59.99998, 39.57797, 17.01053) at r = 0.426, and the point where it passes y = 40 - r, 0.0098 further on. Its own check fails with one fault, `Loop Orientation: Face Loop has bad orientation`. The volume is right to 1e-9. At r = 0.4256 and below (down to 0.41752) the body is 9, 23, 16 and valid, and from 0.4271 up it is 9, 21, 14 and valid.
+- Cause: not traced. Its end is cut by the global merge, which intersects the round's sheet with the whole body.
+- scx: the truth.
+- Evidence: `crates/scx-blend/tests/bend_ends.rs`, `an_upright_round_runs_on_into_the_top_round`; research 88, "PF947 as built".
+- Seen: current pin.
 
 ### `boss-on-chamfered-corner-dropped`
 
@@ -762,6 +776,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `tangent_end_rib` reads the rib's two ends on the post's cylinder one at a time. The end on the seam is read as u = 0 and the other, just short of the seam, as u = 58.18 of 62.83. The first guesses along the rib are then spread over the whole way round, and no station solves (`RibStationNotSolved`). In the mirror image the other end is at u = 4.65, so u = 0 is the right side. The correction was tried in a copy of the code only: with the seam's end read as 62.83 there, both blends build at the truth.
 - scx: the truth for both.
 - Evidence: `crates/scx-blend/tests/bend_ends.rs`, `a_slots_rim_runs_out_wherever_the_posts_seam_is`; research 88, "PF936 as built".
+- Seen: current pin.
+
+### `round-refused-just-past-a-crease`
+
+**A round is refused at radii from 0.41745 to 0.4175, and built just below and just above.**
+
+- Input: the box of `bug:round-over-a-crease-gets-a-sliver-face`, its upright edge rounded by r from 0.41745 to 0.4175. The round's edge on the wall x = 60 reaches the second top round at r = 5 - sqrt(21) = 0.4174243.
+- Truth: the same solid as just above the band. 0.593474906 comes off at r = 0.4175, by the same two integrals.
+- solidcore: refused at 0.41745, 0.41747 and 0.4175, "Fillet Solver Error: Unable to Process Rollover". 0.41744 (9 faces, 20 edges, 13 vertices) and 0.41751 (9, 22, 15) are built, and are valid.
+- Cause: `find_rollover_side_edge` finds no side edge at the start of the interval in which the rail rolls over (`RolloverIntervalNotAtEdge`, index 0). Here the rail's end is 2.6e-5 to 7.6e-5 past the vertex. Why that is too near was not traced.
+- scx: builds 0.41746 to 0.4175 at the truth, to 2.7e-7. It refuses 0.41743, which solidcore builds, to 0.41745.
+- Evidence: `crates/scx-blend/tests/bend_ends.rs`, `an_upright_round_runs_on_into_the_top_round`; research 88, "PF947 as built".
 - Seen: current pin.
 
 ## Solver, boxes and queries
