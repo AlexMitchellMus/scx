@@ -119,6 +119,12 @@
 //!   bound to the intersection, the branch is cut at the pole ([`NodeKind::Pole`]), each side
 //!   keeping its own `u` at the pole's `v`. A seam crossing with so large a step and no pole
 //!   near is refused.
+//! - **Net pole.** A side of the net that is one point `P` on the field side is a row of zeros
+//!   of `g` in uv and no curve in space. Where a curve runs to `P` in some piece, every piece
+//!   at that side is traced by `g` over the distance from the side ([`off_pole`]): the curve
+//!   is the quotient's zero set and ends on the rim at the pole. Where none does, `P` is a
+//!   touch, and `g` is read as it is so that the touch is not lost. The quotient is at least `|g|`, the side's uv
+//!   length being 1, so what it proves within a margin `g` is too.
 //!
 //! Every other square within the coincidence that is not a graph (the surfaces run tangent
 //! within it, or touch to a higher order) is [`SsiError::Unresolved`].
@@ -143,7 +149,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
 use super::flat::FlatEdges;
@@ -158,7 +164,7 @@ use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
     StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
-    range, rim, root, strict_sign,
+    off_pole, range, rim, root, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -2563,7 +2569,36 @@ pub(crate) fn trace(
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
+    // The net's sides that are one point, in the order of a cell's edges (module docs,
+    // "Net pole").
+    let poles = [
+        Boundary::UMin,
+        Boundary::UMax,
+        Boundary::VMin,
+        Boundary::VMax,
+    ]
+    .map(|side| ns.collapsed_side(side));
+    let ns_box = match ns {
+        Surface::Nurbs(n) => n.domain(),
+        _ => *ne,
+    };
     let uvs: Vec<Extent2d> = pieces.iter().map(|(uv, _)| *uv).collect();
+    let at_poles = |uv: &Extent2d| {
+        let on = rim(uv, &ns_box);
+        (0..4).filter(move |&k| poles.get(k) == Some(&true) && on.get(k) == Some(&true))
+    };
+    // Whether a curve runs to the pole at side `k` over some piece: the pole is then on a
+    // traced curve, and the pieces beside that curve need not report it.
+    let mut met = [None; 4];
+    let mut run_to = |k: usize| {
+        let find = || {
+            uvs.iter()
+                .filter(|uv| at_poles(uv).any(|on| on == k))
+                .filter_map(|uv| off_pole(&form.field(&Net::of(ns, uv)?)?, k))
+                .any(|(_, runs)| runs)
+        };
+        met.get_mut(k).is_some_and(|m| *m.get_or_insert_with(find))
+    };
     let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
@@ -2573,6 +2608,12 @@ pub(crate) fn trace(
             None => form.field(&net).ok_or_else(refuse)?,
         };
         let g = flat.settle(id, g);
+        let g = at_poles(&uv)
+            .find_map(|k| {
+                let (h, runs) = off_pole(&g, k)?;
+                (runs || run_to(k)).then_some(h)
+            })
+            .unwrap_or(g);
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
         let piece = FieldRules {

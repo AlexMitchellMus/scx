@@ -13831,7 +13831,7 @@ User instructions of the shell alone, one pinned core, least of 3 or more, relea
 | PF770 | #24797 | The chamfer of the hole's rim builds at both places, to the pin's volumes ("PF770 as built"). The shell is still refused at both, where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
 | PF771 | #25032 | A dome split by a plane down to its base is refused in three of the four shells tried at each seam (and is 124π in the fourth), and so is a dome in two true half spheres. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
 | PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines), which is not what is missing here. Three things are: the two branches' march needs its own seeds at the node (written, unmerged), their certificate needs to allow for the gap between them (written, unmerged), and the smooth seam between two walls that continue each other was refused past it. The last waited for PF742, which is built now; whether its seam answers this one is not measured yet |
-| PF773 | #24407 | The normal of a NURBS patch at a side that closes to a pole. Shared by the ball's octant, the cylinder's NURBS dome and the tight corners. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` and `scx-offset` `surface.rs` |
+| PF773 | #24407 | The ball's octant and the cylinder's NURBS dome are offset and shelled ("PF773 as built"). A tight corner's net has a pole and is no revolution, and is still refused. It needs a normal at the pole in the general offset's fit and certificate. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` |
 | PF774 | #25120 | The cavity's cut leaves a cylinder and a torus unresolved (size 5.3e-6) near the notch's corner. The pin puts the torus's chart elsewhere first (`torus_chart_in_use`) |
 
 None of the refusals is a wrong answer.
@@ -14668,7 +14668,7 @@ The touched crates' test binaries, one round each, so differences under about 0.
 | `scx-offset`, unit tests | 2.55G | 2.55G | 1.000 |
 | `scx-offset`, `all` | 4888G | 4888G | 1.000 |
 
-The 163G more in `scx-boolean`'s `all` is in `algebra::absorption` (846G to 1011G). Two of its cases were refused on main (`nurbs`) and now build and hold the law: 193 asserted and 18 unsupported before, 195 and 16 after, none failed.
+The 163G more in `scx-boolean`'s `all` is in `algebra::absorption` (846G to 1011G). Two of its cases were refused on main (`nurbs`) and now build and hold the law: 193 asserted and 18 unsupported before, 195 and 16 after, none failed. They are the torus with the turned box (`torus/turned`), in the union law and in the intersection law.
 
 **Tests.**
 
@@ -14684,7 +14684,6 @@ The 163G more in `scx-boolean`'s `all` is in `algebra::absorption` (846G to 1011
 | 45 | 133827.269335582 | 119975.711424516 |
 
 Sampled: none added. Solidcore bugs: none.
-
 
 ## PF524 as built (12-04): a pcurve's gap from its edge by composition
 
@@ -15699,6 +15698,44 @@ Lofts without joins cost what they did ("PF949 as built"): two rectangles 478,34
 
 **Sampled.** No site.
 
+## PF773 as built (12-04): a NURBS face with a pole is offset
+
+**The fault.** A side of a net that closes to one point has no normal there: the two derivatives are parallel or zero, and what rounding leaves of them is noise. A ball's octant, or a dome in halves, written as NURBS, was refused when shelled. solidcore's #24407 divides the factor out of the Bernstein forms. scx takes the same factor out at each place that reads the side.
+
+**The offset** (`scx-offset`). A net over its pole is asked as a revolution first (`revolved`): its meridian is offset, and the meridian has a normal at the pole. The meridian's fit is held to the resolution's approximation. An arc edge through the axis is scaled about its own centre (`sheets.rs`). `smooth::moved_edges` also gives the join an edge whose other face holds it moved, as a flat through the ball's centre does, so that edge is not traced through the pole. A net is not grown past its pole (`scx-surface`, `extend.rs`), where it would turn over itself.
+
+**The replacement** (`scx-local`, `replace.rs`). A vertex at a net's pole is placed at the new net's pole (`net_pole`), as it was for a sphere or cone, and so is one that several faces have their pole at.
+
+**The section** (`scx-ssi`, `general/field.rs`, `zeros.rs`). Where a net's collapsed side lies on the field side's surface, the field is zero along it. Where a curve runs to the pole, every piece at that side is traced by the field over the distance from the side (`off_pole`). Where none does, the pole is a touch, and the field is read as it was, so that the touch is not lost.
+
+**The crossings of a line** (`scx-surface`, `nurbs_hits.rs`). A curve through the pole across the sheet is proved by the sheet's polar normal, `S_uv x S_v`, over intervals. One that touches the sheet there stays undecided.
+
+**Volumes.** Each body is checked in full.
+
+| Case | Closed form | scx | solidcore | scx's faces, edges, vertices | solidcore's |
+|---|---|---|---|---|---|
+| octant, 1 inward | 271 pi / 6 | 141.89526824970375 | 141.89526818713918 | 5, 11, 6 | 5, 9, 6 |
+| octant, 1 outward | 331 pi / 6 | 173.31119460880763 | 173.31119472303672 | 5, 11, 6 | 5, 9, 6 |
+| dome, 1 inward | 1112 pi / 3 | 1164.4836771808793 | 1164.4836769306169 | 7, 14, 8 | 5, 8, 6 |
+| dome, 1 outward | 1292 pi / 3 | 1352.9792356890837 | 1352.979236146004 | 7, 14, 8 | 5, 8, 6 |
+
+scx is off the closed form by 7e-10 of it at most, from the fitted meridian. solidcore's answers are the closed forms to rounding. scx counts a pole's collapsed edges, and its dome is two halves where solidcore's is one face.
+
+**Corpus rows** (PF770's tip against the branch on it). None moves in fillets, booleans, blend_replay or offset_replay, in outcome, work, volume or area, and no count file changes.
+
+**Cost.** The octant is 2.4 and 0.9 times solidcore's, and the dome 41 and 38 times (docs/13). 87% of the dome's is the search for crossings between the two new halves.
+
+The corpora (fillets, blend_replay and booleans, 980 cases), PF770's tip against the branch on it: 9387.9G before and 9388.7G after, a ratio of 1.000. No case is over 1.2, and no refused case is over by 2%. Both bodies were refused before, so solidcore's op is the only one to compare theirs with.
+
+**Tests.**
+
+- `pf87_shells.rs`: the octant, and the dome inward and outward, at the closed forms and with the full check. These are solidcore's tests for #24407 of the same two bodies.
+- `general/tests/field.rs`: a plane through a net's pole, at 16 leans and turns, is traced as the whole circle.
+- `nurbs_hits.rs`: a line through a pole crosses there once, one beside it is met where it meets the sphere, and one that touches it is no crossing.
+
+**Open.** solidcore's tests of tight corners (`tight_corner_face_offsets_in_both_directions`, `tight_corner_filleted_parts_shell_in_both_directions`) are not ported. A tight corner's net has a pole and is no revolution, so it needs a normal at the pole in the general offset's fit and certificate. Row PF773 stays open for them.
+
+Sampled: none added. Solidcore bugs: none.
 ## PF836 as built (2026-12-04)
 
 The two equal-slope basins of PF835's group B: a blend wider than the 1 mm rim around the whole loop.

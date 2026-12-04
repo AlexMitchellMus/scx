@@ -1772,3 +1772,63 @@ fn a_cut_at_the_rims_corners_ends_on_both_surfaces() {
     cut_on_the_crest(45.0, 20.0, [30.0, 70.0]);
     cut_on_the_crest(45.0, 20.0, [30.0, 100.0]);
 }
+
+// --- a net's pole --------------------------------------------------------------------------
+
+/// The circle a plane through the north pole of a NURBS sphere of radius 3 cuts, traced: the
+/// plane's normal leans `lean` out of the equator's plane, toward `turn` radians from the seam.
+/// On part of the net's pole side the curve runs to the pole and on the rest it does not.
+fn through_the_pole(turn: f64, lean: f64) -> Case {
+    let (sn, cs) = fmath::sin_cos(turn);
+    let (up, flat) = fmath::sin_cos(lean);
+    let n = Vec3::new(flat * cs, flat * sn, up);
+    let pole = Point3::new(0.0, 0.0, 3.0);
+    let sphere = Surface::Sphere(
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let side = Vec3::new(-sn, cs, 0.0);
+    let plane = Surface::Plane(Plane::new(Frame::new(pole, n, side).unwrap()));
+    let (c, across) = (Point3::ORIGIN + n * (3.0 * up), n.cross(side));
+    let r = 3.0 * flat;
+    Case {
+        name: "a plane through the pole",
+        pair: [
+            nurbs(&sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            (plane, rect(-7.0, -7.0, 7.0, 7.0)),
+        ],
+        surfs: [
+            Surf::Sphere {
+                centre: [0.0; 3],
+                radius: 3.0,
+            },
+            Surf::Plane {
+                point: [pole.x, pole.y, pole.z],
+                normal: [n.x, n.y, n.z],
+            },
+        ],
+        samples: (0..400)
+            .map(|i| {
+                let (s, k) = fmath::sin_cos(TAU * f64::from(i) / 400.0);
+                c + side * (r * k) + across * (r * s)
+            })
+            .collect(),
+    }
+}
+
+/// A plane through a net's pole: the whole circle is traced, and it passes through the pole.
+#[test]
+fn a_curve_through_a_nets_pole_is_traced_to_it() {
+    for turn in [0.3, 1.0, 2.5, 4.0] {
+        for lean in [0.0, 0.2, -0.7, 1.2] {
+            let case = through_the_pole(turn, lean);
+            let t = trace(&case.pair, &mut Budget::unlimited())
+                .unwrap_or_else(|e| panic!("{turn} {lean}: {e:?}"));
+            holds(&case, &t);
+        }
+    }
+}
