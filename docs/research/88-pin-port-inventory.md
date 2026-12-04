@@ -23792,6 +23792,22 @@ This slice ports the pin's zero-speed stretch certificate (`PF550`, the zero-spe
 
 New: `bad_stretch_asks_are_refused`. No tests were removed.
 
+## surface port slice 12 as built (12-05)
+
+**Poles a little past a spline's range.** `Surface::collapse` (`scx_surface::pole`) is the pin's `SurfaceEval::pole_within` and `collapse`. On a NURBS surface it now asks `NurbsSurface::collapse_near` (slice 8), not `collapse`. A point a little past the knot range, such as a pcurve's end fitted past its patch, is asked at the range's nearest point with the reach less the certified shift. A point past it by more than the reach allows is refused by name (`CollapseCause::OffRange`), never answered. On the range, the answer is `collapse`'s, with a periodic direction wrapped first. The pin's `pole_if_certified` is a dispatcher: its spline arm is `NurbsSurface::collapse_near_certified`. scx's pcurve writer takes poles as collapsed edges and asks neither.
+
+**A curve in a volume, graded.** `CurveInVolume::joins` is the pin's `CrvInVolume::calculate_continuities` / `continuities_at`. Each interior break of `breaks` is graded by `closure::join` of the image's jets from below and from above, at `JOIN_ANGLE_DEG` (the pin's `evaluate_continuity` with `CONTINUITY_ANGLE`). The ends, and a break whose sides are apart, are `None`, the pin's discontinuous. `breaks` stays the knots' own reading, so a lattice knot the map is smooth across reads `C1` there and the top grade here. The G3/C3 grades (`third_join`) are not asked, as `knot_joins` does not ask them.
+
+**Rows judged.**
+- `surface::extend::widened` (Natural on an analytic by a distance) is replaced by `scx_local::extend::extend_sheet`. An analytic face stores no uv box, so scx-local grows it by its closed-form curves at a geodesic distance; no widened STEP domain is made.
+- `BSplineVolume::calculate_continuities_simple` is ported as `joins`. Its geometric path always fails at the pin: it samples `knots2[ii]` for `knots2[jj]`, and the pin's own test `geometric_path_fails_after_setting_params` holds that. Nothing asks for that path, so no logic is left to port.
+- `SurfaceEval::collapse` and `pole_within` had the target `Surface::point`; they are corrected to `Surface::collapse`.
+
+**Rows.** 8: 5 ported (`pole_within`, `collapse`, and `continuities_at`, `calculate_continuities` and `calculate_continuities_ref` of `CrvInVolume`), 2 replaced (`widened`, `pole_if_certified`), and `calculate_continuities_simple` ported.
+
+**Tests.** No tests were removed. Added:
+- `a_nurbs_sphere_is_asked_a_little_past_its_range` (`pole/tests.rs`): the pole found just past both ends of the v range, and a point far past refused as `OffRange`;
+- `the_joins_are_graded_from_the_image_on_both_sides` (`volume_map/carried/tests.rs`): a line across the identity lattice's C1 knot joins at the top grade, and a quadratic's corner at its double knot at G0.
 ## boolean port slice 5 as built (12-04): the rim step reads the sides at the pair's coincidence (PF1035-A)
 
 **Case.** Two weld beads' feet on a tube tee: the main tube's wall (radius 20 about z) and the branch's (radius 10 about x), each over the window the Boolean reads. At the beads' recorded accuracy 0.01 the sampled intersection refused `Unresolved`. Inside both windows the curve is a short piece, about 0.55 long, from the branch window's u-min side to `(sqrt 300, 10, 0)`, where it is tangent to the branch window's v-min side. That whole piece is within 0.01 of the side. The field stalled `AlongRim` there, and the rim step's march from the u-min start stalled at the v-min side, short of any seed.
