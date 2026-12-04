@@ -21772,6 +21772,62 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
 
+## nurbs port slice 6 as built
+
+Tangent strength (#24168) and the fold check (#24168 review) of a held loft or network (pin
+`network.rs` `Condition::strength`, `Placement`, `at_strength_one`, `check_folds` and its
+helpers; `geom::spline_space::Monotone::with_end_factors`).
+
+- `AcrossFace::strength`, from `MIN_STRENGTH` 0.1 to `MAX_STRENGTH` 3 (the pin's), refused
+  outside as `PatchRefusal::StrengthOutOfRange { curve, strength }` before anything is built.
+  The bridge carries it on `BoundaryCurve::strength`. A strength other than 1 on a curve not
+  held is `BridgeError::StrengthUnheld` (the pin's "applies only to a curve with G1 or G2").
+- The natural tangent across a held curve is scaled by the strength (`Held::natural`).
+- `patch::monotone::Monotone` is the placement map as a type, replacing the gordon fn
+  `monotone`. `with_end_factors` scales the end slopes through two points, and runs the end
+  interval on the quartic `tau(s) = s + (sigma - 1) s (1 - s)^3` through more. The strands of
+  one family end at the other family's held curves, so they take those curves' strengths as
+  end factors.
+- A network with any strength other than 1 is always refitted: the placement moves the cross
+  curves off their own parameters, so the exact path does not apply.
+- A refitted strand now holds its end derivatives exactly at every end on a held curve
+  (`End::Tangent`, or `End::Curvature` where that held curve is G2), at any strength,
+  and at a degree that can hold them; a strand placed at a strength is fitted at degree 3 or
+  more, the placement's own degree. Before, a fit through points only came near the
+  derivatives, and in the both-ways test at strength 0.5 the S-curve's end leaned 0.019 rad off
+  the face, past `TANGENT_TOL` (0.0175), which refused it as `CrossNotTangent`. Held networks
+  that took the refit path at strength 1 change by that much at their held ends.
+- The G2 check at a crossing reads the cross curve on its strength-1 placement (`Place`, the
+  pin's `ders_at_one`), so what it accepts does not depend on the strength.
+- The fold check (`patch::folds::check_folds`) runs after the build when a strength is above
+  1, on both the loft and the network path. It works per Bezier patch: `q = |N|^2 - (tol
+  h_t)^2 |S_s|^2` in Bernstein form with bounds (`scx_algo::bernstein::Bounded`), plus the
+  cheaper `regular_along` and the turn-over test `folds_across`; undecided cells are quartered
+  up to `FOLD_LEVELS` 6. If the surface is not shown regular, the strength-1 surface is built,
+  both are put in one space (`CompatibleSurfaces`, insertions bounded), and a cell counts only
+  where strength 1 is regular. Outcomes: `StrengthFolds` or `StrengthNotProved` with the
+  largest strength that fits (bisection, 24 steps). The work is fixed at one cell per patch
+  plus `FOLD_EXTRA_CELLS` (2^16), and the stop is polled at each cell. A rational patch is read
+  by its homogeneous forms.
+- `tol` is the tolerance the held field was fitted to (`fit_across`), now returned from the
+  network's `held_parts` and the loft's `held_skin`.
+- Tests:
+  - scx-make `monotone` (pin ports): `monotone_end_factors_scale_the_end_slopes_and_keep_it_increasing`,
+    `monotone_end_factors_keep_the_inner_nodes_as_smooth_as_strength_one`; the old gordon test
+    `the_monotone_map_goes_through_its_points_and_rises` moved there.
+  - scx-make `folds` (pin ports on the check alone, a closed-form loft):
+    `a_strength_that_would_fold_a_loft_is_refused`, `the_fold_check_is_bounded_and_cancellable`.
+  - scx-surfacing `bridge` (pin ports on flat sheets; those that build near a fold skip the sampled import
+    check, which calls the nearly singular line a fold): `strengths_out_of_range_are_refused`,
+    `a_weaker_tangent_rises_less_above_a_neighbour_beside_a_wall`,
+    `tangent_strength_scales_the_cross_derivative_one_way` (with
+    `strength_one_is_the_construction_without_it`), `tangent_strength_both_ways_leaves_both_faces_tangent`,
+    `a_strength_that_would_fold_a_loft_is_refused`, `both_ends_and_three_curves_fold_at_three`,
+    `a_fold_past_the_first_neighbour_is_refused`, `a_strength_on_the_far_curve`,
+    `crossing_curves_carry_the_section_past_the_operator`.
+  - Pin tests not ported yet are listed in coord/test-gaps.md (single-curve strength, which is
+    below scx's two-curve least; crossing curves moved onto their crossings; G2 with a strength;
+    strength at known corners; a section that overhangs its neighbour).
 ## surface port slice 6 as built (12-04)
 
 The pin's `surface/extend.rs` constructions (`Local`), which are Tangent, Curvature and Ruled past one side, are now ported into `scx_nurbs_surface::extend_exact`. This reverses 78 LO1 under parity first (ruled 12-04). The distance solve stays with local-make's `scx_surface::extend_by_distance`.
