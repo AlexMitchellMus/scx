@@ -252,8 +252,10 @@ impl<const D: usize> NurbsSurface<D> {
     /// this surface's end, the two boundary lines across averaged into one, and the joint
     /// knot then removed as often as `tolerance` allows (the pin's `srf_tool::join`). The two
     /// must share their knot vector across `axis` (the pin asks for equal net sizes and
-    /// degrees there and takes the first surface's knots); a rational and a polynomial
-    /// surface join as rational, and the lower degree along `axis` is raised. The result's
+    /// degrees there and takes the first surface's knots, which moves the second surface
+    /// off itself where they differ, `bug:surface-join-ignores-second-knots-across`); a
+    /// rational and a polynomial surface join as rational, and the lower degree along `axis`
+    /// is raised. The result's
     /// `bound` is how far it is from the two pieces: the move the averaging makes to each
     /// boundary line, certified, plus what the removal moved; the removal takes only what
     /// `tolerance` leaves past the averaging (the pin gives the removal the whole tolerance

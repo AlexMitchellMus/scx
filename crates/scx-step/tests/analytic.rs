@@ -474,6 +474,64 @@ fn a_cube_in_each_style_is_six_faces_twelve_edges_eight_vertices() {
     }
 }
 
+/// A cube whose top face lies on an `OFFSET_SURFACE` of a flat bicubic B-spline sheet 2 below
+/// it, its normal up (the pin's #25462, issue #15527: such a face was left out and the part
+/// came in open): the face is built on the offset's certified net, noted as a recognition
+/// within the file's uncertainty, and the cube closes with its volume.
+#[test]
+fn a_face_on_an_offset_of_a_spline_is_built() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let top = faces[5];
+    // The sheet over x in [-5, 15], y in [-5, 25] at z = 28: rows along x, so S_u x S_v is +z.
+    let rows: Vec<String> = (0..4)
+        .map(|i| {
+            let ids: Vec<u64> = (0..4)
+                .map(|j| w.pt([-5.0 + 20.0 * i as f64 / 3.0, -5.0 + 10.0 * j as f64, 28.0]))
+                .collect();
+            format!("({})", list(&ids))
+        })
+        .collect();
+    let sheet = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',3,3,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4,4),(4,4),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    let off = w.add(format!("OFFSET_SURFACE('',#{sheet},2.,.F.)"));
+    let line =
+        w.s.lines()
+            .find(|l| l.starts_with(&format!("#{top}=")))
+            .unwrap()
+            .to_string();
+    let (head, plane) = line.trim_end_matches(",.T.);").rsplit_once(',').unwrap();
+    assert!(plane.starts_with('#'), "{line}");
+    w.s = w.s.replace(&line, &format!("{head},#{off},.T.);"));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8]);
+    assert_eq!(s.findings.class, Class::Solid);
+    let on_net = s
+        .body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .count();
+    assert_eq!(on_net, 1);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::Recognized { face, deviation } if *face == top && *deviation <= 1e-7)),
+        "{:?}",
+        s.notes
+    );
+    near(vol(&s), 6000.0);
+}
+
 /// The pin turned these without saying which entity; the build keeps the loops and the
 /// vertices and names each entity it turned.
 #[test]

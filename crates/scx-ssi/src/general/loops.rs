@@ -268,6 +268,19 @@ impl Seed {
         (meets(&self.enclosure[0], &o.enclosure[0]) && meets(&self.enclosure[1], &o.enclosure[1]))
             || within_tol(self.point, o.point, tol)
     }
+
+    /// A point found on the side of a patch by other means than the survey's solve (row
+    /// PF693, the pin's boundary start points), as a seed: its enclosures are the point's
+    /// parameters alone.
+    pub(super) fn found(point: Point3, uv: [Point2; 2], site: Site) -> Self {
+        let at = |p: Point2| [Ivl::from(p.x), Ivl::from(p.y)];
+        Self {
+            point,
+            uv,
+            site,
+            enclosure: uv.map(at),
+        }
+    }
 }
 
 /// Where a seed was found.
