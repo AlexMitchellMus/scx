@@ -23590,6 +23590,52 @@ No tests were removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## io port slice 13 as built (PF1038)
+
+The pin record of `fillet1019` (record-small slice 4) did not build in scx: face 1's given trim
+of edge 4 stands 2.2240e-4 to 2.2247e-4 mm off the edge's curve, and the edge's reach is half
+its record tolerance, 2.2107e-4 mm (the pin's `zone_tolerance` too). The pin reads the trim as
+given and never measures it against its edge (its validity doc section 5.2: "the pcurve does not
+enter the edge/face gap"). What it holds the edge to is its tube, every point of the curve
+within the edge's tolerance plus the face's of the face (Edge test 13); `solidcore-convert`'s
+`own_tolerances` gives a record face the least of its edges' and the body's zone, at most the
+body's.
+
+`scx_brep::pcurve::given_bound` now holds a given trim with no bound to that tube: the edge's
+reach plus the zone (the face's). A trim inside it records its certified gap as its use's
+bound, as before; one past it is still refused, `PastReach`. Only given trims change: an exact
+form or a fitted trim keeps the edge's reach.
+
+Truth: the four `fillet1019` defeature replay cases now run. `the_three_rounds_of_fillet1019_as_one_feature_leave_the_frustum`
+matches its truth (the frustum's volume). The other three reach the defeature and are refused
+there (`Delete:NeighbourCount` twice, `Delete:MeetsOtherFaces` once), which is defeature work, not
+the reader's.
+On main's current delete the top fillet's case refuses with `Delete:MeetsOtherFaces`. When
+this slice was first measured on the record-small branch, it refused with `Delete:Surface`.
+That case had never run on main before (the record did not build), so its count line is new
+here. The change comes from main's defeature code, not from this slice, and both answers are
+refusals where the pin builds the body.
+
+Tests changed (`scx-brep` `tests/pcurve.rs`):
+- `a_given_pcurve_with_no_bound_records_its_distance`: adds a trim 1.5 zones off, past the
+  edge's reach and inside its tube, which is taken with its certified gap. The trim 3 zones off
+  is still refused.
+- `a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach`: the edge's reach that just takes,
+  and just refuses, the net's gap is now that gap less the zone. The net's bound still stretches
+  nothing.
+Removed: none. Count file: `defeature_replay_count.txt`, the four cases above.
+
+Mapping: pin `solidcore_convert::brep::own_tolerances` (a face's zone) and the validity tube
+(section 5.2) -> `scx_brep::pcurve::given_bound` (replaced: the tube read as a reach for a trim
+that has no bound).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Cost.** No new search: the tube is only the threshold the existing gap search is held to, and
+a gap between the edge's reach and the tube may run the existing fine search once more. Over
+2044 of the scx-brep, scx-import-sc, scx-step, scx-boolean, scx-make and scx-difftest tests
+(the run was stopped short), a given trim with no bound was held to its tube 32390 times: 6 were
+taken past the edge's own reach, and 4 were refused as before.
 ## surface port slice 11 as built (12-05)
 
 This slice ports the pin's zero-speed stretch certificate (`PF550`, the zero-speed half of #23062) and maps the pin's cell index onto the patch tree.
