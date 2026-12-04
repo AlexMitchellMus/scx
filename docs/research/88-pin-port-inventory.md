@@ -14249,6 +14249,48 @@ Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`
 
 **Sampled.** None new, two fewer. Solidcore bugs: none.
 
+
+## PF123 slice 1 as built: lofted sheets and open sections (2026-12-04)
+
+The loft line of docs/14 is PF123, in five slices: lofted sheets and open sections (this one), runs of one drawn curve, connectors, end angles and strengths, and what the handles read.
+
+**What is new** (`scx-make`, `loft/sheet.rs`):
+
+- `loft_sheet(sections, degree)`: the sheet through sections given curve by curve, open or closed, of degree 1 to 3 across them. Every section has as many curves. It is a port of the pin's `loft_sheet`.
+- `loft_open(sections)`: the sheet through open sections in planes that need not have as many segments or run the same way. The longest piece is halved, and a section that runs against the one before is turned. It is a port of `match_open_loft_sections` without connectors.
+- Each face names the curves it comes from (`SheetFace::sources`): section and curve, where the pin counts them in one list.
+
+**One loft.** The sheet is skinned and written by the solid loft's code. The grid of seams, joints and corners that the solid's walls were written with is now `loft/grid.rs`, and `loft/build.rs` uses it too. Solid lofts are the same to the bit.
+
+**Where the sheet differs from the pin's, on purpose:**
+
+- Three or more closed sections on parallel planes, in order, are skinned at their heights, as scx's solid loft does, and not at their chord lengths. So the sheet's walls are the solid's, and their areas differ from the pin's sheet by as much as 12% where a section is far off to the side. The test `a_closed_sheet_is_the_solid_loft_s_walls` holds them to the solid's area less its ends.
+- A flat wall is a plane with its own edges. The pin does this too. A wall closed across the sections, or a round wall of one column, is left a spline.
+- A circle lofted to a point gives a cone (65π for radius 5 and height 12). The pin refuses it.
+- A sheet that would cross itself is refused, and the pin builds it (`bug:loft-sheet-crosses-itself`). So are sections that meet at an inner point, which the pin splits there and builds (PF946, open). No pin test does that.
+- A crease is looked for along the whole joint (`bug:crease-read-at-three-parameters`).
+- A free-form piece of an open section is halved by length; the pin halves it at its middle parameter.
+- The pin's `refined_across_sections` is not ported. No case needed it.
+
+**`NurbsSurface::cuts`** now also cuts where a line runs on into the arc tangent to it, as the pin does: the surface is smooth there but is two shapes. That part is read at samples (`Owed::SurfaceClosure`). It only adds cuts at joints that are already there.
+
+**Against the pin.** Counts, traces and areas (1e-9) of the sheets in the tests are the pin's, except for those above. Making one takes 0.02 to 0.33 ms, against the pin's 0.3 to 165 ms. Rings with bent or twisted walls are checked without the search for crossing faces: the full check of bent or twisted neighbouring walls takes over a minute or leaves them undecided, for solid lofts too (docs/13).
+
+**Pin tests that take a lofted sheet as input.** Only three outside the loft's own do, all in the offset tests, and scx already had all three with the sheet made by hand. They now go through `loft_sheet`:
+
+| Pin test | Here |
+|---|---|
+| `a_box_cut_across_the_seam_of_a_thickened_closed_loft_passes_the_full_check` | `pin_move_pm1_3a.rs`, `cuts_across_the_seams_of_a_thickened_closed_loft_are_sound` |
+| `splits_across_the_seam_of_a_thickened_closed_loft_pass_the_full_check` | the same test |
+| `a_closed_loft_cut_along_its_sections_joints_thickens_as_the_uncut_one` | `thicken_spline.rs`, `a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one` |
+
+No blend or sheet-edit test uses one.
+
+**Tests.** `scx-make/tests/loft_sheet.rs`: the pin's four `a_loft_sheet_*` tests with areas, and the closed forms, refusals and open sections that the pin has no test for. `scx-nurbs-surface/tests/closure.rs`: the cut between a line and its arc.
+
+**Not part of the lofts.** `curve_sweep`'s old behaviour and `region_reach_lower` (#25657) were filed under PF123 only because they came in the same pin move. They are PF921 now.
+
+
 ## PF900 as built (2026-12-04)
 
 Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `round-slot-back-wall-across-a-rounded-groove-r0-9#25` goes from refused to built. No other row of the fillets and blend_replay corpora changes.
