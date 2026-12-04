@@ -376,7 +376,12 @@ impl Work<'_> {
                     Contact::Tangent => self.settled(&rim, t, uv),
                 }
                 .and_then(|(t, uv)| {
-                    let uv = self.on_patch(&rim, t, uv)?;
+                    let inside = other.e.contains_point(uv, EFF_ZERO);
+                    let uv = if inside {
+                        uv
+                    } else {
+                        self.foot(other, rim.curve.point(t))?.0
+                    };
                     self.point(&rim, t, uv, contact);
                     Ok(())
                 }),
@@ -397,17 +402,25 @@ impl Work<'_> {
         let f =
             on.s.invert(p, None, Some(&on.e), self.budget, self.stop)?
                 .into_foot();
-        Ok((f.at, f.distance))
-    }
-
-    /// `uv`, where the side at `t` meets the other patch; the nearest point of the patch where
-    /// `uv` is past its end, within the tolerance: past the end of a part of a closed net that
-    /// starts at its seam, `uv` is at the net's other end, and is not the place of the corner.
-    fn on_patch(&mut self, rim: &Rim, t: f64, uv: Point2) -> Result<Point2, Cut> {
-        if rim.other.e.contains_point(uv, EFF_ZERO) {
-            return Ok(uv);
+        if on.e.contains_point(f.at, EFF_ZERO) {
+            return Ok((f.at, f.distance));
         }
-        Ok(self.foot(rim.other, rim.curve.point(t))?.0)
+        // The net's nearest point is past the patch's end: the patch's is on a side. On a part
+        // of a closed net that starts at the seam, a point at its corner is also at the net's
+        // other end.
+        let mut best: Option<(Point2, f64)> = None;
+        for side in SIDES {
+            let (axis, c, ivl) = on.held(side);
+            let line = on.n.iso(axis, c).map_err(|_| Cut::Undecided)?;
+            let line = line.trimmed(ivl).map_err(|_| Cut::Undecided)?;
+            let f = Curve::Nurbs(Arc::new(line))
+                .invert_within(p, Some(&ivl), self.budget, self.stop)?
+                .into_foot();
+            if best.is_none_or(|(_, d)| f.distance < d) {
+                best = Some((on_side(axis, c, ivl.clamp_value(f.at)), f.distance));
+            }
+        }
+        best.ok_or(Cut::Undecided)
     }
 
     /// Adds the side's point at `t`, met at `uv` of the other patch: not at a pole of either,
