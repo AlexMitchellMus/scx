@@ -75,7 +75,11 @@ use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_row
 use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
-use super::across::{AcrossFace, Fields, creased_corner, held_edges, network_holds};
+use super::across::{
+    AcrossFace, Fields, Place, creased_corner, held_edges, network_holds, strength_out_of_range,
+};
+use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+use super::monotone::Monotone;
 use super::weighted::{self, Weighted};
 use super::{
     H, PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect, form_of, from_net, held,
@@ -253,6 +257,14 @@ fn gordon_across_within(
         return Err(PatchError::Unsupported(PatchUnsupported::CurvatureBothWays));
     }
     let held = all().next().is_some();
+    let (m, n) = (us.len(), vs.len());
+    for (family, ends) in across.iter().enumerate() {
+        for (e, a) in ends.iter().enumerate() {
+            if let Some(a) = a {
+                strength_out_of_range(a, held_curve(family, e, m, n))?;
+            }
+        }
+    }
     let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
     // A point has no edge to hold against (the pin's `PointConditioned`).
     for (family, (strands, first)) in [(&net.us, 0), (&net.vs, net.us.len())]
@@ -271,6 +283,7 @@ fn gordon_across_within(
         }
     }
     let holds = Holds {
+        places: places(&net, &across)?,
         across,
         size: net.size()?,
         zone: accuracy.length().mm(),
@@ -296,6 +309,150 @@ struct Holds<'a> {
     across: [[Option<AcrossFace<'a>>; 2]; 2],
     size: f64,
     zone: f64,
+    /// For each held family and end, each cross curve's placement there (`across::Place`):
+    /// `Some` only where the held curve's strength is not 1.
+    places: [[Vec<Option<Place>>; 2]; 2],
+}
+
+impl Holds<'_> {
+    /// The strength of family `family`'s held curve at end `e`: 1 where not held.
+    fn strength(&self, family: usize, e: usize) -> f64 {
+        self.across
+            .get(family)
+            .and_then(|f| f.get(e))
+            .copied()
+            .flatten()
+            .map_or(1.0, |a| a.strength)
+    }
+
+    /// Family `family`'s held curve at end `e`: `Some(true)` held to G2, `Some(false)` to
+    /// G1, `None` not held.
+    fn held(&self, family: usize, e: usize) -> Option<bool> {
+        self.across
+            .get(family)
+            .and_then(|f| f.get(e))
+            .copied()
+            .flatten()
+            .map(|a| a.order == EndOrder::G2)
+    }
+
+    /// Whether a strength is not 1: the network is then refitted, never exact.
+    fn strengthened(&self) -> bool {
+        (0..2).any(|f| (0..2).any(|e| self.strength(f, e) != 1.0))
+    }
+
+    /// The end factors of a strand of family `family`: the strengths of the other family's
+    /// held curves it ends on (the pin's placements, #24168).
+    fn factors(&self, family: usize) -> [f64; 2] {
+        [self.strength(1 - family, 0), self.strength(1 - family, 1)]
+    }
+
+    /// The same holds with every strength 1 (the pin's `at_strength_one`).
+    fn at_one(&self) -> Self {
+        let mut across = self.across;
+        for a in across.iter_mut().flatten().flatten() {
+            a.strength = 1.0;
+        }
+        Self {
+            across,
+            size: self.size,
+            zone: self.zone,
+            places: self
+                .places
+                .clone()
+                .map(|f| f.map(|p| p.iter().map(|_| None).collect())),
+        }
+    }
+
+    /// The fold checks of the held curves whose strength is above 1, numbered for `m`
+    /// u-curves and `n` v-curves, with the tolerances their fields were fitted to.
+    fn fold_checks(
+        &self,
+        tols: &[[Option<f64>; 2]; 2],
+        m: usize,
+        n: usize,
+    ) -> Result<Vec<FoldCheck>, PatchError> {
+        let mut out = Vec::new();
+        for family in 0..2 {
+            for e in 0..2 {
+                let strength = self.strength(family, e);
+                if strength <= 1.0 {
+                    continue;
+                }
+                let tol = tols
+                    .get(family)
+                    .and_then(|t| t.get(e))
+                    .copied()
+                    .flatten()
+                    .ok_or(defect("a held field's tolerance"))?;
+                out.push(FoldCheck {
+                    curve: held_curve(family, e, m, n),
+                    strength,
+                    along_u: family == 0,
+                    end: e,
+                    tol,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The number of family `family`'s held curve at end `e` of `m` u-curves and `n` v-curves (the
+/// v-curves count after the u-curves).
+const fn held_curve(family: usize, e: usize, m: usize, n: usize) -> usize {
+    match (family, e) {
+        (0, 0) => 0,
+        (0, _) => m - 1,
+        (_, 0) => m,
+        _ => m + n - 1,
+    }
+}
+
+/// The placement of each strand of the family across `family`'s held curves (`strands`
+/// placed by `at`), at each end held at a strength other than 1: [`Place`], its derivatives
+/// at that strength and at 1.
+fn places_of(
+    strands: &[Strand],
+    at: &[f64],
+    strengths: [f64; 2],
+) -> Result<[Vec<Option<Place>>; 2], PatchError> {
+    let mut out = [Vec::new(), Vec::new()];
+    for s in strands {
+        let (at_sigma, at_one) = (
+            Monotone::with_end_factors(at, &s.own, strengths)?,
+            Monotone::new(at, &s.own)?,
+        );
+        for (e, slot) in out.iter_mut().enumerate() {
+            let x = if e == 0 { at.first() } else { at.last() };
+            let x = *x.ok_or(defect("a common parameter"))?;
+            let place = strengths.get(e).is_some_and(|f| *f != 1.0).then(|| {
+                let ([_, s1, s2], [_, o1, o2]) = (at_sigma.jet(x), at_one.jet(x));
+                [[s1, s2], [o1, o2]]
+            });
+            slot.push(place);
+        }
+    }
+    Ok(out)
+}
+
+/// [`places_of`] for both held families: the u-curves' cross strands are the v-curves.
+fn places(
+    net: &Network,
+    across: &[[Option<AcrossFace<'_>>; 2]; 2],
+) -> Result<[[Vec<Option<Place>>; 2]; 2], PatchError> {
+    let strength = |f: usize, e: usize| {
+        across
+            .get(f)
+            .and_then(|x| x.get(e))
+            .copied()
+            .flatten()
+            .map_or(1.0, |a| a.strength)
+    };
+    Ok([
+        places_of(&net.vs, &net.v_at, [strength(0, 0), strength(0, 1)])?,
+        places_of(&net.us, &net.u_at, [strength(1, 0), strength(1, 1)])?,
+    ])
 }
 
 /// The network of `us` and `vs` (sizes checked, forms taken, crossings found) and the accuracy
@@ -343,25 +500,16 @@ fn surface_face(
     ),
     PatchError,
 > {
-    let m = net.us.len();
-    let zone = accuracy.length().mm();
-    let exact_surface = match exact(net, zone)? {
-        Some((us, vs, grid)) => Some(blend(
-            &us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop,
-        )?),
-        None => None,
-    };
-    let (surface, bounds, fit) = match exact_surface {
-        Some(surface) => {
-            let bounds = net.certify_exact(&surface, accuracy, budget, stop)?;
-            if within(&bounds, zone) {
-                (surface, bounds, GordonFit::Exact)
-            } else {
-                refit(net, accuracy, holds, budget, stop)?
-            }
+    let (m, n) = (net.us.len(), net.vs.len());
+    let (surface, bounds, fit, tols) = build(net, accuracy, holds, budget, stop)?;
+    if let Some(h) = holds {
+        let checks = h.fold_checks(&tols, m, n)?;
+        if !checks.is_empty() {
+            let one = h.at_one();
+            let mut at_one = || build(net, accuracy, Some(&one), budget, stop).map(|(s, ..)| s);
+            check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
         }
-        None => refit(net, accuracy, holds, budget, stop)?,
-    };
+    }
     let vs_bounds = bounds
         .get(m..)
         .ok_or(defect("the v-curves' bounds"))?
@@ -380,6 +528,44 @@ fn surface_face(
         fit,
     ))
 }
+
+/// The network's surface, exact where the crossings allow and no strength is other than 1
+/// (a strength moves the cross curves off their own parameters), refitted otherwise: the
+/// surface, each curve's bound, the fit and the tolerances the held fields were fitted to.
+#[allow(clippy::type_complexity)]
+fn build(
+    net: &Network,
+    accuracy: Accuracy,
+    holds: Option<&Holds<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
+    let zone = accuracy.length().mm();
+    let exact_surface = if holds.is_some_and(Holds::strengthened) {
+        None
+    } else {
+        match exact(net, zone)? {
+            Some((us, vs, grid)) => Some(blend(
+                &us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop,
+            )?),
+            None => None,
+        }
+    };
+    match exact_surface {
+        Some((surface, tols)) => {
+            let bounds = net.certify_exact(&surface, accuracy, budget, stop)?;
+            if within(&bounds, zone) {
+                Ok((surface, bounds, GordonFit::Exact, tols))
+            } else {
+                refit(net, accuracy, holds, budget, stop)
+            }
+        }
+        None => refit(net, accuracy, holds, budget, stop),
+    }
+}
+
+/// The tolerance each held field was fitted to, by family and end (`None` where not held).
+type Tols = [[Option<f64>; 2]; 2];
 
 /// A skin through curves in one direction and the proved bound of each curve's distance from it.
 #[derive(Debug, Clone, PartialEq)]
@@ -511,16 +697,32 @@ pub(super) fn loft_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<LoftCurvesFaces>, PatchError> {
-    let doc = *cx.doc;
-    let accuracy = target(doc)?;
+    loft_face_of(skin_surface(skin)?, strands, v_at, cx, budget, stop)
+}
+
+/// The surface of a loft's skin (homogeneous, polynomial in four dimensions).
+pub(super) fn skin_surface(skin: &NurbsSurface<4>) -> Result<NurbsSurface<3>, PatchError> {
     let (nu, nv) = (skin.points().nrows(), skin.points().ncols());
-    let surface = from_net(
+    from_net(
         skin.knot_vector(ParamAxis::U).clone(),
         skin.knot_vector(ParamAxis::V).clone(),
         nu,
         nv,
         skin.points().points(),
-    )?;
+    )
+}
+
+/// [`loft_face`] of the skin's surface.
+pub(super) fn loft_face_of(
+    surface: NurbsSurface<3>,
+    strands: &[Strand],
+    v_at: &[f64],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let doc = *cx.doc;
+    let accuracy = target(doc)?;
     let mut curves = Vec::with_capacity(strands.len());
     for (c, &v) in strands.iter().zip(v_at) {
         let nodes: Vec<(f64, f64)> = (0..=LOFT_NODES)
@@ -589,6 +791,23 @@ impl Strand {
     /// The rail's point at the unit parameter `s`.
     pub(super) fn point(&self, s: f64) -> Result<Point3, PatchError> {
         super::at(&self.rail, self.rail_at(s))
+    }
+
+    /// The first and second derivatives by the unit parameter at `s`, from inside the strand
+    /// at its end `e`.
+    fn derivatives(&self, s: f64, e: usize) -> Result<[[f64; 3]; 2], PatchError> {
+        let d = self.rail.domain();
+        let w = d.max() - d.min();
+        let side = if e == 0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let [_, r1, r2] = self
+            .rail
+            .derivs::<3>(self.rail_at(s), side)
+            .map_err(|_| defect("a strand's derivatives"))?;
+        Ok([r1.map(|x| x * w), r2.map(|x| x * w * w)])
     }
 }
 
@@ -1236,10 +1455,13 @@ fn blend(
     holds: Option<&Holds<'_>>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<NurbsSurface<3>, PatchError> {
+) -> Result<(NurbsSurface<3>, Tols), PatchError> {
     let (m, n) = (us.len(), vs.len());
+    let mut tols = [[None; 2]; 2];
     let (l1, l2, t, e) = if let Some(h) = holds {
-        held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?
+        let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?;
+        tols = held;
+        parts
     } else {
         let p = CROSS_DEGREE.min(n - 1);
         let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
@@ -1294,13 +1516,14 @@ fn blend(
             }
         }
     }
-    from_net(
+    let surface = from_net(
         l1.knot_vector(ParamAxis::U).clone(),
         l1.knot_vector(ParamAxis::V).clone(),
         size.0,
         size.1,
         &sum,
-    )
+    )?;
+    Ok((surface, tols))
 }
 
 /// The interpolant across `at` on `kv` (the operator `Pi` a skin is made with) of the
@@ -1416,15 +1639,19 @@ fn held_parts(
     stop: &Stop,
 ) -> Result<
     (
-        NurbsSurface<4>,
-        NurbsSurface<4>,
-        NurbsSurface<4>,
-        Option<NurbsSurface<4>>,
+        (
+            NurbsSurface<4>,
+            NurbsSurface<4>,
+            NurbsSurface<4>,
+            Option<NurbsSurface<4>>,
+        ),
+        Tols,
     ),
     PatchError,
 > {
     let (m, n) = (us.len(), vs.len());
     let [hu, hv] = &h.across;
+    let [pu, pv] = &h.places;
     // A corner where held curves of both families meet needs one tangent plane for the two
     // faces; checked before the cross curves are checked against each face, which would name
     // one of the two curves as leaving the other's face (the pin's order).
@@ -1445,8 +1672,12 @@ fn held_parts(
             creased_corner(cu, x, cv, y, [fu, fv], [k, m + l], budget, stop)?;
         }
     }
-    let fu = network_holds(us, vs, u_at, v_at, hu, [0, m], h.size, budget, stop)?;
-    let fv = network_holds(vs, us, v_at, u_at, hv, [m, 0], h.size, budget, stop)?;
+    let fu = network_holds(us, vs, u_at, v_at, hu, pu, [0, m], h.size, budget, stop)?;
+    let fv = network_holds(vs, us, v_at, u_at, hv, pv, [m, 0], h.size, budget, stop)?;
+    let tols = [
+        [0, 1].map(|e| fu.get(e).and_then(|f| f.as_ref()).map(|f| f.1)),
+        [0, 1].map(|e| fv.get(e).and_then(|f| f.as_ref()).map(|f| f.1)),
+    ];
     let (ou, ov) = (orders(&fu), orders(&fv));
     let both = ou.iter().any(|o| *o > 0) && ov.iter().any(|o| *o > 0);
     let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>());
@@ -1555,7 +1786,7 @@ fn held_parts(
     let [start, end] = &t_edges;
     let t = interpolate_rows(&t_rows, v_at, q, start, end).map_err(PatchError::Fit)?;
     if !both {
-        return Ok((l1, l2, t, None));
+        return Ok(((l1, l2, t, None), tols));
     }
     let e = weighted_part(
         &fu,
@@ -1568,7 +1799,7 @@ fn held_parts(
         h.zone,
         stop,
     )?;
-    Ok((l1, l2, t, Some(e)))
+    Ok(((l1, l2, t, Some(e)), tols))
 }
 
 /// The weighted residuals held both ways, fitted (`weighted`, the pin's terms, corners and
@@ -1789,15 +2020,31 @@ fn bound(
     Ok(out)
 }
 
-/// The refitted surface (module docs): the surface, the bounds (u-curves first) and the fit.
+/// The refitted surface (module docs): the surface, the bounds (u-curves first), the fit and
+/// the held fields' tolerances. Each strand is placed by its monotone map, its ends run at the
+/// strengths of the held curves they end on (`super::monotone`), and at a held curve the
+/// strand's derivatives there are held exactly (G2 where that held curve is).
 fn refit(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit), PatchError> {
+) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
     let zone = accuracy.length().mm();
+    let factors = |family: usize| holds.map_or([1.0, 1.0], |h| h.factors(family));
+    let held = |family: usize| {
+        holds.map_or([None, None], |h| {
+            [h.held(1 - family, 0), h.held(1 - family, 1)]
+        })
+    };
+    let maps = |strands: &[Strand], at: &[f64], family: usize| {
+        strands
+            .iter()
+            .map(|s| Monotone::with_end_factors(at, &s.own, factors(family)))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let (u_maps, v_maps) = (maps(&net.us, &net.u_at, 0)?, maps(&net.vs, &net.v_at, 1)?);
     let mut reached = SpanBound::Unbounded;
     let mut per_span = REFIT_FIRST;
     while per_span <= REFIT_MOST {
@@ -1805,11 +2052,13 @@ fn refit(
         let u_sites = samples(&net.u_at, per_span);
         let v_sites = samples(&net.v_at, per_span);
         let mut us = Vec::with_capacity(net.us.len());
-        for (k, c) in net.us.iter().enumerate() {
+        for (k, (c, map)) in net.us.iter().zip(&u_maps).enumerate() {
             let at_cross = |l: usize| net.cross.get(k).and_then(|r| r.get(l)).copied();
+            let ends = held(0);
             us.push(refitted(
                 c,
-                &net.u_at,
+                map,
+                ends,
                 &u_sites,
                 per_span,
                 at_cross,
@@ -1817,11 +2066,13 @@ fn refit(
             )?);
         }
         let mut vs = Vec::with_capacity(net.vs.len());
-        for (l, d) in net.vs.iter().enumerate() {
+        for (l, (d, map)) in net.vs.iter().zip(&v_maps).enumerate() {
             let at_cross = |k: usize| net.cross.get(k).and_then(|r| r.get(l)).copied();
+            let ends = held(1);
             vs.push(refitted(
                 d,
-                &net.v_at,
+                map,
+                ends,
                 &v_sites,
                 per_span,
                 at_cross,
@@ -1832,11 +2083,11 @@ fn refit(
         for row in &net.cross {
             grid.extend(row.iter().map(|&p| lift(p, 1.0)));
         }
-        let surface = blend(&us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop)?;
+        let (surface, tols) = blend(&us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop)?;
         let mut bounds = Vec::with_capacity(us.len() + vs.len());
         let mut ok = true;
-        for (c, &v) in net.us.iter().zip(&net.v_at) {
-            let nodes = mapped(&net.u_at, &c.own, &u_sites)?;
+        for ((c, map), &v) in net.us.iter().zip(&u_maps).zip(&net.v_at) {
+            let nodes = mapped(map, &u_sites);
             let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
             reached = worse(reached, b);
             bounds.push(b);
@@ -1846,8 +2097,8 @@ fn refit(
             }
         }
         if ok {
-            for (d, &u) in net.vs.iter().zip(&net.u_at) {
-                let nodes = mapped(&net.v_at, &d.own, &v_sites)?;
+            for ((d, map), &u) in net.vs.iter().zip(&v_maps).zip(&net.u_at) {
+                let nodes = mapped(map, &v_sites);
                 let b = bound(&surface, d, &nodes, |x| [u, x], accuracy, budget, stop)?;
                 reached = worse(reached, b);
                 bounds.push(b);
@@ -1858,7 +2109,12 @@ fn refit(
             }
         }
         if ok {
-            return Ok((surface, bounds, GordonFit::Refitted { points: per_span }));
+            return Ok((
+                surface,
+                bounds,
+                GordonFit::Refitted { points: per_span },
+                tols,
+            ));
         }
         per_span *= 2;
     }
@@ -1885,20 +2141,25 @@ fn samples(at: &[f64], per_span: usize) -> Vec<f64> {
     out
 }
 
-/// The nodes `(x, phi(x))` at each site `x`: `phi` the monotone map from `at` to `own`.
-fn mapped(at: &[f64], own: &[f64], sites: &[f64]) -> Result<Vec<(f64, f64)>, PatchError> {
-    sites
-        .iter()
-        .map(|&x| monotone(at, own, x).map(|s| (x, s)))
-        .collect()
+/// The nodes `(x, phi(x))` at each site `x`: `phi` the strand's monotone map.
+fn mapped(map: &Monotone, sites: &[f64]) -> Vec<(f64, f64)> {
+    sites.iter().map(|&x| (x, map.at(x))).collect()
 }
+
+/// A refitted strand's ends: the curve it ends on held (`Some(true)` to G2) or not.
+type Ends = [Option<bool>; 2];
 
 /// The strand refitted (module docs): its points at its monotone map of each site, the
 /// crossing points `at_cross(i)` at the common parameters, interpolated at its own degree;
-/// homogeneous with unit weights.
+/// homogeneous with unit weights. At an end on a held curve its derivatives there are held
+/// exactly, `R' phi'` (and `R'' phi'^2 + R' phi''` for G2), `R` the strand on its unit
+/// parameter and `phi` its placement at that curve's strength, at a degree that holds them:
+/// the held field is checked against them and carries them (a fit through points only
+/// comes near them).
 fn refitted(
     strand: &Strand,
-    at: &[f64],
+    map: &Monotone,
+    ends: Ends,
     sites: &[f64],
     per_span: usize,
     at_cross: impl Fn(usize) -> Option<Point3>,
@@ -1909,65 +2170,52 @@ fn refitted(
         let p = if i % per_span == 0 {
             at_cross(i / per_span).ok_or(defect("a crossing point"))?
         } else {
-            strand.point(monotone(at, &strand.own, x)?)?
+            strand.point(map.at(x))?
         };
         points.push(p.to_array());
     }
-    let degree = strand.rail.degree().clamp(1, sites.len() - 1);
-    let c = fit::interpolate(&points, sites, degree, &End::Point, &End::Point)
+    let mut held = [End::Point, End::Point];
+    let mut order = 0;
+    for (e, slot) in held.iter_mut().enumerate() {
+        let Some(&Some(second)) = ends.get(e) else {
+            continue;
+        };
+        let x = *(if e == 0 { sites.first() } else { sites.last() }).ok_or(defect("a site"))?;
+        let [s, p1, p2] = map.jet(x);
+        let [r1, r2] = strand.derivatives(s, e)?;
+        let d1 = core::array::from_fn(|i| r1.get(i).copied().unwrap_or(0.0) * p1);
+        *slot = if second {
+            order = order.max(2);
+            End::Curvature {
+                d1,
+                d2: core::array::from_fn(|i| {
+                    let (a, b) = (
+                        r1.get(i).copied().unwrap_or(0.0),
+                        r2.get(i).copied().unwrap_or(0.0),
+                    );
+                    b * p1 * p1 + a * p2
+                }),
+            }
+        } else {
+            order = order.max(1);
+            End::Tangent { d1 }
+        };
+    }
+    // a placement at a strength is cubic on each interval (its end intervals at another
+    // speed): a line placed so is a cubic, which a lower degree only comes near
+    let placed = if map.scaled() { 3 } else { 1 };
+    let degree = strand
+        .rail
+        .degree()
+        .max(placed)
+        .clamp(1, sites.len() - 1)
+        .max(order + 1);
+    let [start, end] = &held;
+    let c = fit::interpolate(&points, sites, degree, start, end)
         .map_err(|cause| PatchError::Fit(SurfaceFitError::Fit { axis, cause }))?
         .into_curve()
         .map_err(PatchError::Compatible)?;
     homogeneous(&c)
-}
-
-/// The monotone cubic through `(xs[i], ys[i])` (both rising) at `t`: Hermite pieces with the
-/// Fritsch-Butland slopes (F. N. Fritsch and J. Butland, "A method for constructing local
-/// monotone piecewise cubic interpolants", SIAM J. Sci. Stat. Comput. 5 (1984)), the secant
-/// at the ends; it rises and is C1. The points themselves exactly.
-fn monotone(xs: &[f64], ys: &[f64], t: f64) -> Result<f64, PatchError> {
-    let n = xs.len();
-    if n < 2 || ys.len() != n {
-        return Err(defect("a monotone map of fewer than two points"));
-    }
-    let i = xs.partition_point(|&x| x <= t).clamp(1, n - 1) - 1;
-    let pt = |j: usize| match (xs.get(j), ys.get(j)) {
-        (Some(&x), Some(&y)) => Ok((x, y)),
-        _ => Err(defect("a monotone map's point")),
-    };
-    let secant = |j: usize| -> Result<(f64, f64), PatchError> {
-        let ((x0, y0), (x1, y1)) = (pt(j)?, pt(j + 1)?);
-        Ok((x1 - x0, (y1 - y0) / (x1 - x0)))
-    };
-    let slope = |j: usize| -> Result<f64, PatchError> {
-        if j == 0 {
-            return Ok(secant(0)?.1);
-        }
-        if j + 1 == n {
-            return Ok(secant(j - 1)?.1);
-        }
-        let ((h0, d0), (h1, d1)) = (secant(j - 1)?, secant(j)?);
-        if d0 * d1 <= 0.0 {
-            return Ok(0.0);
-        }
-        Ok(3.0 * (h0 + h1) / ((2.0 * h1 + h0) / d0 + (h1 + 2.0 * h0) / d1))
-    };
-    let ((x0, y0), (x1, y1)) = (pt(i)?, pt(i + 1)?);
-    if t == x0 {
-        return Ok(y0);
-    }
-    if t == x1 {
-        return Ok(y1);
-    }
-    let h = x1 - x0;
-    let s = (t - x0) / h;
-    let (m0, m1) = (slope(i)?, slope(i + 1)?);
-    let (s2, s3) = (s * s, s * s * s);
-    let y = (2.0 * s3 - 3.0 * s2 + 1.0) * y0
-        + (s3 - 2.0 * s2 + s) * h * m0
-        + (-2.0 * s3 + 3.0 * s2) * y1
-        + (s3 - s2) * h * m1;
-    Ok(y.clamp(y0.min(y1), y0.max(y1)))
 }
 
 #[cfg(test)]
@@ -1975,7 +2223,7 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{crossings, monotone, samples};
+    use super::{crossings, samples};
 
     /// The Bezier curve of `points`.
     fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -2019,21 +2267,6 @@ mod tests {
         let b = bezier(&[[0.5, 0.0, 0.0], [1.5, 0.0, 0.0]]);
         let got = crossings(&a, &b, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(got.is_none());
-    }
-
-    #[test]
-    fn the_monotone_map_goes_through_its_points_and_rises() {
-        let xs = [0.0, 0.3, 0.5, 1.0];
-        let ys = [0.0, 0.1, 0.7, 1.0];
-        for (&x, &y) in xs.iter().zip(&ys) {
-            assert_eq!(monotone(&xs, &ys, x).unwrap(), y);
-        }
-        let mut last = -1.0;
-        for i in 0..=1000 {
-            let y = monotone(&xs, &ys, f64::from(i) / 1000.0).unwrap();
-            assert!(y >= last);
-            last = y;
-        }
     }
 
     #[test]
