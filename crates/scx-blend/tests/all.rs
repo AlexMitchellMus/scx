@@ -5,6 +5,7 @@
 mod arc_upright_turn;
 mod bands_cross;
 mod basin_walls;
+mod bend_ends;
 mod cap_at_cliff;
 mod centre_conic;
 mod chain_beside_a_window;
@@ -47,6 +48,7 @@ mod near_straight;
 mod neighbour;
 mod nurbs_support;
 mod overflow;
+mod own_splits;
 mod pf21_e1_thin_round_notch;
 mod pf21_e2_long_rim;
 mod pf21_e3_overhang;

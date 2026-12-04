@@ -83,6 +83,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`planar-region-accepts-crossing-loops`](#planar-region-accepts-crossing-loops): a planar region can be built from loops that bound no region.
 - [`loft-pairing-band-misses-walk-end`](#loft-pairing-band-misses-walk-end): a loft finds no way to pair two outlines that can be paired.
 - [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
+- [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
 
 **Solver, boxes and queries**
 
@@ -699,6 +700,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: builds u in [0, 0.5] (136.9584307 and 131.5614411) and refuses u in [0.5, 1] both ways with `LoopGapUncertified`. Called on the shell executive (`shell_brep`), not through the ops `thicken`.
 - scx: the same fault. It builds u in [0, 0.5] (136.9584607 and 131.5614668) and refuses u in [0.5, 1] both ways, as a `LoopOpen` defect, or as `Sheet(Wall)` where the net carries a period.
 - Evidence: research 88, PF812 and PF814 under "PF717 as built", from probes that were not kept as tests.
+- Seen: current pin.
+
+### `rim-refused-where-seam-is-at-its-cusp`
+
+**A slot's rim is refused where the post's seam is at its end, though its mirror image is blended.**
+
+- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10), the post's wall one face with its seam down the cusp (25, -10). The rim at y = -10 is blended alone by 1.
+- Truth: the seam does not change the solid, and the body is its own mirror image in y = 0. What comes off is the section over 50: 25 for the chamfer and 50(1 - π/4) = 10.730091830 for the round, so 16258.185307180 and 16272.455215350 are left.
+- solidcore: both are refused, `NoRoom(RailLeavesFace)`, at (25, -10, 10). With the seam down (25, 10) instead, the mirror image of this rim (the one at y = 10) is built at the truth, and so is either rim with the seam away from its cusp.
+- Cause: `tangent_end_rib` reads the rib's two ends on the post's cylinder one at a time. The end on the seam is read as u = 0 and the other, just short of the seam, as u = 58.18 of 62.83. The first guesses along the rib are then spread over the whole way round, and no station solves (`RibStationNotSolved`). In the mirror image the other end is at u = 4.65, so u = 0 is the right side. The correction was tried in a copy of the code only: with the seam's end read as 62.83 there, both blends build at the truth.
+- scx: the truth for both.
+- Evidence: `crates/scx-blend/tests/bend_ends.rs`, `a_slots_rim_runs_out_wherever_the_posts_seam_is`; research 88, "PF936 as built".
 - Seen: current pin.
 
 ## Solver, boxes and queries

@@ -62,6 +62,8 @@
 //!   the pin function it follows, every site that gives it and every `built sampled` count row,
 //!   generated between markers in `docs/05-status.md` (`ledger.rs`). `lint` checks that the code
 //!   says all of it for every kind, not that the block is current (`--check`, outside the gate).
+//! - `warm-target prepare|seal --target DIR`: let CI reuse the `target/` directory a disk carries from main,
+//!   marking only the files that differ from the tree it was built from (`warm_target.rs`).
 //! - `test-list [crate ...]`: rewrite `tests/all.rs`, the one test program of a big crate, from its
 //!   `tests/` directory (`test_programs.rs`); `lint` fails on a test file it does not list.
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
@@ -81,6 +83,7 @@ mod ledger;
 mod pin_cases;
 mod pin_ledger;
 mod test_programs;
+mod warm_target;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -118,8 +121,9 @@ fn main() -> ExitCode {
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
+        Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | test-list [crate ...]>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {

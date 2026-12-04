@@ -2150,7 +2150,7 @@ pub enum FitCause {
         /// What failed.
         reason: &'static str,
     },
-    /// The curve's angle spans half a period or more.
+    /// The curve's angle has no line near it ([`PcurveFitError::WideBand`]).
     WideBand,
     /// The curve ends on the surface's axis at `at`.
     PoleTangent {
@@ -2202,9 +2202,8 @@ impl FitCause {
             | Self::Jumps { .. }
             | Self::PoleTangent { .. }
             | Self::NotFinite => ErrorKind::Refused,
-            // A band half a period wide or more (a curve skimming a pole, its angle turning
-            // fast) is the fitter's limit, as `PcurveFitError::WideBand` has it, not a fault
-            // in the caller's topology (BO40a).
+            // A curve whose angle no line is near (`PcurveFitError::WideBand`) is the fitter's
+            // limit, not a fault in the caller's topology (BO40a).
             Self::ProceduralFace | Self::Missed | Self::WideBand => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
@@ -2248,7 +2247,7 @@ impl fmt::Display for FitCause {
             Self::ProceduralFace => f.write_str("fit on a procedural face is not built"),
             Self::Jumps { at } => write!(f, "curve's uv on the NURBS face jumps at {at}"),
             Self::Defect { reason } => write!(f, "fit failed inside: {reason}"),
-            Self::WideBand => f.write_str("curve's angle spans half a period or more"),
+            Self::WideBand => f.write_str("curve's angle has no line near it"),
             Self::PoleTangent { at } => write!(f, "curve ends on the surface's axis at {at}"),
             Self::NotFinite => f.write_str("curve, uv or bound is not finite"),
             Self::Fit(e) => write!(f, "{e}"),

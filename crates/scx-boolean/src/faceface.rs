@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -1982,27 +1982,50 @@ const fn joins(kind: NodeKind) -> bool {
 }
 
 /// Each direction's period where the box `uv` spans one whole period of `face`'s surface
-/// and the face has no seam edge (no edge it uses twice): a face a Boolean made, whose
-/// seam was dropped, so that the curve crosses the seam at no point of the face's boundary.
-/// None for a face that keeps its seam, whose edge there cuts the curve as any edge does.
+/// and the face keeps no seam edge (an edge it uses twice) along that box's rim, so the
+/// curve crosses the rim at no point of the face's boundary: a face a Boolean made, whose
+/// seam was dropped, or one whose seam edge lies elsewhere than where the box starts (a
+/// torus band with its seam on the inner side). None for a seam edge on the rim, which cuts
+/// the curve there as any edge does.
 fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
-    let mut edges: Vec<EdgeId> = face
+    let mut uses: Vec<_> = face
         .loops()
-        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .flat_map(|l| l.uses().map(Use::record))
         .collect();
-    let n = edges.len();
-    edges.sort_unstable();
-    edges.dedup();
-    if edges.len() != n {
-        return [None, None];
-    }
+    uses.sort_unstable_by_key(|u| u.edge);
+    let kept: Vec<_> = uses
+        .array_windows::<2>()
+        .filter(|[a, b]| a.edge == b.edge)
+        .flatten()
+        .collect();
     let d = face.surface().domain();
-    let axis = |dom: ParamDomain, e: Extent1d| match dom {
-        ParamDomain::Periodic { period, .. } if e.length() >= period => Some(period),
+    let axis = |dom: ParamDomain, e: Extent1d, at: fn(Point2) -> f64| match dom {
+        ParamDomain::Periodic { period, .. } if e.length() >= period => {
+            let on_rim = |p: Point2| {
+                let turns = (at(p) - e.min()) / period;
+                (turns - turns.round()).abs() <= SEAM_ON_RIM
+            };
+            let along = kept.iter().any(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => {
+                    [interval.min(), interval.mid(), interval.max()]
+                        .into_iter()
+                        .all(|t| on_rim(curve.point(t)))
+                }
+                UseGeom::Point(p) => on_rim(*p),
+            });
+            (!along).then_some(period)
+        }
         _ => None,
     };
-    [axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval())]
+    [
+        axis(d.u, uv.x_interval(), |p| p.x),
+        axis(d.v, uv.y_interval(), |p| p.y),
+    ]
 }
+
+/// How near, in turns, a kept seam edge stands to the rim of the box a pair was worked in
+/// to be that rim: far over an angle's rounding, far under any seam placed elsewhere.
+const SEAM_ON_RIM: f64 = 1e-6;
 
 /// Stage 4 over the stages before it. A branch point of a pair (where its curves cross, the
 /// surfaces tangent there: two equal cylinders whose axes meet) that is inside both faces
