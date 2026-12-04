@@ -613,7 +613,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
