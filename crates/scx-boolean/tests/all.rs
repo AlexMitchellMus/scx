@@ -34,6 +34,7 @@ mod pf48_49;
 mod pf983;
 mod pm14_boolean;
 mod recipes;
+mod rim_touch_hole;
 mod ring_union;
 mod same_body;
 mod seam_slits;

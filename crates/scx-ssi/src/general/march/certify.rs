@@ -45,28 +45,16 @@ pub(super) fn nurbs(
 
 /// The partials of `n` to order `N` over the box `uv`: inside the domain, over it with the
 /// knot lines crossed at least `continuity` times differentiable
-/// ([`NurbsSurface::partials_over`]); past the domain, the one piece the box's part inside
-/// lies in, continued (the piece a parameter outside the domain evaluates); else `None`.
+/// ([`NurbsSurface::partials_over`]); past the domain, on the end pieces continued (the
+/// pieces a parameter outside the domain evaluates), the part inside cut at its knot lines
+/// as inside ([`NurbsSurface::partials_over_continued`]); else `None`.
 fn jets<const N: usize>(
     n: &NurbsSurface<3>,
     uv: [Ivl; 2],
     continuity: usize,
 ) -> Option<SurfaceJet<[Ivl; 3], N>> {
-    let d = n.domain();
-    let [u, v] = uv;
-    let inside = u.lo >= d.x_min() && u.hi <= d.x_max() && v.lo >= d.y_min() && v.hi <= d.y_max();
-    if inside {
-        return n.partials_over::<N>(uv, continuity, About::Middle).ok();
-    }
-    let piece = |axis: ParamAxis, t: Ivl, lo: f64, hi: f64| {
-        let kv = n.knot_vector(axis);
-        let a = kv.span(t.lo.clamp(lo, hi), Approach::Above).ok()?;
-        let b = kv.span(t.hi.clamp(lo, hi), Approach::Below).ok()?;
-        (a == b).then_some(a)
-    };
-    let su = piece(ParamAxis::U, u, d.x_min(), d.x_max())?;
-    let sv = piece(ParamAxis::V, v, d.y_min(), d.y_max())?;
-    n.partials_over_piece::<N>([su, sv], uv, About::Middle).ok()
+    n.partials_over_continued::<N>(uv, continuity, About::Middle)
+        .ok()
 }
 
 /// One surface's first partials over a span's box and over that box widened about its

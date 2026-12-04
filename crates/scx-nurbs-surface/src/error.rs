@@ -118,6 +118,14 @@ pub enum NurbsSurfaceError {
         /// Why.
         cause: DeviationError,
     },
+    /// A side cannot be extended
+    /// ([`NurbsSurface::extended_side`](crate::NurbsSurface::extended_side)).
+    Extension {
+        /// The side.
+        side: Boundary,
+        /// Why.
+        cause: ExtendCause,
+    },
     /// The transform's matrix has a coefficient that is infinite or NaN.
     AffineNotFinite,
     /// A transformed control point, or its homogeneous point, overflowed to infinity.
@@ -328,6 +336,62 @@ pub enum CollapseCause {
         /// The side.
         side: Boundary,
     },
+}
+
+/// Why a side cannot be extended ([`NurbsSurfaceError::Extension`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ExtendCause {
+    /// `to` is not past the side: inside the domain, on the side, or not finite.
+    NotPast {
+        /// The parameter asked for.
+        to: f64,
+    },
+    /// A line's first leg at the side has no length, so its reflection plane has no normal
+    /// (G1, G2; SMLib's geometry error).
+    FlatLeg {
+        /// The line (its index across the side).
+        line: usize,
+    },
+    /// The rational G2 correction's least squares system has dependent columns.
+    Correction,
+    /// The long extension's two-step split went past
+    /// [`MAX_EXTEND_DEPTH`](crate::MAX_EXTEND_DEPTH).
+    TooDeep,
+}
+
+impl ExtendCause {
+    /// The cause's kind: [`ErrorKind::Refused`] for the caller's data,
+    /// [`ErrorKind::Unsupported`] where the construction cannot be made.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NotPast { .. } | Self::FlatLeg { .. } => ErrorKind::Refused,
+            Self::Correction | Self::TooDeep => ErrorKind::Unsupported,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotPast { .. } => "extension_not_past_side",
+            Self::FlatLeg { .. } => "extension_flat_leg",
+            Self::Correction => "extension_correction_unsolved",
+            Self::TooDeep => "extension_too_deep",
+        }
+    }
+}
+
+impl fmt::Display for ExtendCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotPast { to } => write!(f, "{to} is not past the side"),
+            Self::FlatLeg { line } => write!(f, "line {line} has a first leg of no length"),
+            Self::Correction => f.write_str("the rational G2 correction cannot be solved"),
+            Self::TooDeep => f.write_str("the extension needs too many steps"),
+        }
+    }
 }
 
 impl CollapseCause {
@@ -596,6 +660,7 @@ impl NurbsSurfaceError {
             | Self::Tolerance { .. }
             | Self::LinesUnpaired { .. } => ErrorKind::Refused,
             Self::Deviation { cause, .. } => cause.kind(),
+            Self::Extension { cause, .. } => cause.kind(),
             Self::Restrict(c) => c.kind(),
             Self::Collapse(c) => c.kind(),
             Self::Overflow(_) => ErrorKind::Unsupported,
@@ -620,6 +685,7 @@ impl NurbsSurfaceError {
             Self::Tolerance { .. } => "tolerance",
             Self::LinesUnpaired { .. } => "lines_unpaired",
             Self::Deviation { .. } => "deviation",
+            Self::Extension { cause, .. } => cause.name(),
             Self::Overflow(_) => "transform_overflow",
             Self::Enclosure(c) => c.name(),
             Self::Restrict(c) => c.name(),
@@ -683,6 +749,9 @@ impl fmt::Display for NurbsSurfaceError {
                     f,
                     "the distance between the lines along {axis} cannot be bounded"
                 )
+            }
+            Self::Extension { side, cause } => {
+                write!(f, "the side {side} cannot be extended: {cause}")
             }
             Self::Overflow(c) => write!(f, "the transform overflows: {c}"),
             Self::Enclosure(c) => c.fmt(f),
@@ -753,6 +822,7 @@ impl std::error::Error for NurbsSurfaceError {
             Self::BadNet(_)
             | Self::Tolerance { .. }
             | Self::LinesUnpaired { .. }
+            | Self::Extension { .. }
             | Self::BadWeights(_)
             | Self::Degenerate { .. }
             | Self::AffineNotFinite
@@ -910,6 +980,22 @@ mod tests {
                 axis: ParamAxis::V,
                 cause: DeviationError::BoundOverflows,
             },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::NotPast { to: 0.5 },
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::VMin,
+                cause: ExtendCause::FlatLeg { line: 2 },
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMin,
+                cause: ExtendCause::Correction,
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::VMax,
+                cause: ExtendCause::TooDeep,
+            },
         ]
     }
 
@@ -938,6 +1024,10 @@ mod tests {
                 }
                 NurbsSurfaceError::Overflow(_)
                 | NurbsSurfaceError::Deviation { .. }
+                | NurbsSurfaceError::Extension {
+                    cause: ExtendCause::Correction | ExtendCause::TooDeep,
+                    ..
+                }
                 | NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })
                 | NurbsSurfaceError::Collapse(
                     CollapseCause::NotCertified { .. }
