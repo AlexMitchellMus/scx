@@ -20651,3 +20651,39 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 - None removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 10 as built (2026-12-04): a fit spline's bounds, the rest of the ops rows mapped to their areas
+
+**What.**
+
+- `curve_fit::fit_spline_bounds` is now `scx_nurbs::fit::fit_spline_bounds`. The application's sketch import reads it. A clamped cubic spline is given as Bezier pieces, with every interior break three times. It is compared with the degree 1 polygon through its fit points on the same breaks:
+  - the bulge is the certified distance of the two at the same parameter (`deviation::distance`);
+  - the deviation is the certified distance from the spline at a fit point to each point merged into it (`deviation::interpolation_bound`).
+- `curve_fit::rebuild` and `as_itself` are not needed. Their one caller is `edge_as_curve`, which is dead code with no application caller.
+- `gap_wedge::v` and `a` are record-array conversions, replaced by typed points.
+- Every other partial or not-ported ops row now names the area its missing piece waits on:
+  - `prism` region Booleans: ellipse arcs and splines in `scx_planar::boolean` (planar area);
+  - `spline_projection`: `scx_bodyq::project`;
+  - `sweep`, `trim` and `surface_cvs`: local-make;
+  - `blend` and `gap_wedge`: the blend areas;
+  - `offset`: offset;
+  - `stitch`: `scx_repair::sew`;
+  - `section_corners`: the kernel's reach rows (bodyq area);
+  - `face_surface`: the kernel's `eval::planar_tensor` (surface area);
+  - `file`: PT302;
+  - `spline::degree_reduced`: PT902.
+- The `rational_rim` rows stay with the Forms area.
+
+**Differences from the pin.**
+
+- *Errors.* The pin refused every bad input with `Error::Argument`. scx gives `FitSplineError` with one cause each: `NoPieces`, `Apart { piece }`, `NotFinite`, `NearIndex`, and the curve's or the bound's own error.
+- *Limits.* The pin's `CURVE_MAX_POINTS` and the record's coordinate bound have no counterpart, because no record holds the spline.
+
+**Tests.**
+
+- In `crates/scx-nurbs/src/fit/spline_bounds.rs`, the pin's two `curve_fit` tests:
+  - `a_fit_spline_is_bounded_against_its_polygon_and_its_merged_points`;
+  - `bad_fit_spline_pieces_are_refused`, now checking each refusal's cause.
+- None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
