@@ -7466,8 +7466,9 @@ impl Insert<'_> {
 
     /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other
     /// where rails run together (`along` in `knots`, row `PF833`): its two sides of the stretch
-    /// have nothing between them. Taking the stretch out where no edge collapsed at its end, in the middle of the
-    /// face, would part the face in two, which is not built (row `PF972`).
+    /// have nothing between them. What is left after the folds ([`Insert::unfold`]) and the
+    /// partings ([`Insert::part`]): two neighbours that turn back where no edge collapsed, a
+    /// pair in two loops, or a parting whose loops' turns do not show.
     fn lies_on_itself(&self, knots: &[Knot], budget: &mut Budget) -> Result<(), InsertError> {
         for face in along(knots) {
             let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
