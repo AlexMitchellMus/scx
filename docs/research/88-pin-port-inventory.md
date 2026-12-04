@@ -13297,11 +13297,11 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 2. Where both end at both ends and the two lie whole periods apart in uv, in one loop, the face goes round its surface between them: a wall that touches itself, no entry. 307's bores are this: edge 39 at u 12.5997 and edge 45 at -18.8162, the period 31.4159; 41 and 43 against 47 and 49 the same way.
 3. Otherwise they coincide in uv too, where a contact and a lens of no width have the same records: undecided, `Contact`.
 
-**What the corpora hold.** Four rows, named in the helper; every other body is clean.
+**What the corpora hold.** Four rows, three of them named in the helper; every other body is clean.
 
 | Body | Says | Row |
 |---|---|---|
-| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 2 crossings, 0.71 deep | PF819 |
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 2 crossings, 0.71 deep, on main before PF677; refused since, so not in the helper | PF819 |
 | `report-chamfer-slanted-side-into-upright-corner#17` | 1 crossing, 0.67 deep | PF820 |
 | `1080-fillet-notched-block-top-outline-r7#3` | 2 overlaps of 5 mm | PF832 |
 | `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0, p1_rev1 at r 0.5 | 1 overlap of 50 mm each | PF833 |

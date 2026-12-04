@@ -40,11 +40,6 @@ const EXPECTED: &[(&str, &str, &str)] = &[
         "PF832",
     ),
     (
-        "fillets:cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3",
-        "crosses",
-        "PF819",
-    ),
-    (
         "fillets:report-chamfer-slanted-side-into-upright-corner#17",
         "crosses",
         "PF820",
