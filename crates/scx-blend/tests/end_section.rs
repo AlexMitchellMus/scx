@@ -1,0 +1,528 @@
+// Written for solidcorex. Apache-2.0.
+//! PF819: a blend whose end section does not lie on its end face (the pin's WR-631,
+//! `wr631_a307480_end_section_off_its_end_face`): a lip, a boss, a notch or a pocket of the
+//! face stands in the corner the blend cuts off. The blend is the body less its region, so
+//! what stands on the corner stays over it; a piece that stood on nothing else is refused.
+//!
+//! Each body is made in the frame `F`, so the rotated siblings are the same bodies.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
+use scx_check::{Class, Scope};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// Where the bodies stand.
+#[derive(Clone, Copy)]
+struct At(Frame);
+
+impl At {
+    fn world() -> Self {
+        Self(Frame::WORLD)
+    }
+
+    /// Turned about no axis of the world's.
+    fn turned() -> Self {
+        Self(
+            Frame::new(
+                Point3::new(3.0, -7.0, 11.0),
+                Vec3::new(0.3, -0.5, 0.8),
+                Vec3::new(1.0, 0.4, 0.1),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn point(&self, [x, y, z]: [f64; 3]) -> Point3 {
+        self.0.origin() + self.0.x() * x + self.0.y() * y + self.0.z() * z
+    }
+
+    fn extrude(&self, segs: Vec<Segment>, z: [f64; 2]) -> Brep {
+        with_cx(|cx| {
+            let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+            scx_make::extrude(&region, &self.0, Span::new(mm(z[0]), mm(z[1])), cx)
+                .unwrap()
+                .body
+        })
+    }
+
+    fn prism(&self, pts: &[[f64; 2]], z: [f64; 2]) -> Brep {
+        let p = |i: usize| Point2::new(pts[i % pts.len()][0], pts[i % pts.len()][1]);
+        self.extrude(
+            (0..pts.len())
+                .map(|i| Segment::line(p(i), p(i + 1)))
+                .collect(),
+            z,
+        )
+    }
+
+    fn slab(&self, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2], z: [f64; 2]) -> Brep {
+        self.prism(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], z)
+    }
+
+    fn post(&self, [x, y]: [f64; 2], r: f64, z: [f64; 2]) -> Brep {
+        self.extrude(
+            vec![Segment::circle(Point2::new(x, y), r, Sense::Forward)],
+            z,
+        )
+    }
+
+    /// The box `80 x 50 x 30` shelled 2, open at the top, a lip `1 x 2` on the inner half of
+    /// its rim: `V0 = 22608`.
+    fn lipped(&self) -> Brep {
+        let shell = cut(
+            &self.slab([0.0, 0.0], [80.0, 50.0], [0.0, 30.0]),
+            &self.slab([2.0, 2.0], [78.0, 48.0], [2.0, 32.0]),
+        );
+        let lip = cut(
+            &self.slab([1.0, 1.0], [79.0, 49.0], [30.0, 32.0]),
+            &self.slab([2.0, 2.0], [78.0, 48.0], [29.0, 33.0]),
+        );
+        join(&shell, &lip)
+    }
+
+    /// The block `20 x 20 x 10` with `boss` on its top.
+    fn bossed(&self, boss: &Brep) -> Brep {
+        join(&self.slab([0.0, 0.0], [20.0, 20.0], [0.0, 10.0]), boss)
+    }
+
+    /// The edge of `b` with these ends.
+    fn edge(&self, b: &Brep, p: [f64; 3], q: [f64; 3]) -> EdgeId {
+        let (p, q) = (self.point(p), self.point(q));
+        let at = |v: VertexId| b.vertex(v).unwrap().point();
+        let near = |a: Point3, b: Point3| (a - b).length() < 1e-9;
+        b.edges()
+            .find(|e| {
+                let [s, t] = e.ends().map(at);
+                (near(s, p) && near(t, q)) || (near(s, q) && near(t, p))
+            })
+            .expect("edge")
+            .id()
+    }
+}
+
+fn op(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, op, cx).unwrap().body)
+}
+
+fn cut(a: &Brep, b: &Brep) -> Brep {
+    op(a, b, BooleanOp::Subtract)
+}
+
+fn join(a: &Brep, b: &Brep) -> Brep {
+    op(a, b, BooleanOp::Union)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Faces, edges and vertices.
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+fn chamfer(b: &Brep, edge: EdgeId, d: f64) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    with_cx(|cx| blend(b, &[ask], cx)).map(|m| m.done.body)
+}
+
+fn round(b: &Brep, edge: EdgeId, r: f64) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(b, &[ask], cx)).map(|m| m.done.body)
+}
+
+/// Whether two edges of `face`, a plane, cross: each edge as its chords, in the plane.
+fn crossed(face: Face<'_>) -> bool {
+    let Surface::Plane(_) = face.surface() else {
+        return false;
+    };
+    let mut chords: Vec<(EdgeId, [Point3; 2])> = Vec::new();
+    for u in face.uses() {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let n = if matches!(curve, scx_curve::Curve::Line(_)) {
+            1
+        } else {
+            64
+        };
+        let at =
+            |i: u32| curve.point(interval.min() + interval.length() * f64::from(i) / f64::from(n));
+        chords.extend((0..n).map(|i| (e.id(), [at(i), at(i + 1)])));
+    }
+    let n = {
+        // any two chords not parallel give the normal
+        let d = |i: usize| chords[i].1[1] - chords[i].1[0];
+        (1..chords.len())
+            .map(|i| d(0).cross(d(i)))
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+            .unwrap()
+    };
+    let n = n / n.length();
+    // `p`'s side of the chord's line, in mm
+    let side = |c: &[Point3; 2], p: Point3| {
+        let d = c[1] - c[0];
+        n.dot(d.cross(p - c[0])) / d.length()
+    };
+    chords.iter().enumerate().any(|(i, (e, a))| {
+        chords[i + 1..].iter().any(|(f, b)| {
+            let apart = |s: f64, t: f64| s * t < 0.0 && s.abs().min(t.abs()) > 1e-6;
+            e != f && apart(side(a, b[0]), side(a, b[1])) && apart(side(b, a[0]), side(b, a[1]))
+        })
+    })
+}
+
+/// A valid solid of volume `want` with no face whose edges cross.
+fn assert_solid(b: &Brep, want: f64, what: &str) {
+    let class = with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid, "{what}");
+    let v = vol(b);
+    assert!(
+        (v - want).abs() <= 1e-8 * want,
+        "{what}: volume {v} against {want}"
+    );
+    for f in b.faces() {
+        assert!(!crossed(f), "{what}: the edges of {:?} cross", f.id());
+    }
+}
+
+/// The refusal, by its reason.
+fn why(r: Result<Brep, InsertError>) -> RollWhy {
+    match r {
+        Err(InsertError::Unrolled { why, .. }) => why,
+        Err(e) => panic!("refused otherwise: {e:?}"),
+        Ok(b) => panic!("built: volume {}, {:?}", vol(&b), counts(&b)),
+    }
+}
+
+/// The pin's `a307480_chamfer_end_section_under_the_lip_overflows_its_end_face`: the corner
+/// edge at `(0, 50)` chamfered 3. Its line on the ledge, `(3, 50)` to `(0, 47)`, passes the
+/// lip's corner `(1, 49)`, so the lip overhangs the chamfer by the triangle `(2, 49)`,
+/// `(1, 48)`, `(1, 49)`.
+#[test]
+fn a_lip_over_a_chamfered_corner_stays_and_overhangs() {
+    for at in [At::world(), At::turned()] {
+        let body = at.lipped();
+        assert!((vol(&body) - 22608.0).abs() < 1e-6);
+        // the four corners: each the mirror image of its neighbours
+        for (x, y, sx, sy) in [
+            (0.0, 50.0, 1.0, -1.0),
+            (0.0, 0.0, 1.0, 1.0),
+            (80.0, 0.0, -1.0, 1.0),
+            (80.0, 50.0, -1.0, -1.0),
+        ] {
+            let e = at.edge(&body, [x, y, 0.0], [x, y, 30.0]);
+            let out = chamfer(&body, e, 3.0).unwrap();
+            assert_solid(&out, 22473.0, "the lipped box");
+            // the pin's body has its inner walls parted at the ledge, 4 faces, 8 edges and 4
+            // vertices more: 22, 51, 32
+            assert_eq!(counts(&out), [18, 43, 28]);
+            // the underside of the lip over the chamfer
+            let want = [[2.0, 1.0], [1.0, 2.0], [1.0, 1.0]]
+                .map(|[a, b]| at.point([x + sx * a, y + sy * b, 30.0]));
+            let under = out.faces().filter(|f| {
+                let ends: Vec<Point3> = f
+                    .uses()
+                    .flat_map(|u| u.edge().ends().map(|v| out.vertex(v).unwrap().point()))
+                    .collect();
+                f.uses().count() == 3
+                    && want
+                        .iter()
+                        .all(|w| ends.iter().any(|p| (*p - *w).length() < 1e-9))
+            });
+            assert_eq!(under.count(), 1, "the lip's underside at ({x}, {y})");
+        }
+    }
+}
+
+/// The line of a chamfer `d` reaches the lip's corner at `d = 2`: the ledge is the whole end
+/// face just before, touched there at 2, and cut through just after. The wall is 2 thick, so
+/// the region stays in it until `d = 4`.
+#[test]
+fn a_chamfer_just_short_of_the_lip_just_past_it_and_on_its_corner() {
+    for at in [At::world(), At::turned()] {
+        let body = at.lipped();
+        let e = at.edge(&body, [0.0, 50.0, 0.0], [0.0, 50.0, 30.0]);
+        for d in [1.0_f64, 1.999, 2.0, 2.001, 2.5, 3.9] {
+            let out = chamfer(&body, e, d).unwrap_or_else(|x| panic!("{d}: {x:?}"));
+            assert_solid(&out, 22608.0 - 15.0 * d * d, &format!("{d}"));
+            // at 2 the lip's corner parts the rib; past it the lip's two edges are parted and
+            // its underside is a face
+            let more = match d {
+                2.0 => [1, 4, 2],
+                d if d > 2.0 => [2, 7, 4],
+                _ => [1, 3, 2],
+            };
+            let before = counts(&body);
+            assert_eq!(
+                counts(&out),
+                std::array::from_fn(|i| before[i] + more[i]),
+                "{d}"
+            );
+        }
+    }
+}
+
+/// The same with a round: its arc about `(r, r)` reaches the lip's corner at
+/// `r = 2 + sqrt 2`.
+#[test]
+fn a_round_under_the_lip() {
+    for at in [At::world(), At::turned()] {
+        let body = at.lipped();
+        let e = at.edge(&body, [0.0, 50.0, 0.0], [0.0, 50.0, 30.0]);
+        for r in [3.0, 3.414, 3.4145, 4.0, 6.0] {
+            let out = round(&body, e, r).unwrap_or_else(|x| panic!("{r}: {x:?}"));
+            let want = 22608.0 - 30.0 * r * r * (1.0 - PI / 4.0);
+            assert_solid(&out, want, &format!("{r}"));
+        }
+    }
+}
+
+/// Bosses the chamfer's line crosses: they stay whole over the corner. The corner edge
+/// stands at `(0, 0)` and is chamfered 5.
+#[test]
+fn a_boss_the_chamfer_passes_under_stays() {
+    for at in [At::world(), At::turned()] {
+        let z = [10.0, 15.0];
+        let cases: [(&str, Brep); 5] = [
+            ("a box", at.bossed(&at.slab([1.0, 1.0], [6.0, 6.0], z))),
+            ("a post", at.bossed(&at.post([3.0, 3.0], 1.5, z))),
+            (
+                "two",
+                join(
+                    &at.bossed(&at.slab([0.5, 3.0], [1.5, 6.0], z)),
+                    &at.post([3.5, 1.2], 0.9, z),
+                ),
+            ),
+            // the end face is an L: its one loop crosses itself
+            ("a step", at.bossed(&at.slab([2.0, 2.0], [20.0, 20.0], z))),
+            // a corner of the boss just over the line
+            (
+                "a point",
+                at.bossed(&at.prism(&[[2.4, 2.4], [6.0, 3.0], [3.0, 6.0]], z)),
+            ),
+        ];
+        for (what, body) in &cases {
+            let v0 = vol(body);
+            let e = at.edge(body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+            let out = chamfer(body, e, 5.0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_solid(&out, v0 - 125.0, what);
+        }
+    }
+}
+
+/// A boss outside the corner that only touches the chamfer's line, at a vertex of it or
+/// along an edge.
+#[test]
+fn a_boss_that_touches_the_line_from_outside() {
+    for at in [At::world(), At::turned()] {
+        let z = [10.0, 15.0];
+        for (what, boss) in [
+            (
+                "a vertex",
+                at.prism(&[[2.5, 2.5], [6.0, 3.0], [3.0, 6.0]], z),
+            ),
+            (
+                "an edge",
+                at.prism(&[[3.0, 2.0], [6.0, 6.0], [2.0, 3.0]], z),
+            ),
+        ] {
+            let body = at.bossed(&boss);
+            let v0 = vol(&body);
+            let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+            let out = chamfer(&body, e, 5.0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_solid(&out, v0 - 125.0, what);
+        }
+    }
+}
+
+/// What opens a pocket is refused as a round into a cavity is, with no body made; a pocket
+/// whole in the corner goes with it.
+#[test]
+fn a_chamfer_that_opens_a_pocket_is_refused() {
+    let opens = |b: &Brep, e: EdgeId, d: f64, what: &str| {
+        let r = chamfer(b, e, d);
+        assert!(
+            matches!(r, Err(InsertError::BreaksThrough(_))),
+            "{what}: {r:?}"
+        );
+    };
+    for at in [At::world(), At::turned()] {
+        let edge = |b: &Brep| at.edge(b, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+        let block = at.slab([0.0, 0.0], [20.0, 20.0], [0.0, 10.0]);
+        let pocket = cut(&block, &at.slab([1.0, 1.0], [8.0, 8.0], [6.0, 12.0]));
+        opens(&pocket, edge(&pocket), 5.0, "a pocket");
+        assert_solid(
+            &chamfer(&pocket, edge(&pocket), 1.99).unwrap(),
+            vol(&pocket) - 5.0 * 1.99 * 1.99,
+            "short of the pocket",
+        );
+        // the end face is an L, its other part 5 lower
+        let step = cut(&block, &at.slab([2.0, 2.0], [22.0, 22.0], [5.0, 12.0]));
+        opens(&step, edge(&step), 5.0, "a step down");
+        // the crease trim alone would open the hollow under the lip
+        let lipped = at.lipped();
+        let e = at.edge(&lipped, [0.0, 50.0, 0.0], [0.0, 50.0, 30.0]);
+        opens(&lipped, e, 4.5, "the lipped wall");
+        // a pocket whose corner is on the line would touch the chamfer along its upright edge
+        // (bug:pocket-corner-on-chamfer-line-non-manifold)
+        for pocket in [
+            at.slab([2.5, 2.5], [6.5, 6.5], [6.0, 12.0]),
+            at.prism(&[[2.5, 2.5], [6.0, 3.0], [3.0, 6.0]], [6.0, 12.0]),
+        ] {
+            let touched = cut(&block, &pocket);
+            assert!(matches!(
+                why(chamfer(&touched, edge(&touched), 5.0)),
+                RollWhy::Blocked { .. }
+            ));
+        }
+        // half as deep as the edge is long, the trim's Boolean cannot place the middle of the
+        // pocket's upright edge and refuses first
+        let touched = cut(&block, &at.slab([2.5, 2.5], [6.5, 6.5], [5.0, 12.0]));
+        let r = chamfer(&touched, edge(&touched), 5.0);
+        assert!(
+            matches!(r, Err(InsertError::Crease { .. })),
+            "the pocket half as deep: {r:?}"
+        );
+        let along = cut(
+            &block,
+            &at.prism(&[[3.0, 2.0], [6.0, 6.0], [2.0, 3.0]], [6.0, 12.0]),
+        );
+        opens(
+            &along,
+            edge(&along),
+            5.0,
+            "a pocket with a side on the line",
+        );
+        let whole = cut(&block, &at.slab([1.0, 1.0], [2.0, 2.0], [6.0, 12.0]));
+        let out = chamfer(&whole, edge(&whole), 5.0).unwrap();
+        assert_solid(&out, 4000.0 - 125.0, "a pocket in the corner");
+        assert_eq!(counts(&out), [7, 15, 10]);
+    }
+}
+
+/// A boss that stands on nothing but the corner cut off would be left loose: refused. The
+/// same boss with a foot past the line stays (bug:boss-on-chamfered-corner-dropped).
+#[test]
+fn a_boss_only_on_the_corner_is_refused() {
+    for at in [At::world(), At::turned()] {
+        let z = [10.0, 15.0];
+        for (what, boss) in [
+            ("a box", at.slab([0.5, 0.5], [1.5, 1.5], z)),
+            ("a post", at.post([1.5, 1.5], 0.5, z)),
+        ] {
+            let body = at.bossed(&boss);
+            let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+            for r in [chamfer(&body, e, 5.0), round(&body, e, 9.0)] {
+                assert_eq!(why(r), RollWhy::Loose { edge: e }, "{what}");
+            }
+            // a chamfer that stops before it is the plain one
+            let out = chamfer(&body, e, 0.9).unwrap();
+            assert_solid(&out, vol(&body) - 4.05, what);
+        }
+        // an arch: one foot on the corner, the other past the line
+        let arch = join(
+            &join(
+                &at.slab([1.0, 1.0], [2.0, 2.0], z),
+                &at.slab([8.0, 1.0], [9.0, 2.0], z),
+            ),
+            &at.slab([1.0, 1.0], [9.0, 2.0], [14.0, 16.0]),
+        );
+        let body = at.bossed(&arch);
+        let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+        let out = chamfer(&body, e, 5.0).unwrap();
+        assert_solid(&out, vol(&body) - 125.0, "an arch");
+    }
+}
+
+/// A boss in the corner that touches the line from inside would hang on by a vertex or an
+/// edge alone: refused.
+#[test]
+fn a_boss_left_on_a_vertex_or_an_edge_is_refused() {
+    let at = At::world();
+    let z = [10.0, 15.0];
+    for (what, boss) in [
+        (
+            "a vertex",
+            at.prism(&[[2.5, 2.5], [1.0, 2.0], [2.0, 1.0]], z),
+        ),
+        (
+            "an edge",
+            at.prism(&[[3.0, 2.0], [2.0, 3.0], [1.0, 1.0]], z),
+        ),
+    ] {
+        let body = at.bossed(&boss);
+        let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+        assert_eq!(
+            why(chamfer(&body, e, 5.0)),
+            RollWhy::Loose { edge: e },
+            "{what}"
+        );
+    }
+}
+
+/// A concave corner edge whose floor end stands over a pocket in the floor: the crease trim
+/// takes material away only, so the chamfer is refused, not made with loops that cross.
+#[test]
+fn a_concave_edge_over_a_pocket_is_refused() {
+    let at = At::world();
+    let room = cut(
+        &at.slab([-2.0, -2.0], [20.0, 20.0], [-5.0, 10.0]),
+        &at.slab([0.0, 0.0], [18.0, 18.0], [0.0, 12.0]),
+    );
+    let body = cut(&room, &at.slab([1.0, 1.0], [6.0, 6.0], [-2.0, 1.0]));
+    let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+    assert!(matches!(why(chamfer(&body, e, 5.0)), RollWhy::Concave));
+    // clear of the pocket it is made
+    let out = chamfer(&body, e, 1.5).unwrap();
+    assert_solid(&out, vol(&body) + 10.0 * 1.125, "before the pocket");
+}

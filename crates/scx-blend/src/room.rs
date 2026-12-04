@@ -22,7 +22,8 @@
 //! rules this out before the room check: a round's end is the traced intersection of the
 //! round with its end face (rows `BL14h`, `BL7p`), certified on both surfaces, and an end
 //! face the trace cannot follow as one graph over the rib is refused
-//! ([`crate::GeomError::RibNeedsGeneral`]). No case
+//! ([`crate::GeomError::RibNeedsGeneral`]). That rib may still cross the end face's other
+//! edges: those blends are cut at the creases instead ([`crate::end_fits`], row `PF819`). No case
 //! reached such a cut (80 `BL28` as built: slots, holes, steps and corners made by one pass
 //! or two each built or were refused earlier by name). So it is an invariant, not a
 //! refusal: debug builds ask each neighbour pair the certified crossing test (at most
@@ -266,10 +267,46 @@ fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
 ///
 /// # Errors
 ///
-/// [`InsertError::BreaksThrough`] for a proved crossing (the lowest pair in `scx_check`'s
-/// order), [`InsertError::Consumed`] for a loop left outside its face,
-/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+/// [`InsertError::Consumed`] for a loop left outside its face, and [`breaks`]' errors.
 pub(crate) fn room(
+    out: &Brep,
+    changes: &Changes,
+    made: &[MadeFace],
+    fills: &[MadeFill],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let made_ids: BTreeSet<FaceId> = made
+        .iter()
+        .map(MadeFace::face)
+        .chain(fills.iter().flat_map(|f| f.faces().iter().copied()))
+        .collect();
+    let beside: BTreeSet<FaceId> = made_ids
+        .iter()
+        .filter_map(|&id| out.face(id))
+        .flat_map(across)
+        .filter(|f| !made_ids.contains(f))
+        .collect();
+    for face in beside.into_iter().filter_map(|f| out.face(f)) {
+        if swallowed(face, &made_ids) {
+            return Err(InsertError::Consumed {
+                face: face.id(),
+                loops: face.loops().len(),
+            });
+        }
+    }
+    breaks(out, changes, made, fills, budget, stop)
+}
+
+/// The crossing half of [`room`]: whether a new face of `out` breaks through a wall. Asked
+/// alone of a trim that is not the result (`insert`'s `no_room`), where a loop left outside
+/// its face is what the crease trim is for.
+///
+/// # Errors
+///
+/// [`InsertError::BreaksThrough`] for a proved crossing (the lowest pair in `scx_check`'s
+/// order), [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(crate) fn breaks(
     out: &Brep,
     changes: &Changes,
     made: &[MadeFace],
@@ -297,20 +334,6 @@ pub(crate) fn room(
         );
     }
     let made_ids: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
-    let beside: BTreeSet<FaceId> = new
-        .iter()
-        .filter_map(|&(id, _)| out.face(id))
-        .flat_map(across)
-        .filter(|f| !made_ids.contains(f))
-        .collect();
-    for face in beside.into_iter().filter_map(|f| out.face(f)) {
-        if swallowed(face, &made_ids) {
-            return Err(InsertError::Consumed {
-                face: face.id(),
-                loops: face.loops().len(),
-            });
-        }
-    }
     let mut pairs = BTreeSet::new();
     // (new face, neighbour) pairs asked under row BL28, in debug builds only: everything of
     // that row sits behind `cfg!(debug_assertions)`, so a release build runs BL40's check alone

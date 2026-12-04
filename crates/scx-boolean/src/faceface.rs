@@ -70,7 +70,7 @@ use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::points::Point;
 use crate::split_faces::distance_range;
 
@@ -536,7 +536,8 @@ fn fractions() -> impl Iterator<Item = f64> {
 }
 
 /// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
-/// its two ends, `None` at an open one.
+/// its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
+/// ([`Span::read`]), by which its open ends are judged ([`left_at_rim`]); `None` for a section.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -545,6 +546,7 @@ fn judge(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<&Point>; 2],
+    read: Option<f64>,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -626,6 +628,15 @@ fn judge(
                 }
                 let p = curve.point(end);
                 if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)? {
+                    if at.is_none()
+                        && let Some(read) = read
+                        && let Some(of) = faces.iter().find(|o| o.side == side)
+                        && left_at_rim(
+                            ops, ix, *of, nearest, curve, t, end, read, acc, budget, stop,
+                        )?
+                    {
+                        continue;
+                    }
                     if let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)? {
                         return Ok(v);
                     }
@@ -676,6 +687,19 @@ fn on_rim(
         return Ok(false);
     };
     let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+    on_rim_within(ix, side, ed, p, reach, budget, stop)
+}
+
+/// [`on_rim`] for the edge `ed` at the distance `reach`.
+fn on_rim_within(
+    ix: &Index,
+    side: Side,
+    ed: Edge<'_>,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     // At either end of the edge (the foot there is outside its interval, the vertex's
     // own coincidence).
     if let EdgeShape::Curve { curve, interval } = ed.shape()
@@ -692,9 +716,102 @@ fn on_rim(
         ix.feet
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert((side, e));
+            .insert((side, ed.id()));
     }
     Ok(f.distance <= reach)
+}
+
+/// Whether the open end `end` of the piece of `curve` over `t`, a piece with every sample along
+/// the boundary edge `e` of `of`, is only where stage 2's window closed beside that edge.
+///
+/// Stage 2 reads a span at `read` and gives its ends by an outer bound, so an open end can
+/// stand past `read`, by rounding or by how loose the bound is. It is brought back along the
+/// piece to the last place, by bisection, that is within `read` of the edge and of the face:
+/// what is cut off is farther from the face than stage 2 looked, and no cut lies in a piece, so
+/// no contact is lost. That holds only where the piece leaves the face and the edge at one
+/// place (within coincidence): a piece that leaves the edge onto the face is not at an end
+/// there. `false` then, and where the end itself is within `read` of the face or no place of
+/// the piece beside it is within `read` of the edge.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn left_at_rim(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    end: f64,
+    read: f64,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(ed) = ops.of(of.side).edge(e) else {
+        return Ok(false);
+    };
+    let one = ops.coincidence(recorded(ed.accuracy()), acc);
+    let read = read.max(one);
+    let on_face = |t: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
+        Ok(surface_foot(of.face, of.side, curve.point(t), budget, stop)?.2 <= read)
+    };
+    let beside = |t: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
+        Ok(
+            on_rim_within(ix, of.side, ed, curve.point(t), read, budget, stop)?
+                && on_face(t, budget)?,
+        )
+    };
+    ends_beside(curve, t, end, one, budget, beside, on_face)
+}
+
+/// [`left_at_rim`] on its two tests: `beside`, whether the curve's point is within the distance
+/// read of the edge and the face, and `on_face`, of the face alone. `one` is the length two
+/// places are one within.
+pub(crate) fn ends_beside<E>(
+    curve: &Curve,
+    t: Extent1d,
+    end: f64,
+    one: f64,
+    budget: &mut Budget,
+    beside: impl Fn(f64, &mut Budget) -> Result<bool, E>,
+    on_face: impl Fn(f64, &mut Budget) -> Result<bool, E>,
+) -> Result<bool, E> {
+    if beside(end, budget)? {
+        return Ok(true);
+    }
+    if on_face(end, budget)? {
+        return Ok(false);
+    }
+    // The last of `judge`'s samples before the end.
+    let step = t.length() / f64::from(1_u32 << REFINE);
+    let from = if end > t.mid() {
+        end - step
+    } else {
+        end + step
+    };
+    if !beside(from, budget)? {
+        return Ok(false);
+    }
+    let rim = last(from, end, |t| beside(t, budget))?;
+    let face = last(rim, end, |t| on_face(t, budget))?;
+    Ok(curve.point(rim).distance(curve.point(face)) <= one)
+}
+
+/// The last parameter from `from`, where `holds` does, towards `end`, where it does not, by
+/// bisection: one where it holds.
+fn last<E>(from: f64, end: f64, mut holds: impl FnMut(f64) -> Result<bool, E>) -> Result<f64, E> {
+    let (mut on, mut off) = (from, end);
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let mid = 0.5 * (on + off);
+        if mid == on || mid == off {
+            break;
+        }
+        if holds(mid)? {
+            on = mid;
+        } else {
+            off = mid;
+        }
+    }
+    Ok(on)
 }
 
 /// The verdict `p` alone gives against `faces`: `Keep` inside every face, `Drop` outside
@@ -783,7 +900,8 @@ fn undecided(of: Of<'_>) -> BooleanError {
 /// with its end points; `closed` for a closed curve whose parameter runs on by `period`
 /// past its start (a conic's whole turn, or a closed B-spline [`turned`] to its first cut).
 /// A stub at an open end that is within `reach` of the next cut is dropped (the cut is the
-/// end).
+/// end): a span's `reach` is the distance it was read at ([`Span::read`]), past which the
+/// window's end says nothing.
 fn pieces(
     curve: &Curve,
     span: Extent1d,
@@ -1525,8 +1643,15 @@ impl Found {
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
             let sampled = if loose {
-                let Some((curve, pcurves, dev)) =
-                    refit(&b.curve, &b.pcurves, surfaces, tol.mm(), budget, stop)?
+                let Some((curve, pcurves, dev)) = refit(
+                    &b.curve,
+                    &b.pcurves,
+                    b.contact(),
+                    surfaces,
+                    tol.mm(),
+                    budget,
+                    stop,
+                )?
                 else {
                     let d = b.curve.domain();
                     let at = b
@@ -2516,7 +2641,7 @@ fn sections(
     });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
-        match judge(ops, ix, of, &curve, t, at, acc, budget, stop)? {
+        match judge(ops, ix, of, &curve, t, at, None, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {
                 if let [Some(i), Some(j)] = ends {
@@ -2633,6 +2758,8 @@ fn stretch(
         face,
         t,
         ranged: false,
+        // Both of its ends are points: nothing is read by a window's end.
+        read: reach,
     }))
 }
 
@@ -3123,10 +3250,21 @@ fn lying(
         }
         t.translated(k * period).unwrap_or(t)
     };
-    for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, reach) {
+    for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.read) {
         let t = home(t);
         let at = ends.map(|i| i.and_then(|i| points.get(i)));
-        let along = match judge(ops, ix, &of, curve, t, at, worst, budget, stop)? {
+        let along = match judge(
+            ops,
+            ix,
+            &of,
+            curve,
+            t,
+            at,
+            Some(span.read),
+            worst,
+            budget,
+            stop,
+        )? {
             Verdict::Drop => continue,
             Verdict::Keep => None,
             Verdict::Along(_, e) => Some(e),

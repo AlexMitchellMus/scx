@@ -4,7 +4,7 @@
 //! manifest, and `all.rs` holding a sorted `mod <file>;` for every file of `tests/`.
 //!
 //! The trap is a test file left out of `all.rs`: it is never compiled or run. `lint` fails on
-//! any `tests/*.rs` or `tests/*/main.rs` that `all.rs` does not list, on a listed file that is
+//! any `tests/*.rs`, `tests/*/main.rs` or helper `tests/*/mod.rs` that `all.rs` does not list, on a listed file that is
 //! gone, and on a manifest that still auto-discovers the files. `cargo xtask test-list
 //! [crate ...]` rewrites `all.rs` from the directory (every crate that has one by default).
 
@@ -22,7 +22,8 @@ fn on_disk(tests: &Path) -> Vec<String> {
         let path = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         if path.is_dir() {
-            if path.join("main.rs").exists() {
+            // `x/main.rs` is a test of its own; `x/mod.rs` alone is a helper module the tests share.
+            if path.join("main.rs").exists() || path.join("mod.rs").exists() {
                 v.push(name);
             }
         } else if let Some(stem) = name.strip_suffix(".rs")
@@ -43,11 +44,12 @@ fn listed(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// An `all.rs` for `names`; a name that is a directory points at its `main.rs`.
+/// An `all.rs` for `names`; a directory with a `main.rs` points at it, one with a `mod.rs` is a
+/// helper module the test files reach as `crate::<name>`.
 fn render(tests: &Path, names: &[String]) -> String {
     let mut s = HEAD.to_string();
     for n in names {
-        if tests.join(n).is_dir() {
+        if tests.join(n).join("main.rs").exists() {
             let _ = writeln!(s, "#[path = \"{n}/main.rs\"]");
         }
         let _ = writeln!(s, "mod {n};");
@@ -157,13 +159,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("xtask-tb1-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("big")).unwrap();
-        for f in ["zeta.rs", "alpha.rs", "all.rs", "big/main.rs", "notes.txt"] {
+        fs::create_dir_all(dir.join("help")).unwrap();
+        fs::create_dir_all(dir.join("empty")).unwrap();
+        for f in [
+            "zeta.rs",
+            "alpha.rs",
+            "all.rs",
+            "big/main.rs",
+            "help/mod.rs",
+            "notes.txt",
+        ] {
             fs::write(dir.join(f), "").unwrap();
         }
         let names = on_disk(&dir);
-        assert_eq!(names, ["alpha", "big", "zeta"]);
+        assert_eq!(names, ["alpha", "big", "help", "zeta"]);
         let text = render(&dir, &names);
         assert!(text.contains("#[path = \"big/main.rs\"]\nmod big;"));
+        assert!(text.contains("\nmod help;") && !text.contains("help/mod.rs"));
         assert_eq!(listed(&text), names);
         fs::remove_dir_all(&dir).unwrap();
     }
