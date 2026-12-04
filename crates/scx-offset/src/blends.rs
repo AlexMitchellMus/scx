@@ -205,15 +205,21 @@ fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<R
     };
     let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
     let res = body.resolution();
+    let own = face.bounding_box();
     for u in face.uses() {
         for n in u.edge().fins().filter(|n| n.face != f) {
             let Some(g) = body.face(n.face) else { continue };
+            // The two faces' reach: where a support's surface must agree with the face's.
+            // Without a box only the same record is the same surface.
+            let over = g.bounding_box().zip(own).map(|(a, b)| a.union(b));
             for (k, s) in blend.supports().iter().enumerate() {
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
                 // frame, so its round is still this body's.
-                if same_surface(g.surface(), s.surface(), res)
-                    && let Some(set) = on.get_mut(k)
+                if over.as_ref().map_or_else(
+                    || g.surface() == s.surface(),
+                    |o| same_surface(g.surface(), s.surface(), o, res),
+                ) && let Some(set) = on.get_mut(k)
                 {
                     set.insert(n.face);
                 }

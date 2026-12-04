@@ -1,54 +1,63 @@
 //! Whether two surface records stand for one point set: the analytic kinds compared by
 //! their defining parameters, whatever frame each is written on.
 
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::Surface;
 
-/// Whether `a` and `b` are the same point set within `res`, read from their parameters:
-/// - planes: normals parallel (either way round) and `b`'s origin on `a`'s plane;
-/// - cylinders: axes parallel, `b`'s origin on `a`'s axis line, equal radii;
+/// Whether `a` and `b` are the same point set within `res` wherever `over` reaches, read
+/// from their parameters:
+/// - planes: normals parallel (either way round) and `a`'s origin on `b`'s plane;
+/// - cylinders: axes parallel, `a`'s origin on `b`'s axis line, equal radii;
 /// - cones: one apex, one opening direction along the axis, equal half-angles;
 /// - spheres: one centre, equal radii;
 /// - tori: axes parallel, one centre, equal major and minor radii.
 ///
-/// Lengths agree within the zone; directions agree when the sine of the angle between them
-/// is within the zone read as a pure number, as the half-angles in radians are. Sense, the
-/// frames' x axes and the parameterisation are not compared: a turned or flipped frame on
-/// the same kind and sizes is the same surface. Any other pair, a NURBS or procedural
-/// record included, is the same only when the records are equal.
+/// Lengths agree within the zone. Directions and half-angles are compared at the far end of
+/// `over` (the extent the caller reads the two over: the faces' boxes): two axes through a
+/// common anchor (`a`'s origin, apex or centre) at angle `theta` stand about
+/// `theta L` apart at a distance `L` from it, so the bound on the angle is `zone / L` with
+/// `L` the farthest of `over` from that anchor. Sense, the frames' x axes and the
+/// parameterisation are not compared: a turned or flipped frame on the same kind and sizes is
+/// the same surface. Any other pair, a NURBS or procedural record included, is the same only
+/// when the records are equal.
 #[must_use]
-pub fn same_surface(a: &Surface, b: &Surface, res: Resolution) -> bool {
+pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) -> bool {
     if a == b {
         return true;
     }
     let tol = res.zone().mm();
     let near = |p: Point3, q: Point3| (q - p).length() <= tol;
     let one = |x: f64, y: f64| (x - y).abs() <= tol;
-    let parallel = |u: Vec3, v: Vec3| u.cross(v).length() <= tol;
+    // The drift at the far end of `over` of an angle about `anchor` within the zone.
+    let turn = |anchor: Point3, sin: f64| sin * over.max_distance_to_point(anchor) <= tol;
+    let parallel = |anchor: Point3, u: Vec3, v: Vec3| turn(anchor, u.cross(v).length());
     // `p`'s distance from the line through `o` along the unit `d`.
     let on_line = |o: Point3, d: Vec3, p: Point3| (p - o).cross(d).length() <= tol;
     match (a, b) {
         (Surface::Plane(p), Surface::Plane(q)) => {
             let (f, g) = (p.frame(), q.frame());
-            let n = *f.z();
-            parallel(n, *g.z()) && (g.origin() - f.origin()).dot(n).abs() <= tol
+            (f.origin() - g.origin()).dot(*g.z()).abs() <= tol
+                && parallel(f.origin(), *f.z(), *g.z())
         }
         (Surface::Cylinder(p), Surface::Cylinder(q)) => {
             let (f, g) = (p.frame(), q.frame());
             one(p.radius().mm(), q.radius().mm())
-                && parallel(*f.z(), *g.z())
-                && on_line(f.origin(), *f.z(), g.origin())
+                && on_line(g.origin(), *g.z(), f.origin())
+                && parallel(f.origin(), *f.z(), *g.z())
         }
         (Surface::Cone(p), Surface::Cone(q)) => {
             // The nappe opens along the axis the way the radius grows.
             let opens = |c: &crate::Cone| *c.frame().z() * (c.sense().sign() * c.slope().signum());
             let (dp, dq) = (opens(p), opens(q));
-            near(p.pole().point, q.pole().point)
+            let apex = p.pole().point;
+            near(apex, q.pole().point)
                 && dp.dot(dq) > 0.0
-                && parallel(dp, dq)
-                && one(p.half_angle().abs(), q.half_angle().abs())
+                && parallel(apex, dp, dq)
+                // A half-angle apart by `d` moves the wall by about `d L` at slant `L`.
+                && turn(apex, (p.half_angle().abs() - q.half_angle().abs()).abs())
         }
         (Surface::Sphere(p), Surface::Sphere(q)) => {
             one(p.radius().mm(), q.radius().mm()) && near(p.frame().origin(), q.frame().origin())
@@ -57,8 +66,8 @@ pub fn same_surface(a: &Surface, b: &Surface, res: Resolution) -> bool {
             let (f, g) = (p.frame(), q.frame());
             one(p.major().mm(), q.major().mm())
                 && one(p.minor().mm(), q.minor().mm())
-                && parallel(*f.z(), *g.z())
                 && near(f.origin(), g.origin())
+                && parallel(f.origin(), *f.z(), *g.z())
         }
         _ => false,
     }
@@ -81,6 +90,19 @@ mod tests {
     }
 
     const RES: Resolution = Resolution::DEFAULT;
+
+    /// The cube of side 20 about the origin: what the tests read the surfaces over.
+    fn over() -> Extent3d {
+        Extent3d::from_corners(
+            Point3::new(-10.0, -10.0, -10.0),
+            Point3::new(10.0, 10.0, 10.0),
+        )
+        .expect("box")
+    }
+
+    fn same_surface(a: &Surface, b: &Surface, res: Resolution) -> bool {
+        super::same_surface(a, b, &over(), res)
+    }
     const UP: [f64; 3] = [0.0, 0.0, 1.0];
     const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
     const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -93,6 +115,14 @@ mod tests {
         let c = Surface::Plane(Plane::new(frame([0.0, 0.0, 1e-3], UP, X)));
         assert!(same_surface(&a, &b, RES));
         assert!(!same_surface(&a, &c, RES));
+        // A tilt of 1e-6 drifts 1e-5 over 10 units: one surface over a small box, not over
+        // the test cube, whose far corner is about 17 away.
+        let t = Surface::Plane(Plane::new(frame([0.0; 3], [1e-6, 0.0, 1.0], X)));
+        assert!(!same_surface(&a, &t, RES));
+        let small =
+            Extent3d::from_corners(Point3::new(-1.0, -1.0, 0.0), Point3::new(1.0, 1.0, 0.0))
+                .expect("box");
+        assert!(super::same_surface(&a, &t, &small, RES));
     }
 
     #[test]
