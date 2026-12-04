@@ -18949,3 +18949,38 @@ Left in `api_brep` for later slices: the pipe's bend check on a free-form path (
 **Cost.** `placement` does the same work as before (the loop moved into `least`); nothing else touches a corpus.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## local-make port slice 3 as built (12-04): the loft along a centreline (PF91, #24503)
+
+Area port local-make, slice 3: the pin's `loft_rails::centerline`, a loft whose sections are carried along a path of lines and arcs by its rotation-minimising frame.
+
+**Mapping.**
+
+- `sweep::stations::Path::plane_crossings -> scx_surface::frames::Path::plane_crossings (whole)`: closed form on lines and arcs, a joint on the plane counted once, a touching arc once. A point is on the plane within the resolution's zone, which is the rule scx's path pieces meet by, in place of the pin's `1e-9 (1 + |P|)`. Typed `FrameError::InPlane`, `Normal`, `HelixCrossing`.
+- `loft_rails::centerline::centerline_crossings -> scx_make::loft::centerline_crossings (whole)`: a plane met more than once is met at the crossing nearest the section's middle; a tie within the zone is refused. Typed `LoftRefusal::CenterlineCorner`, `CenterlineMissesPlane`, `CenterlineTie`, `CenterlineOrder`.
+- `loft_rails::centerline::frames -> replaced by scx_surface::frames::frames` at `Stop::At` fractions.
+- `loft_rails::centerline::straightened -> scx_make::loft::straightened (whole)`: planes are `Frame`s (`CenterlinePlane`), moved rigidly.
+- `loft_rails::centerline::loft_centerline -> scx_make::loft::loft_centerline (partial: the open sheet, cap = false)`. This follows the pin's route: crossings, then frames there, then each section in its own frame, then the plain loft between them, then stations by the sweep's `fractions` per span, then the cubic skin through sections and stations. Two parts reuse the plain loft:
+  - The sections are matched as the plain loft's (`Plan`) in their straightened pose. The pin needs curves that already pair as given; scx matches any segments, and the straightened pose stacks them along the start tangent as a plain loft's.
+  - The plain skin across them, read in each station's frame, gives the stations. This is the pin's construction: the straightening translation `P + T s` is affine in the section parameter, which an interpolation reproduces.
+
+  Other differences: a section's middle is its area centroid (the plain loft's), not its length centroid, and only picks between two crossings of one plane; the skin's parameters are the plain loft's chord lengths.
+
+The ops wrappers `solidcore_ops::sweep::centerline::loft_centerline` and `straightened_planes` (area ops) now have their kernel functions.
+
+**Tests.** New scx-make `loft_centerline.rs`, ported from the pin's solidcore `tests/loft_centerline.rs` and ops `tests/centerline.rs`, all checked against closed forms:
+- `a_line_meets_a_plane_where_its_distance_is_zero`;
+- `an_arc_meets_a_plane_at_the_roots_of_its_distance`;
+- `a_piece_in_the_plane_is_refused`;
+- `squares_lofted_along_a_quarter_circle_have_the_pappus_volume`, in both section orders;
+- `a_straight_centerline_gives_the_plain_loft` (frustum);
+- `straightened_planes_lie_along_the_start_tangent`;
+- `a_plane_met_twice_is_met_nearest_the_section`;
+- `a_centerline_that_cannot_carry_the_sections_is_refused`;
+- `a_u_bend_carries_its_sections_round`, which is new: three squares on a half circle, whose end planes coincide, give half a square torus by Pappus.
+
+The pin's check that the 45-degree station's corners lie on the skin is not ported: scx has no point-to-face distance in that test's crates. The Pappus volume holds the stations instead. Recorded in coord/test-gaps.md. No tests removed.
+
+**Cost.** New entry point; no existing route changes (the loft's `middle` is the same code moved into a helper).
+
+**Sampled.** None. **Solidcore bugs.** None.
