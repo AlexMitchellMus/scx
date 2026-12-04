@@ -2463,7 +2463,7 @@ fn once(
         .then_some(*v)
     });
     let made =
-        once_mixed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
+        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
             match (two, plane) {
                 (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
                     vertex,
@@ -2481,34 +2481,6 @@ fn once(
         })?;
     crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
-}
-
-/// [`once_routed`], where a Mixed corner (row `BL65`) that cannot finish answers the
-/// refusal it had before the row, [`InsertError::RailsCross`]. [`refuse_corners`] now refuses
-/// every such corner first (row `PF889`).
-#[allow(clippy::too_many_arguments)]
-fn once_mixed(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    routes: &[(VertexId, CornerRoute)],
-    rolled: Option<OverflowPlan>,
-    opts: &BlendOptions,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
-    let crossed = routes.iter().find_map(|(v, r)| match r {
-        CornerRoute::RailsCross { edges } => Some((*v, *edges)),
-        _ => None,
-    });
-    once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match crossed {
-        Some((vertex, edges)) if e.kind() == ErrorKind::Unsupported => InsertError::RailsCross {
-            vertex,
-            edges,
-            rolled: None,
-        },
-        _ => e,
-    })
 }
 
 /// The analytic roll ([`plan_overflow`]) of a plan with an [`Overflow::Off`], where it takes
@@ -2686,13 +2658,13 @@ fn once_routed(
                     extra.push(crate::tight::solve(body, &mut all, b, reach, res).map_err(solve)?);
                 }
             }
-            // a chamfered Mixed corner (row BL65), past refuse_corners
+            // a rounded Mixed corner (rows BL65b, BL65c): not reached while refuse_corners
+            // refuses every crossing of rails
             CornerRoute::RailsCross { .. } => {
                 budget.charge(1)?;
-                let solved = crate::mixed::corner(
-                    body, plan, &mut all, *v, tolerance, res, *cx.doc, budget, cx.stop,
-                )
-                .map_err(solve)?;
+                let solved =
+                    crate::mixed::corner(body, plan, &mut all, *v, tolerance, res, budget, cx.stop)
+                        .map_err(solve)?;
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
