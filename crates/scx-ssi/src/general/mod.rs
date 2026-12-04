@@ -50,6 +50,7 @@ mod march;
 mod net;
 mod patch;
 mod pieces;
+mod region;
 mod rim_curves;
 mod rim_point;
 mod rims;
@@ -66,7 +67,8 @@ pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use sampled::{Taken, refit, sampled_deviation};
 pub use traced::{
-    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
+    Touch, Traced,
 };
 pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
 
@@ -185,7 +187,7 @@ fn moved(
         Ok(t) => Ok((t, None)),
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
         Err(e) if sampled => match rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
-            Some(t) => Ok((t, Some(Owed::BoundaryCurve))),
+            Some((t, owed)) => Ok((t, Some(owed))),
             None => Err(e),
         },
         Err(e) => Err(e),

@@ -14,7 +14,11 @@
 //! there is neither a stretch nor a touch, when a start is on no curve found, when a marched
 //! curve runs along a stretch, and when the search of the rest refuses.
 //!
-//! The answer is sampled, and owes `Owed::BoundaryCurve`: the stretches are ranges a search
+//! Patches that share a region beside a stretch ([`region`](super::region)) have it in
+//! [`Traced::coincident`], and the stretches round it are no curves.
+//!
+//! The answer is sampled, and owes `Owed::BoundaryCurve`, or `Owed::CoincidentPatches` with a
+//! shared region: the stretches are ranges a search
 //! gives, a stretch's kind is read at one point, a touch is told from a start by steps, and the
 //! strip beside what is found is not searched.
 
@@ -22,6 +26,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -34,10 +39,14 @@ use scx_surface::{Aim, Surface, point_curve_gap};
 
 use super::loops::Survey;
 use super::net::up;
+use super::pieces::PiecePair;
+use super::region::Region;
 use super::rim_point::only_touches;
 use super::rims::{Cut, Kind, RimPoint, Stretch, StretchEnd, normal, on_stretch, ordered, rims};
 use super::shared::{line_on, slope};
-use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Touch, Traced};
+use super::traced::{
+    Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, SharedRegion, Touch, Traced,
+};
 use super::{key, surveyed};
 use crate::error::SsiError;
 
@@ -54,7 +63,7 @@ pub(super) fn trace(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Traced>, SsiError> {
+) -> Result<Option<(Traced, Owed)>, SsiError> {
     let swap = key(b, be) < key(a, ae);
     let order = usize::from(swap);
     let pair = Pair {
@@ -86,12 +95,18 @@ impl Pair<'_> {
         ordered(usize::from(self.swap), pair)
     }
 
-    fn answer(&self, budget: &mut Budget, stop: &Stop) -> Result<Traced, Cut> {
+    fn answer(&self, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
         let tol = self.res.zone().mm();
-        let found = rims(self.s, self.e, self.res, budget, stop)
+        let mut found = rims(self.s, self.e, self.res, budget, stop)
             .map_err(Cut::End)?
             .filter(|r| r.undecided.is_empty())
             .ok_or(Cut::Undecided)?;
+        // Every stretch is left out of the search; those round a shared region are no curves.
+        let beside = found.stretches.clone();
+        let region = Region::of(self.s, self.e, &found.stretches, self.res, budget, stop)?;
+        if let Some(r) = &region {
+            found.stretches = r.others(found.stretches);
+        }
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
         for p in &found.points {
             if only_touches(self.s, self.e, p, tol, budget, stop)? {
@@ -100,17 +115,17 @@ impl Pair<'_> {
                 starts.push(p.point);
             }
         }
-        if found.stretches.is_empty() && touches.is_empty() {
+        if region.is_none() && found.stretches.is_empty() && touches.is_empty() {
             return Err(Cut::Undecided);
         }
         let mut out = Traced::default();
         let ends_search = found.stretches.iter().any(|s| s.kind == Kind::Coincident);
-        if !ends_search || !starts.is_empty() {
-            out = self.rest(&found.stretches, &touches, budget, stop)?;
+        if region.is_some() || !ends_search || !starts.is_empty() {
+            out = self.rest(&found.stretches, &touches, region.as_ref(), budget, stop)?;
         }
         for b in &out.branches {
             let mid = b.curve_at_middle();
-            if on_stretch(mid, &found.stretches, tol, budget, stop)? {
+            if on_stretch(mid, &beside, tol, budget, stop)? {
                 return Err(Cut::Undecided);
             }
         }
@@ -121,7 +136,7 @@ impl Pair<'_> {
         }
         let mut kept = Vec::new();
         for t in out.touches {
-            if !on_stretch(t.point, &found.stretches, tol, budget, stop)? {
+            if !on_stretch(t.point, &beside, tol, budget, stop)? {
                 kept.push(t);
             }
         }
@@ -135,7 +150,12 @@ impl Pair<'_> {
         for s in &found.stretches {
             out.branches.push(self.branch(s).ok_or(Cut::Undecided)?);
         }
-        Ok(out)
+        let Some(r) = region else {
+            return Ok((out, Owed::BoundaryCurve));
+        };
+        let at = r.at.into_iter().map(|uv| self.turned(uv)).collect();
+        out.coincident.push(SharedRegion::InBothFaces(at));
+        Ok((out, Owed::CoincidentPatches))
     }
 
     /// The survey's answer over the parts of its pairs away from what is found.
@@ -143,6 +163,7 @@ impl Pair<'_> {
         &self,
         stretches: &[Stretch],
         touches: &[Touch],
+        region: Option<&Region<'_>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Traced, Cut> {
@@ -150,11 +171,13 @@ impl Pair<'_> {
         let tol = self.res.zone().mm();
         let mut survey =
             Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
-        let met = |region: &Extent3d| {
-            touches.iter().any(|t| region.contains_point(t.point, tol))
+        let met = |pair: &PiecePair, flat: bool| {
+            let at = pair.region();
+            touches.iter().any(|t| at.contains_point(t.point, tol))
                 || stretches
                     .iter()
-                    .any(|s| runs_through(&s.curve, s.over, region, tol))
+                    .any(|s| runs_through(&s.curve, s.over, &at, tol))
+                || region.is_some_and(|r| !flat || r.is_shared(pair))
         };
         survey
             .candidates_mut()

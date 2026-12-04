@@ -442,6 +442,17 @@ pub enum Owed {
     /// Owed: that the patches do not meet away from the curves found by more than the
     /// resolution, beside a curve and, at a coincident one, anywhere.
     BoundaryCurve,
+    /// Two NURBS patches taken for one surface over a region (row PF694, the pin's
+    /// `base_coincidence_check` for a partial overlap): where a side of one lies on the other
+    /// over a stretch, the two have one point, one tangent plane and one second fundamental form
+    /// at the stretch's middle, within the pin's `check_shape_match` limits, and lie on one side
+    /// of it. The region is what both faces cover, bounded by their own edges: steps over each
+    /// patch from that middle are read against the other, and patches that part inside both are
+    /// refused. The rest of the pair is searched in the pieces that points of each show apart, as
+    /// at [`Owed::BoundaryCurve`], whose debt the pair has too. Owed: a bound of the distance
+    /// between the patches over the whole region, and that they do not meet away from it and the
+    /// curves found.
+    CoincidentPatches,
     /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
     /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
     /// map's images on a grid refined until the fit is within a quarter of the aim at every
@@ -536,7 +547,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -570,6 +581,7 @@ impl Owed {
         Self::ChordTouch,
         Self::CoincidentRange,
         Self::BoundaryCurve,
+        Self::CoincidentPatches,
         Self::MorphFit,
         Self::FootNet,
         Self::ColumnRise,
@@ -621,6 +633,7 @@ impl Owed {
             Self::ChordTouch => "ChordTouch",
             Self::CoincidentRange => "CoincidentRange",
             Self::BoundaryCurve => "BoundaryCurve",
+            Self::CoincidentPatches => "CoincidentPatches",
             Self::MorphFit => "MorphFit",
             Self::FootNet => "FootNet",
             Self::ColumnRise => "ColumnRise",
@@ -706,6 +719,9 @@ impl Owed {
             Self::CoincidentRange => "solidcore::surface::surface::p8::Surface::coincident_drop",
             Self::BoundaryCurve => {
                 "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under"
+            }
+            Self::CoincidentPatches => {
+                "solidcore::surface::surface::p8::Surface::base_coincidence_check"
             }
             Self::MorphFit => "solidcore::deform::brep::deform_brep",
             Self::FootNet => "solidcore::blend::foot_blend::FootBlend::prove_feet",
