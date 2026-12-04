@@ -1063,7 +1063,7 @@ impl March<'_, '_> {
         // edges and vertices it meets were placed there. Inside, the point is solved again
         // on a plane across the neighbour chord.
         let st = if !closed && (i == 0 || i + 1 == n) {
-            Box::new(st)
+            Box::new(State { p, ..st })
         } else {
             let Some(d) = dir.normalized() else {
                 return Ok(None);
