@@ -11,7 +11,7 @@
 //!    smooth or convex has nothing to round: `B2`'s piece between the rails' crossing and the
 //!    vertex) is grown into a tangent chain by the concave edges on the first pass's faces
 //!    that run on from it (the pin's `concave_chain`): `B1`'s end arc on `B2`'s other face.
-//! 3. That chain is blended at `B2`'s size and section, one plain pass: the cusp has no cliff,
+//! 3. That chain is blended at `B2`'s size and section, one plain pass: a cusp has no cliff,
 //!    so nothing overflows (the pin's `RollOverStep::No` where the chain has no cliff end).
 //!
 //! Where a pass refuses, the chain's sizes differ, or a cusp is not found, the caller's
@@ -34,9 +34,10 @@ use crate::corner::{CornerEvent, CornerRoute};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Blended, InsertError, Plan};
 
-/// A cusp: the convex round `B1`'s edge and the concave round `B2`'s.
+/// A corner blended in two passes, at a cusp or at a ledge ([`super::ledge`]): the convex
+/// round `B1`'s edge and the concave round `B2`'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Cusp {
+pub(crate) struct RollOver {
     pub(crate) convex: EdgeId,
     pub(crate) concave: EdgeId,
 }
@@ -57,7 +58,7 @@ pub(crate) fn cusps(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Cusp>, InsertError> {
+) -> Result<Vec<RollOver>, InsertError> {
     let mut found = Vec::new();
     for corner in plan.corners() {
         let at = corner.vertex();
@@ -76,32 +77,20 @@ pub(crate) fn cusps(
         if !refused || corner.others().len() > 1 {
             continue;
         }
-        let Some([a, b]) =
+        if let Some(ring) =
             crate::corner::mixed_rounds(body, plan, asks, corner, tol, budget, stop)?
-        else {
-            continue;
-        };
-        let cusp = match (
-            crate::corner::bend_of(plan, a),
-            crate::corner::bend_of(plan, b),
-        ) {
-            (Some(Bend::Convex), Some(Bend::Concave)) => Cusp {
-                convex: a,
-                concave: b,
-            },
-            (Some(Bend::Concave), Some(Bend::Convex)) => Cusp {
-                convex: b,
-                concave: a,
-            },
-            _ => continue,
-        };
-        found.push(cusp);
+        {
+            found.push(RollOver {
+                convex: ring.convex,
+                concave: ring.concave,
+            });
+        }
     }
     Ok(found)
 }
 
 /// Whether `e` stands for an answer to pass on: a spent budget or a stop.
-fn passes_on(e: &InsertError) -> bool {
+pub(crate) fn passes_on(e: &InsertError) -> bool {
     matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
 
@@ -114,7 +103,8 @@ pub(crate) enum Rolled {
     Refused(Option<Box<InsertError>>),
 }
 
-/// `body` with `asks` blended as the cusps' Roll-over (module docs). Each [`crate::MadeFace`] is named by the chain
+/// `body` with `asks` blended as the Roll-over of `corners` (module docs; at a ledge the second
+/// pass ends at the cliff, [`super::ledge`]). Each [`crate::MadeFace`] is named by the chain
 /// and the ask of `plan` (the plan of `asks` on `body`): the second pass's by `B2`'s.
 ///
 /// # Errors
@@ -124,12 +114,12 @@ pub(crate) fn roll(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    cusps: &[Cusp],
+    corners: &[RollOver],
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Rolled, InsertError> {
-    let concave: BTreeSet<EdgeId> = cusps.iter().map(|c| c.concave).collect();
+    let concave: BTreeSet<EdgeId> = corners.iter().map(|c| c.concave).collect();
     // the second pass's size and section: one, the concave rounds' (the pin refuses a
     // roll-over's concave rounds of different sizes)
     let mut second_ask: Option<(&crate::Size, scx_surface::blend::Section)> = None;
@@ -206,7 +196,7 @@ pub(crate) fn roll(
     let work = first.done.report.work + report.work;
     let changes: Changes = first.done.changes.then(next, &out, |o| o);
     let mut made = first.made;
-    let named = cusps.first().map(|c| c.concave);
+    let named = corners.first().map(|c| c.concave);
     made.extend(second_made.into_iter().map(|mut m| {
         if let Some(b2) = named {
             m.edge = b2;

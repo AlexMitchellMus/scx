@@ -1993,17 +1993,8 @@ fn blend_once(
             Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
         };
         if let Some((flat, first)) = flat {
-            // the flattened body's edges are its own: its trace chooses afresh
-            match blend_once(&flat, asks, opts, cx, &mut Choice::default()) {
-                Ok(Blended { done, made, fills }) => {
-                    let changes = first.then(done.changes, &done.body, |o| o);
-                    let report = reported(&done.body, budget.used() + done.report.work);
-                    return Ok(Blended {
-                        done: Done::new(done.body, changes, report),
-                        made,
-                        fills,
-                    });
-                }
+            match on_edited(&flat, first, asks, opts, cx, &budget) {
+                Ok(made) => return Ok(made),
                 Err(e)
                     if e.kind() == ErrorKind::Unsupported
                         || matches!(e, InsertError::CornerSolve { .. }) => {}
@@ -2011,10 +2002,10 @@ fn blend_once(
             }
         }
     }
-    // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
-    // routed path refuses, built in two passes, the convex round first; where it does not
-    // build, the refusal stands
-    let cusps = crate::rollover::cusp::cusps(
+    // the corner Roll-over at a cusp (row PF22, pin #23442) or a ledge (row PF901, pin #10876):
+    // a convex and a concave round the routed path refuses at their corner, built in two
+    // passes, the convex round first; where it does not build, the refusal stands
+    let mut corners = crate::rollover::cusp::cusps(
         body,
         &plan,
         asks,
@@ -2023,15 +2014,56 @@ fn blend_once(
         &mut budget,
         cx.stop,
     )?;
+    corners.extend(crate::rollover::ledge::ledges(
+        body,
+        &plan,
+        asks,
+        tolerance.mm(),
+        &mut budget,
+        cx.stop,
+    )?);
     let mut refused = None;
-    if !cusps.is_empty() {
-        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)? {
+    if !corners.is_empty() {
+        match crate::rollover::cusp::roll(body, &plan, asks, &corners, opts, &mut budget, cx)? {
             Rolled::Built(made) => return Ok(*made),
             Rolled::Refused(why) => refused = why,
         }
     }
-    passes(body, &plan, &routes, asks, opts, cx, choice, &mut budget)
-        .map_err(|e| e.after_rolling(refused))
+    match passes(body, &plan, &routes, asks, opts, cx, choice, &mut budget) {
+        // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
+        // leaves it: blended on the body with the two faces one (the second pass, and the same
+        // chain asked as its own later feature)
+        Err(e) if !crate::rollover::cusp::passes_on(&e) => {
+            if let Some((level, first)) = crate::rollover::ledge::level(body, &plan, cx) {
+                match on_edited(&level, first, asks, opts, cx, &budget) {
+                    Err(why) if !crate::rollover::cusp::passes_on(&why) => {}
+                    answer => return answer,
+                }
+            }
+            Err(e.after_rolling(refused))
+        }
+        made => made,
+    }
+}
+
+/// `asks` blended on `edited`, which `first` made of the body they were asked on, with the
+/// changes of both. The edited body's edges are its own, so its trace chooses afresh.
+fn on_edited(
+    edited: &Brep,
+    first: Changes,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &Budget,
+) -> Result<Blended, InsertError> {
+    let Blended { done, made, fills } = blend_once(edited, asks, opts, cx, &mut Choice::default())?;
+    let changes = first.then(done.changes, &done.body, |o| o);
+    let report = reported(&done.body, budget.used() + done.report.work);
+    Ok(Blended {
+        done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
 }
 
 /// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
@@ -2119,12 +2151,12 @@ fn passes(
         if routes
             .iter()
             .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
-            && let Some(edges) =
+            && let Some(ring) =
                 corner::mixed_rounds(body, plan, asks, corner, tolerance.mm(), budget, cx.stop)?
         {
             return Err(InsertError::MixedRounds {
                 vertex: at,
-                edges,
+                edges: [ring.convex, ring.concave],
                 rolled: None,
             });
         }

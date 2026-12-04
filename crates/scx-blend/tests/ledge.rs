@@ -189,3 +189,145 @@ fn an_end_that_cuts_the_bore_obliquely_is_refused() {
         }
     }
 }
+
+/// What the two rounds change (the pin's `ledge_rolled_change`).
+fn rolled_change(r: f64) -> f64 {
+    let ua = rail(r);
+    let d = RB + r;
+    let rho_w = fmath::hypot(ua, r);
+    let beta = fmath::atan2(r, RB + ua);
+    let theta = |rho: f64| {
+        if rho >= rho_w {
+            fmath::asin((ua / rho).min(1.0))
+        } else {
+            fmath::asin(((d * d - RB * RB + rho * rho) / (2.0 * rho * d)).min(1.0)) - beta
+        }
+    };
+    let f = |phi: f64| {
+        let rho = 2.0 * r - r * fmath::cos(phi);
+        rho * r * r * (1.0 - fmath::sin(phi)) * fmath::sin(phi) * theta(rho)
+    };
+    let mid = fmath::acos((2.0 * r - rho_w) / r);
+    let simpson = |a: f64, b: f64| {
+        let n = 2000;
+        let h = (b - a) / f64::from(n);
+        let inner: f64 = (1..n)
+            .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        h / 3.0 * (f(a) + inner + f(b))
+    };
+    -9.0 * section(r)
+        + (6.0 - ua) * (1.0 - 0.25 * PI) * r * r
+        + simpson(0.0, mid)
+        + simpson(mid, 0.5 * PI)
+}
+
+/// Both edges asked in one call roll over, the convex round first: the case's volume in
+/// closed form at each size. At the cliff the bore's seam with the flat wall runs on past the
+/// corner to S, one edge between the two faces, and S has three edges.
+#[test]
+fn a_ledge_s_two_edges_roll_over_at_the_corner() {
+    let b = ledge(0.0);
+    let e1 = edge_near(&b, [0.0, -4.5, 0.0]);
+    let e2 = edge_near(&b, [4.0, 0.0, 0.0]);
+    for r in [0.1, 0.5, 2.0] {
+        let made = round(&b, &[e1, e2], r).unwrap();
+        sound("rolled", &made);
+        near(vol(&made), ledge_volume() + rolled_change(r));
+        let rho = fmath::hypot(rail(r), r);
+        let h = ((rho - r) * (3.0 * r - rho)).sqrt();
+        let at = |p: Point3| {
+            made.vertices()
+                .find(|v| (v.point() - p).length() <= 1e-9)
+                .unwrap()
+                .id()
+        };
+        let far = at(Point3::new(0.0, 18.0, 0.0));
+        let s = at(Point3::new(0.0, h - r, 0.0));
+        assert_eq!(made.vertex(s).unwrap().edges().count(), 3, "r {r}");
+        let seam: Vec<_> = made
+            .edges()
+            .filter(|e| e.ends().contains(&far) && e.ends().contains(&s))
+            .collect();
+        assert_eq!(seam.len(), 1, "r {r}");
+        let faces: std::collections::BTreeSet<_> = seam[0].fins().map(|f| f.face).collect();
+        assert_eq!(faces.len(), 2, "r {r}");
+    }
+}
+
+/// The same solid from the edges asked the other way round, from the two rounds as one ask
+/// each, and from the concave chain as its own later feature on the convex round's body.
+#[test]
+fn a_ledge_rolls_over_alike_in_any_order() {
+    let b = ledge(0.0);
+    let r = 0.5;
+    let e1 = edge_near(&b, [0.0, -4.5, 0.0]);
+    let e2 = edge_near(&b, [4.0, 0.0, 0.0]);
+    let one = round(&b, &[e1, e2], r).unwrap();
+    let ask = |e: EdgeId| BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let first = round(&b, &[e1], r).unwrap();
+    let chain = [
+        edge_near(&first, [4.0, 0.0, 0.0]),
+        edge_near(
+            &first,
+            [rail(r) - r * 0.5f64.sqrt(), 0.0, r * 0.5f64.sqrt() - r],
+        ),
+    ];
+    let others = [
+        round(&b, &[e2, e1], r).unwrap(),
+        with_cx(|cx| blend(&b, &[ask(e1), ask(e2)], cx))
+            .unwrap()
+            .done
+            .body,
+        with_cx(|cx| blend(&b, &[ask(e2), ask(e1)], cx))
+            .unwrap()
+            .done
+            .body,
+        round(&first, &chain, r).unwrap(),
+    ];
+    let count = |b: &Brep| (b.faces().len(), b.edges().len(), b.vertices().len());
+    for made in &others {
+        sound("order", made);
+        assert_eq!(count(made), count(&one));
+        near(vol(made), vol(&one));
+        for v in one.vertices() {
+            assert!(
+                made.vertices()
+                    .any(|x| (x.point() - v.point()).length() <= 1e-9),
+                "{:?}",
+                v.point()
+            );
+        }
+    }
+}
+
+/// The pin's `a_ledge_rounded_concave_first_refuses_its_convex_chain_with_its_reason`: the
+/// concave edge as its own feature first, then the convex edge with the round's end.
+#[test]
+fn a_ledge_rounded_concave_first_refuses_its_convex_chain() {
+    let b = ledge(0.0);
+    let r = 0.5;
+    let first = round(&b, &[edge_near(&b, [3.0, 0.0, 0.0])], r).unwrap();
+    sound("concave", &first);
+    let h = r * 0.5f64.sqrt();
+    let chain = [
+        edge_near(&first, [0.0, -r + h, r - h]),
+        edge_near(&first, [0.0, -5.0, 0.0]),
+    ];
+    assert_ne!(chain[0], chain[1]);
+    let got = round(&first, &chain, r).map(|b| vol(&b));
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Corner {
+                kind: scx_blend::CornerKind::End(_),
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+}

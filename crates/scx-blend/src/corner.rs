@@ -650,13 +650,93 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
 /// `smooth`) read.
 pub(crate) const PIN_TANGENCY_SIN: f64 = 0.173_648_177_666_930_35;
 
+/// The ring of a corner where a convex and a concave blend meet (the pin's `mixed_ring`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MixedRing {
+    /// `B1`'s edge, between `T` and `f1`.
+    pub(crate) convex: EdgeId,
+    /// `B2`'s edge, between `T` and `f2`.
+    pub(crate) concave: EdgeId,
+    /// `T`'s other face at each: `B1`'s and `B2`'s.
+    pub(crate) f1: FaceId,
+    pub(crate) f2: FaceId,
+    /// The unblended edge on `f1`.
+    pub(crate) seam: EdgeId,
+    /// Of four edges, the unblended edge on `f2`, with one face between it and the seam.
+    pub(crate) beyond: Option<EdgeId>,
+}
+
+/// The ring at `corner`: two blends of opposite convexity, not both chamfers, with a common
+/// plane face `T`, and an unblended seam between their other faces; or, of four edges, the
+/// seam on the convex blend's other face and an edge beyond it on the concave blend's, with
+/// one face between them. `None` for any other corner. Work: topology.
+pub(crate) fn mixed_ring(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<MixedRing> {
+    let (CornerKind::Mixed, &[a, b]) = (corner.kind(), corner.blended()) else {
+        return None;
+    };
+    if all_chords(plan, asks, corner.blended()) {
+        return None;
+    }
+    let (convex, concave) = match (bend_of(plan, a), bend_of(plan, b)) {
+        (Some(Bend::Convex), Some(Bend::Concave)) => (a, b),
+        (Some(Bend::Concave), Some(Bend::Convex)) => (b, a),
+        _ => return None,
+    };
+    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
+        let fins: Vec<_> = body.edge(e)?.fins().collect();
+        match fins.as_slice() {
+            [f, g] if f.face != g.face => Some([f.face, g.face]),
+            _ => None,
+        }
+    };
+    let (fx, fc) = (faces(convex)?, faces(concave)?);
+    // T: the blends' common face, a plane
+    let t = fx.iter().copied().find(|f| fc.contains(f))?;
+    if !matches!(body.face(t)?.surface(), Surface::Plane(_)) {
+        return None;
+    }
+    let other = |fs: [FaceId; 2], not: FaceId| match fs {
+        [f, g] if f == not => Some(g),
+        [f, g] if g == not => Some(f),
+        _ => None,
+    };
+    let (f1, f2) = (other(fx, t)?, other(fc, t)?);
+    if f1 == f2 {
+        return None;
+    }
+    // which unblended edge is the seam
+    let (seam, beyond) = match *corner.others() {
+        [seam] => {
+            let fs = faces(seam)?;
+            (fs.contains(&f1) && fs.contains(&f2)).then_some((seam, None))?
+        }
+        [x, y] => [(x, y), (y, x)].into_iter().find_map(|(seam, beyond)| {
+            let (sf, bf) = (faces(seam)?, faces(beyond)?);
+            let between = other(sf, f1)?;
+            (between != t && other(bf, f2) == Some(between)).then_some((seam, Some(beyond)))
+        })?,
+        _ => return None,
+    };
+    Some(MixedRing {
+        convex,
+        concave,
+        f1,
+        f2,
+        seam,
+        beyond,
+    })
+}
+
 /// The two blended edges of `corner` where it is the pin's Mixed corner of rounds (row
 /// `PT15f`; the pin's `blend::blend_corner::mixed::classify_mixed` and its session refusal,
-/// #22151): two blends of opposite convexity, not both chamfers, tangent to each other at
-/// the vertex on a common plane face `T`, and a straight unblended seam, tangent at the
-/// vertex, between their other faces; or, of four edges, the seam on the convex blend's
-/// other face and its line run on past the vertex (also straight and tangent there) on the
-/// concave blend's, with one face between them. The pin refuses that corner before it
+/// #22151): a [`MixedRing`] whose blends are tangent to each other at the vertex, with a
+/// straight seam tangent there, and of four edges its line run on past the vertex (the edge
+/// beyond, also straight and tangent there). The pin refuses that corner before it
 /// builds either round (`MIXED_ROUNDS_NOT_BUILT`). `None` where any test of the shape fails.
 ///
 /// Work: topology, one leaving tangent per edge, the seam's (and the edge beyond's) faces
@@ -673,94 +753,40 @@ pub(crate) fn mixed_rounds(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[EdgeId; 2]>, crate::InsertError> {
+) -> Result<Option<MixedRing>, crate::InsertError> {
     let v = corner.vertex();
-    let (CornerKind::Mixed, &[a, b]) = (corner.kind(), corner.blended()) else {
+    let Some(ring) = mixed_ring(body, plan, asks, corner) else {
         return Ok(None);
     };
-    if all_chords(plan, asks, corner.blended()) {
-        return Ok(None);
-    }
-    let (convex, concave) = match (bend_of(plan, a), bend_of(plan, b)) {
-        (Some(Bend::Convex), Some(Bend::Concave)) => (a, b),
-        (Some(Bend::Concave), Some(Bend::Convex)) => (b, a),
-        _ => return Ok(None),
-    };
-    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
-        let fins: Vec<_> = body.edge(e)?.fins().collect();
-        match fins.as_slice() {
-            [f, g] if f.face != g.face => Some([f.face, g.face]),
-            _ => None,
-        }
-    };
-    let (Some(fx), Some(fc)) = (faces(convex), faces(concave)) else {
-        return Ok(None);
-    };
-    // T: the blends' common face, a plane
-    let Some(t) = fx.iter().copied().find(|f| fc.contains(f)) else {
-        return Ok(None);
-    };
-    if !body
-        .face(t)
-        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
-    {
-        return Ok(None);
-    }
-    let other = |fs: [FaceId; 2], not: FaceId| match fs {
-        [f, g] if f == not => Some(g),
-        [f, g] if g == not => Some(f),
-        _ => None,
-    };
-    let (Some(f1), Some(f2)) = (other(fx, t), other(fc, t)) else {
-        return Ok(None);
-    };
-    if f1 == f2 {
-        return Ok(None);
-    }
     // G1 at the vertex: the blended edges leave it along one tangent, in either sense (the
     // pin's `test_g1_continuity`)
     let leave = |e: EdgeId| crate::runout::leaving(body, e, v);
     let parallel = |p: Vec3, q: Vec3| p.cross(q).length() <= PIN_TANGENCY_SIN;
-    let (Some(lx), Some(lc)) = (leave(convex), leave(concave)) else {
+    let (Some(lx), Some(lc)) = (leave(ring.convex), leave(ring.concave)) else {
         return Ok(None);
     };
     if !parallel(lx, lc) {
         return Ok(None);
     }
-    // the seam (and the edge beyond it): which unblended edge is which
-    let ring = match *corner.others() {
-        [seam] => faces(seam)
-            .is_some_and(|fs| fs.contains(&f1) && fs.contains(&f2))
-            .then_some((seam, None)),
-        [x, y] => [(x, y), (y, x)].into_iter().find_map(|(seam, beyond)| {
-            let (sf, bf) = (faces(seam)?, faces(beyond)?);
-            let between = other(sf, f1)?;
-            (between != t && other(bf, f2) == Some(between)).then_some((seam, Some(beyond)))
-        }),
-        _ => None,
-    };
-    let Some((seam, beyond)) = ring else {
-        return Ok(None);
-    };
-    for e in core::iter::once(seam).chain(beyond) {
+    for e in core::iter::once(ring.seam).chain(ring.beyond) {
         if !straight(body, e, tol) || !tangent_at(body, e, v, budget, stop)? {
             return Ok(None);
         }
     }
-    if let Some(beyond) = beyond {
-        let (Some(down), Some(up)) = (leave(seam), leave(beyond)) else {
+    if let Some(beyond) = ring.beyond {
+        let (Some(down), Some(up)) = (leave(ring.seam), leave(beyond)) else {
             return Ok(None);
         };
         if down.dot(up) >= 0.0 || !parallel(down, up) {
             return Ok(None);
         }
     }
-    Ok(Some([a, b]))
+    Ok(Some(ring))
 }
 
 /// Whether edge `e` is a line, or a NURBS curve proved within `tol` of one
 /// ([`crate::flat::line_of`]).
-fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
+pub(crate) fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };
@@ -778,7 +804,7 @@ fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
 }
 
 /// Whether edge `e`'s two faces meet tangentially at its end `v`, to the pin's tangency.
-fn tangent_at(
+pub(crate) fn tangent_at(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
