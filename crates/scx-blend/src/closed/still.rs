@@ -258,12 +258,11 @@ fn read(
     };
     // once per face, for all the chains planned on the body
     let rim = ask.rims.rim(face);
-    let read = match rim.round.get() {
-        Some(read) => read.clone(),
-        None => {
-            let read = recognised(ask, face, budget, stop)?;
-            rim.round.get_or_init(|| read).clone()
-        }
+    let read = if let Some(read) = rim.round.get() {
+        read.clone()
+    } else {
+        let read = recognised(ask, face, budget, stop)?;
+        rim.round.get_or_init(|| read).clone()
     };
     let Some((surface, deviation)) = read else {
         return Ok(None);
