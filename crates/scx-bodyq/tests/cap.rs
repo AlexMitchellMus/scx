@@ -12,7 +12,7 @@
     clippy::indexing_slicing
 )]
 
-mod along_common;
+use crate::along_common;
 
 use along_common::{between, doc};
 use scx_bodyq::{
