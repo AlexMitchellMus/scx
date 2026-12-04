@@ -12292,6 +12292,37 @@ The one is `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k
 **Ledger.** The pin has no function that merges a net's spans before meshing, so no row changes.
 
 **Left.** Step C (a lattice with a side for each direction), and PF852 (meshing only the triangles round a fold again).
+
+### PF728 step B, its fault at a point a round closes to (12-04)
+
+`scx-blend`'s `rounds_that_all_run_to_zero_at_a_vertex_meet_there` met a triangle without area on step
+B's mesh. Where a round closes to a point, that point is a whole line of the face's `uv`, and the rail
+from it is straight. A triangle from the point to two samples of the rail has an area in `uv` and none
+in space. The mesher asked of it only that its normal is within 90 degrees of the surface's, and its
+normal is rounding, so it passed by chance. The check never had a test for it; step B's wider lattice
+lays such triangles where the finer one did not.
+
+**What is built** (`scx-tess` `curved.rs`, `along_ruling`). A triangle with a corner on a pole, and its
+three points on one line to the rounding of three evaluated points (`ON_LINE`, 80 eps of the face's
+largest coordinate, derived there), fails the check and gets its centroid's point as any failing one
+does. It passes if that point is on the line too, since no point added would part it.
+
+**Tests.** `tests/poles.rs` meshes three bodies at 150 chords from 0.02 of the diagonal down to 0.0001:
+two rounds closed at their first row, one closed at its last, and one closed at both ends. The first two
+fail without the fix, at 10 and 4 of the chords; the third has curved rails, so it has no three points on
+a line, and passes either way. The bound has unit tests at 0.999 and 1.001 of it, and one that the points
+of 200 straight rational cubics are within it.
+
+**The other bodies.** Of the 513 of PF725's corpora (without `1213-round-end-*`), 508 read and 503 mesh
+at 0.005. Step B changed the meshes of 96 of them. None has a triangle without area at any of seven
+settings (chords 0.02, 0.01, 0.005, 0.002 and 0.001; 0.005 with angle 0.35; 0.02 with angle 0.2), with
+step B or before it. With the fix and without it the meshes are the same to the bit at all seven.
+
+**Left.** `report-round-branch-tube-under-flange-ledge#20` at chords near 0.01 and 0.007 has two folds in
+the mesh oracle's sense on step B's mesh and none on the one before. Its round meets the plane at a knife
+edge of 16 degrees. A triangle of the round whose corners are all on the rail is flat in the plane there,
+and is 37 degrees from the round's own normal at one corner, where the oracle allows 30 for such an edge.
+
 ## PF841 as built (12-03)
 
 Branch `pf841`. The march of a rib on a torus, a cylinder or a spline gave the rib's edge pcurves that left it by up to 2.3e-4, with a record of 5e-6. The march is PF791's (`rib_march.rs`, from its branch, landed here alone); PF841 adds the record's reading of each step's pcurves, its margin, the closing chord, and the tests.
