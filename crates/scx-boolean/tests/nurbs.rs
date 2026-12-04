@@ -259,11 +259,11 @@ fn nurbs_faces_reach_their_stage() {
 }
 
 /// A kept piece of a closed NURBS face crossed by its seam is two faces, one at each end of
-/// the `u` range (`build::one_loop`), and a hole inside the piece goes with the end that holds
-/// it (PR1j-e, the holes placed by `FaceRecord::contains_uv`). The unit NURBS sphere's seam is
+/// the `u` range (`build::merge` does not join them through the seam), and a hole inside the
+/// piece stays with the end that holds it (PR1j-e). The unit NURBS sphere's seam is
 /// the meridian through `+x`; the cap `x >= 1/2` straddles it, and two small balls centred
 /// just inside the sphere, one each side of the seam, each leave a hole in the cap's sphere
-/// face (with one hole held by the split piece's second loop). The common part is the cap
+/// face (one in each of its two pieces). The common part is the cap
 /// less the two balls' lenses with the unit ball.
 #[test]
 fn holes_in_a_seam_split_piece_go_with_their_end() {
