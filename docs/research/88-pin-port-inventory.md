@@ -19580,6 +19580,41 @@ A face not proved flat keeps scx's route to the toes' build. The pin refuses tha
 
 **Sampled.** None: the flat and straight proofs are hull bounds. **Solidcore bugs.** None.
 
+## surface port slice 4 as built (12-04)
+
+**What.** `scx_nurbs_surface::skin::skin_strips` is the pin's boundary-continuity skin (`srf_adv::p5::create_skin_srf_boundary_continuity_mapped`) with derivative strips. It takes no rails yet. It skins sections that are the `u` rows. A `Strip` (a surface, its side on the first or last section, `Continuity::C1` or `G1`) gives the derivative across that section. Steps:
+
+- Read the strip's homogeneous derivative at its side, `p / Δknot (P_1 - P_0)` row by row. The pin's `adjust_deriv_srf` turns the strip, or continues it past its side (`srf_extend_4d`), so that the side it is used along is the side it was built on. The continuation has the same homogeneous derivative at the joint, so here it is read directly. That needs no copy and no Bezier strip.
+- Make the sections and the derivative curves compatible together in homogeneous space.
+- For G1, rescale the magnitudes against the chords through the sections' first and last control points, using the pin's `DPER` 0.92 and `LPER` 0.88. The derivative is kept, scaled by the mean of the two end ratios, or multiplied by the linear function between them. The linear function raises the degree, so the sections and the other derivative are raised too.
+- Take the given parameters, or the chord lengths of the homogeneous control points (`grid_parameters`).
+- Fit with `interpolate_rows` (`interpolate_rows_on` on given knots), using `Edge::Held`, or `Edge::Homogeneous` when anything is rational.
+- Remove the across knots within `removal` (`remove_knots`); the result's bound includes the removal's.
+
+**Matched to the pin.** Five probes run the pin's function (dir V) and `skin_strips` on the same input: C1, G1 by a constant, G1 by a linear function on 2-point and 3-point sections, and a rational C1 strip on quarter-circle sections. Knots agree exactly and control points within 1.4e-15.
+
+**Deviations.**
+- The pin does not raise the sections when the derivative curve is constant in homogeneous space (`is_4d_degen`, within `MODEL_TOL`), and then reads its product's control points against sections one degree lower. The result is still G1, because every point is a positive multiple of the one derivative. Here the sections are raised every time, giving one path and the linear magnitude asked for.
+- `prune_rat` treats weights within `WEIGHT_TOL` as equal; here only exactly equal weights count as polynomial, so no geometry moves.
+- Chord parameters leave out lines of zero length; the pin leaves out lines up to `MODEL_TOL`. This is `grid_parameters`' rule, shared with the other skins.
+- A G1 strip whose derivative is zero at an end of the section is refused (`SkinError::FlatStrip`); the pin divides by it.
+
+**Product.** The linear-times-curve product (the pin's `CurveFunction::multiply_crv_4d`, row PT902, area nurbs, not ported) is a private helper `times_line`. It is exact in its spline space: it interpolates the product at the Greville abscissae of the raised knots. When PT902 ports the general product, this helper should become a call to it.
+
+**Not yet.** The following stay partial for slice 5:
+- rails (`opt.rail`: the 4D G1 checks, `adjust_weight_scale`, `adjust_rows`/`adjust_cols`, the translation when a rail's end tangent passes through the origin, `reparam_end_weights`, merging the rail knots, keeping them in the removal);
+- the `KnotMap` output.
+
+`skin_knots`/`skin_column` stay partial: `fit::averaging` equals `skin_knots` for degree > 1, but the pin's degree-1 skin with end derivatives (its special knots) is refused by the fit (`DegreeTooLow`).
+
+**Rows.** 14:
+- 1 partial (`create_skin_srf_boundary_continuity_mapped`);
+- 2 replaced (`adjust_deriv_srf`, `Ends::of`);
+- 11 not needed (flag conversions, index helpers, `write_alias`).
+
+**Tests.** `tests/skin_strips.rs`: `a_c1_strip_gives_the_skins_derivative_across_the_first_section`, `a_strip_on_its_u_min_side_is_read_there`, `a_g1_strip_with_even_ends_is_scaled_by_a_constant`, `a_g1_strip_on_tapered_sections_is_scaled_linearly_and_raises_the_degree`, `a_rational_c1_strip_is_met_in_homogeneous_space`, `a_flat_g1_strip_is_refused`, `removal_takes_the_knots_a_ruled_skin_does_not_need`.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## brep port slice 2 as built (2026-12-04): a face's inner loops lie inside its outer loop and apart (the pin's face test 37)
 
 Area builder `brep`, branch `area-brep-2`.
