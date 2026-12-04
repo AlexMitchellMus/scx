@@ -20042,6 +20042,21 @@ At small legs, the pairs near the joint's ends halve down to the margin. Each le
 
 **Sampled.** None new. `Owed::FacesJoint` still owes the rise between the stations and the net; the strip is now proved. **Solidcore bugs.** None.
 
+## Forms port slice 1 as built (12-04): one Coons net, shared by scx-make and the Forms
+
+Area port (Forms, PF858, research 92), slice 1. Before the Forms port, the Coons net that `scx_make::patch` builds is moved into scx-nurbs-surface. The Forms fill and the brep builder's Coons patch of a loop can then call it, so there is one implementation of it.
+
+**What moved.**
+- `scx_make::patch::coons::{greville, lerp}` and the body of `net` become `scx_nurbs_surface::coons::{greville, lerp, coons_net}`.
+- `scx_make::patch::from_net`'s polynomial-or-rational surface becomes `scx_nurbs_surface::coons::surface_of_net`.
+- `scx_nurbs_surface::coons::coons` combines the two.
+- scx-make keeps its own errors; the moved code returns a typed `CoonsError` (`Domain`, `RowLength`, `Weights`, `Surface`), which scx-make maps onto its existing causes.
+
+**Results.** The interior of every net is the same, bit for bit. The edges are now exactly the side rows, where scx-make computed them through the blend. A side-channel census over every scx-make patch test (94 entries) found 13 entries that differ, all on an edge. The largest difference is 1.1e-16.
+
+**Tests.** Two are added in scx-nurbs-surface: a bilinear net that reproduces its plane, and a rational row carried exactly to the edge. None were removed. The scx-make tests pass unchanged (86 + 599).
+
+**Cost.** No added work: the same arithmetic in one place.
 ## ops port slice 3 as built (2026-12-04): open corners, the edge chains, the ops blend rows decided
 
 **What.** Two pieces of ops logic scx did not have, and every remaining ops `blend.rs` row decided.
