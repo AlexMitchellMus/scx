@@ -179,6 +179,31 @@ certified. None has been tried.
 
 **Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
 
+### A round on the larger end of a circle loft (PF717, 2026-12-04)
+
+Instructions of the operation alone, user mode, release, one pinned core, main 365ed9321 against branch `pf717`.
+solidcore is 08ddd4cd09. To measure again: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=15858`, counting round the call of `scx_blend::blend_with`; for solidcore, the same round the
+call in the recorder's `pin_run` (`record --all fillets`).
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `15858-round-circle-loft-larger-end-rim#3` | 659M | 980M | 997M | 1.49 / 1.51 |
+
+It was just under the limit, and is now just over it.
+
+**Where the time goes.** The rim laps the cut of the loft's closed net, so the round is solidcore's sampled trace
+(`Owed::TraceAtSeam`). The time was not split by stage. The change is that the net now has its period, and the
+round runs on the net itself, where it ran on an unrolled copy.
+
+**What was tried.** The certified trace and net, which the period makes possible. They hold, but cost 41.2G, 63
+times solidcore.
+
+**Ideas left.** None for the sampled trace: a profile of it comes first.
+
+**Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
+"PF717 as built".
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
@@ -334,6 +359,23 @@ seam (`AtSeam`).
 **Ideas left.** None known that tells these from the radial holes that now build, before the round is made again.
 
 **Follow-up:** PF809, which would build the first two. The measurements are in research 88, "PF677 as built".
+
+### Shells that try a bridge (PF87, 2026-12-04)
+
+Instructions of the whole case, part 1 of PF87 against part 2. Two readings of one case differ by up to 1.5M
+at start-up, so the change is given as the shell's own.
+
+| Case | Before | Now | The shell's own rise |
+|---|---|---|---|
+| a box with a rounded top edge r 3, open at its top, 5.5 mm thick | 3.6M | 4.9M | 1.3M |
+| the same with a hole down through the round, 5.5 mm thick | 9.7M | 10.5M | about 1M |
+| the same with the hole, 3.5 mm thick | 9.7M | 10.6M | about 1M |
+
+**Where the time goes.** The open face is bridged by shelling the body with that face closed, then cutting the
+opening through (research 88, "PF87 as built, part 2"). Here the closed shell is refused as well. It runs only
+after the shell as asked was refused, and only beside a round whose crest is on the open face.
+
+**Ideas left.** An exact early test that the closed shell can't build. None is known that is cheaper than trying.
 
 ## Known, not accepted
 

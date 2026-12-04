@@ -1,0 +1,423 @@
+// Written for solidcorex. Apache-2.0.
+//! The other shells of research 88's PF87: a boss two walls wide (#24980), and the pin's cases
+//! scx still refuses, each ignored under the row that holds its cause.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_bodyq::closest_to_point;
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{atan, cos, hypot, sin};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_sheets, shell};
+use scx_planar::Segment;
+use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The frame at `o` about +Z.
+fn at(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
+    with_cx(|cx| scx_make::block(&at(o), s.map(mm), cx))
+        .unwrap()
+        .body
+}
+
+fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
+    with_cx(|cx| scx_make::cylinder(&at(o), mm(r), mm(h), cx))
+        .unwrap()
+        .body
+}
+
+fn ball(o: [f64; 3], r: f64) -> Brep {
+    with_cx(|cx| scx_make::sphere(&at(o), mm(r), cx))
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
+}
+
+fn vol(b: &Brep, acc: f64) -> f64 {
+    let acc = RelAccuracy::new(acc).unwrap();
+    volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// `b` shelled by `t` (inward when negative) open at `open`, a solid.
+fn shelled(b: &Brep, open: &[FaceId], t: f64) -> Brep {
+    let made = with_cx(|cx| shell(b, open, mm(t), Join::Extend, cx))
+        .unwrap()
+        .body;
+    let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Import)).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    made
+}
+
+fn near(got: f64, want: f64, rel: f64) {
+    assert!((got - want).abs() < rel * want.abs(), "{got} {want}");
+}
+
+/// The flat face at height `z`.
+fn top(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                s.frame().z().as_vec().z.abs() > 1.0 - 1e-12
+                    && (s.frame().origin().z - z).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .unwrap()
+}
+
+fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    let (d, e) = body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some(((curve.point(interval.mid()) - q).length(), e.id()))
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    assert!(d < 1e-6, "no edge at {q:?}");
+    e
+}
+
+fn blended(body: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Brep {
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    with_cx(|cx| blend_with(body, &[ask], &BlendOptions::default(), cx))
+        .unwrap()
+        .done
+        .body
+}
+
+fn on(b: &Brep, f: impl Fn(&Surface) -> bool) -> Vec<FaceId> {
+    b.faces()
+        .filter(|x| f(x.surface()))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+fn is_ball(s: &Surface) -> bool {
+    matches!(s, Surface::Sphere(_))
+}
+
+fn loft3495() -> Brep {
+    use scx_make::loft::{Loft, Section as At, loft};
+    let th = atan(0.25);
+    let ang = [th, PI / 2.0, PI - th, PI + th, 1.5 * PI, 2.0 * PI - th];
+    let on_circle = |a: f64| Point2::new(50.0 * cos(a), 50.0 * sin(a));
+    let circle: Vec<Segment> = (0..6)
+        .map(|i| Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            start: on_circle(ang[i]),
+            end: on_circle(ang[(i + 1) % 6]),
+            sense: Sense::Forward,
+        })
+        .collect();
+    let p = [
+        [50.0, 12.5],
+        [0.0, 12.5],
+        [-50.0, 12.5],
+        [-50.0, -12.5],
+        [0.0, -12.5],
+        [50.0, -12.5],
+    ];
+    let rect: Vec<Segment> = (0..6)
+        .map(|i| {
+            Segment::line(
+                Point2::new(p[i][0], p[i][1]),
+                Point2::new(p[(i + 1) % 6][0], p[(i + 1) % 6][1]),
+            )
+        })
+        .collect();
+    with_cx(|cx| {
+        loft(
+            &[
+                At::new(at([0.0; 3]), circle),
+                At::new(at([0.0, 0.0, 100.0]), rect),
+            ],
+            &Loft::new(),
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+fn fillet_hole(y: f64) -> Brep {
+    let b = block([0.0; 3], [100.0; 3]);
+    let b = blended(
+        &b,
+        vec![edge_at(&b, [50.0, 0.0, 100.0])],
+        Size::Radius(mm(30.0)),
+        Section::Circle,
+    );
+    let b = op(
+        &b,
+        &cylinder([50.0, y, -5.0], 25.0, 110.0),
+        BooleanOp::Subtract,
+    );
+    let rim: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                (hypot(m.x - 50.0, m.y - y) - 25.0).abs() < 1.0 && m.z > 60.0
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(rim.len(), 3);
+    blended(
+        &b,
+        rim,
+        Size::Chamfer(Chamfer::Equal(mm(10.0))),
+        Section::Chord,
+    )
+}
+
+/// `b` with `faces` on NURBS images of their surfaces.
+fn nurbs_image(b: &Brep, faces: &[FaceId]) -> Brep {
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let mut d = b.edit();
+    for &f in faces {
+        let face = b.face(f).unwrap();
+        // One period: the box encloses its loops outward.
+        let x = face.uv_box().unwrap();
+        let hi = match face.surface().domain().u.period() {
+            Some(p) => x.x_max().min(x.x_min() + p),
+            None => x.x_max(),
+        };
+        let x = Extent2d::from_bounds(x.x_min(), x.y_min(), hi, x.y_max()).unwrap();
+        let image = face.surface().to_nurbs(&x).unwrap();
+        d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    }
+    for &f in faces {
+        d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// #24980's fixture. A boss 2 by 2 by 2 on a block, its opposite walls exactly two walls of 1
+/// apart: at 1 the boss holds no cavity and the block keeps its own; just under, the cavity
+/// goes up into it. The pin settled its planar trims first, since its check for meeting walls
+/// read them; a body here is only read, and its pcurves are written once.
+#[test]
+fn a_boss_two_walls_wide_holds_no_cavity_and_a_wider_one_does() {
+    let b = op(
+        &block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]),
+        &block([-1.0, -1.0, 10.0], [2.0, 2.0, 2.0]),
+        BooleanOp::Union,
+    );
+    for t in [1.0, 0.51, 0.5] {
+        let (w, boss) = (20.0 - 2.0 * t, 2.0 - 2.0 * t);
+        let cavity = w * w * (10.0 - 2.0 * t) + boss * boss * 2.0;
+        near(vol(&shelled(&b, &[], -t), 1e-11), 4008.0 - cavity, 1e-10);
+    }
+}
+
+/// #24967 (solidcore#3495), the pin's
+/// `a_circle_to_rectangle_loft_shells_open_at_both_ends`. At each corner's ruling the offsets
+/// of the two walls touch 0.031 above the floor and two branches of their intersection cross
+/// there.
+#[test]
+#[ignore = "PF772: the walls' offsets cross at a node, and the traced branch takes the wrong way"]
+fn a_circle_to_rectangle_loft_shells_open_at_both_ends() {
+    let b = loft3495();
+    let made = shelled(&b, &[top(&b, 0.0), top(&b, 100.0)], -2.0);
+    assert_eq!(
+        (
+            made.faces().count(),
+            made.edges().count(),
+            made.vertices().count()
+        ),
+        (14, 36, 24)
+    );
+    let len = hypot(100.0, 37.5);
+    let faces: Vec<FaceId> = made.faces().map(scx_brep::Face::id).collect();
+    for z in [5.0, 50.0, 95.0] {
+        let y = 50.0 - 0.375 * z;
+        let long = [1.0, -1.0].map(|s| Point3::new(0.0, s * (y - 200.0 / len), z - 75.0 / len));
+        let short = [1.0, -1.0].map(|s| Point3::new(s * 48.0, 0.0, z));
+        for p in long.into_iter().chain(short) {
+            let n = closest_to_point(
+                &made,
+                &faces,
+                &[],
+                p,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(n.distance.mm() < 1e-6, "{p:?} {:?}", n.distance);
+        }
+    }
+}
+
+/// #24797, the pin's `cube_with_fillet_punctured_by_chamfered_hole_shells_closed_and_open`: a
+/// hole through a rounded edge, its rim chamfered, the hole's axis `y` from the edge's side.
+fn punctured(y: f64) {
+    let b = fillet_hole(y);
+    let closed = shelled(&b, &[], -2.0);
+    let open = shelled(&b, &[top(&b, 0.0)], -2.0);
+    for s in [&closed, &open] {
+        assert_eq!(
+            (s.faces().count(), s.edges().count(), s.vertices().count()),
+            (22, 56, 36)
+        );
+    }
+    let slab = (96.0 * 96.0 - PI * 27.0 * 27.0) * 2.0;
+    assert!((vol(&closed, 1e-8) - vol(&open, 1e-8) - slab).abs() < 1e-2);
+}
+
+#[test]
+#[ignore = "PF770: the rim's chamfer is refused (its rail folds)"]
+fn a_chamfered_hole_45_from_a_rounded_edges_side_shells() {
+    punctured(45.0);
+}
+
+#[test]
+#[ignore = "PF770: the shell asks whether the chamfer's net is tangent to its neighbours"]
+fn a_chamfered_hole_40_from_a_rounded_edges_side_shells() {
+    punctured(40.0);
+}
+
+/// #24407. An eighth of a ball whose cap is a NURBS image, one side of it a pole: its offsets
+/// are the concentric caps, and its shells the concentric eighths.
+#[test]
+#[ignore = "PF773: the offset of a NURBS patch has no normal at a collapsed side"]
+fn a_nurbs_cap_with_a_pole_offsets_and_shells() {
+    let b = op(
+        &ball([0.0; 3], 10.0),
+        &block([0.0; 3], [12.0; 3]),
+        BooleanOp::Intersect,
+    );
+    let cap = on(&b, is_ball);
+    let b = nurbs_image(&b, &cap);
+    let sheet = |d: f64| with_cx(|cx| offset_sheets(&b, &[(cap[0], mm(d))], 0.01, cx));
+    for d in [-2.0, 2.0] {
+        let got = area(
+            &sheet(d).unwrap().done.body,
+            RelAccuracy::new(1e-8).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        near(got.unwrap().value, 0.5 * PI * (10.0 + d) * (10.0 + d), 1e-6);
+    }
+    assert!(sheet(-10.5).is_err(), "past the centre");
+    let flats: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !cap.contains(f))
+        .collect();
+    for (t, want) in [(-1.0, PI / 6.0 * 271.0), (1.0, PI / 6.0 * 331.0)] {
+        near(vol(&shelled(&b, &flats, t), 1e-8), want, 1e-6);
+    }
+}
+
+/// #24407. A cylinder with a half ball on it, the ball in two NURBS halves that meet at its
+/// pole, open at the bottom.
+#[test]
+#[ignore = "PF773: the offset of a NURBS patch has no normal at a collapsed side"]
+fn a_cylinder_with_a_nurbs_dome_shells() {
+    let b = op(
+        &cylinder([0.0; 3], 10.0, 10.0),
+        &ball([0.0, 0.0, 10.0], 10.0),
+        BooleanOp::Union,
+    );
+    let middle = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let middle = Surface::Plane(Plane::new(middle.unwrap()));
+    let b = with_cx(|cx| split_faces(&b, &on(&b, is_ball), &[Tool::Surface(&middle)], cx))
+        .unwrap()
+        .body;
+    let b = nurbs_image(&b, &on(&b, is_ball));
+    for (t, want) in [(-1.0, 1112.0 / 3.0 * PI), (1.0, 1292.0 / 3.0 * PI)] {
+        near(vol(&shelled(&b, &[top(&b, 0.0)], t), 1e-8), want, 1e-6);
+    }
+}
+
+/// #25120. Half a torus (500, 0.5) with a notch in its flat rim, on the torus's seam and just
+/// beside it, open at the flat face. The notch's wall and the torus's offset meet in a curve
+/// about 0.1 across on a torus 1000 across.
+#[test]
+#[ignore = "PF774: the cavity's cut leaves a cylinder and a torus unresolved"]
+fn a_half_torus_notched_at_its_seam_shells() {
+    let torus = with_cx(|cx| scx_make::torus(&at([0.0; 3]), mm(500.0), mm(0.5), cx))
+        .unwrap()
+        .body;
+    let half = op(
+        &torus,
+        &block([-502.0, -502.0, 0.0], [1004.0, 1004.0, 2.0]),
+        BooleanOp::Intersect,
+    );
+    for a in [0.0_f64, 0.0125] {
+        let a = a.to_radians();
+        let notch = cylinder([500.5 * cos(a), 500.5 * sin(a), 0.0], 0.06, 0.25);
+        let b = op(&half, &notch, BooleanOp::Subtract);
+        near(
+            vol(&shelled(&b, &[top(&b, 0.0)], -0.05), 1e-10),
+            234.403_420_788_661_86,
+            1e-8,
+        );
+    }
+}
