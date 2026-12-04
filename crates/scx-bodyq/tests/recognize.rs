@@ -31,9 +31,7 @@ use scx_surface::{Cone, Cylinder, Plane, Surface};
 use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, cylinder, extrude, sphere};
 use scx_testkit::bodies::{Kind, generate};
 
-#[path = "common/mod.rs"]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 // ---- helpers -------------------------------------------------------------------------------
 

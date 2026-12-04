@@ -3,8 +3,7 @@
 //! the distance from a point to a rim circle is `sqrt((rho - r)^2 + dz^2)`.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "along_common/mod.rs"]
-mod along_common;
+use crate::along_common;
 
 use along_common::doc;
 use scx_bodyq::{BodyqError, BodyqRefusal, comb_edge_near, edge_middle};

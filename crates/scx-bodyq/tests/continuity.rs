@@ -10,8 +10,7 @@
     clippy::indexing_slicing
 )]
 
-#[path = "along_common/mod.rs"]
-mod along_common;
+use crate::along_common;
 
 use std::f64::consts::FRAC_PI_2;
 

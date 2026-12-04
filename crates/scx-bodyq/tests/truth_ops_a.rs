@@ -12,8 +12,7 @@
     clippy::type_complexity
 )]
 
-#[path = "along_common/mod.rs"]
-mod along_common;
+use crate::along_common;
 
 use along_common::doc;
 use scx_bodyq::{BodyqError, BodyqRefusal, Contact, ContactError, contact, principal_curvatures};

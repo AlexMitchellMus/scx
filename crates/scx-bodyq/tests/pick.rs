@@ -9,10 +9,8 @@
     clippy::indexing_slicing
 )]
 
-#[path = "along_common/mod.rs"]
-mod along_common;
-#[path = "common/mod.rs"]
-mod common;
+use crate::along_common;
+use crate::common;
 
 use scx_bodyq::{BodyqError, BodyqRefusal, RayPicked, pick};
 use scx_brep::{Brep, Entity, EntityKind};

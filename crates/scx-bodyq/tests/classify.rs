@@ -8,8 +8,7 @@
     clippy::indexing_slicing
 )]
 
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 use scx_bodyq::{BodyqError, BodyqRefusal, PointClass, classify_point};
 use scx_brep::{Brep, Document, Entity, FaceSide, RegionId, UvSide};

@@ -2,11 +2,13 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod along_common;
 mod betti;
 mod cap;
 mod classify;
 mod classify_walls;
 mod comb_pick;
+mod common;
 mod contact;
 mod continuity;
 mod convex_along;
