@@ -440,9 +440,10 @@ pub enum InsertError {
         /// The support.
         face: FaceId,
     },
-    /// A support two of whose edges lie on each other where two rails run together, in the
-    /// middle of it (row `PF833`): without the stretch it would fall in two, which is not
-    /// built (row `PF972`).
+    /// A support two of whose edges still lie on each other where two rails run together
+    /// (row `PF833`), where it is not parted on them (row `PF972`): two neighbours that turn
+    /// back with no edge collapsed at their end, the two in different loops, or a parting
+    /// that leaves holes the two pieces would share.
     Strip {
         /// The support.
         face: FaceId,
@@ -3713,6 +3714,31 @@ fn seam_keys(f: &BlendFace, ends: [VertexId; 2]) -> [VertexId; 2] {
     [key(a, va), key(b, vb)]
 }
 
+/// The supports where rails run together (`along` in `knots`, row `PF833`), each once.
+fn along(knots: &[Knot]) -> Vec<FaceId> {
+    let mut on: Vec<FaceId> = knots
+        .iter()
+        .filter(|k| k.along)
+        .map(|k| k.support)
+        .collect();
+    on.sort_unstable();
+    on.dedup();
+    on
+}
+
+/// Two uses of one loop, not neighbours, that run over one curve between the same two
+/// vertices, the opposite ways ([`Insert::part`]).
+struct Bridge {
+    /// The loop's index in its face.
+    in_loop: usize,
+    /// The first use's index in the loop.
+    first: usize,
+    /// The second use's index, after the first.
+    second: usize,
+    /// The two uses' edges.
+    pair: [EdgeId; 2],
+}
+
 /// Two neighbouring uses of a loop that turn back along one curve ([`Insert::unfold`]).
 struct Fold {
     /// The loop's index in its face.
@@ -4263,7 +4289,6 @@ impl Insert<'_> {
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
-        self.lies_on_itself(&knots, budget)?;
         let mut pinched: Vec<(FaceId, VertexId)> =
             knots.iter().map(|k| (k.support, k.vertex)).collect();
         pinched.sort_unstable();
@@ -4274,6 +4299,16 @@ impl Insert<'_> {
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
+        let mut beside = Vec::new();
+        for face in along(&knots) {
+            self.part(face, &mut beside, &mut new_edges, budget)?;
+        }
+        beside.sort_unstable();
+        beside.dedup();
+        for face in beside {
+            self.fit_face(face, &new_edges)?;
+        }
+        self.lies_on_itself(&knots, budget)?;
         for (id, face, (c, r), [on_blend, on_face]) in side_cuts {
             let blend = ids.get(c).and_then(|x| x.get(r)).copied();
             for (face, off) in [(blend, on_blend), (Some(face), on_face)] {
@@ -7323,19 +7358,118 @@ impl Insert<'_> {
         Ok(None)
     }
 
+    /// Parts `face` on each bridge of its loop where two rails run together in the middle of
+    /// it (row `PF972`): the two uses leave the loop, which falls into the run before them and
+    /// the run between, and their edges become one, between the two blends. Two loops that each
+    /// bound a region from outside are two faces on the one surface, the new one a piece of
+    /// `face`; an outer loop and a hole stay one face. Each loop's turn is proved
+    /// ([`LoopRecord::is_outer`]); where it does not show, or the face has other loops to share
+    /// out between two pieces, the face is left as it is and refused
+    /// ([`Insert::lies_on_itself`]). The pin cuts the body with the fillet B-rep
+    /// (`merge_fillet`), whose regions part the face the same way.
+    fn part(
+        &mut self,
+        face: FaceId,
+        beside: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        while let Some(bridge) = self.bridge(face, budget)? {
+            budget.charge(1)?;
+            let bad = InsertError::Loop { face };
+            let rec = self
+                .draft
+                .face(face)
+                .ok_or_else(|| bad.clone())?
+                .record()
+                .clone();
+            let uses = &rec
+                .loops
+                .get(bridge.in_loop)
+                .ok_or_else(|| bad.clone())?
+                .uses;
+            let before = uses
+                .iter()
+                .skip(bridge.second + 1)
+                .chain(uses.iter().take(bridge.first));
+            let between = uses
+                .iter()
+                .skip(bridge.first + 1)
+                .take(bridge.second - bridge.first - 1);
+            let pieces = [
+                LoopRecord::new(before.cloned().collect()),
+                LoopRecord::new(between.cloned().collect()),
+            ];
+            let turns = pieces.each_ref().map(|l| l.is_outer(&rec.surface));
+            let mut loops = rec.loops.clone();
+            let [a, b] = pieces;
+            match turns {
+                [Some(true), Some(true)] if loops.len() == 1 => {
+                    let id = self.draft.add_face(FaceRecord::new(
+                        rec.surface.clone(),
+                        rec.sides,
+                        vec![b],
+                    ))?;
+                    self.draft.derive(id, Origin::Face(face))?;
+                    loops = vec![a];
+                }
+                [Some(o), Some(h)] if o != h && bridge.in_loop == 0 => {
+                    let (outer, hole) = if o { (a, b) } else { (b, a) };
+                    loops[0] = outer;
+                    loops.push(hole);
+                }
+                _ => return Ok(()),
+            }
+            self.draft
+                .edit_face(face, |rec| rec.loops = loops)
+                .ok_or(bad)?;
+            self.one_edge(face, bridge.pair, beside, new_edges, budget)?;
+        }
+        Ok(())
+    }
+
+    /// The first bridge of `face`'s loops ([`Insert::part`]).
+    fn bridge(&self, face: FaceId, budget: &mut Budget) -> Result<Option<Bridge>, InsertError> {
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(None);
+        };
+        for (l, (uses, ends)) in rec.loops.iter().zip(self.use_ends(rec)).enumerate() {
+            let n = uses.uses.len();
+            for k in 0..n {
+                for m in k + 2..n {
+                    if k == 0 && m + 1 == n {
+                        continue;
+                    }
+                    let (Some(u), Some(w), Some(Some([s, t])), Some(Some([from, to]))) =
+                        (uses.uses.get(k), uses.uses.get(m), ends.get(k), ends.get(m))
+                    else {
+                        continue;
+                    };
+                    if s == to
+                        && t == from
+                        && s != t
+                        && u.edge != w.edge
+                        && self.coincident([u.edge, w.edge], budget)? == Some(true)
+                    {
+                        return Ok(Some(Bridge {
+                            in_loop: l,
+                            first: k,
+                            second: m,
+                            pair: [u.edge, w.edge],
+                        }));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other
     /// where rails run together (`along` in `knots`, row `PF833`): its two sides of the stretch
     /// have nothing between them. Taking the stretch out where no edge collapsed at its end, in the middle of the
     /// face, would part the face in two, which is not built (row `PF972`).
     fn lies_on_itself(&self, knots: &[Knot], budget: &mut Budget) -> Result<(), InsertError> {
-        let mut on: Vec<FaceId> = knots
-            .iter()
-            .filter(|k| k.along)
-            .map(|k| k.support)
-            .collect();
-        on.sort_unstable();
-        on.dedup();
-        for face in on {
+        for face in along(knots) {
             let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
                 continue;
             };
