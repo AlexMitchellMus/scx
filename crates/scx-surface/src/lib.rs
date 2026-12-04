@@ -92,6 +92,7 @@
 //! The pin's other layouts (swapped or reversed directions, part turns, reparameterised
 //! knots) are not kinds here; reading them is the reader's map, as STEP's is.
 
+mod about_axis;
 mod any_curve;
 mod approximate;
 mod axial;
@@ -103,10 +104,12 @@ mod common;
 mod cone;
 mod cover;
 mod cylinder;
+pub mod datum;
 mod edit;
 mod enclose;
 mod error;
 mod extend;
+pub mod extended_levels;
 mod fit_pcurve;
 pub mod frames;
 mod gap;
@@ -136,6 +139,7 @@ mod same;
 mod sphere;
 pub mod spine_skin;
 mod surface;
+pub mod sweep_along;
 mod tangent_field;
 mod to_nurbs;
 mod torus;
@@ -143,6 +147,7 @@ mod trim_image;
 mod trough;
 mod volume_map;
 
+pub use about_axis::{AxisSpread, points_round_axis, spread_about_axis, turns_about};
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
     ApproximateError, Approximation, Bound, CellBound, Ended, MAX_CONTROL_POINTS, MAX_PIECES,
@@ -159,7 +164,8 @@ pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin, grown_by,
+    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, Joint, MARGIN_ANGLE,
+    MARGIN_STATIONS, extend, extend_by_distance, extend_by_margin, grown_by,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -171,7 +177,7 @@ pub use gap::{
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
 };
-pub use health::{Flaw, Health, net_turns_back, nurbs_health, procedural_health};
+pub use health::{Flaw, Health, flat_corners, net_turns_back, nurbs_health, procedural_health};
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
     Contact, CurveSurfaceHit, OnSurface, curve_on_surface, curve_within_nurbs, intersect_curve,

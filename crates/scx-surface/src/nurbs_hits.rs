@@ -1556,9 +1556,10 @@ impl<'a> Search<'a> {
         };
         let (_, dc) = self.curve(ts, o);
         let across = dot(cross(twist, away), dc);
-        if !(finite(&twist) && finite(&away) && finite(&dc) && excludes_zero(across)) {
+        if !(finite(&twist) && finite(&away) && finite(&dc)) {
             return false;
         }
+        let crosses = excludes_zero(across);
         let end = match axis {
             ParamAxis::U => [Ivl::from(side), v],
             ParamAxis::V => [u, Ivl::from(side)],
@@ -1573,18 +1574,35 @@ impl<'a> Search<'a> {
         if sine <= 0.0 || (spread / Ivl::from(sine)).hi > self.tol {
             return false;
         }
-        // The curve leaves the sheet's points at least as fast as `|across| / |A x S_v|`.
-        let polar = cross(twist, away);
-        let slope = across.mig() / dot(polar, polar).sqrt().hi;
-        let reach = if slope > 0.0 {
-            self.tol / slope
+        let reach = if crosses {
+            // The curve leaves the sheet's points at least as fast as `|across| / |A x S_v|`.
+            let polar = cross(twist, away);
+            let slope = across.mig() / dot(polar, polar).sqrt().hi;
+            if slope > 0.0 {
+                self.tol / slope
+            } else {
+                f64::INFINITY
+            }
         } else {
-            f64::INFINITY
+            // The polar normal turns across `C'` over the box (a line out of a spindle's
+            // apex, square to its axis), so crossing and touching are not told apart. A
+            // point of the curve within `tol` of the sheet here still has `C(s) - P + (t - s)
+            // C' = h B + e`, `|e| <= tol`, so, crossed with `B`, `|t - s| |B x C'| <= (d +
+            // tol) |B|`: the curve is near the sheet only about `s`. Where that stretch holds
+            // an end of the curve the meeting is at that end, which is read as a crossing
+            // there whichever it is; elsewhere it stays undecided. The pin answers such a
+            // line on the surface's NURB (`Surface::base_global_line_intersect_from`, `p8`).
+            let d = dot(at, at).sqrt();
+            let b = dot(away, away).sqrt();
+            ((d + Ivl::from(self.tol)) * b / Ivl::from(sine)).hi
         };
         let r = self.range;
         let (lo, hi) = ((s - reach).max(ts.lo), (s + reach).min(ts.hi));
         if hi < r.lo || lo > r.hi {
             return true;
+        }
+        if !crosses && r.lo < lo && hi < r.hi {
+            return false;
         }
         let s = s.clamp(r.lo, r.hi);
         let uv = match axis {

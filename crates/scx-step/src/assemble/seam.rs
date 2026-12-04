@@ -20,15 +20,21 @@
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
 
+use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
-use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_curve::{ChartKind, Circle, Curve, Curve2, Line, OnChart};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{PcurveError, Pole, Surface, pcurve_of};
+use std::sync::Arc;
 
 use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
@@ -36,7 +42,7 @@ use crate::import::{BuildError, Waits};
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
 /// turn, so a few turns' worth; past it the writer refuses with its cause.
 const MAX_SPLITS: usize = 8;
-/// Steps per use in a lifted chain.
+/// Steps per use in a lifted chain (the pin's `SAMPLES`, `assembly::seams`).
 const STEPS: usize = 16;
 /// The most rulings a band's seam through its other loops tries (the pin's 100).
 const MAX_RULINGS: usize = 100;
@@ -53,14 +59,37 @@ fn with(p: Point2, k: usize, c: f64) -> Point2 {
     }
 }
 
-/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one).
+/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one, and each end in
+/// `v` of a NURBS surface closed round `u` that is one point).
 fn poles(surface: &Surface) -> Vec<Pole> {
     match surface {
         Surface::Sphere(s) => s.poles().to_vec(),
         Surface::Cone(c) => vec![c.pole()],
         Surface::Torus(t) => t.pole().into_iter().collect(),
+        Surface::Nurbs(n) => nurbs_poles(surface, n),
         _ => Vec::new(),
     }
+}
+
+/// The poles of a NURBS surface closed round `u` (the pin's `spline_axis_in` pole: an end of
+/// the other parameter where the surface's points across the closed one are one point): each
+/// end in `v` whose side [`Surface::collapsed_side`] proves one point, to rounding, from its
+/// control points rather than the pin's 8 samples at `1e-9` relative. A surface closed round
+/// `v` only has its poles at ends in `u`, which [`Pole`] (a `v`) cannot name: none.
+fn nurbs_poles(surface: &Surface, n: &NurbsSurface<3>) -> Vec<Pole> {
+    if n.period(ParamAxis::U).is_none() || n.period(ParamAxis::V).is_some() {
+        return Vec::new();
+    }
+    let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+    let u = n.knot_vector(ParamAxis::U).ends().0;
+    [(Boundary::VMin, lo), (Boundary::VMax, hi)]
+        .into_iter()
+        .filter(|&(side, _)| surface.collapsed_side(side))
+        .map(|(_, v)| Pole {
+            v,
+            point: surface.point(Point2 { x: u, y: v }),
+        })
+        .collect()
 }
 
 /// One use of a loop, its pcurve sampled and lifted into the loop's chain.
@@ -68,7 +97,12 @@ struct Use {
     edge: EdgeId,
     /// The vertex it leaves.
     start: VertexId,
+    /// The pcurve: the closed form, or on a NURBS surface with none ([`Self::exact`] false)
+    /// the polyline through the feet of the samples ([`feet`]).
     pc: Curve2,
+    /// Whether `pc` is the closed form; else a point between samples is refined by
+    /// [`Assembler::foot_crossing`].
+    exact: bool,
     /// The whole periods added to the pcurve to continue the chain.
     shift: Vec2,
     /// The curve's parameters at the samples, in the use's direction.
@@ -84,6 +118,19 @@ impl Use {
 
     fn at(&self, t: f64) -> Point2 {
         self.pc.point(t) + self.shift
+    }
+
+    /// Whether its crossings of an iso line in each periodic direction of `pers` are read
+    /// from the closed form ([`turns_of`]), not from its samples.
+    fn closed(&self, pers: [Option<f64>; 2]) -> bool {
+        let (Some(&first), Some(&last)) = (self.ts.first(), self.ts.last()) else {
+            return false;
+        };
+        let (lo, hi) = (first.min(last), first.max(last));
+        self.exact
+            && (0..2).all(|k| {
+                pers.get(k).copied().flatten().is_none() || turns_of(&self.pc, k, lo, hi).is_some()
+            })
     }
 }
 
@@ -103,11 +150,17 @@ struct Seam {
     vb: VertexId,
     curve: Curve,
     interval: Extent1d,
+    /// The proof owed where the seam was placed from sampled pcurves.
+    owed: Option<Owed>,
 }
 
 /// The seam's curve from `p0` to `p1` on `surface`, along an iso line: a ruling of a cylinder
-/// or a cone, otherwise the circle through the ends and the iso line's middle.
+/// or a cone, the surface's own iso curve on a NURBS surface ([`nurbs_seam`]), otherwise the
+/// circle through the ends and the iso line's middle.
 fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Extent1d)> {
+    if let Surface::Nurbs(n) = surface {
+        return nurbs_seam(n, p0, p1);
+    }
     let (a, z) = (surface.point(p0), surface.point(p1));
     if let Surface::Cylinder(_) | Surface::Cone(_) = surface {
         let line = Line::through(a, z).ok()?;
@@ -143,6 +196,102 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
         .then(|| Extent1d::new(0.0, tz))
         .flatten()
         .map(|iv| (Curve::Circle(circle), iv))
+}
+
+/// What lifting a loop by its feet spends: the build's budget and the caller's stop.
+pub(super) struct Work<'w> {
+    budget: &'w mut Budget,
+    stop: &'w Stop,
+}
+
+/// The pcurve of `curve` over `(lo, hi)` on a NURBS surface where it has no closed form, for
+/// the seam pass's lifting only: the polyline through the feet of [`STEPS`] samples
+/// ([`Surface::invert`], each started from the last), each moved by whole periods next to the
+/// last so the polyline does not jump across the cut. A point between samples is refined on
+/// the feet ([`Assembler::foot_crossing`]); the face's own pcurves are written later, by the
+/// writer.
+fn feet(
+    curve: &Curve,
+    surface: &Surface,
+    (lo, hi): (f64, f64),
+    periods: [Option<f64>; 2],
+    work: &mut Work<'_>,
+) -> Option<Curve2> {
+    let mut ts = Vec::with_capacity(STEPS + 1);
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(STEPS + 1);
+    let mut last: Option<Point2> = None;
+    for i in 0..=STEPS {
+        let t = lo + (hi - lo) * (i as f64 / STEPS as f64);
+        let mut f = surface
+            .invert(curve.point(t), last, None, work.budget, work.stop)
+            .ok()?
+            .into_foot()
+            .at;
+        if let Some(l) = last {
+            let near = |x: f64, g: f64, per: Option<f64>| {
+                per.map_or(x, |per| x + ((g - x) / per).round() * per)
+            };
+            f = Point2 {
+                x: near(f.x, l.x, periods[0]),
+                y: near(f.y, l.y, periods[1]),
+            };
+        }
+        last = Some(f);
+        ts.push(t);
+        pts.push([f.x, f.y]);
+    }
+    let mut knots = Vec::with_capacity(ts.len() + 2);
+    knots.push(lo);
+    knots.extend(&ts);
+    knots.push(hi);
+    let kv = KnotVector::new(1, knots).ok()?;
+    let c = NurbsCurve::new(kv, pts, None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(c)))
+}
+
+/// The seam from `p0` to `p1` on a NURBS surface closed along the iso line they share (the
+/// pin's `spline_axis_in`, `Kind::Iso`, PF121): the surface's own curve there
+/// ([`NurbsSurface::iso`], exact to the rounding of a knot insertion), run from `p0` to `p1`
+/// over the other parameter. The pin takes the line at the closed parameter's first knot,
+/// where its control points are the curve's; the insertion gives the line through any vertex,
+/// so the seam joins the loops where they are. The shared parameter is brought into the knots'
+/// domain by whole periods, and the run must stay inside the other parameter's domain (moved
+/// by whole periods where that one is closed too): a seam across that end waits.
+fn nurbs_seam(n: &NurbsSurface<3>, p0: Point2, p1: Point2) -> Option<(Curve, Extent1d)> {
+    let (axis, other, t, from, to) = if p0.x == p1.x {
+        (ParamAxis::U, ParamAxis::V, p0.x, p0.y, p1.y)
+    } else if p0.y == p1.y {
+        (ParamAxis::V, ParamAxis::U, p0.y, p0.x, p1.x)
+    } else {
+        return None;
+    };
+    // `x` moved by whole periods of `a` to the start of its knots or past it.
+    let into = |a: ParamAxis, x: f64| {
+        let (lo, hi) = n.knot_vector(a).ends();
+        match n.period(a) {
+            Some(p) => {
+                let r = lo + (x - lo).rem_euclid(p);
+                if r >= hi { lo } else { r }
+            }
+            None => x,
+        }
+    };
+    let t = into(axis, t);
+    let shift = from - into(other, from);
+    let (from, to) = (from - shift, to - shift);
+    let (lo, hi) = n.knot_vector(other).ends();
+    if from.min(to) < lo || from.max(to) > hi || from == to {
+        return None;
+    }
+    let iso = n.iso(axis, t).ok()?;
+    if from < to {
+        Some((Curve::Nurbs(Arc::new(iso)), Extent1d::new(from, to)?))
+    } else {
+        Some((
+            Curve::Nurbs(Arc::new(iso.reversed())),
+            Extent1d::new(-from, -to)?,
+        ))
+    }
 }
 
 impl Assembler<'_> {
@@ -220,12 +369,13 @@ impl Assembler<'_> {
         let Some(old) = self.edges.get(k) else {
             return Ok(None);
         };
-        let (curve, entity, [a, z], iv, file) = (
+        let (curve, entity, [a, z], iv, file, owed) = (
             old.curve.clone(),
             old.entity,
             old.ends,
             old.interval,
             old.file,
+            old.owed,
         );
         let (Some(i0), Some(i1)) = (Extent1d::new(iv.min(), at), Extent1d::new(at, iv.max()))
         else {
@@ -251,6 +401,7 @@ impl Assembler<'_> {
             interval,
             ends,
             file,
+            owed,
         };
         if let Some(slot) = self.edges.get_mut(k) {
             *slot = made(p0, i0, [a, v]);
@@ -273,7 +424,13 @@ impl Assembler<'_> {
 
     /// `uses` (about the natural normal) as one lifted chain, or `None` where a use has no
     /// closed-form pcurve (the writer gives that cause).
-    fn lift(&self, uses: &[(EdgeId, Sense)], surface: &Surface, poles: &[Pole]) -> Option<Lifted> {
+    fn lift(
+        &self,
+        uses: &[(EdgeId, Sense)],
+        surface: &Surface,
+        poles: &[Pole],
+        work: &mut Work<'_>,
+    ) -> Option<Lifted> {
         let res = self.doc.resolution();
         let domain = surface.domain();
         let periods = [domain.u.period(), domain.v.period()];
@@ -289,8 +446,14 @@ impl Assembler<'_> {
             {
                 pole = true;
             }
-            let pc = pcurve_of(&edge.curve, surface, edge.interval, res).ok()?;
             let (lo, hi) = (edge.interval.min(), edge.interval.max());
+            let (pc, exact) = match pcurve_of(&edge.curve, surface, edge.interval, res) {
+                Ok(pc) => (pc, true),
+                Err(_) if matches!(surface, Surface::Nurbs(_)) => {
+                    (feet(&edge.curve, surface, (lo, hi), periods, work)?, false)
+                }
+                Err(_) => return None,
+            };
             let ts: Vec<f64> = (0..=STEPS)
                 .map(|i| {
                     let f = i as f64 / STEPS as f64;
@@ -318,6 +481,7 @@ impl Assembler<'_> {
                 edge: e,
                 start,
                 pc,
+                exact,
                 shift,
                 ts,
                 pts,
@@ -335,6 +499,79 @@ impl Assembler<'_> {
         };
         let turns = [turn(0, periods[0]), turn(1, periods[1])];
         Some(Lifted { uses: out, turns })
+    }
+
+    /// The crossing of the iso line `k = c` by a use whose pcurve is the polyline of its feet,
+    /// near `t`, its crossing of that polyline: the curve parameter, between the samples
+    /// around `t`, where the foot of the edge's point on `surface` has coordinate `k` at `c`
+    /// (the period nearest), by bisection on the feet, and that foot lifted into the use's
+    /// chain. `None` where a foot is not found or the feet do not bracket the line.
+    #[allow(clippy::too_many_arguments)]
+    fn foot_crossing(
+        &self,
+        surface: &Surface,
+        u: &Use,
+        k: usize,
+        c: f64,
+        t: f64,
+        pers: [Option<f64>; 2],
+        work: &mut Work<'_>,
+    ) -> Option<(f64, Point2)> {
+        let curve = &self.edge_in(u.edge)?.curve;
+        let i =
+            u.ts.windows(2)
+                .position(|w| matches!(w, [a, b] if a.min(*b) <= t && t <= a.max(*b)))?;
+        let (mut a, mut b) = (*u.ts.get(i)?, *u.ts.get(i + 1)?);
+        let pk = pers.get(k).copied().flatten()?;
+        let target = c + ((co(u.at(t), k) - c) / pk).round() * pk;
+        let mut lifted = |s: f64| -> Option<Point2> {
+            let guess = u.at(s);
+            let foot = surface
+                .invert(
+                    curve.point(s),
+                    Some(guess - u.shift),
+                    None,
+                    work.budget,
+                    work.stop,
+                )
+                .ok()?
+                .into_foot()
+                .at;
+            let near = |x: f64, g: f64, per: Option<f64>| {
+                per.map_or(x, |per| x + ((g - x) / per).round() * per)
+            };
+            Some(Point2 {
+                x: near(foot.x, guess.x, pers[0]),
+                y: near(foot.y, guess.y, pers[1]),
+            })
+        };
+        let (pa, pb) = (lifted(a)?, lifted(b)?);
+        let (mut fa, fb) = (co(pa, k) - target, co(pb, k) - target);
+        if fa == 0.0 {
+            return Some((a, pa));
+        }
+        if fb == 0.0 {
+            return Some((b, pb));
+        }
+        if (fa < 0.0) == (fb < 0.0) {
+            return None;
+        }
+        let mut at = pa;
+        for _ in 0..60 {
+            let m = 0.5 * (a + b);
+            let pm = lifted(m)?;
+            let fm = co(pm, k) - target;
+            at = pm;
+            if fm == 0.0 {
+                return Some((m, pm));
+            }
+            if (fm < 0.0) == (fa < 0.0) {
+                (a, fa) = (m, fm);
+            } else {
+                b = m;
+            }
+        }
+        Some((0.5 * (a + b), at))
     }
 
     /// Whether a sample of `lifted` stands on the iso line `k = c`, between `s0` and `span`
@@ -356,20 +593,24 @@ impl Assembler<'_> {
         let Some(pk) = pk else { return true };
         let band = pk / 64.0;
         let margin = span / 32.0;
-        lifted
-            .iter()
-            .flat_map(|l| &l.uses)
-            .flat_map(|u| &u.pts)
-            .any(|&p| {
+        let inside = |p: Point2| {
+            let mut t = (co(p, 1 - k) - s0) * side;
+            if let Some(ps) = ps {
+                t = t.rem_euclid(ps);
+            }
+            t > margin && t < span - margin
+        };
+        let uses = || lifted.iter().flat_map(|l| &l.uses);
+        // A closed-form use's every crossing of the line, exactly: one inside the span blocks.
+        let crossed = uses().any(|u| {
+            exact_crossings(u, k, c, pk, true).is_some_and(|ts| ts.iter().any(|&t| inside(u.at(t))))
+        });
+        // Any use's sample near the line inside the span blocks too: on a closed-form use this
+        // only refuses more, on another it is the read ([`Owed::SeamWinding`]).
+        crossed
+            || uses().flat_map(|u| &u.pts).any(|&p| {
                 let d = (co(p, k) - c).rem_euclid(pk);
-                if d.min(pk - d) >= band {
-                    return false;
-                }
-                let mut t = (co(p, 1 - k) - s0) * side;
-                if let Some(ps) = ps {
-                    t = t.rem_euclid(ps);
-                }
-                t > margin && t < span - margin
+                d.min(pk - d) < band && inside(p)
             })
     }
 
@@ -388,14 +629,15 @@ impl Assembler<'_> {
 
     /// Gives each face on a periodic surface the file leaves without a seam its seam, and
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
-    pub(super) fn seams(&mut self) -> Result<()> {
+    pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
+        let mut work = Work { budget, stop };
         for fi in 0..self.faces.len() {
-            self.seam_face(fi)?;
+            self.seam_face(fi, &mut work)?;
         }
         Ok(())
     }
 
-    fn seam_face(&mut self, fi: usize) -> Result<()> {
+    fn seam_face(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
         };
@@ -435,7 +677,7 @@ impl Assembler<'_> {
         let ps = poles(&surface);
         let mut lifted = Vec::with_capacity(nat.len());
         for l in &nat {
-            match self.lift(l, &surface, &ps) {
+            match self.lift(l, &surface, &ps, work) {
                 Some(x) => lifted.push(x),
                 None if points.is_empty() => return Ok(()),
                 None => return wait(Waits::VertexLoop),
@@ -458,8 +700,8 @@ impl Assembler<'_> {
                 self.whole_sphere(&surface, &mut points)?
             }
             [] => return wait(Waits::VertexLoop),
-            [a] => self.seam_to_pole(&surface, &lifted, a, pers, &mut points)?,
-            [a, b] => match self.band(&surface, &lifted, a, b, pers)? {
+            [a] => self.seam_to_pole(&surface, &lifted, a, pers, &mut points, work)?,
+            [a, b] => match self.band(&surface, &lifted, a, b, pers, work)? {
                 None if points.is_empty()
                     && lifted.len() > 2
                     && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) =>
@@ -476,6 +718,15 @@ impl Assembler<'_> {
         if !points.is_empty() {
             return wait(Waits::VertexLoop);
         }
+        // Placed from samples where a use has no closed form to read its crossings from (the
+        // pin's 16 samples): on the polyline of a NURBS face's feet, which loops wind, the
+        // seam's line and the rims' crossings of it; on a closed form that is not monotone
+        // between known turns, the crossings. Read between samples unproved.
+        let sampled = lifted.iter().flat_map(|l| &l.uses).any(|u| !u.closed(pers));
+        let seam = Seam {
+            owed: sampled.then_some(Owed::SeamWinding),
+            ..seam
+        };
         self.add_seam(fi, entity, seam)
     }
 
@@ -519,6 +770,7 @@ impl Assembler<'_> {
                 interval,
                 ends: [v, v],
                 file: false,
+                owed: None,
             });
             uses.push(id);
         }
@@ -566,11 +818,12 @@ impl Assembler<'_> {
             vb,
             curve,
             interval,
+            owed: None,
         }))
     }
 
-    /// One loop winding once round a sphere's or a cone's axis: a seam from one of its
-    /// vertices to the pole on the face's side.
+    /// One loop winding once round a sphere's, a cone's or a closed NURBS surface's axis: a
+    /// seam from one of its vertices to the pole on the face's side.
     fn seam_to_pole(
         &mut self,
         surface: &Surface,
@@ -578,8 +831,12 @@ impl Assembler<'_> {
         a: usize,
         pers: [Option<f64>; 2],
         points: &mut Vec<VertexId>,
+        work: &mut Work<'_>,
     ) -> Result<Option<Seam>> {
-        if !matches!(surface, Surface::Sphere(_) | Surface::Cone(_)) {
+        if !matches!(
+            surface,
+            Surface::Sphere(_) | Surface::Cone(_) | Surface::Nurbs(_)
+        ) {
             return Ok(None);
         }
         let Some(la) = lifted.get(a) else {
@@ -620,6 +877,7 @@ impl Assembler<'_> {
                 vb,
                 curve,
                 interval,
+                owed: None,
             }));
         }
         // No vertex sees the pole (the pin's #22812: arcs passing near the pole fan out round
@@ -648,7 +906,14 @@ impl Assembler<'_> {
                 let Some(t) = crossing(u, 0, c, pu) else {
                     continue;
                 };
-                let pa = u.at(t);
+                let (t, pa) = if u.exact {
+                    (t, u.at(t))
+                } else {
+                    match self.foot_crossing(surface, u, 0, c, t, pers, work) {
+                        Some(x) => x,
+                        None => continue,
+                    }
+                };
                 let span = (pole.v - pa.y) * side;
                 if span <= 0.0 || Self::blocked(lifted, 0, pa.x, pa.y, side, span, pers) {
                     continue;
@@ -680,6 +945,7 @@ impl Assembler<'_> {
                     vb,
                     curve,
                     interval,
+                    owed: None,
                 }));
             }
         }
@@ -696,6 +962,7 @@ impl Assembler<'_> {
         a: usize,
         b: usize,
         pers: [Option<f64>; 2],
+        work: &mut Work<'_>,
     ) -> Result<Option<Seam>> {
         let (Some(la), Some(lb)) = (lifted.get(a), lifted.get(b)) else {
             return Ok(None);
@@ -746,6 +1013,7 @@ impl Assembler<'_> {
                         vb: ub.start,
                         curve,
                         interval,
+                        owed: None,
                     }));
                 }
             }
@@ -758,7 +1026,15 @@ impl Assembler<'_> {
                 let Some(t) = crossing(ub, k, c, pk) else {
                     continue;
                 };
-                let on = with(ub.at(t), k, c);
+                let (t, at) = if ub.exact {
+                    (t, ub.at(t))
+                } else {
+                    match self.foot_crossing(surface, ub, k, c, t, pers, work) {
+                        Some(x) => x,
+                        None => continue,
+                    }
+                };
+                let on = with(at, k, c);
                 let Some(d) = span(pa, on) else { continue };
                 if Self::blocked(lifted, k, c, co(pa, 1 - k), side, d, pers) {
                     continue;
@@ -791,6 +1067,7 @@ impl Assembler<'_> {
                     vb,
                     curve,
                     interval,
+                    owed: None,
                 }));
             }
         }
@@ -993,6 +1270,7 @@ impl Assembler<'_> {
                     vb: *vb,
                     curve,
                     interval,
+                    owed: None,
                 },
             )?;
         }
@@ -1025,6 +1303,7 @@ impl Assembler<'_> {
             interval: seam.interval,
             ends,
             file: false,
+            owed: seam.owed,
         });
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
@@ -1075,6 +1354,9 @@ impl Assembler<'_> {
 /// The curve parameter in `u`'s range where its lifted coordinate `k` is `c` modulo `pk`, by
 /// bisection between the samples that bracket it.
 fn crossing(u: &Use, k: usize, c: f64, pk: f64) -> Option<f64> {
+    if let Some(ts) = exact_crossings(u, k, c, pk, true) {
+        return ts.first().copied();
+    }
     let pairs = u.ts.iter().zip(&u.pts).zip(u.ts.iter().zip(&u.pts).skip(1));
     for ((&t0, &p0), (&t1, &p1)) in pairs {
         let (g0, g1) = (co(p0, k), co(p1, k));
@@ -1118,6 +1400,9 @@ fn c_of(p: Point2, k: usize, pk: f64, first: Option<Point2>) -> f64 {
 /// by bisection between the samples that bracket it: each crossing once, a sample on the line
 /// counted with the pair it enters.
 fn crossings(u: &Use, k: usize, c: f64, pk: f64) -> Vec<f64> {
+    if let Some(ts) = exact_crossings(u, k, c, pk, false) {
+        return ts;
+    }
     let off = |g: f64| (g - c + 0.5 * pk).rem_euclid(pk) - 0.5 * pk;
     let mut out = Vec::new();
     let pairs = u.ts.iter().zip(&u.pts).zip(u.ts.iter().zip(&u.pts).skip(1));
@@ -1149,4 +1434,237 @@ fn crossings(u: &Use, k: usize, c: f64, pk: f64) -> Vec<f64> {
         out.push(if fa == 0.0 { a } else { 0.5 * (a + b) });
     }
     out
+}
+
+/// The parameters strictly inside `(lo, hi)` where the coordinate `k` of the closed-form
+/// pcurve `pc` turns, so that between them it is monotone; `None` for a kind with no such form
+/// here. A uv line is linear in `t`. An angle line's angle coordinate is the arc parameter of
+/// an angle linear in `t`, which grows with the angle ([`scx_curve::arcs::Arcs::parameter`]:
+/// `tan` of half the angle on each arc, continuous across arcs), and its other coordinate is
+/// linear; an angle wave's `u` is the same. A circle's or an ellipse's coordinates, and an
+/// angle wave's `v`, are harmonic in `t` ([`harmonic`]), turning where the derivative is zero.
+/// A 3-D curve through a chart ([`chart_turns`]) turns where its chart coordinate does.
+fn turns_of(pc: &Curve2, k: usize, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let harmonic_k = match pc {
+        Curve2::Line(_) | Curve2::AngleLine(_) => false,
+        Curve2::AngleWave(_) => k == 1,
+        Curve2::Circle(_) | Curve2::Ellipse(_) => true,
+        Curve2::OnChart(o) => return chart_turns(o, k, lo, hi),
+        _ => return None,
+    };
+    if !harmonic_k {
+        return Some(Vec::new());
+    }
+    let (_, a, b) = harmonic(|t| co(pc.point(t), k));
+    // The derivative is `b cos t - a sin t`.
+    harmonic_zeros((0.0, b, -a), lo, hi)
+}
+
+/// `(m, a, b)` of a function known to be `m + a cos t + b sin t`, from its values at `t` = 0,
+/// `pi` and `pi / 2`.
+fn harmonic(f: impl Fn(f64) -> f64) -> (f64, f64, f64) {
+    let (f0, f1) = (f(0.0), f(PI));
+    let m = 0.5 * (f0 + f1);
+    (m, 0.5 * (f0 - f1), f(FRAC_PI_2) - m)
+}
+
+/// The zeros strictly inside `(lo, hi)` of `m + a cos t + b sin t`, which is
+/// `m + r cos(t - phi)` with `r = |(a, b)|` and `phi = atan2(b, a)`: `phi ± acos(-m / r)` and
+/// every turn from them. None listed for `r` zero: no zero, or zero everywhere, where the
+/// function whose derivative it is stays constant, monotone too. `None` for an infinite
+/// range.
+fn harmonic_zeros((m, a, b): (f64, f64, f64), lo: f64, hi: f64) -> Option<Vec<f64>> {
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let r = fmath::hypot(a, b);
+    if r == 0.0 || m.abs() > r {
+        return Some(Vec::new());
+    }
+    let phi = fmath::atan2(b, a);
+    let w = fmath::acos((-m / r).clamp(-1.0, 1.0));
+    let turn = 2.0 * PI;
+    let mut out = Vec::new();
+    for base in [phi - w, phi + w] {
+        let mut t = base + ((lo - base) / turn).floor() * turn;
+        while t < hi {
+            if t > lo {
+                out.push(t);
+            }
+            t += turn;
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    Some(out)
+}
+
+/// [`turns_of`] for a 3-D line, circle or ellipse through a cylinder's, a cone's or a
+/// sphere's chart, or a torus's `u` (the chart's table, `scx_curve::chart`). Its `u` is the
+/// turn at the local `(x, y)`, monotone in their angle, whose derivative has the sign of
+/// `x y' - y x'`: for a line a constant, and for a conic, with `x` and `y` harmonic, again
+/// harmonic, `(a1 b2 - a2 b1) + (a0 b2 - b0 a2) cos t + (b0 a1 - a0 b1) sin t` for
+/// `x = a0 + a1 cos t + a2 sin t` and `y = b0 + b1 cos t + b2 sin t`. Its `v` on a cylinder
+/// or a cone is `z`, and on a sphere the half turn at `(rho, z)`, monotone in `z` there:
+/// linear on a line, harmonic on a conic. The roots, on the 3-D curve's parameter, are moved
+/// onto the pcurve's by its shift, which is increasing.
+fn chart_turns(o: &OnChart, k: usize, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let chart = o.chart();
+    let frame = chart.frame();
+    let local = |axis: Vec3| {
+        let curve = o.curve().clone();
+        let origin = frame.origin();
+        move |t: f64| (curve.point(t) - origin).dot(axis)
+    };
+    let conic = match o.curve() {
+        Curve::Line(_) => false,
+        Curve::Circle(_) | Curve::Ellipse(_) => true,
+        _ => return None,
+    };
+    let shift = o.shift();
+    let (tlo, thi) = (shift.unapply(lo), shift.unapply(hi));
+    let round = matches!(
+        chart.kind(),
+        ChartKind::Cylinder { .. } | ChartKind::Cone | ChartKind::Sphere
+    );
+    let zeros = match k {
+        0 if round || matches!(chart.kind(), ChartKind::Torus { .. }) => {
+            if !conic {
+                return Some(Vec::new());
+            }
+            let (a0, a1, a2) = harmonic(local(*frame.x()));
+            let (b0, b1, b2) = harmonic(local(*frame.y()));
+            let w = (a1 * b2 - a2 * b1, a0 * b2 - b0 * a2, b0 * a1 - a0 * b1);
+            harmonic_zeros(w, tlo, thi)?
+        }
+        1 if round => {
+            if !conic {
+                return Some(Vec::new());
+            }
+            let (_, a, b) = harmonic(local(*frame.z() * chart.sense().sign()));
+            harmonic_zeros((0.0, b, -a), tlo, thi)?
+        }
+        _ => return None,
+    };
+    Some(
+        zeros
+            .into_iter()
+            .map(|t| shift.apply(t))
+            .filter(|&s| lo < s && s < hi)
+            .collect(),
+    )
+}
+
+/// Every parameter of a closed-form use (its pcurve exact, with [`turns_of`]) where its lifted coordinate `k` is
+/// `c` modulo `pk`, in the use's direction, each point of it on the line once; with `end`
+/// false the use's last point is left to the use after it. Between the turns of [`turns_of`]
+/// the coordinate is monotone, so each whole-period level between a piece's end values is met
+/// there once, and bisection finds it to rounding: no crossing is missed or doubled between
+/// samples. `None` for a use without a closed form, whose crossings are read from samples.
+fn exact_crossings(u: &Use, k: usize, c: f64, pk: f64, end: bool) -> Option<Vec<f64>> {
+    if !u.exact || pk.is_nan() || pk <= 0.0 {
+        return None;
+    }
+    let (&first, &last) = (u.ts.first()?, u.ts.last()?);
+    let (lo, hi) = (first.min(last), first.max(last));
+    let mut cuts = vec![lo];
+    cuts.extend(turns_of(&u.pc, k, lo, hi)?);
+    cuts.push(hi);
+    let g = |t: f64| co(u.at(t), k);
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let [p, q] = *w else { continue };
+        let (gp, gq) = (g(p), g(q));
+        let rising = gq > gp;
+        let mut level = c + ((gp.min(gq) - c) / pk).ceil() * pk;
+        while level <= gp.max(gq) {
+            let t = if gp == level {
+                p
+            } else if gq == level {
+                q
+            } else {
+                let (mut a, mut b) = (p, q);
+                for _ in 0..60 {
+                    let mid = 0.5 * (a + b);
+                    if (g(mid) < level) == rising {
+                        a = mid;
+                    } else {
+                        b = mid;
+                    }
+                }
+                0.5 * (a + b)
+            };
+            out.push(t);
+            level += pk;
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    if first > last {
+        out.reverse();
+    }
+    if !end {
+        out.retain(|&t| t != last);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Circle2;
+    use scx_num::frame::Frame2;
+
+    /// A unit circle in uv whose three samples (at 0, pi and 2 pi) all lie on `v = 0`: the
+    /// samples see no crossing of `v = 1/2`, the closed form both, at `pi/6` and `5 pi/6`.
+    #[test]
+    fn a_circle_crossing_twice_between_samples_is_crossed_twice() {
+        let frame = Frame2::new(Point2 { x: 0.0, y: 0.0 }, Vec2 { x: 1.0, y: 0.0 }).unwrap();
+        let circle = Circle2::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let pc = Curve2::Circle(circle);
+        let ts = vec![0.0, PI, 2.0 * PI];
+        let pts = ts.iter().map(|&t| pc.point(t)).collect();
+        let mut u = Use {
+            edge: EdgeId::from_raw(0),
+            start: VertexId::from_raw(0),
+            pc,
+            exact: true,
+            shift: Vec2::default(),
+            ts,
+            pts,
+        };
+        let ts = exact_crossings(&u, 1, 0.5, 100.0, false).unwrap();
+        assert_eq!(ts.len(), 2, "{ts:?}");
+        assert!((ts[0] - PI / 6.0).abs() < 1e-12, "{ts:?}");
+        assert!((ts[1] - 5.0 * PI / 6.0).abs() < 1e-12, "{ts:?}");
+        assert_eq!(crossing(&u, 1, 0.5, 100.0), Some(ts[0]));
+        // Without the closed form the samples are the read, and they miss both.
+        u.exact = false;
+        assert!(exact_crossings(&u, 1, 0.5, 100.0, false).is_none());
+        assert!(crossings(&u, 1, 0.5, 100.0).is_empty());
+    }
+
+    /// `1/2 + cos t` is zero at `2 pi/3` and `4 pi/3` in each turn; `2 + cos t` nowhere; a
+    /// zero function lists none.
+    #[test]
+    fn a_harmonic_has_its_closed_form_zeros() {
+        let z = harmonic_zeros((0.5, 1.0, 0.0), 0.0, 4.0 * PI).unwrap();
+        let want = [2.0, 4.0, 8.0, 10.0].map(|x| x * PI / 3.0);
+        assert_eq!(z.len(), 4, "{z:?}");
+        for (g, w) in z.iter().zip(want) {
+            assert!((g - w).abs() < 1e-12, "{z:?}");
+        }
+        assert!(
+            harmonic_zeros((2.0, 1.0, 0.0), 0.0, 4.0 * PI)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            harmonic_zeros((0.0, 0.0, 0.0), 0.0, 1.0)
+                .unwrap()
+                .is_empty()
+        );
+        let (m, a, b) = harmonic(|t| 3.0 + 2.0 * fmath::cos(t) - 5.0 * fmath::sin(t));
+        assert!((m - 3.0).abs() < 1e-12 && (a - 2.0).abs() < 1e-12 && (b + 5.0).abs() < 1e-12);
+    }
 }

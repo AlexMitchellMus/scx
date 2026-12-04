@@ -475,6 +475,18 @@ impl Placed {
 
 /// The loop of `segments` (in the plane of `frame`) as pieces in the coordinates of the
 /// orthonormal axes `a`, `s` of that plane.
+/// Section `k`'s middle in space, the centroid of the area its loop bounds, refused for an
+/// origin not finite or a loop not closed within `res`.
+pub(super) fn middle(k: usize, s: &Section, res: f64) -> Result<Point3, LoftError> {
+    if !s.frame.origin().is_finite() {
+        return Err(LoftError::Refused(LoftRefusal::NotFinite { section: k }));
+    }
+    closed(k, &s.segments, res)?;
+    let own = pieces_in(k, &s.frame, &s.segments, *s.frame.x(), *s.frame.y())?;
+    let (_, c) = area_centroid(&own);
+    Ok(s.frame.origin() + *s.frame.x() * c.x + *s.frame.y() * c.y)
+}
+
 pub(super) fn pieces_in(
     section: usize,
     frame: &Frame,
@@ -786,13 +798,7 @@ impl Loops {
     ) -> Result<(Self, Vec<bool>), LoftError> {
         let mut middles = Vec::with_capacity(sections.len());
         for (k, s) in sections.iter().enumerate() {
-            if !s.frame.origin().is_finite() {
-                return Err(LoftError::Refused(LoftRefusal::NotFinite { section: k }));
-            }
-            closed(k, &s.segments, res)?;
-            let own = pieces_in(k, &s.frame, &s.segments, *s.frame.x(), *s.frame.y())?;
-            let (_, c) = area_centroid(&own);
-            middles.push(s.frame.origin() + *s.frame.x() * c.x + *s.frame.y() * c.y);
+            middles.push(middle(k, s, res)?);
         }
         let (Some(first), Some(&m0), Some(m1)) = (
             sections.first(),

@@ -18,7 +18,7 @@ use scx_surface::Surface;
 
 use super::{FaceRead, Layout, Rims, Rotation, about_axis, carried};
 use crate::document::Document;
-use crate::draft::{Draft, EdgeJoin};
+use crate::draft::{Draft, EdgeJoin, Refusal};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord};
 
@@ -225,7 +225,7 @@ impl Lift {
 
     /// Splits the arc, ends the seam at the new vertex, and takes the seam's side of its
     /// loop (the seam both ways and what lies past its other end) from the vertex it left to
-    /// the new one ([`move_end`]). The new vertex, and the seam's end that moved to it, as
+    /// the new one ([`plan_move`]). The new vertex, and the seam's end that moved to it, as
     /// [`Lifted`] records them; `None` where it could not, and the caller puts the draft back.
     pub(super) fn carry(&self, draft: &mut Draft, face: FaceId, onto: Onto) -> Option<Lifted> {
         let (w, _) = draft.split_edge(onto.arc, onto.t).ok()?;
@@ -236,12 +236,14 @@ impl Lift {
             landed: w,
             at: self.at,
         };
-        move_end(draft, face, &lifted, self.left, w).then_some(lifted)
+        let relink = plan_move(draft, face, &lifted, self.left, w)?;
+        relink.apply(draft, face);
+        Some(lifted)
     }
 }
 
 /// A seam end [`Lift::carry`] moved off a feature: what the turn back needs to carry it
-/// back ([`back`]).
+/// back ([`plan_back`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Lifted {
     /// The seam.
@@ -268,24 +270,55 @@ impl Lifted {
     }
 }
 
-/// Takes the seam's side of its loop (the seam both ways and what lies past its other end)
-/// from `from`, where the seam's end `lifted.end` lies, to the one use of the rest of the loop
-/// that ends at `to`, and ends the seam at `to`. Whether it could; on `false` the caller puts
-/// the draft back.
-fn move_end(
-    draft: &mut Draft,
+/// The loop of a lifted seam's face rewritten to carry the seam's end from one vertex to
+/// another ([`plan_move`]): the loop's uses, and the seam's end that moves.
+pub(super) struct Relink {
+    at: usize,
+    uses: Vec<EdgeUse>,
+    seam: EdgeId,
+    end: usize,
+    to: VertexId,
+}
+
+impl Relink {
+    /// Writes the loop and the seam's end.
+    fn apply(self, draft: &mut Draft, face: FaceId) {
+        let Self {
+            at,
+            uses,
+            seam,
+            end,
+            to,
+        } = self;
+        draft.edit_face(face, |r| {
+            if let Some(l) = r.loops.get_mut(at) {
+                l.uses = uses;
+            }
+        });
+        if let Some(g) = draft.edge_mut(seam)
+            && let Some(v) = g.ends.get_mut(end)
+        {
+            *v = to;
+        }
+    }
+}
+
+/// How to take the seam's side of its loop (the seam both ways and what lies past its other
+/// end) from `from`, where the seam's end `lifted.end` lies, to the one use of the rest of
+/// the loop that ends at `to`, ending the seam at `to`. Read from the draft alone; `None`
+/// where the loop does not leave `from` along the seam and come back to it, or no single
+/// use of the rest ends at `to`.
+fn plan_move(
+    draft: &Draft,
     face: FaceId,
     lifted: &Lifted,
     from: VertexId,
     to: VertexId,
-) -> bool {
+) -> Option<Relink> {
     let seam = lifted.seam;
-    let Some(mut uses) = draft
+    let mut uses = draft
         .face(face)
-        .and_then(|f| f.record().loops.get(lifted.at).map(|l| l.uses.clone()))
-    else {
-        return false;
-    };
+        .and_then(|f| f.record().loops.get(lifted.at).map(|l| l.uses.clone()))?;
     // Start the loop where the walk leaves `from` along the seam.
     let walk = |u: &EdgeUse| {
         let [a, b] = draft.edge(u.edge)?.ends();
@@ -296,17 +329,14 @@ fn move_end(
     };
     let leaves = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[a, _]| a == v);
     let reaches = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[_, b]| b == v);
-    let Some(out) = uses.iter().position(|u| u.edge == seam && leaves(u, from)) else {
-        return false;
-    };
+    let out = uses
+        .iter()
+        .position(|u| u.edge == seam && leaves(u, from))?;
     uses.rotate_left(out);
-    let Some(home) = uses
+    let home = uses
         .iter()
         .skip(1)
-        .position(|u| u.edge == seam && reaches(u, from))
-    else {
-        return false;
-    };
+        .position(|u| u.edge == seam && reaches(u, from))?;
     let mut side: Vec<EdgeUse> = uses.drain(..home + 2).collect();
     let mut cuts = uses
         .iter()
@@ -314,37 +344,48 @@ fn move_end(
         .filter(|(_, u)| reaches(u, to))
         .map(|(i, _)| i);
     let (Some(cut), None) = (cuts.next(), cuts.next()) else {
-        return false;
+        return None;
     };
     let tail = uses.split_off(cut + 1);
     uses.append(&mut side);
     uses.extend(tail);
-    draft.edit_face(face, |r| {
-        if let Some(l) = r.loops.get_mut(lifted.at) {
-            l.uses = uses;
-        }
-    });
-    if let Some(g) = draft.edge_mut(seam)
-        && let Some(v) = g.ends.get_mut(lifted.end)
-    {
-        *v = to;
-        return true;
-    }
-    false
+    draft.edge(seam)?.ends().get(lifted.end)?;
+    Some(Relink {
+        at: lifted.at,
+        uses,
+        seam,
+        end: lifted.end,
+        to,
+    })
 }
 
-/// Carries the seam end [`Lift::carry`] moved back to the vertex it left, and joins the
-/// rim's arc again at the vertex it landed on (`Draft::join_edges_at_anew`): the pin's
+/// Why a lifted seam end cannot be carried back ([`plan_back`]): the face no longer holds
+/// the layout the lift left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LiftGone {
+    /// The seam no longer ends at the vertex it landed on.
+    SeamMoved,
+    /// The vertex the seam's end left is gone.
+    LeftGone,
+    /// Edges other than the seam and the arc's two pieces end at the landed vertex.
+    LandedShared,
+    /// The seam's loop no longer runs along the seam both ways and on past the vertex it
+    /// left.
+    LoopChanged,
+}
+
+/// How to carry the seam end [`Lift::carry`] moved back to the vertex it left: the pin's
 /// `seams_back` turns the seam back to its input ruling and joins the edges at the turned
-/// seam's ends (`seam_turn::join_at`). The caller restores the seam's shape, the face's
-/// surface and the moved records between the two steps ([`Back::join`]). `None` where the
-/// face no longer holds the lifted layout: the seam not ending at the landed vertex, the
-/// vertex it left gone, or edges other than the seam and the arc's two pieces at the landed
-/// vertex; the caller then keeps the turned seam.
-pub(super) fn back(draft: &mut Draft, face: FaceId, lifted: &Lifted) -> Option<Back> {
-    let seam = draft.edge(lifted.seam)?;
-    if seam.ends().get(lifted.end) != Some(&lifted.landed) || draft.vertex(lifted.left).is_none() {
-        return None;
+/// seam's ends (`seam_turn::join_at`). Read from the draft alone, before anything is
+/// written; [`LiftGone`] where the face no longer holds the lifted layout.
+pub(super) fn plan_back(draft: &Draft, face: FaceId, lifted: &Lifted) -> Result<Back, LiftGone> {
+    let seam = draft.edge(lifted.seam).ok_or(LiftGone::SeamMoved)?;
+    if seam.ends().get(lifted.end) != Some(&lifted.landed) {
+        return Err(LiftGone::SeamMoved);
+    }
+    if draft.vertex(lifted.left).is_none() {
+        return Err(LiftGone::LeftGone);
     }
     let at: Vec<EdgeId> = draft
         .edges()
@@ -352,22 +393,42 @@ pub(super) fn back(draft: &mut Draft, face: FaceId, lifted: &Lifted) -> Option<B
         .map(crate::view::Edge::id)
         .collect();
     if at.len() != 3 || !at.contains(&lifted.seam) {
-        return None;
+        return Err(LiftGone::LandedShared);
     }
-    move_end(draft, face, lifted, lifted.landed, lifted.left).then_some(Back {
+    let relink =
+        plan_move(draft, face, lifted, lifted.landed, lifted.left).ok_or(LiftGone::LoopChanged)?;
+    Ok(Back {
+        relink,
         landed: lifted.landed,
     })
 }
 
-/// A lifted seam end carried back ([`back`]): the arc's join left to do.
+/// A lifted seam end to carry back ([`plan_back`]).
 pub(super) struct Back {
+    relink: Relink,
     landed: VertexId,
 }
 
 impl Back {
+    /// Carries the seam's end back to the vertex it left: its loop and end written.
+    pub(super) fn carry(self, draft: &mut Draft, face: FaceId) -> Joint {
+        self.relink.apply(draft, face);
+        Joint {
+            landed: self.landed,
+        }
+    }
+}
+
+/// Where the rim's arc is joined again once the seam's end is carried back.
+pub(super) struct Joint {
+    landed: VertexId,
+}
+
+impl Joint {
     /// Joins the rim's arc at the vertex the seam end landed on, writing the pcurves of its
-    /// faces again exactly.
-    pub(super) fn join(self, draft: &mut Draft, doc: Document) -> Option<EdgeJoin> {
-        draft.join_edges_at_anew(self.landed, &doc).ok()
+    /// faces again exactly (`Draft::join_edges_at_anew`; the draft is unchanged on its
+    /// refusal).
+    pub(super) fn join(self, draft: &mut Draft, doc: Document) -> Result<EdgeJoin, Refusal> {
+        draft.join_edges_at_anew(self.landed, &doc)
     }
 }

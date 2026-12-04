@@ -127,6 +127,10 @@ pub enum CornerWhy {
     Spread,
     /// A closed joint has both its ends there, meeting others too.
     BothEnds,
+    /// The beads run on named spans (the corner pieces join whole runs).
+    Spans,
+    /// A bead's end there is tapered or rounded (the corner pieces take square ends).
+    ShapedEnd,
     /// A bead's legs are not two distances.
     Legs,
     /// Two joints leave the corner the same way: their beads overlap.
@@ -160,6 +164,8 @@ impl CornerWhy {
         match self {
             Self::Spread => "spread",
             Self::BothEnds => "both_ends",
+            Self::Spans => "spans",
+            Self::ShapedEnd => "shaped_end",
             Self::Legs => "legs",
             Self::Overlap => "overlap",
             Self::NoFloor => "no_floor",

@@ -3,7 +3,7 @@
 //! `LP3-A`: the pin's `beads_among`).
 //!
 //! [`beads`] lays a bead along every picked joint with one crown (a weld has one profile).
-//! A joint is an edge of one part ([`BeadJoint::Edge`], built as [`bead`] builds it) or two
+//! A joint is an edge of one part ([`BeadJoint::Edge`], built as [`bead`](crate::bead()) builds it) or two
 //! faces, of one part or two, along a curve where they meet ([`BeadJoint::Faces`]: a gusset
 //! on a plate against a tube is three joints, gusset and plate, gusset and tube, tube and
 //! plate). Each bead is a function of its own joint, its parts and the crown alone, so the
@@ -33,16 +33,16 @@ use scx_nurbs::Approach;
 use scx_planar::PlanarError;
 use std::borrow::Cow;
 
-use crate::bead::{Bead, Joint, NoItems, bead, bead_cut};
+use crate::bead::{Bead, Joint, NoItems, bead_cut};
 use crate::corner::{self, CornerEnd, CornerWhy, WallCut};
 use crate::error::{BeadError, JointFailure};
-use crate::run::BeadRun;
+use crate::run::{BeadEnd, BeadRun};
 use crate::section::{Crown, Legs};
 
 /// Where one bead of [`beads`] lies.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BeadJoint {
-    /// An edge of `parts[part]`, as [`bead`] takes it.
+    /// An edge of `parts[part]`, as [`bead`](crate::bead()) takes it.
     Edge {
         /// The part the edge is of.
         part: usize,
@@ -79,14 +79,11 @@ impl BeadJoint {
     /// Its curve's ends and its unit directions away from them, at its start and at its end;
     /// `None` for an edge not in its part or with no curve, or a curve with no tangent at an
     /// end (the bead refuses those itself).
-    fn ends(&self, parts: &[&Brep]) -> Option<[(Point3, Option<Vec3>); 2]> {
+    fn ends(&self, parts: &[&Brep], chain: &[EdgeId]) -> Option<[(Point3, Option<Vec3>); 2]> {
         let (curve, interval) = match self {
-            Self::Edge { part, joint } => {
-                let edge = parts.get(*part)?.edge(joint.edge)?;
-                let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                    return None;
-                };
-                (curve, *interval)
+            Self::Edge { part, .. } => {
+                let (curve, interval, _) = crate::bead::reach(parts.get(*part)?, chain)?;
+                (curve, interval)
             }
             Self::Faces {
                 curve, interval, ..
@@ -103,18 +100,20 @@ impl BeadJoint {
         ])
     }
 
-    /// Its bead, toes inside `cuts` counting as on their faces.
+    /// Its bead, along `chain` for an edge ([`crate::bead::reach`]), toes inside `cuts`
+    /// counting as on their faces.
     fn bead(
         &self,
         parts: &[&Brep],
+        chain: &[EdgeId],
         crown: Crown,
+        run: &BeadRun,
         cuts: &[WallCut],
         cx: &mut Cx<'_>,
     ) -> Result<Bead, BeadError> {
         match self {
             Self::Edge { part, joint } => match parts.get(*part) {
-                Some(body) if cuts.is_empty() => bead(body, *joint, crown, &BeadRun::whole(), cx),
-                Some(body) => bead_cut(body, *joint, crown, &BeadRun::whole(), cuts, cx),
+                Some(body) => bead_cut(body, *joint, chain, crown, run, cuts, cx),
                 None => Err(BeadError::Defect(crate::error::BeadDefect::Frame)),
             },
             Self::Faces {
@@ -131,6 +130,7 @@ impl BeadJoint {
                     curve,
                     *interval,
                     crown,
+                    run,
                     cuts,
                     cx,
                 ),
@@ -155,6 +155,7 @@ impl BeadJoint {
     fn end(
         &self,
         parts: &[&Brep],
+        chain: &[EdgeId],
         crown: Crown,
         at_start: bool,
         cx: &Cx<'_>,
@@ -163,7 +164,7 @@ impl BeadJoint {
         match self {
             Self::Edge { part, joint } => {
                 let body = parts.get(*part).ok_or_else(none)?;
-                crate::foot::end_of_edge(body, *joint, crown, at_start, cx)
+                crate::foot::end_of_edge(body, *joint, chain, crown, at_start, cx)
             }
             Self::Faces {
                 parts: [a, b],
@@ -403,17 +404,19 @@ impl core::fmt::Display for BeadsError {
 impl core::error::Error for BeadsError {}
 
 /// The welds along `joints` on `parts`: a joint that meets no other at a corner is a
-/// [`Weld::Alone`] of its bead, built as [`bead`] builds an edge's and by toes along its
+/// [`Weld::Alone`] of its bead, built as [`bead`](crate::bead()) builds an edge's and by toes along its
 /// curve between faces; joints linked through corners are one [`Weld::Corners`], their
 /// beads cut and wrapped as the corners need and joined (the module docs). All take
-/// `crown`. The welds come in order of each one's first joint; a joint's bead does not
+/// `crown`, and `run`'s spans and ends along each joint (the pin's `spans` and `ends`, one
+/// for every joint; as [`bead`](crate::bead()) takes them). The welds come in order of each one's first joint; a joint's bead does not
 /// depend on the order of the joints, only on the corners its ends meet.
 ///
 /// # Errors
 ///
 /// - [`BeadsError::NoJoints`], [`BeadsError::NoPart`], [`BeadsError::TwiceListed`].
 /// - [`BeadsError::Corner`] for a corner not built, with its cause, read from the joints'
-///   ends before any bead is built.
+///   ends before any bead is built: among them named spans ([`CornerWhy::Spans`]) and a
+///   tapered or rounded end there ([`CornerWhy::ShapedEnd`]).
 /// - [`BeadsError::Joints`] with every joint whose bead (or end at a corner) is refused,
 ///   sorted by joint.
 /// - [`BeadsError::CornerBuild`] where a corner's cut, wrap or join fails.
@@ -424,6 +427,7 @@ pub fn beads(
     parts: &[&Brep],
     joints: &[BeadJoint],
     crown: Crown,
+    run: &BeadRun,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
     if joints.is_empty() {
@@ -449,7 +453,21 @@ pub fn beads(
     {
         return Err(BeadsError::TwiceListed { part, edge });
     }
-    let corners = corners(parts, joints)?;
+    let units = units(parts, joints);
+    built(parts, &units, crown, run, cx)
+        .map(|welds| over_welds(welds, &units))
+        .map_err(|e| over_error(e, &units))
+}
+
+/// The beads of `units` ([`beads`] after its checks), in the units' indices.
+fn built(
+    parts: &[&Brep],
+    units: &[Unit],
+    crown: Crown,
+    run: &BeadRun,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Weld>, BeadsError> {
+    let corners = corners(parts, units)?;
     let sagitta = match crown {
         Crown::Flat => 0.0,
         Crown::Convex(h) => h.mm(),
@@ -457,20 +475,34 @@ pub fn beads(
     };
     // every corner read and planned before any bead is built: its cuts on each bead and
     // its wraps, with the ends the wraps turn
-    let mut cuts: Vec<Vec<WallCut>> = vec![Vec::new(); joints.len()];
+    let mut cuts: Vec<Vec<WallCut>> = vec![Vec::new(); units.len()];
     let mut failed: Vec<JointFailure> = Vec::new();
     let mut refused: Option<(Point3, Vec<usize>, CornerWhy)> = None;
     let mut planned: Vec<(Point3, Vec<CornerEnd>, Vec<corner::Wrap>)> = Vec::new();
     for c in &corners {
         let mut ends = Vec::with_capacity(c.ends.len());
-        let mut why = None;
+        // the corner pieces join whole runs, square where they meet (the pin's `beads_among`
+        // and `corner_beads`)
+        let [first, last] = run.ends();
+        let shaped = |at_start| (if at_start { first } else { last }) != BeadEnd::Square;
+        let mut why = if run.named_spans() {
+            Some(CornerWhy::Spans)
+        } else if c.ends.iter().any(|&(_, at_start)| shaped(at_start)) {
+            Some(CornerWhy::ShapedEnd)
+        } else {
+            None
+        };
         for &(j, at_start) in &c.ends {
-            let Some(joint) = joints.get(j) else { continue };
+            if why.is_some() {
+                break;
+            }
+            let Some(unit) = units.get(j) else { continue };
+            let joint = &unit.joint;
             let Some(legs) = joint.distances() else {
                 why = Some(CornerWhy::Legs);
                 break;
             };
-            match joint.end(parts, crown, at_start, cx) {
+            match joint.end(parts, &unit.edges, crown, at_start, cx) {
                 Ok(end) => ends.push(CornerEnd {
                     joint: j,
                     parts: joint.parts(),
@@ -511,14 +543,14 @@ pub fn beads(
     if let Some((at, joints, why)) = refused {
         return Err(BeadsError::Corner { at, joints, why });
     }
-    let mut made: Vec<Option<Bead>> = Vec::with_capacity(joints.len());
-    for (i, joint) in joints.iter().enumerate() {
+    let mut made: Vec<Option<Bead>> = Vec::with_capacity(units.len());
+    for (i, unit) in units.iter().enumerate() {
         if failed.iter().any(|f| f.joint == i) {
             made.push(None);
             continue;
         }
         let mine = cuts.get(i).map_or(&[][..], Vec::as_slice);
-        match joint.bead(parts, crown, mine, cx) {
+        match unit.joint.bead(parts, &unit.edges, crown, run, mine, cx) {
             Ok(b) => made.push(Some(b)),
             Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
             Err(error) => {
@@ -531,7 +563,7 @@ pub fn beads(
         failed.sort_by_key(|f| f.joint);
         return Err(BeadsError::Joints(failed));
     }
-    weld_groups(joints.len(), &corners, made, &cuts, &planned, cx)
+    weld_groups(units.len(), &corners, made, &cuts, &planned, cx)
 }
 
 /// The welds: each corner group's beads (joints linked through corners) cut at the walls
@@ -699,10 +731,12 @@ struct End {
 /// more joints. Refused, the least corner by its point first: ends linked but not all within
 /// [`MEET`] of each other ([`CornerWhy::Spread`]), and a closed joint whose two ends both
 /// meet others there ([`CornerWhy::BothEnds`]).
-fn corners(parts: &[&Brep], joints: &[BeadJoint]) -> Result<Vec<Found>, BeadsError> {
-    let mut ends: Vec<End> = Vec::with_capacity(2 * joints.len());
-    for (i, j) in joints.iter().enumerate() {
-        let Some(both) = j.ends(parts) else { continue };
+fn corners(parts: &[&Brep], units: &[Unit]) -> Result<Vec<Found>, BeadsError> {
+    let mut ends: Vec<End> = Vec::with_capacity(2 * units.len());
+    for (i, u) in units.iter().enumerate() {
+        let Some(both) = u.joint.ends(parts, &u.edges) else {
+            continue;
+        };
         for ((at, _), at_start) in both.into_iter().zip([true, false]) {
             ends.push(End {
                 joint: i,
@@ -782,4 +816,236 @@ fn corners(parts: &[&Brep], joints: &[BeadJoint]) -> Result<Vec<Found>, BeadsErr
         Some((at, joints, why)) => Err(BeadsError::Corner { at, joints, why }),
         None => Ok(found),
     }
+}
+
+/// The joints a bead is built for: one joint, or edge joints that run on along one curve
+/// (`members`, in order along it), built as one bead along their `edges` where the pin has
+/// one edge (a Boolean cuts a joint line at the operands' seams), with no Boolean join.
+struct Unit {
+    /// The joint the bead is built from: the first member's, its first leg along the face
+    /// every member's runs along.
+    joint: BeadJoint,
+    /// An edge joint's edges in order along the curve; empty for a joint between faces.
+    edges: Vec<EdgeId>,
+    /// The joints' indices in the call, in order along the curve.
+    members: Vec<usize>,
+}
+
+/// The edge of an edge joint, its curve and interval, its uses' faces and senses, and its
+/// faces in the order its legs run along (`along` first); `None` for a joint between faces,
+/// or an edge that is missing, has no curve, or not two faces (its bead refuses it).
+#[allow(clippy::type_complexity)]
+fn edge_reading<'b>(
+    parts: &[&'b Brep],
+    joint: &BeadJoint,
+) -> Option<(
+    scx_brep::Edge<'b>,
+    &'b Curve,
+    Extent1d,
+    Vec<(FaceId, bool)>,
+    [FaceId; 2],
+)> {
+    let BeadJoint::Edge { part, joint } = joint else {
+        return None;
+    };
+    let edge = parts.get(*part)?.edge(joint.edge)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let mut uses: Vec<(FaceId, bool)> = edge
+        .uses()
+        .map(|u| (u.face().id(), u.sense().sign() > 0.0))
+        .collect();
+    let [a, b] = <[(FaceId, bool); 2]>::try_from(uses.as_slice()).ok()?;
+    let order = match joint.along {
+        Some(f) if f == b.0 => [b.0, a.0],
+        Some(f) if f != a.0 => return None,
+        _ => [a.0, b.0],
+    };
+    uses.sort_unstable();
+    Some((edge, curve, *interval, uses, order))
+}
+
+/// The units of `joints` ([`Unit`]): edge joint `a` runs on into `b` where both are of one
+/// part, on the same curve, `a`'s interval ending where `b`'s starts and its end vertex
+/// `b`'s start vertex, with the same faces at the same senses, the same legs along the same
+/// face, and no other joint's end within the weld's fit of that vertex (else it is a corner,
+/// [`corners`]). Units come in order of their first joint's index.
+fn units(parts: &[&Brep], joints: &[BeadJoint]) -> Vec<Unit> {
+    let readings: Vec<_> = joints.iter().map(|j| edge_reading(parts, j)).collect();
+    let ends: Vec<Point3> = joints
+        .iter()
+        .filter_map(|j| j.ends(parts, &own_edge(j)))
+        .flat_map(|e| e.map(|(p, _)| p))
+        .collect();
+    let runs_on = |a: usize, b: usize| -> bool {
+        let (Some(Some(ra)), Some(Some(rb)), Some(ja), Some(jb)) = (
+            readings.get(a),
+            readings.get(b),
+            joints.get(a),
+            joints.get(b),
+        ) else {
+            return false;
+        };
+        let (BeadJoint::Edge { part: pa, joint: x }, BeadJoint::Edge { part: pb, joint: y }) =
+            (ja, jb)
+        else {
+            return false;
+        };
+        let at = ra.0.end().point();
+        pa == pb
+            && x.legs == y.legs
+            && ra.1 == rb.1
+            && ra.2.max().to_bits() == rb.2.min().to_bits()
+            && ra.0.end().id() == rb.0.start().id()
+            && ra.3 == rb.3
+            && ra.4 == rb.4
+            && ends.iter().filter(|p| p.distance(at) <= MEET).count() == 2
+    };
+    let count = joints.len();
+    let next: Vec<Option<usize>> = (0..count)
+        .map(|a| (0..count).find(|&b| b != a && runs_on(a, b)))
+        .collect();
+    let has_prev: Vec<bool> = (0..count).map(|b| next.contains(&Some(b))).collect();
+    let mut taken = vec![false; count];
+    let mut units: Vec<Unit> = Vec::new();
+    for head in 0..count {
+        if has_prev.get(head).copied().unwrap_or(false) || taken.get(head).copied().unwrap_or(true)
+        {
+            continue;
+        }
+        let mut members = vec![head];
+        let mut at = head;
+        while let Some(Some(b)) = next.get(at) {
+            if members.contains(b) {
+                break;
+            }
+            members.push(*b);
+            at = *b;
+        }
+        for &m in &members {
+            if let Some(t) = taken.get_mut(m) {
+                *t = true;
+            }
+        }
+        units.extend(unit(joints, &readings, members));
+    }
+    // joints left are on a cycle of joints running on (each starts where another ends,
+    // which the intervals rule out on one curve): each its own
+    for (i, t) in taken.iter().enumerate() {
+        if !t {
+            units.extend(unit(joints, &readings, vec![i]));
+        }
+    }
+    units.sort_by_key(|u| u.members.iter().copied().min());
+    units
+}
+
+/// The unit of `members` (in order along their curve), built from the first one's joint;
+/// `None` for no members.
+#[allow(clippy::type_complexity)]
+fn unit(
+    joints: &[BeadJoint],
+    readings: &[Option<(
+        scx_brep::Edge<'_>,
+        &Curve,
+        Extent1d,
+        Vec<(FaceId, bool)>,
+        [FaceId; 2],
+    )>],
+    members: Vec<usize>,
+) -> Option<Unit> {
+    let first = *members.first()?;
+    let mut joint = joints.get(first)?.clone();
+    let edges: Vec<EdgeId> = members
+        .iter()
+        .filter_map(|&m| match joints.get(m) {
+            Some(BeadJoint::Edge { joint, .. }) => Some(joint.edge),
+            _ => None,
+        })
+        .collect();
+    if members.len() > 1
+        && let (BeadJoint::Edge { joint: j, .. }, Some(Some(r))) = (&mut joint, readings.get(first))
+    {
+        j.along = Some(r.4[0]);
+    }
+    Some(Unit {
+        joint,
+        edges,
+        members,
+    })
+}
+
+/// An edge joint's own edge, as its chain alone; none for a joint between faces.
+fn own_edge(joint: &BeadJoint) -> Vec<EdgeId> {
+    match joint {
+        BeadJoint::Edge { joint, .. } => vec![joint.edge],
+        BeadJoint::Faces { .. } => Vec::new(),
+    }
+}
+
+/// `welds` in the units' indices read in the joints': a unit of several joints is one weld
+/// of them all.
+fn over_welds(welds: Vec<Weld>, units: &[Unit]) -> Vec<Weld> {
+    welds
+        .into_iter()
+        .map(|w| match w {
+            Weld::Alone { joint, bead } => match units.get(joint).map(|u| u.members.as_slice()) {
+                Some(&[one]) => Weld::Alone { joint: one, bead },
+                _ => Weld::Corners {
+                    joints: over(&[joint], units),
+                    done: bead.done,
+                },
+            },
+            Weld::Corners { joints, done } => Weld::Corners {
+                joints: over(&joints, units),
+                done,
+            },
+        })
+        .collect()
+}
+
+/// `error` in the units' indices read in the joints': a unit's failure is each member's.
+fn over_error(error: BeadsError, units: &[Unit]) -> BeadsError {
+    match error {
+        BeadsError::Joints(failed) => {
+            let mut all: Vec<JointFailure> = failed
+                .into_iter()
+                .flat_map(|f| {
+                    let members = units.get(f.joint).map_or(&[][..], |u| u.members.as_slice());
+                    members
+                        .iter()
+                        .map(|&joint| JointFailure {
+                            joint,
+                            error: f.error.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            all.sort_by_key(|f| f.joint);
+            BeadsError::Joints(all)
+        }
+        BeadsError::Corner { at, joints, why } => BeadsError::Corner {
+            at,
+            joints: over(&joints, units),
+            why,
+        },
+        BeadsError::CornerBuild { at, joints, cause } => BeadsError::CornerBuild {
+            at,
+            joints: over(&joints, units),
+            cause,
+        },
+        other => other,
+    }
+}
+
+/// The joints of `units`' indices, in index order.
+fn over(indices: &[usize], units: &[Unit]) -> Vec<usize> {
+    let mut joints: Vec<usize> = indices
+        .iter()
+        .filter_map(|&i| units.get(i))
+        .flat_map(|u| u.members.iter().copied())
+        .collect();
+    joints.sort_unstable();
+    joints
 }

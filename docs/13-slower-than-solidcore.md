@@ -964,6 +964,48 @@ Now the nets, the end cuts, the lens and the contract check follow. No profile w
 
 **Follow-up:** none filed. The measurements are in research 88, "PF997b as built".
 
+### Each weld piece's foot chained to the root (blend-feet slice 7, 2026-12-04)
+
+scx before and after the chain (slice 6's tip 170fe0cf6, against slice 7), measured with `perf stat -e instructions:u` on one core, on the scx-weld `bead` test binary with `--exact <test>`. The pin's same cases are not in a corpus, so they have not been measured against solidcore. The pin runs the same chain, so this may not be slower than solidcore. It is here because the cost rose by more than half.
+
+| Case | before | after | Ratio |
+|---|---|---|---|
+| rod_bead_is_the_section_turned_about_the_axis | 2.875G | 4.810G | 1.67 |
+| rod_shaped_spans_take_less_than_square | 798M | 1178M | 1.48 |
+| tapered_ends_take_a_third_of_their_zone | 693M | 794M | 1.15 |
+
+**Where the time goes.** In the chain: for each proved piece, about 11 steps, each with one foot solve at the piece's middle and two Krawczyk tests (the held point, and the step's box over the piece), all over interval jets of the support. A profile is mostly interval products and jets. The edge's enclosures, once per box, were hoisted out (2.4% of the rod case).
+
+**Ideas left** (estimates): share the held points and the lower steps between a piece and its halves, since they sit at different middles but the lower steps change little; prove adjacent pieces' lower boxes once over both; stop the per-component widening sooner where the first step already fails by far. Not measured.
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
+### A faces joint's strips proved again for each leg the room search tries (blend-feet slice 8, 2026-12-04)
+
+These counts compare scx's slice 8 (98b5423cd, the scx-weld `beads` test binary) with the pin's same tests in `foot_blend_two_bodies` (the `blend` test binary, built with the goldens profile). Each is `perf stat -e instructions:u` on one core, run with `--exact <test>`. "Strips" is scx's test less the same test run with the strip proof switched off locally.
+
+| Case | scx | scx strips | pin | Ratio |
+|---|---|---|---|---|
+| a hole under the strip between the stations | 2.05G | 1.69G | 209M | 9.8 (whole test) |
+| a toe in a notch of the other part's face | 370M | not split | 140M | 2.6 (whole test) |
+| a pocket in a curved face on the strip | 48.6G | | 138.6G | 0.35 |
+| a pocket at the first leg tried | 24.4G | | 115.3G | 0.21 |
+| an edge of a curved face beyond the root | 1.16G | | 3.29G | 0.35 |
+
+The scx tests also build the bead that fits; the pin's refuse it. So the hole and notch ratios are the bound on how much slower scx is.
+
+`small_legs_on_the_tee_are_proved_on_the_faces` is left out of the table. The pin's test runs `toes_on_bodies` alone (191M for three legs). scx's runs the whole build for each leg (19.8G), of which the strips are about 8M. The build's cost at legs of 0.5 to 0.1 is the proof route of slices 6 and 7: interval products, and `scx_surface::enclose` allocating its parts on plane supports. That is not this entry. A like-for-like split is still owed.
+
+**Where the time goes.** The hole's supports are planes, so no cover is made. `Joint::room` halves the leg down to the strip's margin, and every leg it tries proves both strips again from the start. Each proof pairs every boundary edge of the face with every piece of the joint, then clears or halves each pair.
+
+**Ideas** (estimates, not measured):
+
+- Keep each pair's verdict across the legs. A pair cleared by distance or by the station plane at a leg stays cleared at every smaller leg, because the band only shrinks.
+- On a curved support, make the cover once for the largest leg and narrow it, instead of making it again for each leg.
+- Start the halving at the leg the stations' toes allow.
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -1074,3 +1116,17 @@ Each Booleans case was run before and after, one core, the process cost taken of
   extra work is spread out: the 15 largest increases make up half of the 108G, on lofts, sweeps and modelled threads.
   2992 was already 2.86 times solidcore before this change.
 - Tried: nothing. A search can't be skipped up front: these are real spline edges with no other bound.
+
+Found on 2026-12-04 (boolean port slice 1). **A refused case that now builds, far slower than solidcore.** The call
+alone, user instructions, one core (pin-cost), solidcore at the current pin. The rim step now marches the curves from
+the patch sides' starts (research 88, "boolean port slice 1 as built"), so the pair that refused is answered and the
+cut builds. Follow-up: PF986.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `3604-cut-with-g2-swept-tool-along-projected-edge#6` | 6.8G | 238.2G | 35.2 | PF986 |
+
+- Where the time goes: most of it was spent before this change too, when the call refused at 186.5G (whole case):
+  the certified survey of the pairs the rim step is asked about (see the PF693 entry above, 12.8 s on one pair in
+  `loops::Survey::plans`). The march from the starts and its certification add about 52G.
+- Tried: nothing beyond the measurement; PF986 holds the survey's cost.

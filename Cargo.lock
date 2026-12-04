@@ -205,6 +205,7 @@ name = "scx-blend"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
@@ -420,6 +421,17 @@ dependencies = [
  "scx-num",
  "scx-planar",
  "scx-record",
+]
+
+[[package]]
+name = "scx-forms"
+version = "0.1.0"
+dependencies = [
+ "scx-curve",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
 ]
 
 [[package]]
@@ -909,10 +921,12 @@ name = "scx-weld"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-num",
