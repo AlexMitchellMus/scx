@@ -251,10 +251,9 @@ impl At {
         [to_end, to_back]
     }
 
-    /// What a chamfer takes of the upright beside its own prism: between the upright's end and
-    /// back planes, the chamfer, and the back side (`0`, where it leans in) or the top chamfer
-    /// (`1`, where the blend runs up to the upright's back).
-    fn beyond(&self, s: f64, drop: f64, d: f64, beside: usize) -> f64 {
+    /// What a chamfer that runs up to the upright's back takes of the upright beside its own
+    /// prism: between the upright's end and back planes, the chamfer, and the top chamfer.
+    fn beyond(&self, s: f64, drop: f64, d: f64) -> f64 {
         let [a, b] = self.normals(s, drop);
         let along = a.cross(b) * (1.0 / a.cross(b).length());
         let foot = |n: Vec3, other: Vec3| {
@@ -265,11 +264,7 @@ impl At {
         let n = (q - p).cross(along);
         // The tetrahedron's corners from `v`: the plane `n . u = n . p` met by the lines that are
         // the crossings of the other planes in pairs.
-        let planes = [
-            Vec3::new(1.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            [a, b][beside],
-        ];
+        let planes = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), b];
         let c: Vec<Vec3> = [(0, 1), (0, 2), (1, 2)]
             .iter()
             .map(|&(i, j): &(usize, usize)| {
@@ -463,14 +458,12 @@ fn every_lean_size_and_side() {
 }
 
 /// The side leaning in instead: the upright's corner edge meets the blend within both rails.
-/// Leaning in by 0.25, neither side edge lies along the other's wall, and the chamfer ends on
-/// the upright's end plane alone, the wall squarer to it (row PF922). It takes what stands
-/// between the planes `x = 10` and `x = 14`: parallel planes cut the prism along the edge in
-/// equal sections, so its own section's area by the edge's length between them.
-///
-/// Leaning in by 0.02 or 1e-3, the side runs on to the upright's back within 10 degrees, which
-/// is no cliff, and the chamfer also takes the tetrahedron past the end plane, in front of that
-/// back. The pin ends those on the end plane too (row PF963).
+/// It ends on the upright's end plane alone. Leaning in by more than 10 degrees, that is the
+/// wall squarer to it (row PF922); by less, the side runs on smoothly into the upright's back,
+/// and the end plane is the wall at the one cliff (row PF963). It takes what stands between the
+/// planes `x = 10` and `x = 14`: parallel planes cut the prism along the edge in equal
+/// sections, so its own section's area by the edge's length between them. The volume so runs
+/// on across 10 degrees.
 ///
 /// A body and its mirror images get the same solid, where the pin's differ
 /// (`bug:blend-end-wall-by-order-round-the-vertex`).
@@ -490,26 +483,21 @@ fn either_side_of_an_upright_side() {
         map("mirrored in x", flip(Vec3::new(1.0, 0.0, 0.0))),
         map("mirrored in y", flip(Vec3::new(0.0, 1.0, 0.0))),
     ];
-    for lean in [0.25, 0.02, 1e-3] {
+    let [inside, outside] = [9.9f64, 10.1].map(|a| a.to_radians().tan());
+    for lean in [0.25, outside, inside, 0.02, 1e-3] {
         for s in [lean, -lean] {
             let b = at.body([s, 0.25], drop);
             let e = at.edge(&b, [s, 0.25], drop, 1, 1.0);
-            let one_wall = s < -0.2;
-            for d in [0.5, 1.0, 2.0] {
-                let past = if s < 0.0 && !one_wall {
-                    at.beyond(s, drop, d, 0)
-                } else {
-                    0.0
-                };
-                let want = vol(&b) - at.section(s, drop, d, false) * at.length(s, drop) - past;
+            for (d, rounded) in [(0.5, false), (1.0, false), (2.0, false), (1.0, true)] {
+                let want = vol(&b) - at.section(s, drop, d, rounded) * at.length(s, drop);
                 for m in &maps {
-                    let what = format!("lean {s} size {d} {}", m.name);
+                    let what = format!("lean {s} size {d} {rounded} {}", m.name);
                     let b = moved(&b, m).unwrap();
                     let out =
-                        blended(&b, &[e], d, false).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        blended(&b, &[e], d, rounded).unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     assert_solid(&out, want, &what);
-                    // on one wall, a cap of its own on that wall's plane (row PF934)
-                    let faces = if one_wall { [14, 31, 19] } else { [13, 30, 19] };
+                    // leaning in, a cap of its own on the wall's plane (row PF934)
+                    let faces = if s < 0.0 { [14, 31, 19] } else { [13, 30, 19] };
                     assert_eq!(counts(&out), faces, "{what}");
                 }
             }
@@ -538,7 +526,7 @@ fn both_ends_of_the_slab_at_once() {
 #[test]
 fn the_mould_of_the_body_is_filled() {
     let at = At::turned();
-    for s in LEANS {
+    for s in LEANS.into_iter().chain([-1e-3, -0.02, -0.17, -0.25]) {
         let b = at.body([s, 0.25], 4.0);
         let mould = cut(&at.block([-50.0, -60.0, 0.0], [50.0, 60.0, 60.0]), &b);
         let e = at.edge(&mould, [s, 0.25], 4.0, 1, 1.0);
@@ -585,7 +573,7 @@ fn either_side_of_the_flattest_short_rail() {
                         let want = if steep {
                             to_end
                         } else {
-                            to_back + at.beyond(s, drop, d, 1)
+                            to_back + at.beyond(s, drop, d)
                         };
                         assert_solid(&o, vol(&b) - want, &what);
                         let err = vol(&b) - vol(&o) - want;
