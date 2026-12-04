@@ -711,3 +711,30 @@ fn a_block_grown_from_the_start_face_builds_on_any_edge_parameter() {
         }
     }
 }
+
+/// A block on the start face that runs past the thread's inner corner `x = 5` (`PF745`). The
+/// inner helix leaves that corner along the block's wall `z = 0`, so stage 2 reads a short span
+/// of the helix on the wall. It reads it through the screw wall's net, so a net's gap farther
+/// than the coincidence, and the span's open end stands that much off the wall's edge. The two
+/// bodies share no volume: `V = turns 11 pi + 2`, whichever comes first.
+#[test]
+fn a_block_past_the_threads_inner_corner_is_united() {
+    for (turns, x) in [(0.5, 4.0), (0.5, 4.5), (0.75, 4.0)] {
+        let grown = block(
+            &frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            [2.0, 1.0, 1.0].map(Length::from_mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let wound = thread(Walls::Pieces, turns);
+        for (what, a, b) in [
+            ("thread first", &wound, &grown),
+            ("block first", &grown, &wound),
+        ] {
+            let got = run(a, b, BooleanOp::Union);
+            let what = format!("turns {turns}, x {x}, {what}");
+            assert_cut(&what, &got, turns * 11.0 * PI + 2.0);
+        }
+    }
+}

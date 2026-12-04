@@ -10631,7 +10631,7 @@ Builder PF661/PF606, branch `pf661`. The union of a block and a screw thread gro
 **Tests** (`scx-make/tests/screw_boolean.rs`). `a_block_grown_from_the_start_face_owes_no_edge_foot` runs both orders. `a_block_grown_from_the_start_face_builds_on_any_edge_parameter`: the block set out from its far corner, twice as wide, from a millimetre below, and a fifth of the zone aside, both orders, against the closed-form volume. No test is removed.
 
 **Open.**
-- PF745: a block that runs past the thread's inner corner (from x = 4, 2 long) is refused as `Defect(UndecidedSpan)`, in both orders.
+- PF745: a block that runs past the thread's inner corner (from x = 4, 2 long) is refused as `Defect(UndecidedSpan)`, in both orders. Built 2026-12-04 (PF745 as built).
 - PF746: `carried` takes two lines or two equal curves. Any other shared edge of a procedural face of B (a helix or an arc on another parameter) is still `Unsupported(Pcurve)`.
 
 ## PF606 as built (12-03)
@@ -11177,7 +11177,68 @@ A slow-down in scx's own method (research 73 §38), so there is no pin function 
 
 **Against.**
 - **Contact branches still carry a wrong claim (fixed by PF816, below).** `Certificate::to_intersection` says a unique true intersection point lies within the bound. Over a real dip that is false: a flat wall 0.99e-6 deep in a cylinder r 10 crosses it 4.4e-3 away from the branch. Main makes the same claim, and this row finds more such branches. From a reading of the code, no reader needs the exact crossing that close: they use the number as a bar, as the distance from each surface, or (scx-check's crossing search) on transversal branches only.
-- 2891 is still refused `ssi_pair`, cause `Uncertified`: the sampled refit of the helix contact fails, also with PT13f's `TangentContact`. That is the second half of the row and is not built here.
+- 2891 is still refused `ssi_pair`, cause `Uncertified`: the sampled refit of the helix contact fails, also with PT13f's `TangentContact`. That is the second half of the row. Built by PF692b, below.
+
+### PF692b as built (2026-12-04)
+
+`sweeps/2891-twisted-sweep-cut-through-a-tube#6` is built. Its wall touches the tube's cylinder along a helix. PF692's floor proof answers the trace there, but the branch was then refused: the refit placed its span ends by solving the crossing, and on a line of contact the crossing is a double root, which Newton nears slowly or not at all.
+
+**Built** (`scx_ssi::general::refit`, pin `SurfaceIntersector::refine_point`).
+- `refit` is told how the trace proved the surfaces meet (`Contact`). On a proved tangency `touching` places a span end. It is Newton on the plane across the branch, for the two surface points nearest each other there: their difference is nil along the branch and across it, their middle lies on the plane, and the unit normals' parts across the branch are equal. That is a simple root wherever the two sections' curvatures differ.
+- The crossing solve is used there only where that has no root. A branch that is not a proved tangency never reaches the contact solve, so a crossing that fails to solve is refused as before.
+- The pin solves the crossing also on a tangent curve and accepts it at ten times the tolerance. scx's two points are within a sixteenth of the tolerance of each other as computed.
+- Spans are judged by the test they had (`test_span_accuracy`), with the same bar and the same certificate.
+
+**What is not proved.** The gap at an end is computed, not enclosed. Such an end is marked, and the branch's record owes `Owed::TangentContact`, whose doc names this use, the proof owed and the pin's function.
+
+**2891 also needs PF745's rule** (below). One open end of its helix stands 4.0e-13 past the distance it was read at.
+
+**2891's answer.** 7 faces, 15 edges, 10 vertices. The full check finds nothing and leaves nothing undecided.
+
+| | Volume, mm^3 | Area, mm^2 |
+|---|---|---|
+| scx | 76714.586771811 | 44177.123662740 |
+| pin | 76714.586771692 | 44177.123662736 |
+| closed form 250 (225 pi - 400) | 76714.586764426 | |
+
+The two kernels agree to 1.2e-7 mm^3 and share a difference of 7.3e-6 mm^3 from the closed form (1e-10 of the volume). The cause of the shared part was not looked for.
+
+**Corpus.** Main d78d83b80 against the branch: 393 booleans calls and `t_slice`. 2891 goes from `unsupported ssi_pair` to `built truth+pin`. No other row changes its outcome, reason, volume or area in the printed digits. Over booleans, fillets, blend replay and offset the 987 bodies main builds have the same content hash on the branch, and no body newly owes `TangentContact`. 2891 is the 988th; no record of its body owes anything.
+
+**Cost.** @@COST@@
+
+**Tests.** `scx-ssi/tests/tangent.rs`, `a_contact_line_is_refitted`. No test is removed.
+
+**Against.** Where the two sections have equal curvature across the branch the contact solve has no simple root either, and the branch is refused as before.
+
+### PF745 as built (2026-12-04)
+
+A span is a stretch of an edge that stage 2 finds lying on a face of the other operand. Where its end is no contact, it is only where stage 2's window closed. `faceface::judge` judged such an end by the coincidence distance. Stage 2 had read the span by more: the coincidence, and the gap of the net a procedural face is read through. An open end between the two distances was neither on the face's boundary nor inside or outside the face, so the operation was refused as `UndecidedSpan`. It stops a block that runs past a screw thread's inner corner, and 2891.
+
+**Built** (`scx_boolean::faceface`, pin `curve_piece_runs_along_edge`).
+- `Span::read` is the distance the span was read at. Only its open ends are judged by it. No tolerance is raised and nothing else reads it.
+- `pieces` drops a stub at an open end by it, and `judge` (`left_at_rim`) accepts an open end by it where every sample of the piece lies along the boundary edge. The end must be within it of the edge and of the face.
+- Stage 2 gives a span's end by an outer bound, so an end can stand just past the distance. It is brought back along the piece, by bisection in at most 53 steps, to the last place within it. It is accepted only where the piece leaves the edge and the face at one place, within the coincidence. The part cut off is farther from the face than stage 2 looked, and no cut lies inside a piece, so no contact is lost with it.
+- A piece that leaves the edge and stays on the face is not accepted.
+
+**How often an end is brought back.** Over the booleans corpus, 2317 open ends are judged. 462 of them are on pieces whose samples all lie along the edge. One stands past the distance, by 4.0e-13 mm: 2891's edge 4 on face 2. The rest are inside it, by 1e-5 mm in the median.
+
+**The 92 cases.** A block on the start face of the 5..6 thread of pitch 2, at 0.5 and 0.75 turns, moved in x, y and z and cut to end at the thread's rim. Both operand orders, 180 distinct runs, against the closed-form volume. Main is d78d83b80 and the branch 6e5496887.
+
+| | Main | Branch |
+|---|---|---|
+| built, no finding | 76 | 171 |
+| `UndecidedSpan` | 96 | 0 |
+| `UvGap` found in the result (PF801) | 4 | 4 |
+| `Unsupported(Mass(ProceduralGap))` (PF802) | 4 | 5 |
+
+The 76 are unchanged. The volumes of the 95 new ones are within 4e-9 of the closed form, relative; the pin's are within 6e-6. The one case that goes to the next cause is the block at x 4, y 1, z 0, 0.75 turns, with the block first; with the thread first it builds. The `UvGap` cases are the block at z = -0.01, and the `ProceduralGap` ones at z = 0.01 and 0.25 with 0.75 turns, all refused or found on main too. The pin builds all 180.
+
+**Tests.**
+- `scx-boolean/src/tests/face_face.rs`, `an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at`: just under, at and just over the distance, both ends and both directions; and a piece that leaves the edge onto the face, one that leaves the two at different places, and one past the distance throughout are each not accepted.
+- `scx-make/tests/screw_boolean.rs`, `a_block_past_the_threads_inner_corner_is_united`: three of the 92, both orders, against `11 pi turns + 2`.
+
+No test is removed.
 
 ## PF816 as built (2026-12-03)
 
