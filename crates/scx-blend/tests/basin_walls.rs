@@ -1194,7 +1194,9 @@ fn rounds_fill_the_gap_at_acute_and_obtuse_uneven_corners() {
 }
 
 /// At a corner of unequal walls the crossing of two rounds of unequal radii, or of a round and
-/// a chamfer, is in no plane: refused, in either order.
+/// a chamfer, is in no plane: refused, in either order. Unequal radii at a turn are no longer
+/// refused for their sizes (row `PF933`: the pin mitres a turn whatever the radii), so the
+/// rounds stop at the walls written as NURBS, not proved planes along the corner.
 #[test]
 fn unlike_blends_at_an_uneven_corner_are_refused() {
     let b = Basin::rim(1.0);
@@ -1211,8 +1213,8 @@ fn unlike_blends_at_an_uneven_corner_are_refused() {
         section: Section::Chord,
     };
     for (asks, want) in [
-        ([round(0, 4.0), round(1, 3.0)], SetbackWhy::UnequalSizes),
-        ([round(1, 3.0), round(0, 4.0)], SetbackWhy::UnequalSizes),
+        ([round(0, 4.0), round(1, 3.0)], SetbackWhy::NotPlanar),
+        ([round(1, 3.0), round(0, 4.0)], SetbackWhy::NotPlanar),
         ([round(0, 4.0), chamfer(1, 2.0)], SetbackWhy::Section),
         ([chamfer(1, 2.0), round(0, 4.0)], SetbackWhy::Section),
     ] {
