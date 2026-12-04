@@ -123,6 +123,7 @@ mod screw;
 mod section;
 mod touch;
 
+pub use nodal::tangent_tee;
 use section::Order;
 
 use scx_curve::Curve;

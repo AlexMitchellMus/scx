@@ -18,7 +18,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::ssi_truth::{Truth, cylinders_perpendicular, torus_plane_parallel, viviani};
 
-use crate::analytic::{Intersection, IntersectionCurve, intersect};
+use crate::analytic::{Intersection, IntersectionCurve, intersect, tangent_tee};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     let [ox, oy, oz] = o;
@@ -186,6 +186,34 @@ fn square_cylinders_internally_tangent() {
         let mut swapped = t.clone();
         core::mem::swap(&mut swapped.a, &mut swapped.b);
         check(&solve(&big, &small), &swapped, k, 2);
+    }
+}
+
+/// [`tangent_tee`] decides the tee on the input doubles, in either order, as
+/// [`intersect`] does (row `PF1004`): the pair it holds for is answered by the nodal
+/// quartic; off the class by one rounding of the offset, one of the axis, or with equal
+/// radii, it does not hold.
+#[test]
+fn the_tee_is_decided_before_asking() {
+    let cyl = |s: &(Surface, Extent2d)| match s.0 {
+        Surface::Cylinder(c) => c,
+        _ => unreachable!(),
+    };
+    let small = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 3.0, [-9.0, 9.0]);
+    let at = |o: [f64; 3], z: [f64; 3], r: f64| cylinder(o, z, [0.0, 1.0, 0.0], r, [0.0, 20.0]);
+    let big = at([-10.0, 2.0, 0.0], [1.0, 0.0, 0.0], 5.0);
+    assert!(tangent_tee(&cyl(&small), &cyl(&big)));
+    assert!(tangent_tee(&cyl(&big), &cyl(&small)));
+    assert!(matches!(
+        solve(&small, &big).as_solved(),
+        Some(Intersection::Pieces { .. })
+    ));
+    let off = at([-10.0, 2.0 + f64::EPSILON * 2.0, 0.0], [1.0, 0.0, 0.0], 5.0);
+    let tilted = at([-10.0, 2.0, 0.0], [1.0, 0.0, 1e-12], 5.0);
+    let equal = at([-10.0, 0.0, 0.0], [1.0, 0.0, 0.0], 3.0);
+    for other in [&off, &tilted, &equal] {
+        assert!(!tangent_tee(&cyl(&small), &cyl(other)));
+        assert!(!tangent_tee(&cyl(other), &cyl(&small)));
     }
 }
 
