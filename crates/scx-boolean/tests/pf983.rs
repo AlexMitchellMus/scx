@@ -18,7 +18,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Contacts, Scope};
@@ -103,10 +103,9 @@ fn a_basin_end_face_pinched_on_the_crease_is_split_there() {
     let out = subtract(&ops).unwrap();
     built(&out, [12, 28, 18]);
     assert!((vol(&out) - 144_511.670_305_795_6).abs() <= 1e-8);
-    // one zone past, the front edge and the crease join the same two points (row PF990)
-    let failed = subtract(&pair!("basin1e-5")).unwrap_err();
-    assert!(
-        matches!(failed, BooleanError::Defect(BooleanDefect::Trace { .. })),
-        "{failed:?}"
-    );
+    // one zone past, the front edge and the crease join the same two points and run along
+    // each other (row PF990)
+    let out = subtract(&pair!("basin1e-5")).unwrap();
+    built(&out, [12, 28, 18]);
+    assert!((vol(&out) - 144_511.670_521_982_7).abs() <= 1e-8);
 }

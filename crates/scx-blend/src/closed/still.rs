@@ -180,12 +180,12 @@ pub(super) fn turned(
     }))
 }
 
-/// The spine parameter at which the section of `run`, the link beside a still ball at its
-/// `end`, holds that ball's centre `c`: the two rounds meet in the ball's arc there, as the
-/// pin's Join puts it. Past the vertex the links join at, or short of it: where the ball's
-/// rail on the pole's face crosses onto the collapsed face is no point of the edge. `None`
-/// where that is the vertex, to the run's bound, and where no section of the spine's, as far
-/// as it goes, holds the centre.
+/// The spine parameter at which the section of `run` at its `end` holds the centre `c` of the
+/// ball the link beside it reaches there: the two blends meet in that ball's arc, as the pin's
+/// Join puts it (the still ball beside it, row `PF896`; the other link's end ball at a joint
+/// that turns, row `PF979`). Past the vertex the links join at, or short of it. `None` where
+/// that is the vertex, to the run's bound, and where no section of the spine's, as far as it
+/// goes, holds the centre.
 pub(crate) fn section(
     body: &Brep,
     run: &Run,
