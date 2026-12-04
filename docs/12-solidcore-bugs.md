@@ -34,6 +34,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
+- [`as-wide-rim-chamfer-just-past-edge-invalid`](#as-wide-rim-chamfer-just-past-edge-invalid): a chamfer on a sloped basin's rim, 5e-5 wider than the rim, gives an invalid body.
 - [`round-over-a-crease-gets-a-sliver-face`](#round-over-a-crease-gets-a-sliver-face): a round that ends across the crease of two others gets an extra two-edged face, and the body is invalid.
 - [`boss-on-chamfered-corner-dropped`](#boss-on-chamfered-corner-dropped): chamfering a corner that a boss stands on removes the boss without a word.
 - [`pocket-corner-on-chamfer-line-non-manifold`](#pocket-corner-on-chamfer-line-non-manifold): a chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.
@@ -44,6 +45,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
+- [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 
 **Wrong intersections, projections and sections**
 
@@ -331,6 +333,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: research 80, "BL59 as built".
 - Seen: earlier pin.
 
+### `as-wide-rim-chamfer-just-past-edge-invalid`
+
+**A chamfer on a sloped basin's rim, 5e-5 wider than the rim, gives an invalid body.**
+
+- Input: the case `1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim` (a slab less a degree-1 loft, rim from (20, 1) to (80, 50) at z = 30), with the chamfer's leg 1 + 5e-5 in place of 1.
+- Truth: the exact chamfer runs 5e-5 past the rim's front edge, so the old front edge is cut and a short notch, about 2.4e-5 long, is left at each end (x = 20 and x = 80, y = 0): 12 faces, 30 edges and 20 vertices, volume 144511.66879247606. The volume falls smoothly with the leg, about 4.324e-4 for each 1e-5 (scx's figures at 3e-5, 4e-5, 5e-5 and 1e-4), and solidcore's own volumes at 3e-5 and 4e-5 agree with scx's to 3e-8. At 1e-3 scx and solidcore give the same body to every printed digit.
+- solidcore: 16 faces, 37 edges and 23 vertices, volume 144511.66879247103, and its own check fails. At legs 1 + 4.9e-5 and below it keeps the old front edge within its body tolerance of 2e-5 and gives 12, 28, 18, valid; at 1 + 1e-4 it refuses (NoRoom); at 1 + 1e-3 it gives the truth.
+- Cause: not traced. At 5e-5 the front edge lies 1.97e-5 from the chamfer's plane, just inside the 2e-5 tolerance, so it is likely the switch between keeping the edge and cutting it.
+- scx: the truth.
+- Evidence: research 88, "PF838b as built".
+- Seen: current pin.
+
 ### `round-over-a-crease-gets-a-sliver-face`
 
 **A round that ends across the crease of two others gets an extra two-edged face, and the body is invalid.**
@@ -409,6 +423,14 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `SectionPlanes::reach` keeps the chord-length skin when the skin at the planes' heights has control points farther out sideways, whether or not the first crosses itself.
 - scx: makes both at the planes' heights, where every slice is one square: 635.4167 and 848.1536. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_take_the_heights`. Current pin.
 
+**Lofts whose sections go back down** (row PF964) cross their own ends the same way, and two come out inside out.
+
+- Input: `loft` through circles on parallel planes, at least one plane at or below the one before: the eight such cases of the conformance suite's `invalid-calls`, 17eb9ab401c50c5b, be02ce1d3175b30b, 02d7c7e79581069e, a3310817e2a505b9, 6fefa8cf170fae92, 6ef578551aac7049, d25e408b3a5dad3a and 2247d636ea61bbf3. Also five squares, each (x, y, half side, height) of its centre: (0.0628, −3.5622, 2.3156, 0), (3.3121, −0.5796, 5.6389, 4.1540), (−0.0385, 2.0569, 5.2397, 5.4236), (1.1716, 1.6496, 2.1569, 1.2687), (3.4517, 1.6753, 5.1091, −2.0174), full digits in the test.
+- solidcore: builds all nine, and its own check at `CheckLevel::All` reports no failure on any. Two are inside out: 6ef578551aac7049 has the volume −16.710409351422445 and d25e408b3a5dad3a −82.77350082159795. The squares have 234.6552.
+- Truth: scx's full check proves faces crossing in 17eb9ab401c50c5b, be02ce1d3175b30b, 6ef578551aac7049, d25e408b3a5dad3a and 2247d636ea61bbf3, and folds in 17eb9ab401c50c5b, 6fefa8cf170fae92 and d25e408b3a5dad3a. 02d7c7e79581069e and a3310817e2a505b9 are good solids (their last step goes back inside the wall). The squares' shell is proved inside out by the plane of its lowest cap, which has the whole shell on one side, and its volume is +234.655 to within 0.002 by the quadrature: a shell that does not cross itself cannot be both.
+- Cause: the loft turns no section round. Its walls follow the sections wherever they go, and the volume's sign is not looked at.
+- scx: builds the circles with the same walls, right side out (6ef578551aac7049 encloses +16.710409351422445; the crossings stay, and the full check finds them), and refuses the squares by name (`loft_inside_out`) whichever way round it makes them. Evidence: `crates/scx-make/tests/loft_back.rs`. Current pin.
+
 ### `loft-shape-depends-on-place`
 
 **A loft through a circle and squares has another shape when it is moved.**
@@ -440,6 +462,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `match_runs` first matches without the connectors, and keeps that match if every connector runs through a column of its vertices (`matched_columns`). That counts columns inside a run, which are no edges.
 - scx: two walls either way. Only an edge the loft already has makes a connector change nothing.
 - Evidence: `scx-make/tests/loft_connectors.rs::a_connector_on_a_smooth_runs_vertex_is_an_edge`; research 88, "PF123 slice 3 as built".
+- Seen: current pin.
+
+### `loft-leave-creases-circles`
+
+**An end angle or strength on a loft through circles creases its walls inside one face.**
+
+- Input: `loft_leaving` of two circles of radius 0.8 at z = 0 and z = 2, both ends at -20 degrees and strength 1.2 (the mild loft of the pin's `a_loft_whose_end_angle_and_strength_fold_its_walls_is_refused`).
+- Truth: the loft is turned about the axis into itself, so its wall is a surface of revolution, smooth everywhere.
+- solidcore: one wall face whose normals either side of each of the circle's double knots (u = 0.25, 0.5, 0.75) differ: by 0 on the sections, 0.055 rad at a tenth of the height and 0.18 rad (about 10 degrees) half way. Its check passes; it does not look for a crease inside a face.
+- Cause: `turned_field` turns each control point's homogeneous field about the section's tangent at that point's own place. A quarter's middle point, its end and the next quarter's middle lie on one line in the circle, but their turned fields do not, so the derivative across the sections jumps at the knot.
+- scx: the same surface (volume 2.9306740147105375 against the pin's 2.9306740147105366), kept for parity; `scx_check` reports the crease (`Crease`, Sampled). PF980 mends the field.
+- Evidence: `scx-make/src/loft/leave.rs::a_leave_creases_a_circle_at_its_knots_as_the_pin_does`; research 88, "PF123 slice 4 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
@@ -1149,7 +1183,7 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 
 ## Looked at and not bugs
 
-- `12342-round-wall-and-ledge-edges-r5-refused`: solidcore's 9242.426134804868 is right. The case's closed form and a separate integration both agree. scx refuses it (`Interacts`), which is a gap in scx.
+- `12342-round-wall-and-ledge-edges-r5-refused`: solidcore's 9242.426134804868 is right. The case's closed form and a separate integration both agree. scx builds it since PF899b, at the same volume (research 88, "PF899b as built").
 - `3850-hole-through-wall-after-cross-cut`: solidcore's 32502.304465986 is right. The truth recorded with the case, 32502.3067, was 2.2e-3 too high.
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").

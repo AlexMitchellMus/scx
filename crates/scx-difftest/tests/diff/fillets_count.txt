@@ -12,8 +12,8 @@
 1080-fillet-notched-block-top-outline-r8#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r0-5#3 built truth pin=built -
-1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback - pin=built NotPlanar
-1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback - pin=built NotPlanar
+1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 built truth pin=built -
+1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4#3 built truth pin=built -
 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 built truth pin=built -
 1113-chamfer-arc-top-edge-full-wall-height#3 built truth pin=built -
@@ -35,7 +35,7 @@
 1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=RibTrace
 1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=TraceAtSeam
 12342-round-wall-and-ledge-edges-r2-5#0 built truth pin=built -
-12342-round-wall-and-ledge-edges-r5-refused#0 unsupported - pin=built BL16: blend_unrolled Corner
+12342-round-wall-and-ledge-edges-r5-refused#0 built truth pin=built -
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
@@ -119,7 +119,7 @@
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built truth pin=built -
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
-25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 input - pin=built record: body record refused at faces[4].surface.definition.offset
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built sampled pin=built owed=TraceAtSeam
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
 2708-fillet-curvature-continuous-angled-ends#3 built sampled pin=built owed=RibTrace
 2719-chamfer-as-wide-as-corner-round#3 built truth pin=built -
@@ -177,7 +177,7 @@
 556-fillet-edge-ending-on-curved-boss#3 built truth pin=built -
 5747-round-plate-top-and-cove-round-a-standing-cylinder#5 built truth pin=built -
 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built truth pin=built -
-5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 unsupported - pin=built BL9: blend_corner Turn
+5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 built truth pin=built -
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built truth pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 built - pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built truth pin=built -
@@ -188,7 +188,7 @@
 851-chamfer-knife-edge-tip-2-sketched#3 built truth pin=built -
 851-chamfer-knife-edge-tip-5#3 built truth pin=built -
 851-fillet-arc-and-upright#3 built sampled pin=built owed=RibTangentEnd
-851-fillet-arc-then-top-front#3 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
+851-fillet-arc-then-top-front#3 built truth pin=built -
 851-fillet-arc-top-edge-9-5#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-arc-top-edge-full-wall-height#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-knife-edge-tip-r2#3 built truth pin=built -
@@ -197,7 +197,7 @@
 851-fillet-top-front-and-front-left-upright#3 built - pin=built -
 851-fillet-top-front-and-upright#3 built sampled pin=built owed=SideFaceTurn
 851-fillet-top-front-then-front-left-upright#3 built truth pin=built -
-851-fillet-top-front-then-upright#3 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 1.5702286371663545 is not proved (no Newton root))
+851-fillet-top-front-then-upright#3 built sampled pin=built owed=RibTangentEnd
 854-fillet-revolved-disc-both-rims-full-round#3 built truth pin=built -
 862-fillet-curvature-continuous-box-edge#3 built truth pin=built -
 926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -

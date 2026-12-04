@@ -196,6 +196,7 @@ pub(super) fn on_neighbour(
                 past
             },
             unrolled: tracer.unrolled,
+            swapped: tracer.swapped,
             sampled: tracer.sampled,
             kept: tracer.kept,
         };

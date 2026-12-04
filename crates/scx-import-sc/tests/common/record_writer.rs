@@ -509,6 +509,22 @@ pub fn blend_definition(d: &BlendDefinition) -> Value {
     match d {
         BlendDefinition::Procedural(p) => ext("procedural", definition(p)),
         BlendDefinition::ExactRound(r) => ext("exact_round", exact(r)),
+        BlendDefinition::Offset(o) => ext(
+            "offset",
+            obj(vec![
+                ("base", nurbs_surface(&o.base)),
+                ("distance", f(o.distance)),
+                ("bound", f(o.bound)),
+                (
+                    "map",
+                    obj(vec![
+                        ("a", fs(&o.map.a)),
+                        ("b", fs(&o.map.b)),
+                        ("swapped", b(o.map.swapped)),
+                    ]),
+                ),
+            ]),
+        ),
     }
 }
 

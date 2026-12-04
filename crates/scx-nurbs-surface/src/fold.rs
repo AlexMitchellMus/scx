@@ -490,5 +490,8 @@ impl NurbsSurface<3> {
     }
 }
 
+mod regular;
+pub use regular::{MAX_REGULARITY_PATCHES, Regularity};
+
 #[cfg(test)]
 mod tests;

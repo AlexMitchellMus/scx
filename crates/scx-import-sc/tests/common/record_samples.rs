@@ -225,6 +225,18 @@ pub fn surfaces() -> Vec<Surface> {
                 ExactNetKindRecord::BallPatch,
             )))),
         },
+        Surface::Blend {
+            definition: Box::new(BlendDefinition::Offset(Box::new(OffsetDefinitionRecord {
+                base: nurbs_surface(),
+                distance: -0.24,
+                bound: 8.387_423_378_927_433e-6,
+                map: ParameterMapRecord {
+                    a: [0.5, -0.25],
+                    b: [2.0, -1.0],
+                    swapped: true,
+                },
+            }))),
+        },
     ]
 }
 
