@@ -258,25 +258,32 @@ pub fn distance_by_span<const D: usize>(
 /// [`distance_by_span`]'s bounds for the common spans that meet it (each the same bound). The
 /// work is that of those spans, plus a search of the knots: a piece of a long curve is read
 /// at its own length, where [`distance`] reads the whole curve (PF34: each edge on a
-/// thread's intersection curve, a piece of the whole helix, read it all).
+/// thread's intersection curve, a piece of the whole helix, read it all). The domains may
+/// differ: their shared part is read, its ends breaks of both curves (88 `N1c`: an arc of a
+/// section against the iso curve of the whole section).
 ///
 /// # Errors
 ///
-/// As [`distance`]; [`DeviationError::Curve`] for `[from, to]` not inside the domain (or not
-/// in order).
+/// As [`distance`], but [`DeviationError::Domains`] only for domains that share no length;
+/// [`DeviationError::Curve`] for `[from, to]` not inside the shared domain (or not in order).
 pub fn distance_within<const D: usize>(
     a: &NurbsCurve<D>,
     b: &NurbsCurve<D>,
     [from, to]: [f64; 2],
 ) -> Result<f64> {
     let (da, db) = (domain(a), domain(b));
-    if da != db {
+    let shared = [da[0].max(db[0]), da[1].min(db[1])];
+    if shared[0] >= shared[1] {
         return Err(DeviationError::Domains { a: da, b: db });
     }
-    if !(da[0] <= from && from <= to && to <= da[1]) {
+    if !(shared[0] <= from && from <= to && to <= shared[1]) {
         return Err(NurbsError::ParameterOutside {
-            parameter: if from < da[0] || from > to { from } else { to },
-            domain: da,
+            parameter: if from < shared[0] || from > to {
+                from
+            } else {
+                to
+            },
+            domain: shared,
         }
         .into());
     }
@@ -284,7 +291,7 @@ pub fn distance_within<const D: usize>(
     let origin = a.points().first().copied().ok_or(DeviationError::Empty)?;
     let (na, nb) = (Net::new(a, origin, rational), Net::new(b, origin, rational));
     let size = na.size.max(nb.size);
-    let spans = common_spans(a, b, da, [from, to])?;
+    let spans = common_spans(a, b, shared, [from, to])?;
     let by_span = if rational {
         rational_spans(&na, &nb, size, &spans)?
     } else {

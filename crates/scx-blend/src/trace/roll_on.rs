@@ -21,6 +21,7 @@ use super::{FOCAL, Run, TraceEnd, Tracer, curvature_toward, placeholder};
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Side, Support, rail_curve};
 
 use crate::TraceError;
@@ -228,7 +229,7 @@ fn march_piece(
     budget.charge(1)?;
     let k0 = tracer
         .blend
-        .rail_knot(&first)
+        .rail_knot(&first, Approach::Above)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     let leg = tracer.march(&k0, dir, limit, Some(at.vertex), budget, stop)?;
     // the kept rail reaches the join on its face; the rolled-on rail does too (a whole
@@ -264,18 +265,10 @@ fn march_piece(
         *r = lo_hi(bracket[1]);
     }
     let mut curves = Vec::with_capacity(2);
-    for (j, [lo, hi]) in rails.iter().enumerate() {
-        let own: Vec<RailSpan> = spans
-            .iter()
-            .filter(|s| {
-                let [a, b] = s.t();
-                exit.is_none() || (*lo <= a && b <= *hi)
-            })
-            .copied()
-            .collect();
-        curves.push(match rail_curve(&own, j) {
+    for (j, seed) in seeds.iter().enumerate() {
+        curves.push(match rail_curve(&spans, j) {
             Some(c) => c,
-            None => placeholder(*pick(&seeds, j))?,
+            None => placeholder(*seed)?,
         });
     }
     let [c0, c1] =
