@@ -75,6 +75,13 @@ const CLOSE_DEPTH: u32 = 24;
 /// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest.
 const BACK_DEPTH: u32 = 10;
 
+/// How many stations, and steps that fail, [`Tracer::approach`] tries.
+const APPROACH: u32 = 8;
+
+/// The share of what is left to a vanishing end that one of [`Tracer::approach`]'s steps
+/// takes at most.
+const APPROACH_SHARE: f64 = 0.25;
+
 /// How far below zero `1 - r k` may read before a face is taken as curving tighter than the
 /// offset `r` ([`TraceError::TooTight`]): the pin's focal margin, so a face exactly as wide as
 /// the offset (a chamfer across a whole top, to a cone's apex) is not refused.
@@ -2395,9 +2402,10 @@ impl<'a> Tracer<'a> {
 
     /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
     /// `err`, the leg closed: a straight piece from `cur` to the vertex's feet, certified
-    /// backward ([`Blend::tangent_close`]). `err` where that end does not vanish or the piece
-    /// is not certified. A piece shorter than the resolution is not kept: the leg closes from
-    /// a station further back ([`Tracer::close_from_back`]).
+    /// backward ([`Blend::tangent_close`]). Where that one is not certified, one from
+    /// nearer the end ([`Tracer::approach`]). `err` where that end does not vanish or neither
+    /// piece is certified. A piece shorter than the resolution is not kept: the leg closes
+    /// from a station further back ([`Tracer::close_from_back`]).
     #[allow(clippy::too_many_arguments)]
     fn close(
         &self,
@@ -2418,8 +2426,83 @@ impl<'a> Tracer<'a> {
                 leg.close = Some(c);
                 Ok(leg)
             }
-            Closing::OffFace(..) | Closing::Unproved => Err(err),
+            Closing::OffFace(..) | Closing::Unproved => {
+                // past a joint the next stations are the far piece's tracer's
+                if leg.joints.is_empty() && self.approach(cur, dir, &mut leg, budget, stop)? {
+                    Ok(leg)
+                } else {
+                    Err(err)
+                }
+            }
         }
+    }
+
+    /// Where a step from `cur` toward a vanishing end failed, with both rails open: the leg
+    /// closed from `cur` or, where no piece is certified there, from a station nearer the end.
+    /// The stations are a quarter of what is left apart, or less where the span is not
+    /// certified, so the piece kept is one of the longest there are: the round's net is hard
+    /// to certify where its last station is near the end. `false`, and the leg as it was,
+    /// where [`APPROACH`] tries find none.
+    fn approach(
+        &self,
+        cur: &RailKnot,
+        dir: f64,
+        leg: &mut Leg,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let Some(t_end) = self.vanishes(dir) else {
+            return Ok(false);
+        };
+        if leg.exits != [None, None] {
+            return Ok(false);
+        }
+        let open = [true, true];
+        let held = leg.spans.len();
+        let mut cur = *cur;
+        let mut share = APPROACH_SHARE;
+        let mut moved = true;
+        for _ in 0..APPROACH {
+            stop.check()?;
+            if moved {
+                match self.closing(&cur, dir, Some(open), budget, stop)? {
+                    Closing::Closed(_, c) if self.short(c.from(), c.to()) => break,
+                    Closing::Closed(t_end, c) => {
+                        leg.reached = t_end;
+                        leg.close = Some(c);
+                        return Ok(true);
+                    }
+                    Closing::OffFace(..) | Closing::Unproved => {}
+                }
+            }
+            let t1 = cur.t() + share * (t_end - cur.t());
+            let next = self
+                .knot_free(&cur, t1)
+                .and_then(|()| self.knot_at_once(&cur, t1, budget));
+            let (knot, span) = match next {
+                Ok((k, s)) if worst(&s) <= self.tol && !self.folds(&k) => (k, s),
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                Ok(_) | Err(_) => {
+                    share *= 0.5;
+                    moved = false;
+                    continue;
+                }
+            };
+            let mut leaves = false;
+            for j in 0..2 {
+                leaves |= self
+                    .exit(j, &cur, &knot, &span, dir, budget, stop)?
+                    .is_some();
+            }
+            if leaves {
+                break;
+            }
+            leg.spans.push(span);
+            cur = knot;
+            moved = true;
+        }
+        leg.spans.truncate(held);
+        Ok(false)
     }
 
     /// Whether either rail of a closing piece from the feet `from` to the end's `to` is
@@ -2777,7 +2860,7 @@ impl<'a> Tracer<'a> {
                 Err(err) if !here.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     let _ = err;
-                    leg.out = true;
+                    leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
                     break;
                 }
                 Err(err) => {
