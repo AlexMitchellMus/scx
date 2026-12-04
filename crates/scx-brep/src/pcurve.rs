@@ -427,34 +427,44 @@ impl Draft {
         self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact(&[]))
     }
 
-    /// What `face` holds, for [`Draft::exact_loops_kept`]: each curve use's pcurve and
-    /// recorded bound as they are, so a rewrite of the face resolves only the uses of the
-    /// edges it changed, and needs no exact pcurve for the others. They are kept for the
-    /// face's own surface: a caller giving the face another starts from
-    /// [`KeptUses::new`]. `None` for a face the draft does not hold.
+    /// The uses of `face` resolved for [`Draft::exact_loops_kept`] on its own surface: each
+    /// exact, as [`Draft::exact_loops`] writes it, or, where the exact writer has none for
+    /// it (a joined top's edge up to a zone off its plane), the pcurve and recorded bound
+    /// the face holds, as they are. A rewrite of the face after a change to some of its
+    /// edges then needs no exact pcurve for the others. A caller giving the face another
+    /// surface starts from [`KeptUses::new`]. `None` for a face the draft does not hold.
     #[must_use]
     pub fn kept_uses(&self, face: FaceId, doc: &Document) -> Option<KeptUses> {
-        let zone = doc.resolution().zone().mm();
+        let res = doc.resolution();
+        let view = self.face(face)?;
+        let surface = view.surface();
         let mut kept = KeptUses::new();
-        for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+        for u in view.record().loops.iter().flat_map(|l| &l.uses) {
             let UseGeom::Pcurve { curve, interval } = &u.geom else {
                 continue;
             };
             // A pole's segment is made from its neighbours, which may move.
-            let Some(view) = self.edge(u.edge) else {
+            let Some(edge) = self.edge(u.edge) else {
                 continue;
             };
-            if !matches!(view.shape(), Some(EdgeShape::Curve { .. })) {
+            if !matches!(edge.shape(), Some(EdgeShape::Curve { .. })) {
                 continue;
             }
-            let kind = Kind::Curve {
-                pc: curve.clone(),
-                interval: *interval,
-                projected: false,
-                bound: u.bound.clone(),
-                proof: None,
+            let item = match self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) {
+                Ok(item) => item,
+                Err(e) if e.kind() == ErrorKind::Unsupported => {
+                    let kind = Kind::Curve {
+                        pc: curve.clone(),
+                        interval: *interval,
+                        projected: false,
+                        bound: u.bound.clone(),
+                        proof: None,
+                    };
+                    Item::new(&edge, u.sense, kind, res.zone().mm())
+                }
+                // Resolved again, and refused the same way, when the face is written.
+                Err(_) => continue,
             };
-            let item = Item::new(&view, u.sense, kind, zone);
             kept.items.insert((u.edge, u.sense == Sense::Forward), item);
         }
         Some(kept)
