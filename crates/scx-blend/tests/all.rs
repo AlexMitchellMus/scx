@@ -90,6 +90,7 @@ mod size;
 mod slant_rim;
 mod spindle_round;
 mod stepped_chamfers;
+mod still_ball;
 mod sub_reach;
 mod swept_turn;
 mod tangent_rollover;
