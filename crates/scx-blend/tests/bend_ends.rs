@@ -409,7 +409,9 @@ fn a_rim_whose_part_widens_past_the_vertex_is_refused_as_it_was() {
 ///
 /// What comes off is the corner outside the round's circle under the lower of the two top
 /// rounds, integrated over the plan and again over the height; the two agree to 1e-9. A rib
-/// is a cubic through 16 or 32 spans, and with 16 the volume is 2.7e-7 over.
+/// is a cubic through 16 or 32 spans, and with 16 the volume is 2.7e-7 over. solidcore refuses
+/// 0.4175 (`bug:round-refused-just-past-a-crease`) and makes an invalid body at 0.426 and 0.427
+/// (`bug:round-over-a-crease-gets-a-sliver-face`).
 #[test]
 fn an_upright_round_runs_on_into_the_top_round() {
     let q = Point2::new;
@@ -429,6 +431,8 @@ fn an_upright_round_runs_on_into_the_top_round() {
         (0.4185, 0.596_359_730, 2),
         (0.419, 0.597_804_815, 2),
         (0.42, 0.600_700_334, 2),
+        (0.426, 0.618_223_212, 2),
+        (0.427, 0.621_168_661, 2),
         (0.45, 0.690_885_078, 2),
         (0.5, 0.855_509_157, 0),
     ] {
