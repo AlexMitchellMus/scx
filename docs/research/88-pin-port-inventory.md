@@ -12940,6 +12940,48 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 - PF891: 4143, refused after 27G. (Built 12-04, "PF892 as built".)
 - PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
 
+## PF765 as built (12-03)
+
+**Cause.** A trim that runs along a break line of its surface lands a few ulps to either side of it. Green's base was the trims' lowest `v`, so from a base an ulp below the line every inner integral had a span of its own, a few ulps wide, up to the line, evaluated in full (15 points), and the enclosure had cells for it. On `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` those were 1115 enclosure cells (189M instructions) and 7825 inner integrals (65M). Counted over the two corpora before the change, spans at most 1e-12 wide took 14.4% of the booleans' instructions (nets and tori: base to a line just above, and base to a trim along it).
+
+**As built.**
+
+1. The base (`breaks::base_v`, for the integral and the enclosure both) is the break line within 1e-9 of the face's `v` range above the lowest `v`, where each trim whose `u` moves runs along that line or stays on or above it. One base per face, for every term. Green's theorem holds from any base where the loops' net `u` winding is zero, which both paths already refuse to go without, so no parameter moves, nothing is dropped and no term is added to the error.
+2. An inner span at most 1e-9 of the face's `v` range wide is integrated by a 3-point Kronrod rule (`K3`, exact to degree 5) with the midpoint as its Gauss rule, in place of 15 points with 7.
+3. `SurfaceJet::from_fn` is `#[inline]`. The other two changes had moved the compiler's choices so that it was no longer inlined into the torus's `jet_on`, which cost up to 2.5% on cases where the base does not move at all.
+
+**Proof or estimate.** The face integral's error was an estimate before (the two rules' difference, plus rounding bounds) and is one still: `K3` against the midpoint, with the same rounding terms. It is not a bound from the integrand's range. The enclosure is the proof; (2) does not touch it, and (1) changes only its base.
+
+**Costs** (instructions, release, one process a case on one core; main `1a6b1c8b4` against the branch with that main merged, `86c40c9af`, both on the same machine. `scx-mass` and `scx-num` are the same at the tip):
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| booleans (354 cases) | 6820.3G | 5668.7G | -16.89% |
+| fillets (333 cases) | 2311.7G | 2309.8G | -0.08% |
+| `t_slice` | 164.38G | 164.46G | +0.04% |
+| `t_offset_replay` | 141.54G | 141.49G | -0.04% |
+| `t_mass` | 2.050G | 2.051G | +0.04% |
+| the named case | 3086M | 2617M | -15.2% |
+
+The largest falls: `4505-join-coil-through-cylinder-wall` 399G to 225G (-44%), `4726-fine-pitch-m48x0.75-thread-25-mm` 405G to 279G (-31%), `005-internal-m10-through` 83.2G to 57.4G (-31%). `scx-mass`'s own test binaries move by -2.6% to +0.83% (`spans.rs`, 5M; `enclosure.rs` +0.77%, 382M); the new `base.rs` takes 43.4G.
+
+**Over +0.5%: 9 cases**: `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback` +0.79% (112M), `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` +0.62% (24M), and seven fillets from +0.53% to +0.66%, each about 1M or less. The first two come with (3): without it they cost what they do on main. The seven were +0.32% to +0.77% without it. The cause was not looked for further in any of the nine. Without (3) seven cases were over, the worst +2.49%.
+
+**Beside the pin**, the mass properties alone (the pin's volume and area calls against ours, the same bodies):
+
+| Group | Pin | Main | Branch |
+|---|---|---|---|
+| booleans | 922G | 6029G | 4878G |
+| fillets | 510G | 141G | 139G |
+| the named case | 294M | 742M | 274M |
+
+Of the 535 cases with more than 2M of it, 96 are over 1.5 times the pin (102 on main), and the median is 0.09 times. The booleans' excess is in threads, coils and twisted lofts, all slower on main too: `2992-join-disk-and-36-twisted-loft-blades` takes 2358G against the pin's 25G (2428G on main), and `4726-fine-pitch-m48x0.75-thread-25-mm` 254G against 30G (381G on main).
+
+**Values.** 1024 volumes and areas over the two corpora: 31 differ from main's, all from (1), the largest by 7.1e-7 of the two stated errors' sum. The stated errors move by -1.1% to +0.0006%. Every case's printed result is the same. `t_slice`'s 259 measures are the same bits. The corpora measure no centroid; the test below does.
+
+**Tests.** `scx-mass/tests/base.rs`: a torus shell's outside face, its trim on the line at 1/2 moved by 1, 2 and 8 ulps each way, level and drifting: the volume, the area and the first moments are within their stated errors of the closed forms, the enclosure holds the volume, and a level trim takes the work of one on the line within a quarter. `breaks.rs`: `the_base_is_the_line_a_trim_runs_along`. `K3` joins the rules' exactness tests. Full tori, bands, spheres with a pole inside or slit at the seam, and Pappus screws hold in the tests that were there.
+
+**Left.** A trim that drifts across the line costs the enclosure 4 to 6 times one on the line, as on main. Cells on blend nets a few ulps past a `u` break line are 7.4% of the fillets' instructions (PF795). Building `scx-mass` as one codegen unit took 1% to 6% off nine cases tried before (3); not adopted here.
 ## PF853 as built (12-04)
 
 **What was wrong.** Two places in `scx-blend` read rails at samples and recorded nothing (91 rows 5 and 13). `touch` found the meetings of two blends' rails from 32 points a rail, one meeting a pair. Where a rail ends on an edge (a run-out, a cut at an edge, a mitre's side), the crossing was the one found between two samples; that it was the only one was not shown.

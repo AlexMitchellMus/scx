@@ -54,7 +54,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use crate::breaks::{Dir, crossings, curve_joins, surface_breaks};
+use crate::breaks::{Dir, Extent, base_v, crossings, curve_joins, surface_breaks};
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
@@ -1880,16 +1880,15 @@ fn set_z0(b: Option<Extent3d>) -> f64 {
     }
 }
 
-/// The lowest `v` sampled over `pieces`, if any is finite.
-fn lowest_v(pieces: &[Piece<'_>]) -> f64 {
-    let mut base = f64::INFINITY;
-    for p in pieces {
-        for k in 0..=SAMPLES {
-            let t = p.lo + (p.hi - p.lo) * f64::from(k) / f64::from(SAMPLES);
-            base = base.min(p.point(t).y);
-        }
-    }
-    base
+/// The sampled extents of `pieces`.
+fn extents(pieces: &[Piece<'_>]) -> Vec<Extent> {
+    let of = |p: &Piece<'_>| {
+        Extent::of(
+            (0..=SAMPLES)
+                .map(|k| p.point(p.lo + (p.hi - p.lo) * f64::from(k) / f64::from(SAMPLES))),
+        )
+    };
+    pieces.iter().map(of).collect()
 }
 
 /// The caps' bound from the weighted perimeter and the largest reach.
@@ -1931,9 +1930,7 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
             }
             None => (pieces, strips),
         };
-        // The base: the lowest sampled v.
-        let base = lowest_v(&pieces);
-        let base = if base.is_finite() { base } else { 0.0 };
+        let base = base_v(f.surface(), &extents(&pieces));
         data.push(FaceData {
             face: f,
             weight: w,
@@ -2323,19 +2320,25 @@ fn change_set<'a>(
         }
         walked.push((pieces, strips));
     }
-    // A face's two versions share the lowest v over both.
-    let mut bases: BTreeMap<usize, f64> = BTreeMap::new();
+    // A face's two versions share one base, over both's pieces (their surface is one).
+    let mut groups: BTreeMap<usize, (&Surface, Vec<Extent>)> = BTreeMap::new();
     for (p, (pieces, _)) in parts.iter().zip(&walked) {
-        let low = bases.entry(p.group).or_insert(f64::INFINITY);
-        *low = low.min(lowest_v(pieces));
+        let g = groups
+            .entry(p.group)
+            .or_insert_with(|| (p.face.surface(), Vec::new()));
+        g.1.extend(extents(pieces));
     }
+    let bases: BTreeMap<usize, f64> = groups
+        .into_iter()
+        .map(|(g, (s, extents))| (g, base_v(s, &extents)))
+        .collect();
     let mut data = Vec::with_capacity(parts.len());
     for (p, (pieces, strips)) in parts.iter().zip(walked) {
         let base = bases.get(&p.group).copied().unwrap_or(0.0);
         data.push(FaceData {
             face: p.face,
             weight: p.weight,
-            base: if base.is_finite() { base } else { 0.0 },
+            base,
             pieces,
             strips,
             piece_joins: Vec::new(),
