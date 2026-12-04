@@ -491,7 +491,15 @@ pub fn classify(
                 }
                 _ => false,
             };
-            if corner.others().len() == 2 || two || free() {
+            // faces between two end faces, the end on one's plane, built or refused by that
+            // face in the geometry step (row PF976)
+            let plane = || match blended {
+                [e] => {
+                    corner.others().len() > 3 && crate::free_cap::on_end_plane(body, plan, v, *e)
+                }
+                _ => false,
+            };
+            if corner.others().len() == 2 || two || plane() || free() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
@@ -2439,6 +2447,66 @@ pub(crate) fn two_end_faces(
     let px = *pairs.get(ix)?;
     let x = *others.get(ix)?;
     (px == [f, g] || px == [g, f]).then_some((x, [f, g]))
+}
+
+/// At an end vertex whose other edges are `others`, for the round on `supports`: the end
+/// faces `[F, G]` the rails leave onto and the edges between them, where the faces round the
+/// vertex run support 0, `F`, any faces between, `G`, support 1, each next to the last
+/// along one of `others` and every one of `others` taken once (row `PF976`: a plane through
+/// the vertex cutting the corner between `F` and `G`). The edges between run from `F` to
+/// `G`, one or more ([`two_end_faces`] is the one-edge case, and the cheaper to ask). `None`
+/// for any other corner: one end face, a face met twice, an edge left over, or an end face
+/// that is a support.
+pub(crate) fn end_faces(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+) -> Option<(Vec<EdgeId>, [FaceId; 2])> {
+    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
+        let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+        let pair: [FaceId; 2] = fs.try_into().ok()?;
+        (pair[0] != pair[1]).then_some(pair)
+    };
+    let pairs = others
+        .iter()
+        .map(|&e| Some((e, faces(e)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let [s0, s1] = supports;
+    let mut used = vec![false; pairs.len()];
+    let mut path: Vec<FaceId> = Vec::with_capacity(pairs.len());
+    let mut middle = Vec::with_capacity(pairs.len());
+    let mut face = s0;
+    loop {
+        // the one edge not yet taken on `face`
+        let mut found = None;
+        for (i, (_, p)) in pairs.iter().enumerate() {
+            if !used.get(i).copied().unwrap_or(true) && p.contains(&face) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(i);
+            }
+        }
+        let i = found?;
+        *used.get_mut(i)? = true;
+        let &(edge, [a, b]) = pairs.get(i)?;
+        let next = if a == face { b } else { a };
+        if next == s1 {
+            break;
+        }
+        if next == s0 || path.contains(&next) {
+            return None;
+        }
+        if !path.is_empty() {
+            middle.push(edge);
+        }
+        path.push(next);
+        face = next;
+    }
+    if used.contains(&false) || middle.is_empty() {
+        return None;
+    }
+    Some((middle, [*path.first()?, *path.last()?]))
 }
 
 /// The end faces a round's cut crosses in turn at an end vertex whose two end faces `F`

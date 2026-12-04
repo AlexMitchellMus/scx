@@ -930,7 +930,7 @@ fn plan_body(
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
-        let chain = Chain::rolled(body, &edges, size_of(first))
+        let mut chain = Chain::rolled(body, &edges, size_of(first))
             .map_err(|cause| PlanError::trace(ask, cause))?;
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
@@ -957,6 +957,44 @@ fn plan_body(
             trace_kept(
                 body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
             )
+        };
+        // row PF830: a trace stops at the first link whose foot starts off its face, so an open
+        // chain walked from one end can be off a face of its end link only, where walked from
+        // the other it is off a face of every link, which the plan past the face continues.
+        // The walk is the first given edge's; the answer must not be: the other walk is taken
+        // where it is off a face of every link and this one is not
+        let traced = match traced {
+            Err(TraceError::StartsOutside { face, .. })
+                if traced_before.is_none()
+                    && !chain.is_closed()
+                    && chain.links().len() > 1
+                    && !crate::insert::along_every_link(body, &chain, face) =>
+            {
+                let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
+                let other =
+                    Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
+                let again = if neighbours {
+                    let (t, off) = trace_tried(
+                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                    );
+                    *tried |= off;
+                    t
+                } else {
+                    trace_kept(
+                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                    )
+                };
+                match again {
+                    Err(TraceError::StartsOutside { face: f, .. })
+                        if crate::insert::along_every_link(body, &other, f) =>
+                    {
+                        chain = other;
+                        again
+                    }
+                    _ => traced,
+                }
+            }
+            t => t,
         };
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. }) if past => traced_past(
