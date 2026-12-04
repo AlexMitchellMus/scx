@@ -67,6 +67,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::f64::consts::TAU;
 use core::fmt;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -2743,6 +2744,7 @@ fn once_routed(
         }
     }
     let crowded = crowded_ends(body, plan, routes);
+    let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
     let mut draft = body.edit();
     let mut made = Vec::new();
     let mut filled = Vec::with_capacity(setbacks.len());
@@ -2762,6 +2764,7 @@ fn once_routed(
         handed: Vec::new(),
         past: Vec::new(),
         crowded,
+        open,
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -2952,6 +2955,169 @@ fn crowded_ends(body: &Brep, plan: &Plan, routes: &[(VertexId, CornerRoute)]) ->
         }
     }
     out
+}
+
+/// The run-out ends ([`crate::runout::crossing`]) whose crossing is not proved the rail's only
+/// one (row `PF853`). It is proved where the last of the rail's pieces along the edge has that
+/// place alone on its support's edge on the end face ([`Curve::proved_places`]), continued past
+/// the vertex where the rail ends beyond it ([`continued`]), or crosses the end face's plane
+/// once, and the other pieces do neither.
+fn open_run_outs(
+    body: &Brep,
+    plan: &Plan,
+    all: &[Vec<BlendFace>],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<OpenRail>, InsertError> {
+    let mut out = Vec::new();
+    for c in plan.corners() {
+        let (CornerKind::End(EndKind::RunsOut), [e]) = (c.kind(), c.blended()) else {
+            continue;
+        };
+        let v = c.vertex();
+        let (Some(f), Some((run, _)), Some(edge)) = (
+            crate::runout::end_face(body, plan, v, *e),
+            crate::runout::run_of(plan, *e),
+            body.edge(*e),
+        ) else {
+            continue;
+        };
+        let end = usize::from(edge.start().id() != v);
+        let plane = match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Plane(p)) => Some(p.frame()),
+            _ => None,
+        };
+        for (k, ends) in run.ends().iter().enumerate() {
+            let Some(crate::TraceEnd::RunsOut { t: reached }) = ends.get(end) else {
+                continue;
+            };
+            let mut pieces: Vec<([usize; 3], &FaceRail)> = all
+                .iter()
+                .enumerate()
+                .flat_map(|(chain, got)| got.iter().enumerate().map(move |(i, g)| (chain, i, g)))
+                .filter(|(_, _, g)| g.edge() == *e)
+                .filter_map(|(chain, i, g)| Some(([chain, i, k], g.rails().get(k)?)))
+                .filter(|(_, r)| !r.is_pole())
+                .collect();
+            pieces.sort_by(|a, b| a.1.over().min().total_cmp(&b.1.over().min()));
+            if end == 1 {
+                pieces.reverse();
+            }
+            let Some(&(end_rail, _)) = pieces.first() else {
+                continue;
+            };
+            for (i, (_, r)) in pieces.iter().enumerate() {
+                let over = r.over();
+                let here = (i == 0).then_some(if end == 0 { over.min() } else { over.max() });
+                let most =
+                    plane.and_then(|p| r.curve().plane_crossings(over, p.origin(), p.z().as_vec()));
+                if most.is_some_and(|n| n <= usize::from(here.is_some())) {
+                    continue;
+                }
+                let vertex = body.vertex(v);
+                let side = vertex.as_ref().and_then(|v| {
+                    v.edges().find(|x| {
+                        let on = |face| x.fins().any(|fin| fin.face == face);
+                        on(f) && on(r.face())
+                    })
+                });
+                let mut gap = 0.0;
+                if let Some(EdgeShape::Curve { curve, interval }) = side.as_ref().map(|x| x.shape())
+                {
+                    let mut along = *interval;
+                    if let Some(t) = here {
+                        let p = r.curve().point(t);
+                        // how far from the vertex the trace went
+                        let far =
+                            run.blend()
+                                .supports()
+                                .get(k)
+                                .zip(vertex.as_ref())
+                                .map(|(s, v)| {
+                                    (s.surface().point(s.rail().point(*reached)) - v.point())
+                                        .length()
+                                });
+                        let at = usize::from(side.as_ref().is_some_and(|x| x.start().id() != v));
+                        let far = far.unwrap_or(0.0) + reach;
+                        along = continued(curve, *interval, at, p, far, budget, stop)?;
+                    }
+                    let places = r.curve().proved_places(over, curve, along, reach, stop)?;
+                    let alone = match (places.as_deref(), here) {
+                        (Some([p]), Some(t)) => p.at[0].contains_value(t, 0.0),
+                        (Some([]), None) => true,
+                        _ => false,
+                    };
+                    if alone {
+                        continue;
+                    }
+                    if let Some(t) = here {
+                        let p = r.curve().point(t);
+                        gap = foot_on(curve, &along, p, budget, stop)?.unwrap_or(0.0);
+                    }
+                }
+                // the tag goes on the end, whichever piece is open
+                out.push(OpenRail {
+                    rail: end_rail,
+                    end,
+                    gap,
+                    owed: Owed::RailEnd,
+                });
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The stretch of line or circle `curve`, a rail's side edge, from `interval` on past its end
+/// `end` (0 or 1), the vertex, to the foot of `p`, the rail's end, where that lies beyond it.
+///
+/// The side edge is where the support and the end face's surface meet, and both surfaces run on
+/// past the vertex. The round's end is cut by that surface run on (the pin's extended edge,
+/// `RailXExtendedEdgeuse`; [`crate::runout::crossing`]), so a rail that passes the vertex ends
+/// on the same line or circle run on. A spline has no one way on, and stays as it is.
+///
+/// It goes no further than `far` from the vertex, where the rail's trace stopped: past that
+/// nothing was looked at. Nor does a circle go past half of what the interval leaves of a turn,
+/// where its other end is as near. A foot beyond either, past the other end, or inside, leaves
+/// `interval` as it is: the place is then not on the stretch, and the end is owed.
+fn continued(
+    curve: &Curve,
+    interval: Extent1d,
+    end: usize,
+    p: Point3,
+    far: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extent1d, InsertError> {
+    if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+        return Ok(interval);
+    }
+    let Some(Inversion::Outside(foot)) = invert_on(curve, &interval, p, budget, stop)? else {
+        return Ok(interval);
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let mut at = foot.at;
+    if matches!(curve, Curve::Circle(_)) {
+        // the turn of the foot's angle nearest the interval
+        at -= TAU * ((at - 0.5 * (lo + hi)) / TAU).round();
+    }
+    let (vertex, past) = if end == 0 {
+        (lo, lo - at)
+    } else {
+        (hi, at - hi)
+    };
+    if !(past > 0.0 && (curve.point(at) - curve.point(vertex)).length() <= far) {
+        return Ok(interval);
+    }
+    // a quarter further, so that the place there is not cut short
+    let on = if end == 0 {
+        Extent1d::new(lo - 1.25 * past, hi)
+    } else {
+        Extent1d::new(lo, hi + 1.25 * past)
+    };
+    Ok(on.unwrap_or(interval))
 }
 
 /// Refuses a face end left to the corner step where no corner solve takes it (an unsettled
@@ -3168,7 +3334,20 @@ struct Insert<'a> {
     past: Vec<FaceId>,
     /// Each crowded run-out end (row `PT15g`, [`crowded_ends`]).
     crowded: Vec<Crowded>,
+    /// What rails owe for being read at samples only (row `PF853`).
+    open: Vec<OpenRail>,
     stop: &'a Stop,
+}
+
+/// A rail whose end or meetings rest on samples (row `PF853`): its chain, face and rail, the
+/// end whose vertex records it, how far that vertex is from the edge it ends on, and the
+/// proof owed.
+#[derive(Debug, Clone, Copy)]
+struct OpenRail {
+    rail: [usize; 3],
+    end: usize,
+    gap: f64,
+    owed: Owed,
 }
 
 /// The slot a roll-on's seam rib (row `BL47b`) is shared under at its join vertex, apart
@@ -3195,6 +3374,23 @@ struct Knot {
     t: f64,
     vertex: VertexId,
     support: FaceId,
+}
+
+/// Where a rail is cut at an edge that crosses it ([`Insert::crossings`]): its parameter, how
+/// far the edge is from it, and whether it is proved the two's only crossing.
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    t: f64,
+    gap: f64,
+    proved: bool,
+}
+
+/// What [`Insert::crossings`] finds at one end of a rail: the cuts, and whether an edge there
+/// was found not to cross the rail without proof.
+#[derive(Debug, Default)]
+struct Crossings {
+    cuts: Vec<Cut>,
+    unproved: bool,
 }
 
 /// One piece of a rail: its edge, end vertices and run of spine parameters.
@@ -3783,16 +3979,22 @@ impl Insert<'_> {
                 let is_piece = self.is_piece(f);
                 let closed = ends[0] == ends[1] && !is_piece;
                 let mut cuts = Vec::new();
-                for v in if closed { &ends[..1] } else { &ends[..] } {
-                    for t in self.crossings(*v, r, closed, budget)? {
-                        cuts.push((t, *v));
-                    }
+                let mut unproved = [false; 2];
+                let at_ends = if closed { &ends[..1] } else { &ends[..] };
+                for (v, unproved) in at_ends.iter().zip(&mut unproved) {
+                    let found = self.crossings(*v, r, closed, budget)?;
+                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v)));
+                    *unproved = found.unproved;
                 }
-                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 let first = self.vertex_at(ends[0], r.curve().point(over.min()), Some(r.face()))?;
                 let mut inner = Vec::with_capacity(cuts.len());
-                for (t, v) in cuts {
-                    inner.push((t, self.vertex_at(v, r.curve().point(t), Some(r.face()))?));
+                for (Cut { t, gap, proved }, v) in cuts {
+                    let id = self.vertex_at(v, r.curve().point(t), Some(r.face()))?;
+                    if !proved {
+                        self.owe(id, gap, Owed::RailEnd);
+                    }
+                    inner.push((t, id));
                 }
                 // where another blend's rail meets this one (row LP1-NG7)
                 inner.extend(
@@ -3810,6 +4012,16 @@ impl Insert<'_> {
                 }
                 let last = self.vertex_at(ends[1], r.curve().point(over.max()), Some(r.face()))?;
                 knots.push((over.max(), last));
+                for (id, unproved) in [first, last].into_iter().zip(unproved) {
+                    if unproved {
+                        self.owe(id, 0.0, Owed::RailEnd);
+                    }
+                }
+                for o in self.open.clone() {
+                    if o.rail == [chain, i, j] {
+                        self.owe(if o.end == 0 { first } else { last }, o.gap, o.owed);
+                    }
+                }
                 let mut news = Vec::with_capacity(knots.len() - 1);
                 let home_surface = self
                     .draft
@@ -3918,9 +4130,10 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<Vec<Knot>, InsertError> {
         let surface = |f| self.draft.face(f).map(|x| &x.record().surface);
-        let meetings =
-            crate::touch::meetings(all, surface, self.reach, budget).map_err(|e| match e {
+        let meetings = crate::touch::meetings(all, surface, self.reach, budget, self.stop)
+            .map_err(|e| match e {
                 TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                TouchError::Stopped => InsertError::Stopped,
                 TouchError::Cross(x) => {
                     let edge = |(chain, face): (usize, usize)| {
                         all.get(chain)
@@ -3937,8 +4150,18 @@ impl Insert<'_> {
                     }
                 }
             })?;
-        let mut knots = Vec::with_capacity(2 * meetings.len());
-        for m in meetings {
+        // a pair that meets at no vertex has none to record what it owes: each rail's own
+        // first one does
+        for rail in meetings.open.into_iter().flatten() {
+            self.open.push(OpenRail {
+                rail,
+                end: 0,
+                gap: 0.0,
+                owed: Owed::RailMeetings,
+            });
+        }
+        let mut knots = Vec::with_capacity(2 * meetings.at.len());
+        for m in meetings.at {
             let rail = |at: &crate::touch::RailAt| {
                 all.get(at.chain)
                     .and_then(|got| got.get(at.face))
@@ -3979,6 +4202,9 @@ impl Insert<'_> {
                     (vec![m.a, m.b], id)
                 }
             };
+            if !m.proved {
+                self.owe(vertex, m.gap, Owed::RailMeetings);
+            }
             for at in split {
                 knots.push(Knot {
                     chain: at.chain,
@@ -4173,7 +4399,8 @@ impl Insert<'_> {
     /// rail's signed offset across the other edge, `(R(t) - C(s)) . (C'(s) x N)` with `C(s)`
     /// the rail point's foot on the edge and `N` the support's normal there, bracketed on a
     /// grid of the run and bisected; of the roots, the one whose foot lies on the edge
-    /// within the reach is kept. Nothing is solved where the rail's end already meets the
+    /// within the reach is kept. An open rail said to have none is proved apart from the edge,
+    /// or answered as unproved. Nothing is solved where the rail's end already meets the
     /// edge (a rim square to its seam), so those rails are one edge as before.
     fn crossings(
         &self,
@@ -4181,17 +4408,17 @@ impl Insert<'_> {
         r: &FaceRail,
         closed: bool,
         budget: &mut Budget,
-    ) -> Result<Vec<f64>, InsertError> {
+    ) -> Result<Crossings, InsertError> {
         let Some(corner) = self.plan.corner(v) else {
-            return Ok(Vec::new());
+            return Ok(Crossings::default());
         };
         if !closed && corner.kind() != CornerKind::Join(JoinKind::Plain) {
-            return Ok(Vec::new());
+            return Ok(Crossings::default());
         }
         // a closed rail at a cliff (row SE1g) leaves the cliff at both its ends
         let both = !closed || corner.kind() == CornerKind::Join(JoinKind::Cliff);
         let others = corner.others().to_vec();
-        let mut cuts = Vec::new();
+        let mut found = Crossings::default();
         for x in others {
             let Some(e) = self.draft.edge(x) else {
                 continue;
@@ -4223,9 +4450,16 @@ impl Insert<'_> {
             let t = crossing(
                 &curve, &interval, r, &support, self.reach, budget, self.stop,
             )?
-            .filter(|t| over.min() < *t && *t < over.max());
+            .filter(|(t, _)| over.min() < *t && *t < over.max());
             match t {
-                Some(t) => cuts.push(t),
+                Some((t, gap)) => {
+                    let places = r
+                        .curve()
+                        .proved_places(over, &curve, interval, self.reach, self.stop)?;
+                    let proved =
+                        matches!(places.as_deref(), Some([p]) if p.at[0].contains_value(t, 0.0));
+                    found.cuts.push(Cut { t, gap, proved });
+                }
                 None if closed && seam => {
                     return Err(InsertError::AtSeam {
                         seam: x,
@@ -4233,11 +4467,41 @@ impl Insert<'_> {
                     });
                 }
                 None if closed => return Err(InsertError::Trim { edge: x, vertex: v }),
-                None => {}
+                None => {
+                    let places = r
+                        .curve()
+                        .proved_places(over, &curve, interval, self.reach, self.stop)?;
+                    found.unproved |= !places.is_some_and(|p| p.is_empty());
+                }
             }
         }
-        cuts.sort_by(f64::total_cmp);
-        Ok(cuts)
+        Ok(found)
+    }
+
+    /// Records on vertex `id` that a place on a rail there rests on samples (row `PF853`):
+    /// `gap` is what was measured, not a bound. An accuracy already recorded is kept, with
+    /// the proof it owes.
+    fn owe(&mut self, id: VertexId, gap: f64, owed: Owed) {
+        let basis = Basis::Sampled { owed };
+        let Some(rec) = self.draft.vertex_mut(id) else {
+            return;
+        };
+        let (acc, basis) = match rec.accuracy.as_deref() {
+            Some(r) => (Some(r.acc), r.basis.join(basis)),
+            None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
+        };
+        if let Some(acc) = acc {
+            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+        }
+    }
+
+    /// Passes what vertex `from` owes to `to`, which takes its place: a vertex made at it by a
+    /// later pass, or one it is merged into (row `PF853`).
+    fn pass_on(&mut self, from: VertexId, to: VertexId) {
+        let rec = self.draft.vertex(from).and_then(scx_brep::Vertex::accuracy);
+        if let Some((gap, owed)) = rec.and_then(|r| Some((r.acc.length().mm(), r.basis.owed()?))) {
+            self.owe(to, gap, owed);
+        }
     }
 
     /// The rib edge `key` names at `vertex`, made from `rib` the first time.
@@ -5022,13 +5286,18 @@ impl Insert<'_> {
             {
                 n.faces.push(f);
             }
-            return Ok(n.id);
+            let (id, of) = (n.id, n.at);
+            if of != at {
+                self.pass_on(at, id);
+            }
+            return Ok(id);
         }
         let Some(face) = face else {
             return Err(InsertError::Rib { vertex: at });
         };
         let id = self.draft.add_vertex(VertexRecord::new(p))?;
         self.draft.derive(id, Origin::Vertex(at))?;
+        self.pass_on(at, id);
         self.verts.push(NewVertex {
             at,
             id,
@@ -5251,6 +5520,7 @@ impl Insert<'_> {
         self.draft.remove_edge(gone);
         self.reend(shared, w, v, budget)?;
         self.reend(m, w, v, budget)?;
+        self.pass_on(w, v);
         self.draft.remove_vertex(w);
         Ok(true)
     }
@@ -6920,6 +7190,7 @@ impl Insert<'_> {
                 n.id = keep;
             }
         }
+        self.pass_on(gone, keep);
         self.draft
             .merge_vertex(gone, keep)
             .ok_or(InsertError::Rib { vertex: gone })?;
@@ -7524,7 +7795,8 @@ const CROSS_GRID: u32 = 32;
 const CROSS_STEPS: u32 = 64;
 
 /// Where rail `r` crosses `curve` (over `interval`) on `support`: the root of the rail's
-/// signed offset across the curve whose foot lies on it within `reach`, nearest the curve.
+/// signed offset across the curve whose foot lies on it within `reach`, nearest the curve,
+/// and its distance from it.
 /// A NURBS curve's feet are found by the budgeted search ([`Curve::invert_within`]): a
 /// lofted wall's seam is cubic (row `PT9`).
 ///
@@ -7540,7 +7812,7 @@ fn crossing(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<f64>, InsertError> {
+) -> Result<Option<(f64, f64)>, InsertError> {
     let side = |t: f64, budget: &mut Budget| -> Result<Option<f64>, InsertError> {
         let q = r.curve().point(t);
         let Some(Inversion::Inside(foot) | Inversion::Outside(foot)) =
@@ -7599,5 +7871,74 @@ fn crossing(
         }
         prev = here;
     }
-    Ok(best.map(|b| b.0))
+    Ok(best)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use super::{Budget, Curve, Extent1d, Point3, Stop, Vec3, continued};
+    use scx_curve::{Circle, Line};
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    /// The stretch from `[lo, hi]` on past `end` to the foot of `p`, no further than `far`.
+    fn on(c: &Curve, [lo, hi]: [f64; 2], end: usize, p: Point3, far: f64) -> [f64; 2] {
+        let over = Extent1d::new(lo, hi).unwrap();
+        let budget = &mut Budget::unlimited();
+        let got = continued(c, over, end, p, far, budget, &Stop::new()).unwrap();
+        [got.min(), got.max()]
+    }
+
+    /// Row `PF853`: past the vertex only, and no further than the rail was traced.
+    #[test]
+    fn a_side_edge_runs_on_past_its_vertex_as_far_as_the_trace_went() {
+        let l = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let l = Curve::Line(l);
+        let p = |x: f64| Point3::new(x, 0.0, 0.0);
+        let ten = [0.0, 10.0];
+        assert_eq!(on(&l, ten, 1, p(12.0), 2.001), [0.0, 12.5]);
+        assert_eq!(on(&l, ten, 0, p(-2.0), 2.001), [-2.5, 10.0]);
+        // further than the trace went, past the other end, and inside
+        assert_eq!(on(&l, ten, 1, p(12.0), 1.999), ten);
+        assert_eq!(on(&l, ten, 0, p(12.0), 99.0), ten);
+        assert_eq!(on(&l, ten, 1, p(-2.0), 99.0), ten);
+        assert_eq!(on(&l, ten, 1, p(9.0), 99.0), ten);
+    }
+
+    #[test]
+    fn a_side_circle_runs_on_past_its_vertex_at_most_half_the_way_round() {
+        let r = Length::from_mm(10.0);
+        let c = Curve::Circle(Circle::new(Frame::WORLD, r, Sense::Forward).unwrap());
+        let p = |t: f64| Point3::new(10.0 * fmath::cos(t), 10.0 * fmath::sin(t), 0.0);
+        let close = |a: [f64; 2], b: [f64; 2]| {
+            assert!(
+                (a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 1e-12,
+                "{a:?} {b:?}"
+            );
+        };
+        // three quarters of a turn are left, so it goes three eighths past either end
+        let quarter = [0.0, 0.5 * PI];
+        let half = 0.75 * PI;
+        for past in [0.1, 1.0, half - 0.01] {
+            let wide = 1.25 * past;
+            let end = 0.5 * PI + past;
+            close(on(&c, quarter, 1, p(end), 99.0), [0.0, 0.5 * PI + wide]);
+            close(on(&c, quarter, 0, p(-past), 99.0), [-wide, 0.5 * PI]);
+            // the same place is past the other end
+            close(on(&c, quarter, 0, p(end), 99.0), quarter);
+        }
+        close(on(&c, quarter, 1, p(0.5 * PI + half + 0.01), 99.0), quarter);
+        // the chord to the foot is further than the trace went
+        let chord = 20.0 * fmath::sin(0.5);
+        let end = p(0.5 * PI + 1.0);
+        close(on(&c, quarter, 1, end, chord - 1e-9), quarter);
+        close(
+            on(&c, quarter, 1, end, chord + 1e-9),
+            [0.0, 0.5 * PI + 1.25],
+        );
+    }
 }

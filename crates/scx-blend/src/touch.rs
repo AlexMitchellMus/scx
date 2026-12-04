@@ -21,9 +21,18 @@
 //! the support the other keeps, and a body split there has faces that run through each other
 //! (row `PF711`). [`Cross`] refuses them, before anything is written.
 //!
-//! **Search.** Two straight rails one of which stays clear of the other's line, or on it, are
-//! dropped unsampled. Each other pair of rails on one support, of different faces, is sampled at
-//! [`SAMPLES`] points each; a pair whose nearest samples lie further apart than the two
+//! **Proof.** Two straight rails one of which stays clear of the other's line, or on it, are
+//! dropped, and two arcs of one circle. So is each other pair of rails on one support, of
+//! different faces, proved apart, or to meet only at ends they share
+//! ([`Curve::proved_places`]). What is searched below is a pair not so proved. A meeting found
+//! is certified the only one where the proof gives one place inside, or, for a touch, where the
+//! rails come within the reach on one stretch about it only, and have no other point in common
+//! past the reach of it ([`Curve::meets_only_at`]). Else the result owes
+//! [`RailMeetings`](scx_num::cert::Owed::RailMeetings) (row `PF853`), as it does where none is
+//! found.
+//!
+//! **Search.** Such a pair is sampled at [`SAMPLES`] points each; a pair whose nearest samples
+//! lie further apart than the two
 //! sample spacings cannot meet, and one whose nearest samples are an end of both within the
 //! reach (neighbours on a chain, a corner's rails) meets there and is not searched for a
 //! touch. Otherwise the nearest pair is refined by golden-section
@@ -42,7 +51,8 @@
 //! ([`crate::room`]) judges their blends. Rails that share an end do share a vertex: they are
 //! judged too where they close up again past that end, or leave it nearly along each other.
 
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -76,6 +86,18 @@ pub(crate) struct Meeting {
     pub(crate) a: RailAt,
     pub(crate) b: RailAt,
     pub(crate) point: Point3,
+    /// How far each rail is from `point`.
+    pub(crate) gap: f64,
+    /// Whether it is proved the pair's only meeting.
+    pub(crate) proved: bool,
+}
+
+/// What [`meetings`] found.
+#[derive(Debug, Default)]
+pub(crate) struct Met {
+    pub(crate) at: Vec<Meeting>,
+    /// The pairs of rails (chain, face, rail) found to meet nowhere inside, at samples only.
+    pub(crate) open: Vec<[[usize; 3]; 2]>,
 }
 
 /// Two rails of different faces on one support that cross: their chains and faces, and where.
@@ -91,6 +113,7 @@ pub(crate) struct Cross {
 pub(crate) enum TouchError {
     Cross(Cross),
     Exhausted(Exhausted),
+    Stopped,
 }
 
 struct Sampled<'a> {
@@ -166,13 +189,14 @@ impl<'a> Sampled<'a> {
 ///
 /// # Errors
 ///
-/// Two rails that cross, and a spent budget.
+/// Two rails that cross, a spent budget and a set `stop`.
 pub(crate) fn meetings<'s>(
     all: &[Vec<BlendFace>],
     surface: impl Fn(FaceId) -> Option<&'s Surface>,
     reach: f64,
     budget: &mut Budget,
-) -> Result<Vec<Meeting>, TouchError> {
+    stop: &Stop,
+) -> Result<Met, TouchError> {
     // the rails, unsampled: a blend with no two faces' rails on one support, or only straight
     // ones that lie apart, pays nothing past this list
     let mut found = Vec::new();
@@ -197,16 +221,34 @@ pub(crate) fn meetings<'s>(
                     a.0 == b.0
                         && (a.1, a.2) != (b.1, b.2)
                         && !lines_miss((a.4.curve(), a.4.over()), (b.4.curve(), b.4.over()), reach)
+                        && !one_circle(a.4.curve(), b.4.curve(), reach)
                 })
                 .map(move |(j, _)| (i, j))
         })
         .collect();
     if pairs.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Met::default());
+    }
+    // the pairs not proved to meet nowhere but at ends they share, each with whether it is
+    // proved to meet once inside
+    let mut near = Vec::new();
+    for (i, j) in pairs {
+        budget.charge(1).map_err(TouchError::Exhausted)?;
+        let (Some(a), Some(b)) = (found.get(i), found.get(j)) else {
+            continue;
+        };
+        let places =
+            a.4.curve()
+                .proved_places(a.4.over(), b.4.curve(), b.4.over(), reach, stop)
+                .map_err(|_| TouchError::Stopped)?;
+        let inside = places.map(|p| p.iter().filter(|x| !x.ends).count());
+        if inside != Some(0) {
+            near.push((i, j, inside == Some(1)));
+        }
     }
     let mut sampled: Vec<Option<Sampled<'_>>> = Vec::new();
     sampled.resize_with(found.len(), || None);
-    for &(i, j) in &pairs {
+    for &(i, j, _) in &near {
         for k in [i, j] {
             let (Some(slot), Some(&(_, chain, face, rail, r))) = (sampled.get_mut(k), found.get(k))
             else {
@@ -218,14 +260,17 @@ pub(crate) fn meetings<'s>(
             *slot = Some(Sampled::of([chain, face, rail], r));
         }
     }
-    let mut out = Vec::new();
-    for (i, j) in pairs {
+    let mut out = Met::default();
+    for (i, j, once) in near {
         let (Some(Some(a)), Some(Some(b))) = (sampled.get(i), sampled.get(j)) else {
             continue;
         };
-        budget.charge(1).map_err(TouchError::Exhausted)?;
         match judge(a, b, || surface(a.on.face()), reach) {
-            Ok(met) => out.extend(met),
+            Ok(Some(met)) => out.at.push(Meeting {
+                proved: once || only_touch(a, b, met.point, reach, stop)?,
+                ..met
+            }),
+            Ok(None) => out.open.push([a, b].map(|s| [s.chain, s.face, s.rail])),
             Err(point) => {
                 return Err(TouchError::Cross(Cross {
                     faces: [(a.chain, a.face), (b.chain, b.face)],
@@ -236,6 +281,48 @@ pub(crate) fn meetings<'s>(
         }
     }
     Ok(out)
+}
+
+/// Whether rails `a` and `b`, which touch at `point`, are proved to touch nowhere else: they
+/// come within `reach` of each other only on one stretch about it, and have a point in common
+/// only within `reach` of it, where it is the same vertex. Two rails of length `l` that part
+/// as circles no flatter than `8 l` leave each other's reach within `4 sqrt(reach l)` of the
+/// touch; the proof gives up on flatter ones, and on a rail with no bound.
+fn only_touch(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    point: Point3,
+    reach: f64,
+    stop: &Stop,
+) -> Result<bool, TouchError> {
+    let (Some(x), Some(y)) = (a.on.bound(), b.on.bound()) else {
+        return Ok(false);
+    };
+    let alone = |reach: f64, within: f64| {
+        a.curve
+            .meets_only_at(a.over, b.curve, b.over, reach, point, within, stop)
+            .map_err(|_| TouchError::Stopped)
+    };
+    let long = a.spacing.max(b.spacing) * (SAMPLES - 1) as f64;
+    Ok(alone(reach + x + y, 4.0 * (reach * long).sqrt())? && alone(x + y, reach)?)
+}
+
+/// Whether `a` and `b` are both round and lie on one circle, to `reach`: they run together or
+/// on from each other, and either way meet at no one point. Closed form, as [`lines_miss`]: a
+/// bound on the distance from any point of either circle to the other, its rounding added.
+fn one_circle(a: &Curve, b: &Curve, reach: f64) -> bool {
+    let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
+        return false;
+    };
+    let (f, g) = (a.frame(), b.frame());
+    let (r, q) = (a.radius().mm(), b.radius().mm());
+    let (o, c) = (f.origin(), g.origin());
+    // move one circle's centre to the other's, turn it into the other's plane by the angle
+    // between the axes (a half turn of it for axes the other way), then out to its radius. A
+    // point moves by the radius times the angle at most, which is under twice the sine here
+    let tilt = f.z().as_vec().cross(g.z().as_vec()).length();
+    let size = r.max(q) + (o - Point3::ORIGIN).length() + (c - Point3::ORIGIN).length();
+    (o - c).length() + (r - q).abs() + 2.0 * tilt * r.max(q) + gamma(32) * size <= reach
 }
 
 /// Whether `a` and `b` are both straight and one lies wholly further than `reach` from the
@@ -593,6 +680,8 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
         a: at(a, ta, ea),
         b: at(b, tb, eb),
         point: pa + (pb - pa) * 0.5,
+        gap: 0.5 * (pb - pa).length(),
+        proved: false,
     };
     (Some(met), true)
 }
@@ -600,9 +689,10 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
 #[cfg(test)]
 mod tests {
     use super::{
-        Extent1d, FaceId, FaceRail, Meeting, Point3, Sampled, Surface, Vec3, judge, misses_line,
+        Extent1d, FaceId, FaceRail, Meeting, Point3, Sampled, Stop, Surface, Vec3, judge,
+        misses_line, one_circle, only_touch,
     };
-    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+    use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
@@ -710,5 +800,99 @@ mod tests {
         assert!(!misses_line(line, [p(3.0, 4.0), p(9.0, 0.0)], 1e-6));
         // a line with no length says nothing
         assert!(!misses_line([p(0.0, 0.0); 2], beside, 1e-6));
+    }
+
+    /// Whether `a` and `b` are proved to touch at `at` only, the same in either order.
+    fn alone(a: &FaceRail, b: &FaceRail, at: Point3) -> bool {
+        let proved = |mut r: FaceRail| {
+            r.bound = Some(0.0);
+            r
+        };
+        let (a, b) = (proved(a.clone()), proved(b.clone()));
+        let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
+        let one = only_touch(&s, &t, at, REACH, &Stop::new()).unwrap();
+        let two = only_touch(&t, &s, at, REACH, &Stop::new()).unwrap();
+        assert_eq!(one, two);
+        one
+    }
+
+    /// The whole of both rails outside the touch is looked at, not only the stretch by it.
+    #[test]
+    fn a_second_touch_elsewhere_is_not_proved_away() {
+        let frame = Frame::WORLD;
+        let tau = core::f64::consts::TAU;
+        // an ellipse round the circle of radius 10, touching it at (0, 10) and (0, -10)
+        let round = |lo: f64, hi: f64| {
+            let e = Ellipse::new(
+                frame,
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+                Sense::Forward,
+            );
+            rail(Curve::Ellipse(e.unwrap()), lo, hi)
+        };
+        let (up, down) = (p(0.0, 10.0), p(0.0, -10.0));
+        let inner = arc(0.0, -0.1, tau - 0.2);
+        let outer = round(-0.1, tau - 0.2);
+        // the search finds one of the two
+        let met = both(&inner, &outer).unwrap().unwrap().point;
+        assert!((met - up).length().min((met - down).length()) < REACH);
+        for at in [up, down] {
+            assert!(!alone(&inner, &outer, at), "{at:?}");
+        }
+        // with either stretch gone from one rail, the other touch is the only one
+        let pi = core::f64::consts::PI;
+        assert!(alone(&inner, &round(-0.1, pi + 0.1), up));
+        assert!(alone(&inner, &round(pi - 0.1, tau - 0.2), down));
+        assert!(!alone(&inner, &round(-0.1, pi + 0.1), down));
+    }
+
+    /// Two rails that dip through each other: one vertex while both crossings are in its reach.
+    #[test]
+    fn crossings_just_outside_the_vertex_are_not_proved_away() {
+        let circle = arc(0.0, 0.3, 2.8);
+        // the line that crosses the circle at x = -half and half
+        let at = |half: f64| {
+            let y = 10.0 - half * half / 20.0;
+            line(p(-9.0, y), p(9.0, y))
+        };
+        let top = p(0.0, 10.0);
+        assert!(alone(&circle, &at(0.0), top));
+        assert!(alone(&circle, &at(0.9 * REACH), top));
+        for k in [1.1, 2.0, 10.0, 1000.0] {
+            assert!(!alone(&circle, &at(k * REACH), top), "{k}");
+        }
+    }
+
+    /// The bound is a distance between the whole circles: just inside the reach passes, just
+    /// outside does not, however they are apart.
+    #[test]
+    fn two_circles_are_one_only_within_the_reach() {
+        let on = |o: Point3, z: Vec3, r: f64| {
+            let f = Frame::new(o, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let (o, z) = (p(30.0, -40.0), Vec3::new(0.0, 0.0, 1.0));
+        let base = on(o, z, 10.0);
+        // the reach as a tilt: the bound is twice what the circle's points move
+        let tilt = REACH / 20.0;
+        for (k, one) in [(0.0, true), (0.999, true), (1.001, false), (2.0, false)] {
+            let d = k * REACH;
+            let others = [
+                on(o + Vec3::new(d, 0.0, 0.0), z, 10.0),
+                on(o + z * d, z, 10.0),
+                on(o, z, 10.0 + d),
+                on(o + z * (0.5 * d), z, 10.0 - 0.5 * d),
+                on(o, Vec3::new(0.0, k * tilt, 1.0), 10.0),
+                // its axis the other way
+                on(o + z * d, z * -1.0, 10.0),
+            ];
+            for (i, c) in others.iter().enumerate() {
+                assert_eq!(one_circle(&base, c, REACH), one, "{k} {i}");
+                assert_eq!(one_circle(c, &base, REACH), one, "{k} {i}");
+            }
+        }
+        let l = Curve::Line(Line::new(o, z).unwrap());
+        assert!(!one_circle(&base, &l, REACH));
     }
 }
