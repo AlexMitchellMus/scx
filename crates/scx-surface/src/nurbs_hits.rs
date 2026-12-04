@@ -12,7 +12,7 @@
 //!   [`intersect`] leaves the call undecided there, as the pin stops searching there, not
 //!   walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built). [`intersect_ranged`]
 //!   answers it by the stretches of the curve that lie on the surface
-//!   ([`Search::coincident_ranges`]: the pin's `coincident_drop`, sampled, owing
+//!   ([`Search::stretches`]: the pin's `coincident_drop`, sampled, owing
 //!   [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange); 80 `BO23m`).
 //! - **In a flat patch.** A line in the plane of a patch whose net is flat within `tol` is
 //!   answered by the places it passes the patch's sides in that plane ([`flat::along_flat_patch`]),
@@ -111,6 +111,7 @@ use crate::nurbs_invert;
 use crate::surface::{Surface, nurbs_normal};
 
 mod flat;
+mod stretches;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
@@ -244,7 +245,7 @@ pub(crate) fn intersect_fine(
 }
 
 /// [`intersect`] where a curve the pin's coincidence check reads as lying on the surface is
-/// answered by the stretches of it that do ([`Search::coincident_ranges`], Sampled), as the
+/// answered by the stretches of it that do ([`Search::stretches`], Sampled), as the
 /// pin's `coincident_drop` does, instead of left undecided. The flag is true where the
 /// answer is such ranges (80 `BO23m`).
 pub(crate) fn intersect_ranged(
@@ -291,17 +292,11 @@ fn intersect_core(
         return Ok((Vec::new(), false));
     };
     search.floor = FLOOR_TOLS * fine.min(tol);
-    // Only an analytic curve on a rational surface (a conic-swept patch, as a revolve or a
-    // loft of arcs gives) is answered by its stretches: a NURBS curve's, or a polynomial
-    // patch's (a fillet net), is left undecided as before, since the pin trims the drop of
-    // those through machinery that is not ported and the rows that hold them run on to
-    // refusals at many times the work (80 `BO23m`).
-    let ranged = ranged && !matches!(c, Curve::Nurbs(_)) && n.weights().is_some();
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     if !is_line(c) && search.coincident(budget)? {
         if ranged {
-            let ranges = search.coincident_ranges(budget)?;
+            let ranges = search.stretches(budget)?;
             if !ranges.is_empty() {
                 let hits = ranges
                     .into_iter()
@@ -1647,149 +1642,6 @@ impl<'a> Search<'a> {
             }
         }
         Ok(hi > lo && !ends_only)
-    }
-
-    /// The stretches of the curve the pin's drop of a coincident curve keeps (`coincident_drop`,
-    /// `DropAndTrimCurve` over the surface's extent): where the curve lies within `tol` of the
-    /// patch's clip. Sampled: the curve is dropped at `8 (degree + 5) + 1` stations by Newton
-    /// from the station before it (outward from the middle's global foot), a station is on
-    /// where its foot clamped into the clip is within `tol` of it, and a stretch is a run of
-    /// two stations or more, its ends found by bisection on the same test. A short stretch
-    /// off the curve between stations is not seen, which is what the record owes
-    /// ([`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange)).
-    fn coincident_ranges(&self, budget: &mut Budget) -> Result<Vec<Extent1d>, Halt> {
-        let ce = self.ce;
-        let degree = match self.c {
-            Curve::Line(_) => 1,
-            Curve::Nurbs(n) => n.degree(),
-            _ => 2,
-        };
-        let halt = |e: SurfaceError| match e {
-            SurfaceError::Exhausted(x) => Err(Halt::Exhausted(x)),
-            SurfaceError::Stopped => Err(Halt::Stopped),
-            _ => Ok(None),
-        };
-        let [cu, cv] = self.clip;
-        let Some(domain) = Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi) else {
-            return Ok(Vec::new());
-        };
-        // Whether the curve's point at `t` is within `tol` of the clip, and its foot (from
-        // `guess`).
-        let station =
-            |t: f64, guess: Point2, budget: &mut Budget| -> Result<(bool, Point2), Halt> {
-                let p = self.c.point(t);
-                let foot = match nurbs_invert::local_foot(self.n, p, guess, budget, self.stop) {
-                    Ok(f) => f,
-                    Err(e) => halt(e)?,
-                };
-                let Some((uv, _)) = foot else {
-                    return Ok((false, guess));
-                };
-                let at = [uv.x.clamp(cu.lo, cu.hi), uv.y.clamp(cv.lo, cv.hi)];
-                let on = self
-                    .n
-                    .point(at, [Approach::Above; 2])
-                    .is_ok_and(|q| (Point3::new(q[0], q[1], q[2]) - p).length() <= self.tol);
-                Ok((on, uv))
-            };
-        let mid = ce.mid();
-        let seed = match nurbs_invert::invert(
-            self.n,
-            self.c.point(mid),
-            None,
-            Some(&domain),
-            budget,
-            self.stop,
-        ) {
-            Ok(inv) => inv.into_foot().at,
-            Err(e) => {
-                halt(e)?;
-                return Ok(Vec::new());
-            }
-        };
-        let count = 3 * (degree + 5);
-        let at = |i: usize| ce.min() + (ce.max() - ce.min()) * (i as f64 / count as f64);
-        let mid_i = count / 2;
-        // the stations, from the middle outward on each side, then in order of `t`
-        let mut stations: Vec<(f64, bool, Point2)> = Vec::with_capacity(count + 1);
-        let mut guess = seed;
-        for i in (0..=mid_i).rev() {
-            let (is, uv) = station(at(i), guess, budget)?;
-            stations.push((at(i), is, uv));
-            guess = uv;
-        }
-        stations.reverse();
-        guess = stations.last().map_or(seed, |s| s.2);
-        for i in mid_i + 1..=count {
-            let (is, uv) = station(at(i), guess, budget)?;
-            stations.push((at(i), is, uv));
-            guess = uv;
-        }
-        // where the stretch leaves, by bisection between the last station on and the first off
-        let leave = |inside: (f64, Point2), off: f64, budget: &mut Budget| {
-            let (mut inside_t, mut g) = inside;
-            let mut off_t = off;
-            for _ in 0..30 {
-                let m = 0.5 * (off_t + inside_t);
-                let (is, uv) = station(m, g, budget)?;
-                if is {
-                    inside_t = m;
-                    g = uv;
-                } else {
-                    off_t = m;
-                }
-            }
-            Ok::<f64, Halt>(inside_t)
-        };
-        let mut ranges: Vec<(f64, f64)> = Vec::new();
-        let mut run: Option<usize> = None;
-        for k in 0..=stations.len() {
-            let on = stations.get(k).is_some_and(|s| s.1);
-            match (run, on) {
-                (None, true) => run = Some(k),
-                (Some(first), false) => {
-                    run = None;
-                    let last = k - 1;
-                    if last == first {
-                        continue;
-                    }
-                    let (Some(&(lo_t, _, lo_uv)), Some(&(hi_t, _, hi_uv))) =
-                        (stations.get(first), stations.get(last))
-                    else {
-                        continue;
-                    };
-                    let lo = match first.checked_sub(1).and_then(|p| stations.get(p)) {
-                        Some(&(off, _, _)) => leave((lo_t, lo_uv), off, budget)?,
-                        None => lo_t,
-                    };
-                    let hi = match stations.get(last + 1) {
-                        Some(&(off, _, _)) => leave((hi_t, hi_uv), off, budget)?,
-                        None => hi_t,
-                    };
-                    ranges.push((lo, hi));
-                }
-                _ => {}
-            }
-        }
-        // a closed curve's stretches at both ends of its turn are one across the start
-        if self.closed && ranges.len() > 1 {
-            let joined = match (ranges.first(), ranges.last()) {
-                (Some(&(f0, f1)), Some(&(l0, l1))) if f0 <= ce.min() && l1 >= ce.max() => {
-                    Some((l0, f1 + TAU))
-                }
-                _ => None,
-            };
-            if let Some(range) = joined {
-                ranges.pop();
-                if let Some(first) = ranges.first_mut() {
-                    *first = range;
-                }
-            }
-        }
-        Ok(ranges
-            .into_iter()
-            .filter_map(|(lo, hi)| Extent1d::new(lo, hi))
-            .collect())
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within
