@@ -260,11 +260,16 @@ fn unsettled(plan: &Plan) -> Vec<usize> {
 }
 
 fn planned(body: &Brep, ask: &BlendAsk) -> Plan {
+    planned_at(body, ask, mm(1e-4))
+}
+
+/// The plan at `tolerance`; [`blend`] plans at the body's approximation tolerance.
+fn planned_at(body: &Brep, ask: &BlendAsk, tolerance: Length) -> Plan {
     let mut budget = Budget::new(10_000_000);
     plan(
         body,
         core::slice::from_ref(ask),
-        mm(1e-4),
+        tolerance,
         &mut budget,
         &Stop::new(),
     )
@@ -303,13 +308,16 @@ fn vol(b: &Brep) -> f64 {
 /// the depth, whose mean over the section is a third, so the volume taken off falls by
 /// `l / 60` and a term in `l` squared. Also, the round's link then holds its setbacks at every
 /// station, the wall's corner no longer being square, and the piece must hold them too to meet
-/// it: with the top's own offsets it ends 0.07 short of it at a lean of 4.
+/// it: with the top's own offsets it ends 0.07 short of it at a lean of 4. The plan is the
+/// blend's own, at the approximation tolerance: at a coarser one a crossing 1.5e-4 from the
+/// join (a lean of 1e-3) is nearer than the insert tells vertices apart, and the links meet at
+/// its section instead (row `PF1006`).
 #[test]
 fn a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join() {
     let taken = |lean: f64, smooth: [usize; 3]| {
         let body = leaning(lean);
         let ask = front(&body, &[0, 1, 2]);
-        let plan = planned(&body, &ask);
+        let plan = planned_at(&body, &ask, body.resolution().approx());
         assert!(
             plan.overflows().is_empty(),
             "{lean}: {:?}",
@@ -527,4 +535,37 @@ fn a_turn_under_the_pins_tolerance_runs_on_as_one_chain() {
         let off = taken(lean) - (square - lean / 60.0);
         assert!(off.abs() <= bound, "{lean}: {off} over {bound}");
     }
+}
+
+/// A rail that crosses the smooth edge onto the next link's face nearer the join than the
+/// insert tells vertices apart has no roll-on piece to build: the links meet at the
+/// crossing's section, as the pin's Join puts them (row `PF1006`). On either side of the join
+/// the volume taken off is the formula's (`l / 60` less than at no lean), to the term in `l`
+/// squared, and the faces, edges and vertices are the pin's (10/22/14). At a lean of 3e-5
+/// outward the crossing is 3e-6 from the join, inside the tolerance, and no crossing is read:
+/// the front plane cuts the round at the approximation tolerance, under the bound
+/// [`a_turn_under_the_pins_tolerance_runs_on_as_one_chain`] holds (3.5e-6 off here; the pin
+/// is 7.5e-6 off).
+#[test]
+fn a_crossing_too_near_the_join_for_a_piece_meets_at_its_section() {
+    let taken = |lean: f64| {
+        let body = leaning(lean);
+        let out = inserted(&body, &front(&body, &[0, 1, 2])).unwrap();
+        let counts = [
+            out.faces().count(),
+            out.edges().count(),
+            out.vertices().count(),
+        ];
+        assert_eq!(counts, [10, 22, 14], "{lean}");
+        vol(&body) - vol(&out)
+    };
+    let square = taken(0.0);
+    for lean in [3e-4, 1e-4, -3e-4, -1e-4, -3e-5] {
+        let off = taken(lean) - (square - lean / 60.0);
+        assert!(off.abs() <= 0.03 * lean * lean + 1e-9, "{lean}: {off}");
+    }
+    let approx = leaning(3e-5).resolution().approx().mm();
+    let bound = approx * core::f64::consts::SQRT_2 * (30.0 + 1.5 * core::f64::consts::PI);
+    let off = taken(3e-5) - (square - 3e-5 / 60.0);
+    assert!(off.abs() <= bound, "3e-5: {off} over {bound}");
 }
