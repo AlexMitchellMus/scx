@@ -424,6 +424,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-forms"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+]
+
+[[package]]
 name = "scx-frames"
 version = "0.1.0"
 dependencies = [
