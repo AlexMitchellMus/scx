@@ -1673,6 +1673,18 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<NewCurve, LocalError> {
         let (sa, sb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
+        self.section_of(e, &sa, &sb, corners)
+    }
+
+    /// Where `sa` and `sb` meet over the work box: [`Self::section`] of two surfaces.
+    pub(crate) fn section_of(
+        &mut self,
+        e: EdgeId,
+        sa: &Surface,
+        sb: &Surface,
+        corners: &[Point3; 8],
+    ) -> Result<NewCurve, LocalError> {
+        let (sa, sb) = (sa.clone(), sb.clone());
         let (ea, eb) = (self.extent(&sa, corners)?, self.extent(&sb, corners)?);
         self.calls += 1;
         if !is_analytic(&sa) || !is_analytic(&sb) {

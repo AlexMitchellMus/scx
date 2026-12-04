@@ -22,7 +22,7 @@
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `Surface::extended_by_distance` (`surface/extend.rs`), Natural mode on the NURB | [`extend_by_distance`]: the length across the side at its middle met by the continued middle iso curve's arc length, then [`extend`] to that box |
-//! | its Tangent, Curvature and Ruled modes (a requested continuity, built by a fit) | not ported: continuity is reported (78 LO1) |
+//! | its Tangent, Curvature and Ruled modes (a requested continuity, the boundary piece mirrored or a ruled span) | [`scx_nurbs_surface::SideRows::grown`] on the NURB, one side by a parameter step, with the pin's rounding bound; [`extend_by_distance`] does not take these modes yet |
 //! | `extended_sides` (`surface/extend.rs`) on an analytic kind's NURB | the analytic kind itself, its face domain widened |
 //! | `extended_by_margin`, `shortest_across` (`offset_executive/reach.rs`) | [`extend_by_margin`]: a face's box grown by a length, asked again where the rows narrow (rows `PT80`, `PT80c`) |
 

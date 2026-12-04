@@ -145,7 +145,7 @@ pub use plan::{
     plan_across_seams,
 };
 pub use planar_fill::PlanarFillRefusal;
-pub use query::edge_faces_along;
+pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
