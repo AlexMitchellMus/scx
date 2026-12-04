@@ -11853,7 +11853,7 @@ None removed.
 - scx-blend's tests that main has: 4545.65 to 4543.98. The new ones added 368, read before their last assertions were put in.
 
 **Open.**
-- Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`).
+- Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`). PF836 builds the two whose walls lean alike; the other three are PF837's.
 - The transformed corpus, which is not in the gate (PF838). The three 1 mm rim cases were reported here to hold far; measured again on main with this merged (536c5fb64), all three are refused `blend_crease` far, and what changed was not looked for. Mirrored, the as-wide chamfer keeps two pairs of collinear pieces unjoined (PF904), and so do `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` and `1080-fillet-sloped-basin-1-mm-rim-r4#3`, which main built before. PF904 joins those pieces: the three mirrored copies hold.
 - A rail 1.5 zones past the slab's front edge is refused `blend_crease`; the pin builds it, 12/28/18 and 144511.670306 (PF838).
 - The crease trim's own face replacement does not use `kept_lines`.
@@ -15546,3 +15546,56 @@ Lofts without joins cost what they did ("PF949 as built"): two rectangles 478,34
 **The crease trim's lofts** have no joins and are not touched, so 18823 stays as "PF949 as built" says.
 
 **Sampled.** No site.
+
+## PF836 as built (2026-12-04)
+
+The two equal-slope basins of PF835's group B: a blend wider than the 1 mm rim around the whole loop.
+
+**Was.** A round that is off its face is cut away as its own region (`crease`), each region ending at its corner on the mitre plane. Where another chain rounds a further edge of the face the round is off, the plan was refused `Interacts`, whether or not the two regions came near each other: two rounds that swallow a narrow flat between them are one ball, which two regions do not build (80, `Interacts`). On a whole loop every side has another across from it, so both cases were refused.
+
+**Now** (`crease.rs`, `all_apart`, `apart`, `heights`). The plan goes on only where every two regions are proved apart, so that taking each away is the same in any order. Two straight regions are apart if
+- one plane cuts both, with exactly opposite normals: each is kept on its own side (the mitre where they meet), so they share at most a face there; or
+- along one of ten directions (the normals of both prisms' sides and ends) their heights, bounded by intervals, leave more than the zone between them. A region lies in the prism on its section's triangle, the round bulging towards the edge, cut at both ends where the region is cut, run-ons past the body among them; so in the hull of that prism's six corners. A touch is not apart.
+
+Every pair is asked, not only those that share a face. Turned rounds are never proved apart, and neither is a round without both end cuts. `Interacts` names the same chain as before where the proof fails. A round whose end cut is refused keeps that refusal, now met first: `12342-round-wall-and-ledge-edges-r5-refused#0` reads `Corner` instead of `Interacts`.
+
+Two chains of one straight edge each cannot share both corners: the two edges would join the same two vertices, so they would be one segment. Two chains that share one corner are cut there by one plane, and that plane is between them everywhere, so nothing is left to test elsewhere.
+
+**12342, for PF899.** The first refusal of `12342-round-wall-and-ledge-edges-r5-refused#0` is now `Corner`: an end cut at a corner of one of its two rounds. The end cuts are worked out before any two regions are compared, and before this branch `Interacts` came first and hid it. Behind it the regions of the wall and of the ledge touch (read from the code, not run), which is not apart either. It costs 35,000 instructions more to refuse (0.00053G to 0.00057G).
+
+**Results.** Both valid, nothing owed, 15/35/22 as the pin's.
+
+| case | | scx | independent (the case's closed form) | pin |
+|---|---|---|---|---|
+| chamfer loop 2 | volume | 139957.660264331 | 139957.660264330 | 139957.660264331 |
+| | area | as the pin's to 1e-7 | | 23625.998571235 |
+| fillet loop 4 | volume | 140114.735143431 | 140114.735145088 | 140114.735143431 |
+| | area | as the pin's to 1e-7 | | 23671.171793124 |
+
+The fillet's closed form as the case gives it is 1.7e-6 mm3 (1.2e-11 of it) above both kernels. The test integrates the section itself at each height and agrees to 1e-9.
+
+**Rows.** `fillets_count.txt`: the two to `built truth`, and 12342 #0 from `Interacts` to `Corner`. No other row, and none in the blend, offset and cadir replays.
+
+**Tests** (`crates/scx-blend/tests/basin_walls.rs`, `crease.rs`). Each result is valid, meets the contract and owes no proof (`sampled_warnings` is empty, now asked by every test of the file).
+- `rounds_wider_than_the_rim_meet_at_mirrored_corners`: the two cases, on both makes of the basin, as they stand, turned and mirrored, in both edge orders: the volume integrated from the section at each height (1e-9), the pin's area (1e-7) and the pin's counts 15/35/22.
+- `rounds_mitred_around_a_rim_are_tangent_along_their_contact_lines`: the pin's `equal_slope_basin_loop` (#2947): seven tangent lines at the case's points, four creases.
+- `rounds_across_a_wide_face_are_proved_apart`: an L-shaped block, two blends on one face 6.5 apart, closed form, the same ways round.
+- `rounds_mirrored_at_their_corners_that_overlap_across_are_refused`: a 10 x 1.5 x 5 block, the four top edges at 2.
+- `regions_that_touch_are_not_apart` (unit): half a zone and two zones either side of touching, across and end to end, the same in both orders.
+- `two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting` (the 1e-4 flat) stands as it was.
+- #2947's `sloped_basin_two_edges` and `sloped_basin_four_edges` are PF837's. None removed.
+
+**Sampled.** No site. Solidcore bugs: none. It refuses the two narrow flats (1e-4 and 0.01, both edges rounded 1) and the 10 x 1.5 x 5 block as scx does.
+
+**Cost.** User instructions in G, release, one core, best of three, the operation alone (the run that stops after it less the run that stops before it), main 661d90582 against this code on it.
+
+| case | pin | scx | ratio | main |
+|---|---|---|---|---|
+| chamfer loop 2 | 1.0389 | 0.4998 | 0.48 | 0.4499 (refused) |
+| fillet loop 4 | 0.8913 | 0.4323 | 0.49 | 0.3445 (refused) |
+| fillet r4, 2 edges | 1.2443 | 0.1298 (refused) | | 0.1299 |
+| fillet r4, 4 edges | 1.0663 | 0.3518 (refused) | | 0.3518 |
+| 5835 chamfer 2, two edges | 1.0099 | 0.1736 (refused) | | 0.1737 |
+
+- The corpora, one run each, main to here: fillets 2274.15 to 2274.28, blend_replay 659.23 to 659.19, offset 21.217 to 21.218, cadir 7.0333 to 7.0328.
+- scx-blend's tests, debug, one run: 5860.8 (612 tests) to 5876.5 (617), the five new ones 15.6.
