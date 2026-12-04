@@ -371,6 +371,27 @@ are turned into more edges to round, so the refusal isn't settled before the mar
 
 **Follow-up:** PF792. The measurements are in research 88, "PF912 as built".
 
+### A chord round on a pipe's branch, shelled (PF742, 2026-12-04)
+
+User instructions, release build, branch `pf742` against solidcore 08ddd4cd09. Before, scx refused the shell. To
+measure again: `pin_move_pm1_8c.rs` `a_pipe_with_a_chord_rounded_branch_shells_inward` in scx-offset, its blend and
+its shell of -2 alone.
+
+| Stage | solidcore | scx | Ratio |
+|---|---|---|---|
+| the round, 3 wide, on the pipe of radius 20 and the branch of radius 8 | 7.3G | 326.3G | 44.6 |
+| the shell, 2 inward | 160.6G | 81.1G | 0.51 |
+| both | 167.9G | 407.6G | 2.43 |
+
+**Where the time goes.** All of the excess is in the blend, which the branch doesn't change. The junction is traced
+as 11396 cubic spans over 50.8 mm. The march ends a step at each knot (PF791), and the net and the rails' checks
+read every span. Before PF791 the blend was 159.4G.
+
+**What has been tried.** Merging runs of the traced spans (branch `pf743`, parked): it makes the corpus 0.4% cheaper,
+but a looser merge puts a test's areas 6.3e-9 off where 1e-9 is allowed.
+
+**Follow-up:** PF743, PF792. The measurements are in research 88, "PF742 as built".
+
 ### Faces whose edges cross (PF560, 2026-12-04)
 
 Instructions of one flat mesh of the recorded body at a chord of 0.5% of its box diagonal, main f91acf12a

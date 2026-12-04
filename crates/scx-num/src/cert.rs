@@ -500,11 +500,21 @@ pub enum Owed {
     /// only where that crossing is not proved the only one. Owed: the rail's crossings
     /// isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
     RailEnd,
+    /// A round that is no constant circle moved with both its supports (row `PF742`,
+    /// `scx_offset`'s `moved_round`): its points moved along its normals, fitted with a net a
+    /// tenth of the zone from them, and judged at four points of every span that are none of the
+    /// fit's. Owed: the net's distance from the moved round enclosed over every span, and the
+    /// round proved free of folds there (the pin, `certified_offset_surface`, proves its net
+    /// against its own fitted round). Tried: the certified offset of a light net of the round,
+    /// so that only that net's distance from the round was owed. On the pipe's branch of #25171
+    /// it took 7.0 s where the samples take 0.2 s, and its net stood 3.7e-5 from the moved round
+    /// where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as built").
+    MovedRound,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -547,6 +557,7 @@ impl Owed {
         Self::FootRamp,
         Self::RailMeetings,
         Self::RailEnd,
+        Self::MovedRound,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -595,6 +606,7 @@ impl Owed {
             Self::FootRamp => "FootRamp",
             Self::RailMeetings => "RailMeetings",
             Self::RailEnd => "RailEnd",
+            Self::MovedRound => "MovedRound",
         }
     }
 
@@ -682,6 +694,7 @@ impl Owed {
                 "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails"
             }
             Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
+            Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
         }
     }
 }
