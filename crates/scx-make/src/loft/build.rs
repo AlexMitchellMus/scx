@@ -291,24 +291,11 @@ fn loft_to_point_within(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
-    let stop = cx.stop;
-    leave::plain_only([start, LoftEnd::Free])?;
-    let plan = Plan::build(
-        sections,
-        [start, LoftEnd::Free],
-        Holds {
-            apex: Some(apex),
-            ..Holds::default()
-        },
-        *doc,
-        budget,
-        stop,
-    )?;
+    let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     if plan.walls() > 1 {
         return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
     }
-    made(&plan, *doc)
+    made(&plan, *cx.doc)
 }
 
 /// The plain loft's body of `plan`.
@@ -373,6 +360,29 @@ impl Plan {
             way: Way::Step,
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
+    }
+
+    /// The plan through `sections` and on to `apex`, leaving the first by `start`.
+    pub(super) fn to_apex(
+        sections: &[Section],
+        apex: Point3,
+        start: LoftEnd,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, LoftError> {
+        leave::plain_only([start, LoftEnd::Free])?;
+        Self::build(
+            sections,
+            [start, LoftEnd::Free],
+            Holds {
+                apex: Some(apex),
+                ..Holds::default()
+            },
+            doc,
+            budget,
+            stop,
+        )
     }
 
     /// The plan through `sections` left and reached by `ends` and held `to` what is given.
