@@ -15,6 +15,7 @@ use core::f64::consts::TAU;
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::Budget;
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
@@ -110,6 +111,68 @@ fn spans(s: &Seg) -> Vec<Vec<H>> {
         Seg::Cubic { points } => vec![points.iter().map(|p| h(*p, 1.0)).collect()],
         Seg::Bezier { points } => vec![points.iter().map(|p| h(*p, 1.0)).collect()],
     }
+}
+
+/// Halvings of one span before [`loop_holds`] leaves its point undecided (the pin's).
+const HOLD_HALVINGS: u32 = 48;
+
+/// Whether the closed loop `segs` holds `p` by the even-odd rule, decided exactly (the pin's
+/// `Loop2::holds` and `spans_hold`): the ray from `p` along `+x` crosses the loop's spans, and the
+/// straight joins between spans that do not meet, an odd number of times. `None` when a span
+/// cannot be decided: `p` on the loop or within rounding of it.
+pub(crate) fn loop_holds(segs: &[Seg], p: Point2) -> Option<bool> {
+    let all: Vec<Vec<H>> = segs.iter().flat_map(spans).collect();
+    let mut odd = false;
+    for (here, next) in all.iter().zip(all.iter().cycle().skip(1)) {
+        odd ^= crossings_odd(here.clone(), p)?;
+        let end = point_of(*here.last()?)?;
+        let start = point_of(*next.first()?)?;
+        if end != start {
+            odd ^= crossings_odd(vec![[end.x, end.y, 1.0], [start.x, start.y, 1.0]], p)?;
+        }
+    }
+    Some(odd)
+}
+
+/// Whether the ray from `p` along `+x` crosses `span` an odd number of times, by the half-open
+/// rule (a point is above the ray when its `y > p.y`): the span halved until each piece is proved
+/// off the ray's line, wholly left of `p`, or wholly right of it, where it crosses an odd number
+/// of times exactly when its ends lie on opposite sides. The ends are the points the neighbouring
+/// spans share, so a level end is classified once and the count telescopes round the loop.
+fn crossings_odd(span: Vec<H>, p: Point2) -> Option<bool> {
+    let mut odd = false;
+    let mut todo = vec![(span, 0_u32)];
+    while let Some((c, depth)) = todo.pop() {
+        if c.iter()
+            .any(|q| !(q[2] > 0.0 && q.iter().all(|x| x.is_finite())))
+        {
+            return None;
+        }
+        let pts: Vec<Point2> = c.iter().map(|&q| point_of(q)).collect::<Option<_>>()?;
+        let (first, last) = (*pts.first()?, *pts.last()?);
+        let scale = pts.iter().fold(p.x.abs().max(p.y.abs()), |m, q| {
+            m.max(q.x.abs()).max(q.y.abs())
+        });
+        // The rounding of the control points and of the hull they bound the span by.
+        let margin = gamma(32) * scale;
+        if pts.iter().all(|q| q.y > p.y + margin)
+            || pts.iter().all(|q| q.y < p.y - margin)
+            || pts.iter().all(|q| q.x < p.x - margin)
+        {
+            continue;
+        }
+        if pts.iter().all(|q| q.x > p.x + margin) {
+            odd ^= (first.y > p.y) != (last.y > p.y);
+            continue;
+        }
+        if depth >= HOLD_HALVINGS {
+            return None;
+        }
+        let (l, r) = split(&c, |a, b| toward(a, b, 0.5));
+        todo.push((l, depth + 1));
+        todo.push((r, depth + 1));
+    }
+    Some(odd)
 }
 
 /// The parameter of the arc `s` at its point `at`: from the angle of `at` round its centre. A
