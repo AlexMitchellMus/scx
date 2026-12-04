@@ -25,6 +25,7 @@ use scx_local::{
     extend_sheet,
 };
 use scx_make::{Bound, Span, extrude, face, sheet};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -83,7 +84,8 @@ fn edge_through(b: &Brep, p: [f64; 3]) -> EdgeId {
             let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
                 return false;
             };
-            let Ok(inv) = curve.invert(p, None) else {
+            let Ok(inv) = curve.invert_within(p, None, &mut Budget::unlimited(), &Stop::new())
+            else {
                 return false;
             };
             let f = inv.foot();
@@ -688,4 +690,194 @@ fn a_tip_grown_into_its_own_cylinder_face_is_refused() {
         refusal(e),
         ExtendRefusal::Crosses(b.faces().next().unwrap().id())
     );
+}
+
+fn cubic(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Segment {
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    Segment::cubic(p(a), p(b), p(c), p(d))
+}
+
+/// How far `p` lies from edge `e`'s curve of `b`.
+fn off(b: &Brep, e: EdgeId, p: Point3) -> f64 {
+    let EdgeShape::Curve { curve, .. } = &b.edge(e).unwrap().geometry().shape else {
+        panic!("no curve");
+    };
+    curve
+        .invert_within(p, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .foot()
+        .distance
+}
+
+/// Points along each edge of `b` that is none of `old`'s, at its interval's quarters.
+fn new_points(b: &Brep, old: &Brep) -> Vec<Point3> {
+    let mut out = Vec::new();
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+            continue;
+        };
+        let mid = curve.point(interval.mid());
+        if old.edges().any(|o| {
+            let EdgeShape::Curve {
+                curve: c,
+                interval: i,
+            } = &o.geometry().shape
+            else {
+                return false;
+            };
+            c.invert_within(mid, None, &mut Budget::unlimited(), &Stop::new())
+                .is_ok_and(|f| {
+                    let f = f.foot();
+                    f.distance < 1e-9 && f.at >= i.min() - 1e-9 && f.at <= i.max() + 1e-9
+                })
+        }) {
+            continue;
+        }
+        for k in 1..4 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 4.0;
+            out.push(curve.point(t));
+        }
+    }
+    out
+}
+
+/// The 9-wide plate whose bottom is the cubic bowing down to `y = -1.5`, its bottom moved
+/// down 2 (the pin's spline route: the edge to its offset in the plane, the vertical sides
+/// lengthened to meet it): the new corners and the new bottom lie 2 from the old cubic, and
+/// the plate is one face of four edges.
+#[test]
+fn a_cubic_edge_moves_to_its_offset() {
+    let b = plate(
+        vec![
+            cubic([0.0, 0.0], [3.0, -2.0], [6.0, -2.0], [9.0, 0.0]),
+            line([9.0, 0.0], [9.0, 8.0]),
+            line([9.0, 8.0], [0.0, 8.0]),
+            line([0.0, 8.0], [0.0, 0.0]),
+        ],
+        vec![],
+    );
+    let bottom = edge_through(&b, [4.5, -1.5, 0.0]);
+    let out = natural(&b, bottom, 2.0);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let tol = doc().resolution().xsect().mm();
+    let moved = new_points(&out, &b);
+    assert!(moved.len() >= 3, "{moved:?}");
+    for p in moved {
+        let d = off(&b, bottom, p);
+        assert!((d - 2.0).abs() <= 0.1 * tol, "{p:?}: {d}");
+    }
+    for v in out.vertices() {
+        let p = v.point();
+        if p.y < -1e-9 {
+            assert!((off(&b, bottom, p) - 2.0).abs() <= 0.1 * tol, "{p:?}");
+            assert!(p.x.abs() < 1e-9 || (p.x - 9.0).abs() < 1e-9, "{p:?}");
+        }
+    }
+    assert!(total_area(&out) > total_area(&b) + 2.0 * 9.0);
+}
+
+/// A cubic whose control points lie on its chord is that line: it moves as the line does,
+/// and the plate grows by exactly `9·5`.
+#[test]
+fn a_straight_cubic_moves_as_its_line() {
+    let b = plate(
+        vec![
+            cubic([0.0, 0.0], [3.0, 0.0], [6.0, 0.0], [9.0, 0.0]),
+            line([9.0, 0.0], [9.0, 8.0]),
+            line([9.0, 8.0], [0.0, 8.0]),
+            line([0.0, 8.0], [0.0, 0.0]),
+        ],
+        vec![],
+    );
+    let bottom = edge_through(&b, [4.5, 0.0, 0.0]);
+    let out = natural(&b, bottom, 5.0);
+    assert!(
+        near_box(vbox(&out), [0.0, -5.0, 0.0, 9.0, 8.0, 0.0]),
+        "{:?}",
+        vbox(&out)
+    );
+    assert!(rel(total_area(&out), 72.0 + 45.0) < 1e-12);
+    assert_eq!(counts(&out), (1, 4, 4));
+    // A straight cubic side is lengthened as its line too.
+    let b2 = plate(
+        vec![
+            line([0.0, 0.0], [9.0, 0.0]),
+            cubic([9.0, 0.0], [9.0, 2.0], [9.0, 6.0], [9.0, 8.0]),
+            line([9.0, 8.0], [0.0, 8.0]),
+            line([0.0, 8.0], [0.0, 0.0]),
+        ],
+        vec![],
+    );
+    let bottom = edge_through(&b2, [4.5, 0.0, 0.0]);
+    let out = natural(&b2, bottom, 5.0);
+    assert!(rel(total_area(&out), 72.0 + 45.0) < 1e-12);
+    assert_eq!(counts(&out), (1, 4, 4));
+    edge_through(&out, [9.0, -2.5, 0.0]);
+}
+
+/// The cubic quarter round from `(10, 0)` to `(0, 10)`: its bottom moved down 5 keeps the
+/// cubic and adds a straight edge along its tangent at `(10, 0)` down to `(10, -5)`, and the
+/// face's loops, the cubic among them, are checked: the area grows by `10·5`.
+#[test]
+fn a_cubic_neighbour_gets_an_edge_along_its_tangent() {
+    let b = plate(
+        vec![
+            line([0.0, 0.0], [10.0, 0.0]),
+            cubic([10.0, 0.0], [10.0, 5.0], [5.0, 10.0], [0.0, 10.0]),
+            line([0.0, 10.0], [0.0, 0.0]),
+        ],
+        vec![],
+    );
+    let bottom = edge_through(&b, [5.0, 0.0, 0.0]);
+    let out = natural(&b, bottom, 5.0);
+    assert_eq!(counts(&out), (1, 4, 4));
+    edge_through(&out, [10.0, -2.5, 0.0]);
+    assert!(rel(total_area(&out), total_area(&b) + 50.0) < 1e-12);
+    assert_eq!(class(&out), Class::Sheet);
+}
+
+/// The upper half of the ellipse of semi-axes 5 and 3 over its diameter: the arc moved out 1
+/// meets the diameter, lengthened, at `(±6, 0)` (the arc stands square to it there), and the
+/// area grows by Steiner's `L·1 + π/2` (`L` the half perimeter, the arc turning half a turn).
+#[test]
+fn an_ellipse_arc_moves_to_its_offset() {
+    let b = plate(
+        vec![
+            Segment::ellipse(
+                Point2::new(0.0, 0.0),
+                scx_num::vector2d::Vec2::new(5.0, 0.0),
+                0.6,
+                [Point2::new(5.0, 0.0), Point2::new(-5.0, 0.0)],
+                Sense::Forward,
+            ),
+            line([-5.0, 0.0], [5.0, 0.0]),
+        ],
+        vec![],
+    );
+    let arc = edge_through(&b, [0.0, 3.0, 0.0]);
+    let out = natural(&b, arc, 1.0);
+    assert_eq!(counts(&out), (1, 2, 2));
+    assert!(
+        near_box(vbox(&out), [-6.0, 0.0, 0.0, 6.0, 0.0, 0.0]),
+        "{:?}",
+        vbox(&out)
+    );
+    // The half perimeter, by the midpoint rule on `|(−5 sin t, 3 cos t)|` over `[0, π]`.
+    let n = 200_000;
+    let h = PI / f64::from(n);
+    let half: f64 = (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) * h;
+            let (s, c) = (fmath::sin(t), fmath::cos(t));
+            (25.0 * s * s + 9.0 * c * c).sqrt() * h
+        })
+        .sum();
+    let want = 7.5 * PI + half + PI / 2.0;
+    assert!(
+        rel(total_area(&out), want) < 1e-7,
+        "{} {want}",
+        total_area(&out)
+    );
+    assert_eq!(class(&out), Class::Sheet);
 }

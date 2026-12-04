@@ -19965,6 +19965,66 @@ This is the chain's work, which the pin does as well: about 22 Krawczyk tests an
 
 **Sampled.** None new. `Owed::FootNet` keeps its site and kind: its net is still sampled. **Solidcore bugs.** None. The pin's chain stops near 0.42 R on a sphere: this is a limit of its method, not a wrong answer.
 
+## local-make port slice 4 as built (12-04): spline and ellipse edges on plane faces in extend_sheet
+
+The pin's `topology/brep/trim_extend.rs` route for a plane face, finished in
+`scx_local::extend::extend_sheet`. A curved picked edge moves to its offset in the plane, and
+the neighbours are carried to meet it.
+
+- A picked ellipse arc or NURBS edge on a plane becomes `Curve::planar_offset` over the edge's
+  interval, proved within the pin's `0.1 * tol`. An offset not proved there is
+  `ExtendUnsupported::Offset`, the pin's `NotConverged`.
+- Its wall is that offset raised square to the plane through the work box, as the exact net
+  of the `Extrusion` (`Procedural::net`). The neighbours' hits are then the existing
+  `intersect_curve` search on a NURBS wall, so no second hit routine is written.
+- A NURBS edge within the tolerance of a line (`Curve::line_within`, the pin's `is_straight`)
+  moves as that line. A straight NURBS neighbour on a plane is carried as its line and
+  becomes it, as the pin lengthens it into a segment.
+- `plane_loops` now reads ellipse arcs and polynomial NURBS edges of degree 3 or less (as
+  their Bezier spans, by the uv check's `cubic_spans`). A plane face with such edges, an
+  offset among them, is checked for crossings instead of being `Unchecked`.
+- NURBS edges have no closed-form inversion. The extension now inverts with
+  `Curve::invert_within` under the operation's budget; analytic kinds answer as before.
+
+Mapping (pin `solidcore-kernel/src/topology/brep/trim_extend.rs`, ledger area brep, moved
+on the coordinator's word):
+
+- `trim_extend::offset` -> `scx_local::extend::Grow::wall` (whole)
+- `trim_extend::grown`, `extend_trim` -> `scx_local::extend::extend_sheet` (whole; the pin's
+  outer-loop-only and two-edge-loop refusals are not kept: scx grows those)
+- `trim_extend::is_straight` -> replaced by `scx_curve::Curve::line_within`
+- `trim_extend::hit` -> replaced by `Grow::reach` on the offset's wall (within the work box,
+  not the pin's `REACH`)
+- `trim_extend::outward`, `segment`, `loops_of`, `build_into`, `Use::direction`,
+  `Use::orientation` -> replaced by `Grow::wall` (o = t x N), `Grow::span` (line edges),
+  `Face::loops`, `extend::build`, `Grow::carried`, `Use::sense`
+- `trim_extend::unsupported` -> not needed: typed causes
+
+Also moved, from slice 3: `solidcore_ops::sweep::centerline::loft_centerline` -> partial
+(`scx_make::loft::loft_centerline`, cap=false left), and `straightened_planes` -> ported
+(`scx_make::loft::straightened`).
+
+Left: `side_extend::*` (local) stays partial. Its route needs the pin's
+`Surface::extended_by_distance` on a B-spline face (`surface/extend.rs`, `surface/side.rs`),
+the NURBS-face slice.
+
+Tests (scx-local `tests/extend.rs`), added:
+
+- `a_cubic_edge_moves_to_its_offset`: the new corners and edge lie 2 from the old cubic,
+  within `0.1 * tol`.
+- `a_straight_cubic_moves_as_its_line`: picked and as a neighbour; the area is exactly
+  `72 + 45`.
+- `a_cubic_neighbour_gets_an_edge_along_its_tangent`: the area grows by `10 * 5`, and the
+  face is checked with its cubic.
+- `an_ellipse_arc_moves_to_its_offset`: Steiner's area `L * d + pi * d^2 / 2`.
+
+None removed. The pin's own trim_extend tests are already in that file (rectangle,
+trapezoid, arc, curved neighbour, bad distance). `an_edge_moved_through_a_point` tests
+`extend_trim_through`, which is dead code.
+
+Cost: none on the routes already built. Line, arc and analytic edges take the same path, and
+`invert_within` is `invert` for them. Sampled: none (the offset is certified). Solidcore
+bugs: none.
 ## brep port slice 3 as built (2026-12-04): the seam turn back decided up front (PF1024)
 
 Area builder `brep`, branch `area-brep-3`.
