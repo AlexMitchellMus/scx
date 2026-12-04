@@ -41,6 +41,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::{ArcLengthError, AtLength, point_rounding};
+use scx_nurbs::length::{LengthBracket, LengthError};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use crate::arcs::Arcs;
@@ -257,6 +258,150 @@ impl Curve {
                 bound: rounding(at),
             }
         })
+    }
+
+    /// The curve's length over `range` as a certified bracket no wider than `width` where
+    /// the rounding lets it be (the pin's `Curve::length_reached`): a line's and a circle's
+    /// are their speed times the parameter's span, every other kind's its form's over `range`
+    /// ([`NurbsCurve::length_bracket`]), a bracket wider than asked returned as it stands
+    /// with [`LengthBracket::short`] naming why.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Length`] for a `width` not finite and not negative; those of
+    /// [`Curve::nurbs_form`] for `range`, and the causes of the form's bracket.
+    pub fn length_bracket(&self, range: Extent1d, width: f64) -> crate::Result<LengthBracket> {
+        if !(width.is_finite() && width >= 0.0) {
+            return Err(LengthError::Width { width }.into());
+        }
+        let speed = match self {
+            Self::Line(l) => l.direction().length(),
+            Self::Circle(c) => c.radius().mm(),
+            _ => {
+                let form = self.nurbs_form(range)?;
+                return Ok(form.curve.length_bracket(form.curve.domain(), width)?);
+            }
+        };
+        // the speed (a vector's length, or exact), the span and their product, each rounded
+        let length = speed * (range.max() - range.min());
+        let rounding = gamma(4) * length;
+        Ok(LengthBracket {
+            lower: (length - rounding).max(0.0),
+            upper: length + rounding,
+            pieces: 1,
+            short: None,
+        })
+    }
+
+    /// Whether the curve's length over `range` is at most `limit`, certified (the pin's
+    /// `Curve::proved_length_at_most`): `Some(true)` where proved at most, `Some(false)`
+    /// where proved more, `None` where `most` pieces or the rounding do not settle it. A
+    /// line's and a circle's from their closed forms, every other kind's from its form's
+    /// ([`NurbsCurve::length_at_most`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::length_bracket`], with [`LengthError::Width`] for the limit.
+    pub fn length_at_most(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        most: usize,
+    ) -> crate::Result<Option<bool>> {
+        if !(limit.is_finite() && limit >= 0.0) {
+            return Err(LengthError::Width { width: limit }.into());
+        }
+        if let Self::Line(_) | Self::Circle(_) = self {
+            let b = self.length_bracket(range, 0.0)?;
+            return Ok(if b.upper <= limit {
+                Some(true)
+            } else if b.lower > limit {
+                Some(false)
+            } else {
+                None
+            });
+        }
+        let form = self.nurbs_form(range)?;
+        Ok(form
+            .curve
+            .length_at_most(form.curve.domain(), limit, most)?)
+    }
+
+    /// The ends of the curve over `range` and how far each may be from the exact one: the
+    /// evaluated points within the rounding of their form's degree (the pin's
+    /// `ends_with_rounding`). `None` where the rounding is not finite.
+    fn ends_with_rounding(&self, range: Extent1d) -> Option<(Point3, Point3, f64)> {
+        let degree = match self {
+            Self::Line(_) => 1,
+            Self::Nurbs(n) => n.degree(),
+            _ => 2,
+        };
+        let (p, q) = (self.point(range.min()), self.point(range.max()));
+        let size = [p.x, p.y, p.z, q.x, q.y, q.z]
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        let e = point_rounding(degree, size);
+        e.is_finite().then_some((p, q, e))
+    }
+
+    /// Whether the curve over `range` and `other` over `other_range` are proved within
+    /// `budget` of each other: every point of each within `budget` of a point of the other,
+    /// rounding included (the pin's `Curve::proved_within`, #17098).
+    ///
+    /// A curve of length at most `L` whose ends are `c` apart lies in the ellipse with its
+    /// ends as foci and major axis `L`, every point of which is within the semi-minor axis
+    /// `b = sqrt(L^2 - c^2) / 2` of the chord; every point of the chord is within `b` of the
+    /// curve. So each curve is within its `b` of its chord, and the two chords, paired end to
+    /// end either way round, within the larger end distance of each other. `L` is
+    /// [`Curve::length_bracket`]'s upper end, asked as narrow as the budget needs. `false`
+    /// where no bound fits the budget: a length or end with no certified bound, or curves
+    /// farther apart.
+    #[must_use]
+    pub fn proved_within(
+        &self,
+        range: Extent1d,
+        other: &Self,
+        other_range: Extent1d,
+        budget: f64,
+    ) -> bool {
+        if !(budget.is_finite() && budget > 0.0) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (
+            self.ends_with_rounding(range),
+            other.ends_with_rounding(other_range),
+        ) else {
+            return false;
+        };
+        let dist = |p: Point3, q: Point3| (p - q).length() * (1.0 + gamma(4));
+        let ends = dist(a.0, b.0)
+            .max(dist(a.1, b.1))
+            .min(dist(a.0, b.1).max(dist(a.1, b.0)))
+            + 2.0 * (a.2 + b.2);
+        // what is left of the budget for the two curves' distances to their chords
+        let room = (budget - ends) / (2.0 * (1.0 + gamma(4)));
+        if room.is_nan() || room <= 0.0 {
+            return false;
+        }
+        [(self, range, a), (other, other_range, b)]
+            .into_iter()
+            .all(|(curve, r, (p, q, e))| {
+                // the exact chord is at least the computed one less both ends' rounding
+                let chord = (((p - q).length() - 2.0 * e) * (1.0 - gamma(4))).max(0.0);
+                // the longest length whose semi-minor axis is `room`
+                let longest = (chord * chord + 4.0 * room * room).sqrt() * (1.0 - gamma(4));
+                let width = longest - chord;
+                if width.is_nan() || width <= 0.0 {
+                    return false;
+                }
+                let Ok(bracket) = curve.length_bracket(r, width) else {
+                    return false;
+                };
+                let upper = bracket.upper;
+                let semi_minor =
+                    (upper * upper - chord * chord).max(0.0).sqrt() * 0.5 * (1.0 + gamma(4));
+                !semi_minor.is_nan() && semi_minor <= room
+            })
     }
 }
 

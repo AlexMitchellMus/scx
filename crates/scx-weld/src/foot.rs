@@ -54,7 +54,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
-use crate::bead::{Bead, BeadFaces, Joint as Asked};
+use crate::bead::{Bead, BeadFaces, Joint as Asked, Material};
 use crate::corner::WallCut;
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
@@ -63,7 +63,7 @@ use crate::section::{Crown, Legs};
 mod proof;
 mod size;
 
-use proof::{LegLaw, SegmentProof};
+use proof::{LegLaw, SegmentProof, Strip};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
 const NEWTON_STEPS: usize = 40;
@@ -328,7 +328,7 @@ pub(crate) fn end_of_edge(
         }));
     };
     let sagitta = legs_and_sagitta(legs, crown, cx.doc.resolution().zone())?;
-    Joint::of_edge(body, asked, &mut budget)?.end_reading(at_start, sagitta, &mut budget, cx)
+    Joint::of_edge(body, asked, &mut budget, cx)?.end_reading(at_start, sagitta, &mut budget, cx)
 }
 
 /// The end of the bead between two faces ([`bead_between`]) at its start or end.
@@ -376,7 +376,7 @@ pub(crate) fn bead_along(
         }));
     };
     let sagitta = legs_and_sagitta(legs, crown, zone)?;
-    let mut joint = Joint::of_edge(body, asked, &mut budget)?;
+    let mut joint = Joint::of_edge(body, asked, &mut budget, cx)?;
     joint.cuts = cuts.to_vec();
     let plan = joint.plan(run);
     joint.within.clone_from(&plan.within);
@@ -397,7 +397,12 @@ pub(crate) fn bead_along(
 impl<'a> Joint<'a> {
     /// The joint along `asked.edge` of `body`, its legs two distances (else
     /// [`BeadUnsupported::CurvedJoint`]), the first along `asked.along`.
-    fn of_edge(body: &'a Brep, asked: Asked, budget: &mut Budget) -> Result<Self, BeadError> {
+    fn of_edge(
+        body: &'a Brep,
+        asked: Asked,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Self, BeadError> {
         let refused = |r| BeadError::Refused(r);
         let id = asked.edge;
         let edge = body
@@ -412,18 +417,22 @@ impl<'a> Joint<'a> {
             }));
         };
         let mut supports: Vec<Support<'_>> = Vec::with_capacity(2);
+        // whether each is a sheet's face (no material on either side)
+        let mut sheet: Vec<bool> = Vec::with_capacity(2);
         for u in edge.uses() {
             budget.charge(1)?;
             let face = u.face();
             if supports.len() == 2 || supports.iter().any(|s| s.face == face.id()) {
                 return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
             }
-            let solid = |side| face.shell(side).region().is_solid();
-            let solid_front = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-                (true, false) => true,
-                (false, true) => false,
-                _ => return Err(refused(BeadRefusal::NotTwoFaces { edge: id })),
+            // a sheet's face takes its side toward the other face, below
+            let (solid_front, open) = match Material::of(face) {
+                Material::Front => (true, false),
+                Material::Back => (false, false),
+                Material::Neither => (false, true),
+                Material::Both => return Err(refused(BeadRefusal::NotTwoFaces { edge: id })),
             };
+            sheet.push(open);
             let surface = face.surface();
             supports.push(Support {
                 body,
@@ -439,6 +448,12 @@ impl<'a> Joint<'a> {
         }
         let [mut first, mut second] = <[Support<'_>; 2]>::try_from(supports)
             .map_err(|_| refused(BeadRefusal::NotTwoFaces { edge: id }))?;
+        if let Ok(open) = <[bool; 2]>::try_from(sheet.as_slice())
+            && open.contains(&true)
+        {
+            let t = 0.5 * (interval.min() + interval.max());
+            sheet_sides([&mut first, &mut second], open, (curve, t), id, budget, cx)?;
+        }
         if let Some(f) = asked.along {
             if f == second.face {
                 core::mem::swap(&mut first, &mut second);
@@ -463,6 +478,43 @@ impl<'a> Joint<'a> {
             owed: Owed::FootNet,
         })
     }
+}
+
+/// The sides of an edge joint's sheet faces (`open`; the pin's `bead_pair`, #24127): each
+/// reads the side whose normal points toward the other face, at the joint's point `at` (its
+/// curve and parameter), as [`crate::bead::sheet_side`]; the faces meeting in a tangent edge
+/// there are refused as not an inside corner.
+fn sheet_sides(
+    supports: [&mut Support<'_>; 2],
+    open: [bool; 2],
+    at: (&Curve, f64),
+    edge: EdgeId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), BeadError> {
+    let missing = || BeadError::Defect(BeadDefect::Station);
+    let j = at.0.jet::<1>(at.1, Approach::Above);
+    let [d] = j.d;
+    let tangent = d.normalized().ok_or_else(missing)?.as_vec();
+    let mut read = [(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)); 2];
+    for (s, r) in supports.iter().zip(&mut read) {
+        let uv = dropped(s.surface, j.point, None, budget, cx)?.ok_or_else(missing)?;
+        let n = normal_at(s.surface, uv).ok_or_else(missing)?;
+        *r = (n, n.cross(tangent) * s.side);
+    }
+    let [(n1, into1), (n2, into2)] = read;
+    for ((s, (n, toward)), open) in supports
+        .into_iter()
+        .zip([(n1, into2), (n2, into1)])
+        .zip(open)
+    {
+        if open {
+            let out = crate::bead::sheet_side(n, toward)
+                .ok_or(BeadError::Refused(BeadRefusal::NotInsideCorner { edge }))?;
+            s.solid_front = out.dot(n) < 0.0;
+        }
+    }
+    Ok(())
 }
 
 /// The stations [`bead_between`] reads the joint's sides and its inside corner at: `i / 10`
@@ -1364,7 +1416,9 @@ impl Joint<'_> {
     /// read at the legs its law gives there, a station with a leg at or below the
     /// resolution's zone skipped (its toe is at the root), and the bound at the whole legs;
     /// a station not made there is skipped, the build refuses it (the pin's
-    /// `toes_on_faces` and `sagitta_fit`).
+    /// `toes_on_faces` and `sagitta_fit`); on a joint between faces it is refused here. On a
+    /// joint between faces, then each toe's strip over the whole joint
+    /// ([`Self::strips_on_faces`]).
     fn check(
         &self,
         sagitta: f64,
@@ -1384,11 +1438,20 @@ impl Joint<'_> {
             if let Some(ramp) = law_at(&laws, t) {
                 let share = ramp.share(t);
                 let scaled = legs.map(|z| z * share);
-                if scaled.iter().all(|&z| z > zone)
-                    && let Ok(s) = self.try_station(t, scaled, near.as_ref(), None, budget, cx)?
-                {
-                    self.toes_on_faces(&s, scaled, plan, budget, cx)?;
-                    near = Some(s);
+                if scaled.iter().all(|&z| z > zone) {
+                    match self.try_station(t, scaled, near.as_ref(), None, budget, cx)? {
+                        Ok(s) => {
+                            self.toes_on_faces(&s, scaled, plan, budget, cx)?;
+                            near = Some(s);
+                        }
+                        // a joint between faces: a station with no toe is refused here, not
+                        // left to the build, its size searched at the weld's legs (the pin's
+                        // `toes_held` on two bodies)
+                        Err((i, miss)) if self.edge.is_none() => {
+                            return Err(self.refusal(t, i, legs, miss, budget, cx)?);
+                        }
+                        Err(_) => {}
+                    }
                 }
                 if bound
                     && let Ok(s) = self.try_station(t, legs, near.as_ref(), None, budget, cx)?
@@ -1405,6 +1468,7 @@ impl Joint<'_> {
             }
             near = Some(s);
         }
+        self.strips_on_faces(plan, budget, cx)?;
         if bound && sagitta > 0.0 {
             self.toe_normals_clear(legs, plan, budget, cx)?;
         }
@@ -1434,13 +1498,56 @@ impl Joint<'_> {
                 continue;
             };
             if Self::toe_off_face(sup, uv) && !self.excused(at, legs) {
-                let room = Length::from_mm(self.room(i, plan, budget, cx)?);
-                return Err(BeadError::Refused(BeadRefusal::ToeOffFace {
-                    face: sup.face,
-                    leg: Length::from_mm(leg),
-                    at,
-                    room,
-                }));
+                return Err(self.toe_off(i, leg, at, plan, budget, cx)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The refusal of a toe of support `i` at the leg `leg` off its face at `at`, naming the
+    /// largest leg on that side whose toes hold over `plan` ([`Joint::room`]).
+    fn toe_off(
+        &self,
+        i: usize,
+        leg: f64,
+        at: Point3,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<BeadError, BeadError> {
+        let face = self
+            .supports
+            .get(i)
+            .ok_or(BeadError::Defect(BeadDefect::Station))?
+            .face;
+        let room = Length::from_mm(self.room(i, plan, budget, cx)?);
+        Ok(BeadError::Refused(BeadRefusal::ToeOffFace {
+            face,
+            leg: Length::from_mm(leg),
+            at,
+            room,
+        }))
+    }
+
+    /// On a joint between faces, once the toes at the check stations hold: each support's
+    /// strip from the root to the toe proved on its face over the whole joint at the full
+    /// legs ([`Joint::strip_off_face`], the pin's `toes_on_bodies`), whatever the spans and
+    /// shaped ends (stricter than needed, never looser, as the pin's). Nothing on a joint
+    /// along an edge.
+    fn strips_on_faces(
+        &self,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        if self.edge.is_some() {
+            return Ok(());
+        }
+        for (i, sup) in self.supports.iter().enumerate() {
+            match self.strip_off_face(i, budget, cx)? {
+                Strip::Held => {}
+                Strip::Off(at) => return Err(self.toe_off(i, sup.leg, at, plan, budget, cx)?),
+                Strip::Unproved(at) => return Err(self.strip_not_proved(i, at)),
             }
         }
         Ok(())
