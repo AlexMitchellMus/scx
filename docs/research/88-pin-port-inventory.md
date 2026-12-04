@@ -20804,3 +20804,24 @@ Removed: none.
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
+
+## nurbs port slice 2 as built (12-04): row PF1036, a rational iso's length met to 1e-9 d
+
+Row PF1036 said `extend_by_distance` Natural on a rational NURBS face refused where the pin
+meets `1e-9 d`, because the rational arc-length enclosure stopped near `1e-6` wide. On main the
+arc length is now bracketed by `NurbsCurve::length_bracket` (scx-nurbs `length`, the pin's
+`length_bound` port), which `parameter_at_length` bisects on, and that bracket narrows on a
+rational quadratic to its rounding floor (below `1e-8` on a unit quarter circle). So the row
+needs no new code: the pin's test is ported and passes.
+
+- Test added: scx-surface `extend::natural_by_a_distance_continues_a_rational_circle_on_itself`,
+  the Natural part of the pin's `a_circle_continues_on_itself_and_mirrors_tangent_and_curvature_continuous`:
+  the radius-2 rational quarter circle continued by an arc of 1 stays on the circle within
+  `1e-12`, ends at angle `pi/2 + 0.5` within `1e-7`, and the bound is within `1e-9 d`. The
+  Tangent and Curvature parts wait for those continuations (`ContinueAs::Tangent`,
+  `ContinueAs::Curvature` are not built). The pin's `natural_carries_a_bound_that_holds_the_closed_form`
+  is not portable yet: it reads the longest distance a `NotExact` refusal names, which scx's
+  `extend_by_distance` does not name.
+- Cost: the new test is 9.4G instructions (the certified bisection at `1e-9 d`); the existing
+  parabola test is 18.0G. Nothing on a build path changed.
+- Sampled: none. Solidcore bugs: none.
