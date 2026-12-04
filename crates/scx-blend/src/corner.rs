@@ -83,7 +83,8 @@ use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
-    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
+    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan,
+    PlanError, Rib,
 };
 
 /// How a turn of two rounds is built.
@@ -767,7 +768,12 @@ pub(crate) fn mixed_rounds(
         return Ok(None);
     };
     for e in core::iter::once(seam).chain(beyond) {
-        if !straight(body, e, tol) || !tangent_at(body, e, v, budget, stop)? {
+        let smooth = straight(body, e, tol)
+            && tangent_at(body, e, v, budget, stop).map_err(|e| match e {
+                TraceError::Exhausted(x) => x.into(),
+                _ => crate::InsertError::Stopped,
+            })?;
+        if !smooth {
             return Ok(None);
         }
     }
@@ -808,7 +814,7 @@ fn tangent_at(
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, crate::InsertError> {
+) -> Result<bool, TraceError> {
     let Some(edge) = body.edge(e) else {
         return Ok(false);
     };
@@ -825,8 +831,7 @@ fn tangent_at(
             let [n0, n1] = r.n;
             Ok(n0.cross(n1).length() <= PIN_TANGENCY_SIN)
         }
-        Err(TraceError::Exhausted(e)) => Err(e.into()),
-        Err(TraceError::Stopped) => Err(crate::InsertError::Stopped),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
         Err(_) => Ok(false),
     }
 }
@@ -1855,19 +1860,70 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
     let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
     let supports: Vec<FaceId> = c.spokes.iter().map(|s| s.face).collect();
     let flush = body.vertex(v)?.edges().any(|x| {
-        x.fins().any(|f| {
-            !supports.contains(&f.face)
-                && body.face(f.face).is_some_and(|face| match face.surface() {
-                    Surface::Plane(q) => {
-                        n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
-                            .length()
-                            <= FLUSH
-                    }
-                    _ => false,
-                })
-        })
+        x.fins()
+            .any(|f| !supports.contains(&f.face) && flush_with(body, f.face, n))
     });
     flush.then_some(c)
+}
+
+/// Whether `face` is a plane square to the unit direction `n`.
+fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
+    body.face(face).is_some_and(|f| match f.surface() {
+        Surface::Plane(q) => {
+            n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
+                .length()
+                <= FLUSH
+        }
+        _ => false,
+    })
+}
+
+/// Whether the round of `e` ends at `v` on the plane of `cap`, its free cap there, though the
+/// cut of both end faces would close it too (row `PF923`): `cap` lies on the end face the pin
+/// puts its own cap on.
+///
+/// The pin (`make_nx1_corner_topology`, `finish_nx1_end`) asks of each support's edge at the
+/// vertex whether it bends as the round's edge does, a smooth one counting as if it did
+/// (WR-600). Where one does and the other does not (a cliff), the round is closed on the
+/// extended surface of the end face at the cliff's edge, whatever lies at the smooth one: a
+/// flat top that runs on into a round past the end of the edge is not cut. With two cliffs
+/// the end is the faces' cut.
+pub(crate) fn caps_on_cliff_face(
+    body: &Brep,
+    plan: &Plan,
+    cap: &Cap,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (v, e) = (cap.vertex, cap.edge);
+    let (Some(corner), Some(bend)) = (plan.corner(v), bend_of(plan, e)) else {
+        return Ok(false);
+    };
+    let supports = cap.spokes.map(|s| s.face);
+    let Some((_, ends)) = two_end_faces(body, corner.others(), supports) else {
+        return Ok(false);
+    };
+    let mut along = [false; 2];
+    for (slot, s) in along.iter_mut().zip(&cap.spokes) {
+        *slot = tangent_at(body, s.next, v, budget, stop)?
+            || match crate::plan::character(body, s.next, size, budget, stop) {
+                Ok(c) => c == crate::plan::Character::Sharp(bend),
+                Err(PlanError::Exhausted(x)) => return Err(x.into()),
+                Err(PlanError::Stopped) => return Err(TraceError::Stopped),
+                Err(_) => return Ok(false),
+            };
+    }
+    let Surface::Plane(p) = &cap.plane else {
+        return Ok(false);
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let [f, g] = ends;
+    Ok(match along {
+        [true, false] => flush_with(body, g, n),
+        [false, true] => flush_with(body, f, n),
+        _ => false,
+    })
 }
 
 /// How a cap's spoke finds its support's next edge at the vertex.

@@ -1214,7 +1214,6 @@ fn ready(
     // once each rail is on its face up to it: its trace left the face no earlier (a bracket
     // holding the vertex is the face's own edge in the cap plane)
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
-    // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
     // BL16-cove): the end faces' cut crosses that face too, no free cap
     let chained = |v: VertexId, end: usize| {
@@ -1223,21 +1222,38 @@ fn ready(
         };
         crate::corner::end_chain(body, c.others(), run.faces(), [a.onto(), b.onto()]).is_some()
     };
-    let capped = [(0, verts.0), (1, verts.1)].map(|(end, v)| {
-        match plan.corner(v).map(crate::Corner::kind) {
+    // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
+    let mut capped = [false; 2];
+    for (slot, (end, v)) in capped.iter_mut().zip([(0, verts.0), (1, verts.1)]) {
+        *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => true,
             // a run-out end no end face cuts, capped at the vertex (row PT6)
             Some(CornerKind::End(EndKind::RunsOut)) => {
                 crate::corner::runout_cap(body, plan, v, e).is_some()
             }
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                crate::free_cap::free_cap(body, plan, v, e).is_some() && !chained(v, end)
+                match crate::free_cap::free_cap(body, plan, v, e) {
+                    // the cap on a cliff's end face comes before the cut (row PF923)
+                    Some(cap) if chained(v, end) => crate::corner::caps_on_cliff_face(
+                        body,
+                        plan,
+                        &cap,
+                        blend.size().length().mm(),
+                        budget,
+                        stop,
+                    )
+                    .map_err(|cause| match cause {
+                        crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+                        _ => GeomError::Stopped,
+                    })?,
+                    cap => cap.is_some(),
+                }
             }
             // two rounds ending apart (row BL38b)
             Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v).is_some(),
             _ => false,
-        }
-    });
+        };
+    }
     // a roll-on's seam end (row BL47b) is at its crossing, not at the vertex's cap
     let capped = [0, 1].map(|end| {
         capped.get(end).copied().unwrap_or(false) && seams.get(end).is_some_and(Option::is_none)

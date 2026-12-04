@@ -274,9 +274,10 @@ fn same(a: f64, b: f64) -> bool {
 }
 
 /// A relative difference as the power of ten above it: `1e-5` for anything from `1e-6` to
-/// `1e-5`, up to `>1` (stable across last-bit changes).
-fn bucket(rel: f64) -> String {
-    const STEPS: [(f64, &str); 5] = [
+/// `1e-5`, up to `>1` (stable across last-bit changes), and `1e-6` for anything below.
+pub(super) fn bucket(rel: f64) -> String {
+    const STEPS: [(f64, &str); 6] = [
+        (1e-6, "1e-6"),
         (1e-5, "1e-5"),
         (1e-4, "1e-4"),
         (1e-3, "1e-3"),
@@ -293,7 +294,7 @@ fn bucket(rel: f64) -> String {
         .to_owned()
 }
 
-fn rel(a: f64, b: f64) -> f64 {
+pub(super) fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / a.abs().max(b.abs()).max(1e-12)
 }
 

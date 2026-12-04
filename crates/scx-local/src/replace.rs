@@ -1740,6 +1740,7 @@ impl Work<'_, '_> {
                     && let Some((fit, _, general::Taken { dev, .. })) = general::refit(
                         &b.curve,
                         &b.pcurves,
+                        b.contact(),
                         [sa, sb],
                         within.mm(),
                         self.budget,
