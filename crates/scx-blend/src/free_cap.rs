@@ -396,14 +396,62 @@ fn is_line(g: scx_brep::Edge<'_>, tol: f64) -> bool {
 /// pin's corridor): the caps alone do not see a face the round passes wholly over. A sweep
 /// a face reaches, or one not proved either way, refuses it, as the pin's unproven
 /// corridor is not a separated end.
+///
+/// The later round's cap records the wall it is built into ([`later_wall`], row `PF993`).
 pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]> {
-    let (edges, caps) = turn_caps(body, plan, v)?;
-    (apart(body, plan, edges, &caps)
+    let (edges, mut caps) = turn_caps(body, plan, v)?;
+    if !(apart(body, plan, edges, &caps)
         && edges
             .iter()
             .zip(&caps)
             .all(|(&e, c)| sweep(body, e, c) == Sweep::Clear))
-    .then_some(caps)
+    {
+        return None;
+    }
+    let later = usize::from(edges[1] > edges[0]);
+    let wall = later_wall(body, &caps, later);
+    if let Some(cap) = caps.get_mut(later) {
+        cap.wall = wall;
+    }
+    Some(caps)
+}
+
+/// The face the cap `caps[later]` of two rounds ending apart is built into (row `PF993`):
+/// the face across its spoke the other cap does not share, where that spoke runs along its
+/// edge and the face is a plane flush with the cap. `None` otherwise: the cap stays a face of
+/// its own.
+///
+/// The pin (`blend_corner::separate_ends`, `SeparateEndGroups::build`) blends the two edges
+/// in two passes, the one earlier in the body's edge list first, each by the ordinary
+/// single-edge end. The first round's cap is closed on the face across the shared edge (the
+/// other round's support, `finish_nx1_end`'s first of two cliffs), and the second pass cuts
+/// that face back along the shared spoke, so the first cap is left a face of its own beside
+/// its flush wall. At the second round's end the shared side is then flat (the first cap,
+/// in the support's plane) and the other side a cliff, so the second cap is closed on the
+/// extended surface of the face across the cliff: its wall. scx builds both ends in one pass
+/// ([`two_caps`]); the later round (the larger edge id, as the pin's edge list orders its
+/// passes, whatever order the edges were asked in) takes the wall.
+fn later_wall(body: &Brep, caps: &[Cap; 2], later: usize) -> Option<FaceId> {
+    let cap = caps.get(later)?;
+    let other = caps.get(1 - later)?;
+    let Surface::Plane(p) = &cap.plane else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let mut free = cap
+        .spokes
+        .iter()
+        .filter(|s| !other.spokes.iter().any(|t| t.next == s.next));
+    let s = free.next()?;
+    if free.next().is_some() || !s.along() {
+        return None;
+    }
+    let across = body
+        .edge(s.next)?
+        .fins()
+        .map(|f| f.face)
+        .find(|&f| f != s.face)?;
+    corner::flush_with(body, across, n).then_some(across)
 }
 
 /// Where the two rounds of a crowded turn at `v` would end apart ([`two_caps`]) but for

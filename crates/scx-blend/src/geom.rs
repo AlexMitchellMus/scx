@@ -1364,7 +1364,13 @@ fn ready(
                 }
             }
             // two rounds ending apart (row BL38b)
-            Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v).is_some(),
+            // the later round's cap is built into its wall (row PF993)
+            Some(CornerKind::Turn) => {
+                crate::free_cap::two_caps(body, plan, v).is_some_and(|caps| {
+                    *wall = caps.iter().find(|c| c.edge == e).and_then(|c| c.wall);
+                    true
+                })
+            }
             _ => false,
         };
     }

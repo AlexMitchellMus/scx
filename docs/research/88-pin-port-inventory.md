@@ -18254,3 +18254,34 @@ Over the corpora (case-cost, every case once per side) the total goes from 6916.
 **Corpora.** No row moves in any corpus (fillets, blend replay, booleans, step, cadir, defeature, offset, sketch).
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF993 as built (2026-12-04)
+
+**The case.** Blend replay's `post_foot_blends_stop_at_a_through_cut_corner` and `post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short#*_fit_5` end both foot rounds on BL38b's two caps (`free_cap::two_caps`). Each cap lies in the plane of the opening's wall across its floor spoke. scx kept both caps as faces of their own: 17/40/24 (chamfer 5 and both fit_5 rows) and 17/42/26 (round 2). The pin has 16/39/24 and 16/41/26. PF934 left both apart until the pin's rule for which cap it merges was known.
+
+**The pin's rule.** `fillet_executive::session::finish::separate_ends` runs `SeparateEndGroups::build`: two passes of the ordinary single-edge end, the pair's edge earlier in the body's edge list first (`selection::plan` orders each pair by `edge_list` position, so the order the edges are asked in does not matter). Read with a side-channel probe on the pin's own build (`to_record`, face planes and boxes):
+- Pass 1, the earlier edge alone (the edge along y = 10 on the pin's body, 14/36/23). At its end both side edges are cliffs, so `finish_nx1_end` closes the round on the first side's end face, which holds the other side edge: the post's x = 10 face, the other round's support. The cap becomes part of that face, beside the opening's x = 10 wall across a coplanar rim edge.
+- Pass 2, the later edge (along x = 10). Its support (the post's x = 10 face) now runs on past the vertex as the first cap, flush, so that side is flat. The floor side is a cliff onto the opening's y = 10 wall. One cliff: the round is closed on the extended surface of the face across it (as PF923's `cliff_face` reads the pin), so the second cap is part of the wall. The cut along the shared spoke takes the first cap off the post's face again.
+- Result: the later round's cap is part of its wall; the earlier one's is a face of its own, sharing a coplanar edge with its wall. One face and one edge fewer than two separate caps. The same on all eight probed rows (chamfer 5, round 2, chamfer and round 5, both orders).
+
+**Change.** Not a merge, and not a second route: `two_caps` records the wall on the later round's cap at construction (`Cap::wall`, set only there), and geom's turn arm passes it to `FaceEnd::Capped { wall }`, which PF934's `Insert::add_cap` builds into the wall.
+- `free_cap::later_wall`: the later round is the one with the larger edge id (scx's analogue of the pin's edge-list order; independent of the ask order). Its wall is the face across its spoke the other cap does not share, where that spoke runs along its edge and the face is a plane flush with the cap (`corner::flush_with`, made `pub(crate)`). Otherwise `None`, and the cap stays a face of its own as before. On the post_foot body scx's later round is the pin's (the one along x = 10).
+- `add_cap`, a whole-edge spoke (BL38c's `SpokeKind::Whole`: chamfer 5 and both fit_5 rows, where the floor foot is the rim's far vertex) beside the wall: the rim edge lies between the floor and the wall, so it leaves both loops and goes, and the wall's gap from the rim's far vertex to the vertex is closed by the rib and the shared spoke, as for a split spoke. Before, a whole spoke never met a wall (PF934's 156 walled caps each had a split one).
+
+**Census.** Main 4200a730 against the branch, F/E/V of every body the four corpus suites ask (`boundaries::look`, a side-channel append, uncommitted): 1050 bodies (blend 266, booleans 373, fillets 321, offset 90). Six rows move, each to the pin's counts:
+
+| Call | Main | Branch | Pin |
+|---|---|---|---|
+| `post_foot_blends_stop_at_a_through_cut_corner#chamfer_rev0`, `#chamfer_rev1` | 17/40/24 | 16/39/24 | 16/39/24 |
+| `post_foot_blends_stop_at_a_through_cut_corner#round_rev0`, `#round_rev1` | 17/42/26 | 16/41/26 | 16/41/26 |
+| `post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short#chamfer_fit_5`, `#round_fit_5` | 17/40/24 | 16/39/24 | 16/39/24 |
+
+Every corpus was blessed (blend, booleans, cadir, defeature, fillets, offset, sketch, step): no count file changes. Volumes do not move.
+
+**Tests.** New: `separate_ends::the_later_rounds_cap_is_built_into_its_wall`: round 2, round 5 and chamfer 5, both orders: the closed-form volume, the pin's counts, the later round's wall one face from the plate's bottom to the cap's top, the other cap a face of its own on its wall. It fails on main (17 faces). The pin's `post_foot_blends_stop_at_a_through_cut_corner` asserts no counts; its assertions are already in `foot_blends_stop_at_a_through_cut_corner`. No test changed or removed.
+
+**Cost.** Op only (`blend_with` alone, body built in both runs), instructions:u, one pinned core, best of three. Chamfer 5: main 108.752M, branch 108.755M, pin 83.1M (1.31x). Round 2: main 4.412M, branch 4.279M, pin 139.6M. `later_wall` reads one edge's fins and one face's plane per turn.
+
+**Open.** A wall across the floor spoke that is not flush with the square cap (the pin's triangular opening, `post_foot_blends_at_a_triangular_opening`): the pin closes the second round on that wall's plane, not square to the edge. scx keeps its square cap (no wall), as before; not in any corpus.
+
+**Sampled.** None. **Solidcore bugs.** None.
