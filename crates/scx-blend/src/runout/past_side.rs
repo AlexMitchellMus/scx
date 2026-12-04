@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! The pin's End refused where its rail runs past its side edge (`end.rs`'s
 //! `radius_reaching_side_edge_end`, `ball_touching_on`, `max_ball_over_side_edge`).
 //!
