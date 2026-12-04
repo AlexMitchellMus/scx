@@ -253,10 +253,10 @@ impl fmt::Display for RollWhy {
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
             }
-            Self::Boolean { cause, .. } => {
+            Self::Boolean { .. } => {
                 write!(
                     f,
-                    "the Boolean taking the round's region away does not finish: {cause:?}"
+                    "the Boolean taking the round's region away does not finish"
                 )
             }
         }
