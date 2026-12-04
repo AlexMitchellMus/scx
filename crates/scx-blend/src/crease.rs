@@ -98,8 +98,8 @@
 //! capped the same way. The two regions lie on either side of the plane, so the order does not
 //! change the body, and what each leaves on the plane (the ledge's top, the wall's underside)
 //! meets the other's only where the two caps' arcs cross. Where the test fails the insert
-//! answers as before. A Boolean that then fails (row `PF983`) is the pair's refusal, as before,
-//! with the Boolean's cause ([`RollWhy::Boolean`]).
+//! answers as before. The Boolean builds the near-coincident sizes just past 3 and 4 (rows
+//! `PF983`, `PF991`), so it answers there as anywhere else.
 //!
 //! **Pieces.** A region that leaves more separate solids than the body had (a boss that
 //! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
@@ -392,7 +392,6 @@ enum Entry {
 /// The rounds and their regions, every check passed: what [`take`] takes away.
 struct Ready {
     overflow: Overflow,
-    entry: Entry,
     /// A corner of unequal walls whose gap is filled (row `PF837`): its refusal where a
     /// Boolean does not finish.
     uneven_at: Option<VertexId>,
@@ -721,7 +720,6 @@ fn prepare(
     }
     Ok(Ready {
         overflow,
-        entry,
         uneven_at,
         rounds,
         regions,
@@ -743,7 +741,6 @@ fn take(
 ) -> Result<Creased, InsertError> {
     let Ready {
         overflow,
-        entry,
         uneven_at,
         rounds,
         regions,
@@ -794,14 +791,6 @@ fn take(
             Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
                 return Err(refuse(RollWhy::Cap {
                     vertex: ran_on.unwrap_or(r.ends[0]),
-                }));
-            }
-            // entered by [`meet`]'s test, a Boolean that fails is the pair's refusal, as the
-            // insert refused it before, with the Boolean's cause (row PF983)
-            Err(BooleanError::Defect(cause)) if entry == Entry::Meet => {
-                return Err(refuse(RollWhy::Boolean {
-                    edge: r.edge,
-                    cause,
                 }));
             }
             Err(e)
