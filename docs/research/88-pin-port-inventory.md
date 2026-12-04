@@ -18448,3 +18448,42 @@ Every corpus was blessed (blend, booleans, cadir, defeature, fillets, offset, sk
 **Open.** A circle across two spans of the iso (a round's image whose span break falls inside the ball's arc) is still refused; the pin's traced sections would build it. Proposed row: the crowned wall's NURBS image fails `scx_check::contract` (`Mass SignUndecided`) on its 3e-14 sliver span, a mass enclosure that does not narrow on a near-empty span.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## PF996 as built (12-04): the split past the contact decided before the blend
+
+**What was wrong.** PF899a's half of `scx_blend::split_support` was a blend again after a refusal: the blend ran, and only where it was refused `Overflow::Off` was a copy with the split merged out blended a second time, its result kept only if a proof after it (`passed`) held, else the first refusal stood.
+
+**What solidcore does.** `cylinder_rollover_supports` (`fillet_tangent_rollover.rs:760`, #15767) decides the roll-over before the trace, in the section across the straight edge's middle: the ball's centre where the offset profiles meet, its contact on each face the centre's foot, and a side rolls over where the contact lies past the face's far edge by more than the tolerance, for a plane or a cylinder parallel to the edge.
+
+**What scx does** (`split_support::ahead`, called by `blend_clean` before any blend). For an asked straight edge between two planes or cylinders (the pin's section: every rail is a line along the edge, so the middle decides the whole length), where the face beside it is a strip whose split is on the same surface and neither the split nor an end edge to join is asked:
+
+1. The contact is read as the trace reads its first station (`trace::contact`): the link's ask set up as `first_link_off` sets it (`FirstAsk`, now shared by both), and a `Reach` mode (`AtFirst`) that stops at the solved station before its feet are told against the faces, and skips the closed-form run, which tells them as it goes. Rounds and chamfers alike, as the station is.
+2. The contact must lie inside the face beyond (`trace::side_on`, the trace's own uv test, taken out of `Tracer::point_side` so both use one), and the split's line must be farther from the contact's line, in closed form over the split, than the zone, the station's certified bound and the two lines' tolerances (the same `1e-3` zone `passed` used).
+3. Then the copy is merged and joined as before and blended once. Its answer, built or refused, is the answer.
+
+Removed: the retry in `blend_clean`, `split_support::merged`'s reading of the refusal, `passed` and the `Past` record. The rail lies past the split all along by step 2, so the split lies in what the blend takes. No error is mapped, no constant added.
+
+**For:** one route per case, chosen from the geometry, as the pin chooses it; a refusal costs one blend, not two. **Against:** a strip whose contact is not past pays a station it did not pay before (about 0.46M instructions); NURBS strips are no longer taken (the old proof could pass a net within a thousandth of the zone of a line; none is in the corpora or tests).
+
+**Cases** (the PF899a part, `past_split.rs`, unchanged and passing): past the split, built 9/21/14 at the closed form, rounds 1, 2.5, 3.5 and chamfers 2.5 and 4, three placements; 1e-5 past, refused `Unrolled Off` as before (not merged: within the zone); 2.5e-5, 5e-5 and 1e-3 past, built; 1e-3 short, built 10/24/16 on the body as it is; two splits, refused; the contact past the cylinder's own seam (PF975), built.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, one blend call: 21 calls less one, divided by 20).
+
+| Call | main | here | pin |
+|---|---|---|---|
+| round 2.5 past the split (15934 #5) | 4.11M | 4.07M | 135M |
+| chamfer 2.5 past the split | 68.55M | 68.53M | 205M |
+| round 2.5, split 1e-5 past (refused) | 4.05M | 0.94M | |
+| round 2.5, two splits (refused) | 2.32M | 0.94M | |
+| round 2.5, split 1e-3 short (built, not merged) | 65.64M | 66.10M (+0.7%, the contact read) | |
+| round 2.5, no split | 2.195M | 2.199M | |
+
+Corpora (`case-cost.sh` 9f0b69e2 against 8b4b31d27, 980 cases): total 5069.3 to 5069.1 Ginstr, no status changed, no case over the thresholds; the most moved is `cov-fillet-section-round-pipe-on-plate-r2`, 1.015.
+
+**Map.** `solidcore::blend::fillet_tangent_rollover::cylinder_rollover_supports -> scx_blend::split_support::ahead (partial: the face beyond on the same surface; another surface is PF967)`.
+
+**Tests.** `past_split.rs` holds every branch: merged (past), not merged within the zone (1e-5), not merged short (-1e-3), not merged past the face beyond (two splits). None added, none removed.
+
+**Open.** PF967 (the face beyond on another surface). PF1008 (BL7n-a's reach retry). A NURBS strip that is a cylinder's net is not taken.
+
+Sampled: none. Solidcore bugs: none new.
