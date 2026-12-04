@@ -356,12 +356,10 @@ fn runs_along(
         if tips.iter().any(|q| (*q - p).length() <= reach) {
             continue;
         }
-        let Ok(Inversion::Inside(foot)) = a.curve().invert(p, Some(&a.over())) else {
-            continue;
+        let foot = match a.curve().invert(p, Some(&a.over())) {
+            Ok(Inversion::Inside(foot)) if foot.distance <= reach => foot,
+            _ => continue,
         };
-        if !(foot.distance <= reach) {
-            continue;
-        }
         let rail = |[chain, face, rail]: [usize; 3], t, end| RailAt {
             chain,
             face,

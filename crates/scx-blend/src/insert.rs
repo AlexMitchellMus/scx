@@ -3713,6 +3713,18 @@ fn seam_keys(f: &BlendFace, ends: [VertexId; 2]) -> [VertexId; 2] {
     [key(a, va), key(b, vb)]
 }
 
+/// Two neighbouring uses of a loop that turn back along one curve ([`Insert::unfold`]).
+struct Fold {
+    /// The loop's index in its face.
+    in_loop: usize,
+    /// The first use's index in the loop.
+    first: usize,
+    /// The two uses' edges.
+    pair: [EdgeId; 2],
+    /// The vertex they come from and go back to.
+    far: VertexId,
+}
+
 /// A rail split where another blend's rail meets it (row `LP1-NG7`): its chain, face and
 /// rail, the curve's parameter there, the vertex, and the support the two share.
 struct Knot {
@@ -7254,30 +7266,29 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        while let Some((l, k, pair, far)) = self.fold(face, turns, budget)? {
+        while let Some(fold) = self.fold(face, turns, budget)? {
             budget.charge(1)?;
             self.draft
                 .edit_face(face, |rec| {
-                    if let Some(l) = rec.loops.get_mut(l) {
-                        l.uses.rotate_left(k);
+                    if let Some(l) = rec.loops.get_mut(fold.in_loop) {
+                        l.uses.rotate_left(fold.first);
                         l.uses.drain(..2);
                     }
                 })
                 .ok_or(InsertError::Loop { face })?;
-            turns.push(far);
-            self.one_edge(face, pair, touched, new_edges, budget)?;
+            turns.push(fold.far);
+            self.one_edge(face, fold.pair, touched, new_edges, budget)?;
         }
         Ok(())
     }
 
-    /// The first fold of `face` ([`Insert::unfold`]): its loop, its first use, its two edges
-    /// and the vertex they come from and go back to.
+    /// The first fold of `face` ([`Insert::unfold`]).
     fn fold(
         &self,
         face: FaceId,
         turns: &[VertexId],
         budget: &mut Budget,
-    ) -> Result<Option<(usize, usize, [EdgeId; 2], VertexId)>, InsertError> {
+    ) -> Result<Option<Fold>, InsertError> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
             return Ok(None);
         };
@@ -7300,16 +7311,21 @@ impl Insert<'_> {
                     && turns.contains(v)
                     && self.coincident([u.edge, w.edge], budget)? == Some(true)
                 {
-                    return Ok(Some((l, k, [u.edge, w.edge], *far)));
+                    return Ok(Some(Fold {
+                        in_loop: l,
+                        first: k,
+                        pair: [u.edge, w.edge],
+                        far: *far,
+                    }));
                 }
             }
         }
         Ok(None)
     }
 
-    /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other where rails run together
-    /// (`along` in `knots`, row `PF833`): its two sides of the stretch have nothing between
-    /// them. Taking the stretch out where no edge collapsed at its end, in the middle of the
+    /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other
+    /// where rails run together (`along` in `knots`, row `PF833`): its two sides of the stretch
+    /// have nothing between them. Taking the stretch out where no edge collapsed at its end, in the middle of the
     /// face, would part the face in two, which is not built (row `PF972`).
     fn lies_on_itself(&self, knots: &[Knot], budget: &mut Budget) -> Result<(), InsertError> {
         let mut on: Vec<FaceId> = knots
