@@ -653,23 +653,23 @@ fn both_blends_are_on_one_budget() {
     assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
 }
 
-/// The same refusal at a vertex where no seam ends is the first blend's, unchanged: the rim at
-/// `y = R` alone runs out at its far end, where it meets the end's arc, with the post's seam far
-/// from every cusp or down the other one.
+/// A refusal at a vertex where no seam ends is the first blend's, unchanged: the end's arc alone
+/// stops where it runs on into a rim, with the post's seam far from every cusp or down one.
 #[test]
 fn an_end_with_no_seam_is_refused_as_it_was() {
     for body in [slot_and_post(), seam_at_cusp(-R)] {
-        let asks = [ask(&body, &Map::IDENTITY, &MIDDLES[..1], sides(1.0, 1.0))];
+        let asks = [ask(&body, &Map::IDENTITY, &MIDDLES[1..2], sides(1.0, 1.0))];
         let err = run(&body, &asks, &BlendOptions::default()).unwrap_err();
         let InsertError::Corner {
             vertex,
-            kind: CornerKind::End(EndKind::RunsOut),
+            kind: CornerKind::End(EndKind::AtSmooth { .. }),
         } = err
         else {
             panic!("{err:?}")
         };
         let at = body.vertex(vertex).unwrap().point();
-        assert!((at - Point3::new(-25.0, R, R)).length() < 1e-9, "{at:?}");
+        let off = at - Point3::new(-25.0, at.y.signum() * R, R);
+        assert!(off.length() < 1e-9, "{at:?}");
         for (seam, _) in own_seams(&body) {
             assert!(!body.edge(seam).unwrap().ends().contains(&vertex));
         }
