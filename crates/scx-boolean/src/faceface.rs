@@ -73,6 +73,7 @@ use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::points::Point;
+use crate::reading::{Answer, Readings};
 use crate::split_faces::distance_range;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -194,6 +195,11 @@ pub(crate) struct Coincidence {
     pub(crate) same: bool,
     /// What the faces share, as the intersector gives it, the polygons of some width alone.
     pub(crate) shared: Vec<SharedRegion>,
+    /// Where a face of the pair was read ([`crate::reading`]), the sum of both faces' proved
+    /// distances from the surfaces read, in mm; 0 for surfaces compared as they are. A film
+    /// between the two no thicker is the nets' own distance from what they were read as, not
+    /// a solid ([`crate::guard`]).
+    pub(crate) film: f64,
 }
 
 /// An isolated point where the surfaces touch, on both faces and inside one.
@@ -515,6 +521,13 @@ fn place(
         }
     }
     let foot = face_foot(of.face, of.side, p, budget, stop)?;
+    // A net ends at its rim, where a plane or cylinder it was read as ([`crate::reading`])
+    // runs on: a point past it has its foot on the rim, and no uv there is its own.
+    if matches!(of.face.surface(), Surface::Nurbs(_))
+        && foot.distance > ops.coincidence(of.face.accuracy(), acc)
+    {
+        return Ok(Place::Outside);
+    }
     match foot.side {
         Some(UvSide::Inside) => Ok(Place::Inside),
         Some(UvSide::Outside) => Ok(Place::Outside),
@@ -1312,21 +1325,6 @@ fn from_total_key(k: i64) -> f64 {
     f64::from_bits(k)
 }
 
-/// The oriented normal of `s` at `uv`; `None` at a cone's apex and on a NURBS surface.
-fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
-    Some(
-        match s {
-            Surface::Plane(k) => k.normal(uv),
-            Surface::Cylinder(k) => k.normal(uv),
-            Surface::Cone(k) => k.normal(uv)?,
-            Surface::Sphere(k) => k.normal(uv),
-            Surface::Torus(k) => k.normal(uv),
-            _ => return None,
-        }
-        .as_vec(),
-    )
-}
-
 /// The centroid of a polygon's vertices.
 pub(crate) fn centroid(poly: &[Point2]) -> Option<Point2> {
     let n = poly.len();
@@ -1377,8 +1375,9 @@ fn same_sense(sa: &Surface, sb: &Surface, o: &SharedRegion) -> bool {
         SharedRegion::InBothFaces(at) => at.clone(),
     };
     for [ua, ub] in at {
+        let normal = |s: &Surface, uv| s.normal(uv, [Approach::Above; 2]);
         if let (Some(na), Some(nb)) = (normal(sa, ua), normal(sb, ub)) {
-            return na.dot(nb) > 0.0;
+            return na.as_vec().dot(nb.as_vec()) > 0.0;
         }
     }
     true
@@ -1627,6 +1626,19 @@ impl Found {
             branches,
             coincident,
         })
+    }
+
+    /// The closed forms' answer to a pair with a NURBS face read as the plane or cylinder it
+    /// is: each curve states the readings' bound ([`Answer::bound`]), and has no pcurve in a
+    /// net's uv (stage 5 fits one).
+    fn read(answer: &Answer) -> Option<Self> {
+        let mut found = Self::closed(answer.met.clone())?;
+        let stated = answer.bound().map(|curve| Stated {
+            curve,
+            on_surface: [0.0; 2],
+        });
+        found.stated.fill(stated);
+        Some(found)
     }
 
     /// The general intersector's answer: each 3D B-spline over its knots' domain, with the
@@ -2135,7 +2147,7 @@ fn traced_as<'s>(
 }
 
 /// `acc` widened by `bound` (a bound of 0 leaves it as it is).
-fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
+pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
     if bound <= 0.0 {
         return acc;
     }
@@ -2163,6 +2175,7 @@ fn pairs(
     let res = ops.a.resolution();
     let mut out = FaceFace::default();
     let mut beside = Vec::new();
+    let mut readings = Readings::default();
     for &(fa, fb) in &found.pairs {
         stop.check()?;
         let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
@@ -2203,14 +2216,17 @@ fn pairs(
             pa.accuracy.unwrap_or(Accuracy::ZERO),
             pb.accuracy.unwrap_or(Accuracy::ZERO),
         ];
-        let (acc_a, acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
-        let reach = ops.coincidence(acc_a, acc_b);
+        let (mut acc_a, mut acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
+        let mut reach = ops.coincidence(acc_a, acc_b);
+        let mut film = 0.0;
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
         // No closed form here: the pair is dropped when its faces provably cannot touch
-        // (`apart`, a few hundred box tests), else the general intersector (73 row SM9)
-        // answers it, or refuses with its own cause. This is the tangent contact's third
-        // tier too (BO22: stated facts, then the closed forms, then tracing): a valley the
-        // intersector cannot trace is its `Untraced` or `Singular`.
+        // (`apart`, a few hundred box tests). Else a NURBS face is read as the plane or
+        // cylinder it is, where that is proved and gives a closed form ([`Readings`]). Else
+        // the general intersector (73 row SM9) answers it, or refuses with its own cause.
+        // This is the tangent contact's third tier too (BO22: stated facts, then the closed
+        // forms, then tracing): a valley the intersector cannot trace is its `Untraced` or
+        // `Singular`.
         let undecided =
             |budget: &mut Budget| -> Result<Option<Extent3d>, BooleanError> {
                 let xa = face_a.bounding_box().ok_or(BooleanError::Defect(
@@ -2248,20 +2264,37 @@ fn pairs(
                 if undecided(budget)?.is_none() {
                     continue;
                 }
-                let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
-                let seams = [seams(face_a, wa), seams(face_b, wb)];
-                let within = res.approx();
-                let (na, nb) = (&*ta.0, &*tb.0);
-                let (traced, owed) = if sampled {
-                    general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                let read = readings
+                    .intersect(
+                        ops,
+                        [face_a, face_b],
+                        [&ua, &ub],
+                        [pa.accuracy, pb.accuracy],
+                        budget,
+                        stop,
+                    )?
+                    .and_then(|r| Some((Found::read(&r)?, r.gaps)));
+                if let Some((f, [ga, gb])) = read {
+                    (acc_a, acc_b) = (widened(pa.accuracy, ga), widened(pb.accuracy, gb));
+                    reach = ops.coincidence(acc_a, acc_b);
+                    film = ga + gb;
+                    f
                 } else {
-                    general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                        .map(|t| (t, None))
+                    let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
+                    let seams = [seams(face_a, wa), seams(face_b, wb)];
+                    let within = res.approx();
+                    let (na, nb) = (&*ta.0, &*tb.0);
+                    let (traced, owed) = if sampled {
+                        general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                    } else {
+                        general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                            .map(|t| (t, None))
+                    }
+                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+                    out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
+                    Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
+                        .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
                 }
-                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-                out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
-                Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
-                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         let shared: Vec<SharedRegion> = found_here
@@ -2277,6 +2310,7 @@ fn pairs(
                 faces: [fa, fb],
                 same: same_sense(sa, sb, first),
                 shared,
+                film,
             });
         }
         if found_here.curves.is_empty() && found_here.points.is_empty() {

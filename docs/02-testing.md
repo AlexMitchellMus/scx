@@ -213,7 +213,8 @@ idle. Three long tests were split by their own case axis, with every case and to
   `diff!(name, pin_defect = d, shard = (i, n, "seed"), ...)`: shard `i` of `n` judges every
   `n`-th input of the pool the whole test drew (seeded by the whole test's name, so the pool, the
   checks and the tolerance are unchanged; `Applies::Disagreeing` is decided per input, so it
-  too is unchanged). Each is eight shards (`poly_from_roots_0..7`, `nurbs_elevate_0..7`). Each
+  too is unchanged). `poly_from_roots` is eight shards (`poly_from_roots_0..7`), `nurbs_elevate` sixteen
+  (`nurbs_elevate_0..15`, TB7: its longest shard was the difftest's tail after the Boolean corpus). Each
   shard still asserts the defect applies to some input of its own. The slow-test skip of
   `diff --changed-since` matches by substring and so still skips every shard.
 
@@ -442,6 +443,11 @@ leaves its files marked for the next. A missing or unreadable index, another too
 `cargo --version`) or profile variable, or a disk over 85% full empties it for a clean build: never a
 failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
 `include_str!` file, build script input, deleted test file, other toolchain, damaged index).
+
+The `bench-compile` job on main (the bench crate and the recorder, which link the pinned solidcore) keeps its
+`target/` the same way, on a disk of its own: its key holds the toolchain, `.github/scripts/pin.sh` (which names
+the pinned mirror commit) and the two crates' `[profile]` tables, and the pin's files carry the fixed time `pin.sh`
+sets, so the pin is compiled once.
 
 To force a clean run, set the repository variable `WARM_SALT` to a new value: it is part of the key,
 so the next run on any branch finds no disk (and main commits a new one).

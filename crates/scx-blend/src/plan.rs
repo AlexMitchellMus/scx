@@ -42,7 +42,9 @@
 //! end of its edge leaves before its corner: an [`Overflow::Leaves`]. A rail whose first foot
 //! is off its face ([`TraceError::StartsOutside`]) is an [`Overflow::Off`], and its chain has
 //! no trace. A run whose leaves cannot be certified (a rail meeting its face's boundary
-//! without a clean crossing, as across a smooth edge) is an [`Overflow::Unsettled`].
+//! without a clean crossing, as across a smooth edge) is an [`Overflow::Unsettled`]; a smooth
+//! edge the ball rolls on past onto a face of the chain's next link is settled, as one of the
+//! run's [`Leave`]s ([`onto_links`], row `PF528`).
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +61,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::chain::{curve_of, read, runs_on};
+use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::trace::{
     Crossing, Kept, roll_on_chained, roll_on_next, trace_kept, trace_tried, traced_past,
 };
@@ -238,7 +240,8 @@ pub enum Overflow {
     /// The leaves of the chain's run `run` could not be certified: a rail meets its face's
     /// boundary without a clean crossing ([`TraceError::NoCrossing`] or
     /// [`TraceError::Grazing`]), as where a rail runs across a smooth edge onto a tangent
-    /// face. The run's other ends keep their leaves; settling it is the overflow rows' work.
+    /// face that no next link of the chain borders ([`onto_links`]). The run's other ends keep
+    /// their leaves; settling it is the overflow rows' work.
     Unsettled {
         /// The chain's index in [`Plan::chains`].
         chain: usize,
@@ -480,6 +483,62 @@ fn roll_on(
         from = piece + i;
     }
     Ok(seams)
+}
+
+/// The leaves of run `k` of `t` with the crossings of smooth seams onto analytic faces read
+/// too ([`crate::leave`]'s fences, as [`plan_across_seams`]), where the ball rolls on past
+/// each such crossing onto a face of the chain's next link ([`roll_on_next`]); `None` where
+/// one of them has no next link, as at an end in `open` (those with a rail no crossing was read
+/// for) where the chain ends, or they do not settle (row `PF528`: at an oblique join a rail
+/// crosses the smooth edge between its support and the next link's before the links meet, as
+/// the pin's `OnExtendEdge` pieces). The run's own trace is kept: only
+/// the read of its ends is widened.
+fn onto_links(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    bridged: [bool; 2],
+    open: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Leave>>, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(None);
+    };
+    let vertices = ends(body, run.edge())?;
+    // an end with no link at its vertex has none to roll on to: nothing is read again
+    for (v, open) in vertices.into_iter().zip(open) {
+        if !open {
+            continue;
+        }
+        let mut link = false;
+        for (j, other) in t.runs().iter().enumerate() {
+            link |= j != k && ends(body, other.edge())?.contains(&v);
+        }
+        if !link {
+            return Ok(None);
+        }
+    }
+    let ls = match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
+        Ok(ls) => ls,
+        Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let linked = |l: &Leave| {
+        let [a, b] = l.t();
+        vertices.get(l.end()).is_some_and(|&vertex| {
+            let at = Crossing {
+                t: 0.5 * (a + b),
+                end: l.end(),
+                vertex,
+                onto: l.onto(),
+                rail: l.rail(),
+            };
+            roll_on_next(body, t.runs(), k, at).is_some()
+        })
+    };
+    Ok(ls.iter().filter(|l| l.smooth()).all(linked).then_some(ls))
 }
 
 /// The plan of a blend (the module docs).
@@ -775,6 +834,12 @@ fn plan_body(
             _ => false,
         }
     };
+    let size_of = |e: EdgeId| {
+        ask_of
+            .get(&e)
+            .and_then(|&i| asks.get(i))
+            .map(|a| a.size.scale())
+    };
     let mut links: BTreeMap<VertexId, [EdgeId; 2]> = BTreeMap::new();
     for (&v, list) in &at {
         let &[a, b] = list.as_slice() else {
@@ -785,7 +850,8 @@ fn plan_body(
         }
         if bend_of.get(&a) == bend_of.get(&b)
             && same_ask(a, b)
-            && runs_on(body, a, b, v).map_err(|cause| PlanError::Read { edge: a, cause })?
+            && rolls_on(body, a, b, v, size_of(a))
+                .map_err(|cause| PlanError::Read { edge: a, cause })?
         {
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
@@ -864,7 +930,8 @@ fn plan_body(
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
-        let chain = Chain::new(body, &edges).map_err(|cause| PlanError::trace(ask, cause))?;
+        let mut chain = Chain::rolled(body, &edges, size_of(first))
+            .map_err(|cause| PlanError::trace(ask, cause))?;
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
@@ -890,6 +957,44 @@ fn plan_body(
             trace_kept(
                 body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
             )
+        };
+        // row PF830: a trace stops at the first link whose foot starts off its face, so an open
+        // chain walked from one end can be off a face of its end link only, where walked from
+        // the other it is off a face of every link, which the plan past the face continues.
+        // The walk is the first given edge's; the answer must not be: the other walk is taken
+        // where it is off a face of every link and this one is not
+        let traced = match traced {
+            Err(TraceError::StartsOutside { face, .. })
+                if traced_before.is_none()
+                    && !chain.is_closed()
+                    && chain.links().len() > 1
+                    && !crate::insert::along_every_link(body, &chain, face) =>
+            {
+                let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
+                let other =
+                    Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
+                let again = if neighbours {
+                    let (t, off) = trace_tried(
+                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                    );
+                    *tried |= off;
+                    t
+                } else {
+                    trace_kept(
+                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                    )
+                };
+                match again {
+                    Err(TraceError::StartsOutside { face: f, .. })
+                        if crate::insert::along_every_link(body, &other, f) =>
+                    {
+                        chain = other;
+                        again
+                    }
+                    _ => traced,
+                }
+            }
+            t => t,
         };
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. }) if past => traced_past(
@@ -919,7 +1024,16 @@ fn plan_body(
                         open,
                     } = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)
                         .map_err(|cause| PlanError::trace(ask, cause))?;
-                    if let Some(cause) = unsettled {
+                    let rolled = if !neighbours
+                        && matches!(unsettled, Some(TraceError::NoCrossing { .. }))
+                    {
+                        onto_links(body, &t, k, bridged, open, budget, stop)?
+                    } else {
+                        None
+                    };
+                    if let Some(on) = rolled {
+                        ls = on;
+                    } else if let Some(cause) = unsettled {
                         overflows.push(Overflow::Unsettled {
                             chain: index,
                             run: k,
@@ -1172,7 +1286,7 @@ fn corner_at(
                 join(budget)?
             } else if bend(a) != bend(b) {
                 CornerKind::Mixed
-            } else if runs_on(body, *a, *b, v)
+            } else if rolls_on(body, *a, *b, v, Some(Length::from_mm(size)))
                 .map_err(|cause| PlanError::Read { edge: *a, cause })?
                 && !turns_at_side_edge(body, &others, size, budget, stop)?
             {

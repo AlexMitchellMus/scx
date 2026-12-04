@@ -201,8 +201,10 @@ fn part(s: f64, top: f64) -> Brep {
     minus(&minus(&rounded, &slot), &window)
 }
 
-/// The chain and the window's top edge chamfered `d` in one call, or the refusal's kind.
-fn chamfered(b: &Brep, s: f64, top: f64, d: f64) -> Result<Brep, ErrorKind> {
+/// The chain and the window's top edge chamfered `d` in one call, or the refusal's kind, the
+/// four edges given in `order`: the slope's link, the window's top edge, the round's link and
+/// the groove's.
+fn chamfered_in(b: &Brep, s: f64, top: f64, d: f64, order: [usize; 4]) -> Result<Brep, ErrorKind> {
     let (a, _) = wall();
     let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
     // the chain's links: with the slope, with the round and with the groove
@@ -210,14 +212,14 @@ fn chamfered(b: &Brep, s: f64, top: f64, d: f64) -> Result<Brep, ErrorKind> {
         [1.936_475_578, -8.621_356_808, 6.378_643_192],
         [1.452_353_202, -7.583_158_943, 7.240_064_786],
     );
-    let edges = vec![
+    let edges = [
         edge(b, p, [2.579_351_123, -10.0, 5.0]),
         edge(b, on(s - 0.1), on(s + 0.1)),
         edge(b, p, q),
         edge(b, [BACK[0], BACK[1], 7.438_696_885], q),
     ];
     let ask = BlendAsk {
-        edges,
+        edges: order.map(|i| edges[i]).to_vec(),
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
         section: Section::Chord,
     };
@@ -230,21 +232,25 @@ fn chamfered(b: &Brep, s: f64, top: f64, d: f64) -> Result<Brep, ErrorKind> {
         .map_err(|e| e.kind())
 }
 
-/// The chain's link at its front end is given first. The planner walks a chain the way its
-/// first given edge is stored; given the back link first this one is walked the other way and
-/// is still refused (row `PF830`), and nothing here tests that.
+/// The four edges in every order. The planner walks a chain the way its first given link is
+/// stored, so these walk it both ways: from the slope's end where the slope's or the round's
+/// link comes first, from the groove's where the groove's does. Walked from the groove's end
+/// the trace stops on the slope's link, its foot off the slope alone; the other walk is off
+/// the wall, a face of every link, and is taken (row `PF830`). The answer is the same.
 #[test]
-fn a_chain_asked_from_its_front_and_a_window_whose_bands_are_apart_are_chamfered_together() {
+fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_order() {
     for (s, top) in [(1.65, 5.1), (1.85, 4.95)] {
         let b = part(s, top);
         let sharp = vol(&b);
         assert!((sharp - 4961.91269).abs() < 1e-4, "{sharp}");
-        let out = chamfered(&b, s, top, 0.4).unwrap();
-        assert_eq!(class(&out), Class::Solid);
-        let v = vol(&out);
-        assert!((v - 4961.45291).abs() < 0.003, "{s} {top}: {v}");
-        // the blend's two faces, one along the whole chain and one at the window
-        assert_eq!(out.faces().count(), b.faces().count() + 2);
+        for order in orders() {
+            let out = chamfered_in(&b, s, top, 0.4, order).unwrap();
+            assert_eq!(class(&out), Class::Solid, "{s} {order:?}");
+            let v = vol(&out);
+            assert!((v - 4961.45291).abs() < 0.003, "{s} {top} {order:?}: {v}");
+            // the blend's two faces, one along the whole chain and one at the window
+            assert_eq!(out.faces().count(), b.faces().count() + 2, "{order:?}");
+        }
     }
 }
 
@@ -252,10 +258,25 @@ fn a_chain_asked_from_its_front_and_a_window_whose_bands_are_apart_are_chamfered
 fn a_chain_and_a_window_whose_bands_overlap_are_refused() {
     for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
         let b = part(s, top);
-        assert_eq!(
-            chamfered(&b, s, top, 0.4).err(),
-            Some(ErrorKind::Unsupported),
-            "{s} {top}"
-        );
+        for order in orders() {
+            assert_eq!(
+                chamfered_in(&b, s, top, 0.4, order).err(),
+                Some(ErrorKind::Unsupported),
+                "{s} {top} {order:?}"
+            );
+        }
     }
+}
+
+/// Every order of the four edges.
+fn orders() -> Vec<[usize; 4]> {
+    let mut out = vec![];
+    for a in 0..4 {
+        for b in (0..4).filter(|&b| b != a) {
+            for c in (0..4).filter(|&c| c != a && c != b) {
+                out.push([a, b, c, 6 - a - b - c]);
+            }
+        }
+    }
+    out
 }

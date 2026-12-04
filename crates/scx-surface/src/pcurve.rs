@@ -364,6 +364,40 @@ pub fn pcurve_of(
     pcurve_standing(curve, surface, over, res).map(|(pc, _)| pc)
 }
 
+/// The exact pcurve over `over` of a circle that is the iso curve of the NURBS `surface`
+/// through `at`, as [`pcurve_of`]'s of one at a side of the domain: the caller has a point of
+/// the circle's, and no other is sought. `None` where the circle is no such iso curve within
+/// `res.approx()`, and for another curve or surface.
+#[must_use]
+pub fn pcurve_through(
+    curve: &Curve,
+    surface: &Surface,
+    at: Point2,
+    over: Extent1d,
+    res: Resolution,
+) -> Option<Curve2> {
+    let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface) else {
+        return None;
+    };
+    let tol = res.approx().mm();
+    let ts = samples(over);
+    let points = ts.map(|t| curve.point(t));
+    [(ParamAxis::U, at.x), (ParamAxis::V, at.y)]
+        .into_iter()
+        .filter(|&(axis, _)| one_arc(s, axis))
+        .find_map(|(axis, f)| {
+            let iso = s.iso(axis, f).ok()?;
+            let (&[p0, p1, p2], &[w0, w1, w2]) = (iso.points(), iso.weights()?) else {
+                return None;
+            };
+            let net = (&[p0, p1, p2], &[w0, w1, w2]);
+            let kv = s.knot_vector(other(axis));
+            let pc = arc_pcurve(c, net, kv, (axis, f), over, tol)?;
+            lifted(&pc, curve, surface, &ts, &points, tol).ok()?;
+            Some(pc)
+        })
+}
+
 /// How a pcurve [`pcurve_standing`] gives stands to its curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
@@ -815,15 +849,9 @@ fn conic_iso(
     over: Extent1d,
     tol: f64,
 ) -> Option<Curve2> {
-    // The directions the iso runs along (the other's parameter is fixed): one rational
-    // quadratic span, three control points.
-    let runs = |axis: ParamAxis| {
-        let kv = surface.knot_vector(other(axis));
-        kv.degree() == 2 && kv.point_count() == 3
-    };
     let axes: Vec<ParamAxis> = [ParamAxis::U, ParamAxis::V]
         .into_iter()
-        .filter(|&a| runs(a))
+        .filter(|&a| one_arc(surface, a))
         .collect();
     if axes.is_empty() {
         return None;
@@ -862,11 +890,18 @@ fn conic_iso(
     }
     // Only a side of the domain, where the iso is a row of the net: an inner iso would
     // need the inversion of a point, which every circle on every other quadratic net would
-    // pay to be refused.
+    // pay to be refused; [`pcurve_through`] takes one from a caller who has it.
     None
 }
 
-/// [`conic_iso`] for the side iso curve of the control row `(points, weights)` on the knots
+/// Whether the iso curves at a fixed parameter along `axis` are one rational quadratic span
+/// each, of three control points.
+fn one_arc(surface: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    let kv = surface.knot_vector(other(axis));
+    kv.degree() == 2 && kv.point_count() == 3
+}
+
+/// [`conic_iso`] for the iso curve of the control row `(points, weights)` on the knots
 /// `kv`, at `f` along `axis`.
 fn arc_pcurve(
     circle: &Circle,

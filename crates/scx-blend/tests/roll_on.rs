@@ -10,10 +10,14 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendFace, FaceEnd, Rib, Size, blend, faces, plan};
+use scx_blend::{
+    BlendAsk, BlendFace, Chamfer, FaceEnd, InsertError, Overflow, Plan, Rib, Size, blend, faces,
+    plan,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -216,4 +220,181 @@ fn a_front_edge_rolls_on_from_the_seam_crossing_to_the_join_on_the_round() {
             .iter()
             .any(|x| b8_join.iter().any(|y| same_ends(x, y)))
     );
+}
+
+/// The block whose side wall is off square by `lean` mm over its width of 10, the edge between
+/// that wall and the top rounded r 3: the round's two smooth edges run square to the front
+/// plane at no lean, and cross it at a slant at any other.
+fn leaning(lean: f64) -> Brep {
+    let body = prism(
+        &[[0.0, 0.0], [20.0, 0.0], [20.0 - lean, 10.0], [0.0, 10.0]],
+        10.0,
+    );
+    let top = edge_at(&body, [20.0 - 0.5 * lean, 5.0, 10.0]);
+    rounded(&body, vec![top], 3.0)
+}
+
+/// Chamfers of 1 along the front's edge at the top, at the round and at the wall, those of the
+/// three that `which` names.
+fn front(body: &Brep, which: &[usize]) -> BlendAsk {
+    let s = 3.0 * (1.0 - core::f64::consts::FRAC_1_SQRT_2);
+    let at = [
+        [8.5, 0.0, 10.0],
+        [20.0 - s, 0.0, 10.0 - s],
+        [20.0, 0.0, 3.5],
+    ];
+    BlendAsk {
+        edges: which.iter().map(|&i| edge_at(body, at[i])).collect(),
+        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        section: Section::Chord,
+    }
+}
+
+/// The runs of `plan` whose crossings did not settle.
+fn unsettled(plan: &Plan) -> Vec<usize> {
+    let run = |o: &Overflow| match o {
+        Overflow::Unsettled { run, .. } => Some(*run),
+        _ => None,
+    };
+    plan.overflows().iter().filter_map(run).collect()
+}
+
+fn planned(body: &Brep, ask: &BlendAsk) -> Plan {
+    let mut budget = Budget::new(10_000_000);
+    plan(
+        body,
+        core::slice::from_ref(ask),
+        mm(1e-4),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+fn inserted(body: &Brep, ask: &BlendAsk) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(body, core::slice::from_ref(ask), &mut cx)?.done.body;
+    let class = scx_check::check(&out, &mut cx, scx_check::Scope::Import)
+        .unwrap()
+        .class;
+    assert_eq!(class, scx_check::Class::Solid);
+    scx_check::contract(&out, &mut cx, scx_check::Contacts::Refused).unwrap();
+    Ok(out)
+}
+
+fn vol(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// A rail that crosses a smooth edge onto the next link's face before the links meet has its
+/// crossing read, however near the join it is and on whichever link it falls (row `PF528`):
+/// the top's link at a lean inward, the round's at one outward. At no lean the rails cross at
+/// the join, which was read before. A lean `l` shortens the chamfer on the top by `l / 10` of
+/// the depth, whose mean over the section is a third, so the volume taken off falls by
+/// `l / 60` and a term in `l` squared. Also, the round's link then holds its setbacks at every
+/// station, the wall's corner no longer being square, and the piece must hold them too to meet
+/// it: with the top's own offsets it ends 0.07 short of it at a lean of 4.
+#[test]
+fn a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join() {
+    let taken = |lean: f64, smooth: [usize; 3]| {
+        let body = leaning(lean);
+        let ask = front(&body, &[0, 1, 2]);
+        let plan = planned(&body, &ask);
+        assert!(
+            plan.overflows().is_empty(),
+            "{lean}: {:?}",
+            plan.overflows()
+        );
+        let chain = &plan.chains()[0];
+        let read: Vec<usize> = (chain.leaves().iter())
+            .map(|l| l.iter().filter(|x| x.smooth()).count())
+            .collect();
+        assert_eq!(read, smooth, "{lean}");
+        vol(&body) - vol(&inserted(&body, &ask).unwrap())
+    };
+    let square = taken(0.0, [0; 3]);
+    for l in [4.0, 1e-1, 1e-2, 1e-3] {
+        for (lean, smooth) in [(l, [1, 0, 0]), (-l, [0, 1, 0])] {
+            let off = taken(lean, smooth) - (square - lean / 60.0);
+            assert!(off.abs() <= 0.03 * l * l + 1e-9, "{lean}: {off}");
+        }
+    }
+}
+
+/// Two of the three edges alone end at a smooth vertex, the third edge running on from them.
+/// The cap square to the edge there is built where each of its new edges is on its support
+/// (row `PF939`): with the top's edge and the round's, the cap cuts the round's cylinder along
+/// its ruling. The pin takes off the same, with the round's end in one face less (10/22/14).
+#[test]
+fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
+    for (lean, off) in [(4.0, 11.729_084_213), (0.1, 10.617_862_869)] {
+        for which in [[0, 1], [1, 0]] {
+            let body = leaning(lean);
+            let out = inserted(&body, &front(&body, &which)).unwrap();
+            let got = vol(&body) - vol(&out);
+            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            let counts = (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            );
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
+        }
+    }
+}
+
+/// The other six asks of two edges are refused at the smooth vertex, as before (row `PF973`;
+/// the pin builds them). With the round's edge and the wall's, the cap would cut the cylinder
+/// at a slant, in an ellipse no spoke is made of. With the top's and the round's at a lean
+/// outward, the rail's crossing at their join is not read beside the tangent edge at the cap.
+#[test]
+fn a_cap_at_a_slant_or_past_an_unread_join_is_refused() {
+    for (lean, which, run) in [
+        (4.0, [1, 2], 0),
+        (0.1, [1, 2], 0),
+        (-4.0, [0, 1], 1),
+        (-4.0, [1, 2], 0),
+        (-0.1, [0, 1], 1),
+        (-0.1, [1, 2], 0),
+    ] {
+        let body = leaning(lean);
+        let ask = front(&body, &which);
+        assert_eq!(unsettled(&planned(&body, &ask)), [run], "{lean} {which:?}");
+        let refused = inserted(&body, &ask).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                InsertError::Corner {
+                    kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
+                    ..
+                }
+            ),
+            "{lean} {which:?}: {refused:?}"
+        );
+    }
+}
+
+/// Only a turn proved to step past its cut ([`scx_blend`]'s row `PF528`) takes a run that did
+/// not settle. At a lean of 1e-5 the top's edge and the round's are two chains, which turn at
+/// the join with both runs unsettled: that turn shares the front face, and is refused.
+#[test]
+fn a_turn_on_a_shared_face_with_unsettled_runs_is_refused() {
+    for lean in [1e-5, -1e-5] {
+        let body = leaning(lean);
+        let ask = front(&body, &[0, 1, 2]);
+        assert_eq!(unsettled(&planned(&body, &ask)), [0, 0], "{lean}");
+        let refused = inserted(&body, &ask).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
+    }
 }

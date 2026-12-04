@@ -28,6 +28,10 @@
 //!    `|grad f|` times the coincidence (and the forms' rounding), has one strict sign: no
 //!    point of that piece is within the coincidence of the side's surface
 //!    ([`field::apart`](super::field::apart)).
+//! 4. **Side ranges** (row `PF965`), only for a pair of NURBS pieces whose normals may be
+//!    parallel, before its critical solve: `Candidates::apart_square`.
+
+use std::cell::OnceCell;
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Stop};
@@ -40,15 +44,16 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Hulls, Surface};
+use scx_surface::{BezierPatch, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
 use crate::error::SsiError;
 
-/// Where [`Candidates::leave_found`] cuts a piece. A curve that runs along a cut is on a side of
-/// the pieces each way, and the survey refuses it where rounding puts it outside both; curves
-/// along a patch's middle or quarters are common, along this fraction they are not.
+/// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
+/// curve that runs along a cut is on a side of the pieces each way, and the survey refuses it
+/// where rounding puts it outside both. Curves along a patch's middle or quarters are common,
+/// along this fraction and its products they are not.
 const OFF_MIDDLE: f64 = 0.4846;
 
 /// One piece of a surface: a uv rectangle on one Bézier cell (or a part of one) and the
@@ -132,6 +137,9 @@ pub struct Candidates<'s> {
     surfaces: [&'s Surface; 2],
     /// The Bézier hulls of each surface, when it is a NURBS surface with certified weights.
     hulls: [Option<Hulls>; 2],
+    /// The same patches, to be cut to a piece ([`Candidates::apart_square`]): made at the first
+    /// use, which few pairs come to.
+    patches: [OnceCell<Vec<BezierPatch>>; 2],
     /// The coincidence, `coincident(res, acc_a, acc_b)`, in mm.
     tol: f64,
     /// The resolution, in mm: pieces no larger are not halved.
@@ -169,6 +177,7 @@ impl<'s> Candidates<'s> {
         let mut out = Self {
             surfaces: [a, b],
             hulls: [a.hulls(), b.hulls()],
+            patches: [OnceCell::new(), OnceCell::new()],
             tol,
             floor: res.zone().mm(),
             forms: [Implicit::of(a), Implicit::of(b)],
@@ -293,6 +302,76 @@ impl<'s> Candidates<'s> {
         else {
             return false;
         };
+        self.ranges_apart(ra, rb, axis)
+    }
+
+    /// Whether the two pieces of `pair`, both of NURBS (or procedural) surfaces, are proved apart
+    /// by more than the coincidence along a direction square to one of their sides: at the
+    /// middle of each side, in the surface's tangent plane there and square to the side (the
+    /// module's fourth proof). `false` is "not proved".
+    ///
+    /// The ranges are those of the control points of the pieces themselves, cut from their
+    /// patches with the cuts' rounding carried ([`BezierPatch::clipped`]). Along that
+    /// direction a straight side of a net is one point, and the net lies to one side of it, so
+    /// the range ends at the side to within rounding, where [`Surface::range_along`] goes past it by
+    /// the square of the piece's size.
+    pub(crate) fn apart_square(&self, pair: &PiecePair) -> bool {
+        let (Some(ha), Some(hb)) = (self.cut(0, &pair.a), self.cut(1, &pair.b)) else {
+            return false;
+        };
+        let pieces = [&pair.a, &pair.b];
+        self.surfaces.iter().zip(pieces).any(|(s, p)| {
+            let (lo, hi, m) = (p.uv.min(), p.uv.max(), p.uv.mid());
+            [
+                (Point2::new(lo.x, m.y), false),
+                (Point2::new(hi.x, m.y), false),
+                (Point2::new(m.x, lo.y), true),
+                (Point2::new(m.x, hi.y), true),
+            ]
+            .into_iter()
+            .any(|(at, along_u)| {
+                let jet = s.jet::<1>(at, [Approach::Above; 2]);
+                let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                    return false;
+                };
+                let side = if along_u { su } else { sv };
+                // Any direction proves: this one needs no certificate.
+                let Some(t) = su.cross(sv).cross(side).normalized() else {
+                    return false;
+                };
+                let t = t.as_vec();
+                self.ranges_apart(ha.range_along(t), hb.range_along(t), t)
+            })
+        })
+    }
+
+    /// The hull of surface `side`'s control points over the piece `p` alone; `None` for an
+    /// analytic surface, for a piece over more than one patch, and where a weight of the cut is not
+    /// provably positive.
+    fn cut(&self, side: usize, p: &Piece) -> Option<Hull> {
+        let (s, hulls) = (self.surfaces.get(side)?, self.hulls.get(side)?.as_ref()?);
+        let (k, _) = hulls.containing(&p.uv)?;
+        let patches = self
+            .patches
+            .get(side)?
+            .get_or_init(|| s.bezier_patches().unwrap_or_default());
+        // `clipped` cuts a line of the net at the rounded share `(t - a) / (b - a)` of the patch's
+        // side, off by at most `1.5 eps` of it, and the second cut of a direction carries the first
+        // one's error: together under `6 eps` of the larger end. Cutting this much outside `p`
+        // keeps all of it.
+        let patch = patches.get(k)?;
+        let all = patch.uv()?;
+        let slack = |a: f64, b: f64| 16.0 * f64::EPSILON * a.abs().max(b.abs());
+        let (lo, hi) = (all.min(), all.max());
+        let (du, dv) = (slack(lo.x, hi.x), slack(lo.y, hi.y));
+        let (lo, hi) = (p.uv.min(), p.uv.max());
+        let wide = Extent2d::from_bounds(lo.x - du, lo.y - dv, hi.x + du, hi.y + dv)?;
+        patch.clipped(&wide)?.hull()
+    }
+
+    /// Whether the ranges `ra` and `rb` along `axis` are further apart than the coincidence,
+    /// scaled by an upper bound of the axis's length.
+    fn ranges_apart(&self, ra: Ivl, rb: Ivl, axis: Vec3) -> bool {
         let len = Vec3::new(Ivl::from(axis.x), Ivl::from(axis.y), Ivl::from(axis.z))
             .norm()
             .hi;
@@ -323,7 +402,7 @@ impl<'s> Candidates<'s> {
     fn piece(&self, side: usize, uv: Extent2d, cell: Option<usize>) -> Option<Piece> {
         let s = *self.surfaces.get(side)?;
         let hull = cell.and_then(|k| self.hulls.get(side)?.as_ref()?.get(k));
-        let bbox = match hull.and_then(scx_surface::Hull::bbox) {
+        let bbox = match hull.and_then(Hull::bbox) {
             Some(b) => b,
             None => s.box_over(uv)?,
         };
@@ -349,7 +428,7 @@ impl<'s> Candidates<'s> {
         let normal = s
             .normal(uv.mid(), [Approach::Above; 2])
             .map(scx_num::vector3d::UnitVec3::as_vec);
-        let axes = [hull.and_then(scx_surface::Hull::axis).or(normal), normal];
+        let axes = [hull.and_then(Hull::axis).or(normal), normal];
         let slab = |axis: Option<Vec3>| {
             let n = axis?;
             let own = self.range(side, &piece, n)?;
@@ -472,9 +551,9 @@ impl Candidates<'_> {
     ///
     /// The rule is the pin's (`find_interior_curves_from_node_pairs`), on its flat leaves: a
     /// pair near what is found is dropped once both its pieces are flat ([`Self::is_flat`]) or
-    /// no larger than the resolution, and cut until then ([`OFF_MIDDLE`]); a pair away from it
-    /// is kept whole. A second curve within a flat pair's width of one already found is therefore not
-    /// seen: an answer that rests on this is sampled, never a proof.
+    /// no larger than the resolution, and cut until then ([`Self::split_longer`]); a pair away
+    /// from it is kept whole. A second curve within a flat pair's width of one already found is
+    /// therefore not seen: an answer that rests on this is sampled, never a proof.
     ///
     /// Charges one unit per pair looked at and one per part.
     ///
@@ -684,7 +763,9 @@ impl Candidates<'_> {
 
     /// A piece cut across the uv side it is longer along in space, at [`OFF_MIDDLE`] of it.
     /// [`Self::split`] narrows what a proof looks at, and where neither cut narrows that it
-    /// may cut one side for ever; here both lengths go down, so a piece does become flat.
+    /// may cut one side for ever. Here the longer side goes down by about half each time, so
+    /// both do: the piece becomes flat, or its box no larger than the resolution, after about
+    /// `log2(size / resolution)` cuts of each side. [`Self::divide`] stops there.
     fn split_longer(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
         let s = *self.surfaces.get(side)?;
         let mid = p.uv.mid();

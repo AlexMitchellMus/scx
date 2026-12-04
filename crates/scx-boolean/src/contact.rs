@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, Vertex, VertexId};
+use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -27,8 +27,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, Surface, curve_on_surface,
-    intersect_curve_ranged, read_as,
+    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve_ranged,
+    read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};

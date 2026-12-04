@@ -18,13 +18,15 @@
 //!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them, and
 //!   a cube in common with the half-space above a plane a millionth steep through its top's
-//!   middle the wedge between them (research 88 `BB1`).
+//!   middle the wedge between them (research 88 `BB1`). Where one of them is a net read as the
+//!   plane or cylinder it is ([`crate::reading`]), a film no thicker than the net is proved
+//!   within of that is the net's own error, not a solid, and passes (`PF907b`).
 //! - **A body enclosing no volume** ([`encloses_volume`]). Every solid region of a built
 //!   result must enclose a certified volume above the resolution's cube; a region whose
 //!   enclosure cannot leave zero, or stays below it, is
 //!   [`BooleanDefect::NoVolume`]. An empty result (no faces) is a correct answer and passes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, FaceId};
 use scx_mass::{MassError, MassUnsupported, Sign};
@@ -132,10 +134,15 @@ pub(crate) fn thin_at_contacts(
         at.into_iter()
             .filter_map(move |uv| Some((c.faces, surface?.point(uv), Asked::Point)))
     });
+    let films: BTreeMap<[FaceId; 2], f64> =
+        ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
     for (faces, at, asked) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
+        let film = films.get(&faces).copied().unwrap_or(0.0);
         let kept = |m| matches!(asked, Asked::Point) && kept(m);
-        if lost_sliver(ops, faces, at, asked, rule, labels, &kept, budget, stop)? {
+        if lost_sliver(
+            ops, faces, at, asked, film, rule, labels, &kept, budget, stop,
+        )? {
             return Err(BooleanError::Refused(
                 BooleanRefusal::ThinnerThanResolution { faces },
             ));
@@ -206,13 +213,16 @@ fn may_be_tangent(a: &Surface, b: &Surface, zone: f64) -> bool {
 /// are read first for each way the surfaces could lie (which crosses which, normals with or
 /// against each other): where none loses a solid (a union, or a subtraction that keeps the
 /// rest of the wall, `kept` answering so; at a tangent section it never does) the feet are
-/// not taken.
+/// not taken. Surfaces no farther apart than `film` (beyond rounding) have no sliver between
+/// them: the proved distance of the faces from the surfaces they were read as, 0 for faces
+/// compared as they are.
 #[expect(clippy::too_many_arguments, reason = "the build's read-only context")]
 fn lost_sliver(
     ops: Operands<'_>,
     [fa, fb]: [FaceId; 2],
     at: Point3,
     asked: Asked,
+    film: f64,
     rule: &Rule<'_>,
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
@@ -320,7 +330,9 @@ fn lost_sliver(
     let coords = [at.x, at.y, at.z]
         .into_iter()
         .fold(0.0_f64, |m, c| m.max(c.abs()));
-    if s.abs() <= EPS_REL * size + COORD_ROUNDINGS * f64::EPSILON * coords {
+    // What a net was proved within of the surface it was read as says no more than that of
+    // a film beside it, so `film` (0 for surfaces compared as they are) passes too.
+    if s.abs() <= film + EPS_REL * size + COORD_ROUNDINGS * f64::EPSILON * coords {
         return Ok(false);
     }
     Ok(lost(s, na.dot(nb) > 0.0))

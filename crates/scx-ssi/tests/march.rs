@@ -372,10 +372,15 @@ fn seeds_where_a_coordinate_turns_are_met() {
 
 /// The bilinear patch on four corners, `[u][v]`.
 fn bilinear(p: [[[f64; 3]; 2]; 2]) -> (Surface, Extent2d) {
-    let knots = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    bilinear_over(1.0, 1.0, p)
+}
+
+/// [`bilinear`] over `0..u` by `0..v`.
+fn bilinear_over(u: f64, v: f64, p: [[[f64; 3]; 2]; 2]) -> (Surface, Extent2d) {
+    let knots = |x: f64| scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, x, x]).unwrap();
     let net = scx_nurbs_surface::Net::new(2, 2, p.concat()).unwrap();
-    let s = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None).unwrap();
-    (Surface::Nurbs(Arc::new(s)), ex(0.0, 0.0, 1.0, 1.0))
+    let s = scx_nurbs_surface::NurbsSurface::new(knots(u), knots(v), net, None).unwrap();
+    (Surface::Nurbs(Arc::new(s)), ex(0.0, 0.0, u, v))
 }
 
 /// The length of each branch of two patches at a coincidence of `1e-5`, in both orders.
@@ -402,6 +407,85 @@ fn sliver_lengths(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [Vec<f64>
             })
             .collect()
     })
+}
+
+/// A march in whole steps of the longest length that lands within rounding of where the curve
+/// leaves an extent ends there, though there is no room for a next step: at the side of a patch,
+/// and at the corner of one with both its sides within rounding of the point, the curve on
+/// either side of the corner.
+#[test]
+fn a_step_that_lands_short_of_an_edge_ends_on_it() {
+    let turned = |turn: f64, [x, y]: [f64; 2], z: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        [c * x - s * y, s * x + c * y, z]
+    };
+    // A wall on `y = 3` from `x = from` to `to`, leaning.
+    let wall = |turn: f64, from: f64, to: f64| {
+        let ends = [from, to].map(|x| [turned(turn, [x, 2.4], -1.0), turned(turn, [x, 3.78], 1.3)]);
+        bilinear_over(to - from, 1.0, ends)
+    };
+    let mut missed = Vec::new();
+    let mut look = |what: String, a: &(Surface, Extent2d), b: &(Surface, Extent2d), len: f64| {
+        for pair in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+            match run(&pair, 1e-6, &mut Budget::unlimited(), &Stop::new()) {
+                Ok(t) if t.branches.len() == 1 => {
+                    let l = &polylines(&t)[0];
+                    let (p, q) = (l[0], l[l.len() - 1]);
+                    let got = hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2]);
+                    assert!((got - len).abs() < 1e-9, "{what}: {got}");
+                }
+                other => missed.push((what.clone(), other.map(|t| t.branches.len()))),
+            }
+        }
+    };
+    let y = 2.4 + 1.38 / 2.3;
+    for turn in [0.0, 0.3, 1.1] {
+        for from in (0..12).map(|i| 0.35 * f64::from(i)) {
+            // Twenty long: steps of 2, five of them to the wall's end.
+            let floor = bilinear_over(
+                20.0,
+                12.5,
+                [-4.0, 16.0].map(|x| [-5.0, 7.5].map(|y| turned(turn, [x, y], 0.0))),
+            );
+            look(
+                format!("side {turn} {from}"),
+                &floor,
+                &wall(turn, from, from + 10.0),
+                10.0,
+            );
+            // The floor's corner points along the wall, which runs on past it or ends there too.
+            for dx in -2..=2 {
+                for dy in -2..=2 {
+                    let ulp = |x: f64, n: i32| x + f64::from(n) * f64::EPSILON * x.abs();
+                    let (cx, cy) = (ulp(from + 10.0, dx), ulp(y, dy));
+                    let d = 200.0_f64.sqrt();
+                    let corner = bilinear_over(
+                        d,
+                        d,
+                        [
+                            [
+                                turned(turn, [cx - 20.0, cy], 0.0),
+                                turned(turn, [cx - 10.0, cy + 10.0], 0.0),
+                            ],
+                            [
+                                turned(turn, [cx - 10.0, cy - 10.0], 0.0),
+                                turned(turn, [cx, cy], 0.0),
+                            ],
+                        ],
+                    );
+                    for past in [0.0, 2.0] {
+                        look(
+                            format!("corner {past} {turn} {from} {dx} {dy}"),
+                            &corner,
+                            &wall(turn, from, from + 10.0 + past),
+                            10.0,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} {missed:?}", missed.len());
 }
 
 /// A branch shorter than the seeds' reach (four coincidences) and longer than the
@@ -488,6 +572,70 @@ fn crossing_branches_meet_at_their_nodes() {
             })
             .sum::<usize>();
         assert_eq!(ends, 4, "node {i}: {t:?}");
+    }
+}
+
+/// Two patches whose branches miss each other by a gap within the coincidence meet at one
+/// crossing node (row `PF772`): the flat `z = 0` and the saddle `z = (x^2 - 4 y^2) / 40 + gap`,
+/// whose true intersection is a hyperbola with the lines `x = 2 y` and `x = -2 y` for
+/// asymptotes. A knot line of the saddle 0.02 beside the node crosses the hyperbola off the
+/// node's arcs by far more than the coincidence, and those points are the arcs' own, not new
+/// branches. (A gap nearer the coincidence than these leaves a span's residual no room, and is
+/// refused.)
+#[test]
+fn branches_a_gap_apart_meet_at_one_node() {
+    let flat = bilinear([
+        [[-4.0, -4.0, 0.0], [-4.0, 4.0, 0.0]],
+        [[4.0, -4.0, 0.0], [4.0, 4.0, 0.0]],
+    ]);
+    for gap in [0.0, 3e-7, -3e-7, 6e-7, -6e-7] {
+        let z = |x: f64, y: f64| (x * x - 4.0 * y * y) / 40.0 + gap;
+        // Degree two each way: the middle control value of `s^2` over `[-4, 4]` is -16.
+        let sq = [16.0, -16.0, 16.0];
+        let at = [-4.0, 0.0, 4.0];
+        let net: Vec<[f64; 3]> = (0..9)
+            .map(|k| {
+                let (i, j) = (k / 3, k % 3);
+                [at[i], at[j], (sq[i] - 4.0 * sq[j]) / 40.0 + gap]
+            })
+            .collect();
+        let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = scx_nurbs_surface::Net::new(3, 3, net).unwrap();
+        let cut = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None)
+            .unwrap()
+            .insert_knot(scx_nurbs_surface::ParamAxis::U, 0.5025, 1)
+            .unwrap();
+        let saddle = (Surface::Nurbs(Arc::new(cut)), ex(0.0, 0.0, 1.0, 1.0));
+        let t = run(
+            &[flat.clone(), saddle],
+            COARSE,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{gap}: {e:?}"));
+        let [node] = &t.nodes[..] else {
+            panic!("{gap}: {:?}", t.nodes)
+        };
+        assert_eq!(node.kind, NodeKind::Crossing);
+        assert!(node.point.distance(Point3::ORIGIN) < 1e-5, "{gap}");
+        assert_eq!(t.branches.len(), 4, "{gap}");
+        for b in &t.branches {
+            let Ends::Open { start, end } = b.ends else {
+                panic!("{gap}")
+            };
+            assert_eq!(
+                [start, end].iter().filter(|e| **e == End::Node(0)).count(),
+                1
+            );
+            for p in samples(&b.curve, PER_SPAN) {
+                // on both surfaces, and along one of the two lines
+                assert!(p[2].abs() < 4.0 * COARSE, "{gap} {p:?}");
+                assert!((p[2] - z(p[0], p[1])).abs() < 4.0 * COARSE, "{gap} {p:?}");
+            }
+            for o in b.certificate.on_surface {
+                assert!(matches!(o, OnSurface::Within(w) if w.mm() < 4.0 * COARSE));
+            }
+        }
     }
 }
 

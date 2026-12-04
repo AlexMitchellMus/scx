@@ -22,7 +22,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Definition;
 use scx_surface::Surface;
 use scx_surface::blend::{
     Blend, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
@@ -195,9 +196,21 @@ pub struct Run {
     lims: [f64; 2],
     /// The tolerance it was traced to.
     tol: f64,
+    /// Per support, the certified distance of a closed chamfer's support net from its face's
+    /// exact offset, where the pin's swapped one in ([`Run::swapped`]).
+    swapped: [Option<f64>; 2],
 }
 
 impl Run {
+    /// Per support, where the support is the pin's net of a closed chamfer on an offset
+    /// (research 88 `PF960`), its certified distance from the face's exact offset, the copy's
+    /// gap across the seam included: the rail's pcurve is checked against the face, with this
+    /// added to its reach. `None` where the support is the face's surface.
+    #[must_use]
+    pub const fn swapped(&self) -> [Option<f64>; 2] {
+        self.swapped
+    }
+
     /// The edge (the spine is its curve, by its own parameter).
     #[must_use]
     pub const fn edge(&self) -> EdgeId {
@@ -284,6 +297,16 @@ impl Run {
 
     pub(crate) const fn closed(&self) -> Option<&Closed> {
         self.closed.as_ref()
+    }
+
+    /// Whether the run is joined at `v` to its chain's next link.
+    fn joined_at(&self, v: Option<VertexId>) -> bool {
+        v.is_some_and(|v| {
+            self.ends
+                .iter()
+                .flatten()
+                .any(|e| *e == TraceEnd::Join { vertex: v })
+        })
     }
 
     /// The closing pieces at the run's start and end where it vanishes there
@@ -671,10 +694,38 @@ fn trace_links(
 ) -> Result<Trace, TraceError> {
     let links = chain.links();
     let n = links.len();
-    let mut runs = Vec::with_capacity(n);
+    let mut runs: Vec<Run> = Vec::with_capacity(n);
+    let mut asked = Vec::with_capacity(n);
     let mut restarted = false;
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let go = |e: EdgeId,
+              m: crate::chain::Measured,
+              first: Option<f64>,
+              joins: [Option<VertexId>; 2],
+              beside: [Option<EdgeId>; 2],
+              on: [Option<f64>; 2],
+              budget: &mut Budget| {
+        run(
+            body,
+            rims,
+            e,
+            m,
+            first,
+            joins,
+            beside,
+            size,
+            section,
+            tolerance.mm(),
+            past,
+            neighbours,
+            centred,
+            kept,
+            on,
+            budget,
+            stop,
+        )
+    };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let has_prev = k > 0 || chain.is_closed();
         let has_next = k + 1 < n || chain.is_closed();
@@ -703,32 +754,14 @@ fn trace_links(
         } else {
             [edge_of(next), edge_of(prev)]
         };
-        let go = |on: [Option<f64>; 2], first: Option<f64>, budget: &mut Budget| {
-            run(
-                body,
-                rims,
-                link.edge(),
-                m,
-                first,
-                joins,
-                beside,
-                size,
-                section,
-                tolerance.mm(),
-                past,
-                neighbours,
-                centred,
-                kept,
-                on,
-                budget,
-                stop,
-            )
-        };
+        let go =
+            |on, first, budget: &mut Budget| go(link.edge(), m, first, joins, beside, on, budget);
         let (_, tv) = curve_of(body, link.edge())?;
         // a link of a longer chain whose feet are off its faces at its middle (a wall standing
         // over the chain's end, an end running out past the body's outline) starts where
         // they are on (row `PT15e`): its first station is tried toward each join in turn,
-        // the march then reaching the end as from the middle
+        // the march then reaching the end as from the middle, and at each join last, in
+        // closed form only
         let mut first = None;
         let mut r = match go([None; 2], None, budget) {
             Err(outside @ TraceError::StartsOutside { face, .. })
@@ -778,7 +811,39 @@ fn trace_links(
             r = go(on, first, budget)?;
         }
         *off |= off_own(body, &r);
+        asked.push((m, first, joins, beside, on));
         runs.push(r);
+    }
+    // a link beside a still ball ends on the section through its centre (row `PF896`), which
+    // need not be at the vertex they join at
+    let mut again: Vec<Option<[Option<f64>; 2]>> = vec![None; n];
+    for (k, still) in runs.iter().enumerate() {
+        let Some(c) = still.closed().and_then(|c| c.still) else {
+            continue;
+        };
+        for (j, (r, (_, _, joins, beside, on))) in runs.iter().zip(&asked).enumerate() {
+            if j == k || r.closed().is_some_and(|c| c.still.is_some()) {
+                continue;
+            }
+            for (end, (join, e)) in joins.iter().zip(beside).enumerate() {
+                if *e != Some(still.edge()) || !still.joined_at(*join) {
+                    continue;
+                }
+                budget.charge(1)?;
+                if let Some(t) = closed::still::section(body, r, end, c)?
+                    && let Some(slot) = again.get_mut(j)
+                    && let Some(to) = slot.get_or_insert(*on).get_mut(end)
+                {
+                    *to = Some(t);
+                }
+            }
+        }
+    }
+    for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
+        if let Some(on) = on {
+            *r = go(r.edge(), m, first, joins, beside, on, budget)?;
+            *off |= off_own(body, r);
+        }
     }
     Ok(Trace { runs, restarted })
 }
@@ -813,16 +878,17 @@ fn split_at_join(body: &Brep, f: FaceId, joins: [Option<VertexId>; 2]) -> bool {
 /// (row `PT15e`): a quarter of the edge in from each joined end, the start's join first.
 /// Nearer an end a station stalls the march for little gain: an eighth in cost
 /// `round-slot ... r0-9` 333G instructions against main's 0.31G, and built no case.
+///
+/// Then each joined end itself, where a run is closed form or nothing ([`run`]; row `PF901`
+/// group 14): a wall may stand over all of the link but its first stretch. The pin's exact
+/// classes (`c3_exact_by_class`) are read at the chain's end sections, wherever its middle is.
 fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
     let q = 0.25 * (tb - ta);
-    let mut out = Vec::with_capacity(2);
-    if joins[0].is_some() {
-        out.push(ta + q);
-    }
-    if joins[1].is_some() {
-        out.push(tb - q);
-    }
-    out
+    let [start, end] = joins.map(|j| j.is_some());
+    [(start, ta + q), (end, tb - q), (start, ta), (end, tb)]
+        .into_iter()
+        .filter_map(|(joined, t)| joined.then_some(t))
+        .collect()
 }
 
 /// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
@@ -953,6 +1019,8 @@ struct Tracer<'a> {
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
     unrolled: [Option<(ParamAxis, f64)>; 2],
+    /// Per support, a closed chamfer's support net's gap to its face ([`Run::swapped`]).
+    swapped: [Option<f64>; 2],
     /// At the run's start and end, where its law runs to zero at the edge's own end: the
     /// vertex there. The rails march to it and meet there.
     zeros: [Option<VertexId>; 2],
@@ -1115,6 +1183,7 @@ fn run(
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces);
     let mut unrolled = [None; 2];
+    let mut swapped = [None; 2];
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
             .face(*face_id)
@@ -1145,7 +1214,21 @@ fn run(
         }
         let side = sides.get(k).copied().unwrap_or(Side::Front);
         let mut surface = s.clone();
-        if seam_face == Some(*face_id)
+        // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
+        // the support is a net of the exact section closing smoothly, proved within the
+        // offset's bound, unrolled (research 88 `PF960`); the face keeps its exact offset
+        if let Some((net, gap)) = closed_chamfer_support(body, e, s, section, tol, budget, stop)?
+            && let Some((axis, l)) = unroll::closed_axis(&net)
+            && let Some(u) = unroll::unrolled(&net, axis, l)
+            && let Some(copy) = unroll::copy_gap(&net, axis, l)
+        {
+            surface = Surface::Nurbs(Arc::new(u));
+            if let (Some(slot), Some(g)) = (unrolled.get_mut(k), swapped.get_mut(k)) {
+                *slot = Some((axis, l));
+                // rounded up: the sum is widened by its own rounding
+                *g = Some((gap + copy) * (1.0 + f64::EPSILON));
+            }
+        } else if seam_face == Some(*face_id)
             && let Surface::Nurbs(n) = s
             && let Some((axis, l)) = unroll::closed_axis(n)
             && let Some(u) = unroll::unrolled(n, axis, l)
@@ -1192,6 +1275,7 @@ fn run(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
+        swapped,
         zeros: [None, None],
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
@@ -1258,6 +1342,10 @@ fn run(
             face: *face,
         });
     }
+    // the joined end the run starts at, where it does ([`starts`])
+    let from = [(ta, start_join), (tb, end_join)]
+        .into_iter()
+        .find_map(|(t, join)| join.filter(|_| first == Some(t)));
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
     if law.is_none() && tracer.past == [false; 2] {
         let ask = closed::Ask {
@@ -1267,6 +1355,7 @@ fn run(
             faces: reading.faces,
             lims,
             tm,
+            from,
             joins,
             beside,
             seeds,
@@ -1287,10 +1376,17 @@ fn run(
                 closes: [None, None],
                 past: [false; 2],
                 sampled: None,
-                lims,
+                lims: m.lims,
                 tol,
+                swapped: [None; 2],
             });
         }
+    }
+    // a march is not started at a join: chamfers that another way builds trace from there
+    // as far as a station that is not proved (research 88, `PF901` group 14)
+    if from.is_some() {
+        let [face, _] = reading.faces;
+        return Err(TraceError::StartsOutside { edge: e, face });
     }
     if let Some(face) = seam_face
         && unrolled.iter().all(Option::is_none)
@@ -1634,6 +1730,7 @@ fn march_run(
         sampled: tracer.sampled,
         lims,
         tol: tracer.tol,
+        swapped: tracer.swapped,
     })
 }
 
@@ -2039,6 +2136,40 @@ pub(crate) fn seam_of_edge(body: &Brep, e: EdgeId) -> Option<(FaceId, EdgeId)> {
 /// other, and so does each rail beside it (its strip to the edge lies in the face), yet
 /// closes on itself in space: it meets the cut. Topology and the surface's kind only, so a
 /// rail that would stop at the seam is refused before its march.
+/// The pin's support for a chamfer on the closed edge `e` along the offset face surface `s`
+/// (`prepare_closed_chamfer_supports`): [`Offset::closed_chamfer_support`]'s net and its
+/// certified bound, the fit capped at the body's tolerance `tol` as the pin's. `None` for any
+/// other section, edge or surface, and where the offset keeps itself as the support.
+///
+/// # Errors
+///
+/// [`TraceError::Support`] where no net is proved within the offset's bound, the budget's and
+/// the stop's.
+fn closed_chamfer_support(
+    body: &Brep,
+    e: EdgeId,
+    s: &Surface,
+    section: Section,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsSurface<3>, f64)>, TraceError> {
+    let closed = body
+        .edge(e)
+        .is_some_and(|edge| edge.start().id() == edge.end().id());
+    let Surface::Procedural(p) = s else {
+        return Ok(None);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Ok(None);
+    };
+    if section != Section::Chord || !closed {
+        return Ok(None);
+    }
+    o.closed_chamfer_support(tol, budget, stop)
+        .map_err(|cause| TraceError::Support { edge: e, cause })
+}
+
 fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
     faces.into_iter().find(|&f| {
         laps_cut(body, e, f)
@@ -3837,6 +3968,7 @@ mod tests {
             vanish: [None; 2],
             past: [false; 2],
             unrolled: [None; 2],
+            swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
             kept: None,
@@ -4428,6 +4560,7 @@ mod tests {
             .unwrap(),
             past: [false; 2],
             unrolled: [None; 2],
+            swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
             kept: None,

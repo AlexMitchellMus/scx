@@ -1789,3 +1789,107 @@ fn a_cut_at_the_rims_corners_ends_on_both_surfaces() {
     cut_on_the_crest(45.0, 20.0, [30.0, 70.0]);
     cut_on_the_crest(45.0, 20.0, [30.0, 100.0]);
 }
+
+// --- a net's pole --------------------------------------------------------------------------
+
+/// The circle a plane through the north pole of a NURBS sphere of radius 3 cuts, traced: the
+/// plane's normal leans `lean` out of the equator's plane, toward `turn` radians from the seam.
+/// On part of the net's pole side the curve runs to the pole and on the rest it does not.
+fn through_the_pole(turn: f64, lean: f64) -> Case {
+    let (sn, cs) = fmath::sin_cos(turn);
+    let (up, flat) = fmath::sin_cos(lean);
+    let n = Vec3::new(flat * cs, flat * sn, up);
+    let pole = Point3::new(0.0, 0.0, 3.0);
+    let sphere = Surface::Sphere(
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let side = Vec3::new(-sn, cs, 0.0);
+    let plane = Surface::Plane(Plane::new(Frame::new(pole, n, side).unwrap()));
+    let (c, across) = (Point3::ORIGIN + n * (3.0 * up), n.cross(side));
+    let r = 3.0 * flat;
+    Case {
+        name: "a plane through the pole",
+        pair: [
+            nurbs(&sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            (plane, rect(-7.0, -7.0, 7.0, 7.0)),
+        ],
+        surfs: [
+            Surf::Sphere {
+                centre: [0.0; 3],
+                radius: 3.0,
+            },
+            Surf::Plane {
+                point: [pole.x, pole.y, pole.z],
+                normal: [n.x, n.y, n.z],
+            },
+        ],
+        samples: (0..400)
+            .map(|i| {
+                let (s, k) = fmath::sin_cos(TAU * f64::from(i) / 400.0);
+                c + side * (r * k) + across * (r * s)
+            })
+            .collect(),
+    }
+}
+
+/// A plane through a net's pole: the whole circle is traced, and it passes through the pole.
+#[test]
+fn a_curve_through_a_nets_pole_is_traced_to_it() {
+    for turn in [0.3, 1.0, 2.5, 4.0] {
+        for lean in [0.0, 0.2, -0.7, 1.2] {
+            let case = through_the_pole(turn, lean);
+            let t = trace(&case.pair, &mut Budget::unlimited())
+                .unwrap_or_else(|e| panic!("{turn} {lean}: {e:?}"));
+            holds(&case, &t);
+        }
+    }
+}
+
+/// A hole 0.12 across against a quarter of a thin ring 1000 across (solidcore's #25120). The
+/// ring's piece is 800 long, so the field's gradient bound over it is thousands of times the
+/// bound beside the hole, and a square 0.01 from the hole could not be told from a zero of the
+/// field. Each square is judged by its own box too.
+#[test]
+fn a_small_hole_is_traced_on_a_long_thin_ring() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let (big, tube, r) = (500.0, 0.45, 0.06);
+    let ring = Surface::Torus(Torus::new(z([0.0; 3]), mm(big), mm(tube), Sense::Forward).unwrap());
+    for degrees in [0.0_f64, 0.0125] {
+        let a = degrees.to_radians();
+        let c = [500.5 * fmath::cos(a), 500.5 * fmath::sin(a)];
+        let hole =
+            Surface::Cylinder(Cylinder::new(z([c[0], c[1], 0.0]), mm(r), Sense::Forward).unwrap());
+        let t = intersect(
+            &hole,
+            &rect(0.25 * TAU * r, 0.0, 0.75 * TAU * r, 0.2375),
+            &ring,
+            &rect(0.0, -0.0015, 1.0, 0.5),
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{degrees}: {e:?}"));
+        assert!(!t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty());
+        for b in &t.branches {
+            let d = b.curve.domain();
+            for k in 0..=16 {
+                let s = d.min() + d.length() * f64::from(k) / 16.0;
+                let p = Point3::from(b.curve.point(s, Approach::Above).unwrap());
+                let off_hole = fmath::hypot(p.x - c[0], p.y - c[1]) - r;
+                let off_ring = fmath::hypot(fmath::hypot(p.x, p.y) - big, p.z) - tube;
+                assert!(
+                    off_hole.abs() <= 1e-5 && off_ring.abs() <= 1e-5,
+                    "{degrees}: {p:?}"
+                );
+            }
+        }
+    }
+}

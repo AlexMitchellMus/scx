@@ -96,6 +96,7 @@ fn made(sections: &[Vec<PatchSide>], degree: usize, scope: Scope) -> Made<LoftSh
     let m = loft_sheet(
         sections,
         degree,
+        [scx_make::loft::Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -121,6 +122,7 @@ fn refused(sections: &[Vec<PatchSide>], degree: usize) -> LoftRefusal {
     refusal(loft_sheet(
         sections,
         degree,
+        [scx_make::loft::Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     ))
 }
@@ -552,7 +554,9 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let body: Vec<_> = body.collect();
         let (mut plain, document) = (PlainCx::new(), Document::default());
         let cx = &mut plain.cx(&document);
-        let sheet = loft_sheet(&sheet, 3, cx).unwrap().body;
+        let sheet = loft_sheet(&sheet, 3, [scx_make::loft::Leave::default(); 2], cx)
+            .unwrap()
+            .body;
         let whole = loft(&body, &Loft::new(), cx).unwrap().body;
         near(area_of(&sheet), area_of(&whole) - 200.0, 1e-9);
         // Four squares step so far sideways that both bodies' walls are read as folded.
@@ -732,7 +736,7 @@ fn opened(sections: &[Section]) -> Made<LoftSheet> {
 
 #[track_caller]
 fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
-    let m = loft_open(sections, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let m = loft_open(sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
     clean(&m.body, scope);
     m
 }
@@ -740,6 +744,7 @@ fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
 fn open_refused(sections: &[Section]) -> LoftRefusal {
     refusal(loft_open(
         sections,
+        &[],
         &mut PlainCx::new().cx(&Document::default()),
     ))
 }
