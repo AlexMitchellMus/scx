@@ -18292,6 +18292,36 @@ Over the corpora (case-cost, every case once per side) the total goes from 6916.
 
 **Sampled.** None. **Solidcore bugs.** None new.
 
+## PF1007 as built (12-04): a rail through a vertex of its face crosses the same edge in every placement
+
+**The case.** 12342 with the wall leaning out over the ledge (lean -1: the wall's top moved 1 towards +x), the wall's round 1 and the ledge's 3. Solidcore builds 9291.670003146664, 10/24/16, its check clean. scx built it upright and refused it turned or mirrored (`TooLarge`, fits 2.99996, after the insert's `Finish` `EdgeEndOffVertex` on the wall's round). Found by the PF984 sweep.
+
+**Cause.** The ledge round's rail on the front face ends at the wall's foot (20, 20, -40), a vertex of the front face. There it crosses two of the face's edges at once: the ledge's top (face 2, the round's end face) and the wall's face (face 3). The closed-form run (`closed.rs`) took the first crossing by parameter. The two parameters differ by about 3e-14, well inside both windows (5.7e-9 and 2e-10), so rounding chose. Upright both fell at exactly t = 1, and the first candidate listed (the wall's edge) won: the plan read a `Leaves` onto the wall's face and the crease trim built the pair. Turned or mirrored, the ledge top's crossing came out 3e-14 sooner: the rail read as ending on its end face, no overflow, and the routed insert failed where both rounds end at the one vertex. The general trace's `Leaver::offer` (leave.rs) orders crossings by window in the same way.
+
+**Change.** `leave::through_vertex`: two crossings of one rail whose windows overlap, both at one vertex of the rail's face, are not ordered by parameter. The crossing onto a face that does not hold the run's end vertex comes first: the section reaches past the end face's corner there, which the plan takes as an overflow (the crease trim then takes each region away by the Booleans, as upright). Where both or neither hold it, the candidate listed first, by the face's own order. One rule, used by the closed form's end choice and by `offer`; `leave::near_vertex` is the one reading of a crossing's vertex for both (it replaces three copies). No tolerance or constant added.
+
+**What the pin does.** The pin has no such choice to make: `overflow_first` takes the wall's round alone first and the ledge's second on that body, capped on the end face's plane (PF984's reading). scx reaches the same body through its crease route; the rule only makes the route the same in every placement. No pin method is ported.
+
+**Moved.** The PF984 sweep (62 sizes, scx in 3 placements and both orders), rerun on the branch: 4 of 372 answers move, all this case, turned and mirrored, both orders, from refused `TooLarge` to built 10/24/16 at 9291.670003146668 and 9291.670003146663 (pin 9291.670003146664). Every other answer is unchanged in outcome, counts and volume (1e-9).
+
+**Census.** fillets, blend replay, booleans, offset replay and defeature replay blessed on the branch: no count file changes.
+
+**Cost.** Op only, user instructions per call (20 calls less 20 without the call), release, one pinned core, best of 3, main box:
+
+| Placement | Main | Branch | Pin | Branch / pin |
+|---|---|---|---|---|
+| upright | 30.10M (built) | 30.11M (built) | 130.4M | 0.23 |
+| turned | 64.66M (refused) | 27.77M (built) | 130.4M | 0.21 |
+| mirrored | 66.19M (refused) | 28.95M (built) | 130.4M | 0.22 |
+
+Upright costs 12k (0.04%) more: the tie test on each crossing pair.
+
+Corpora (`case-cost.sh`: fillets, booleans and blend replay, 980 cases, base main 4200a730): 6802.4 against 6802.5 Ginstr net, ratio 1.000, no case over threshold.
+
+**Tests.** `over_ledge.rs` `a_ledge_rail_through_the_leaning_walls_foot`: every placement, both orders, the pin's volume (1e-11) and counts, the full check and the contract. No test removed or weakened. No pin PR (the pin has no test of this size; its corpus rows `fillets/12342-*` are unchanged).
+
+**Open.** None for the row. The rule names the vertex case only; crossings that overlap away from a vertex still go by parameter, as before.
+
 ## PF993 as built (2026-12-04)
 
 **The case.** Blend replay's `post_foot_blends_stop_at_a_through_cut_corner` and `post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short#*_fit_5` end both foot rounds on BL38b's two caps (`free_cap::two_caps`). Each cap lies in the plane of the opening's wall across its floor spoke. scx kept both caps as faces of their own: 17/40/24 (chamfer 5 and both fit_5 rows) and 17/42/26 (round 2). The pin has 16/39/24 and 16/41/26. PF934 left both apart until the pin's rule for which cap it merges was known.
