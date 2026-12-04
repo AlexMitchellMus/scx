@@ -24,7 +24,8 @@
 //! the fit, owed [`Owed::FootNet`]; the pin's certified nets and its enclosed sagitta bound
 //! are not ported. The toes are proved over each segment before its stations are solved
 //! (row `FB-b`, the [`proof`] module), and every station of the segment solves its feet from
-//! the proved pieces ([`Joint::piece_foot`]).
+//! the proved pieces ([`Joint::piece_foot`]); a shaped end's zone is proved under its leg law
+//! to a quarter of the legs (PF591), its stations nearer the tip searched.
 //!
 //! The sagitta is read at 32 check stations ([`Joint::check_stations`]): each station's
 //! bound, the least of them, as the pin's `sagitta_fit` reads it. An arc is made only on
@@ -62,7 +63,7 @@ use crate::section::{Crown, Legs};
 mod proof;
 mod size;
 
-use proof::SegmentProof;
+use proof::{LegLaw, SegmentProof, Strip};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
 const NEWTON_STEPS: usize = 40;
@@ -97,6 +98,9 @@ struct Support<'a> {
     solid_front: bool,
     /// The leg on it, mm.
     leg: f64,
+    /// The exact NURBS form the feet's proof encloses it through, where it has one there
+    /// ([`proof::nurbs_form`]: a sphere or a torus).
+    form: Option<Arc<NurbsSurface<3>>>,
 }
 
 /// The joint read from the edge.
@@ -430,6 +434,7 @@ impl<'a> Joint<'a> {
                 side: u.sense().sign(),
                 solid_front,
                 leg: 0.0,
+                form: proof::nurbs_form(surface),
             });
         }
         let [mut first, mut second] = <[Support<'_>; 2]>::try_from(supports)
@@ -576,6 +581,7 @@ impl<'a> Joint<'a> {
                 side: 1.0,
                 solid_front,
                 leg: leg.mm(),
+                form: proof::nurbs_form(surface),
             });
         }
         let [first, second] = <[Support<'_>; 2]>::try_from(supports)
@@ -776,6 +782,8 @@ impl Joint<'_> {
             uv: [Point2::new(0.0, 0.0); 2],
             root_uv: [Point2::new(0.0, 0.0); 2],
         };
+        // a station the proof does not reach (a shaped end's zone near its tip) is searched
+        let proof = proof.filter(|p| p.within[0] <= t && t <= p.within[1]);
         for (i, &z) in legs.iter().enumerate() {
             let near_root = near.and_then(|n| n.root_uv.get(i).copied());
             let made = if let Some(pieces) = proof.and_then(|p| p.sides.get(i)) {
@@ -1356,7 +1364,9 @@ impl Joint<'_> {
     /// read at the legs its law gives there, a station with a leg at or below the
     /// resolution's zone skipped (its toe is at the root), and the bound at the whole legs;
     /// a station not made there is skipped, the build refuses it (the pin's
-    /// `toes_on_faces` and `sagitta_fit`).
+    /// `toes_on_faces` and `sagitta_fit`); on a joint between faces it is refused here. On a
+    /// joint between faces, then each toe's strip over the whole joint
+    /// ([`Self::strips_on_faces`]).
     fn check(
         &self,
         sagitta: f64,
@@ -1376,11 +1386,20 @@ impl Joint<'_> {
             if let Some(ramp) = law_at(&laws, t) {
                 let share = ramp.share(t);
                 let scaled = legs.map(|z| z * share);
-                if scaled.iter().all(|&z| z > zone)
-                    && let Ok(s) = self.try_station(t, scaled, near.as_ref(), None, budget, cx)?
-                {
-                    self.toes_on_faces(&s, scaled, plan, budget, cx)?;
-                    near = Some(s);
+                if scaled.iter().all(|&z| z > zone) {
+                    match self.try_station(t, scaled, near.as_ref(), None, budget, cx)? {
+                        Ok(s) => {
+                            self.toes_on_faces(&s, scaled, plan, budget, cx)?;
+                            near = Some(s);
+                        }
+                        // a joint between faces: a station with no toe is refused here, not
+                        // left to the build, its size searched at the weld's legs (the pin's
+                        // `toes_held` on two bodies)
+                        Err((i, miss)) if self.edge.is_none() => {
+                            return Err(self.refusal(t, i, legs, miss, budget, cx)?);
+                        }
+                        Err(_) => {}
+                    }
                 }
                 if bound
                     && let Ok(s) = self.try_station(t, legs, near.as_ref(), None, budget, cx)?
@@ -1397,6 +1416,7 @@ impl Joint<'_> {
             }
             near = Some(s);
         }
+        self.strips_on_faces(plan, budget, cx)?;
         if bound && sagitta > 0.0 {
             self.toe_normals_clear(legs, plan, budget, cx)?;
         }
@@ -1426,13 +1446,56 @@ impl Joint<'_> {
                 continue;
             };
             if Self::toe_off_face(sup, uv) && !self.excused(at, legs) {
-                let room = Length::from_mm(self.room(i, plan, budget, cx)?);
-                return Err(BeadError::Refused(BeadRefusal::ToeOffFace {
-                    face: sup.face,
-                    leg: Length::from_mm(leg),
-                    at,
-                    room,
-                }));
+                return Err(self.toe_off(i, leg, at, plan, budget, cx)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The refusal of a toe of support `i` at the leg `leg` off its face at `at`, naming the
+    /// largest leg on that side whose toes hold over `plan` ([`Joint::room`]).
+    fn toe_off(
+        &self,
+        i: usize,
+        leg: f64,
+        at: Point3,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<BeadError, BeadError> {
+        let face = self
+            .supports
+            .get(i)
+            .ok_or(BeadError::Defect(BeadDefect::Station))?
+            .face;
+        let room = Length::from_mm(self.room(i, plan, budget, cx)?);
+        Ok(BeadError::Refused(BeadRefusal::ToeOffFace {
+            face,
+            leg: Length::from_mm(leg),
+            at,
+            room,
+        }))
+    }
+
+    /// On a joint between faces, once the toes at the check stations hold: each support's
+    /// strip from the root to the toe proved on its face over the whole joint at the full
+    /// legs ([`Joint::strip_off_face`], the pin's `toes_on_bodies`), whatever the spans and
+    /// shaped ends (stricter than needed, never looser, as the pin's). Nothing on a joint
+    /// along an edge.
+    fn strips_on_faces(
+        &self,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        if self.edge.is_some() {
+            return Ok(());
+        }
+        for (i, sup) in self.supports.iter().enumerate() {
+            match self.strip_off_face(i, budget, cx)? {
+                Strip::Held => {}
+                Strip::Off(at) => return Err(self.toe_off(i, sup.leg, at, plan, budget, cx)?),
+                Strip::Unproved(at) => return Err(self.strip_not_proved(i, at)),
             }
         }
         Ok(())
@@ -2017,15 +2080,18 @@ impl Joint<'_> {
             None
         };
         let built = built(self.owed)?;
-        // the feet proved over each segment at the whole legs first: every station of it is
-        // solved from them; a zone's are searched
+        // the feet proved over each segment first, a shaped end's zone under its leg law
+        // (the pin's `prove_law`): every station of it is solved from them, but a zone's
+        // nearer its tip than the proof reaches, which are searched
         let mut proofs = Vec::with_capacity(segs.len());
         for seg in &mut segs {
-            if seg.piece.ramp.is_none() {
-                cx.stop.check()?;
-                seg.proof = Some(proofs.len());
-                proofs.push(self.prove_segment(seg.piece.a, seg.piece.b, budget, cx)?);
-            }
+            cx.stop.check()?;
+            let law = LegLaw {
+                legs: self.legs(),
+                ramp: seg.piece.ramp,
+            };
+            seg.proof = Some(proofs.len());
+            proofs.push(self.prove_law(law, seg.piece.a, seg.piece.b, budget, cx)?);
         }
         let proof_of = |seg: &Seg| seg.proof.and_then(|i| proofs.get(i));
         let mut points: Vec<Point3> = Vec::with_capacity(3 * cuts.len());

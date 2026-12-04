@@ -27,6 +27,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
+- [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump puts a lump nested inside it in the outside.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
@@ -155,9 +156,24 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`spline-foot-lost-on-stacked-runs`](#spline-foot-lost-on-stacked-runs): a closest point on a spline surface with stacked parallel runs may be lost.
 - [`spline-fit-short-chord`](#spline-fit-short-chord): a spline fitted to points very close together may get all its inner parameters at zero.
 - [`tee-union-volume-high`](#tee-union-volume-high): the union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.
-- [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump may put a lump nested inside it in the outside.
 
 ## Wrong solids
+
+### `part-island-under-removed-lump-placed-outside`
+
+**The part of a body that leaves out a lump puts a lump nested inside it in the outside.**
+
+- Input: four nested tetrahedra make five shells. Lump A has a cavity. Lump B sits in A's cavity and has a cavity of its own. Lump C sits in B's cavity. The part asked for is A and C, without B.
+- Truth: C lies inside A's cavity by construction, because every point of C is inside A's inner shell (the tetrahedra are scaled copies about nested points). So C's outer shell belongs in A's cavity, and the outside holds A's outer shell alone.
+- solidcore: `Brep::part(&[A, C])` in `solidcore-record` `brep/part.rs` gives four regions:
+  - the infinite region with shells `[0, 1]`, which are A's outer shell and C's outer shell;
+  - A with `[0, 2]`;
+  - C with `[1]`;
+  - A's cavity, a void, with `[2]` alone.
+  The record passes its own `validate`. The cause: the pin looks only at the void directly around a kept lump (B's cavity, which is not in the part) and otherwise falls back to the outside.
+- scx: `Brep::part` follows the containers up to the nearest kept space, so C sits in A's cavity.
+- Evidence: the pin run on that record (a scratch test in a copy of the pin, not kept), research 88 "io port slice 5 as built" and "io port slice 6 as built"; `crates/scx-boolean/tests/lumps.rs`, `a_lump_under_a_removed_one_stays_in_the_cavity_around_it`.
+- Seen: current pin.
 
 ### `drafted-cylinder-loses-radial-hole`
 
@@ -1212,10 +1228,6 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 ### `tee-union-volume-high`
 
 **The union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.** solidcore gives 308.956697417. The size is close to its own tolerances, so it may be a limit and not a fault. Evidence: `crates/scx-testkit/tests/ssi_truth.rs`; research 73. Earlier pin.
-
-### `part-island-under-removed-lump-placed-outside`
-
-**A lump whose part is taken without the lump around it may be put in the outside, even when another kept lump encloses it.** `Brep::part` in the pin's `solidcore-record` `brep/part.rs` puts a kept lump's outer shell in the infinite region whenever the void directly around it is not in the part. Example: lump A has a cavity, lump B sits in that cavity, B has a cavity of its own, and lump C sits in B's cavity. The part of A and C drops B. C is then inside A's cavity, but the pin's record puts C's outer shell in the infinite region. scx's `Brep::part` follows the containers up to the nearest kept space, which here is A's cavity. Needed: a run of the pin on such a body, checked with a point test. Evidence: research 88, "io port slice 5 as built", by reading. Current pin.
 
 ## Fixed in solidcore
 

@@ -78,7 +78,7 @@ booleans/3485-boss-joined-on-rod-top-keeps-side-whole#6 built truth+pin pin=buil
 booleans/3497-collinear-cylinders-partial-height-intersection#6 built truth+pin pin=built
 booleans/3497-pin-overlapping-bore-by-20-microns#6 built truth+pin pin=built
 booleans/3526-intersect-keeps-every-lump#6 built truth+pin pin=built
-booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6 unsupported ssi_pair pin=built
+booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/3633-sphere-intersect-pyramid-apex-at-centre#6 built truth+pin pin=built
 booleans/3652-mirror-of-a-mirror-feature#6 built truth+pin pin=built
 booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 built truth+pin pin=built

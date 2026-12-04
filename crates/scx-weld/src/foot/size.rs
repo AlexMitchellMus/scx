@@ -18,7 +18,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::proof::{Toe, point_over};
+use super::proof::{LegLaw, Strip, Toe, point_over, strip_margin};
 use super::{CLOSED_SEGMENTS, Joint, Miss, Plan, law_at};
 use crate::error::BeadError;
 
@@ -135,10 +135,11 @@ impl<'a> Joint<'a> {
         let proved = |leg: f64, budget: &mut Budget| -> Result<bool, BeadError> {
             let trial = self.with_leg(i, leg);
             for &[a, b] in &segments {
-                let Ok(work) = trial.side_pieces(i, a, b, budget, cx)? else {
+                let law = LegLaw::whole(trial.legs());
+                let Ok(work) = trial.side_pieces(i, law, a, b, budget, cx)? else {
                     return Ok(false);
                 };
-                if trial.prove_work(i, work, budget, cx)?.is_err() {
+                if trial.prove_work(i, law, work, budget, cx)?.is_err() {
                     return Ok(false);
                 }
             }
@@ -171,9 +172,15 @@ impl<'a> Joint<'a> {
     /// fit). Of the leg found, not the leg asked: a face far shorter than the leg asked
     /// still gets its fit.
     ///
+    /// On a joint between faces each leg's strip is proved too, over the whole joint
+    /// ([`Joint::strip_off_face`], the pin's `toes_on_bodies`): a leg whose strip's proof does
+    /// not finish is not taken as holding, and the halving goes on below it, stopping once
+    /// the bracket is within the strip's margin ([`strip_margin`]).
+    ///
     /// # Errors
     ///
-    /// Budget and stop.
+    /// Budget and stop; [`BeadUnsupported::StripNotProved`](crate::BeadUnsupported) where
+    /// no leg is proved to hold and one was left unproved.
     pub(super) fn room(
         &self,
         i: usize,
@@ -187,7 +194,9 @@ impl<'a> Joint<'a> {
         let z = sup.leg;
         let zone = cx.doc.resolution().zone().mm();
         let ts = self.check_stations(&plan.within);
-        let holds = |leg: f64, budget: &mut Budget| -> Result<bool, BeadError> {
+        // whether the toes hold at `leg`; `Err(at)` where the strip's proof did not finish at
+        // it (at `at`)
+        let holds = |leg: f64, budget: &mut Budget| -> Result<Result<bool, Point3>, BeadError> {
             let tried = self.with_leg(i, leg);
             let laws = tried.toe_laws(plan, budget, cx)?;
             let mut near: Option<Toe> = None;
@@ -198,26 +207,47 @@ impl<'a> Joint<'a> {
                     continue;
                 }
                 let Ok(toe) = tried.side_toe(i, t, leg * share, near.as_ref(), budget, cx)? else {
-                    return Ok(false);
+                    return Ok(Ok(false));
                 };
                 if Self::toe_off_face(sup, toe.uv) && !tried.excused(toe.foot, tried.legs()) {
-                    return Ok(false);
+                    return Ok(Ok(false));
                 }
                 near = Some(toe);
             }
-            Ok(true)
+            if self.edge.is_some() {
+                return Ok(Ok(true));
+            }
+            Ok(match tried.strip_off_face(i, budget, cx)? {
+                Strip::Held => Ok(true),
+                Strip::Off(_) => Ok(false),
+                Strip::Unproved(at) => Err(at),
+            })
         };
         let (mut lo, mut hi) = (0.0_f64, z);
+        // where the strip's proof did not finish at a leg tried, that leg is not shown to
+        // hold and the halving goes on below it; it stops once the bracket is within the
+        // strip's margin, as each such leg spends the whole proof
+        let mut unproved: Option<Point3> = None;
         for _ in 0..FIT_STEPS {
             if hi - lo <= LEG_FIT_BRACKET * (1.0 + hi) {
                 break;
             }
-            let mid = 0.5 * (lo + hi);
-            if holds(mid, budget)? {
-                lo = mid;
-            } else {
-                hi = mid;
+            if unproved.is_some() && hi - lo <= strip_margin(hi) {
+                break;
             }
+            let mid = 0.5 * (lo + hi);
+            match holds(mid, budget)? {
+                Ok(true) => lo = mid,
+                Ok(false) => hi = mid,
+                Err(at) => {
+                    unproved = Some(at);
+                    hi = mid;
+                }
+            }
+        }
+        // no leg proved to hold, and one left unproved: the strip is refused as not proved
+        if let Some(at) = unproved.filter(|_| lo <= 0.0) {
+            return Err(self.strip_not_proved(i, at));
         }
         let slack = sup
             .body

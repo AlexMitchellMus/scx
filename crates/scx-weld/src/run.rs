@@ -209,6 +209,18 @@ impl Ramp {
             .collect()
     }
 
+    /// The edge's parameter at which the share is `q` (taken in `[0, 1]`): the inverse of
+    /// [`Self::share`] (the pin's `FootRamp::at_share`).
+    pub fn at_share(&self, q: f64) -> f64 {
+        let q = q.clamp(0.0, 1.0);
+        let x = match self.shape {
+            BeadEnd::Square => 0.0,
+            BeadEnd::Taper => q,
+            BeadEnd::Round => 1.0 - (1.0 - q * q).max(0.0).sqrt(),
+        };
+        self.tip + (self.full - self.tip) * x
+    }
+
     /// The zone, low end first.
     pub fn piece(&self) -> [f64; 2] {
         [self.full.min(self.tip), self.full.max(self.tip)]
