@@ -241,14 +241,7 @@ fn edge_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
 
 /// Least distance from the 2D origin to the segment `a..b`.
 fn origin_to_segment_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if len2 > 0.0 {
-        (-(a[0] * ab[0] + a[1] * ab[1]) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    fmath::hypot(a[0] + t * ab[0], a[1] + t * ab[1])
+    super::planar::segment_distance_2d([0.0, 0.0], a, b)
 }
 
 /// Whether every face of `body` is proved inside the closed cylinder `r <= R + tol`.
