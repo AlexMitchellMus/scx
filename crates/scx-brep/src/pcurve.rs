@@ -1385,6 +1385,12 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
 /// The record of a given pcurve of a curve edge: its own, or where it has none and the curve
 /// stands off it by more than rounding, its gap ([`standing_off`]). An edge recorded on one
 /// of its faces only leaks more volume than one recorded on neither.
+///
+/// A given pcurve is the face's own trim, read as the file has it. The pin keeps it unmeasured
+/// and holds the edge to its tube: every point of the curve within the edge's tolerance plus
+/// the face's (its validity doc section 5.2, Edge test 13). So its reach here is the edge's
+/// `re` plus the face's, the zone: a trim whose image stands off the curve past the edge's own
+/// reach but inside that tube is taken, with its certified gap as its bound.
 fn given_bound(
     g: &Given,
     surface: &Surface,
@@ -1396,10 +1402,11 @@ fn given_bound(
     if g.bound.is_some() {
         return Ok(g.bound.clone());
     }
+    let tube = re + zone;
     match standing_of(&g.pcurve, curve, surface, interval) {
-        Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, re),
+        Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, tube),
         Standing::Near => {
-            standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, re).map(certified)
+            standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, tube).map(certified)
         }
     }
 }

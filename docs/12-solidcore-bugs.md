@@ -148,6 +148,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`unbounded-cylinder-height-precision`](#unbounded-cylinder-height-precision): heights on an unbounded cylinder or cone.
 - [`polygon-cell-pitch`](#polygon-cell-pitch): the pitch of a grid of odd-sided polygon cells.
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
+- [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
 
 **Suspected**
 
@@ -481,7 +482,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth, three squares: the walls dip to z = −0.0304, below the first square's plane, and come back up through that square. Every slice of the body is one or two squares, whose corners are polynomials. In all 39 slices taken between z = −0.030 and 0 the two outlines cross. scx's full check of the same body proves three walls through the end face, at least 0.374, 0.374 and 2.396 deep.
 - Truth, four squares: scx's full check of the same body proves three walls through the first end face, at least 0.924, 0.924 and 3.827 deep, and two opposite walls through each other, at least 1.478 deep; four pairs of walls next to each other it leaves undecided. The slices agree, as samples: outlines cross in 39 of 39 below the first plane (down to z = −0.4605) and in 31 of 39 above the last (up to z = 13.884, the last square being at 11).
 - Cause: `SectionPlanes::reach` keeps the chord-length skin when the skin at the planes' heights has control points farther out sideways, whether or not the first crosses itself.
-- scx: makes both at the planes' heights, where every slice is one square: 635.4167 and 848.1536. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_take_the_heights`. Current pin.
+- scx: refuses both (`LoftRefusal::BackThroughEnd`). At the planes' heights every slice is one square (635.4167 and 848.1536), but that skin swings past the sections' box, which the pin's #24030 says no loft may do. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_are_refused`. Current pin. The same proof refuses the #15863 ovals at 4 off centre, which the pin builds through their first end face.
 
 **Lofts whose sections go back down** (row PF964) cross their own ends the same way, and two come out inside out.
 
@@ -1222,6 +1223,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `edge-tolerance-depends-on-routine`
 
 **An edge's tolerance depends on which routine made its trim.** The same edge gets 3.8597e-5 or 4.1805e-5. Both cover the gap. Evidence: [issues-as-filed/g-trim-raise-depends-on-caller.md](research/issues-as-filed/g-trim-raise-depends-on-caller.md). Earlier pin.
+
+### `cliff-overflow-round-into-wall-refused`
+
+**A convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.** The stepped bar of WR-631 is the profile (0,0) (10,0) (10,5) (7,5) (7,10) (0,10) swept 20. Its convex edge at (10, 5) rounded by 4 runs past the 3 wide step, and its rail there would run on under the wall at x = 7. solidcore refuses it (`RoundIntoMaterial`). Its cliff overflow builds the same kind of round where the rail stays clear (radius 6 at (10, 0), radius 2 here): the body less the corner region outside the ball's circle, clipped to the faces. scx applies that rule here too and builds the body less the region `{0 <= u <= 3, 0 <= v <= 4}` outside the circle, trimmed at the wall: volume `1700 - 20 * 3.3915630998811643 = 1632.1687380023768`, the closed form of the pin's own `removed_area`. The concave round of 8 at the step's foot (7, 5) is refused by both: the ball rolled on the step's rim has its foot above the wall's top (scx `RollWhy::OffFace`). Evidence: `crates/scx-blend/tests/rails_off_faces.rs` (`the_stepped_bar_overflows_as_the_pin_builds`, `a_concave_round_past_both_rims_is_refused`); research 88, "blend-solver port slice 1 as built" and "slice 2". Current pin.
 
 ## Suspected
 

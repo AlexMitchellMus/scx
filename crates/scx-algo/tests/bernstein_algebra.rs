@@ -197,3 +197,96 @@ fn nonneg_proves_refutes_and_stops_at_its_depth() {
     assert_eq!(interior.nonneg(0.0, 0), Nonneg::Undecided);
     assert_eq!(interior.nonneg(0.0, 3), Nonneg::Proved);
 }
+
+// The pole forms (PF971, the pin's `offset/construction/bernstein.rs` transpose, flip,
+// `1 - v` and its quotient), judged against the values they must take.
+
+const GRID: [f64; 4] = [0.0, 0.25, 0.6, 1.0];
+
+#[test]
+fn transpose_and_flip_are_the_swapped_and_reversed_parameter() {
+    let mut g = Lcg(7);
+    let p = g.poly(3, 2);
+    let (t, f) = (p.transpose_uv(), p.flip_v());
+    assert_eq!(t.degrees(), (2, 3));
+    assert_eq!(f.degrees(), (3, 2));
+    for &u in &GRID {
+        for &v in &GRID {
+            assert!((t.eval(v, u) - p.eval(u, v)).abs() < 1e-14);
+            assert!((f.eval(u, 1.0 - v) - p.eval(u, v)).abs() < 1e-14);
+        }
+    }
+    same_bits(&f.flip_v(), &p);
+    same_bits(&t.transpose_uv(), &p);
+}
+
+#[test]
+fn one_minus_v_is_one_minus_v() {
+    let p = Bernstein2::one_minus_v();
+    for &u in &GRID {
+        for &v in &GRID {
+            assert!((p.eval(u, v) - (1.0 - v)).abs() < 1e-15);
+        }
+    }
+}
+
+#[test]
+fn div_v1_undoes_the_product_with_one_minus_v() {
+    let mut g = Lcg(11);
+    let q = g.poly(2, 3);
+    let p = q.mul(&Bernstein2::one_minus_v()).unwrap();
+    let back = p.div_v1().unwrap();
+    assert_eq!(back.degrees(), q.degrees());
+    for &u in &GRID {
+        for &v in &GRID {
+            assert!((back.eval(u, v) - q.eval(u, v)).abs() < 1e-13);
+        }
+    }
+}
+
+#[test]
+fn div_v1_refuses_what_does_not_vanish_on_v_one() {
+    assert!(Bernstein2::constant(1.0).div_v1().is_none());
+    assert!(
+        Bernstein2::new(0, 1, vec![0.0, 1.0])
+            .unwrap()
+            .div_v1()
+            .is_none()
+    );
+    assert!(
+        Bernstein2::new(0, 1, vec![2.0, 0.0])
+            .unwrap()
+            .div_v1()
+            .is_some()
+    );
+}
+
+/// Whether a difference of two points is zero to rounding.
+fn near(d: scx_num::vector3d::Vec3) -> bool {
+    d.dot(d) < 1e-24
+}
+
+#[test]
+fn bounded_and_vector_forms_carry_the_same_maps() {
+    use scx_algo::bernstein::{Bounded, Poly3};
+    let mut g = Lcg(3);
+    let q = Poly3::new(g.poly(1, 2), g.poly(1, 2), g.poly(1, 2));
+    let one_minus_v = Bernstein2::one_minus_v();
+    let p = q.map(|c| c.mul(&one_minus_v).unwrap());
+    let back = p.div_v1().unwrap();
+    assert!(near(back.eval(0.3, 0.7) - q.eval(0.3, 0.7)));
+    assert!(near(p.flip_v().eval(0.3, 0.2) - p.eval(0.3, 0.8)));
+    assert!(near(p.transpose_uv().eval(0.8, 0.3) - p.eval(0.3, 0.8)));
+    let sum = p.add(&q).unwrap().eval(0.5, 0.5);
+    assert!(near(sum - (p.eval(0.5, 0.5) + q.eval(0.5, 0.5))));
+    assert!(near(p.scale(-2.0).eval(0.5, 0.5) - p.eval(0.5, 0.5) * -2.0));
+    // a bounded polynomial: the same coefficients, the error only grows by the quotient
+    let b = Bounded {
+        f: q.x.mul(&one_minus_v).unwrap(),
+        err: 1e-16,
+    };
+    let d = b.div_v1().unwrap();
+    assert!(d.err >= b.err && d.err < 1e-13);
+    assert_eq!(b.flip_v().err, b.err);
+    assert_eq!(b.transpose_uv().err, b.err);
+}

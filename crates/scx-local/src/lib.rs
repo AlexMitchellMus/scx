@@ -5,7 +5,8 @@
 //!
 //! Built so far:
 //!
-//! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
+//! - [`remove_faces`] (LO2): faces taken away with the gap left open, the regions they parted
+//!   merged.
 //! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
 //!   around them with its topology kept.
 //! - [`move_faces`] (LO4): analytic faces moved by a rigid motion or offset along their
@@ -80,7 +81,7 @@ pub use project_trim::{
     project_and_trim,
 };
 pub use reach::SupportReach;
-pub use remove::{NoItems, Removal, remove_faces};
+pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
     ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
     touching_loops_hold,
