@@ -452,15 +452,29 @@ Instructions of the operation alone, main 77e55c3ac against branch `pf936` merge
 |---|---|---|---|---|---|
 | a bar's rim shorter than its run-on (4.35 long), chamfer of 1 | 47.0M | 70.7M | +50% | 358M, refused | 0.19 |
 | the same, round of 1 | 47.1M | 70.9M | +51% | 1474M, refused | 0.05 |
-| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42` | 48.1M | 144.8M | +201% | 3109M, built | 0.05 |
 
 **Where the time goes.** The plan used to refuse these at the vertex. It is now complete, and the blend goes on to
-its ends: the bar's is refused where its end is cut (`RunOut`), and the upright's at the cap after its ribs (`Cap`). No profile was
-taken of them.
+its ends, where the bar's is refused as its end is cut (`RunOut`). No profile was taken.
 
 **Ideas left.** Compare the estimated run-on with the limit before tracing. Not tried.
 
-**Follow-up:** PF947 for the upright, which solidcore builds. The measurements are in research 88, "PF936 as built".
+**Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
+this table, and is built since PF947.
+
+### A round that ends a few microns past a crease (PF947, 2026-12-04)
+
+Instructions of the operation alone, main 46eaee8ed against branch `pf947` merged with it.
+
+| Case | Before | Now | Change | solidcore | Ratio |
+|---|---|---|---|---|---|
+| the upright round of `bend_ends.rs` at r = 0.41743 | 166.6M | 170.8M | +2.5% | 1659M, built | 0.10 |
+
+**Where the time goes.** By the code, the crease's contact with the round is asked again at 1e-9, and the stretch between
+is certified, before the rib is refused as too short. No profile was taken.
+
+**Ideas left.** Refuse a rib too short to make before its end is looked for again. Not tried.
+
+**Follow-up:** none filed. The measurements are in research 88, "PF947 as built".
 
 ### Rails that end at a spine's knots (PF791, 2026-12-04)
 
@@ -634,6 +648,33 @@ overhang a knot line. The points searched over the corpora fell from 1,992,195 t
 
 **Follow-up:** PF804. The measurements, and the built cases that cost more, are in research 88, "PF800 as built".
 
+### A cap or dome on a net with a pole, shelled (PF773, 2026-12-04)
+
+A ball's octant with its round face as a NURBS patch, open at its three flats, and a cylinder with a half ball on it,
+the half ball in two NURBS halves that meet at its pole, open at the bottom (solidcore's #24407). Both were refused
+before. Instructions of the one shell call, user mode, one core. To measure again:
+`a_nurbs_cap_with_a_pole_offsets_and_shells` and `a_cylinder_with_a_nurbs_dome_shells_inward` and `_outward` in
+`scx-offset`'s tests, less the same tests without the shell. solidcore's dome is one face.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| the octant, 1 inward | 11.81G | 28.68G | 2.4 |
+| the octant, 1 outward | 29.43G | 27.20G | 0.9 |
+| the dome, 1 inward | 10.49G | 429.9G | 41 |
+| the dome, 1 outward | 11.67G | 447.1G | 38 |
+
+**Where the time goes.** In the octant 60% is the fit of the offset meridian and 25% the Boolean's survey of two
+nets. In the dome 87% is the last check for faces that cross: four pairs of the new halves, which touch along their
+shared edge and at the pole, are searched until the search gives up, and are left undecided.
+
+**What was tried.** Leaving such a pair out of the search by the edge and the pole it shares. It was not done: the
+pair could still cross somewhere else, and only the search would find it.
+
+**Ideas left.** Divide the pole out of the search for two nets, as is now done for a net and a closed form. Both
+halves are revolutions about one axis, so their meridians, which are curves in one half plane, decide the whole pair.
+
+**Follow-up:** PF773. The measurements are in research 88, "PF773 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -674,6 +715,8 @@ loft. The case below is the sheet from a square to its diamond. Times are of the
   subdivides along that edge, where the two touch everywhere.
 - Ideas left: take the shared edge out first, by proving that the walls part from it at an angle and searching only
   what is left.
+- The solid lofts of research 88, "PF123 slice 2 as built", are the same: two rounded rectangles of other radii had not
+  finished `Scope::Full` after 60 s.
 - The tests of such sheets use `Scope::Import` (`BENT` in `scx-make/tests/loft_sheet.rs`) until then.
 
 Found on 2026-12-04 (PF694, first part). **Two refused calls that now go further before they are refused.** Whole case,

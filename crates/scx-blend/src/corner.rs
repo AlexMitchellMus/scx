@@ -480,7 +480,7 @@ pub fn classify(
             let free = || match blended {
                 [e] => {
                     ball_round(plan, asks, *e)
-                        && crate::free_cap::free_cap(body, plan, v, *e).is_some()
+                        && matches!(crate::free_cap::free_cap(body, plan, v, *e), Ok(Some(_)))
                 }
                 _ => false,
             };
@@ -1401,7 +1401,12 @@ pub(crate) fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> 
 /// the face's other edge at `v` where the face's angle there is below a half turn, away from
 /// it where the angle is reflex ([`reflex_at`]; the pin's `chamfer_planes_at`, #23136), the
 /// face then lying on the far side of the edge's line from the other edge.
-fn into_face(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<Vec3, SetbackError> {
+pub(crate) fn into_face(
+    body: &Brep,
+    face: FaceId,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<Vec3, SetbackError> {
     let (a, _) = away(body, e, v)?;
     let (b, _) = away(body, beside(body, face, e, v)?, v)?;
     let w = (b - a * b.dot(a))
@@ -1812,6 +1817,8 @@ const SQUARE: f64 = 1e-9;
 pub(crate) struct Spoke {
     pub(crate) face: FaceId,
     pub(crate) foot: Point3,
+    /// The spine parameter of the foot.
+    pub(crate) t: f64,
     pub(crate) next: EdgeId,
     pub(crate) kind: SpokeKind,
 }
@@ -1865,8 +1872,12 @@ pub(crate) struct Cap {
     pub(crate) point: Point3,
     /// The spokes, in the run's support order.
     pub(crate) spokes: [Spoke; 2],
-    /// The plane through the vertex square to the edge, its normal out of the solid.
+    /// The plane through the vertex square to the edge, or that of the end face `on`, its
+    /// normal out of the solid.
     pub(crate) plane: Surface,
+    /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
+    /// edge.
+    pub(crate) on: Option<FaceId>,
     /// Its sides: support 0's, turned where support 0's front is the solid's.
     pub(crate) sides: [ShellId; 2],
 }
@@ -1877,7 +1888,7 @@ pub(crate) struct Cap {
 /// it: a held cap, research 80 `BL10` Open), or runs through the foot but is no line or ends
 /// short of it.
 pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
-    cap_by(body, plan, v, e, Next::One)
+    cap_by(body, plan, v, e, Next::One, None)
 }
 
 /// The largest sine between a cap's normal and a flush face's ([`runout_cap`]), or the axis
@@ -1931,7 +1942,10 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
 /// (WR-600). Where one does and the other does not (a cliff), the round is closed on the
 /// extended surface of the end face at the cliff's edge, whatever lies at the smooth one: a
 /// flat top that runs on into a round past the end of the edge is not cut. With two cliffs
-/// the end is the faces' cut.
+/// the pin closes the round on one of the two end faces, which one by the order of the
+/// vertex's edges; here that end is the cut of both faces, or the plane of the squarer one
+/// where neither side edge leaves the vertex in the other's end face
+/// ([`crate::free_cap::end_plane`], row `PF922`).
 pub(crate) fn caps_on_cliff_face(
     body: &Brep,
     plan: &Plan,
@@ -2004,8 +2018,66 @@ fn in_loop(body: &Brep, face: FaceId, v: VertexId, e: EdgeId) -> Option<EdgeId> 
     (id != e).then_some(id)
 }
 
-/// [`cap`], the spokes' next edges found as `next` says.
-pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Next) -> Option<Cap> {
+/// A plane end face the cap of a round is put on, in place of the plane square to its edge
+/// (row `PF922`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EndPlane {
+    pub(crate) face: FaceId,
+    /// Its unit normal, on the side the edge runs out through the vertex.
+    pub(crate) out: Vec3,
+}
+
+/// The spine parameter where `rail` crosses the plane through `at` with normal `m`, from the
+/// vertex's `t0`, the spine straight and run at `d` ([`straight_rate`]): the parameter moved by the point's distance
+/// from the plane along the spine until it comes no nearer (one move for a rail parallel to
+/// the spine). `None` where it does not come within `tol` of the plane.
+fn station_on(
+    rail: impl Fn(f64) -> Point3,
+    (at, m): (Point3, Vec3),
+    t0: f64,
+    d: Vec3,
+    tol: f64,
+) -> Option<f64> {
+    let rate = d.dot(m);
+    let off = |t: f64| (rail(t) - at).dot(m);
+    let (mut t, mut left) = (t0, off(t0));
+    for _ in 0..STATION_STEPS {
+        let next = t - left / rate;
+        let now = off(next);
+        if !(now.abs() < left.abs()) {
+            break;
+        }
+        (t, left) = (next, now);
+    }
+    (left.abs() <= tol).then_some(t)
+}
+
+/// How far a straight edge runs per unit of its parameter: a line's direction, or the chord
+/// of a NURBS curve proved within `tol` of a line ([`crate::flat::line_of`]) over the length
+/// of its interval. `None` for any other curve.
+pub(crate) fn straight_rate(curve: &Curve, interval: Extent1d, tol: f64) -> Option<Vec3> {
+    if let Curve::Line(l) = curve {
+        return Some(l.direction());
+    }
+    crate::flat::line_of(curve, interval, tol)?;
+    let chord = curve.point(interval.max()) - curve.point(interval.min());
+    Some(chord * (1.0 / interval.length()))
+}
+
+/// The most moves [`station_on`] makes.
+const STATION_STEPS: usize = 32;
+
+/// [`cap`], the spokes' next edges found as `next` says, on the plane square to the edge, or
+/// on the plane of the end face `on`: each foot is then where its rail crosses that plane,
+/// and a spoke leans away by the plane's normal.
+pub(crate) fn cap_by(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    next: Next,
+    on: Option<EndPlane>,
+) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     let next_rule = next;
     let run = planned_of(plan, e)?
@@ -2026,6 +2098,10 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
     // the edge's direction out through the vertex
     let out = Vec3::from(curve.tangent_dir(t, side)?) * sign;
     let point = body.vertex(v)?.point();
+    let along = match &on {
+        None => None,
+        Some(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
+    };
     let others: Vec<EdgeId> = body
         .vertex(v)?
         .edges()
@@ -2034,7 +2110,12 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
         .collect();
     let mut spokes = Vec::with_capacity(2);
     for (s, face) in run.blend().supports().iter().zip(run.faces()) {
-        let foot = s.surface().point(s.rail().point(t));
+        let rail = |t: f64| s.surface().point(s.rail().point(t));
+        let t = match along {
+            None => t,
+            Some((m, d)) => station_on(rail, (point, m), t, d, tol)?,
+        };
+        let foot = rail(t);
         let w = foot - point;
         let d = w.length();
         let on: Vec<EdgeId> = match next {
@@ -2065,12 +2146,13 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
             (ni.max(), Approach::Below, -1.0)
         };
         let tau = Vec3::from(nc.tangent_dir(nt, nside)?) * nsign;
-        let lean = tau.dot(out);
+        let lean = tau.dot(along.map_or(out, |(m, _)| m));
         // along the spoke: the edge's line holds the foot, and reaches past it (split), ends
         // on it (whole) or short of it (row BL38c: the last two beside a loop's neighbour
         // only, so BL10's and BL14i's caps keep their one rule)
-        let on_line =
-            matches!(nc, Curve::Line(_)) && tau.dot(w) > 0.0 && (tau.cross(w)).length() <= tol;
+        let line = matches!(nc, Curve::Line(_))
+            || (along.is_some() && crate::flat::line_of(nc, *ni, tol).is_some());
+        let on_line = line && tau.dot(w) > 0.0 && (tau.cross(w)).length() <= tol;
         let len = (g.start().point() - g.end().point()).length();
         let kind = if on_line && len > d + tol {
             SpokeKind::Split
@@ -2086,6 +2168,7 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
         spokes.push(Spoke {
             face,
             foot,
+            t,
             next: *next,
             kind,
         });
@@ -2093,6 +2176,7 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
     let spokes: [Spoke; 2] = spokes.try_into().ok()?;
     // the solid lies beyond the cap where the round cuts material away (convex), before it
     // where the round fills (concave)
+    let out = along.map_or(out, |(m, _)| m);
     let normal = match bend_of(plan, e) {
         Some(Bend::Concave) => out,
         _ => -out,
@@ -2111,6 +2195,7 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
         point,
         spokes,
         plane: Surface::Plane(Plane::new(frame)),
+        on: on.map(|p| p.face),
         sides,
     })
 }

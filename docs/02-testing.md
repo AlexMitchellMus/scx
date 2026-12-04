@@ -444,6 +444,11 @@ leaves its files marked for the next. A missing or unreadable index, another too
 failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
 `include_str!` file, build script input, deleted test file, other toolchain, damaged index).
 
+The `bench-compile` job on main (the bench crate and the recorder, which link the pinned solidcore) keeps its
+`target/` the same way, on a disk of its own: its key holds the toolchain, `.github/scripts/pin.sh` (which names
+the pinned mirror commit) and the two crates' `[profile]` tables, and the pin's files carry the fixed time `pin.sh`
+sets, so the pin is compiled once.
+
 To force a clean run, set the repository variable `WARM_SALT` to a new value: it is part of the key,
 so the next run on any branch finds no disk (and main commits a new one).
 

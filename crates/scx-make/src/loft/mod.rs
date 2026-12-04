@@ -2,9 +2,13 @@
 //! Lofts through planar sections (research 75 §4): the pairing of their vertices ([`pair`],
 //! task MK9), the loft itself ([`loft`]) and the loft held to rails by stations certified on
 //! every span ([`loft_guided`], task MK10), with its rails' maps ([`loft_rails`] for one rail
-//! or more, [`sweep_two_rails`] for a profile along two; task `MK10b`).
+//! or more, [`sweep_two_rails`] for a profile along two; task `MK10b`). Segments that are one drawn
+//! curve make one wall ([`Section::with_joins`], [`section_runs`]; task `PF123`), and connectors
+//! say which points of the sections the walls join ([`Loft::with_connectors`],
+//! [`loft_connectors`]).
 
 mod build;
+mod connect;
 mod error;
 mod flat;
 mod free;
@@ -14,15 +18,18 @@ mod hull;
 mod nurbs;
 mod pair;
 mod rails;
+mod runs;
 mod section;
 mod sheet;
 mod slab;
 mod space;
 mod spiral;
+mod tangent;
 mod two_rails;
 mod warp;
 
 pub use build::{Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, loft, loft_to_point};
+pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use error::{End, LoftDefect, LoftError, LoftRefusal};
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
@@ -31,8 +38,11 @@ pub use pair::{
     pair,
 };
 pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
+pub use runs::{RunSection, SectionRun, joined_pieces, section_runs, unify_columns};
 pub use section::Section;
-pub use sheet::{LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_open, loft_sheet};
+pub use sheet::{
+    LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_open, loft_sheet, open_connectors,
+};
 pub use space::{CurveSection, loft_rails_space};
 pub use spiral::{Spiral, loft_spirals};
 pub use two_rails::{RailSheet, sweep_two_rails};
