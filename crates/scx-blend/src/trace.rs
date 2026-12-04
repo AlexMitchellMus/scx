@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1705,6 +1705,29 @@ fn run<R: Reach>(
     // WR-609: the trace reaches twice the feet's distance plus the radius past an open end
     let reach = 2.0 * d_hi + r_hi;
 
+    // a side that rolls over (row `PF80`, [`crate::tangent_roll`]): its support is the face
+    // beyond the smooth far edge of the face it rolls off, whose surface the seed is read on;
+    // the ball stays in the material, so its side flips where the two faces' surfaces face
+    // the material oppositely
+    let mut reading = reading;
+    let mut sides = sides;
+    let mut rolled = [false; 2];
+    let solid_front = |f: FaceId| {
+        body.face(f)
+            .map(|x| x.shell(FaceSide::Front).region().is_solid())
+    };
+    for ((face, slot), side) in reading.faces.iter_mut().zip(&mut rolled).zip(&mut sides) {
+        if let Some(onto) = rims.onto(e, *face) {
+            if solid_front(*face) != solid_front(onto) {
+                *side = match side {
+                    Side::Front => Side::Back,
+                    Side::Back => Side::Front,
+                };
+            }
+            *face = onto;
+            *slot = true;
+        }
+    }
     let mut seeds = [Point2::ORIGIN; 2];
     let mut nears = [reading.p; 2];
     let mut supports = Vec::with_capacity(2);
@@ -1713,6 +1736,7 @@ fn run<R: Reach>(
     let seam_face = seam_crossed(body, e, reading.faces);
     let mut unrolled = [None; 2];
     let mut swapped = [None; 2];
+    let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
             .face(*face_id)
@@ -1729,8 +1753,9 @@ fn run<R: Reach>(
             None => reading.p + w * d,
         };
         budget.charge(1)?;
+        let hint = (!rolled.get(k).copied().unwrap_or(false)).then_some(uv);
         let seed = s
-            .invert(near, Some(uv), None, budget, stop)
+            .invert(near, hint, None, budget, stop)
             .map_err(|_| TraceError::NoFoot {
                 edge: e,
                 face: *face_id,
@@ -1743,6 +1768,14 @@ fn run<R: Reach>(
         }
         let side = sides.get(k).copied().unwrap_or(Side::Front);
         let mut surface = s.clone();
+        // a rolled side's face beyond is often an earlier round, whose points are exactly its
+        // net at the same `uv`: the station's proof and the leaves read the net
+        if rolled.get(k).copied().unwrap_or(false)
+            && let Some((net, _)) = crate::geom::exact_net(s)
+        {
+            surface = net;
+            on_round = true;
+        }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
         // the support is a net of the exact section closing smoothly, proved within the
         // offset's bound, unrolled (research 88 `PF960`); the face keeps its exact offset
@@ -1768,6 +1801,11 @@ fn run<R: Reach>(
             }
         }
         supports.push(Support::new(Arc::new(surface), side, placeholder(seed)?));
+    }
+    for ((uv, seed), r) in reading.uv.iter_mut().zip(seeds).zip(rolled) {
+        if r {
+            *uv = seed;
+        }
     }
     let [s0, s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
@@ -1808,9 +1846,15 @@ fn run<R: Reach>(
         zeros: [None, None],
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
-        sampled: (unrolled.iter().any(Option::is_some)
-            || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
-        .then_some(Owed::TraceAtSeam),
+        // a rail on an earlier round's net crosses a knot line at each of its stations: the
+        // round is the pin's sampled one (row `PF80`)
+        sampled: if on_round {
+            Some(Owed::TraceOnRound)
+        } else {
+            (unrolled.iter().any(Option::is_some)
+                || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
+            .then_some(Owed::TraceAtSeam)
+        },
         kept: kept.map(|k| k.contains(&e)),
     };
 

@@ -26,10 +26,10 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Finding, Scope, check};
+use scx_check::{Scope, check};
 use scx_curve::Curve;
-use scx_make::PatchSide;
-use scx_make::loft::{Loft, LoftEnd, Section, loft, loft_sheet};
+use scx_make::loft::{Loft, LoftEnd, LoftError, LoftRefusal, Section, loft, loft_sheet};
+use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -40,7 +40,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::Segment;
-use scx_surface::{Flaw, Surface};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::block;
 
 /// (height, half-length, half-width, shift along x) of each section, as a carved top's.
@@ -602,12 +602,13 @@ fn the_corner_before_the_first_one_counts_twice() {
     }
 }
 
-/// Each pair of squares would cross its own ends at the chord lengths (the pin's loft does,
-/// `bug:loft-crosses-its-own-end`), so it is made at the planes' heights though that skin reaches
-/// farther sideways: one square at each height. The second list is the first upside down, so it
-/// is the last section that is crossed.
+/// Each list of squares would cross its own ends at the chord lengths (the pin's loft does,
+/// `bug:loft-crosses-its-own-end`), and at the planes' heights its walls swing past the sections'
+/// box (the first list's to x 21.5, where the squares end at 18), as the pin's #24030 says no loft
+/// may. So each is refused. The second list is the first upside down, so it is the last section
+/// that is crossed.
 #[test]
-fn lofts_that_would_cross_their_own_ends_take_the_heights() {
+fn lofts_that_would_cross_their_own_ends_are_refused() {
     let three = [
         [0.0, 0.0, 10.0, 0.0],
         [8.0, 1.0, 8.0, 2.0],
@@ -619,49 +620,15 @@ fn lofts_that_would_cross_their_own_ends_take_the_heights() {
         [0.0, 0.0, 10.0, 10.0],
     ];
     let four = [three[0], three[1], three[2], [20.0, 0.0, 10.0, 11.0]];
-    for (squares, want) in [
-        (&three[..], 635.4166666666665),
-        (&over, 635.4166666666665),
-        (&four, 848.1536338918286),
-    ] {
-        let body = lofted(&squares.iter().map(flat).collect::<Vec<_>>());
-        near(vol(&body), want, 1e-12);
-        near(within(&body), want, 1e-12);
-        near(want, stacked(squares), 1e-12);
-        let cx = &mut PlainCx::new();
-        let found = check(&body, &mut cx.cx(&Document::default()), Scope::Import).unwrap();
-        // The four squares' walls are read as folded at samples (PF949). They are not: at each
-        // height a wall is a side of one square, so its derivative along the side is level and
-        // the one across rises.
-        let folds = |f: &Finding| {
-            matches!(
-                f,
-                Finding::SurfaceFlaw {
-                    flaw: Flaw::Folds,
-                    ..
-                }
-            )
-        };
-        assert!(found.list.iter().all(folds) && found.undecided.is_empty());
-        assert_eq!(found.list.len(), if squares.len() == 4 { 4 } else { 0 });
+    for squares in [&three[..], &over, &four] {
+        let (mut plain, doc) = (PlainCx::new(), Document::default());
+        let sections = squares.iter().map(flat).collect::<Vec<_>>();
+        let e = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
+        assert_eq!(
+            e,
+            MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd))
+        );
     }
-}
-
-/// The integral over the height of the square of the side, which is the polynomial through the
-/// sections' at their heights.
-fn stacked(squares: &[Square]) -> f64 {
-    let side = |z: f64| -> f64 {
-        let of = |q: &Square| {
-            let others = squares.iter().filter(|o| o[3] != q[3]);
-            q[2] * others.map(|o| (z - o[3]) / (q[3] - o[3])).product::<f64>()
-        };
-        squares.iter().map(of).sum()
-    };
-    let half = squares[squares.len() - 1][3] / 2.0;
-    GAUSS
-        .iter()
-        .map(|&(x, w)| w * half * side(half * (1.0 + x)).powi(2))
-        .sum()
 }
 
 /// A wide flare just above the first section: the chord-length skin dips below that section's
@@ -717,5 +684,102 @@ fn a_loft_is_the_same_wherever_it_stands() {
             Section::new(level(z + 16.0), square(6.0)),
         ]);
         near(vol(&body), 391.0115763086184, 1e-11);
+    }
+}
+
+/// An ellipse of half-width `a` along y and half-height `b` along z about `(0, c)` on the plane
+/// x = `x`, as twelve cubic pieces through its points at every thirty degrees, each on the
+/// ellipse's tangents there (the pin's twelve-point periodic spline).
+fn oval(x: f64, a: f64, b: f64, c: f64) -> Section {
+    let step = core::f64::consts::PI / 6.0;
+    let at = |k: usize| {
+        let t = step * k as f64;
+        Point2::new(a * scx_num::fmath::sin(t), c - b * scx_num::fmath::cos(t))
+    };
+    let slope = |k: usize| {
+        let t = step * k as f64;
+        let d = step / 3.0;
+        Point2::new(
+            a * scx_num::fmath::cos(t) * d,
+            b * scx_num::fmath::sin(t) * d,
+        )
+    };
+    let shift = |p: Point2, s: Point2, sign: f64| Point2::new(p.x + sign * s.x, p.y + sign * s.y);
+    let pieces = (0..12)
+        .map(|k| {
+            let (p, q) = (at(k), at((k + 1) % 12));
+            Segment::cubic(p, shift(p, slope(k), 1.0), shift(q, slope(k + 1), -1.0), q)
+        })
+        .collect::<Vec<_>>();
+    let frame = Frame::new(
+        Point3::new(x, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    Section::new(frame, pieces)
+}
+
+/// After the pin's `a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections`
+/// (#24030, #15863): six ovals on parallel planes, the first a small one only 0.5 before the
+/// next. Moved off the others' centre line, the loft never builds a body past its sections. At
+/// 3 and 4 off, the chord-length skin dips behind the first plane and comes back through the first
+/// section, and the skin at the planes' heights swings out past every section (to y 37.9 at 3
+/// off, as the pin's did before #24030): the loft is refused (the pin refuses the 3 off at its
+/// check). At 5 off it is built, its walls within 0.05 of the sections' box at 41 by 41 points
+/// of each, its volume within a hundredth of the centred loft's.
+#[test]
+fn a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections() {
+    let sections = |first: f64| -> Vec<Section> {
+        [
+            (-30.0, 2.5, 1.25, first),
+            (-29.5, 7.0, 3.5, 20.0),
+            (-27.8, 12.0, 6.0, 20.0),
+            (-24.5, 16.0, 8.0, 20.0),
+            (-15.0, 19.0, 10.0, 20.0),
+            (0.0, 20.0, 12.0, 20.0),
+        ]
+        .iter()
+        .map(|&(x, a, b, c)| oval(x, a, b, c))
+        .collect()
+    };
+    let (mut plain, doc) = (PlainCx::new(), Document::default());
+    let want = vol(&loft(&sections(20.0), &Loft::new(), &mut plain.cx(&doc))
+        .unwrap()
+        .body);
+    for first in [17.0, 16.0] {
+        let e = loft(&sections(first), &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
+        assert_eq!(
+            e,
+            MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd)),
+            "centre {first}"
+        );
+    }
+    {
+        let first = 15.0;
+        let m = loft(&sections(first), &Loft::new(), &mut plain.cx(&doc)).unwrap();
+        for f in m.body.faces() {
+            let Surface::Nurbs(n) = f.surface() else {
+                continue;
+            };
+            let d = n.domain();
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let u = d.min().x + (d.max().x - d.min().x) * f64::from(i) / 40.0;
+                    let v = d.min().y + (d.max().y - d.min().y) * f64::from(j) / 40.0;
+                    let q = n.point([u, v], [Approach::Above; 2]).unwrap();
+                    let (y, z) = (q[1], q[2]);
+                    assert!(
+                        y > -20.05 && y < 20.05 && z > 8.0 - 0.05 && z < 32.0 + 0.05,
+                        "centre {first}: a wall point at y {y}, z {z}"
+                    );
+                }
+            }
+        }
+        let got = vol(&m.body);
+        assert!(
+            (got - want).abs() < 1e-2 * want,
+            "centre {first}: {got} vs {want}"
+        );
     }
 }

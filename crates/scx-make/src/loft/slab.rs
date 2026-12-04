@@ -4,8 +4,9 @@
 // use in `create_skin_from_faces_traced`).
 // Upstream record (verbatim from there): Not upstream: section faces that are planes, three or
 // more, all parallel to the first (within `EFF_ZERO_DEG`) and strictly in order along its normal.
-// Changes: where the chord-length skin is proved to come back through an end section the heights
-// are taken though they reach farther. A section that is a point (a loft's apex) is a row at its own height. A sheet through
+// Changes: where the heights reach farther and the chord-length skin is proved to come back
+// through an end section, the loft is refused (the pin keeps that skin and its check refuses the
+// body after). A section that is a point (a loft's apex) is a row at its own height. A sheet through
 // closed plane sections takes the same rule as the solid (the pin's sheet has no section faces
 // and always takes chord lengths).
 
@@ -20,9 +21,11 @@
 //! out of the slab and of the sections' box. Both are read on control points: a skin of positive
 //! weights lies in their convex hull.
 //!
-//! One skin that reaches farther is taken: a chord-length skin that leaves an end section, turns
-//! and comes back through that section's inside crosses the solid's end face there
-//! ([`Slab::crosses`]). The pin keeps such a skin (`bug:loft-crosses-its-own-end`).
+//! Where the heights reach farther, a chord-length skin that leaves an end section, turns and
+//! comes back through that section's inside crosses the solid's end face there
+//! ([`Slab::crosses`]); neither skin is a loft of the sections then, and the loft is refused
+//! ([`LoftRefusal::BackThroughEnd`]). The pin keeps such a skin (`bug:loft-crosses-its-own-end`);
+//! its check refuses the body after, where it finds the crossing (#24030).
 //!
 //! **Chord lengths.** The parameters are the mean over the columns of control points. A closed
 //! section's first point is also its last, so one point counts twice: the last piece's start, the
@@ -36,7 +39,7 @@ use scx_nurbs_surface::fit::grid_parameters;
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::error::{LoftDefect, LoftError};
+use super::error::{LoftDefect, LoftError, LoftRefusal};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -93,15 +96,13 @@ pub(super) fn skinned(
     };
     let sections = corners(wires.points());
     let reach = |s: &Skinned<3>| slab.reach(&s.surface, sections);
-    let crosses = |s: &Skinned<3>, v: &[f64]| slab.crosses(wires, &s.surface, v, zone);
-    let farther = reach(&level) >= reach(&chords);
-    Ok(
-        if !farther || (crosses(&chords, &v) && !crosses(&level, &slab.heights)) {
-            (slab.heights, level)
-        } else {
-            (v, chords)
-        },
-    )
+    if reach(&level) < reach(&chords) {
+        return Ok((slab.heights, level));
+    }
+    if slab.crosses(wires, &chords.surface, &v, zone) {
+        return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
+    }
+    Ok((v, chords))
 }
 
 /// The slab between the first and the last of three or more parallel planes, the others between

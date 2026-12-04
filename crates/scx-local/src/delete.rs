@@ -84,6 +84,9 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::patch_tree::patch_box;
 use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
@@ -734,6 +737,7 @@ fn plan(
         // A face on a cylinder about a neighbour cylinder's axis, wider than the hull's
         // farthest corner from that axis, is clear of everything the heal adds (CO28: the
         // tube's outer wall round a bore groove).
+        let reached: Vec<Extent3d> = if split { zones.clone() } else { vec![hull] };
         for &f in &meets {
             if clear.contains(&f) {
                 continue;
@@ -743,6 +747,8 @@ fn plan(
             } else if let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? {
                 clear.insert(f);
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
+            } else if net_apart(work, f, &reached, touch)? {
+                clear.insert(f);
             }
         }
         meets.retain(|f| !clear.contains(f));
@@ -891,6 +897,99 @@ fn beyond(
         }
     }
     Ok(false)
+}
+
+/// Whether face `f` keeps out of every box of `reached` grown by `by` (a negative `by`, as
+/// the box gate's, takes a contact of a few zones for none), shown on the exact NURBS image of
+/// its surface over its box: with every weight positive, each patch lies in the box of its
+/// control points ([`scx_nurbs_surface::patch_tree`]), so a patch whose box keeps out keeps
+/// out. A patch whose box does not is split in halves both ways and tried again; a point of
+/// the surface inside a box, or a piece no wider than the zone that still meets one, means
+/// the face is not shown apart (`false`). Each patch box read charges one unit of the
+/// operation's budget, and running out is not apart. The material the heal adds or takes
+/// off lies in those boxes (the deleted faces' and the patch's), so a face apart from them
+/// meets none of it, whatever its kind (the pin builds the patch and never rejects it on a
+/// contact, `SmFeatureExecutive::ValidatePatch`, WR-640).
+fn net_apart(
+    work: &mut Work<'_, '_>,
+    f: FaceId,
+    reached: &[Extent3d],
+    by: f64,
+) -> Result<bool, LocalError> {
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Some(over) = face.uv_box() else {
+        return Ok(false);
+    };
+    let s = face.surface();
+    let over = match s {
+        Surface::Nurbs(n) => match over.intersect(n.domain()) {
+            Some(x) => x,
+            None => return Ok(false),
+        },
+        other => crate::blend::one_turn(other, over),
+    };
+    let Ok(image) = s.to_nurbs(&over) else {
+        return Ok(false);
+    };
+    let zone = work.res.zone().mm();
+    let Some(grown) = reached
+        .iter()
+        .map(|z| z.expanded(by))
+        .collect::<Option<Vec<Extent3d>>>()
+    else {
+        return Ok(false);
+    };
+    let inside = |p: Point3| grown.iter().any(|z| z.contains_point(p, 0.0));
+    let mut todo = vec![image];
+    while let Some(piece) = todo.pop() {
+        if work.stop.check().is_err() {
+            return Err(LocalError::Stopped);
+        }
+        let (ku, kv) = (piece.knots(ParamAxis::U), piece.knots(ParamAxis::V));
+        for &[su, sv] in piece.patch_tree().patches() {
+            if work.budget.charge(1).is_err() {
+                return Ok(false);
+            }
+            let b = patch_box(&piece, su, sv);
+            if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                return Ok(false);
+            }
+            let (lo, hi) = (b.bbox.lo, b.bbox.hi);
+            let Some(pb) = Extent3d::hull([
+                Point3::new(lo[0], lo[1], lo[2]),
+                Point3::new(hi[0], hi[1], hi[2]),
+            ]) else {
+                return Ok(false);
+            };
+            if grown.iter().all(|z| pb.are_disjoint(z, 0.0)) {
+                continue;
+            }
+            let (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) =
+                (ku.get(su), ku.get(su + 1), kv.get(sv), kv.get(sv + 1))
+            else {
+                return Ok(false);
+            };
+            let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+            if inside(s.point(Point2::new(um, vm))) {
+                return Ok(false);
+            }
+            if pb.max_length() <= zone {
+                return Ok(false);
+            }
+            for (a, c) in [(u0, um), (um, u1)] {
+                for (d, e) in [(v0, vm), (vm, v1)] {
+                    let Some(q) = Extent1d::new(a, c).zip(Extent1d::new(d, e)) else {
+                        return Ok(false);
+                    };
+                    match piece.restrict(&Extent2d::from_intervals(q.0, q.1)) {
+                        Ok(x) => todo.push(x),
+                        Err(_) => return Ok(false),
+                    }
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// A surface the heal extends, as a signed distance (outside positive), and the side of the
@@ -1758,12 +1857,12 @@ fn rail_sense(body: &Brep, u: &EdgeUse, at: f64, curve: &Curve) -> Result<Sense,
     } else {
         interval.max()
     };
-    let d = rc.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
+    let d = rc.jet::<1>(t, Approach::Above).d[0];
     let d = if u.sense == Sense::Forward { d } else { -d };
     // The new curve's direction where the rail's vertex stands over it, not at the new
     // vertex: a ring's two vertices may sit at different turns of it (CO28: a countersink's
     // rim vertex and its bore's seam).
-    let along = curve.jet::<1>(at, scx_nurbs::Approach::Above).d[0];
+    let along = curve.jet::<1>(at, Approach::Above).d[0];
     Ok(if d.dot(along) >= 0.0 {
         Sense::Forward
     } else {
@@ -2218,10 +2317,10 @@ fn ring_fuse(
         // the kept side's use.
         let ((ck, _), (co, _)) = (rail(rk)?, rail(ro)?);
         let dk = ck
-            .jet::<1>(ck.invert(pk, None)?.foot().at, scx_nurbs::Approach::Above)
+            .jet::<1>(ck.invert(pk, None)?.foot().at, Approach::Above)
             .d[0];
         let d = co
-            .jet::<1>(co.invert(pk, None)?.foot().at, scx_nurbs::Approach::Above)
+            .jet::<1>(co.invert(pk, None)?.foot().at, Approach::Above)
             .d[0];
         let along = dk.dot(if ro.sense == Sense::Forward { d } else { -d });
         let sense = if along > 0.0 {
@@ -2622,6 +2721,11 @@ fn collapse(
         .into()
     };
     let prior = placed(plan);
+    for (e, curve) in &mut spokes {
+        if let Some(on) = run_on(work, *e, curve, &corners)? {
+            *curve = on;
+        }
+    }
 
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
@@ -2686,8 +2790,21 @@ fn collapse(
     }
     for (e, (curve, ivl)) in cand.spokes {
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
+        let EdgeShape::Curve {
+            curve: own,
+            interval: old,
+        } = &edge.geometry().shape
+        else {
             return Err(absent(e.into()));
+        };
+        // A spoke run on along another curve ([`run_on`]): its old run read on that curve,
+        // between the feet of its old ends.
+        let old = &if *own == curve {
+            *old
+        } else {
+            let a = work.foot_on(&curve, own.point(old.min()))?.foot().at;
+            let b = work.foot_on(&curve, own.point(old.max()))?.foot().at;
+            Extent1d::new(a.min(b), a.max(b)).ok_or(LocalDefect::Boundary)?
         };
         // The part added to the spoke, with the new interval taken in the old one's period
         // (a closed spoke's new interval may come a whole turn on: a quarter turn's cap
@@ -3838,6 +3955,49 @@ fn meet_point(
     }))
 }
 
+/// The curve a NURBS spoke runs on past its knots: the piece of its two faces' meet (their
+/// surfaces as the operation holds them, a NURBS neighbour's continued) through both its
+/// ends, turned to run as it does. The pin extends the surfaces and intersects them
+/// (`RingFilletRemoval::find_side_edge_extension`, `SmFeatureExecutive`'s extended
+/// surfaces); a NURBS edge curve itself stops at its knots, so a meet past them is found on
+/// the faces' meet. `None` for any other curve, which runs on as it is, and where no piece
+/// passes through both ends (the spoke keeps its curve, as before).
+fn run_on(
+    work: &mut Work<'_, '_>,
+    e: EdgeId,
+    curve: &Curve,
+    corners: &[Point3; 8],
+) -> Result<Option<Curve>, LocalError> {
+    if !matches!(curve, Curve::Nurbs(_)) {
+        return Ok(None);
+    }
+    let edge = work.body.edge(e).ok_or_else(|| absent(e.into()))?;
+    let EdgeShape::Curve { interval, .. } = &edge.geometry().shape else {
+        return Ok(None);
+    };
+    let (t0, t1) = (interval.min(), interval.max());
+    let ends = [curve.point(t0), curve.point(t1)];
+    let [fa, fb] = work.fins(e)?;
+    let NewCurve::Pieces(pieces, _) = work.section(e, fa, fb, corners)? else {
+        return Ok(None);
+    };
+    let Some(pc) = piece_through(work, &pieces, &ends) else {
+        return Ok(None);
+    };
+    let on = pc.curve.clone();
+    let a = work.foot_on(&on, ends[0])?.foot().at;
+    let b = work.foot_on(&on, ends[1])?.foot().at;
+    // Its run from the first end toward the second, as the spoke's; a closed meet by its
+    // direction there.
+    let ahead = if on.domain().period().is_none() {
+        b > a
+    } else {
+        let d = curve.jet::<1>(t0, Approach::Above).d[0];
+        on.jet::<1>(a, Approach::Above).d[0].dot(d) > 0.0
+    };
+    Ok(Some(if ahead { on } else { on.reversed() }))
+}
+
 /// Four runs closing to an edge between runs `t` and `t + 2`.
 fn meet_edge(
     work: &mut Work<'_, '_>,
@@ -4211,8 +4371,18 @@ fn extend(
     let mut all = prior.clone();
     all.extend(moved.iter().map(|(v, p)| (*v, *p)));
     let mut out = BTreeMap::new();
-    for (e, _) in spokes {
-        match work.edge(*e, None, &all) {
+    for (e, curve) in spokes {
+        let body = work.body;
+        let edge = body.edge(*e).ok_or_else(|| absent((*e).into()))?;
+        // A spoke given a curve other than its own (a NURBS spoke run on, [`run_on`]) runs
+        // on that one.
+        let given = match &edge.geometry().shape {
+            EdgeShape::Curve { curve: own, .. } if own != curve => {
+                Some(NewCurve::Given(curve.clone()))
+            }
+            _ => None,
+        };
+        match work.edge(*e, given.as_ref(), &all) {
             Ok(ci) => {
                 out.insert(*e, ci);
             }

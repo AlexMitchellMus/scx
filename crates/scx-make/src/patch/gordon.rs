@@ -64,6 +64,7 @@
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 use scx_num::units::{Accuracy, Length};
@@ -992,7 +993,9 @@ fn unit_of(c: &NurbsCurve<3>, t: f64) -> f64 {
 }
 
 /// Curve `index`'s strand: turned so its crossings `own` rise (refused if they neither rise
-/// nor fall), its outer crossings at its ends (refused past the zone) and set to 0 and 1.
+/// nor fall), cut to run from its first crossing to its last where it runs on past either by
+/// more than the zone (the pin's `network_params`: each curve runs from its first to its last
+/// crossing, #24482), and its outer crossings set to 0 and 1.
 fn strand(
     rail: NurbsCurve<3>,
     mut own: Vec<f64>,
@@ -1011,20 +1014,34 @@ fn strand(
     } else {
         return Err(PatchError::Refused(PatchRefusal::Order(index)));
     };
-    let work = unit(&homogeneous(&rail)?)?;
-    let mut out = Strand {
+    let (Some(&first), Some(&last)) = (own.first(), own.last()) else {
+        return Err(defect("a curve without crossings"));
+    };
+    let whole = Strand {
+        work: unit(&homogeneous(&rail)?)?,
         rail,
-        work,
         own,
         point: false,
     };
-    let (Some(&first), Some(&last)) = (out.own.first(), out.own.last()) else {
-        return Err(defect("a curve without crossings"));
+    let [start, end] = super::ends(&whole.rail)?;
+    let past = |s: f64, e: Point3| Ok::<_, PatchError>(whole.point(s)?.distance(e) > zone);
+    let (lo, hi) = (
+        if past(first, start)? { first } else { 0.0 },
+        if past(last, end)? { last } else { 1.0 },
+    );
+    let mut out = if lo == 0.0 && hi == 1.0 {
+        whole
+    } else {
+        let range = Extent1d::new(whole.rail_at(lo), whole.rail_at(hi))
+            .ok_or(defect("a strand's outer crossings in order"))?;
+        let rail = whole.rail.trimmed(range).map_err(PatchError::Compatible)?;
+        Strand {
+            work: unit(&homogeneous(&rail)?)?,
+            rail,
+            own: whole.own.iter().map(|s| (s - lo) / (hi - lo)).collect(),
+            point: false,
+        }
     };
-    let [start, end] = super::ends(&out.rail)?;
-    if out.point(first)?.distance(start) > zone || out.point(last)?.distance(end) > zone {
-        return Err(PatchError::Refused(PatchRefusal::Overhang(index)));
-    }
     if let Some(f) = out.own.first_mut() {
         *f = 0.0;
     }
