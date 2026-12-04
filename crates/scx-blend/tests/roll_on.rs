@@ -20,9 +20,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::{NetFit, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -354,34 +355,118 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
     }
 }
 
-/// The other six asks of two edges are refused at the smooth vertex, as before (row `PF973`;
-/// the pin builds them). With the round's edge and the wall's, the cap would cut the cylinder
-/// at a slant, in an ellipse no spoke is made of. With the top's and the round's at a lean
-/// outward, the rail's crossing at their join is not read beside the tangent edge at the cap.
+/// With the top's edge and the round's at a lean outward, the round's rail on its cylinder
+/// crosses the smooth edge onto the top just past the join, and the wall's smooth edge at the
+/// cap: the chain ends there, and the join's crossing is read all the same (row `PF973`).
+/// The pin takes off the same, with the top's chamfer and its run past the join in one face
+/// (10/22/14), as at row `PF939`'s caps.
 #[test]
-fn a_cap_at_a_slant_or_past_an_unread_join_is_refused() {
-    for (lean, which, run) in [
-        (4.0, [1, 2], 0),
-        (0.1, [1, 2], 0),
-        (-4.0, [0, 1], 1),
-        (-4.0, [1, 2], 0),
-        (-0.1, [0, 1], 1),
-        (-0.1, [1, 2], 0),
-    ] {
-        let body = leaning(lean);
-        let ask = front(&body, &which);
-        assert_eq!(unsettled(&planned(&body, &ask)), [run], "{lean} {which:?}");
-        let refused = inserted(&body, &ask).unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                InsertError::Corner {
-                    kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
-                    ..
-                }
-            ),
-            "{lean} {which:?}: {refused:?}"
-        );
+fn a_join_is_read_where_the_run_ends_on_a_cap_past_a_smooth_crossing() {
+    for (lean, off) in [(-4.0, 9.862_417_547), (-0.1, 10.571_196_203)] {
+        for which in [[0, 1], [1, 0]] {
+            let body = leaning(lean);
+            let ask = front(&body, &which);
+            let plan = planned(&body, &ask);
+            assert_eq!(unsettled(&plan), [1], "{lean} {which:?}");
+            let read = plan.chains()[0].leaves()[1]
+                .iter()
+                .filter(|l| l.smooth() && l.end() == 0)
+                .count();
+            assert_eq!(read, 1, "{lean} {which:?}");
+            let out = inserted(&body, &ask).unwrap();
+            let got = vol(&body) - vol(&out);
+            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            let counts = (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            );
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
+        }
+    }
+}
+
+/// `body` moved by `place`, rigidly: turned, or mirrored.
+fn placed(body: &Brep, place: &Affine) -> Brep {
+    let doc = Document::default();
+    let mut d = body.edit();
+    d.transform(place, &doc).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// With the round's edge and the wall's at a lean, the cap square to the round's edge at the
+/// top cuts the cylinder at a slant (row `PF973`): each rail stops where it crosses that plane
+/// (as row `PF922`'s end plane), the round cut by it is the rib, and the spoke on the cylinder
+/// is the ellipse the plane cuts. The pin takes off the same in the same faces (10/22/14),
+/// in either order, the block turned or mirrored.
+#[test]
+fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
+    let places = [
+        Affine::IDENTITY,
+        Affine::rotation(Point3::new(3.0, -2.0, 1.5), Vec3::new(1.0, 2.0, -0.7), 0.7).unwrap(),
+        Affine::reflection(Point3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.2, 0.0)).unwrap(),
+    ];
+    for (lean, off) in [(4.0, 4.865_190_498), (0.1, 5.578_444_050)] {
+        for place in &places {
+            for which in [[1, 2], [2, 1]] {
+                let flat = leaning(lean);
+                let ask = front(&flat, &which);
+                let at: Vec<Point3> = (ask.edges.iter())
+                    .map(|&e| {
+                        let g = flat.edge(e).unwrap();
+                        place.apply(g.start().point().midpoint(g.end().point()))
+                    })
+                    .collect();
+                let body = placed(&flat, place);
+                let mid = |e: EdgeId| {
+                    let g = body.edge(e).unwrap();
+                    g.start().point().midpoint(g.end().point())
+                };
+                let edges = (at.iter())
+                    .map(|&p| {
+                        body.edges()
+                            .map(scx_brep::Edge::id)
+                            .find(|&e| mid(e).distance(p) < 1e-6)
+                            .unwrap()
+                    })
+                    .collect();
+                let ask = BlendAsk { edges, ..ask };
+                let out = inserted(&body, &ask).unwrap();
+                let got = vol(&body) - vol(&out);
+                assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+                assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+                let counts = (
+                    out.faces().count(),
+                    out.edges().count(),
+                    out.vertices().count(),
+                );
+                assert_eq!(counts, (10, 22, 14), "{lean} {which:?}");
+            }
+        }
+    }
+}
+
+/// At a lean outward the round's rail on its cylinder crosses the smooth edge onto the top
+/// before the cap square to the round's edge, and these asks are refused at the smooth
+/// vertex (row `PF973`; the pin runs the chamfer on over the top to that plane, 11/25/16).
+#[test]
+fn a_cap_past_the_rails_smooth_crossing_is_refused() {
+    for lean in [-4.0, -0.1] {
+        for which in [[1, 2], [2, 1]] {
+            let body = leaning(lean);
+            let refused = inserted(&body, &front(&body, &which)).unwrap_err();
+            assert!(
+                matches!(
+                    refused,
+                    InsertError::Corner {
+                        kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
+                        ..
+                    }
+                ),
+                "{lean} {which:?}: {refused:?}"
+            );
+        }
     }
 }
 
