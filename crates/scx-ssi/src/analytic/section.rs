@@ -16,7 +16,7 @@ use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, To
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
-use super::{Intersection, extruded};
+use super::{Intersection, extruded, nodal};
 
 /// A conic's semi-axis longer than this many units of its last place past the tolerance is
 /// beyond the precision of the closed form: [`Closed::General`]. `2^-50`, a few units of
@@ -104,6 +104,17 @@ pub(super) fn section(
     };
     let n = *plane.frame().z();
     let p0 = plane.frame().origin();
+    if let Surface::Torus(k) = s
+        && let Some(answer) = nodal::torus_plane(
+            &Axes::new(k.frame(), k.sense()),
+            [k.major().mm(), k.minor().mm()],
+            (n, p0),
+            &clip,
+            tol,
+        )
+    {
+        return answer;
+    }
     let mut found = Found::default();
     let solved = match s {
         Surface::Plane(k) => match plane_plane(k, se, plane, pe, tol, &mut found) {

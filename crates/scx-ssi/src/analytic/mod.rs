@@ -32,6 +32,8 @@
 //!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
 //!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
 //!   quartic lobes through the node by projection from it (research 74 §82);
+//! - a ring torus and a plane touching its inner equator: the third nodal pair, from
+//!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
 //!   the radius (`screw.rs`, row `PF19-a4`);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
@@ -44,7 +46,7 @@
 //! | cylinder | an ellipse, a circle, two lines or one tangent line, or empty | an ellipse too long for its precision |
 //! | cone | an ellipse, a circle, a parabola (the plane parallel to a generator), the branch of a hyperbola on the nappe (steeper), two generators or one tangent generator, the apex, or empty | a conic too long for its precision and not within the tolerance of a parabola |
 //! | sphere | a circle or a touch point, or empty | never |
-//! | torus | one or two circles across the axis, a touch point on the tube's outside, two meridian circles along it, two Villarceau circles (the plane through the centre tangent to the tube twice, the two branch points), or empty | every other plane (a spiric section), and a Villarceau plane on part of the tube |
+//! | torus | one or two circles across the axis, a touch point on the tube's outside, two meridian circles along it, two Villarceau circles (the plane through the centre tangent to the tube twice, the two branch points), the figure of eight of a plane touching the inner equator, or near enough to it that the curve stands within the tolerance (the nodal pairs, the one branch point), or empty | every other plane (a spiric section), and a Villarceau plane on part of the tube |
 //! | procedural extrusion | coincident when certified in the plane over its whole extent (the pin's `plane_patch` certificate, `extruded.rs`, row `PT64c`), or empty | every extrusion not certified in the plane, and one only partly in it |
 //!
 //! A section within the tolerance of a simpler one is that one: a cylinder or cone cut
@@ -126,7 +128,7 @@ use section::Order;
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Resolution, coincident};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{Closed, Plane, Surface};
@@ -149,6 +151,10 @@ pub struct IntersectionCurve {
     pub span: Extent1d,
     /// How the surfaces meet along it.
     pub contact: Contact,
+    /// How far the true section may stand from the curve, where a closed form answers a near
+    /// pair with the exact one's curve and proves it: a plane nearly touching a ring torus's
+    /// inner equator. Zero everywhere else. An edge made of the curve records it.
+    pub near: Length,
 }
 
 /// An isolated point of an intersection.

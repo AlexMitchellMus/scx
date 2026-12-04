@@ -159,7 +159,23 @@ const DIFFERS: [(&str, &str); 6] = [
 /// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
 /// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
-const TRUTHS: [(&str, usize, f64, f64); 7] = [
+///
+/// `851-fillet-arc-top-edge-9-5#3` and `851-fillet-arc-top-edge-full-wall-height#3` (row
+/// `PF895`): the cases' own formula, the plate's `9591.394099417253` less
+/// `int_21^(21+s) ρ asin(21/ρ) (s - sqrt(s² - (ρ - 21 - s)²)) dρ` for the round of radius `s`
+/// over the R21 arc, down to the back plane the arc runs into. The cases give
+/// 9065.809611486 and 9011.120424705, which is 256 equal panels of 20 Gauss points in `ρ`: `asin`
+/// has a square root's end at `ρ = 21`, and that rule leaves `1.76e-5` and `1.96e-5` on the
+/// body. With `ρ = 21 + s (1 - cos t)` the integrand is smooth, and Simpson's rule at 2,000 and
+/// 20,000 steps agrees to `2e-11`, as slices in `z` by tanh-sinh do to `1e-9`.
+const TRUTHS: [(&str, usize, f64, f64); 9] = [
+    ("851-fillet-arc-top-edge-9-5", 3, 9065.809593920, ACCURACY),
+    (
+        "851-fillet-arc-top-edge-full-wall-height",
+        3,
+        9011.120405090,
+        ACCURACY,
+    ),
     (
         "4143-fillet-notch-rim-on-bspline-ramp",
         3,
