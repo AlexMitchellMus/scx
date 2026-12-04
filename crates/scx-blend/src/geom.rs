@@ -99,7 +99,7 @@ use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationEr
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
-    pcurve_edge_gap, pcurve_of, pcurve_of_projection,
+    pcurve_edge_gap, pcurve_of, pcurve_of_projection, pcurve_through,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -1980,6 +1980,19 @@ impl Ctx<'_> {
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
             return Ok((pc, true, Some(0.0)));
         }
+        // a still ball's circle inside a NURBS round's domain (row PF896): the iso curve the
+        // run's own pcurve is
+        if self.run.closed().is_some_and(|c| c.pole.is_some())
+            && let Some(pc) = pcurve_through(
+                curve,
+                s.surface(),
+                s.rail().point(over.mid()),
+                over,
+                self.res,
+            )
+        {
+            return Ok((pc, true, Some(self.run.bound())));
+        }
         let reach = self.run.bound() + self.tol;
         let ask = Projected {
             res: self.res,
@@ -3019,8 +3032,19 @@ impl Ctx<'_> {
                 .min(0.5 * (period - interval.length()).max(0.0)),
             _ => interval.length(),
         };
+        // where `x` runs on smoothly from the round's edge (row PF982, as the pin's End cut by
+        // both end faces), the round touches both end faces' surfaces along the corner and
+        // crosses `x`'s line on both sides of the vertex. The faces lie past the corner, so the
+        // cuts meet there, never behind it
+        let [s, t] = shared.ends();
+        let smooth = |v: VertexId| {
+            self.body.edge(e).is_some_and(|y| y.ends().contains(&v))
+                && matches!(crate::chain::runs_on(self.body, e, x, v), Ok(true))
+        };
+        let back = if smooth(s) { 0.0 } else { reach };
+        let on = if smooth(t) { 0.0 } else { reach };
         let mut wide =
-            Extent1d::new(interval.min() - reach, interval.max() + reach).unwrap_or(interval);
+            Extent1d::new(interval.min() - back, interval.max() + on).unwrap_or(interval);
         // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
         // theirs ([`Ctx::end_box`]) and as the pin extends the edge (row `PT11h`)
         let mut curve = curve.clone();

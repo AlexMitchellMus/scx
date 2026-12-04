@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, GeomError, InsertError, SetbackWhy, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, GeomError, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -457,10 +457,9 @@ fn a_face_in_the_way_is_refused() {
 }
 
 /// Three edges at the vertex: an upright as wide as the slab's top has one wall there, and the
-/// blend is cut by that wall. Five, the corner cut by a plane through the vertex, stay
-/// refused as crowded.
+/// blend is cut by that wall.
 #[test]
-fn three_and_five_edges_keep_their_rules() {
+fn three_edges_keep_their_rule() {
     let b = body(0.25);
     let q = middle(0.25);
     let wide = both(
@@ -473,19 +472,70 @@ fn three_and_five_edges_keep_their_rules() {
     built(&wide, &[ask(&wide, q, Kind::Chamfer(1.0))], want, "three");
     let want = plain - round_takes(1.0);
     built(&wide, &[ask(&wide, q, Kind::Round(1.0))], want, "three");
+}
 
-    let five = kept(&b, V, Vec3::new(1.0, -1.0, 1.5));
-    let e = refused(&five, q, Kind::Chamfer(1.0));
-    assert!(
-        matches!(
-            &e,
-            InsertError::ViaSetback {
-                why: SetbackWhy::Crowded,
-                ..
-            }
-        ),
-        "{e:?}"
+/// Five edges: the upright's corner cut off by a plane through the vertex, a face between the
+/// two walls (row `PF976`). The cap on `x = 10` and the prism it closes lie on the kept side of
+/// that plane, so the blend takes off what it takes with four edges, however the body lies.
+#[test]
+fn a_face_between_the_walls_ends_on_the_squarer() {
+    let q = middle(0.25);
+    let five = kept(&body(0.25), V, Vec3::new(1.0, -1.0, 1.5));
+    let plain = vol(&five);
+    for m in maps() {
+        let b = moved(&five, &m).unwrap();
+        let at = m.point(q);
+        let what = format!("five {}", m.name);
+        let want = plain - chamfer_takes(0.25, 1.0, Stops::X);
+        built(&b, &[ask(&b, at, Kind::Chamfer(1.0))], want, &what);
+        let want = plain - round_takes(1.0);
+        built(&b, &[ask(&b, at, Kind::Round(1.0))], want, &what);
+    }
+}
+
+/// Two faces between the walls, three edges between them: the corner cut by two planes
+/// through the vertex, both clear of the cap.
+#[test]
+fn two_faces_between_the_walls_end_on_the_squarer() {
+    let q = middle(0.25);
+    let once = kept(&body(0.25), V, Vec3::new(1.0, -1.0, 1.5));
+    let twice = kept(&once, V, Vec3::new(1.0, -0.3, 1.2));
+    let plain = vol(&twice);
+    assert!(plain < vol(&once) - 1e-3, "{plain} {}", vol(&once));
+    let want = plain - chamfer_takes(0.25, 1.0, Stops::X);
+    built(
+        &twice,
+        &[ask(&twice, q, Kind::Chamfer(1.0))],
+        want,
+        "chamfer",
     );
+    let want = plain - round_takes(1.0);
+    built(&twice, &[ask(&twice, q, Kind::Round(1.0))], want, "round");
+}
+
+/// A face in the way of the cap at a five-edge end: the hollow of `a_face_in_the_way_is_refused`
+/// under the vertex, the corner cut off above it. No cap on `x = 10` is the body's boundary, and
+/// the blend is refused by that wall, not cut by both nor called crowded. (A plane face between
+/// the walls cannot reach the cap: a plane through the vertex that takes the upright's corner
+/// and keeps the edge and both side edges leaves the triangle of the vertex and its feet whole.)
+#[test]
+fn a_face_in_the_way_at_five_edges_is_refused() {
+    let five = kept(&body(0.25), V, Vec3::new(1.0, -1.0, 1.5));
+    let hollow = block([9.9, -7.8, 28.5], [10.1, -7.6, 28.7]);
+    let body = both(&five, &hollow, BooleanOp::Subtract);
+    for kind in [Kind::Chamfer(1.5), Kind::Round(1.5)] {
+        let e = refused(&body, middle(0.25), kind);
+        assert!(
+            matches!(
+                &e,
+                InsertError::Geom {
+                    cause: GeomError::EndPlane { .. },
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+    }
 }
 
 /// Two walls seven degrees apart, the back one leaning by 5 degrees and the front one, the

@@ -92,32 +92,22 @@ pub(crate) fn free_cap(
         return Ok(None);
     };
     // two plane end faces are row BL14h's cut; the free cap takes a two-end-face end only
-    // where an end face is curved (row BL38a), and not where both side edges bend as the
-    // round's or meet their end faces smoothly: the pin cuts that round by both end faces,
-    // running it on past the vertex (row PF982)
-    if let Some((x, ends)) = corner::two_end_faces(body, c.others(), supports) {
-        if c.both_sides_same() {
-            return Ok(None);
-        }
-        let planar = |f: FaceId| {
-            body.face(f)
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
-        };
-        if ends.iter().all(|&f| planar(f)) {
-            let tol = body.resolution().approx().mm();
-            if !(supports.iter().all(|&f| planar(f))
-                && body.edge(e).is_some_and(|g| is_line(g, tol)))
-            {
-                return Ok(None);
-            }
-            let Some(on) = end_plane(body, plan, (v, e), x, supports, ends) else {
-                return Ok(None);
-            };
+    // where an end face is curved (row BL38a), or on one end face's plane (rows PF922, PF963,
+    // PF976); and not where both side edges bend as the round's or meet their end faces
+    // smoothly (the plan's [`crate::Corner::both_sides_same`]): the pin cuts that round by
+    // both end faces, running it on past the vertex (row PF982)
+    if c.both_sides_same() {
+        return Ok(None);
+    }
+    match walls(body, plan, (v, e), c.others(), supports) {
+        Some(Walls::Plane(on)) => {
             return corner::cap_by(body, plan, v, e, corner::Next::One, Some(on))
                 .filter(|cap| proved(body, e, cap))
                 .map(Some)
                 .ok_or(on.face);
         }
+        Some(Walls::Cut) => return Ok(None),
+        None => {}
     }
     if !corner::plane_round(body, e) {
         return Ok(None);
@@ -125,12 +115,77 @@ pub(crate) fn free_cap(
     Ok(corner::cap(body, plan, v, e).filter(|cap| proved(body, e, cap)))
 }
 
+/// Whether the round of `e` ends at `v` on one end face's plane ([`end_plane`]): the free cap's
+/// end there, built or refused by that face, whatever the round's section.
+pub(crate) fn on_end_plane(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> bool {
+    let Some(c) = plan.corner(v) else {
+        return false;
+    };
+    let supports: Vec<FaceId> = body
+        .edge(e)
+        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
+    c.kind() == CornerKind::End(EndKind::OnEndFace)
+        && c.blended() == [e]
+        && <[FaceId; 2]>::try_from(supports).is_ok_and(|s| {
+            matches!(
+                walls(body, plan, (v, e), c.others(), s),
+                Some(Walls::Plane(_))
+            )
+        })
+}
+
+/// How a round ends at two plane end faces.
+enum Walls {
+    /// On one end face's plane ([`end_plane`]).
+    Plane(EndPlane),
+    /// One edge joins the end faces, and the end is row `BL14h`'s cut by both.
+    Cut,
+}
+
+/// How the round of `e` ends at `v` between two plane end faces; `None` for any other end.
+fn walls(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+) -> Option<Walls> {
+    // three other edges are the common end, and the cheaper ask (row PF976)
+    let two = corner::two_end_faces(body, others, supports);
+    let more = match two {
+        None if others.len() > 3 => corner::end_faces(body, others, supports),
+        _ => None,
+    };
+    let (middle, ends) = two
+        .as_ref()
+        .map(|(x, ends)| (std::slice::from_ref(x), *ends))
+        .or_else(|| more.as_ref().map(|(m, ends)| (m.as_slice(), *ends)))?;
+    let planar = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    if !ends.iter().all(|&f| planar(f)) {
+        return None;
+    }
+    let tol = body.resolution().approx().mm();
+    let straight =
+        supports.iter().all(|&f| planar(f)) && body.edge(e).is_some_and(|g| is_line(g, tol));
+    match straight
+        .then(|| end_plane(body, plan, (v, e), middle, supports, ends))
+        .flatten()
+    {
+        Some(on) => Some(Walls::Plane(on)),
+        None => (middle.len() == 1).then_some(Walls::Cut),
+    }
+}
+
 /// The end face whose plane closes the round of `e` at its end `v`, where two plane end faces
-/// `ends` meet there along `x` and neither side edge lies along the other's end face (row
+/// `ends` meet there along the edge `middle`, or with faces between them along the edges
+/// `middle` (row `PF976`), and neither side edge lies along the other's end face (row
 /// `PF922`); `None` where the end is row `BL14h`'s cut by both.
 ///
-/// **Where.** Four edges meet at `v`: `e`, a side edge where each support ends on its end
-/// face, and `x`. Both side edges are cliffs (they bend against `e`, by more than the pin's
+/// **Where.** `e` meets at `v` a side edge where each support ends on its end face, and the
+/// edges `middle` running from one end face to the other. Both side edges are cliffs (they bend against `e`, by more than the pin's
 /// tangency) or one is and the other bends against `e` by less (row `PF963`), and neither
 /// leaves `v` within the pin's tangency of the plane of the other's end face. There the pin (`finish_nx1_end`) closes the round on one end face and runs the
 /// other support's rail on to that face's plane (`rail_ends_on_end_face`); at every other
@@ -160,7 +215,7 @@ pub(crate) fn end_plane(
     body: &Brep,
     plan: &Plan,
     (v, e): (VertexId, EdgeId),
-    x: EdgeId,
+    middle: &[EdgeId],
     supports: [FaceId; 2],
     ends: [FaceId; 2],
 ) -> Option<EndPlane> {
@@ -170,7 +225,7 @@ pub(crate) fn end_plane(
     let others = plan.corner(v)?.others();
     let side = |s: FaceId| {
         others.iter().copied().find(|&y| {
-            y != x
+            !middle.contains(&y)
                 && body
                     .edge(y)
                     .is_some_and(|y| y.fins().any(|fin| fin.face == s))
@@ -201,7 +256,11 @@ pub(crate) fn end_plane(
     let on_first = match sharp {
         [true, false] => true,
         [false, true] => false,
-        [true, true] => squarer(body, [e, x, sides[0], sides[1]], [a.abs(), b.abs()])?,
+        [true, true] => squarer(
+            body,
+            &[&[e, sides[0], sides[1]], middle].concat(),
+            [a.abs(), b.abs()],
+        )?,
         [false, false] => return None,
     };
     let (face, n, along) = if on_first {
@@ -216,11 +275,11 @@ pub(crate) fn end_plane(
 }
 
 /// Whether the first of two end faces is the squarer by its measure, of `[a, b]`; `None` at a
-/// tie ([`end_plane`]). `edges` are the vertex's four.
-fn squarer(body: &Brep, edges: [EdgeId; 4], [a, b]: [f64; 2]) -> Option<bool> {
+/// tie ([`end_plane`]). `edges` are the vertex's.
+fn squarer(body: &Brep, edges: &[EdgeId], [a, b]: [f64; 2]) -> Option<bool> {
     let mut reach = 0.0_f64;
     let mut short = f64::INFINITY;
-    for id in edges {
+    for &id in edges {
         let g = body.edge(id)?;
         let [p, q] = [g.start().point(), g.end().point()];
         short = short.min((q - p).length());
