@@ -18536,3 +18536,27 @@ Builder PF994, branch `pf994`. Fillets `16654-fillet-tube-joint-across-a-chamfer
 **Cost.** #16 op, instructions:u, one core: pin 24.32 Ginstr, scx 11.05 Ginstr on main (both calls of the case plus judging), ratio 0.45. Over every count case (`case-cost`, 980 cases), net cost 6802.4 against 6802.6 Ginstr, ratio 1.000, no case over threshold. The added work is the turn back of a lift (one per lifted seam, one in the corpora) and one join attempt per kept corner (eight in the corpora).
 
 **Sampled.** No new site; the joined edge keeps the continuation's `RibTrace`. **Solidcore bugs.** None new.
+
+## blend-exec port slice 1 as built (12-04): a closed chamfer chain measured at its narrowest wedge
+
+Area builder blend-exec, branch `area-blend-exec-1`. The pin's #25530 (PF118's #25652): a closed chamfer chain with no planar link is measured where its faces' wedge is narrowest along each edge, not at the edge's middle. Before this slice scx measured such a ring at its widest station (BL54b; LP1-NG8/NG9 left the pin's rule open), so a chamfer across the other cylinder's seam changed its volume with the seam.
+
+**The pin's route.** `two_offsets::narrowest_wedge` (from `prepare_chamfers_along`): per edge, `chamfer_side::narrowest_wedge_station` searches the cosine of the faces' normals (`cosine_search`, sign -1) to a gap of the edge tolerance over twice the chamfer's `right_wedge_reach`; the station replaces the middle only if it is narrower than the middle by more than that gap; the chain takes the least, and unequal setbacks are then unfolded up to the widest bound as before.
+
+**Built** (`scx-blend` `wedge.rs`).
+- `Sides`: the two faces' surfaces and pcurves of an edge and the normals' orientation, read once; `cos_over` bounds the cosine on a parameter range (taken out of `widest_wedge`, which now returns its bound alone).
+- `narrowest_station`: branch and bound on those cosine bounds (at most 256 pieces) to the gap, then a golden-section search of each run of pieces that may hold the greatest cosine, so the station depends on the edge's geometry to rounding and not on where its parameter starts.
+- `unfold`: a closed chain without a planar link calls `narrowest` (the pin's `narrowest_wedge`, with `reach` the pin's `right_wedge_reach`) before the per-link unfold; the old ring branch (widest) is gone.
+
+**Mapping.**
+- `chamfer_side::narrowest_wedge_station -> scx_blend::wedge::narrowest_station` (whole)
+- `chamfer_side::cosine_search -> scx_blend::wedge::{widest_wedge, narrowest_station}` (whole: sign +1 and -1)
+- `two_offsets::narrowest_wedge -> scx_blend::wedge::narrowest` (whole)
+- `two_offsets::FilletSession::prepare_chamfers_along -> scx_blend::wedge::unfold` (partial: the narrowest station is in; the rest as the ledger row says)
+- `ChamferSize::right_wedge_reach -> scx_blend::wedge::reach` (whole; a surface-area key, left to its owner in the ledger)
+
+**Corpus.** Fillets: `15858-chamfer-spline-loft-larger-end-rim#4` now agrees with the pin within 1e-7 (it differed by 2.1e-7, PF925); its `differs=` mark and `DIFFERS` entry are removed. No other fillets or blend-replay row moves.
+
+**Tests.** Added: `seam_band::a_blend_across_the_other_cylinders_seam_equals_its_twin` (the pin's test: a chamfer and a round on the crossing curve of two cylinders give the same volume for all 8 seam placements; main fails it, adding 20.73 against 84.48 at seams 90/45) and the unit test `wedge::tests::the_narrowest_wedge_of_the_crossing_curve_is_off_its_middle` (the pin's: the middle's wedge is far from square, the narrowest station's is square). Changed on purpose: `size::an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies` now expects offsets of at most 1 (measured at the narrowest, not the widest); `insert::a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies` compares the seam placements to 1e-7 (the pin's twin tolerance), not 1e-9, because the unfolded wedge follows the widest bound, found only to its gap. No test removed.
+
+**Sampled.** None new. **Solidcore bugs.** None.
