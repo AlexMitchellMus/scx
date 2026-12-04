@@ -59,7 +59,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailKnot, RailSpan, RailSweep, Station};
 use scx_surface::patch::Patch;
 
-use crate::chain::curve_of;
+use crate::chain::{accuracy, curve_of};
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
@@ -523,7 +523,6 @@ pub(crate) fn candidates_of(
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
-    let zone = body.resolution().zone().mm();
     let mut out: Vec<Candidate<'_>> = Vec::new();
     for lp in f.loops() {
         for u in lp.uses() {
@@ -551,16 +550,13 @@ pub(crate) fn candidates_of(
                 Surface::Procedural(_) => Across::Procedural,
                 s => Across::Analytic(s),
             };
-            let accuracy = edge
-                .accuracy()
-                .map_or(zone, |r| r.acc.length().mm().max(zone));
             out.push(Candidate {
                 edge: id,
                 onto,
                 across,
                 curve,
                 interval,
-                accuracy,
+                accuracy: accuracy(body, edge),
                 ends: [
                     (edge.start().id(), edge.start().point()),
                     (edge.end().id(), edge.end().point()),
