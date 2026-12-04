@@ -15884,6 +15884,129 @@ The corpora with PF774's change in as well (fillets, blend_replay and booleans, 
 
 Sampled: none. Solidcore bugs: none.
 
+## PF958 as built (2026-12-04)
+
+**Asked.** Can the volume and area get faster on `crashes/2992-join-disk-and-36-twisted-loft-blades#111`? Asking for less accuracy saves only 13 to 21%, so no accuracy was loosened and no error term was dropped.
+
+**Causes.** There are two, and both are in `scx-mass`.
+
+1. **No bands.** Every trim sample's inner integral ran from the face's base up to the sample, through every `v` knot span on the way. A face with a trim sample in each of its `n` spans cost about `n²` inner pieces. The pin bands such a face (#14460, `MIN_BANDS`). Research 72 had read the banding as only a split of the work and left it out. That was wrong, and 72 is corrected.
+2. **Dense trims.** The blades' section edges carry 626,786 cubic spans in all, so one blade face has about 16,600 trim pieces against about 190 in the pin. Nearly every piece met the accuracy at its first try, none stopped on rounding, and 0.15% of the points were read twice (the first 53 faces of the volume). Each piece costs what its rule costs.
+
+**As built.**
+
+1. **Bands** (`bands.rs`, `face.rs`). A face whose surface has 12 or more `v` breaks above the base gets a floor at each one. A trim piece integrates `G` from its own band's floor. What it leaves out is each lower band's full height `G_i(u)`. Over all the loops, band `i` then adds `Σ c ∫ G_i du`, where `c` is the signed count of trim pieces passing through the band, one cell between two counts. Where a piece changes band, an end is recorded. A piece run against its pcurve swaps from and to. The cells are cut at the surface's `u` breaks and integrated by K7 (K3 where at most 1e-9 of the `u` range wide), held to a tenth of the asked accuracy (`CELL`). A band takes the regrouping exactly, whatever floor a piece is given, so a band misjudged at a crossing changes only the work.
+   - **The bound.** The cells carry their K7 estimates, the rounding of the product by the count, and the inner integral's error where the trims' samples carry it (a moved or noisy net). A cell a few roundings wide is taken whole by the existing narrow rule. Each end's `u` is rounded by at most the pcurve's point rounding. That moves the band by `G` there times the rounding, and `G` is at most the largest integrand read in the band times its height, so the band adds `max|F| · height · Σ rounding`. A band whose ends cancel reads one inner integral at an end for that size.
+2. **Short rules first** (`kronrod.rs`). `integrate` takes a list of rules. Each rule but the last is tried once on the whole range. If any component is refused, the next rule starts over on the same range and adds no depth. The new rule is K5 (nodes `0, ±1/√3, ±√(6/7)`, with the 2-point Gauss rule embedded: exact to degree 7 and 3). It goes first where:
+   - a trim span runs over at most 1/256 of the face's `u` and `v` ranges (`SMALL`), or a strip span over 1/256 of its edge;
+   - an inner integral is on a plane, cylinder or cone, where `F` along `v` is a low polynomial.
+
+   Nets keep K15 inside.
+
+**Proof or estimate.** As before: the truncation part of `Estimate.error` is the two rules' difference, an estimate on a smooth integrand, and the rounding terms are bounds. Every term the old scheme had is kept, and the bands add their own (above). The enclosure (`enclose.rs`) is the proof, and it is not touched.
+
+**Values.** These are the four groups and the two large cases, at the default accuracy, 1e-9 and 1e-12. Each case's dumped result body (volume and area) was measured on main 16919f231 and on this branch, one process per group on one core.
+
+- **All accuracies.** No call is lost or newly refused, and none newly misses the asked accuracy. Old and new agree within the sum of their bounds everywhere. The largest relative move is 9.3e-14.
+- **Default accuracy.** Bounds that grew by more than 10%:
+
+  | Call | Factor | New bound, relative |
+  |---|---|---|
+  | `4879-cut-through-thickened-spline-revolve` volume | 2.30 | 9.4e-10 |
+  | `2005-closed-sweep-twisted-cut-inside-a-torus` volume | 1.54 | 6.3e-12 |
+  | `2038-cut-threaded-stud-from-bored-block` area | 1.20 | 1.1e-10 |
+  | `20691-m1-thread-on-chamfered-1mm-boss` area | 1.18 | 6.5e-12 |
+  | ladder `024-internal-rc-1-2-taper` area | 1.18 | 1.2e-10 |
+  | `3914-sketch-on-top-face-of-threaded-rounded-block` | 1.13 | 9.7e-10 |
+
+  2992's volume bound falls from 7.4e-2 to 1.3e-2.
+- **1e-9.** Bounds that grew by more than 10%:
+  - `2005` area, 55x, from 8.0e-10 to 4.5e-8. That is 2.9e-12 of the value: at 1e-9 the old code gave its 1e-12 answer.
+  - `2005` volume, 1.54x.
+  - ladder `022-external-r-1-2-taper` area, 1.16x.
+  - two `cov-junction-tee` fillets, 1.15x.
+  - `blends_turn_round_a_shallow_sharp_corner`, 1.26x.
+- **1e-12.** Bounds that grew by more than 10%: `2005` volume 1.13x, `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` 1.16x, `every-hole-top-rim-r1-curvature` 1.11x, `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins` 1.12x. Three fillet calls are refused on both sides alike.
+
+**4879.** Its bound grows with the bands. The prototype held the cells to the trims' accuracy and grew it 7.1x. Holding the cells to a tenth (`CELL`) brings that to 2.3x, and the case still falls from 34.5G to 5.85G. Its cost beside the trims' accuracy was not measured apart, and a hundredth was not tried.
+
+**Costs.** Instructions in user mode, one process on one core.
+
+The volume and area calls on the dumped result, reading it included (about 69G of 2992's figure is the reading):
+
+| Case | Main | Bands | Both | Pin |
+|---|---|---|---|---|
+| `2992-join-disk-and-36-twisted-loft-blades` | 2399G | 471G | 331G | 24.9G |
+| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 10.49G | 1.17G | 1.14G | |
+| `4879-cut-through-thickened-spline-revolve` | 34.5G | 7.75G | 5.85G | 1.27G |
+| `4726-fine-pitch-m48x0.75-thread-25-mm` | 279G | | 200G | 30.1G |
+| `4505-join-coil-through-cylinder-wall` | 271G | | 196G | 5.4G |
+| `016-external-m10-left-hand` | 157G | | 112G | 22.8G |
+| `001-external-m10-full` | 78.8G | | 56.4G | 15.3G |
+| `4683-cut-mirrored-loft-with-tilted-last-section` | 14.5G | | 10.3G | 0.45G |
+
+2992's evaluations: volume 726M to 72.0M, area 1,182M to 69.2M.
+
+The groups, the same calls with reading, without 2992 and 5037:
+
+| Group | Default | 1e-9 | 1e-12 |
+|---|---|---|---|
+| booleans | 2773G to 1978G | 2808G to 2009G | 3222G to 2419G |
+| fillets | 414G to 325G | 427G to 335G | 558G to 469G |
+| blend_replay | 125G to 110G | 115G to 102G | 144G to 127G |
+| offset | 2.7G to 1.9G | 2.7G to 1.9G | 6.1G to 4.8G |
+
+The whole corpora by `case-cost` (fillets, booleans, blend_replay; 980 cases, main 16919f231 against d3b177aa8): 9355.7G to 6393.3G (0.683), no case over 1.2.
+
+No call takes more evaluations at the default accuracy or at 1e-9. At 1e-12 a few take more: `2005` area 1.61x (269,707 to 434,130) and two fillets, `cov-fillet-section-curvature-boss-root-r2` and `every-hole-top-rim-r1-curvature`, 1.50x and 1.47x. These are pieces where K5 is refused and K7 or K15 starts over.
+
+**Tried and dropped** (measured on the prototype):
+- K3 in place of K5: 4726's volume bound grew 4x.
+- Extra floors inside knot spans: fewer evaluations but more instructions.
+- Nets starting at K7 inside: booleans 1,837G, but 64 bounds grew by more than 1%, and 4505 and `016` got worse than with step 2.
+- Exact Gauss rules in place of Kronrod: 143M to 101M volume evaluations on 2992 with bands alone, and little after K5.
+- Merging trims by their recorded `coarsened` gap: the gap it would have to charge is too large.
+
+Not prototyped:
+- evaluating a row of samples together: at most about 40% of the area call, from the profile;
+- rounding once per patch: about 6%;
+- equal blades moved rigidly;
+- faces in parallel.
+
+**Span counts, for PF968.** An example decodes the case's dumped result body through `scx_record::decode`. It sums `knot_vector().span_count()` over the edges whose curve is a cubic `Curve::Nurbs`, and over the cubic non-rational NURBS pcurves. It lists the interior multiplicities from `breakpoints()`.
+
+| Case | What | Count | Detail |
+|---|---|---|---|
+| 2992 | cubic edges | 362 edges, 626,786 spans | interior multiplicity 3; up to 9,510 spans on one 61.4 mm edge |
+| 2992 | pcurves | 506 pcurves, 638,212 spans | |
+| 4505 | cubic edges | 18 edges, 3,837,510 spans | multiplicity 2 |
+
+Spans the same edges would have if coarsened to a given tolerance (`coarsened`):
+
+| Case | 1e-6 | 1e-7 | 1e-9 |
+|---|---|---|---|
+| 2992 | 94,037 | 329,636 | 626,781 |
+| 4505 | 19,413 | 37,116 | |
+
+**Tests.**
+- `scx-mass/tests/bands.rs`, new:
+  - `bodies_of_many_bands_hold_their_closed_forms`: a sphere, a cut ball, a torus and a frustum, each with its curved face made a NURBS surface with (5, 40), (30, 30) and (1, 150) knot steps. Volume and area at 1e-8, 1e-10 and 1e-12 are within their stated errors of the closed forms. The cylinder could not be knotted: `to_nurbs` refuses its periodic box.
+  - `the_first_banded_face_measures_as_the_last_unbanded`: the frustum with 10 to 13 `v` lines. Volume, `∫z`, `∫z²`, `∫x²` and area each hold their closed forms, and each agrees with the step before within the two bounds.
+  - `a_long_faces_work_grows_with_its_spans`: the cut ball with 16, 64 and 256 `v` steps. Evaluations per span grow by at most 1.3x.
+  - `a_dense_nets_work_is_its_cells`: a torus as a 24 x 24 net, at most 450 evaluations a cell at 1e-8 (the pin's bound).
+  - `a_trim_of_tiny_spans_measures_as_one_of_few`: the cut ball's cut pcurve drawn as 512 cubics, as the same 512 each cut into 16 spans, and as 8,192 cubics. They agree within their bounds and hold the closed forms at 1e-8 and 1e-10. With K5 first, a span takes at most 300 evaluations at 1e-8; with K7 it took 344.
+- `bands.rs` unit tests: `twelve_lines_make_bands`, `a_box_covers_the_bands_under_it_once`, `ends_that_cancel_leave_their_rounding`.
+- `kronrod.rs`: `a_smaller_rule_is_tried_once`, and K5 is in the degree and constant tests.
+- `spans.rs`: the long-face test now runs long in `v` (16 to 256 spans) as well as in `u`.
+- `closure.rs`: `an_exact_body_pays_nothing` pins 378 evaluations, down from 798. The coordinator approved the change. It comes from the inner integrals on the block's planes taking K5.
+- From the pin's `issue_2091_precise_volume_spans`:
+  - `a_long_face_costs_linearly_in_its_knot_spans` and `a_dense_grid_face_costs_few_evaluations_per_cell` are ported as above.
+  - `an_unbanded_long_face_integrates_its_trim_pieces_by_gauss_kronrod` is already covered: scx has no Runge-Kutta.
+  - `a_trim_along_the_base_evaluates_no_iso_line` is already covered: an inner integral from the base to itself is empty, and `base.rs` holds the work.
+  - `a_sphere_faces_trim_integrals_cost_few_evaluations` and `multispan_face_holds_tight_accuracies` were already ported (81's inventory).
+
+**Sampled.** No site. **Solidcore bugs.** None.
+
 ## PF772 as built (12-04): an edge that runs through a crossing node
 
 **The fault.** A loft from a circle to a rectangle, shelled open at both ends (solidcore's #24967). The two walls at a corner are tangent at the circle and cross along the rest of the ruling. Their offsets, as certified fits, are met by a second branch of their own intersection close to the circle, at a node 0.031 above the floor, and the corner runs through that node. solidcore cuts the corner where the neighbour's offset meets it at a shallow angle (`grazing_end`). scx has no such cut to make. It stopped at four other places, one behind the other.

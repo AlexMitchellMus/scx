@@ -259,7 +259,7 @@ Five of those have a solidcore figure near zero, so the difference did not measu
 | Cases | Number | solidcore | scx | Over solidcore |
 |---|---|---|---|---|
 | threads and coils | 40 | 347G | 2168G | 6.2 |
-| `2992-join-disk-and-36-twisted-loft-blades` | 1 | 24.9G | 2358G | 95 |
+| `2992-join-disk-and-36-twisted-loft-blades` | 1 | 24.9G | 2358G (about 262G after PF958) | 95 (about 10.5) |
 | other booleans: lofts, spline revolves, tangent cuts | 17 | 29.5G | 170G | 5.8 |
 | fillets | 33 | 8.3G | 95G | 11 |
 
@@ -289,6 +289,15 @@ the derivatives and 28% in the samples' own sums. In the `18823` chamfer about a
 
 **Ideas left** (estimates, none measured). Evaluate a row of samples of one net together, since a row shares its
 knot span and one parameter's basis. Stop the blades' nets being cut at every knot line where they are smooth enough for a longer span.
+
+**PF958 (2026-12-04).** A face long in `v` is now taken in bands between its `v` breaks, as the pin does, and short
+trim spans and ruled faces try a 5-point rule first. The volume and area calls of 2992 went from about 2,330G to
+about 262G, both less the 69G of reading the case. That is still about 10.5 times solidcore's 24.9G, because the
+blades' section edges carry 626,786 spans, so a blade face has about 16,600 trim pieces against about 190 in
+solidcore. Each piece meets the accuracy at its first try, so the cost is the number of pieces. PF968 is about why the
+sections are written with so many spans. The others in the table, the same calls: `4726` 279G to 200G, `4505` 271G
+to 196G, `016` 157G to 112G, `001` 78.8G to 56.4G, `4879` 34.5G to 5.85G and `4683` 14.5G to 10.3G. These figures
+include reading the case, so they are not comparable with the table's.
 
 **Follow-up:** PF795, which is the enclosure's cells on blend nets whose `u` range passes a break line by a few
 ulps. It covers part of the fillets here. PF930 covers the integral on threads, coils and lofts. The
@@ -755,8 +764,9 @@ solidcore, the case's difftest run less an empty one for scx).
 
 | Case | solidcore | scx | Ratio | Follow-up |
 |---|---|---|---|---|
-| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 4.026G | 11.358G | 2.82 | none yet |
+| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 4.026G | 11.358G | 2.82 | PF958 |
 
-- Where the time goes: 84% is in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
+- Where the time went: 84% was in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
   (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
-- Tried: nothing.
+- PF958 (2026-12-04): the volume and area calls on the result went from 10.49G to 1.14G, so the case is now about
+  2.7G against solidcore's 4.0G. Most of it came from the bands of a face long in `v` (research 88, "PF958 as built").
