@@ -40,10 +40,6 @@ pub const MAX_POINTS: usize = 40_000;
 /// Maximum number of faces accepted by cage operations (the pin's `MAX_FACES`).
 pub const MAX_FACES: usize = 30_000;
 
-/// A direction at most this long has none (the pin's `1e-9` in `form_cage::unit` and
-/// `eval::vec::EPS`).
-const DIRECTION_EPS: f64 = 1e-9;
-
 /// The largest coordinate an authored or moved control may have, in mm (the pin's
 /// `100_000.0`).
 pub(crate) const COORDINATE_LIMIT: f64 = 100_000.0;
@@ -90,12 +86,9 @@ pub(crate) fn finite(v: Vec3) -> bool {
     v.is_finite()
 }
 
-/// `v / |v|`, or `None` for a vector not finite or at most [`DIRECTION_EPS`] long (the pin's
-/// `unit` and `VecExt::normalized`).
-pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
-    let length = v.length();
-    (length.is_finite() && length > DIRECTION_EPS).then(|| v / length)
-}
+/// `v / |v|`, or `None` for a vector not finite or too short (the pin's `unit` and
+/// `VecExt::normalized`, one implementation with [`crate::curves::segment_direction`]).
+pub(crate) use crate::curves::segment_direction as unit;
 
 fn perpendicular(v: Vec3) -> Result<Vec3> {
     let axis = if v.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
