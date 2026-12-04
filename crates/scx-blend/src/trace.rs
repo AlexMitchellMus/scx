@@ -561,6 +561,7 @@ pub(crate) fn trace_tried(
         section,
         tolerance,
         &[],
+        None,
         true,
         kept,
         before,
@@ -631,6 +632,42 @@ pub(crate) fn traced_past(
     )
 }
 
+/// Row `PF997`: [`trace_kept`] with the chain's end link `link`, whose first station is off
+/// its face ([`TraceError::StartsOutside`]), traced with both rails on their supports
+/// continued ([`Run::past`]), as [`trace_past`] continues a face of every link: the pin's rail
+/// past the chain's end, which its End trims (`leaves_past_an_end`). Every other link is
+/// traced as [`trace_kept`] traces it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_past_end(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    link: EdgeId,
+    kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced_off(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        Some(link),
+        false,
+        kept,
+        None,
+        rims,
+        budget,
+        stop,
+    )
+    .0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn traced(
     body: &Brep,
@@ -646,7 +683,8 @@ fn traced(
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced_off(
-        body, chain, size, section, tolerance, past, neighbours, kept, None, rims, budget, stop,
+        body, chain, size, section, tolerance, past, None, neighbours, kept, None, rims, budget,
+        stop,
     )
     .0
 }
@@ -661,6 +699,7 @@ fn traced_off(
     section: Section,
     tolerance: Length,
     past: &[FaceId],
+    past_link: Option<EdgeId>,
     neighbours: bool,
     kept: Kept<'_>,
     before: Option<&Trace>,
@@ -671,8 +710,8 @@ fn traced_off(
     let go = |centred: bool, budget: &mut Budget| {
         let mut off = false;
         let trace = trace_links(
-            body, chain, size, section, tolerance, past, neighbours, centred, kept, before, rims,
-            &mut off, budget, stop,
+            body, chain, size, section, tolerance, past, past_link, neighbours, centred, kept,
+            before, rims, &mut off, budget, stop,
         );
         (trace, off)
     };
@@ -683,7 +722,7 @@ fn traced_off(
             | TraceError::Folds { edge, .. }
             | TraceError::Stalled { edge, .. }
             | TraceError::StartsOutside { edge, .. }),
-        ) if past.is_empty() && centre::may_hold(body, edge) => first,
+        ) if past.is_empty() && past_link.is_none() && centre::may_hold(body, edge) => first,
         trace => return (trace, off),
     };
     // where a plane square to an edge misses the ball's centre, or holds a ball whose foot is
@@ -708,6 +747,7 @@ fn trace_links(
     section: Section,
     tolerance: Length,
     past: &[FaceId],
+    past_link: Option<EdgeId>,
     neighbours: bool,
     centred: bool,
     kept: Kept<'_>,
@@ -724,6 +764,11 @@ fn trace_links(
     let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    // row PF997: the link past the chain's end has both its rails on their supports continued
+    let own_past: Vec<FaceId> = past_link
+        .and_then(|e| body.edge(e))
+        .map(|edge| edge.fins().map(|f| f.face).collect())
+        .unwrap_or_default();
     let ask_of = |e: EdgeId,
                   m: crate::chain::Measured,
                   joins: [Option<VertexId>; 2],
@@ -737,7 +782,7 @@ fn trace_links(
         size,
         section,
         tol: tolerance.mm(),
-        past,
+        past: if past_link == Some(e) { &own_past } else { past },
         neighbours,
         centred,
         kept,
