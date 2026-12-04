@@ -17639,6 +17639,14 @@ Sampled: none. Solidcore bugs: none new.
 
 **Tests.** No test removed. `rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin` is unchanged except its doc, which now names the route (BL23, in place and far). The pin has no test of its own for this decision; the existing basin tests cover both routes.
 
+**Cost.** User instructions in G, release, one pinned core, best of three, the op with its check (`pin-cost.sh`), main 69d458481 against here:
+
+| case | pin | main | here | here to the pin |
+|---|---|---|---|---|
+| `1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3` | 0.703 | 0.561 | 0.456 | 0.65 |
+
+The corpora (`case-cost.sh`, one run each), main to here: 6803.6 to 6803.3 in all, no case over the bar. Three cases take the run-out instead of the crease and cost less: `1080-fillet-sloped-basin-1-mm-rim-r0-5` 0.741 to 0.636, `...-r0-5-4-edges` 0.566 to 0.460, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges` 0.673 to 0.637. Every other case is the same.
+
 **Sampled.** None. Solidcore bugs: none.
 
 
