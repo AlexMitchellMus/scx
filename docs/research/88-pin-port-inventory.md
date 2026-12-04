@@ -20405,3 +20405,43 @@ Both are recorded in coord/test-gaps.md.
 - None removed.
 
 **Corpora, cost.** New entry points only. **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 7 as built (2026-12-04): the outline's cuts at a rim, a plane face's level, the STEP product walk mapped
+
+**What.** Three pieces of the pin's ops layer.
+
+- `measure::Body::outline_cuts` (with `across`) is now `scx_bodyq::outline_cuts`. It finds where the rim of a set of faces cuts an outline drawn in a plane. Each rim edge is met with the plane by `intersect_curve`. An end within the edge's coincidence of a vertex takes that vertex, and a vertex is cut once. A meeting is kept where the outline's foot inside its interval is within that coincidence. A meeting inside an edge is cut where the outline meets the surface of the face across the edge.
+- `measure::Body::face_square_level` is now `scx_bodyq::face_square_level`. It gives the signed level of a planar face along a direction square to it, with the face's coincidence.
+- The seven `step_assembly` rows were partial, but `scx_step::products::tree` already ports them. They are now mapped piece by piece:
+  - `placed_bodies` to `tree`;
+  - `representation_closure` to `Walk::closure`;
+  - `Walk::definition` to `ProductStructure::instances` with `tree`;
+  - `Walk::representation` to `Walk::rep`;
+  - `occurrence_matrix` and `link_matrix` to `Walk::occurrence`;
+  - `frame` to `frame`.
+
+**Differences from the pin.**
+
+- *outline_cuts: the cut on the face across.* The pin runs a local Newton solve from the foot, then accepts the answer inside the edge's tube. scx intersects the outline with the face's surface over the outline's whole interval and takes the meeting inside the edge's tube that lies nearest the foot. Where there is none, the result is the typed refusal `BodyqRefusal::NoCut { edge, face }`. The pin reported its kernel's status instead.
+- *outline_cuts: a rim edge with no face across, or more than one.* No face across is `BodyqRefusal::OneSided`. More than one is `BodyqUnsupported::NonManifold`. The pin returned `Unsupported` for both.
+- *outline_cuts: the parameter.* The outline is an scx `Curve` whose own parameter is the answer, so the pin's record parameter conversion and `on_interval` have no counterpart.
+- *face_square_level.* The tilt is compared with the pin's `MODEL_TOL` (as `SQUARE_TILT`) alone, because an scx plane's normal carries no proved bound to add to it. The level is read at the foot of the first edge's middle rather than at the centroid. Both are points of the same plane.
+- *step_assembly.* Where the pin refused a file, or guessed identity, scx gives a typed `World::Unplaced` with its cause and keeps reading the file:
+  - an occurrence with no placement: `NoRelationship`;
+  - `NoTransformation`;
+  - a link that is not about the child: `NotAboutChild`;
+  - two different placements: `Several`;
+  - a singular frame: `Degenerate`.
+
+**Tests.**
+
+- In `crates/scx-bodyq/tests/outline_cuts.rs`:
+  - the contour of a ball cut by y = 3, whose cuts are at atan2(3, 4) and its mirror, on the disc across the rim. The pin's version of this test uses a ball with a hole bored through it.
+  - the frustum's silhouette, from the pin's cone test (second body), giving 1/4 and the end;
+  - the cube's front face cut once at each vertex;
+  - the refusals.
+- In `crates/scx-bodyq/tests/measure.rs`: `a_plane_square_to_the_direction_is_found_at_its_signed_level`, after the pin's kernel test.
+- None removed.
+- The pin's tests built on a boolean are not ported, because scx-bodyq's tests have no boolean: the hole seen off axis with traced rims, and the hemisphere meeting a cylinder smoothly. They are listed as test gaps.
+
+**Sampled.** None. **Solidcore bugs.** None.
