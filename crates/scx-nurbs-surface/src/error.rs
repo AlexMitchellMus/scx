@@ -33,6 +33,7 @@ use core::fmt;
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_nurbs::NurbsError;
+use scx_nurbs::deviation::DeviationError;
 
 use crate::{Boundary, ParamAxis};
 
@@ -88,6 +89,34 @@ pub enum NurbsSurfaceError {
     NotClosed {
         /// The direction.
         axis: ParamAxis,
+    },
+    /// The surface is closed across the ends of `axis` but not smooth there: the partial
+    /// along `axis` on one side is not the other's times one positive factor at every
+    /// parameter across ([`NurbsSurface::seam_moved`](crate::NurbsSurface::seam_moved)). Its
+    /// seam is a crease, part of the shape, and is not moved.
+    SeamCrease {
+        /// The direction.
+        axis: ParamAxis,
+    },
+    /// A tolerance is negative, infinite or NaN
+    /// ([`NurbsSurface::remove_knot`](crate::NurbsSurface::remove_knot) and its siblings).
+    Tolerance {
+        /// The tolerance given.
+        value: f64,
+    },
+    /// Two surfaces' lines along `axis` do not pair up: their knot vectors across it differ
+    /// ([`NurbsSurface::distance_along`](crate::NurbsSurface::distance_along)).
+    LinesUnpaired {
+        /// The direction of the lines.
+        axis: ParamAxis,
+    },
+    /// A certified distance between two surfaces' lines along `axis` cannot be given. A
+    /// context frame over the `scx-nurbs` deviation error, whose kind it takes.
+    Deviation {
+        /// The direction of the lines.
+        axis: ParamAxis,
+        /// Why.
+        cause: DeviationError,
     },
     /// The transform's matrix has a coefficient that is infinite or NaN.
     AffineNotFinite,
@@ -561,8 +590,12 @@ impl NurbsSurfaceError {
             | Self::BadWeights(_)
             | Self::Degenerate { .. }
             | Self::NotClosed { .. }
+            | Self::SeamCrease { .. }
             | Self::NoSurfaces
-            | Self::AffineNotFinite => ErrorKind::Refused,
+            | Self::AffineNotFinite
+            | Self::Tolerance { .. }
+            | Self::LinesUnpaired { .. } => ErrorKind::Refused,
+            Self::Deviation { cause, .. } => cause.kind(),
             Self::Restrict(c) => c.kind(),
             Self::Collapse(c) => c.kind(),
             Self::Overflow(_) => ErrorKind::Unsupported,
@@ -581,8 +614,12 @@ impl NurbsSurfaceError {
             Self::Basis { .. } => "basis_unevaluable",
             Self::Degenerate { .. } => "evaluation_not_finite",
             Self::NotClosed { .. } => "not_closed",
+            Self::SeamCrease { .. } => "seam_crease",
             Self::Edit { .. } => "line_edit_failed",
             Self::AffineNotFinite => "affine_not_finite",
+            Self::Tolerance { .. } => "tolerance",
+            Self::LinesUnpaired { .. } => "lines_unpaired",
+            Self::Deviation { .. } => "deviation",
             Self::Overflow(_) => "transform_overflow",
             Self::Enclosure(c) => c.name(),
             Self::Restrict(c) => c.name(),
@@ -631,7 +668,22 @@ impl fmt::Display for NurbsSurfaceError {
             Self::NotClosed { axis } => {
                 write!(f, "the surface is not proved closed across its {axis} ends")
             }
+            Self::SeamCrease { axis } => {
+                write!(f, "the surface's {axis} seam is a crease, not smooth")
+            }
             Self::AffineNotFinite => f.write_str("the transform is not finite"),
+            Self::Tolerance { value } => {
+                write!(f, "the tolerance {value} is not finite and non-negative")
+            }
+            Self::LinesUnpaired { axis } => {
+                write!(f, "the surfaces' lines along {axis} do not pair up")
+            }
+            Self::Deviation { axis, .. } => {
+                write!(
+                    f,
+                    "the distance between the lines along {axis} cannot be bounded"
+                )
+            }
             Self::Overflow(c) => write!(f, "the transform overflows: {c}"),
             Self::Enclosure(c) => c.fmt(f),
             Self::Restrict(c) => c.fmt(f),
@@ -697,7 +749,10 @@ impl std::error::Error for NurbsSurfaceError {
             Self::BadKnots { cause, .. } | Self::Basis { cause, .. } | Self::Edit { cause, .. } => {
                 Some(cause)
             }
+            Self::Deviation { cause, .. } => Some(cause),
             Self::BadNet(_)
+            | Self::Tolerance { .. }
+            | Self::LinesUnpaired { .. }
             | Self::BadWeights(_)
             | Self::Degenerate { .. }
             | Self::AffineNotFinite
@@ -707,7 +762,8 @@ impl std::error::Error for NurbsSurfaceError {
             | Self::Collapse(_)
             | Self::NoSurfaces
             | Self::Defect { .. }
-            | Self::NotClosed { .. } => None,
+            | Self::NotClosed { .. }
+            | Self::SeamCrease { .. } => None,
         }
     }
 }
@@ -847,6 +903,13 @@ mod tests {
             NurbsSurfaceError::NoSurfaces,
             NurbsSurfaceError::Defect { why: "a test" },
             NurbsSurfaceError::NotClosed { axis: ParamAxis::U },
+            NurbsSurfaceError::SeamCrease { axis: ParamAxis::V },
+            NurbsSurfaceError::Tolerance { value: -1.0 },
+            NurbsSurfaceError::LinesUnpaired { axis: ParamAxis::U },
+            NurbsSurfaceError::Deviation {
+                axis: ParamAxis::V,
+                cause: DeviationError::BoundOverflows,
+            },
         ]
     }
 
@@ -874,6 +937,7 @@ mod tests {
                     ErrorKind::Refused
                 }
                 NurbsSurfaceError::Overflow(_)
+                | NurbsSurfaceError::Deviation { .. }
                 | NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })
                 | NurbsSurfaceError::Collapse(
                     CollapseCause::NotCertified { .. }
@@ -892,6 +956,10 @@ mod tests {
                 }
                 NurbsSurfaceError::Basis { cause, .. } => {
                     assert_eq!(text, "the v basis cannot be evaluated");
+                    assert_eq!(e.source().map(ToString::to_string), Some(cause.to_string()));
+                }
+                NurbsSurfaceError::Deviation { cause, .. } => {
+                    assert!(!text.contains(&cause.to_string()));
                     assert_eq!(e.source().map(ToString::to_string), Some(cause.to_string()));
                 }
                 _ => assert!(e.source().is_none()),
