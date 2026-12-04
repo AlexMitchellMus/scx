@@ -598,7 +598,7 @@ impl<'a> Joint<'a> {
 }
 
 /// `p` dropped on `surface` near `near`: its parameters, `None` where the search fails.
-fn dropped(
+pub(crate) fn dropped(
     surface: &Surface,
     p: Point3,
     near: Option<Point2>,
@@ -622,7 +622,7 @@ fn partials(surface: &Surface, uv: Point2) -> Option<(Point3, Vec3, Vec3)> {
 }
 
 /// The unit natural normal `Su × Sv` at `uv`.
-fn normal_at(surface: &Surface, uv: Point2) -> Option<Vec3> {
+pub(crate) fn normal_at(surface: &Surface, uv: Point2) -> Option<Vec3> {
     let (_, du, dv) = partials(surface, uv)?;
     Some(du.cross(dv).normalized()?.as_vec())
 }
