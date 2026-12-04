@@ -30828,7 +30828,7 @@ solidcore::geom::context::Context::deliver_observers	solidcore-kernel	geom/conte
 solidcore::geom::datum::curve::refuse	solidcore-kernel	geom/datum/curve.rs	57	3	num	replaced	scx_algo::geom::datum::DatumError	JUDGED	PF856	num slice 1: refusals are the typed DatumError
 solidcore::geom::datum::curve::finite	solidcore-kernel	geom/datum/curve.rs	62	7	num	replaced	scx_curve::datum::ends	JUDGED	PF856	num slice 1: the curve's end points checked finite
 solidcore::geom::datum::curve::euclidean	solidcore-kernel	geom/datum/curve.rs	72	7	num	not-needed		JUDGED	PF856	num slice 1: scx NurbsCurve stores Euclidean control points (points())
-solidcore::geom::datum::curve::straight	solidcore-kernel	geom/datum/curve.rs	91	19	num	ported	scx_curve::datum::straight	JUDGED	PF856	num slice 1: whole
+solidcore::geom::datum::curve::straight	solidcore-kernel	geom/datum/curve.rs	91	19	num	replaced	scx_curve::Curve::line_within	JUDGED	PF856	num slice 2: the one line test of a curve (also asks the control points to run one way)
 solidcore::geom::datum::curve::circle_on	solidcore-kernel	geom/datum/curve.rs	116	16	num	not-needed		JUDGED	PF856	num slice 1: a scx Circle carries its frame; circle_of reads it
 solidcore::geom::datum::curve::line_of	solidcore-kernel	geom/datum/curve.rs	149	30	num	ported	scx_curve::datum::line_of	JUDGED	PF856	num slice 1: whole over an Extent1d; weights checked by the NurbsCurve constructor
 solidcore::geom::datum::curve::circle_of	solidcore-kernel	geom/datum/curve.rs	189	6	num	ported	scx_curve::datum::circle_of	JUDGED	PF856	num slice 1: whole; axis is z turned by the sense

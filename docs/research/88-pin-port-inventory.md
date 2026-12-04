@@ -19562,3 +19562,38 @@ A face not proved flat keeps scx's route to the toes' build. The pin refuses tha
 **Costs.** `instructions:u` on one core, before and after: square_flat_bead_is_the_right_triangle 4.731M -> 4.738M, leg_past_the_face_names_its_room 3.518M -> 3.525M, convex_crown_is_the_cylinder_through_both_toes 17.876M -> 17.883M (about 6.5k each: the line and flat reads of a plain corner).
 
 **Sampled.** None: the flat and straight proofs are hull bounds. **Solidcore bugs.** None.
+
+## num port slice 2 as built (12-04): small numerics, the sketch rectangles, path footprints, extended levels
+
+Area port (ledger area `num`), slice 2: the small pin helpers outside the Forms.
+
+**Mapping.**
+
+- `geom::extent3d::Extent3d::ray_entry -> scx_num::extent3d::Extent3d::ray_entry (whole; meets_ray is now ray_entry().is_some(), as in the pin)`
+- `geom::vector3d::Vec3::direction_cosine -> scx_num::vector3d::Vec3::direction_cosine (whole)`
+- `geom::polyline::{simplify, loop_turn, simplify_indices} -> scx_algo::geom::polyline::<same> (whole, on Point3)`
+- `geom::segment_band::contact -> scx_algo::geom::segment_band::contact (whole, on Point2)`
+- `math::{rectangle_corner, rectangle_frame, rectangle_three_point_dimensions, rectangle_three_point} -> scx_num::math::<same> (whole, on Point2; the square's side is the sign of an exact Expansion, where the pin used its diff_products_sign)`
+- `geom::endpoint_incidence::EndpointIncidence2::{new, cell, degree_two} -> scx_algo::geom::endpoint_incidence::<same> (whole; the grid hashes with FixedState)`
+- `geom::footprint::{path_runs_inside, run_crosses, loop_edges, in_region, in_loop} -> scx_algo::geom::footprint::<same> (whole, on Point2; a region is Vec<Vec<Point2>>)`
+- `geom::extended_levels::{extended_levels, roots, torus_roots} -> scx_surface::extended_levels::<same> (whole over datum::Analytic and a Frame)`. The pin's bounding-sphere `Carried::Torus` is `torus_span`. The torus quartic's roots come from `scx_algo::polynomial::solve_quartic`, which replaces the pin's bisecting `real_roots` and `evaluate`.
+- `geom::bore_copies::{along, across, stretch, share_a_stretch, relate} -> not needed: at the pin the file lives in the app crate feature-holes, not the kernel`
+- `geom::datum::curve::straight -> replaced by scx_curve::Curve::line_within`. This follows the coordinator's ruling of one line test per curve. `scx_curve::datum::line_of` now calls `line_within`, which also requires the control points to run one way along the line. So a curve that doubles back on its line is refused where the pin took it.
+
+**Tests.** The pin's tests for each item are ported:
+- `ray_entry_is_the_distance_to_the_padded_box_and_agrees_with_meets_ray`, without its NaN box, which scx cannot build;
+- `direction_cosine_checks_lengths_and_normalizes`;
+- the seven polyline tests;
+- the three segment-band tests;
+- the five rectangle tests;
+- the two endpoint-incidence tests;
+- the eight footprint tests;
+- the two extended-levels tests.
+
+One new test: `a_spline_doubling_back_on_its_line_is_not_straight`. Removed: none.
+
+**Cost.** `meets_ray` now does one `dir.length()` on a hit, and only tests and difftests call it. Everything else is new code that no existing scx caller reaches yet.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Left in `geom/spline_space.rs`.** `Interpolant::complete`, `embed`, `tensor_fit`, `contract` and `Monotone::with_end_factors` are still open. They extend `scx_make::patch` (`across::fit_across`, `gordon::monotone`), so they will be ported with the patch code.
