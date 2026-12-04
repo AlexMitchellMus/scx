@@ -20935,3 +20935,24 @@ Pin PR #23061 (`mesh_reduce`). The pin's reducer takes exact repeated facets out
 **Cost.** `boolean` gains a call layer and one `origins.is_empty()` test in its restore closure; none of its work changes. A chorded case does the arrangement on up to 24 lines for each cubic (96 per ellipse turn) that was one atom before: it ran nowhere before (it refused). Not measured against the pin.
 
 **Sampled.** `scx_planar::boolean_chorded`: `Owed::ChordArrangement`, the ellipse and cubic cases (the tests above, `eroded` of an ellipse). **Solidcore bugs.** None.
+
+## record-small port slice 4 as built (12-04): PT302 is out of the kernel; the defeature `.smb` inputs converted once
+
+Brett 12-04: the SMLib database formats (`.smb`, `.sms`, `.smc`, `.smp`, `.pbp`) are not kernel work.
+
+**Ledger.** Every PT302 row is `not-needed`, note "SMLib legacy save format; no kernel use; an app that needs it converts outside scx (Brett 12-04)": 59 rows that were still open (30 `record`, 3 `ops` `api_files`, and 26 `record` rows an earlier slice had marked not-needed or replaced with a PT302 pointer). The 4 `brep` `turn_to_nurbs` rows keep `replaced` and lose the PT302 pointer. `grep PT302` of the ledger is empty. Slice 1's 88-row classification stands, with the 30 it left open now closed.
+
+**Pin tests of the format.** `issue_2857_smb_writers`, `wr655_ascii_doubles_round_trip` and the `database_io` unit tests are not needed: they test the format. Tests that only read a `.smb` as input are the 16 `defeature_replay` cases below.
+
+**Converter.** `crates/scx-pin-record/examples/smb_to_record.rs` (a one-off beside the recorder, not a crate): the pin reads each `.smb` and `solidcore_convert::brep::to_record` writes its B-rep record. Output is `crates/scx-difftest/tests/data/defeature-inputs/<name>.json.gz` for `box_with_large_fillet`, `fillet1019`, `cyl_on_box_w_fillet` and `defeature_extrusion` (the four files the 16 cases read; 7, 9, 9 and 11 faces), with `faces[i]` the record face of the pin's `i`th face, so a case names faces as the pin's test does. Licence and origin: the directory's `NOTICE`.
+
+**Replay.** `t_defeature_replay.rs`: the 16 cases `not-replayed-input_is_*_smb` now open the converted body (`scx_import_sc::build` then `finish`). The pin's tests run its `FeatureExecutive` with rebuild options (`PlanarCap`, `ExtendSurface`, an extension distance) that scx has no counterpart for, so a case is replayed as scx's plain `delete_faces` of the faces its features name, and the count line says what scx did beside what the pin's test asserts. Results, against the pin's answer:
+- `a_box_face_is_refused_as_not_enclosed`: pin refuses (`NotEnclosed`); scx refuses by name (`Refused:Delete:GapDoesNotClose:NoMeet`): **refused-by-name**.
+- `a_planar_cap_on_a_cylinder_fillet_s_loop_is_refused_as_not_planar`, `a_not_planar_refusal_keeps_its_construction_failure`, `an_extension_by_nothing_is_refused_as_the_extension_s`, `an_extension_within_the_loop_s_tolerance_is_refused_naming_the_identity_radius`, `the_identity_radius_brackets_where_the_patch_starts_to_build` (all on face 6 of `box_with_large_fillet`): the pin refuses because of the option (`PlanarCap`, or a base extension distance of 0, 0.001 and just under the identity radius); scx's delete, which has neither option, builds the volume-1000 box: **unsupported** (option), the result recorded.
+- `a_kept_feature_names_its_limit` (`cyl_on_box_w_fillet`, faces 3 and 8): the pin takes one off and keeps the other with its limit; scx refuses the pair together (`GapDoesNotClose:OuterBoundary`): **unsupported** (kept-feature report), result recorded.
+- The four `fillet1019` cases (faces 3, 8, 3 with 6 and 8, and one feature per fillet): **`scx_import_sc::build` does not build the converted record** ("record did not build at a face"), so none runs. This is a finding for the record reader (an exact record of the pin's body that scx refuses to build), not for these cases; the three-rounds case carries the frustum closed form `4 (W^3 - top^3) / (3 t)` for when it builds.
+- The extrusion cases (faces 10, 9 and 4): scx's delete names `Unsupported:Delete:Surface` (a collapsing neighbour that is a surface of extrusion, not a plane, cylinder or cone); the pin builds a 13-face solid of volume `[757.499497550496, 757.499497564175]`, which `the_extrusion_defeatures_to_the_same_solid_at_any_reach` asks for: **unsupported**, a real gap (delete next to an extruded surface). `an_extension_by_whole_mirrors_has_no_sliver_span` calls a surface-extension API scx has no entry for.
+
+Class tally of the 16: 1 refused-by-name, 15 unsupported. Nothing differs. Only these 16 lines of `defeature_replay_count.txt` moved.
+
+**Cost.** Test data and a test: no library path changes. **Sampled.** None. **Solidcore bugs.** None.
