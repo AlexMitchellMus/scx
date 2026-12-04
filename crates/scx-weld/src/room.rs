@@ -21,6 +21,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::corner::WallCut;
 use crate::error::{BeadError, BeadUnsupported};
 
 /// The joint line in a face's plane: its start, its unit direction `s`, the unit direction
@@ -32,6 +33,8 @@ pub(crate) struct Strip {
     pub into: Vec3,
     pub len: f64,
     pub zone: f64,
+    /// How far off a cut block's face a point still lies in it (the pin's `1e-9 (1 + leg)`).
+    pub slack: f64,
 }
 
 /// A trim's `s` and `w` as functions of its parameter: `k + a t` for a line,
@@ -121,6 +124,7 @@ pub(crate) fn room(
     face: Face<'_>,
     joint: EdgeId,
     strip: &Strip,
+    excused: &[WallCut],
     budget: &mut Budget,
 ) -> Result<f64, BeadError> {
     let mut room = f64::INFINITY;
@@ -173,6 +177,20 @@ pub(crate) fn room(
         cuts.push(lo);
         s.roots(strip.zone, lo, hi, &mut cuts);
         s.roots(strip.len - strip.zone, lo, hi, &mut cuts);
+        // a line's piece inside a wall's cut block is excused, as the cut removes the toes
+        // there (the pin's excused toes): split it where it enters and leaves each block
+        let line = match curve {
+            Curve::Line(l) => Some(l),
+            _ => None,
+        };
+        if let Some(l) = line {
+            for c in excused {
+                if let Some([a, b]) = c.span_of(l.origin(), l.direction(), strip.slack) {
+                    push_in(a, lo, hi, &mut cuts);
+                    push_in(b, lo, hi, &mut cuts);
+                }
+            }
+        }
         cuts.push(hi);
         cuts.sort_by(f64::total_cmp);
         for pair in cuts.windows(2) {
@@ -183,6 +201,12 @@ pub(crate) fn room(
             let mid = s.at(0.5 * (a + b));
             if !(mid > strip.zone && mid < strip.len - strip.zone) {
                 continue;
+            }
+            if let Some(l) = line {
+                let m = l.point(0.5 * (a + b));
+                if excused.iter().any(|c| c.holds(m, strip.slack)) {
+                    continue;
+                }
             }
             let mut least = w.at(a).min(w.at(b));
             let mut most = w.at(a).max(w.at(b));
@@ -276,9 +300,10 @@ mod tests {
             into: Vec3::new(0.0, 1.0, 0.0),
             len: 10.0,
             zone: doc.resolution().zone().mm(),
+            slack: 0.0,
         };
         let mut budget = Budget::unlimited();
-        let got = room(cap, joint, &strip, &mut budget).unwrap();
+        let got = room(cap, joint, &strip, &[], &mut budget).unwrap();
         let want = 9.0 - 50.0_f64.sqrt();
         assert!((got - want).abs() < 1e-12, "{got} {want}");
         // One unit per trim read: the three trims besides the joint.

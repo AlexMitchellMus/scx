@@ -18912,3 +18912,60 @@ Still not ported, with notes:
 **Cost.** Built calls do the same work: `rod_bead_is_the_section_turned_about_the_axis` and `tapered_ends_take_a_third_of_their_zone` are within 0.03% of main in `instructions:u`. A refused curved joint now searches for a size, as the pin's does: `rod_bead_takes_two_distances` goes from 6.46M to 10.84M. No corpus case reaches scx-weld.
 
 **Sampled.** None new; the search uses the existing stations and the FB-b feet proof. **Solidcore bugs.** None. A toe over a sphere's pole is refused as off its face in both kernels. That is a parameter-wrap limit, not a wrong body, and is noted in the test.
+
+## blend-feet port slice 2 as built (2026-12-04): weld beads meeting at a corner (PF530)
+
+**What changed (scx-weld).** `beads` now builds the corners where beads meet, as the pin's `corner_beads` does (#17916), and returns `Vec<Weld>`. Each group of joints linked through corners is one weld (coordinator ruling A, 12-04); a joint with no corner stays its own.
+- New `corner.rs` ports the corner's reading, pair by pair:
+  - Run-on ends (`sine` at most the pin's `EFF_ZERO_RAD`, leaving the corner opposite ways) are joined as they are.
+  - An inside corner of 90 degrees or more is joined as it is. Below 90 degrees, each bead is cut at the other's wall. The cut is the pin's `WallCut`, a block of side `4 reach` in the wall's plane and `reach` deep, with `reach = 4 lead / sine` and `lead` the larger leg plus the sagitta. It needs planar walls, square to the floor within the weld's fit, and a bead longer than `lead / sine`.
+  - An outside corner (two beads of the same legs on a planar floor) is joined by the wrap. The wrap is the first bead's end section, turned about the floor's normal through the corner by the angle between the beads. It is checked by the walls' offsets and `turned_gap`, both within the fit.
+  - Refusals are typed: `BeadsError::Corner { at, joints, why: CornerWhy }`, with `CornerWhy` one of `Spread`, `BothEnds`, `Legs`, `Overlap`, `NoFloor`, `Mixed`, `WallNotPlane`, `WallNotSquare`, `TooShort`, `OutsideNotTwo`, `FloorNotPlane`, `LegsDiffer` or `TurnedGap`. A failed cut, wrap or join is `BeadsError::CornerBuild` with the kernel's or the boolean's error.
+- A toe inside a cut's block is excused, as in the pin's `toes_on_faces_except`:
+  - in the foot blend's station check (`Joint::excused`);
+  - in the closed-form room of a planar bead, where `room::room` skips the line pieces a block holds (`WallCut::span_of`).
+- The end of a joint at a corner is read by `Joint::end_reading`, the pin's `end_section`. The section rows give the wrap's profile: a chord, or an arc through its circumcentre.
+- `weld_groups`:
+  - groups the joints by union-find;
+  - subtracts each bead's blocks from it;
+  - unions the beads, then the wraps, with `scx_boolean`;
+  - sums the work of every step into the weld's report.
+- `Weld::{Alone { joint, bead }, Corners { joints, done }}`. `Weld::joints()` gives the joint indices, and `Outcome` gives the body.
+
+**Ledger.**
+- Ported:
+  - `corner_beads`, `wall_block`, `WallCut::{new, holds}`, `Profile::{turned, weight}`, `turned_gap` and `square_to`;
+  - `CornerEnd::{side_on, toward, planar, faces}`;
+  - foot_blend's `toes_on_faces_except` and `end_section`.
+- `refuse_repeats_and_corners` is replaced: repeats are `TwiceListed`, and corners are built.
+- `bead_body` and `beads_together` stay partial, for spans and shaped ends on several joints (PF590).
+
+**Tests.**
+- `tests/corners.rs` ports the pin's `mod corners` (16 tests). Every expected volume is a closed form, to 1e-6:
+  - flat beads in a square inside corner, `2 FLAT WALL - L^3/3`;
+  - three beads with one up the walls' edge;
+  - the 60 degree inside corner, cut at the walls;
+  - the square outside wrap and the wrap at 60 and 120 degrees, by Pappus;
+  - the rectangular boss all round;
+  - the U with an inside corner at each end;
+  - a bead away from the corner as its own weld;
+  - different legs below 90 degrees, picked in both orders;
+  - convex and concave beads in inside corners at 60, 90 and 120 degrees, alone and with a third bead;
+  - the D-shaped boss;
+  - the tangent line-to-arc run-on;
+  - refusals: different legs round an outside corner (`LegsDiffer`), a wall curved in its section (`WallNotSquare`), a third bead at an outside corner, and an edge listed twice (`TwiceListed`).
+- `tests/beads.rs`:
+  - `beads_meeting_at_a_vertex_are_refused` becomes `beads_round_an_outside_corner_are_one_wrapped_weld`, because the pin now builds that corner;
+  - `faces_joints_that_run_on_both_build` becomes `faces_joints_that_run_on_are_one_weld`;
+  - new: `faces_joints_round_an_outside_corner_wrap_as_on_the_union`.
+- Unit tests in `corner.rs` cover the turned profile meeting its twin, the gap catching a wall foot off the axis, and a line clipped to a block.
+- Not ported, and noted in the test gaps:
+  - the pin's four leaning-wall tests, because `extrude` sweeps along the normal only;
+  - shaped ends at a corner, because `beads` lays square ends;
+  - the section faces' records after the joins.
+
+**Difference from the pin.** A convex or concave bead round an outside corner is refused at the join as `CornerBuild::Boolean(Unsupported::Nurbs)`. The pin builds it. The wrap's crown is an arc turned about an axis nearer than its radius, a spindle torus, which `revolve` makes as a NURBS revolution and `scx_boolean` does not yet join. The corner's logic is ported; the missing piece is in scx-boolean. Flat beads wrap at every angle tested.
+
+**Cost.** Calls without a corner do the same work. Five `tests/beads.rs` cases are within 0.15% of main in `instructions:u`: for example `flat_bead_is_its_triangle` goes from 10.29M to 10.30M, and `convex_adds_and_concave_takes_the_segment` from 41.86M to 41.87M. Corners used to be refused before any work and are now built. Whole tests, including making the part, the check and the mass: the square inside corner 18.6M, the 60 degree cut 22.3M, the square outside wrap 54.1M, the boss all round 233M. No corpus case reaches scx-weld.
+
+**Sampled.** None new. **Solidcore bugs.** None.
