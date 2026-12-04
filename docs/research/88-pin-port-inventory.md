@@ -17672,11 +17672,15 @@ PF840b builds this pair, and on a merge with it both still build to its truths (
 - `scx-blend` `tests/still_ball.rs`: every wall takes each edge first. That adds the front round first on the hollow and crowned walls, at radii 1 and 2, against the closed form (`three_edges_rounded_in_any_order_are_one_solid`), and turned, mirrored and scaled (`the_still_ball_moves_with_its_part`).
 - `chain.rs` `a_blended_joint_runs_on_under_the_pin_s_ten_degrees`: 0 to 9.999 degrees runs on, and 10.0001 up to 180 does not. Without a blend, only a parallel joint runs on.
 - No pin PR brought tests for this test.
+- `roll_on.rs`: `a_turn_on_a_shared_face_with_unsettled_runs_is_refused` (PF528) is removed on purpose. It proved that a turn sharing the front face, with both runs unsettled, is refused. At its lean of 1e-5 the joint (1e-6 rad) now runs on under 10 degrees, so no unsettled turn is left (`coord/test-gaps.md`).
+  - In its place, `a_turn_under_the_pins_tolerance_runs_on_as_one_chain` checks leans of plus and minus 1e-5. Each builds one chain, a Solid, with no unsettled crossing.
+  - Its volume is within the body's approximation tolerance over the chamfer's faces (2.5e-4) of the file's formula. It is 1.7e-5 off.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
 **Open.**
 - PF995: a NURBS front round on a curved wall (`still_ball.rs` `as_nurbs`) is refused `Undecided` before the still ball is read. It was refused before PF979 too (`Station`).
+- PF1006 (on main before PF979): on `roll_on.rs`'s leaning prism, the chamfer fails `InsertError::Loop` at leans 3e-4 and 1e-4, and the first round fails `NotOnSurface` at 3e-5. The pin builds all three (10/22/14, check clean), though its volumes differ from the file's formula by about 0.95 times the lean.
 - PF1001: one route for a joint that a fitted edge hides. PF840 runs on with the spine's end turned (Sampled `RibTangentEnd`), where the pin Joins. Sending those joints through this Join needs the roll-on splice (`insert.rs` `splice_piece`) changed: the Join's runs leave `InsertError::Loop` there.
 
 ## PF933 as built (2026-12-04): unequal rounds turning at a sharp edge are mitred
