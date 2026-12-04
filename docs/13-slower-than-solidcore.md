@@ -37,6 +37,8 @@ on a copy with the split faces merged. The merge and the put-back weren't counte
 
 **To fix.** Find the split before the first trace, or keep the links of the first trace that the split doesn't touch.
 
+**Fixed by PF953 B (2026-12-04).** The split is read in the plan and the round rolls on over it, one blend: chamfer 0.5 443M, round 0.5 545M against solidcore's 427M and 5534M on its own run (88, "PF953 B as built").
+
 ### A chain of chamfers beside a window's chamfer, and one on a slot's wall (PF106, 2026-12-03)
 
 scx dcab22c85 (main 8ec5c962a merged) against solidcore 08ddd4cd09. Instructions of the one blend call, user mode, one
