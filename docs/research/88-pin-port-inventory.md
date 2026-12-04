@@ -15517,7 +15517,7 @@ Five corpus calls the pin builds were refused with `ssi_pair`. This is the first
 - *Order.* The closed forms on the faces' own surfaces, then `apart` (the cheap rejection), then the reading, then the general intersector as before.
 - *The reading* is `scx_surface::recognize`, unchanged, once for each face in an operation. It is taken only where the distance from the whole net to the plane or cylinder is proved within half the zone. The face keeps its net and its trims keep the net's uv.
 - *What is recorded.* Each side's accuracy is widened by its proved distance, and each curve states the larger of the two (`CurveBound::ToSurfaces`).
-- *Coincident planes* give an overlap in both faces' own uv, each vertex within reach of both faces. Two cylinders that are one surface still go to the general intersector: `sweeps/4305` needs that and is the next branch, PF907b.
+- *Coincident planes* give an overlap in both faces' own uv, each vertex within reach of both faces. Two cylinders that are one surface were left to the general intersector; PF907b answers them where each is less than half a turn (`sweeps/4305`).
 - *The rim.* A cylinder or plane runs on past the net. A point whose foot on a net is farther than the coincidence distance is now outside the face (`place`). Without it, seven corpus rows of lofts that are built on main were lost.
 - *A fault on main, mended here.* `same_sense` answered "the same way" for any coincident pair with a NURBS face. It reads the net's normal now. The general intersector's coincident pairs go through the same function.
 
@@ -16097,3 +16097,60 @@ A blend that isn't refused `Off` does no new work. A refusal that finds a strip 
 - PF975: the plate is 8 high and the cylinder 11, and the cylinder's wall is one closed face with its own seam where the split was. Solidcore builds it at 1817.4003720048652 (the closed form) with 10 faces, 24 edges and 16 vertices, and its check passes. scx answers `TooLarge`, fits 0.7128, the radius whose contact reaches the seam. With the seam on the far side scx builds it. The seam must be turned away, as PF915 does. `a_contact_past_the_cylinders_own_seam_is_refused` holds the refusal.
 
 Sampled: none new. Solidcore bugs: one new, above.
+
+## PF907b as built (12-04): two part walls on one cylinder
+
+`sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` is built. A groove runs along a pocket's wall, round its corners. The corner of the pocket is an exact cylinder and the groove's wall there is a net fitted to it, so the two are one surface and the general intersector had no answer (`ssi_pair`).
+
+**What it does now.**
+
+- *Coincident cylinders* (`reading.rs`). PF907 read a net as its cylinder but left two walls that are one cylinder to the general intersector. Where both walls are less than half a turn, the closed forms' overlap is now given in each face's own uv. A wall of half a turn or more still goes to the general intersector: its overlap may cross the net's seam.
+- *The film* (`guard.rs`). The guard against losing a thin solid found one between the two walls and refused the cut. It measures the true distance between the net and the cylinder, and the net is only proved to be that cylinder to within a distance. So a film no thicker than the pair's two proved distances added up is not a solid. The two are the proved distances of that pair's own faces, 0 for a face that was not read.
+
+| walls | proved distances | film |
+|---|---|---|
+| f11 and f8 | 0 and 6.66e-7 mm | 1.17e-7 mm |
+| f13 and f18 | 0 and 3.86e-7 mm | 1.04e-7 mm |
+
+**What is dropped.** A solid film between a net and a wall it is read as one with, where it is thinner than the net's own proved distance. A net that was meant to stand that far off a cylinder is read the same way, as if it were on it; the pin does that too. The distance can be at most half the zone for each net. Pairs that are compared on their own surfaces have an allowance of 0 and answer as before.
+
+**What is recorded.** The result's edges on such a wall record nothing beyond the zone, and the zone covers the distance: each is at most half of it.
+
+**Results.** `Scope::Full` run on both operands and the result.
+
+| 4305 | scx | pin |
+|---|---|---|
+| volume | 25729.922223241 | 25729.922223241 |
+| area | 11258.969868580 | 11258.969830067 |
+
+- The area differs by 3.9e-5, 3.4e-9 of it, the same kind of difference as 5037's. scx's figure is the same asked at 1e-8, 1e-10 and 1e-12. Which of the two is nearer the truth was not settled.
+- The full check finds nothing. Three pairs of faces are undecided (`SsiRefused`), the same three places that are undecided in the groove's tool.
+- No other row of the booleans group changes its outcome, its volume or its area.
+
+**Cost.** User instructions, release, one core, against main 569a02bad.
+
+| | before | after |
+|---|---|---|
+| booleans group, one run each | 6083.74G | 6093.41G (+0.16%) |
+| `t_slice`, one run each | 169.504G | 169.502G |
+| 4305 (refused before) | 0.616G | 10.286G |
+| 1615 | 1.347G | 1.347G |
+| 5037 | 11.434G | 11.431G |
+
+- The cases are the best of three, with the program's start taken off.
+- Against the pin, with its volume and area: 4305 119.510G for the pin, 10.205G for scx (0.09).
+
+**Tests.** The pin's test is the corpus case, held by `booleans_count.txt`. In `scx-boolean`:
+
+- `nurbs.rs` `quarter_rounds_on_one_cylinder_are_built`: two quarter rounds, either or both walls a net, flush and turned, three operations, closed forms.
+- `nurbs.rs` `a_film_as_thick_as_a_net_is_proved_is_no_solid`: the film at 0.5 and 0.99 of the proved distance passes and at 1.01 and 1.2 is refused, with the net first and second, upright and turned in space. The operations that lose nothing are within the wall's area times the film and the distance, pass the full check, and their edges cover the distance.
+- `reading.rs` `a_quarter_of_a_cylinder_is_given_its_quarter`.
+- The exact pairs are held by `thin_lens.rs` `a_wedge_a_millionth_steep_is_refused_not_emptied` (BB1) and `bore_wall.rs` `a_bore_a_micron_from_the_wall_is_refused_as_thinner_than_the_resolution` (PF506), both unchanged.
+
+**Sampled.** No new site. 4305 is built under `Owed::NurbsEdgeFoot`, as its NURBS edges' feet already are. Solidcore bugs: none.
+
+**Open.**
+
+- Two such rounds flush at their rims that overlap along the axis only in part (0 to 6 and 2 to 8) are refused `nurbs` by stage 2's edge and face test, which this branch does not change. The same rounds turned against each other are built. The cause was not traced, and no corpus row is known to need it.
+- In a union where each wall goes on past the other, the full check leaves the two walls undecided, a net beside its own cylinder. The contract's checks and the volume hold.
+- The curvature fillet (PF907 group 2).
