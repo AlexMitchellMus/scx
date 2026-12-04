@@ -1358,6 +1358,42 @@ fn a_spline_off_its_surface_between_samples_is_recorded_or_refused() {
     }
 }
 
+/// A cubic's arc round a cylinder, 1.5e-6 off it in the middle, as a certified fit leaves one.
+/// The first search ends at once on a point past a thousandth of the zone and has bounded
+/// nothing yet; the distance is proved all the same.
+#[test]
+fn a_fitted_spline_near_its_surface_is_proved_there() {
+    let r = 10.0;
+    let wall = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+    let zone = doc().resolution().zone();
+    let (a, over) = (0.45_f64, span(0.0, 1.0));
+    let k = 4.0 / 3.0 * fmath::tan(0.25 * a);
+    let (s, c) = fmath::sin_cos(a);
+    let arc = spline(
+        3,
+        vec![
+            [r, 0.0, 0.0],
+            [r, r * k, 1.0],
+            [r * (c + k * s), r * (s - k * c), 2.0],
+            [r * c, r * s, 3.0],
+        ],
+    );
+    // how far the cubic stands from the circle, at many points
+    let off = (0..=1000)
+        .map(|i| {
+            let p = arc.point(f64::from(i) / 1000.0);
+            (fmath::hypot(p.x, p.y) - r).abs()
+        })
+        .fold(0.0, f64::max);
+    assert!((1e-6..2e-6).contains(&off), "{off}");
+    let pc = pcurve_of(&arc, &wall, over, doc().resolution()).unwrap();
+    let got = between_samples(&wall, &pc, &arc, over, zone, zone);
+    let Between::Within(d) = got else {
+        panic!("{got:?}")
+    };
+    assert!((off..off + zone.mm() / 32.0).contains(&d.mm()), "{d:?}");
+}
+
 /// A spline that neither proof decides owes [`Owed::CurveOnSurface`]: a rosette of 400 waves
 /// on a plane whose pcurve is a hair from the curve's own projection, so its control points
 /// say nothing of it, and the search ends on its limit with no point off the plane.

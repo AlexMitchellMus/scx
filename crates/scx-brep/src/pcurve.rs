@@ -1176,18 +1176,29 @@ pub fn between_samples(
     {
         return found;
     }
-    let aim = Aim::Decide {
-        allowance: fine,
-        width: zone / 64.0,
+    let search = |aim| {
+        let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+        match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut budget, &stop) {
+            Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Some(gap),
+            Err(_) => None,
+        }
     };
-    let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
-    match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut budget, &stop) {
-        Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => match judge(gap.upper()) {
+    let width = zone / 64.0;
+    let mut gap = search(Aim::Decide {
+        allowance: fine,
+        width,
+    });
+    // a search that finds it past the fine distance ends there, its upper end anywhere
+    if gap.is_some_and(|g| g.lower() > fine && g.lower() <= reach && g.upper() > reach) {
+        gap = search(Aim::Width(width)).or(gap);
+    }
+    match gap {
+        Some(gap) => match judge(gap.upper()) {
             Some(found) => found,
             None if gap.lower() > reach => Between::Off(gap),
             None => Between::Undecided,
         },
-        Err(_) => Between::Undecided,
+        None => Between::Undecided,
     }
 }
 
