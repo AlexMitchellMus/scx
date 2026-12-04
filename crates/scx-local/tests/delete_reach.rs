@@ -15,7 +15,7 @@
 //!   at `z = 10`, so `2` below and `2 hypot(0.25, 1)` above are enough.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-mod common;
+use crate::common;
 
 use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;

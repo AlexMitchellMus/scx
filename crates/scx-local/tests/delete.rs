@@ -4,7 +4,7 @@
 //! for the same record bytes; and the gaps that cannot close refused by name.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-mod common;
+use crate::common;
 
 use common::{class, doc, mm, plain, with_cx};
 use scx_boolean::{BooleanOp, boolean};
