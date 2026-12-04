@@ -1596,10 +1596,8 @@ fn on_net_past(
     // one net past the ends the refusal names, and one more where it then names the other
     while let Some(face) = reach.take() {
         let mut more = false;
-        for end in 0..2 {
-            let open = past.get(end).copied().unwrap_or(false)
-                && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face);
-            let Some(done) = grown.get_mut(end).filter(|g| open && !**g) else {
+        for (end, asked) in runs_on(face, ends, past, grown).into_iter().enumerate() {
+            let Some(done) = grown.get_mut(end).filter(|_| asked) else {
                 continue;
             };
             let Some((on, over)) = run_on(ctx, &run, wide, end, budget, stop)? else {
@@ -1627,6 +1625,15 @@ fn on_net_past(
     Err(refused)
 }
 
+/// The ends the trace is run on past for a refusal that names `face`: those the face cuts,
+/// where `past` allows it and the trace has not been run on before (`grown`). So each end is
+/// run on past once at most, and a refusal naming neither end's face, or one past which the
+/// trace has run on, ends the retries.
+fn runs_on(face: FaceId, ends: [EndAt; 2], past: [bool; 2], grown: [bool; 2]) -> [bool; 2] {
+    let [a, b] = ends.map(|e| matches!(e, EndAt::Cut(_, f) if f == face));
+    [a && past[0] && !grown[0], b && past[1] && !grown[1]]
+}
+
 /// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
 /// grown to where it reached. `None` where it does not run on.
 fn run_on(
@@ -1637,13 +1644,12 @@ fn run_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
-    let on =
-        crate::trace::past_end(ctx.body, run, end, ctx.tol, budget, stop).map_err(|cause| {
-            match cause {
-                crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                _ => GeomError::Stopped,
-            }
-        })?;
+    let on = crate::trace::past_end(ctx.body, run, ctx.run, end, ctx.tol, budget, stop).map_err(
+        |cause| match cause {
+            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+            _ => GeomError::Stopped,
+        },
+    )?;
     Ok(on.and_then(|on| {
         let (first, last) = (on.spans().first()?, on.spans().last()?);
         let over = if end == 0 {
@@ -3992,7 +3998,7 @@ fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, leaves_at, projected};
+    use super::{EndAt, Off, Projected, leaves_at, projected, runs_on};
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
@@ -4041,6 +4047,36 @@ mod tests {
             leaves_at(&line, end, held).to_bits(),
             middle(held).to_bits()
         );
+    }
+
+    /// The trace is run on past an end only where the refusal names the face that cuts it and
+    /// only once (row PF891): a second net is the other end's, and there is no third.
+    #[test]
+    fn the_trace_runs_on_past_the_end_a_refusal_names_once() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&frame, mm(5.0), mm(8.0), &doc)
+            .unwrap()
+            .body;
+        let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        let (f, g, other) = (faces[0], faces[1], faces[2]);
+        let v = body.vertices().next().unwrap().id();
+        let ends = [EndAt::Cut(v, f), EndAt::Cut(v, g)];
+        let (both, no) = ([true; 2], [false; 2]);
+        assert_eq!(runs_on(f, ends, both, no), [true, false]);
+        assert_eq!(runs_on(g, ends, both, no), [false, true]);
+        // the net over the first end's run names the other end, then neither again
+        assert_eq!(runs_on(g, ends, both, [true, false]), [false, true]);
+        assert_eq!(runs_on(f, ends, both, [true, false]), no);
+        assert_eq!(runs_on(f, ends, both, both), no);
+        assert_eq!(runs_on(g, ends, both, both), no);
+        // a face at neither end, an end that may not run on, an end no face cuts
+        assert_eq!(runs_on(other, ends, both, no), no);
+        assert_eq!(runs_on(g, ends, [true, false], no), no);
+        assert_eq!(runs_on(f, [EndAt::Corner(v); 2], both, no), no);
+        // one face cuts both ends: both at once, for one net
+        assert_eq!(runs_on(f, [EndAt::Cut(v, f); 2], both, no), both);
     }
 
     fn cylinder() -> Surface {

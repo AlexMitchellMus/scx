@@ -3651,7 +3651,7 @@ mod tests {
         let mut budget = Budget::unlimited();
         let edge = body
             .edges()
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .find(|&e| {
                 curve_of(&body, e).is_ok_and(|(_, [a, b])| {
                     [a, b]
