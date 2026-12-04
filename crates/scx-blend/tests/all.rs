@@ -82,6 +82,8 @@ mod remove_nurbs;
 mod rim_full_width;
 mod ring_end;
 mod roll_on;
+mod round_tangency;
+mod rounded_foot_volume;
 mod run_on;
 mod run_out;
 mod seam_band;

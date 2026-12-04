@@ -121,6 +121,7 @@ mod measure;
 mod mid_joint;
 mod mid_sheet;
 mod near;
+mod net_use;
 mod on;
 mod one_surface;
 mod outline_cuts;
@@ -166,9 +167,9 @@ pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_pair::{
-    Apart, CylinderFace, Directions, Facing, FacingCylinders, FacingPlanes, OutwardPlane,
-    axial_range_in, cylinder_face, facing_cylinders, facing_planes, material_toward_axis,
-    outward_plane, round_directions,
+    Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
+    OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,
+    material_toward_axis, outward_plane, round_directions,
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};

@@ -207,8 +207,8 @@ pub enum ExtendUnsupported {
     /// built (research 78, `LO8n` as built; a one-face NURBS sheet grows by its surface's
     /// extension, the pin's `surface_grown`).
     Surface(FaceId),
-    /// A NURBS face asked to continue other than naturally: the pin's Tangent and Curvature
-    /// extensions are not ported.
+    /// A NURBS face asked to continue other than naturally past a side inside its net: the
+    /// pin's Tangent and Curvature mirrors start at the net's end.
     Continuation(FaceId),
     /// The picked edge of a one-face NURBS sheet is not all of one side of its surface's box,
     /// or a side of the box is not on the face's edges (the face is not its surface's whole
@@ -1375,11 +1375,16 @@ impl Grow<'_, '_> {
         let by =
             scx_surface::extend_by_distance(&s, dom, side, self.d, how.into()).map_err(|err| {
                 match err {
-                    SurfaceError::ContinuationNotBuilt { .. } => {
+                    SurfaceError::SideNotAtFormEnd { .. } => {
                         ExtendUnsupported::Continuation(face).into()
                     }
-                    SurfaceError::Across(_) => ExtendUnsupported::NotExact(e).into(),
-                    SurfaceError::NotReached { .. } => ExtendRefusal::TooFar(e).into(),
+                    SurfaceError::BelowLeastStep { .. } => ExtendRefusal::BelowResolution.into(),
+                    SurfaceError::Across(_) | SurfaceError::NotExact { .. } => {
+                        ExtendUnsupported::NotExact(e).into()
+                    }
+                    SurfaceError::NotReached { .. } | SurfaceError::WeightVanishes { .. } => {
+                        ExtendRefusal::TooFar(e).into()
+                    }
                     SurfaceError::Nurbs(c) if c.kind() == ErrorKind::Refused => {
                         ExtendRefusal::TooFar(e).into()
                     }

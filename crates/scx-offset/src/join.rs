@@ -285,6 +285,24 @@ pub(crate) fn extend_resolved(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, rounds)?;
+    // A face beside a moved plane that closes on the way is taken out first, and the move made
+    // on the body without it (row `PF875`, `crate::passes`).
+    if let Some(pre) = crate::passes::squeezed(body, asks, cx)? {
+        let done = gated(&pre.body, asks, cx)?;
+        let work = pre.report.work.saturating_add(done.report.work);
+        let changes = pre.changes.then(done.changes, &done.body, |o| o);
+        return Ok(Done::new(done.body, changes, Report::empty(work)));
+    }
+    gated(body, asks, cx)
+}
+
+/// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
+/// number where refused.
+fn gated(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let mut budget = cx.budget();
     let done = match extended(body, asks, &mut budget, cx) {
         Ok(done) => done,

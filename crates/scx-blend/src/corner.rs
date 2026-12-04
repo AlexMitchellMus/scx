@@ -4886,7 +4886,7 @@ pub(crate) fn arc(
 /// Ends face end `x` on rib `curve` over `over` at `slot`, and adds the rib's pcurve on the
 /// corner's `surface` to `ribs`.
 #[allow(clippy::too_many_arguments)]
-fn end_on(
+pub(crate) fn end_on(
     all: &mut [Vec<BlendFace>],
     x: At,
     v: VertexId,
