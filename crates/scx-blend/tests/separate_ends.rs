@@ -233,6 +233,79 @@ fn foot_blends_stop_at_a_through_cut_corner() {
     }
 }
 
+/// The z range of the vertices of the faces lying in the plane `axis = 10` (x for 0, y for
+/// 1) with x and y in [10, 15]: the opening's wall there, and a cap beside it.
+fn on_wall_plane(b: &Brep, axis: usize) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for f in b.faces() {
+        let pts: Vec<Point3> = f
+            .uses()
+            .flat_map(|u| u.edge().ends())
+            .filter_map(|v| b.vertex(v).map(scx_brep::Vertex::point))
+            .collect();
+        let c = |p: &Point3| [p.x, p.y, p.z];
+        let flat = pts.iter().all(|p| (c(p)[axis] - 10.0).abs() < 1e-9);
+        let across = pts
+            .iter()
+            .all(|p| (10.0 - 1e-9..=15.0 + 1e-9).contains(&c(p)[1 - axis]));
+        if flat && across && !pts.is_empty() {
+            let lo = pts.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+            let hi = pts.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
+            out.push([lo, hi]);
+        }
+    }
+    out.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    out
+}
+
+/// The pin blends the two foot edges in two passes, the one earlier in the body's edge list
+/// first (`SeparateEndGroups::build`), and builds the second round's cap into the opening's
+/// wall flush with it, while the first cap stays a face of its own beside its wall (row
+/// `PF993`). scx builds the later round's (the larger edge id's) cap into its wall: the
+/// wall then runs from the plate's bottom up to the cap's top, the other cap stands on its
+/// wall, and the counts are the pin's, in both orders, and at 5, where each floor spoke is
+/// the whole rim.
+#[test]
+fn the_later_rounds_cap_is_built_into_its_wall() {
+    for (kind, s, counts) in [
+        (Kind::Round, 2.0, [16, 41, 26]),
+        (Kind::Round, 5.0, [16, 39, 24]),
+        (Kind::Chamfer, 5.0, [16, 39, 24]),
+    ] {
+        for reverse in [false, true] {
+            let b = post_foot(true);
+            let mut es = foot_edges(&b);
+            // the round along x = 10 caps on y = 10, the one along y = 10 on x = 10
+            let later = usize::from(es[0] > es[1]);
+            if reverse {
+                es.reverse();
+            }
+            let built = run(&b, &[kind.ask(&es, s)]).unwrap();
+            let what = format!("{kind:?} {s} reverse {reverse}");
+            assert_vol(&built, BASE + 20.0 * kind.area(s), &what);
+            let got = [
+                built.faces().len(),
+                built.edges().len(),
+                built.vertices().count(),
+            ];
+            assert_eq!(got, counts, "{what}");
+            let top = 4.0 + s;
+            let near =
+                |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+            let grown = on_wall_plane(&built, later);
+            assert!(
+                grown.len() == 1 && near(grown[0], [0.0, top]),
+                "{what}: {grown:?}"
+            );
+            let apart = on_wall_plane(&built, 1 - later);
+            assert!(
+                apart.len() == 2 && near(apart[0], [0.0, 4.0]) && near(apart[1], [4.0, top]),
+                "{what}: {apart:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn foot_blends_past_the_rim_name_its_length_and_build_at_it() {
     for kind in [Kind::Round, Kind::Chamfer] {
