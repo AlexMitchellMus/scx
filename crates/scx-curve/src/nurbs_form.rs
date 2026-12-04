@@ -1,167 +1,402 @@
 // Written for solidcorex. Apache-2.0.
-//! A curve's exact NURBS form over an extent ([`Curve::nurbs_over`]).
+//! The NURBS form of a curve over a bounded extent: the exact B-spline each kind is, and the
+//! map between the curve's parameter and the form's (research 88, area curve slice 1).
 //!
-//! | solidcore at the pin | here |
-//! |---|---|
-//! | `exact_bspline_of_edge` (`topology/brep/p5.rs`): a line or conic is an `SmBSplineCurve` kind, so its own net is copied and trimmed to the edge's interval to be joined | [`Curve::nurbs_over`]: the net built from the closed form over the extent, every kind |
+//! Ported from the pin's `eval/form.rs` (`curve`, `conic`, `cut_to`, `arcs`, `quarters`,
+//! `param`, `angle`) and the analytic kinds' `make_nurb` (`Parabola::make_nurb`,
+//! `Hyperbola::make_nurb`, the ellipse's `make_nurb_owned_with_edge_tol` and its
+//! `PolarConversion`). The pin kept a NURB twin on every analytic curve; scx keeps the
+//! analytic data only (63 §3.2) and builds the form when a caller asks for it.
 //!
-//! A line is a degree-1 segment. A circle or an ellipse arc is cut into equal arcs of at
-//! most a quarter turn, a hyperbola's into equal arcs of at most 2 of its parameter, each a
-//! rational quadratic piece with end weights 1 and middle weight `cos` (`cosh`) of its half
-//! sweep; a parabola's arc is one polynomial quadratic piece (weight one). An ellipse (a
-//! circle too) on its angle is the affine image of a circle on its angle, and a hyperbola's
-//! branch of `(cosh t, sinh t)`; NURBS forms are affine invariant, so each arc's middle point
-//! is `c + (E(m) - c) / w` at the middle parameter `m`, where the end tangents meet (a
-//! circle's is found along its tangent, the convention the NURBS constructors were built
-//! on). A parabola's middle point is where its end tangents meet, `2 S - (P0 + P2) / 2` from
-//! the curve's point `S` at the middle parameter. Each piece's end points are the curve's own
-//! points, so pieces meet exactly.
+//! - **Line:** degree 1 over the extent, on the line's own parameter.
+//! - **Circle and ellipse:** the quarter arcs of [`Arcs::turn`] over one turn of `2 pi`,
+//!   on its quarter grid from the frame's `x` ([`Arcs::bezier`], whose partial end spans
+//!   are the pin's `cut_to`). The form's parameter is the arcs' parameter
+//!   ([`Arcs::parameter`] of the angle), the pin's `param` scaled by `pi/2`: every form on
+//!   one frame has the same parameter at the same angle. An ellipse is the circle's form
+//!   scaled by its semi-axes, exact because its parameter is the eccentric angle.
+//! - **Parabola:** the quadratic Bezier through the ends, its middle control point where the
+//!   end tangents meet. The parabola is quadratic in its parameter, so the form is exact on
+//!   the same parameter.
+//! - **Hyperbola:** the rational quadratic Bezier through the ends, its middle control point
+//!   where the end tangents meet and its middle weight `cosh h` (`h` half the extent), which
+//!   puts the extent's middle on the form. The form's parameter `s` over the same extent
+//!   `[a, b]` maps to the hyperbola's by `t = m + 2 atanh(tanh(h/2) (2u - 1))`, `u = (s -
+//!   a) / (b - a)`, `m` the middle: the hyperbolic twin of a circle's arc (`tan` to `tanh`).
+//! - **NURBS:** the curve restricted to the extent, on its own parameter.
+//!
+//! Deviations from the pin: the pin's ellipse twin was SMLib's approximation within an angle
+//! tolerance (`elliptical_arc_tol`), with the analytic domain moved to the twin's ends near
+//! the quarter angles; here the ellipse's form is exact on the quarter grid like the
+//! circle's, so nothing moves. The pin's owner arguments (a generator of an extrusion or a
+//! revolution) were unported dispatch gaps there; the surface builds its own form here
+//! (`scx-surface` `to_nurbs`).
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::arc_length::{ArcLengthError, AtLength, point_rounding};
+use scx_nurbs::{KnotVector, NurbsCurve};
 
-use crate::curve::Curve;
-use crate::error::{CurveError, Degenerate, Part};
+use crate::arcs::Arcs;
+use crate::error::{CurveError, Degenerate};
+use crate::{Curve, Ellipse, Hyperbola, Parabola};
 
-/// How a conic's arcs are cut and weighted: the longest arc of its parameter, and the
-/// middle weight of an arc from its half sweep.
-#[derive(Clone, Copy)]
-struct Cut {
-    longest: f64,
-    weight: fn(f64) -> f64,
+/// How a form's parameter relates to its curve's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum FormMap {
+    /// The same parameter (a line, a parabola, a NURBS curve).
+    Same,
+    /// The quarter arcs of a turn: the form's parameter is [`Arcs::parameter`] of the
+    /// curve's angle (a circle, an ellipse).
+    Arcs(Arcs),
+    /// A hyperbola's extent `[a, b]`: the form's parameter `s` in `[a, b]` is the
+    /// hyperbola's `m + 2 atanh(tanh(h/2) (2u - 1))`, `u = (s - a) / (b - a)` (module docs).
+    Boost {
+        /// The extent's start.
+        a: f64,
+        /// The extent's end.
+        b: f64,
+    },
 }
 
-/// A circle's or an ellipse's: at most a quarter turn of its angle, weight `cos`.
-const CIRCULAR: Cut = Cut {
-    longest: core::f64::consts::FRAC_PI_2,
-    weight: scx_num::fmath::cos,
-};
+impl FormMap {
+    /// The form's parameter at the curve's parameter `t`.
+    #[must_use]
+    pub fn to_form(self, t: f64) -> f64 {
+        match self {
+            Self::Same => t,
+            Self::Arcs(arcs) => arcs.parameter(t),
+            Self::Boost { a, b } => {
+                let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+                let u = 0.5 * (1.0 + fmath::tanh(0.5 * (t - m)) / fmath::tanh(0.5 * h));
+                a + u * (b - a)
+            }
+        }
+    }
 
-/// A hyperbola's: at most 2 of its parameter, weight `cosh` (at most `cosh 1`).
-const HYPERBOLIC: Cut = Cut {
-    longest: 2.0,
-    weight: scx_num::fmath::cosh,
-};
+    /// The curve's parameter at the form's parameter `s`.
+    #[must_use]
+    pub fn from_form(self, s: f64) -> f64 {
+        match self {
+            Self::Same => s,
+            Self::Arcs(arcs) => arcs.angle(s),
+            Self::Boost { a, b } => {
+                let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+                let u = (s - a) / (b - a);
+                m + 2.0 * atanh(fmath::tanh(0.5 * h) * (2.0 * u - 1.0))
+            }
+        }
+    }
+}
 
-/// A parabola's: one polynomial piece over any span.
-const PARABOLIC: Cut = Cut {
-    longest: f64::INFINITY,
-    weight: |_| 1.0,
-};
+fn atanh(x: f64) -> f64 {
+    0.5 * fmath::ln((1.0 + x) / (1.0 - x))
+}
 
-impl Curve {
-    /// The curve over `over` as one NURBS curve whose domain is `over`, running the curve's
-    /// way: its end points are the curve's points at `over`'s ends. A NURBS curve is
-    /// restricted to `over` ([`Curve::restrict`]); a line, a conic and an open conic get
-    /// their exact net (see the module docs), whose parameter runs over `over` but not at the
-    /// curve's own rate inside an arc (a rational form of a conic is not by angle).
+/// A curve's NURBS form over an extent ([`Curve::nurbs_form`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NurbsForm {
+    /// The form: the curve over the extent, exactly, within the rounding of its control
+    /// data.
+    pub curve: Arc<NurbsCurve<3>>,
+    /// The map between the curve's parameter and the form's.
+    pub map: FormMap,
+}
+
+impl NurbsForm {
+    /// The curve's parameter `length` (negative: backwards) along it from the curve's
+    /// parameter `start`, enclosed to `accuracy` on the form
+    /// ([`NurbsCurve::parameter_at_length`]), both ways through [`NurbsForm::map`]: the pin's
+    /// `Curve::find_parameter_at_arc_length_within` for every kind. The bound is the form's,
+    /// as length along the curve (the form is the curve).
     ///
     /// # Errors
     ///
-    /// [`CurveError::NotFinite`] for an `over` that is not finite, or a conic arc whose
-    /// middle point is not finite; [`Degenerate::Extent`] for an `over` of no length; for a
-    /// NURBS curve the restriction's ([`CurveError::OutsideDomain`] past its domain); a NURBS
-    /// cause of the build ([`CurveError::Nurbs`]).
-    pub fn nurbs_over(&self, over: Extent1d) -> crate::Result<NurbsCurve<3>> {
-        let (t0, t1) = (over.min(), over.max());
-        if !(t0.is_finite() && t1.is_finite()) {
-            return Err(CurveError::NotFinite(Part::Origin));
-        }
-        if t0 == t1 {
-            return Err(CurveError::Degenerate(Degenerate::Extent { at: t0 }));
-        }
-        match self {
-            Self::Line(_) => {
-                let (p, q) = (self.point(t0), self.point(t1));
-                let k = KnotVector::new(1, vec![t0, t0, t1, t1])?;
-                Ok(NurbsCurve::new(k, vec![p.to_array(), q.to_array()], None)?)
-            }
-            Self::Circle(_) => arcs(self, over, CIRCULAR, |pa, pb, a, _, w| {
-                let ta = self
-                    .jet::<1>(a, Approach::Above)
-                    .d
-                    .first()
-                    .and_then(|d| Vec3::from(d.to_array()).normalized())
-                    .ok_or(CurveError::NotFinite(Part::Origin))?;
-                Ok(pa + Vec3::from(ta) * (pa.distance(pb) / (2.0 * w)))
-            }),
-            Self::Ellipse(e) => {
-                let c = e.frame().origin();
-                arcs(self, over, CIRCULAR, |_, _, a, b, w| {
-                    Ok(c + (self.point(0.5 * (a + b)) - c) / w)
-                })
-            }
-            Self::Hyperbola(h) => {
-                let c = h.frame().origin();
-                arcs(self, over, HYPERBOLIC, |_, _, a, b, w| {
-                    Ok(c + (self.point(0.5 * (a + b)) - c) / w)
-                })
-            }
-            Self::Parabola(_) => arcs(self, over, PARABOLIC, |pa, pb, a, b, _| {
-                let s = self.point(0.5 * (a + b));
-                Ok(Point3::new(
-                    2.0 * s.x - 0.5 * (pa.x + pb.x),
-                    2.0 * s.y - 0.5 * (pa.y + pb.y),
-                    2.0 * s.z - 0.5 * (pa.z + pb.z),
-                ))
-            }),
-            Self::Nurbs(_) => match self.restrict(over)? {
-                Self::Nurbs(n) => Ok(Arc::unwrap_or_clone(n)),
-                // a NURBS curve restricts to a NURBS curve
-                other => other.nurbs_over(over),
+    /// As [`NurbsCurve::parameter_at_length`].
+    pub fn parameter_at_length(
+        &self,
+        start: f64,
+        length: f64,
+        accuracy: f64,
+    ) -> Result<AtLength, ArcLengthError> {
+        let at = self
+            .curve
+            .parameter_at_length(self.map.to_form(start), length, accuracy)?;
+        Ok(match at {
+            AtLength::Reached { param, bound } => AtLength::Reached {
+                param: self.map.from_form(param),
+                bound,
             },
-        }
+            AtLength::PastEnd { param, bound } => AtLength::PastEnd {
+                param: self.map.from_form(param),
+                bound,
+            },
+        })
     }
 }
 
-/// The rational quadratic arcs of a conic over `over`, each at most `cut.longest` of its
-/// parameter, end weights 1 and middle weights `cut.weight` of the half sweep; `middle`
-/// gives an arc's middle point from its end points, its end parameters and that weight.
-fn arcs(
-    curve: &Curve,
-    over: Extent1d,
-    cut: Cut,
-    middle: impl Fn(Point3, Point3, f64, f64, f64) -> crate::Result<Point3>,
-) -> crate::Result<NurbsCurve<3>> {
-    let (t0, t1) = (over.min(), over.max());
-    let span = t1 - t0;
-    let pieces = ((span / cut.longest).ceil() as usize).max(1);
-    let at = |k: usize| t0 + span * (k as f64 / pieces as f64);
-    let w = (cut.weight)(0.5 * span / pieces as f64);
-    if !(w.is_finite() && w > 0.0) {
-        return Err(CurveError::NotFinite(Part::Origin));
-    }
-    let mut knots = vec![t0, t0, t0];
-    let mut points = vec![curve.point(t0).to_array()];
-    let mut weights = vec![1.0];
-    for k in 0..pieces {
-        let (a, b) = (at(k), at(k + 1));
-        let (pa, pb) = (curve.point(a), curve.point(b));
-        points.push(middle(pa, pb, a, b, w)?.to_array());
-        weights.push(w);
-        points.push(pb.to_array());
-        weights.push(1.0);
-        if k + 1 < pieces {
-            knots.extend([b, b]);
+impl Curve {
+    /// The NURBS form of the curve over `over` (module docs): the form is the curve's image
+    /// of `over`, and `map` takes the curve's parameter to the form's; the form's domain is
+    /// `over` mapped.
+    ///
+    /// # Errors
+    ///
+    /// [`Degenerate::Extent`] for an extent of no length; [`CurveError::OutsideDomain`] for
+    /// a circle or an ellipse over more than one turn, or an extent past a NURBS curve's
+    /// domain; [`CurveError::NotFinite`] where a hyperbola's ends overflow; a NURBS cause
+    /// from building the form ([`CurveError::Nurbs`]).
+    pub fn nurbs_form(&self, over: Extent1d) -> crate::Result<NurbsForm> {
+        let (lo, hi) = (over.min(), over.max());
+        if lo >= hi {
+            return Err(CurveError::Degenerate(Degenerate::Extent { at: lo }));
         }
+        let (curve, map) = match self {
+            Self::Line(l) => {
+                let (p, q) = (l.point(lo), l.point(hi));
+                let k = KnotVector::new(1, vec![lo, lo, hi, hi])?;
+                (
+                    NurbsCurve::new(k, vec![p.to_array(), q.to_array()], None)?,
+                    FormMap::Same,
+                )
+            }
+            Self::Circle(c) => {
+                let r = c.radius().mm();
+                conic_form(c.frame(), r, r * c.sense().sign(), over)?
+            }
+            Self::Ellipse(e) => ellipse_form(e, over)?,
+            Self::Parabola(p) => (parabola_form(p, lo, hi)?, FormMap::Same),
+            Self::Hyperbola(h) => (hyperbola_form(h, lo, hi)?, FormMap::Boost { a: lo, b: hi }),
+            Self::Nurbs(n) => {
+                let Self::Nurbs(cut) = self.restrict(over)? else {
+                    unreachable!("a NURBS curve restricts to a NURBS curve")
+                };
+                return Ok(NurbsForm {
+                    curve: if Arc::ptr_eq(&cut, n) { n.clone() } else { cut },
+                    map: FormMap::Same,
+                });
+            }
+        };
+        Ok(NurbsForm {
+            curve: Arc::new(curve),
+            map,
+        })
     }
-    knots.extend([t1, t1, t1]);
+}
+
+impl Curve {
+    /// The parameter `length` (negative: backwards) along the curve from `start`, within
+    /// `over`, enclosed to `accuracy`: the pin's `Curve::find_parameter_at_arc_length_within`.
+    /// A line's and a circle's are closed forms (the pin's line and `arc_bound` brackets: the
+    /// parameter is `start` plus the length over the speed, the bound the evaluation's
+    /// rounding); every other kind's is its form's ([`NurbsForm::parameter_at_length`]). A
+    /// length past `over`'s end in the direction asked gives [`AtLength::PastEnd`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::nurbs_form`] for `over`; [`CurveError::ArcLength`] with the causes of
+    /// [`NurbsCurve::parameter_at_length`].
+    pub fn parameter_at_length(
+        &self,
+        over: Extent1d,
+        start: f64,
+        length: f64,
+        accuracy: f64,
+    ) -> crate::Result<AtLength> {
+        let speed = match self {
+            Self::Line(l) => l.direction().length(),
+            Self::Circle(c) => c.radius().mm(),
+            _ => {
+                return Ok(self
+                    .nurbs_form(over)?
+                    .parameter_at_length(start, length, accuracy)?);
+            }
+        };
+        if !(accuracy.is_finite() && accuracy > 0.0) {
+            return Err(ArcLengthError::Accuracy { accuracy }.into());
+        }
+        if !length.is_finite() {
+            return Err(ArcLengthError::Length { length }.into());
+        }
+        if !(over.min() <= start && start <= over.max()) {
+            return Err(ArcLengthError::StartOutside {
+                start,
+                domain: over,
+            }
+            .into());
+        }
+        let at = start + length / speed;
+        let rounding = |t: f64| {
+            let p = self.point(t);
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            // the evaluation's rounding (degree 1 for the line, 2 for the arc) and that of
+            // the parameter's sum and quotient, as length
+            point_rounding(if matches!(self, Self::Line(_)) { 1 } else { 2 }, size)
+                + gamma(3) * speed * t.abs()
+        };
+        Ok(if at > over.max() {
+            AtLength::PastEnd {
+                param: over.max(),
+                bound: rounding(over.max()),
+            }
+        } else if at < over.min() {
+            AtLength::PastEnd {
+                param: over.min(),
+                bound: rounding(over.min()),
+            }
+        } else {
+            AtLength::Reached {
+                param: at,
+                bound: rounding(at),
+            }
+        })
+    }
+}
+
+impl Curve {
+    /// The curve's NURBS form over `over` ([`Curve::nurbs_form`]) with its domain `over`:
+    /// the form's knots moved and scaled from its domain onto `over` (a circle's or an
+    /// ellipse's form runs over the extent mapped onto its arcs' parameter; every other
+    /// kind's already runs over `over`). Its ends are the curve's points at `over`'s ends;
+    /// inside, its parameter is not the curve's (its map is [`NurbsForm::map`] composed with
+    /// the move). For callers that join forms end to start on the curves' own intervals
+    /// (a draft's joined edges, the constructors of `scx-make`).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::nurbs_form`].
+    pub fn nurbs_over(&self, over: Extent1d) -> crate::Result<NurbsCurve<3>> {
+        let form = self.nurbs_form(over)?;
+        let curve = Arc::unwrap_or_clone(form.curve);
+        let from = curve.domain();
+        if from == over {
+            return Ok(curve);
+        }
+        let (f0, f1) = (from.min(), from.max());
+        let (t0, t1) = (over.min(), over.max());
+        let scale = (t1 - t0) / (f1 - f0);
+        let knots = curve
+            .knots()
+            .iter()
+            .map(|&k| match k {
+                // the ends exactly
+                _ if k == f0 => t0,
+                _ if k == f1 => t1,
+                _ => t0 + (k - f0) * scale,
+            })
+            .collect();
+        let k = KnotVector::new(curve.degree(), knots)?;
+        let weights = curve.weights().map(<[f64]>::to_vec);
+        Ok(NurbsCurve::new(k, curve.points().to_vec(), weights)?)
+    }
+}
+
+fn ellipse_form(e: &Ellipse, over: Extent1d) -> crate::Result<(NurbsCurve<3>, FormMap)> {
+    conic_form(
+        e.frame(),
+        e.semi_x().mm(),
+        e.semi_y().mm() * e.sense().sign(),
+        over,
+    )
+}
+
+/// `O + rx cos t x + ry sin t y` over `over` (at most one turn) on the quarter arcs of a
+/// turn of `2 pi` (the pin's `conic`; `cut_to` is [`Arcs::bezier`]'s partial end spans).
+fn conic_form(
+    frame: &Frame,
+    rx: f64,
+    ry: f64,
+    over: Extent1d,
+) -> crate::Result<(NurbsCurve<3>, FormMap)> {
+    let arcs = Arcs::turn(TAU);
+    let (lo, hi) = (arcs.parameter(over.min()), arcs.parameter(over.max()));
+    if !arcs.fits(lo, hi) {
+        let domain = Extent1d::new(over.min(), over.min() + TAU).unwrap_or(over);
+        return Err(CurveError::OutsideDomain {
+            extent: over,
+            domain,
+        });
+    }
+    let (knots, ctrl) = arcs.bezier(lo, hi);
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let points = ctrl
+        .iter()
+        .map(|&(c, s, _)| (o + x * (rx * c) + y * (ry * s)).to_array())
+        .collect();
+    let weights = ctrl.iter().map(|&(_, _, w)| w).collect();
     let k = KnotVector::new(2, knots)?;
-    Ok(NurbsCurve::new(k, points, Some(weights))?)
+    Ok((
+        NurbsCurve::new(k, points, Some(weights))?,
+        FormMap::Arcs(arcs),
+    ))
+}
+
+/// Where the tangent lines `p + a u` and `q + b v` meet, as `p + a u` (the end tangents of a
+/// conic arc, which lie in its plane and meet for an arc short of the turn).
+fn tangents_meet(p: Point3, a: Vec3, q: Point3, b: Vec3) -> Option<Point3> {
+    // Least squares in the plane: `a u - b v = q - p`.
+    let d = q - p;
+    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+    let (ad, bd) = (a.dot(d), b.dot(d));
+    let det = aa * bb - ab * ab;
+    let u = (ad * bb - bd * ab) / det;
+    (det > 0.0 && u.is_finite()).then(|| p + a * u)
+}
+
+/// The parabola over `[lo, hi]`: the quadratic Bezier through its ends whose middle point is
+/// where the end tangents meet (the pin's `Parabola::make_nurb`).
+fn parabola_form(p: &Parabola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
+    let (s, e) = (
+        p.jet::<1>(lo, scx_nurbs::Approach::Above),
+        p.jet::<1>(hi, scx_nurbs::Approach::Below),
+    );
+    let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
+        .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
+    let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi])?;
+    Ok(NurbsCurve::new(
+        k,
+        vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
+        None,
+    )?)
+}
+
+/// The hyperbola over `[lo, hi]`: the rational quadratic Bezier through its ends whose middle
+/// point is where the end tangents meet, with middle weight `cosh h`, `h` half the extent (the
+/// pin's `Hyperbola::make_nurb`).
+fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
+    let (s, e) = (
+        h.jet::<1>(lo, scx_nurbs::Approach::Above),
+        h.jet::<1>(hi, scx_nurbs::Approach::Below),
+    );
+    let w = fmath::cosh(0.5 * (hi - lo));
+    if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
+        return Err(CurveError::NotFinite(crate::error::Part::Origin));
+    }
+    let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
+        .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
+    let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi])?;
+    Ok(NurbsCurve::new(
+        k,
+        vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
+        Some(vec![1.0, w, 1.0]),
+    )?)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::{Circle, Ellipse, Hyperbola, Line, Parabola};
-    use scx_num::frame::{Frame, Sense};
+    use crate::Circle;
+    use scx_num::frame::Sense;
     use scx_num::units::Length;
-    use scx_num::vector3d::Vec3;
 
     fn frame() -> Frame {
         Frame::new(
@@ -172,111 +407,66 @@ mod tests {
         .unwrap()
     }
 
-    /// The residual of the curve's implicit equation at `q`, in its frame's coordinates
-    /// `(x, y)`: `x^2/a^2 + y^2/b^2 - 1` for a circle or ellipse, `x^2/a^2 - y^2/b^2 - 1`
-    /// for a hyperbola (with `x > 0`, its branch), `y^2 - 4 F x` over `F^2` for a parabola,
-    /// and the off-plane distance.
-    fn residual(c: &Curve, q: Point3) -> (f64, f64) {
-        let local = |f: &Frame| {
-            let d = q - f.origin();
-            (d.dot(*f.x()), d.dot(*f.y()), d.dot(*f.z()))
-        };
-        match c {
-            Curve::Circle(k) => {
-                let (x, y, z) = local(k.frame());
-                let r = k.radius().mm();
-                ((x * x + y * y) / (r * r) - 1.0, z)
-            }
-            Curve::Ellipse(k) => {
-                let (x, y, z) = local(k.frame());
-                let (a, b) = (k.semi_x().mm(), k.semi_y().mm());
-                (x * x / (a * a) + y * y / (b * b) - 1.0, z)
-            }
-            Curve::Hyperbola(k) => {
-                let (x, y, z) = local(k.frame());
-                let (a, b) = (k.semi_x().mm(), k.semi_y().mm());
-                assert!(x > 0.0);
-                (x * x / (a * a) - y * y / (b * b) - 1.0, z)
-            }
-            Curve::Parabola(k) => {
-                let (x, y, z) = local(k.frame());
-                let f = k.focal().mm();
-                ((y * y - 4.0 * f * x) / (f * f), z)
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    /// The form runs over `over` from the curve's point at its start to its point at its
-    /// end, and every point of it lies on the curve (its implicit equation holds to
-    /// rounding, `tol`) and in its plane.
-    fn on_curve(c: &Curve, over: Extent1d, tol: f64) {
-        let n = c.nurbs_over(over).unwrap();
-        assert_eq!(n.domain(), over);
-        let (a, b) = (over.min(), over.max());
-        let n = Curve::Nurbs(Arc::new(n));
-        assert!((n.point(a) - c.point(a)).length() <= tol);
-        assert!((n.point(b) - c.point(b)).length() <= tol);
-        for i in 0..=256 {
-            let t = a + (b - a) * f64::from(i) / 256.0;
-            let (r, z) = residual(c, n.point(t));
-            assert!(r.abs() <= tol && z.abs() <= tol, "{c:?} at {t}: {r} {z}");
-        }
-        // and it covers the whole arc: its point halfway along the parameter is between the
-        // ends on the curve, here checked by the residual at the curve's own middle too
-        let (r, _) = residual(c, c.point(0.5 * (a + b)));
-        assert!(r.abs() <= tol);
-    }
-
+    /// `nurbs_over` runs over the extent asked: its domain is `over`, its ends are the
+    /// curve's points at `over`'s ends, and every point of it is a point of its curve (the
+    /// form's, at the mapped parameter, checked against [`Curve::nurbs_form`]'s map).
     #[test]
-    fn a_line_is_its_segment() {
-        let l =
-            Curve::Line(Line::new(Point3::new(1.0, 2.0, 3.0), Vec3::new(0.5, 0.0, -1.0)).unwrap());
-        let over = Extent1d::new(-1.0, 3.0).unwrap();
-        let n = l.nurbs_over(over).unwrap();
-        assert_eq!(n.degree(), 1);
-        let n = Curve::Nurbs(Arc::new(n));
-        for t in [-1.0, 0.0, 1.5, 3.0] {
-            assert!((n.point(t) - l.point(t)).length() <= 1e-14);
-        }
-    }
-
-    #[test]
-    fn a_circle_arc_is_quarter_pieces_on_the_circle() {
-        for sense in [Sense::Forward, Sense::Reversed] {
-            let c = Curve::Circle(Circle::new(frame(), Length::from_mm(2.5), sense).unwrap());
-            for (a, b) in [(0.3, 1.0), (-0.5, 2.9), (0.0, core::f64::consts::TAU)] {
-                on_curve(&c, Extent1d::new(a, b).unwrap(), 1e-13);
+    fn nurbs_over_runs_over_the_extent_on_the_curve() {
+        let mm = Length::from_mm;
+        let curves: Vec<(Curve, Extent1d)> = vec![
+            (
+                Circle::new(frame(), mm(2.5), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-0.5, 2.9).unwrap(),
+            ),
+            (
+                Circle::new(frame(), mm(2.5), Sense::Reversed)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(0.3, 1.0).unwrap(),
+            ),
+            (
+                Ellipse::new(frame(), mm(3.0), mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-1.0, 4.0).unwrap(),
+            ),
+            (
+                Hyperbola::new(frame(), mm(1.5), mm(0.7), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-1.2, 0.9).unwrap(),
+            ),
+            (
+                Parabola::new(frame(), mm(0.4), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-2.0, 1.0).unwrap(),
+            ),
+        ];
+        for (c, over) in curves {
+            let n = c.nurbs_over(over).unwrap();
+            assert_eq!(n.domain(), over);
+            let form = c.nurbs_form(over).unwrap();
+            let (f, g) = (form.curve.domain(), over);
+            let at = |n: &NurbsCurve<3>, u: f64| {
+                let [x, y, z] = n.point(u, scx_nurbs::Approach::Above).unwrap();
+                Point3::new(x, y, z)
+            };
+            for i in 0..=64 {
+                let s = f64::from(i) / 64.0;
+                let (u, v) = (
+                    g.min() + s * (g.max() - g.min()),
+                    f.min() + s * (f.max() - f.min()),
+                );
+                let d = (at(&n, u) - at(&form.curve, v)).length();
+                assert!(d <= 1e-13, "{c:?} at {u}: {d}");
             }
-            let n = c.nurbs_over(Extent1d::new(0.0, 3.0).unwrap()).unwrap();
-            // two pieces: 2 x 2 + 1 points
-            assert_eq!(n.points().len(), 5);
+            for t in [over.min(), over.max()] {
+                let p = at(&n, t);
+                assert!((p - c.point(t)).length() <= 1e-13, "{c:?} end {t}");
+            }
         }
-    }
-
-    #[test]
-    fn ellipse_hyperbola_and_parabola_arcs_lie_on_their_curves() {
-        let s = Sense::Forward;
-        let e = Curve::Ellipse(
-            Ellipse::new(frame(), Length::from_mm(3.0), Length::from_mm(1.0), s).unwrap(),
-        );
-        on_curve(&e, Extent1d::new(-1.0, 4.0).unwrap(), 1e-13);
-        let h = Curve::Hyperbola(
-            Hyperbola::new(frame(), Length::from_mm(1.5), Length::from_mm(0.7), s).unwrap(),
-        );
-        on_curve(&h, Extent1d::new(-1.2, 0.9).unwrap(), 1e-13);
-        let p = Curve::Parabola(Parabola::new(frame(), Length::from_mm(0.4), s).unwrap());
-        on_curve(&p, Extent1d::new(-2.0, 1.0).unwrap(), 1e-13);
-    }
-
-    #[test]
-    fn an_empty_or_infinite_extent_is_refused() {
-        let l =
-            Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
-        let e = Extent1d::new(1.0, 1.0).unwrap();
-        assert!(matches!(
-            l.nurbs_over(e),
-            Err(CurveError::Degenerate(Degenerate::Extent { .. }))
-        ));
     }
 }

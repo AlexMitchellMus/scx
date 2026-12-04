@@ -18,10 +18,10 @@ pub(crate) enum FormFault {
 }
 
 /// The exact NURBS form of `curve` over `interval`, on the curve's own parameter at the
-/// ends ([`Curve::nurbs_over`]): a line's degree-1 form, a circle's or an ellipse's rational
-/// quadratic arcs (at most a quarter turn each, end weights 1), a hyperbola's (at most 2 of
-/// its parameter each), a NURBS curve restricted. A parabola is
-/// [`FormFault::Unsupported`] here, as the constructors were built and tested without one.
+/// ends ([`Curve::nurbs_over`], the form of [`Curve::nurbs_form`] over `interval`): a line's
+/// degree-1 form, a circle's or an ellipse's rational quadratic arcs on the quarter grid of
+/// its frame, a hyperbola's one rational quadratic arc, a NURBS curve restricted. A parabola
+/// is [`FormFault::Unsupported`] here, as the constructors were built and tested without one.
 pub(crate) fn exact_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
     if matches!(curve, Curve::Parabola(_)) {
         return Err(FormFault::Unsupported);

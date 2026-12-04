@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
+use scx_num::eft;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
@@ -440,6 +441,95 @@ impl NurbsSurface<3> {
         Ok(self)
     }
 
+    /// The same point set with its seam along `axis` moved to the iso line at `t`: the
+    /// surface over `[t, t + L]`, `L` the period, which is this surface on `[t, b]` and this
+    /// surface moved by one period on `[b, b + t - a]` for the domain `[a, b]` (the pin's
+    /// `surface::spline_seam::spline_seam_at`, SolidCraft #19691: a seam is the
+    /// parameterisation, not a feature of the body).
+    ///
+    /// The net is split at `t` by knot insertion to the degree's multiplicity
+    /// ([`NurbsSurface::split`]), and the two parts are joined the other way round on the old
+    /// seam: the part above `t` first, then the part below with its first row (the old
+    /// seam's, the same curve as the part above's last) left out and its knots moved by the
+    /// period. The old seam becomes an inner knot line of multiplicity the degree; the new
+    /// seam's two end rows are the one row the insertion made at `t`, which is moved by at
+    /// most an ulp of `t + L` to where the new domain's length is exact. Knot insertion is
+    /// convex combinations of the control points, so the moved surface is this one to their
+    /// rounding, and it is closed across its new ends ([`NurbsSurface::with_period`]).
+    ///
+    /// Only a smooth seam moves: closed across `axis` (its period, or
+    /// [`NurbsSurface::with_period`]'s proof) and the partial along `axis` one side of the
+    /// seam the other's times one positive factor at every parameter across
+    /// ([`NurbsSurface::smooth_at_cut`]). A crease there is part of the shape.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::NotClosed`](crate::NurbsSurfaceError::NotClosed) for a surface not
+    /// closed across `axis`; [`NurbsSurfaceError::SeamCrease`](crate::NurbsSurfaceError::SeamCrease)
+    /// for one closed with a crease there, and `NotClosed` where no `t` an ulp away gives the
+    /// new domain an exact length; [`NurbsSurfaceError::Edit`](crate::NurbsSurfaceError::Edit)
+    /// for a `t` not strictly inside the domain (the split's).
+    pub fn seam_moved(&self, axis: ParamAxis, t: f64) -> crate::Result<Self> {
+        if axis == ParamAxis::V {
+            // The swapped surface's u is this one's v: its refusals name v.
+            return match self.swapped().seam_moved(ParamAxis::U, t) {
+                Ok(s) => Ok(s.swapped()),
+                Err(crate::NurbsSurfaceError::NotClosed { .. }) => {
+                    Err(crate::NurbsSurfaceError::NotClosed { axis })
+                }
+                Err(crate::NurbsSurfaceError::SeamCrease { .. }) => {
+                    Err(crate::NurbsSurfaceError::SeamCrease { axis })
+                }
+                Err(crate::NurbsSurfaceError::Edit { cause, .. }) => {
+                    Err(crate::NurbsSurfaceError::Edit { axis, cause })
+                }
+                Err(e) => Err(e),
+            };
+        }
+        let closed = match self.period(axis) {
+            Some(_) => self.clone(),
+            None => self.clone().with_period(axis)?,
+        };
+        let period = closed
+            .period(axis)
+            .ok_or(crate::NurbsSurfaceError::NotClosed { axis })?;
+        if !closed.smooth_at_cut(axis) {
+            return Err(crate::NurbsSurfaceError::SeamCrease { axis });
+        }
+        // The new domain `[t, t + L]` must have an exact length for the period's proof: `t`
+        // is taken where `t + L` is exact, `fl(fl(t + L) - L)`, an ulp of `t + L` from it at
+        // most (the seam lies there, the point set is the same).
+        let end = t + period;
+        let t = end - period;
+        if !(eft::two_sum(t, period).1 == 0.0 && eft::two_sum(end, -t) == (period, 0.0)) {
+            return Err(crate::NurbsSurfaceError::NotClosed { axis });
+        }
+        let (below, above) = closed.split(axis, t)?;
+        let kv = above.knot_vector(axis);
+        let p = kv.degree();
+        let mut knots = kv.knots().to_vec();
+        knots.pop();
+        knots.extend(
+            below
+                .knot_vector(axis)
+                .knots()
+                .iter()
+                .skip(p + 1)
+                .map(|&k| k + period),
+        );
+        let u = KnotVector::new(p, knots)
+            .map_err(|cause| crate::NurbsSurfaceError::Edit { axis, cause })?;
+        let points = joined(above.points(), below.points())?;
+        let weights = match (above.weights(), below.weights()) {
+            (Some(a), Some(b)) => Some(joined(a, b)?),
+            _ => None,
+        };
+        let v = self.knot_vector(ParamAxis::V).clone();
+        let moved =
+            Self::new(u, v, points, weights)?.with_periods_of([None, self.period(ParamAxis::V)]);
+        moved.with_period(axis)
+    }
+
     /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
     /// one in, and in no other: a surface closed in neither is returned as it was.
     #[must_use]
@@ -774,7 +864,7 @@ impl NurbsSurface<3> {
     fn closed_to(&self, axis: ParamAxis, scale: f64) -> Option<f64> {
         let kv = self.knot_vector(axis);
         let (a, b) = kv.ends();
-        let (l, err) = scx_num::eft::two_sum(b, -a);
+        let (l, err) = eft::two_sum(b, -a);
         if !(kv.is_clamped() && err == 0.0 && l.is_finite() && l > 0.0) {
             return None;
         }
@@ -792,6 +882,14 @@ impl NurbsSurface<3> {
         }
         ends_within(self, axis, scale).then_some(l)
     }
+}
+
+/// The rows of `a` followed by those of `b` after its first, which stands for `a`'s last.
+fn joined<P: Copy>(a: &Net<P>, b: &Net<P>) -> crate::Result<Net<P>> {
+    let cols = a.ncols();
+    let mut points: Vec<P> = a.rows().flatten().copied().collect();
+    points.extend(b.rows().skip(1).flatten().copied());
+    Net::new(points.len() / cols, cols, points)
 }
 
 /// `net` once for each of `copies` along `axis`, each copy's first row left out for the last of
