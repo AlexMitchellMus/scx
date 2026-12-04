@@ -909,20 +909,17 @@ fn a_nurbs_sheet_grows_on_its_own_surface_by_the_length_across() {
     );
 }
 
-/// A Tangent or Curvature continuation of a B-spline face is the pin's mirror construction,
-/// not built yet: named as such, not grown as Natural.
+/// A Tangent or Curvature continuation of a B-spline face is the pin's mirror construction:
+/// the sheet grows past the side as it does naturally, one face of four edges.
 #[test]
-fn a_nurbs_sheet_not_grown_natural_is_unsupported() {
+fn a_nurbs_sheet_grows_tangent_or_curvature_continuous() {
     let b = parabola_sheet();
     let side = edge_through(&b, [1.0, 1.0, 0.5]);
     for how in [Continuation::Tangent, Continuation::Curvature] {
-        let err = run(&b, &[side], 0.75, how).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Continuation(_)))
-            ),
-            "{err:?}"
-        );
+        let out = run(&b, &[side], 0.75, how)
+            .unwrap_or_else(|err| panic!("{how:?}: {err}"))
+            .body;
+        assert_eq!(counts(&out), (1, 4, 4));
+        assert_eq!(class(&out), Class::Sheet);
     }
 }
