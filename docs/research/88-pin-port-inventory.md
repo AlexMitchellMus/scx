@@ -16292,7 +16292,7 @@ Sampled: none new. Solidcore bugs: one new, above.
 2. **The fold** (`insert.rs` `unfold`). In the support's loop, two neighbouring edges that turn back at a vertex where an edge collapsed, with the same ends and certified to lie on one curve, leave the loop and become one edge. The fold may go on from their other vertex, where a rail is in several pieces.
 3. **The refusal** (`lies_on_itself`, `InsertError::Strip`). A support that still has two such edges, where rails run together, is refused. The check would not find it: after the split both edges end at both ends of the run, which it leaves undecided (`Contact`).
 
-**Not built.** The wall bent round, with a plate at each end: the rails run together in the middle of the front, which is two faces without the stretch. main built it with the overlap, and it is refused now (`Strip`, row PF972), for the round and the chamfer: `rails_along.rs` `rails_that_run_together_in_the_middle_of_a_face`. Rails along one B-spline, or along a conic other than a circle, are not split (PF959).
+**Not built.** The wall bent round, with a plate at each end: the rails run together in the middle of the front, which is two faces without the stretch. main built it with the overlap, and it was refused here (`Strip`), until PF972 parted the face ("PF972 as built"), for the round and the chamfer: `rails_along.rs` `rails_that_run_together_in_the_middle_of_a_face`. Rails along one B-spline, or along a conic other than a circle, are not split (PF959).
 
 **The straight wall between two plates** never had the fault. The upper round's rail leaves the front over the plate, and `crease` takes that: each blend's region is taken away by a Boolean, and the second one splits the first one's rail as any Boolean splits an edge. So that route cannot write two rails along each other, and needs no fix. With one plate `crease` refuses (`Cap`), and the insert builds the round as one that runs out (BL23).
 
@@ -16314,3 +16314,39 @@ The one-plate walls cost 7 times main's wrong answer. The time is in the certifi
 **Tests.** `scx-blend/tests/rails_along.rs`: the wall on one plate, straight and bent round, rounded and chamfered, in both pick orders, to the closed-form volume, with a full check that finds and leaves nothing, nothing sampled, and the shared edge's and the own edge's lengths. The straight one also turned and mirrored. The wall between two plates: straight to its volume, bent refused. `touch.rs`: `an_end_inside_a_rail_it_runs_along_splits_it` and its arc twin, 0.9 and 1.1 of the reach about the other's end. `touching_rails.rs` `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` is back to an empty list under `Scope::Full` on its 8 bodies. None removed.
 
 **Sampled.** No site. Solidcore bugs: none.
+
+## PF972 as built (2026-12-04)
+
+The wall bent round on an R30 cylinder with a plate at each end, the two long edges of its end rounded or chamfered by half its thickness (PF833's shape). main built it with a 36 mm `EdgesOverlap` before PF833, and refused it (`Strip`) after. It now builds to the closed-form volume, and the pin builds it the same.
+
+**Cause.** The two rails run together over the middle of the front, between the plates. The insert writes rails into their supports' loops, so after PF833's split the front was one loop that ran out along the lower rail and back along the upper one's middle piece, the two uses five apart. Without the stretch the front is the two plates' fronts, and the insert parts no face.
+
+**The pin** keeps the arc split at each plate (its union leaves the pieces), so the rails share whole edges. It cuts the body with the fillet B-rep (`FilletExecutive::merge_fillet`, `fillet_executive/p3.rs:5059`, then `MergeBrep`), and the regions part the front as any Boolean parts a face. With all the pieces picked it builds every case valid at r 0.25 and 0.5, round and chamfer, in both pick orders, to the closed form: what each blend takes, `A R - M` per radian, over 1.4 and 1.2 radians.
+
+**Built** (`insert.rs` `Insert::part`, `Insert::bridge`). On a support where rails run together, two uses of one loop that are not neighbours and run over one curve between the same two vertices, opposite ways, with the edges certified coincident, leave the loop. It falls into the run before them and the run between. Each loop's turn is proved (`LoopRecord::is_outer`). Two outer loops become two faces on the one surface, the new one derived from the old. An outer loop and a hole stay one face. The pair becomes one edge between the two blends (`one_edge`, as for a fold). It runs after the faces are fitted to their periods. Where a turn does not show, or the face has other loops to share between two pieces, the face is left as it is and `lies_on_itself` refuses it (`Strip`), as before.
+
+**Not covered by a test.** No body reaches the `Strip` that is left: two neighbours with nothing collapsed, a pair in two loops, or a parting that needs holes shared out. No body has the hole case either.
+
+**Corpora.** `part` runs only on a support with a meeting along (PF833's knots), so only PF833's two bodies could change: there the fold takes the pair first and no bridge is left.
+
+**Costs.** `coord/case-cost.sh` main 17d39311a against 251bfa3ef: 980 cases, total 6393.5 to 6393.5 Ginstr, none over the thresholds. The bent wall between two plates, instructions of one blend call (21 calls less one), main to here on one machine:
+
+| Size | main | here |
+|---|---|---|
+| r 0.25, round | 5.98M | 5.98M |
+| r 0.25, chamfer | 6.19M | 6.19M |
+| r 0.5, round | 36.01M, refused | 40.49M |
+| r 0.5, chamfer | 36.49M, refused | 41.08M |
+
+Against the pin on another machine, release builds, each call on a fresh body: the pin's process less one that only makes the bodies, which itself varies by about a tenth between runs.
+
+| Size | pin | scx |
+|---|---|---|
+| r 0.25, round | about 970M | 5.30M |
+| r 0.25, chamfer | about 1640M | 5.58M |
+| r 0.5, round | about 1110M | 36.22M |
+| r 0.5, chamfer | about 1200M | 51.35M |
+
+**Tests.** `rails_along.rs` `rails_that_run_together_in_the_middle_of_a_face`: the bent wall between two plates at r 0.25 and 0.5, round and chamfer, both pick orders, to the closed-form volume at 1e-9, a full check that finds and leaves nothing, the contract, nothing sampled. At r 0.5 it also checks two front faces and the three edges at z 9.5: 3, 3 and 36 mm. The straight wall between two plates is unchanged. None removed. The refusal it replaced is gone from the test: the bent wall was its only body.
+
+**Sampled.** No site. Solidcore bugs: none. Ledger: `FilletExecutive::merge_fillet` names `scx_blend::insert` for the parting.
