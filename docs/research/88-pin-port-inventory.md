@@ -21356,3 +21356,65 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 - `trim_null_segment`: not needed.
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
+
+## local-make port slice 6 as built (12-04): an arch on plane legs grown at its NURBS top (side_extend)
+
+The pin's `side_extend::extended_side` (reached from ops `extend::side_extended`) is now in
+scx-local `extend_sheet`. A sheet of one NURBS face and plane faces beside it goes through
+`Grow::nurbs`, then `Grow::legs`:
+
+- The NURBS face grows by the distance as in slice 5. Its seams run on along their straight
+  isos to the new corners.
+- Each plane leg's edge at an old corner moves parallel in its plane until it passes through
+  that corner's new place: the pin's `trim_extend` `Move::Through`, here a per-edge distance
+  (`Grow::through`) into the existing plane wall.
+- The leg edge's far neighbour is carried as a picked edge's neighbour is.
+
+The pick may be the curved face's side edge or a leg's edge at the seam (`curved_of`, the
+pin's). A sheet with faces beyond the curved face and its legs is refused
+`ExtendUnsupported::Surface`, as the pin refuses it.
+
+Where the pin builds new faces and stitches them, scx edits the sheet in place. Every seam
+stays one edge with its id, so the pin's edge map by middles (`middle`) is not needed.
+
+The coordinator's parity follow-up from slice 5 is in this slice. A side edge within the
+pin's ten tolerances (`near`) of its box side is on it, as in the pin. The band is decided by
+an enclosed bound, not by samples (`box_side`): the straight pcurve's offset `δ` from the side
+(its ends bound it), times `|S_u|` (or `|S_v|`) enclosed over the strip
+(`NurbsSurface::partials_over`). The picked edge's ends lie within the band of the side's
+corners. The grown box is measured from the box side, as the pin's is. `NEAR` is the pin's
+constant, named.
+
+Mapping:
+
+- `side_extend::extended_side` -> `scx_local::extend::Grow::legs` with `Grow::nurbs` (whole)
+- `side_extend::curved_of` -> `scx_local::extend::curved_of` (whole)
+- `side_extend::side_edge`, `on_edge` -> replaced by `box_side` (an enclosed band on the
+  pcurves)
+- `side_extend::corner` -> replaced by `box_corner`
+- `side_extend::across` -> replaced: inline in `Grow::nurbs`
+- `side_extend::ends` -> replaced by `Edge::ends`
+- `side_extend::faces_of` -> replaced by `Edge::fins`
+- `side_extend::is_plane` -> replaced by `nurbs_and_planes`
+- `side_extend::near` -> `scx_local::extend::NEAR`
+- `side_extend::middle` -> not needed (no rebuild, so no edge map by middles)
+- `side_extend::unsupported` -> not needed (typed causes)
+- ops `extend::side_extended` -> `extend_sheet` (whole)
+- ops `extend::near` -> `NEAR`
+- ops `extend::grown_side`, `on_edges` -> `box_side` (now the band, as the pin's)
+
+Tests added, in scx-local `tests/extend.rs`:
+
+- `a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side`: an edge about 5 tol inside the
+  side grows as the side does (closed-form arc). One 20 tol inside is NotSide.
+- `the_whole_top_of_a_legs_arch_rises_from_the_top_or_a_leg`, from the pin: lofted with a
+  cubic top. Counts (3, 10, 8), both legs planes, every vertex at z = 0 or 15, edges through
+  the pin's points.
+- `a_legs_outer_edge_is_unsupported`, from the pin.
+
+None removed. The pin's own arch has a rational (circle) top. The analytic version of it
+already grows by the plane route (`the_whole_top_of_an_arch_rises_from_any_pick`). A rational
+NURBS top waits on PF1036.
+
+Cost: none on routes already built. Sampled: none (the band is enclosed). Solidcore bugs:
+none.
