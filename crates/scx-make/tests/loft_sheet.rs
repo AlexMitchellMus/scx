@@ -511,8 +511,8 @@ fn a_line_and_its_tangent_arc_are_two_faces() {
     assert_eq!(traced(&m, 2), [[0, 2], [1, 3]]);
 }
 
-/// The walls through three closed sections are the solid loft's: its area less its ends'. The
-/// pin's sheet takes the sections' chord lengths where its solid takes their heights.
+/// The walls through closed sections are the solid loft's: its area less its ends'. These would
+/// cross their own ends at the chord lengths, so both are made at the planes' heights.
 #[test]
 fn a_closed_sheet_is_the_solid_loft_s_walls() {
     let at = |z: f64| {

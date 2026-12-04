@@ -35,6 +35,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
 - [`loft-sheet-crosses-itself`](#loft-sheet-crosses-itself): a lofted sheet whose sections run against each other is built as a face that crosses itself.
+- [`loft-crosses-its-own-end`](#loft-crosses-its-own-end): a loft whose second section is far to the side and close above the first comes out with its walls through its own end face.
+- [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
 
 **Wrong intersections, projections and sections**
@@ -328,6 +330,27 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: refuses it (`LoftRefusal::Folded`).
 - Evidence: `scx-make/tests/loft_sheet.rs::bad_sections_are_refused`; research 88, "PF123 slice 1 as built".
 - Seen: current pin.
+
+### `loft-crosses-its-own-end`
+
+**A loft whose second section is far to the side and close above the first comes out with its walls through its own end face.**
+
+- Input: `loft` through squares, each (x, y, side, z) by its low corner. Three: (0,0,10,0), (8,1,8,2), (8,0,10,10), degree 2. Four: the same and (20,0,10,11), degree 3.
+- solidcore: volumes 754.2556 and −864.1528. Its full check reports no failure on either.
+- Truth, three squares: the walls dip to z = −0.0304, below the first square's plane, and come back up through that square. Every slice of the body is one or two squares, whose corners are polynomials. In all 39 slices taken between z = −0.030 and 0 the two outlines cross. scx's full check of the same body proves three walls through the end face, at least 0.374, 0.374 and 2.396 deep.
+- Truth, four squares: scx's full check of the same body proves three walls through the first end face, at least 0.924, 0.924 and 3.827 deep, and two opposite walls through each other, at least 1.478 deep; four pairs of walls next to each other it leaves undecided. The slices agree, as samples: outlines cross in 39 of 39 below the first plane (down to z = −0.4605) and in 31 of 39 above the last (up to z = 13.884, the last square being at 11).
+- Cause: `SectionPlanes::reach` keeps the chord-length skin when the skin at the planes' heights has control points farther out sideways, whether or not the first crosses itself.
+- scx: makes both at the planes' heights, where every slice is one square: 635.4167 and 848.1536. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_take_the_heights`. Current pin.
+
+### `loft-shape-depends-on-place`
+
+**A loft through a circle and squares has another shape when it is moved.**
+
+- Input: `loft`, degree 2, through a square of half side 2, a circle of radius 2 in four quarter arcs 10 above it and a square of half side 6 another 6 above, with the first at z = 60, 0, −8, −16 and 1000.
+- Truth: moving the sections moves the body, so its volume is one number.
+- solidcore: 395.4360, 395.4360, 386.6919, 394.7064 and 378.0388.
+- Cause: the chord lengths between sections are measured between control points in homogeneous coordinates (`dist_cpt_cpt_homo`). Where two sections' weights differ, that length changes with the distance from the origin.
+- scx: measures between the points themselves, and has 391.0115763086 at all five. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `a_loft_is_the_same_wherever_it_stands`. Current pin.
 
 ### `crease-read-at-three-parameters`
 
