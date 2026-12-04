@@ -21378,6 +21378,29 @@ KeepPoint deletes the faces on the other side from the reference. DeletePoint de
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## curve port slice 5 as built (12-04): curve property analysis
+
+This is the curve area port of the pin's curve property analysis (`Curve::global_property_analysis`, its solver `CurvePropertyGs`, its function `CurvePropertyEfo`, `local_property_analysis`, `property_angle` and the projected maximum helpers), built as `scx_curve::property`. It covers 20 ledger rows, 1988 pin lines: 18 rows (1078 lines) are `replaced` and 2 (910 lines) are `partial`. The two partial rows are `CurvePropertyEfo::evaluate` and `global_property_analysis_into`. They are missing TangentToCircle and, for the second, the 150-sample comb, which only displays the property.
+
+- **Kinds.** 25 of the pin's 26 kinds are here, spread over four entry points:
+  - 13 zero kinds as `Property`, found by `Curve::property_zeros`;
+  - XyzNormal through `Curve::across_axes_zeros`;
+  - PlaneClassify through `Curve::above_plane`;
+  - the min/max and angle kinds as `Measure` (speed, curvature, projected distance, the turn in (-pi, pi] or [0, 2 pi), the angle to a plane), through `Curve::least` and `Curve::greatest`.
+
+  The variants are typed, so no option vector or value can be missing. Each function is written once, over a truncated series (value, slope, half the second derivative) in `f64` or `Ivl`. The slope comes from the series; the pin's hand-written `F'` is not ported. Each kind is in the units its tolerance is read in, and its zeros are the pin's wherever the tangent is not zero.
+- **Search.** The pin seeded Newton with five guesses per Bezier span and culled by boxes. Here the range is cut at the curve's breaks, and each piece is halved until one of four things holds:
+  - `f`'s enclosure excludes 0, and the piece is dropped;
+  - `f'` excludes 0 and the ends' signs differ: one proved sign change, halved to adjacent floats (`Zero::At`);
+  - `f` is within the tolerance over the piece: a stretch (`Zero::Along`), which is also how a touch within the tolerance shows up;
+  - the piece is two adjacent floats wide: a zero not ruled out (`Zero::Near`).
+
+  The kinds that never go negative (parallel, inflection) are searched for zeros of their slope where their value is within the tolerance.
+- **Extremes.** Found by branch and bound, least bound first, with a certified gap. An angle's cut gives no slope, so a piece across the cut is halved and never taken as monotone. A point on the view axis has no angle and is never an answer. Nothing in the module is sampled.
+- **Not yet ported.** TangentToCircle: its orientation flip makes `f` jump, so a certified search would first have to cut the jumps out. The comb is not ported either.
+- **Left to the caller.** The pin's interior-only rule for a projected maximum (WR-768) is not applied here; the caller reads `Extreme::at` to see where the maximum lies.
+- **Costs.** This is new API with no scx callers yet, so no existing path changes. The 19 tests run in 0.01 s.
+- **Tests.** There are 19 in `scx-curve/tests/property_truth.rs`, checked against closed forms. Two stand for the pin's projected-maximum tests. No tests were removed.
 ## ssi port slice 1 as built (12-04, branch area-ssi-1)
 
 **What.** The pin's tangent curve pass (`tangent_curves::find_tangent_curves`) and its Levenberg-Marquardt tracer (`tangent_tracer`), in tangent mode, as a sampled route of the general intersector: `scx_ssi::general::tangent` (the pass) and `general::tangent::tracer` (the tracer). For two NURBS patches that touch along a curve, `intersect` refuses at the valley (`Untraced`, or `Singular` for a flat one); `intersect_sampled` now answers with the traced curve and owes `Owed::TangentTrace` (wire 117).
@@ -21767,6 +21790,27 @@ Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other
 The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
+
+
+## blend-removal port slice 2 as built (2026-12-04): NURBS rounds identified
+
+Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spline face as a fillet by its iso curves: the rails are the boundary isos across one direction, each carrying a tangent outer-loop edge; the ribs are the isos at the domain ends and interior knots, each a degenerate point, a line, an arc (circular or near-circular) or a G1-G3 Hermite interpolant; the radius is constant when every rib agrees. When both directions read as a round, the smaller radius wins, else the direction the face is larger along. scx `identify` read only analytic rounds (cylinder, cone, torus, sphere) and refused NURBS faces as `NotAFillet::Kind`.
+
+**What changed.**
+- **scx-local `blend::nurbs` (new).** `read` ports `identify_fillet_u_or_v`, `test_for_fillet_surface_u_or_v`, `test_for_fillet_cross_section` and `circle_from_points_tangents` with the pin's constants (10·tol rail reach, 1-degree circle angle, 10 samples, the 1e-12 / 1e-6 zeros). An unclamped surface is no round.
+- **Rail tangency is proved, not sampled.** An outer-loop edge counts as a rail's when its two faces are proved tangent along it within the pin's 5 degrees (`IdentifyFilletOptions::tangency_tol_deg`): the certified largest normal angle (`scx_surface::seam_angle`) over the faces' exact NURBS images. Undecided within the budget is not tangent, as the pin skips an edge its test rejects. The shared `tangent_all_along` refuses NURBS faces, so this route does not use it.
+- **`identify`** gains `RoundKind::Nurbs` and `Identified::Sampled` (the weakest). `FilletChain::owed()` gives `Owed::FilletRibs` (wire 121) for a sampled chain. Removal then runs as for any other round.
+- **scx-offset** `blends.rs`: the debug assertion on identified rounds also allows `Sampled` (one line, in blend-exec's file).
+
+**Mapping.**
+- `blend::identify_fillet::{identify_fillet_u_or_v, test_for_fillet_surface_u_or_v, test_for_fillet_cross_section, circle_from_points_tangents, iso_boundaries, sample} -> scx_local::blend::nurbs` (ported, Sampled).
+- `blend::identify_fillet::identify_fillet -> scx_local::blend::identify` (ported: analytic exact, NURBS Sampled).
+- `blend::identify_fillet::{nth, other_dir}` replaced by direct indexing.
+- `blend::identify_fillet::{find_fillet_min_max_radii, calculate_fillet_radius}` not needed: no pin caller asks for min/max radii (offset passes `want_min_max_radii` false).
+
+**Tests.** New in scx-blend `remove_nurbs`: a NURBS round on a block and on a cylinder's rim (the analytic round converted to its exact NURBS image) is identified as `Nurbs`/`Sampled` with `Owed::FilletRibs` and comes off to the sharp body (volume to 1e-9, faces, `Class::Solid`); a NURBS top is no round (`NoRails`). Five unit tests in `blend::nurbs`: a quarter circle from its ends and tangents, tangents off any circle, the Hermite interpolants hold their end jets, a rational quarter circle reads as an arc, a point rib is degenerate. Changed on purpose: scx-local `blend::a_nurbs_face_that_samples_agree_with_a_round_is_not_identified` (a lone NURBS round sheet refused as `Kind`, the old never-sample rule) is now `a_lone_nurbs_round_has_no_rails` (refused as `NoRails`: the pin reads a round only between its tangent neighbours). Removed: none. The pin's two tests are not ported: one checks a direction argument scx's types cannot express, the other the min/max radii solve, which is not needed. The pin has no test that reads a fillet face; scx's variable-radius and Hermite-rib faces are untested end to end (coord/test-gaps.md).
+
+**Sampled.** `Owed::FilletRibs` (121): the ribs are classified from samples (pin method `solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v`). **Solidcore bugs.** None.
 
 ## record-small port slice 1 as built (12-04): pole forms, scaled Krawczyk norm, G3, and the record classification
 
