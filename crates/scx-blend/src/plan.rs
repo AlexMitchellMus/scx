@@ -247,6 +247,20 @@ pub enum Overflow {
         /// Why the leaves were not certified.
         cause: TraceError,
     },
+    /// The section the chain ends on at `vertex` does not lie on its end face: the face's
+    /// boundary meets it, or stands in the corner it cuts off (row `PF819`). Not in a
+    /// [`Plan`]: found once the ends are solved.
+    End {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The vertex.
+        vertex: VertexId,
+        /// The end face.
+        face: FaceId,
+        /// The edge of the end face the section meets; `None` where a whole loop of the face
+        /// stands in the corner cut off.
+        met: Option<EdgeId>,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -260,6 +274,9 @@ impl fmt::Display for Overflow {
             ),
             Self::Unsettled { cause, .. } => {
                 write!(f, "the leaves of a run are not certified: {cause}")
+            }
+            Self::End { .. } => {
+                f.write_str("the section a blend ends on does not lie on its end face")
             }
         }
     }
