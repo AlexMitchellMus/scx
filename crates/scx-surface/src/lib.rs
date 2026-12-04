@@ -92,6 +92,7 @@
 //! The pin's other layouts (swapped or reversed directions, part turns, reparameterised
 //! knots) are not kinds here; reading them is the reader's map, as STEP's is.
 
+mod about_axis;
 mod any_curve;
 mod approximate;
 mod axial;
@@ -145,6 +146,7 @@ mod trim_image;
 mod trough;
 mod volume_map;
 
+pub use about_axis::{AxisSpread, points_round_axis, spread_about_axis, turns_about};
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
     ApproximateError, Approximation, Bound, CellBound, Ended, MAX_CONTROL_POINTS, MAX_PIECES,

@@ -593,7 +593,8 @@ impl fmt::Display for ExtendUnsupported {
             Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
             Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
-            Self::Unchecked(_) => "a planar face has an edge other than a line or an arc, so its loops are not checked",
+            Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
+            Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
         })
     }
 }

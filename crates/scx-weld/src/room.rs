@@ -125,7 +125,7 @@ fn periodic(t: f64, lo: f64, hi: f64, out: &mut Vec<f64>) {
 /// [`BeadError::Exhausted`], one unit per trim read.
 pub(crate) fn room(
     face: Face<'_>,
-    joint: EdgeId,
+    joint: &[EdgeId],
     strip: &Strip,
     excused: &[WallCut],
     budget: &mut Budget,
@@ -135,7 +135,7 @@ pub(crate) fn room(
     let mut turns = Vec::new();
     for u in face.uses() {
         let edge = u.edge();
-        if edge.id() == joint {
+        if joint.contains(&edge.id()) {
             continue;
         }
         budget.charge(1)?;
@@ -317,7 +317,7 @@ mod tests {
             approx: doc.resolution().approx().mm(),
         };
         let mut budget = Budget::unlimited();
-        let got = room(cap, joint, &strip, &[], &mut budget).unwrap();
+        let got = room(cap, &[joint], &strip, &[], &mut budget).unwrap();
         let want = 9.0 - 50.0_f64.sqrt();
         assert!((got - want).abs() < 1e-12, "{got} {want}");
         // One unit per trim read: the three trims besides the joint.

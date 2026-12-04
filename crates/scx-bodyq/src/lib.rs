@@ -52,7 +52,8 @@
 //! **Combs, curvature, seams and chains** (research 74 §52). [`edge_comb`] and [`iso_comb`] give
 //! the curvature vectors a comb is drawn from, [`principal_curvatures`] a face's at a point,
 //! [`sheet_seams`] where separate sheets meet and the order of contact proved along each seam,
-//! and [`tangent_face_chain_ordered`] the faces joined across smooth edges.
+//! [`tangent_face_chain_ordered`] the faces joined across smooth edges, and
+//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into.
 //!
 //! **Picking and stored references** (research 74 §44). [`pick_at`] returns every face, edge
 //! or vertex within an aperture of each point, sorted by (distance, id); [`still_names`] says
@@ -106,6 +107,7 @@ mod continuity;
 mod convex_along;
 mod curvature;
 mod cylinder_wall;
+mod edge_chain;
 mod edge_contacts;
 mod error;
 mod face_chain;
@@ -153,6 +155,7 @@ pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, c
 pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
+pub use edge_chain::{EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
     open_stretches, side_edges,
