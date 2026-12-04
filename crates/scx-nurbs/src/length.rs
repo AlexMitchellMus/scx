@@ -165,30 +165,32 @@ impl std::error::Error for LengthError {}
 
 /// A homogeneous point `(x w, y w, z w, w)` in difference form.
 #[derive(Debug, Clone, Copy)]
-struct H {
-    x: Vec3,
-    w: f64,
+pub(crate) struct H {
+    pub(crate) x: Vec3,
+    pub(crate) w: f64,
 }
 
 /// A coefficient's terms `(i, j, factor)`.
 type Terms = Vec<(usize, usize, f64)>;
 
 /// One knot span in homogeneous difference form, with its blossoming's rounding (the pin's
-/// `Span`).
-struct Span {
-    p: usize,
+/// `Span`). The circle certificate ([`crate::circle_deviation`]) takes its Bezier points too.
+pub(crate) struct Span {
+    pub(crate) p: usize,
     /// The knots `t_(j-p+1) ..= t_(j+p)`.
     knots: Vec<f64>,
     /// The knot span `[t_j, t_(j+1)]`.
-    start: f64,
-    end: f64,
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+    /// The span's first control point, the origin of the difference form.
+    pub(crate) origin: Vec3,
     points: Vec<H>,
     /// The rounding of a blossomed difference point.
-    rounding: f64,
+    pub(crate) rounding: f64,
     /// The rounding of a blossomed weight.
-    rounding_w: f64,
+    pub(crate) rounding_w: f64,
     /// The least weight blossomed on the span, less its rounding.
-    w_min: f64,
+    pub(crate) w_min: f64,
     /// Per coefficient of the hodograph's numerator, its terms `(i, j, factor)`: of
     /// `A' W`, `dh_i w_j` (`lam`), and of `A W'`, `h_i dw_j` (`mu`), the binomials normalised.
     cone: Vec<(Terms, Terms)>,
@@ -219,7 +221,7 @@ fn binom(n: usize, k: usize) -> f64 {
 
 impl Span {
     /// The knot span of `c` that holds `mid`.
-    fn of(c: &NurbsCurve<3>, mid: f64) -> Option<Self> {
+    pub(crate) fn of(c: &NurbsCurve<3>, mid: f64) -> Option<Self> {
         let p = c.degree();
         if p == 0 {
             return None;
@@ -284,6 +286,7 @@ impl Span {
             p,
             cone,
             knots: local,
+            origin: Vec3::new(p0[0], p0[1], p0[2]),
             start,
             end,
             points,
@@ -326,7 +329,7 @@ impl Span {
 
     /// The homogeneous Bezier points of the curve on `[a, b]` within this span: point `i` is
     /// the blossom of `p - i` copies of `a` and `i` of `b`.
-    fn bezier(&self, a: f64, b: f64) -> Vec<H> {
+    pub(crate) fn bezier(&self, a: f64, b: f64) -> Vec<H> {
         let mut d = Vec::with_capacity(self.p + 1);
         (0..=self.p)
             .map(|i| self.blossom(self.p - i, a, b, &mut d))
