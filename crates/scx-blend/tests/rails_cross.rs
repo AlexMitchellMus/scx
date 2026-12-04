@@ -150,9 +150,9 @@ fn the_peg_s_front_edge_and_concave_arc_rounded_together_at_r5_roll_over_at_the_
 /// the front round's cut outside the cylinder, with the fill under the ball rolled along
 /// the arc summed in columns (steady to 3e-7 between 60 and 160 nodes a side).
 ///
-/// The round down the end arc is two faces of one canal surface, cut where the arc's edge
-/// hands over to the end arc's: the roll-on's piece is a face of its own (research 80
-/// `BL47b`; row PF842 joins them). The first is about as wide as the size and no sliver.
+/// The round down the end arc is one face: where the arc's edge hands over to the end arc's the
+/// links meet at the crossing's section, as the pin's join (88, "PF1017 as built"); before,
+/// the roll-on's piece was a face of its own (research 80 `BL47b`). It is no sliver.
 #[test]
 fn the_peg_s_front_edge_rounded_then_its_concave_arc_runs_on_down_the_first_round_s_end() {
     for (front, concave, end, want) in [
@@ -192,7 +192,7 @@ fn the_peg_s_front_edge_rounded_then_its_concave_arc_runs_on_down_the_first_roun
             .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
             .map(area)
             .collect();
-        assert_eq!((b.faces().len(), b.edges().len(), net.len()), (11, 26, 2));
+        assert_eq!((b.faces().len(), b.edges().len(), net.len()), (10, 23, 1));
         assert!(net.iter().all(|a| *a > front * concave), "{net:?}");
         // the end arc is exact here, so is the rib (a recorded body's, fitted, owes
         // `RibTangentEnd`)

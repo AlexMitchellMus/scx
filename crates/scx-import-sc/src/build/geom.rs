@@ -24,9 +24,10 @@
 //! - An **offset** by its definition is the kernel's [`Offset`] of the definition's base, the
 //!   form its net, which must be within the bound the record states for it (certified, not
 //!   sampled; [`Offset::from_net`]). The pin certifies it again on reading too.
-//! - A **ball patch, placed revolution and other blend** have no kernel kind of their own that a
-//!   record maps onto yet: the form is the geometry ([`Kept::Form`]), and the definition is
-//!   kept by the caller as data (86 Q13). A **spline** surface is its NURBS surface.
+//! - A **ball patch, placed revolution, other blend (an offset of a blend among them) and
+//!   sweep** have no kernel kind of their own that a record maps onto yet: the form is the
+//!   geometry ([`Kept::Form`]), and the definition is kept by the caller as data (86 Q13). A
+//!   **spline** surface is its NURBS surface.
 //!
 //! The record's own uv (a plane's `origin + u a + v b`, a form's knots) is not used for faces:
 //! the kernel's exact pcurve writer gives every use its pcurve on the surface built here.
@@ -364,6 +365,10 @@ pub enum Why {
     PlacedRevolution,
     /// A blend held as its definition.
     Blend,
+    /// A screw-swept wall held as its definition: the pin builds the face on its net too and
+    /// keeps the definition as a label no evaluation reads (`convert::brep::to_kernel`,
+    /// `adopt_sweeps`).
+    Sweep,
     /// The record has only a spline.
     Spline,
 }
@@ -471,10 +476,11 @@ pub(crate) fn surface(
                     .ok_or(B::Structure(record::StructureCause::LabelWithoutForm))??;
                 offset(o, n, budget, stop)
             }
-            BlendDefinition::Procedural(_) | BlendDefinition::ExactRound(_) => {
-                Ok((form()?, Kept::Form(Why::Blend)))
-            }
+            BlendDefinition::Procedural(_)
+            | BlendDefinition::ExactRound(_)
+            | BlendDefinition::BlendOffset(_) => Ok((form()?, Kept::Form(Why::Blend))),
         },
+        S::Sweep { .. } => Ok((form()?, Kept::Form(Why::Sweep))),
         s @ (S::Spline { .. } | S::RationalSpline { .. }) => {
             let n =
                 nurbs_surface(s).ok_or(B::Structure(record::StructureCause::FormOnWrongKind))??;

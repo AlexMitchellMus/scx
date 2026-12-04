@@ -26,6 +26,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
+- [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
@@ -245,6 +246,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 32604.825115026582. The hollow's own faces are unchanged and stand partly outside the solid. The same at 3.
 - scx: refuses (`geom_end_plane`).
 - Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`; research 88, "PF922 as built".
+- Seen: current pin.
+
+### `blend-split-spoke-caps-by-body-history`
+
+**Two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.**
+
+- Input: the pin's post-foot plate (`post_foot_blends_stop_at_a_through_cut_corner`, `post_foot_blends_at_a_triangular_opening`): a post on a plate, a square or right-triangular opening through the plate at the post's corner, the two foot edges that end at the opening rounded or chamfered together by a size short of 5, so that each floor spoke ends inside the opening's rim edge. Each body once as the pin's Booleans leave it and once written to its record and read back.
+- Truth: the two bodies are the same shape (same faces, same volume), so their blends are one shape: the plate and post less the opening, with the section along both 10-long foot edges (for the triangle at 4.2: 13126.4 chamfered, 13025.711527953381 rounded). Each cap is flush with the opening's wall across it, so the cap and the wall are one plane.
+- solidcore, read back: the closed-form volume, both caps in their walls, the vertex between the walls gone: square 15/39/25 (faces/edges/vertices) at 2, 3, 4.2 and 4.99; triangle 14/36/23 at the same sizes.
+- solidcore, as its Booleans leave it: square 16/41/26 at 2 and 4.2, the first cap a face of its own beside its wall, the same volume; triangle refused (`CornerUnsupported`) at 4.2.
+- scx: both caps in their walls (the read-back answer) and the closed-form volume for both orders of the edges; one body, so one answer.
+- Evidence: `crates/scx-blend/tests/separate_ends.rs` (`caps_on_split_spokes_are_both_built_into_their_walls`); research 88, "PF1018 as built".
 - Seen: current pin.
 
 ### `near-tangent-boolean-wrong-solid`
