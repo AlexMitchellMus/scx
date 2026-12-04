@@ -176,7 +176,7 @@ pub enum ReplaceRefusal {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ReplaceUnsupported {
-    /// A replaced face, its new surface or a neighbour is procedural (a revolution or an
+    /// A replaced face's new surface or a neighbour is procedural (a revolution or an
     /// extrusion): no surface intersection reads its net yet (research 75 §13.27).
     Procedural {
         /// The face.
@@ -1073,7 +1073,7 @@ impl Work<'_, '_> {
         let replaced: Vec<FaceId> = self.new.keys().copied().collect();
         for &g in &replaced {
             let face = body.face(g).ok_or_else(|| absent(g.into()))?;
-            if is_procedural(face.surface()) || self.new.get(&g).is_some_and(is_procedural) {
+            if self.new.get(&g).is_some_and(is_procedural) {
                 return Err(ReplaceUnsupported::Procedural { face: g }.into());
             }
             for u in face.uses() {
@@ -1091,11 +1091,12 @@ impl Work<'_, '_> {
                 }
             }
             if a == b && !self.carries_face(a) {
-                // A NURBS face's seam has no iso-line rule here.
-                if !is_analytic(self.surface_of(a)?) {
-                    return Err(ReplaceUnsupported::Seam { face: a }.into());
-                }
                 seams.insert(e);
+                if !is_analytic(self.surface_of(a)?) {
+                    // Refused here, before any section is made, where the net has none.
+                    self.net_seam(a, e)?;
+                    continue;
+                }
                 if self.surface_of(a)?.domain().u.period().is_none() {
                     return Err(ReplaceRefusal::SeamOpens { face: a }.into());
                 }
@@ -1200,7 +1201,11 @@ impl Work<'_, '_> {
             let [a, b] = self.fins(e)?;
             let pair = [a.min(b), a.max(b)];
             let c = if seams.contains(&e) {
-                NewCurve::Seam(self.seam(a, e)?)
+                NewCurve::Seam(if is_analytic(self.surface_of(a)?) {
+                    self.seam(a, e)?
+                } else {
+                    self.net_seam(a, e)?
+                })
             } else if let Some(c) = traced.get(&pair) {
                 // The same two surfaces over the same box: one section, so the pair's edges
                 // lie on one curve and may be joined.
@@ -1229,7 +1234,10 @@ impl Work<'_, '_> {
                 }
                 Placing::Lone(g) => self.lone_point(v, *g)?,
                 Placing::Leaves(g) => self.leaving_point(v, *g, &curves)?,
-                Placing::Hit => match self.vertex(v, &changed, &curves, &boxed(&corners)?) {
+                Placing::Hit => match self.net_corner(v, &curves)?.map_or_else(
+                    || self.vertex(v, &changed, &curves, &boxed(&corners)?),
+                    |p| Ok((p, Vec::new())),
+                ) {
                     Ok((p, apex)) => {
                         at_apex.extend(apex);
                         p
@@ -1873,6 +1881,91 @@ impl Work<'_, '_> {
             }
             _ => Err(ReplaceUnsupported::Seam { face: f }.into()),
         }
+    }
+
+    /// The new seam `e` of a face on a net `f`: the net's line at the start of `u`, where the
+    /// net repeats (its end lines proved one curve, `NurbsSurface::with_period`). A net that
+    /// does not repeat, one that repeats in `v` too (its face has a second seam), and an old
+    /// seam that does not run along `v` have no rule.
+    fn net_seam(&mut self, f: FaceId, e: EdgeId) -> Result<Curve, LocalError> {
+        let refused = || LocalError::from(ReplaceUnsupported::Seam { face: f });
+        let Surface::Nurbs(n) = self.surface_of(f)? else {
+            return Err(refused());
+        };
+        let repeats = |axis| n.param_domain(axis).period().is_some();
+        if !repeats(ParamAxis::U) || repeats(ParamAxis::V) {
+            return Err(refused());
+        }
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let along_v = face.uses().filter(|u| u.record().edge == e).all(|u| {
+            let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                return false;
+            };
+            let [a, m, b] =
+                [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+            let slack = 1.0e-6 * (b.y - a.y).abs();
+            (a.x - m.x).abs() <= slack && (b.x - m.x).abs() <= slack
+        });
+        if !along_v {
+            return Err(refused());
+        }
+        let line = n
+            .iso(ParamAxis::U, n.domain().min().x)
+            .map_err(|_| refused())?;
+        Ok(Curve::Nurbs(Arc::new(line)))
+    }
+
+    /// Where the new seam of a face on a net ends on a given curve that bounds the same face
+    /// ([`Work::given`]): the end of the seam's line, which is a corner of the net. A crossing
+    /// of the line with the neighbour's surface can miss it, since the line stops there.
+    /// `None` where `v` is no such corner, or the end is off a face round `v`.
+    fn net_corner(
+        &mut self,
+        v: VertexId,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+    ) -> Result<Option<Point3>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let (mut seam, mut given) = (None, Vec::new());
+        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        for e in vx.edges() {
+            let around = self.around(e.id())?;
+            match curves.get(&e.id()) {
+                Some(NewCurve::Seam(Curve::Nurbs(c))) => {
+                    seam = around.first().map(|&f| (Arc::clone(c), f));
+                }
+                Some(NewCurve::Given(c)) => given.push((c.clone(), around.clone())),
+                _ => {}
+            }
+            faces.extend(around);
+        }
+        let Some((line, f)) = seam else {
+            return Ok(None);
+        };
+        given.retain(|(_, around)| around.contains(&f));
+        if given.is_empty() {
+            return Ok(None);
+        }
+        let line = Curve::Nurbs(line);
+        let ParamDomain::Bounded(d) = line.domain() else {
+            return Ok(None);
+        };
+        'ends: for t in [d.min(), d.max()] {
+            let p = line.point(t);
+            for (c, _) in &given {
+                let inv = self.feet.invert(c, p, None, self.budget, self.stop)?;
+                if inv.foot().distance > self.tol {
+                    continue 'ends;
+                }
+            }
+            for &g in &faces {
+                let s = self.surface_of(g)?.clone();
+                if self.foot(&s, p)?.1 > self.tol {
+                    continue 'ends;
+                }
+            }
+            return Ok(Some(p));
+        }
+        Ok(None)
     }
 
     /// Whether old edge `e` runs along `v` on face `f`'s old surface (its `u` the same at its

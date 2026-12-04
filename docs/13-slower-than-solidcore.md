@@ -204,6 +204,30 @@ times solidcore.
 **Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
 "PF717 as built".
 
+### The cusp Roll-over on a cone (PF901 group 8, 2026-12-04)
+
+scx `pf901g8` (main 9ebfdcf32 merged). Solidcore's figure is "PF22 as built"'s in research 88. Instructions of
+the one blend call, user mode, one thread: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=22151`, less the same run without the call.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| `22151-fillet-wing-cusps-tangent-chain-r2#5` | 10.106G | 21.168G | 2.09 |
+
+On main it was refused, at 1.733G.
+
+**Where the time goes.** Not split by stage. In a profile of the whole test run on the case, the largest single
+item (about a quarter of the samples) is the series arithmetic that certifies a span of the round
+(`scx-surface/src/blend/net/ser.rs`), and most of the rest is interval products. The body has two second-pass
+chains, one at each cusp, and each is marched along the first pass's round and a cone toward a tangent end,
+where the certified steps shorten.
+
+**Ideas left** (estimates, not tried). Fewer spans near the tangent end: the closing piece is tried each time
+the distance halves (research 88, "PF22-e as built"). Cheaper series for a cylinder and a cone, whose offsets
+are closed forms.
+
+**Follow-up:** none filed; the speed work comes after parity.
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
@@ -286,6 +310,29 @@ It is the slot and the path of the chamfer above, and the same ideas apply.
 
 **Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
+### Hollow elbows lofted through five and ten sections (PF524, 2026-12-04)
+
+Instructions of the operation alone, user mode, one pinned core. solidcore is 08ddd4cd09. "Before" is the
+figure of research 88, "N1e as built", against solidcore's 1.621G and 1.970G there; "now" is branch `pf524` at
+9eb661127, against the figures in the table. To measure again: the booleans difftest
+(`t_booleans::booleans_corpus_progress`) with `SCX_BOOLEANS_ONLY` set to the case, less a run that matches no case;
+for solidcore, the recorder with and without the row.
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `968-loft-hollow-elbow-60deg-5sections#6` | 1.584G | 24.45G | 11.46G | 15.1 / 7.2 |
+| `968-loft-hollow-elbow-90deg-10sections#6` | 1.928G | 23.47G | 11.62G | 11.9 / 6.03 |
+
+**Where the time goes.** At 60 degrees, by self time at an earlier tip of the branch: interval arithmetic 26%,
+evaluating and enclosing NURBS surfaces about 28%, `scx-mass` about 16%.
+
+**What was tried.** The bound of a pcurve is now composed once per piece instead of searched for, which is what
+halved these.
+
+**Ideas left.** None has been tried: they start from a new profile.
+
+**Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
+
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 
 Instructions of the operation alone, main 536c5fb64 against branch `pf936`. scx refused both before.
@@ -297,12 +344,12 @@ Instructions of the operation alone, main 536c5fb64 against branch `pf936`. scx 
 
 The rounds of the same rims cost 0.15 of solidcore.
 
-**Where the time goes.** By samples, nearly all in the certified trace: the rails' steps and stations, the proofs
-that a span stays on its face, and the search for where a rail leaves it. Making the faces and stitching them in is
-a few percent. The plan traces the run a second time with the seams crossed, because the first is unsettled at
-the tangent side.
+**Where the time goes.** By samples of the 50 long chamfer, 38% is the search for where a rail leaves its face
+(`Tracer::first_exit`) and 25% the reading of the leaves at the ends (`leaves_in`), both mostly interval arithmetic.
+Finishing the body is under 2%. About half of the cost was already spent on the refusal.
 
-**Ideas left.** Keep the first plan's trace up to the open end for the second. Not tried.
+**Ideas left.** None has been tried. The rail of a chamfer between a plane and a plane or cylinder has a closed
+form, which would need no search (an estimate, not measured).
 
 **Follow-up:** PF755, a cheaper certificate for the rails. The measurements are in research 88, "PF936 as built".
 
@@ -311,6 +358,24 @@ the tangent side.
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
 whatever their ratio to solidcore, because a refusal should not get dearer. Each change was accepted for
 what it corrects elsewhere.
+
+### Marched ribs whose pcurves follow them (PF841, 2026-12-04)
+
+Instructions of the whole case, main 365ed9321 against branch `pf841` (fb5e323a7).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` | 1.010G | 1.052G | +4.2% |
+
+**Where the time goes.** The ribs are marched, each step now with its pcurves read against the curve, before
+the blend is refused.
+
+**Ideas left.** Refuse before the march.
+
+**Follow-up:** PF840. The measurements are in research 88, "PF841 as built". Three more cases rose by 1.3% to
+2.0% with it, `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base. PF791 refuses them sooner,
+and they now cost less than half of what they did before.
+They build since PF901 group 8, at 0.60 to 0.76 of solidcore's cost.
 
 ### A rim asked alone, run on and then refused (PF936, 2026-12-04)
 
@@ -323,10 +388,10 @@ Instructions of the operation alone, main 536c5fb64 against branch `pf936`.
 | `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42` | 48.2M | 95.8M | +99% | 3107M, built | 0.03 |
 
 **Where the time goes.** The plan used to refuse these at the vertex. It is now complete, and the blend goes on to
-its ends: the bar's is refused where the rail is cut, after a run-on of a whole edge length, and the upright's at
-its first end rib.
+its ends: the bar's is refused where its end is cut (`RunOut`), and the upright's at an end rib (`RibTrace`). No profile was
+taken of them.
 
-**Ideas left.** Compare the parabola's estimate with the limit before tracing.
+**Ideas left.** Compare the estimated run-on with the limit before tracing. Not tried.
 
 **Follow-up:** PF947 for the upright, which solidcore builds. The measurements are in research 88, "PF936 as built".
 
@@ -368,6 +433,27 @@ first doesn't work as it is: whether a run vanishes at an end is read from its r
 are turned into more edges to round, so the refusal isn't settled before the march.
 
 **Follow-up:** PF792. The measurements are in research 88, "PF912 as built".
+
+### A chord round on a pipe's branch, shelled (PF742, 2026-12-04)
+
+User instructions, release build, branch `pf742` against solidcore 08ddd4cd09. Before, scx refused the shell. To
+measure again: `pin_move_pm1_8c.rs` `a_pipe_with_a_chord_rounded_branch_shells_inward` in scx-offset, its blend and
+its shell of -2 alone.
+
+| Stage | solidcore | scx | Ratio |
+|---|---|---|---|
+| the round, 3 wide, on the pipe of radius 20 and the branch of radius 8 | 7.3G | 326.3G | 44.6 |
+| the shell, 2 inward | 160.6G | 81.1G | 0.51 |
+| both | 167.9G | 407.6G | 2.43 |
+
+**Where the time goes.** All of the excess is in the blend, which the branch doesn't change. The junction is traced
+as 11396 cubic spans over 50.8 mm. The march ends a step at each knot (PF791), and the net and the rails' checks
+read every span. Before PF791 the blend was 159.4G.
+
+**What has been tried.** Merging runs of the traced spans (branch `pf743`, parked): it makes the corpus 0.4% cheaper,
+but a looser merge puts a test's areas 6.3e-9 off where 1e-9 is allowed.
+
+**Follow-up:** PF743, PF792. The measurements are in research 88, "PF742 as built".
 
 ### Faces whose edges cross (PF560, 2026-12-04)
 

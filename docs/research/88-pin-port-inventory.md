@@ -7364,7 +7364,7 @@ Builder PF22, branch `pf22`. The parity port of #23442 (PM1-4-b), the cusp Roll-
 
 **Trace changes** (`trace.rs`). A span whose certified bound exceeds the tolerance toward a vanishing end closes early along the tangent (the BL52d close, now reached from `march`); the first station of a link is reseeded at the link's own wedge where the chain's wedge (BL54a) differs. These fixed peg r5 (`Loop` on face 5) and peg / peg-step r2 (station `Undecided` on `B1`'s end arc).
 
-**Gates before pass 1** (typed, by forms alone): the corner's refusal with exactly one other edge, and `B2`'s two faces planes or cylinders. Where `B2`'s other face is a cone (drafted peg, `22151`) the first pass's round there is a net, which the second pass's trace does not read as a support (`TraceError::Procedural`, research 75 §13.27), so both are refused before either pass at main's cost. A gate that turned the concave-arc bodies away by placement (convex edge and cylinder axis along coordinate axes, `cusp::closed_end_arc`) was built and removed on the coordinator's ruling of 12-03: a test on where the body sits is not invariant under a rigid motion. A refused case's cost is judged against the pin's own cost on it.
+**Gates before pass 1** (typed, by forms alone): the corner's refusal with exactly one other edge, and `B2`'s two faces planes or cylinders. (The gate on the other face's form is gone since 12-04, "PF901 group 8 as built".) Where `B2`'s other face is a cone (drafted peg, `22151`) the first pass's round there is a net, which the second pass's trace does not read as a support (`TraceError::Procedural`, research 75 §13.27), so both are refused before either pass at main's cost. A gate that turned the concave-arc bodies away by placement (convex edge and cylinder axis along coordinate axes, `cusp::closed_end_arc`) was built and removed on the coordinator's ruling of 12-03: a test on where the body sits is not invariant under a rigid motion. A refused case's cost is judged against the pin's own cost on it.
 
 **Moved** (`fillets_count.txt`, all `built sampled pin=built owed=RibTangentEnd`): peg r2 and peg-step r2 (volume 9399.383266, pin 9399.383181), peg r5 (9305.429630, pin 9305.429136); relative differences under 1e-7. Only `RibTangentEnd` is Sampled, so Owed 46 is not taken. Still refused: concave-arc r5, r7 and solver; `22151` r2; drafted peg r2.
 
@@ -7387,7 +7387,7 @@ The pin builds every case here. The concave-arc refusals cost less than the pin'
 
 **Ledger.** `solidcore::blend::blend_corner::rollover::concave_chain` ported (`scx_blend::rollover::cusp::concave_chain`, JUDGED, PF22).
 
-**Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
+**Open.** (1) Closed: concave-arc r5, r7 and solver (PF22-c) build since 12-04, "PF901 group 8 as built". (2) `22151` r2 builds since the same change, which needed no trace on a procedural support; drafted peg r2 still refuses (PF22-d, PF840). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
 
 ## PF22-e as built (12-03)
 
@@ -12774,11 +12774,11 @@ None removed.
 
 | Row | What is left |
 |---|---|
-| PF857 | `from_tangent_end` turns away an exact torus's rib: it asks that the rib's ends lie on the domain's two sides, and the torus's box reaches it padded (0.1875 to 0.5625 for rails at 0.25 and 0.5), so the rib is marched. The pin's test is the same but on the surface's own domain: `tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs:705`), its `across` on `natural_uv_domain_with_nurb`, else `ENDS_NOT_ON_RAILS` |
+| PF857 | (Done 12-04, "PF901 group 8 as built", change 5.) `from_tangent_end` turns away an exact torus's rib: it asks that the rib's ends lie on the domain's two sides, and the torus's box reaches it padded (0.1875 to 0.5625 for rails at 0.25 and 0.5), so the rib is marched. The pin's test is the same but on the surface's own domain: `tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs:705`), its `across` on `natural_uv_domain_with_nurb`, else `ENDS_NOT_ON_RAILS` |
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901).
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
@@ -12791,7 +12791,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stops first at `End(AtSmooth e11)`, v8 | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
 | 7. A ball that touches beyond a narrow arc (listed as a tangent rollover; the pin rolls nothing here) | round slot r0-9 #25 | built since 12-04 ("PF900 as built"). It was `Unrolled NotLine`, e23 | `fillet_exact/rational.rs:448` (`plane_section`) | `trace/centre.rs` | S | PF900 |
-| 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` takes planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | M to L | |
+| 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` took planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | built | PF901 group 8 as built |
 | 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
 | 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | built since 12-04 ("PF901 group 11 as built"). It was `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | `trace/centre.rs` | M | PF901 |
@@ -12804,7 +12804,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 
 PF822, PF823, PF824, PF830, PF857 and PF872 describe none of these refusals.
 
-**Solidcore's answers.** Five have no independent volume: 12034, 16654, 22151, 4143 (it has one since 12-04, "PF892 as built") and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
+**Solidcore's answers.** Five had no independent volume: 12034, 16654, 22151 (it has one since 12-04, "PF901 group 8 as built"), 4143 (likewise, "PF892 as built") and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
 
 ### The 23831 chamfer over the cove
 
@@ -14120,6 +14120,80 @@ scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 
 
 **Sampled.** No new site and no new tag; these rounds record none. Solidcore bugs: none. Its refusals of both edges are gaps, not wrong answers.
 
+## PF901 group 8 as built (2026-12-04)
+
+The cusp Roll-over where the end face is a cone (`22151-fillet-wing-cusps-tangent-chain-r2#5`). Six changes were needed, each its own commit. Together they also build the three concave-arc solver-residue rows of PF840. Main is `9ebfdcf32`.
+
+**What was wrong, and the change.**
+
+1. *A NURBS segment was not read as a line.* The wing's straight edges are stored as degree-1 curves. The round along one was a net, and the second pass can't trace on a net. `Curve::as_line` reads a curve of two control points and one weight as its line by the same parameter. A two-point curve runs at its length over its domain's width, so the line is given that speed and no parameter moves. The tests hold a domain that is not [0, length], a reversed edge and a trimmed range. The convex round is then its exact cylinder.
+2. *The gate on the end face's form.* `cusps()` took planes and cylinders. The pin's `classify_cusp` (`blend_corner/rollover.rs:101`) asks nothing of it, and neither does `cusp.rs` now.
+3. *A rail's end near a procedural face.* The search for where a rail leaves its face refused as soon as any edge of that face had a procedural face across it. It now passes over such an edge where the rail's box is off the edge's by more than the trace's tolerance and the edge's accuracy together (`leave.rs` `clear`). Where that isn't proved the refusal is as before.
+4. *Leaves dropped for the whole run.* One end without a crossing dropped the crossings of the run's other ends, which were then taken at the middle of the trace's bracket, 6e-8 off. Each end keeps its own. An open end beside a leave onto a face that isn't at the corner is left open whole.
+5. *The rib at a tangent end.* `rib_march::from_tangent_end` turned away a round that is a cylinder or a torus, and its rib was marched as a polyline. The section's parameter is now the circle's own, and the end away from the tangent one is interpolated with its exact derivative. PF857 is this for the torus.
+6. *Where an end counts as tangent.* The rule was a sine of 1e-9. It is now the pin's: rails that meet within the tolerance are one point, so the sine is compared with the tolerance over the round's size (`trace.rs` `tangent_end`). It supersedes the `1e-9` of research 82 §12 for this test. The closing piece is certified to the tolerance as before.
+
+**The proof of the rib** is sampled and carries `Owed::RibTangentEnd`: each span's middle against the exact point, and both pcurves against the space curve, within the tolerance. No new tag.
+
+**Volumes.**
+
+| Row | scx | Independent | The pin |
+|---|---|---|---|
+| `22151` #5, r=2 | 121980.822988 | 121980.82299 | 121980.822773 |
+| concave-arc solver residues #5, r=2 | 9584.053995 | 9584.053995 | 9584.053910 |
+| the same, r=5 | 9484.870775 | 9484.870774 | 9484.870282 |
+| the same, r=7 | 9368.953581 | 9368.953580 | 9368.952303 |
+
+The independent figures use neither kernel. For the concave-arc rows they are the bar and cylinder in closed form, less the convex round's strip, plus the round along the back half of the arc, the canal of the ball between the convex round and the cylinder, and the part of the arc's own round left at the front; each is an integral by 24-point Gauss rules, taken twice with different splits (they agree to 1e-6). For `22151` it is the first pass's body by slices and the concave ball's fill in canal coordinates.
+
+All four pass the full check and the forward contract. 22151's two end arcs are cubics with a gap of 1.83e-6.
+
+**The forward contract itself was wrong on two of these.** `t_fillets/forward.rs` followed the ball's centre by the angle on one support. Where the spine turns back on that support's rulings the angle can't follow it, and the check put right rounds 1.8e-3 and 2.3e-3 off. Each point is now held against the spine solved from either support, with the same 1e-5 limit. The check also covers rounds that close between cylinders and cones, which it passed over before.
+
+**Every row, before and after** (the whole fillets and `blend_replay` groups, compared by outcome, work, volume and the ribs built). `blend_replay`'s 295 outcomes are the same. In the fillets group no row lands worse, and no built body's class or volume changes past the sixth place.
+
+- *Newly built:* the four above.
+- *Refused on both sides, for another cause:* `report-fillet-edge-tangent-at-one-end-into-cylinder#3`, `report-peg-front-round-r1-5-then-concave-round-r3#3` and `report-peg-front-round-then-concave-round-r2#3`, from `blend_corner End(RunsOut)` to `setback NotPlanar`. The end that ran out is now tangent within the tolerance, and the corner is judged next. The pin builds all three.
+- *Newly counted as a tangent end:* the two ends of 22151 (sine 2.05e-8). None is dropped; every other counted end has a sine of 4.1e-11 or less. `cov-junction-tee-equal-round#3` is unchanged.
+- *The polyline became the cubic* (work before and after, then the volume):
+
+| Row | Work | Volume (the pin's last digits where they differ) |
+|---|---|---|
+| 12060 circular shoulder #0 | 9204 to 2132 | 1681.609233 (34) |
+| 12060 closed shoulder #0 | 3935 to 399 | 1792.431496 |
+| 851 arc and upright #3 | 5236 to 3579 | 9559.097336 (35) |
+| 851 top front and arc #3 | 7502 to 5845 | 9531.310190 (89) |
+| every-block block-top-edge r2 | 3013 to 595 | 19036.525792 |
+| every-block concave arc r2 | 5120 to 1730 | 19091.962004 (03) |
+| drafted peg front round r2 | 4878 to 759 | 8265.751167 |
+| bar top edge running tangent into cylinder | 3016 to 584 | 9383.622472 |
+| concave arc bar top, and its solver residues | 5088 to 1682; 5069 to 1663 | 9434.384311; 9620.051151 |
+| peg, both rounds, r2 and r5 | 11825 to 10142; 19789 to 16994 | 9399.383266; 9305.429629 |
+| peg step, both rounds, r2 | 11913 to 10230 | 9399.383266 |
+| peg step front round r2 | 3016 to 584 | 9383.622472 |
+
+  In `blend_replay`, the four upright rounds of `round_runs_out_past_its_side_edge.rs` (r 0.55 to 0.7). One of 20421's two ribs (its gap 4.3e-6 to 9.7e-7), and the 1207 and every-block crease rows, which had the cubic already, moved within the tolerance.
+- *Ends that keep a leave they lost before:* the 1207 rows, 24060, the two 24691 chamfers, 851 chamfer arc and top front, 851 arc and upright, 851 top front and arc, every-block crease r1 and block-top-edge r2, drafted peg front round, bar top edge running tangent, the peg chamfers, the peg's curvature round, the peg and peg-step rounds, and the branch tube under its flange. Their volumes don't change; the work is 10 to 30 units more.
+
+**Cusps whose end face is something else** (`tests/rails_cross.rs`). A cone rolls over: 22151, and the cone's peg at r 1, 11288.786407 to an independent 11288.786414, with the full check. The peg's wall has its seam at the cusp, which PF915's turn moves away; before PF915 it was refused. With a sphere or a torus the seam isn't straight, so `mixed_rounds` never makes a cusp of it, as before. With a net the corner reaches the second pass and refuses there, typed: `RailsCross { rolled: Some(Geom { RibTrace }) }` at r 1 and 2, and `RibNeedsGeneral` at 5. No wrong body.
+
+**Tests.** The pin's `a_wing_through_its_cusps_rolls_over_alike_on_either_side` is `t_fillets/wing.rs`: the left wing there, the right one being the corpus row; 55.421658087 mm³ is removed on either side, 5.4e-7 from the independent figure. Added: `an_end_is_tangent_where_the_rails_meet_within_the_tolerance` (just under, at and just over), `a_tangent_end_rib_follows_an_analytic_round`, `a_rail_passes_a_procedural_face_it_is_clear_of_by_the_tolerance` (5 mm and 1.5 tolerances clear, 0.99 refused), and the cusp tests above. None removed.
+
+**Cost** (instructions of the operation alone, user mode, release, one thread, one host; the pin's as in "PF22 as built").
+
+| Row | Main, refused | Now, built | The pin | Over the pin |
+|---|---|---|---|---|
+| `22151` #5 | 1.733G | 21.168G | 10.106G | 2.09 (docs/13) |
+| concave arc, solver residues #5 | 1.615G | 8.171G | 13.513G | 0.60 |
+| the same, r=5 | 1.398G | 9.489G | 15.840G | 0.60 |
+| the same, r=7 | 0.235G | 13.033G | 17.122G | 0.76 |
+
+Of the rows built before, the drafted peg's front round falls most (0.776G to 0.196G), then the two 12060 rounds (0.84, 0.44) and the peg-step and bar-top rows (0.72 to 0.75). The largest rises are 1207's box-end edge (0.074G to 0.085G, 1.14, and 1.16 for the partial chain), the two 24691 chamfers and 24060 (1.07) and the peg's front chamfer (1.11). Rows refused on both sides that cost more: 10876's ledge (0.045G to 0.061G, built by group 9), the drafted peg's two rounds (0.768G to 0.790G), 18823's overlapping bands (1.007). Without the four new rows the fillets group's operations go from 930.6G to 929.0G, and `blend_replay`'s from 265.4G to 265.6G. The test programs of scx-blend, with five new tests, go from 4966.0G to 4960.5G; scx-curve's and scx-surface's are within 0.1%.
+
+**Open.** A tangent-end rib on a net isn't traced (the net peg above). 22151's cost (docs/13). The pin takes the end face's own splits out at the cusps first (#23441, PF856); scx passes a corner with more than one other edge by. The drafted peg's two rounds still refuse (`MixedRounds`, PF840).
+
+**Sampled.** No new site and no new tag; the three concave-arc rows join `RibTangentEnd`. Solidcore bugs: `bug:closing-round-to-tolerance` is new, as a difference by choice. Its volumes on the r=5 and r=7 rows are 4.9e-4 and 1.3e-3 mm³ under the independent ones, 5e-8 and 1.4e-7 of the body; the r=7 row is in `DIFFERS` for it. The three rows' independent volumes are in `TRUTHS`, so each is held to its own; a body with a tag lands `sampled` all the same. The two slots of groups 7 and 11 (`#25`) were written down with no verdict on main; blessed again, they meet their cases' volumes.
+
 ## PF912 as built (12-04), with PF913
 
 A test and two records; no kernel code changed.
@@ -14314,6 +14388,81 @@ Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `ro
 
 **Open.** Each cap stays a face of its own on its wall's plane (13 faces and 27 edges, where the pin, ending the round on the wall itself, has 11 and 25). The solid is the same. Row PF934 makes such a cap part of its wall.
 
+
+## PF524 as built (12-04): a pcurve's gap from its edge by composition
+
+**What was slow.** `pcurve_edge_gap` bounded the distance from a pcurve's image on a NURBS surface to its edge by searching boxes: about 125 boxes and 40M instructions for each span of the start-0.3 thread. That was 96% of the thread's make (PF108).
+
+**What it does now** (`scx-surface` `gap/compose.rs`). `S(p(t)) - C(t)` is built once for each piece of the pcurve, as a Bernstein polynomial on every surface cell the piece meets. The bound is read from the coefficients, with the rounding of each step counted.
+
+- It takes line, circle, ellipse and NURBS edges with line or polynomial NURBS pcurves, up to a total degree of 40.
+- A part that does not meet the aim is cut: at the edge knot nearest its middle, else in half. Only the coefficients are halved, nothing is evaluated again.
+- When only a decision is asked for (`Aim::Decide`), a bound already under the allowance is narrowed by up to one more halving per piece, within the budget, so that what is recorded stays near the true distance.
+- No allowance and no aim was raised, and every bound is proved.
+
+**What still goes to the search.** Hyperbola edges and rational or circular pcurves are refused by `composes` and go straight to it: four hyperbola edges in the fillets group, and no rational or circular pcurve on a NURBS surface in any group. For the pairs that `composes` takes, the search was not used once in the five groups (booleans, fillets, offset replay, blend replay, local). The path for parts left over stays for three shapes that a caller can still give: a pcurve piece that meets more than four surface cells however it is cut, one outside a procedural surface's net, and a part whose enclosure is as wide as the bracket it should close.
+
+**Recorded bounds that changed** (main 4e3a26ff7 against the branch). Every other output line is equal, and no accuracy is newly recorded.
+
+| Group | Larger | Smaller | No longer needed |
+|---|---|---|---|
+| fillets | 32 | 168 | 28 |
+| booleans | 1 | 41 | 3 |
+| offset replay, blend replay, local | 0 | 0 | 0 |
+
+The 33 larger ones are two cases, ruled on and accepted. Both come from **one knot fewer in the fit, not from a looser bound**: the fit stops at the first curve that is proved to meet its aim, and the closer bound lets it stop one knot earlier.
+
+- `22186-inside-edge-at-rounded-pocket-opening` and `22186-seven-inside-edges-at-a-pocket-opening`: 32 bounds, 3.759e-5 to 4.359e-5 (+16%), against an aim of 4.5e-5. The pcurve now has 14 knots. Its true gap is proved to lie between 4.342e-5 and 4.359e-5.
+- `4829-cut-from-flat-top-bounded-by-fillet-edge`: 4.169e-5 to 4.364e-5 (+4.7%).
+
+**Costs** (user instructions, one core, best of 3 unless said).
+
+| What | Before | After | Ratio |
+|---|---|---|---|
+| Thread make, start 0.3, alone | 2.127G | 97.4M | 0.046 |
+| 980 difftest cases, total | 9895.5G | 9682.1G | 0.978 |
+| fillets | 2313.98G | 2277.63G | 0.984 |
+| booleans | 6836.36G | 6673.24G | 0.976 |
+| blend replay | 745.14G | 731.21G | 0.981 |
+| scx-blend test programs | 4183.68G | 4085.60G | 0.977 |
+| scx-surface test programs | 1515.42G | 1430.20G | 0.944 |
+
+- The thread is now 0.13 times the pin's 761M; PF108's bar was 1.5.
+- The groups and the test programs compare cf59a7d54 with the branch at 732c9a83b. The thread compares main d78d83b80 with the branch at 9eb661127.
+- No case is over its limit, and none changed status. The largest rise of a case is 0.5%. The largest falls are `3702-board-in-cavity-of-filleted-rim-case` (1.612G to 0.321G), `443-loft-intersect-cone-meets-wall-below-top` (40.29G to 11.00G), `4829` (1.615G to 0.602G) and `793-coil-split-by-a-plane-across-its-axis` (97.95G to 38.60G).
+- Of the test programs, the largest rises are 0.8% (blend `trace`, `trace_past` and `mixed_vertices`) and, in absolute terms, 2G (`slant_rim` and `seam_band`, 0.3% each).
+- The two elbows of PF700 halve but stay over 1.5 times the pin: 11.46G, 7.2 times the pin, at 60 degrees and 11.62G, 6.0 times, at 90. They are in docs/13.
+
+**Merged with PF800.** PF800 landed first and gave made uses a recorded distance inside the resolution, from an older closed form that took a piece on one surface cell.
+
+- **Replaced:** that one-cell form, its slack for a rounding past a knot line and its cuts at crossings. The composition bounds a piece on every cell it meets, so none of them is needed. `fitted_pcurve_gap` went with them; its one caller asks `pcurve_edge_gap`.
+- **Kept:** PF800's chart work for cones, spheres and tori.
+- **Tests changed:** two of PF800's unit counts fell from 2 to 1. The smooth sheet of many knots is now held to one unit a cell (64) at both aims, where it was held to fewer at the loose one. `a_pcurve_across_a_crease_is_cut_there` no longer asserts the crossings, which nothing computes now.
+- **Test removed on purpose:** `the_steepest_slope_holds_the_sampled_one`, which tested the slack's slope bound, removed with it.
+- The table of recorded bounds above, and the cost table below, were taken before PF800 was merged.
+- **Against main with PF800** (main 536c5fb64 and the branch with it merged, one run each, the two on different kinds of core of one processor): booleans 5708.78G to 5611.97G (0.983), fillets 2181.84G to 2156.91G (0.989). No row changed its outcome. Work counts changed in 20 rows, and a measured value in three of them, where a pcurve has other knots: the areas of the two `793` coil cuts by 6.6e-8 in 2.6e3 mm2, and the volume of `12034-round-loft-square-to-circle-circular-rim` by 4e-6 in 1.7e4 mm3. From the pin's values they stand about 8.5e-5 (first area), 6.9e-5 (second) and 1.1e-4 (volume), as before to within 4%.
+
+**The pin's tests.**
+
+| Pin test | scx |
+|---|---|
+| `a_trim_that_is_its_curve_taken_back_through_the_net_is_bounded_by_the_composition` | ported, `gap_truth.rs` `a_pcurve_taken_back_through_the_net_is_proved_a_span_at_a_time` |
+| `a_composed_trim_past_its_patchs_neighbours_is_cut_at_the_knots_or_not_bounded` | ported, `a_pcurve_over_cells_of_other_speeds_shows_the_rise_in_each` |
+| `a_composed_trim_across_knots_is_cut_where_it_crosses_them` | ported, `a_pcurve_across_knots_is_its_image_or_its_height` |
+| `a_trim_past_the_net_end_takes_the_slack` | ported, `a_pcurve_a_rounding_past_the_nets_end_is_its_height` |
+| `a_trim_off_its_edge...`, `an_arc_over_its_uv_arc...` | already covered, `an_arc_over_its_uv_arc_is_its_height_and_a_translated_one_its_shift` |
+| `an_arc_tangent_to_the_net_end...` | already covered, `an_arc_tangent_to_the_patchs_end_is_its_height` |
+| `a_line_across_knot_lines...` | already covered, `a_rational_line_across_a_knot_line_is_its_height` |
+| `a_spike_between_knots_is_seen` | already covered, same name |
+| `a_circle_trim_tangent_to_its_patchs_sides...` | already covered, `a_circle_trim_on_a_bilinear_cap_has_a_tight_gap_bound` |
+| `a_same_parameter_bound_counts_the_slip` | already covered, `a_same_parameter_gap_counts_the_slip_of_the_edge` |
+| `a_range_it_cannot_take_encloses_nothing` | already covered: `Extent1d::new` gives no empty, reversed or NaN range, and cancellation is in `gap/tests.rs` |
+| `a_trim_with_its_own_parameterisation...` | not portable: a distance at free parameters, where scx's gap is at the same parameter |
+| `shifted_recentres_a_polynomial`, `a_stationary_quotient...` | not portable: internal helpers of the pin |
+
+**Sampled:** none. **Solidcore bugs:** none found.
+
+**Open.** PF700, the rest of the elbows' cost, after parity.
 ## PF776 as built (2026-12-04)
 
 Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cross or lie along each other closes, meets its contract and has a volume, so nothing saw it.
@@ -14447,3 +14596,62 @@ The chamfer is in 13. Over the corpora nothing else moves: all of `blend_replay`
 **Tests.** `tests/bend_ends.rs`: the bar, the slot with the seam in three places and the post in two halves, at four sizes by both sections, each a solid under the contract with its closed form's volume; the reach, just inside and just outside; and one body for each condition failing, with the answer it had before. Those are a rim that turns at the vertex, one that runs on into a concave edge, one that runs on between other faces, and one whose part widens past the vertex. The upright at 0.45 and 0.5 is held to the pin's volumes, and 0.418 and 0.42 to their refusal. Three older tests held a refusal that is gone, and were changed: the wall of `run_on.rs`, the line onto a NURBS round in `plan.rs` (now two tests, one for a hollow round that is still refused), and the end with no seam in `turned_over_sides.rs`, which asks the arc alone now (PF939).
 
 Of the pin's tests, `round_runs_out_past_its_side_edge.rs` (#3063) is in `blend_replay` already. Its `the_edges_at_the_grazing_crossing_lie_on_their_faces` is not ported as a test of its own: scx's contract holds the edges of each body it builds to their faces. `round_ending_at_a_slight_bend.rs` (#16908), an end a few degrees off tangent, is not ported.
+
+## PF742 as built (12-04)
+
+#25171: a pipe of radius 20 with a branch of radius 8, a chord-width round of 3 where they meet, shelled 2 inward and open at its three ends. The pin builds it; scx refused it with `BlendWhy::NotExact`. It is built.
+
+**What was wrong.** A round whose supports both move by one distance was only moved where it is a constant circle (the same round at another radius). A chord-width round moved along its normals is no chord-width round, and a conic is no conic, so both were refused. Behind that, `replace_faces` had no seam for a face on a net, and the whole tee's round closes on itself.
+
+**What it does now.**
+
+- *The move* (`scx-offset` `moved_round.rs`). The round's points moved along its normals, fitted with a cubic net at a tenth of the zone. The round's own net has too many points to work from (the spine of a pipe's branch alone has 22798 knots). The net is judged at four points of every span that the fit did not use. A gap over the aim is refused (`NetWhy::Apart`), never given a looser aim.
+- *Too tight.* At the same points the round's larger principal curvature toward the move is read: a move past its radius is a fold, refused as `Collapses`, as the pin refuses it.
+- *The rails.* The net touches the moved supports along its first and last rows, so no section is traced there: the rows are the moved edges, and the replacement holds them to both faces.
+- *The seam* (`scx-local` `replace.rs`, `net_seam`, `net_corner`). A net whose period in `u` is proved, and which has none in `v`, has its line at the start of `u` as the new seam, and the line's ends as the corners. Any other net is refused as before (`Seam`): `thicken_spline.rs` `a_wall_with_its_period_is_refused_for_its_seam` holds that.
+- *Still refused with `NotExact`:* a stored chamfer, and a G2 round, which the pin refuses too (PF918).
+
+**Results**, the whole tee. "Wanted" is worked out from the rounded body alone (Steiner's formula over its faces), and the pin's shell is the pin's own.
+
+| move | offset | wanted | shell | wanted | pin's shell |
+|---|---|---|---|---|---|
+| -2 | 250874.185707 | 250874.186500 | 61898.877725 | 61898.876934 | 61898.891397 |
+| +2 | 381762.878110 | not worked out | 68989.814676 | not worked out | 68989.836432 |
+| -7 | 127809.574918 | 127809.578481 | 184963.488515 | 184963.484953 | refused, `Unported("SmFace::GetSurface")` |
+
+- *The blended tee itself* is 312773.063434053 in scx and 312773.035762114 at the pin, 0.0277 less. The integral over the exact round and the cylinders, from no body, is 312773.063434042, so the pin is wrong there (`bug:chord-round-low-volume`).
+- *The whole check* (`Scope::Full`) at -2 and -7 says `Solid` for the offset and the shell. It finds nothing in the offset. In the shell it finds what it finds in the rounded tee before any move, and nothing else: `TrimShape`, `Sharp`, sampled, 2.6e-13, on edge 9 of the outer round.
+- *What it leaves undecided.* The moved round against each moved cylinder, at -2 and at -7: they touch along a rail and the intersection does not settle there. They can't cross. Each point of the moved round is on a ball that touches both moved cylinders from outside, with the radius grown by the move, so the round meets them in the rails only, up to the fit's 1e-6. The rounded tee before the move leaves its own round against the cylinders undecided too.
+
+**The proof that was tried.** The pin certifies its net against its own fitted round. The same here is the certified offset (`Offset::new`) of a light net of the round, so that only the light net's distance from the round is owed. Over the whole round, release build:
+
+| light net's aim | offset's aim | result | time | off the true moved round |
+|---|---|---|---|---|
+| 1e-6 | 1e-6 | certified | 7.0 s | 3.7e-5 |
+| 1e-7 | 1e-6 | not certified (2.6e-6 at the cap) | 9.2 s | 4.0e-6 |
+| 1e-7 | 5e-6 | certified | 5.4 s | 4.0e-6 |
+| 1e-8 | 1e-6 | not certified (3.2e-6) | 32 s | 2.6e-6 |
+| none: the points themselves | 1e-6 | sampled | 0.21 s | 4.2e-7 |
+
+None of the certified nets closes on itself to 1e-9, so none has a seam. A proof should start from the sampled net, and enclose its distance from the moved round over every span.
+
+**Cost.** User instructions in a release build, one process a stage, the difference between stages; the pin's likewise.
+
+| stage | pin | scx | ratio |
+|---|---|---|---|
+| the round on the tee | 7.3G | 326.3G | 44.6 |
+| the shell of it, -2 | 160.6G | 81.1G | 0.51 |
+| both | 167.9G | 407.6G | 2.43 |
+| the shell of it, -7 | refused | 89.3G | |
+
+The round is as on main: this branch changes nothing in the blend. It was 159.4G before PF791 ended a step at every knot of the spine, and the rest goes with the 11396 spans of the traced junction (PF743, PF792; docs/13). Nothing is asked of a body that has no such round.
+
+**Tests.**
+
+- `scx-offset` `pin_move_pm1_8c.rs` `a_pipe_with_a_chord_rounded_branch_shells_inward`, ignored before: also the blended tee to its integral within 1e-6, the shell to Steiner's volume, and the offset at -7 (the shell at -7 was run once, above, and left out for its time). The round's smoothness across its seam is asked in the same test, since the blend is most of the cost (it was a test of its own, `a_chord_rounded_junction_is_smooth_across_its_seam`, ignored for its time: PF743).
+- `half_a_pipe_with_a_branch_takes_a_chord_round` moves the open round by -2 and 1 too.
+- `offset_blends.rs`: a conic round moved by 1 and -0.8, to Steiner's volume, its edges recorded as sampled; `a_round_too_tight_for_the_move_is_refused_as_a_fold`; a G2 round and the two `Distance` refusals.
+
+**Sampled.** `Owed::MovedRound` (record number 103), at `scx-offset` `moved_round.rs`: the net's distance from the moved round, and the round's freedom from folds, read at points. Solidcore bugs: `bug:chord-round-low-volume`.
+
+**Open.** The proof above. PF918 (a G2 round). PF908 (`Offset::new` refuses the half round as `Collapses`, wrongly). The blend's own cost, PF743.
