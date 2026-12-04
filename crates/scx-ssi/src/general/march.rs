@@ -117,7 +117,8 @@
 //! within the reach of a touch, the square root of the coincidence times the points' size,
 //! once the span is no longer than its distance to the node (no split halves the bound;
 //! where the test ran, after one more split, whose halves it may close on) or the
-//! resolution stops splitting it.
+//! resolution stops splitting it, or within twice the node's error, where a gap between the
+//! surfaces within the coincidence leaves no point of the curve to split at.
 //! One unit of the budget is charged per span tested and per vertex solved. The
 //! [`Certificate`] holds the greatest bounds, plus the rounding of the points' size.
 
@@ -1181,6 +1182,37 @@ impl March<'_, '_> {
                 .any(|&(_, d, _)| d > r)
     }
 
+    /// The seeds on the span `c` between node `n` and a vertex, with uv between `a` and `b`;
+    /// `None` where one lies beside it ([`Self::seed_beside`]).
+    ///
+    /// The node stands for a crossing the surfaces may miss by their gap: the curve is then a
+    /// hyperbola and the span's end its asymptote. The surfaces part as `x . D x / 2`, and
+    /// `D d` along an asymptote `d` is square to it and `sqrt(|l1 l2|)` long, `l1` and `l2`
+    /// the form's eigenvalues. So the point `s` along its nearer asymptote and `t <= s` along
+    /// the other is `gap / (s sqrt(|l1 l2|))` off the nearer: at most `err^2 / (2 s)`, as
+    /// `err` is at least `sqrt(2 gap / l)`, `l` the lesser eigenvalue. Its distance `x` from
+    /// the node is at most `2 s`, so it is at most `err^2 / x` off, and never over `err`. A
+    /// seed that near is on the span.
+    fn seeds_at_node(
+        &self,
+        n: usize,
+        c: &Hermite,
+        a: &[Point2; 2],
+        b: &[Point2; 2],
+    ) -> Option<Vec<usize>> {
+        let node = self.nodes.get(n)?;
+        let r = NEAR * self.tol;
+        let wide = (c.point(1.0) - c.point(0.0)).length() / 64.0;
+        self.seeds_within(c, a, b, wide.max(r))
+            .into_iter()
+            .map(|(_, d, i)| {
+                let x = (self.seeds.get(i)?.point - node.point).length();
+                let off = node.err.min(node.err * node.err / x);
+                (d <= r + off).then_some(i)
+            })
+            .collect()
+    }
+
     /// The seeds within `r` of the span `c`, with uv between `a` and `b`, with their place
     /// along it and distance from it, by place.
     fn seeds_within(
@@ -1268,17 +1300,18 @@ impl March<'_, '_> {
                     && (fr.t * sign).dot(d) >= COS_TURN
                     && h <= 2.0 * self.bound(&fr)
                 {
-                    break (q, sign);
+                    let first = Hermite::new(np, d, q.p, fr.t * sign);
+                    // The seeds the first step passes.
+                    if let Some(on) = self.seeds_at_node(n, &first, &nuv, &q.uv) {
+                        for i in on {
+                            self.use_seed(i);
+                        }
+                        break (q, sign);
+                    }
                 }
             }
             h *= 0.5;
         };
-        // The seeds the first step passes.
-        let qfr = frame(&q).ok_or_else(|| stalled(np, h))?;
-        let first = Hermite::new(np, d, q.p, qfr.t * sign);
-        for (_, i) in self.seeds_near(&first, &st.uv, &q.uv) {
-            self.use_seed(i);
-        }
         let start = self.node_vert(n, d).ok_or_else(|| stalled(np, h))?;
         self.walk(q, sign, Cut::Node(n), None, Some((start, h)))
     }
@@ -1344,7 +1377,7 @@ impl March<'_, '_> {
             {
                 // Halfway first, so the span to the node is within a step's bound.
                 h = 0.5 * dist;
-            } else if let Some((n, slot, _)) = ahead {
+            } else if let Some((n, slot, dist)) = ahead {
                 if self
                     .nodes
                     .get(n)
@@ -1353,7 +1386,6 @@ impl March<'_, '_> {
                 {
                     return Err(stalled(st.p, h));
                 }
-                self.use_slot(n, slot);
                 // The slot points out of the node: the arc arrives along its reverse.
                 let t = self
                     .nodes
@@ -1362,18 +1394,22 @@ impl March<'_, '_> {
                     .map_or(dir, |s| -s.0);
                 let nv = self.node_vert(n, t).ok_or_else(|| stalled(st.p, h))?;
                 // The seeds the last span passes (a piece edge between the vertex and the
-                // node), used as a step's are.
+                // node), used as a step's are. One beside it is met by a shorter step first.
                 let last = Hermite::new(st.p, dir, nv.p, nv.t);
-                for (_, i) in self.seeds_near(&last, &st.uv, &nv.uv) {
-                    self.use_seed(i);
+                if let Some(on) = self.seeds_at_node(n, &last, &st.uv, &nv.uv) {
+                    self.use_slot(n, slot);
+                    for i in on {
+                        self.use_seed(i);
+                    }
+                    verts.push(nv);
+                    runs.push(Run {
+                        verts,
+                        start: run_start,
+                        end: Cut::Node(n),
+                    });
+                    return Ok(runs);
                 }
-                verts.push(nv);
-                runs.push(Run {
-                    verts,
-                    start: run_start,
-                    end: Cut::Node(n),
-                });
-                return Ok(runs);
+                h = 0.5 * dist;
             }
             // One step: a point inside, or the point where the curve leaves an extent.
             let (next, exit) = loop {
@@ -1542,8 +1578,15 @@ impl March<'_, '_> {
                     let ok = travel >= 0.25 * h
                         && travel <= 2.0 * h
                         && (nfr.t * sign).dot(dir) >= COS_TURN;
-                    // A point that lands on an edge exactly is where the curve leaves.
-                    return ok.then(|| (q, self.on_bound(&q.uv)));
+                    if !ok {
+                        return None;
+                    }
+                    // A point that lands on an edge, exactly or short of it by rounding, is
+                    // where the curve leaves. Short of it there is no room for a next step.
+                    if let Some(e) = self.on_bound(&q.uv) {
+                        return Some((q, Some(e)));
+                    }
+                    return Some(self.short_of(&q, &nfr, sign).unwrap_or((q, None)));
                 }
                 Corr::Left { k, axis, at, uv } => Some((k, axis, at, uv)),
                 Corr::Failed => None,
@@ -1572,6 +1615,34 @@ impl March<'_, '_> {
                 let x = coord(uv, k, axis);
                 x == sd.lo(axis) || x == sd.hi(axis)
             })
+    }
+
+    /// Where the curve leaves, when `q` is within rounding of an extent edge its tangent `sign`
+    /// times `fr`'s points out of: the point on that edge, and the edge.
+    fn short_of(
+        &self,
+        q: &State,
+        fr: &Frame,
+        sign: f64,
+    ) -> Option<(State, Option<(usize, usize)>)> {
+        let [va, vb] = fr.vel;
+        for (k, v) in [(0, va), (1, vb)] {
+            for axis in 0..2 {
+                let (sd, x) = (self.side(k), coord(&q.uv, k, axis));
+                let out = sign * if axis == 0 { v.x } else { v.y };
+                let at = if out > 0.0 { sd.hi(axis) } else { sd.lo(axis) };
+                if out == 0.0 || (x - at).abs() > 16.0 * f64::EPSILON * (1.0 + at.abs()) {
+                    continue;
+                }
+                if let Corr::Done(e) = self.correct(q.uv, Fix::Edge { k, axis, at })
+                    && (e.p - q.p).length() <= self.tol
+                    && self.inside(&e.uv)
+                {
+                    return Some((*e, Some((k, axis))));
+                }
+            }
+        }
+        None
     }
 
     /// Whether `uv` is within both extents.

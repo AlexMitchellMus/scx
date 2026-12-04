@@ -226,7 +226,7 @@ pub(super) fn isolate(
             for t in clip(c, &spans, target, se, (first.t, last.t), tol) {
                 hits.push(CurveSurfaceHit::Overlap { t });
             }
-        } else if let Some((t, contact)) = classify(run) {
+        } else if let Some((t, contact)) = classify(run, false) {
             let point = c.point(t);
             if let Some(uv) = target.uv_near(point, se, tol) {
                 hits.push(CurveSurfaceHit::Point {

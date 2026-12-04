@@ -183,7 +183,10 @@ pub enum Owed {
     /// two-point surface intersection (`srf_srf_intersection_with_context`), each chord checked
     /// at its middle (row `BL7r`) and its pcurves read against it at three places a step (row
     /// `PF791`): the record is the largest of the quartic through those readings, with a
-    /// margin, a sampled figure and no bound. Owed: a certified bound of the traced rib from the
+    /// margin, a sampled figure and no bound. The seam two blend faces share at a turn is a rib
+    /// marched the same way between its two ends: two rounds' (row `NP1`), and that of two
+    /// chamfers on no common support (row `PF528`, the pin's `calc_rail_limited_fillet_pair`,
+    /// which calls the same intersection). Owed: a certified bound of the traced rib from the
     /// exact intersection of the two surfaces (a Krawczyk box per station and a span bound
     /// between them), and over each whole step a bound of each pcurve, on its surface, from the
     /// rib's curve at the same parameter.
@@ -419,13 +422,37 @@ pub enum Owed {
     /// between the samples.
     ChordTouch,
     /// A curve lying on a NURBS surface over a stretch, the stretch found as the pin's
-    /// `coincident_drop` finds it (row `BO23m`): the curve dropped to the surface at
-    /// stations, a station on where its foot clamped into the patch is within the
-    /// resolution, the stretch's ends by bisection on that test. A short stretch off the
-    /// surface between two stations is not seen. Owed: a certified bound of the curve's
-    /// distance from the surface over each stretch (`scx_nurbs::deviation` over the
-    /// patch's iso curves or a certified foot), and none off it between the stations.
+    /// `coincident_drop` finds it (rows `BO23m`, PF694). The curve is broken where it meets the
+    /// sides of the patch and the surface's creases and at its own corners, as
+    /// `boundary_start_points` breaks it. Each piece is walked from its middle's foot, a station
+    /// on where its foot clamped into the patch is within the resolution, and where a piece
+    /// leaves the surface between two breaks is placed by halving. Two things can be missed: a
+    /// parting from the surface between two stations, and a meeting with a side that the search
+    /// for meetings (`scx_curve::Curve::meetings`) did not find. Owed: a certified bound of the
+    /// curve's distance from the surface over each stretch (`scx_nurbs::deviation` over the
+    /// patch's iso curves or a certified foot), and of its distance from zero off them.
     CoincidentRange,
+    /// Two NURBS patches met along their own sides (row PF693, the pin's
+    /// `find_boundary_start_points_under` with `add_boundary_curve`): a range of one patch's side
+    /// that lies on the other patch is a curve of the intersection. The distance of that curve
+    /// from both patches is a bound, recorded as computed. What else the patches have in common
+    /// is read as the pin reads it: where the curve is coincident (the normals and curvatures
+    /// agree at its middle, `compute_curve_type`) nothing more is looked for, otherwise the
+    /// rest is searched in the pieces of the patches that do not meet a curve already found.
+    /// Owed: that the patches do not meet away from the curves found by more than the
+    /// resolution, beside a curve and, at a coincident one, anywhere.
+    BoundaryCurve,
+    /// Two NURBS patches taken for one surface over a region (row PF694, the pin's
+    /// `base_coincidence_check` for a partial overlap): where a side of one lies on the other
+    /// over a stretch, the two have one point, one tangent plane and one second fundamental form
+    /// at the stretch's middle, within the pin's `check_shape_match` limits, and lie on one side
+    /// of it. The region is what both faces cover, bounded by their own edges: steps over each
+    /// patch from that middle are read against the other, and patches that part inside both are
+    /// refused. The rest of the pair is searched in the pieces that points of each show apart, as
+    /// at [`Owed::BoundaryCurve`], whose debt the pair has too. Owed: a bound of the distance
+    /// between the patches over the whole region, and that they do not meet away from it and the
+    /// curves found.
+    CoincidentPatches,
     /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
     /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
     /// map's images on a grid refined until the fit is within a quarter of the aim at every
@@ -500,11 +527,41 @@ pub enum Owed {
     /// only where that crossing is not proved the only one. Owed: the rail's crossings
     /// isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
     RailEnd,
+    /// A round that is no constant circle moved with both its supports (row `PF742`,
+    /// `scx_offset`'s `moved_round`): its points moved along its normals, fitted with a net a
+    /// tenth of the zone from them, and judged at four points of every span that are none of the
+    /// fit's. Owed: the net's distance from the moved round enclosed over every span, and the
+    /// round proved free of folds there (the pin, `certified_offset_surface`, proves its net
+    /// against its own fitted round). Tried: the certified offset of a light net of the round,
+    /// so that only that net's distance from the round was owed. On the pipe's branch of #25171
+    /// it took 7.0 s where the samples take 0.2 s, and its net stood 3.7e-5 from the moved round
+    /// where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as built").
+    MovedRound,
+    /// Whether a spline edge keeps within its reach of a plane, cylinder, cone, sphere or torus
+    /// between the nine samples its pcurve meets it at to rounding (research 91, row 1; the
+    /// pin's `check_uv_trim_curve_at` looks at the two ends only). Given only where the control
+    /// points on a plane and the gap search on the rest end with neither answer: a curve proved
+    /// past the reach is refused. Owed: that gap enclosed within the reach.
+    CurveOnSurface,
+    /// A round's net up to the start of its closing piece at a vanishing end (research 80
+    /// `BL52d`) on a support with no closed form, a NURBS or procedural face (row PF840,
+    /// `Ctx::vanishes_on_a_net` in scx-blend geom.rs, chosen from the run and its supports
+    /// before the net is built): fitted by the pin's sampled fit (`blend::fillet_solver`,
+    /// `test_span_accuracy`), each span's distance from the exact sections read at its sample
+    /// points and the span halved while over. Toward the end the supports turn tangent, the
+    /// station system turns singular, and the span's series widen faster than its length
+    /// narrows, so the certified net stops at the bisection floor over hundreds of spans (383
+    /// of 4139 on the concave-first peg at r 2, after about 2 s), and on a net support no rail
+    /// has a closed form to stand in for the net's bound: nothing bounds the net near the
+    /// vanishing end. Owed: a bound of the net near the
+    /// end that does not go through the station system's inverse there, as the closing
+    /// piece's backward bound does past it.
+    VanishingNet,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 47] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -537,6 +594,8 @@ impl Owed {
         Self::TangentContact,
         Self::ChordTouch,
         Self::CoincidentRange,
+        Self::BoundaryCurve,
+        Self::CoincidentPatches,
         Self::MorphFit,
         Self::FootNet,
         Self::ColumnRise,
@@ -547,6 +606,9 @@ impl Owed {
         Self::FootRamp,
         Self::RailMeetings,
         Self::RailEnd,
+        Self::MovedRound,
+        Self::CurveOnSurface,
+        Self::VanishingNet,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -585,6 +647,8 @@ impl Owed {
             Self::TangentContact => "TangentContact",
             Self::ChordTouch => "ChordTouch",
             Self::CoincidentRange => "CoincidentRange",
+            Self::BoundaryCurve => "BoundaryCurve",
+            Self::CoincidentPatches => "CoincidentPatches",
             Self::MorphFit => "MorphFit",
             Self::FootNet => "FootNet",
             Self::ColumnRise => "ColumnRise",
@@ -595,6 +659,9 @@ impl Owed {
             Self::FootRamp => "FootRamp",
             Self::RailMeetings => "RailMeetings",
             Self::RailEnd => "RailEnd",
+            Self::MovedRound => "MovedRound",
+            Self::CurveOnSurface => "CurveOnSurface",
+            Self::VanishingNet => "VanishingNet",
         }
     }
 
@@ -619,7 +686,7 @@ impl Owed {
             Self::RailsCross => {
                 "solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect"
             }
-            Self::TraceAtSeam | Self::MitreNet | Self::TraceContraction => {
+            Self::TraceAtSeam | Self::MitreNet | Self::TraceContraction | Self::VanishingNet => {
                 "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy"
             }
             Self::FarNetSpan => {
@@ -666,6 +733,12 @@ impl Owed {
             }
             Self::ChordTouch => "crates/sketch/src/profiles.rs::chord_crossing_from_sampling",
             Self::CoincidentRange => "solidcore::surface::surface::p8::Surface::coincident_drop",
+            Self::BoundaryCurve => {
+                "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under"
+            }
+            Self::CoincidentPatches => {
+                "solidcore::surface::surface::p8::Surface::base_coincidence_check"
+            }
             Self::MorphFit => "solidcore::deform::brep::deform_brep",
             Self::FootNet => "solidcore::blend::foot_blend::FootBlend::prove_feet",
             Self::ColumnRise => "solidcore::query::face_rise::spline_face_rise",
@@ -682,6 +755,8 @@ impl Owed {
                 "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails"
             }
             Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
+            Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
+            Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
         }
     }
 }

@@ -536,6 +536,14 @@ fn side(
 /// The most times a run is traced on past an open end ([`run_on`]).
 pub(crate) const RUN_ON: usize = 3;
 
+/// How far past an open end a rail may run on along an edge it leaves along (row `PF936`), of
+/// the traced edge's parameter range: as far as the pin extends a blend's surface past its ends
+/// to find where a rail ends (half of it, then all of it: `fillet_geom/p2.rs`).
+const REACH: f64 = 1.0;
+
+/// How far off [`bends_to`]'s estimate is taken to be, of itself.
+const SLACK: f64 = 0.1;
+
 /// Row `PT10b`: where the trace of `run` must run on to past each open end (`joins` none,
 /// the edge's ends at spine parameters `tv`) for a rail that ran out there to cross its
 /// support's other edge at the vertex. A rail whose signed side `g` ([`side`]) from that
@@ -543,7 +551,12 @@ pub(crate) const RUN_ON: usize = 3;
 /// owed the crossing further on, where the line through the two sides puts it (`t*`) no
 /// further past where the rail stopped than the rail ran past the vertex. The trace then
 /// runs on twice its step to `t*`, and at least as far again as it ran past the vertex (a side
-/// that levels off is doubled out over the rounds). Only at a vertex whose two other edges
+/// that levels off is doubled out over the rounds). Where the line puts it further (a rail
+/// that leaves the vertex along its edge, the tangent continuation of the run's, and bends to
+/// it like a parabola: row `PF936`),
+/// [`bends_to`] says how far, at most [`REACH`] of the edge's range past the vertex, and a
+/// trace already run on that far (`on`, the rounds before) is not run on again. How far is an
+/// estimate only: the crossing is found on the traced rail. Only at a vertex whose two other edges
 /// each run between a support and one end face ([`end_face`]'s corner). `None` at an end
 /// that needs none (a joined end, rails that crossed or left, a side that does not fall or
 /// barely falls, as at a near-straight turn).
@@ -552,18 +565,20 @@ pub(crate) fn run_on(
     run: &Run,
     joins: [Option<VertexId>; 2],
     tv: [f64; 2],
+    on: [Option<f64>; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<f64>; 2], Missed> {
-    let mut on = [None; 2];
+    let mut further = [None; 2];
     let Some(edge) = body.edge(run.edge()) else {
-        return Ok(on);
+        return Ok(further);
     };
     let verts = [edge.start().id(), edge.end().id()];
     if verts[0] == verts[1] {
-        return Ok(on);
+        return Ok(further);
     }
-    for (end, slot) in on.iter_mut().enumerate() {
+    let reach = REACH * (tv[1] - tv[0]).abs();
+    for (end, slot) in further.iter_mut().enumerate() {
         let (None, Some(&v), Some(&t_v)) = (
             joins.get(end).copied().flatten(),
             verts.get(end),
@@ -571,7 +586,7 @@ pub(crate) fn run_on(
         ) else {
             continue;
         };
-        if !runs_out_onto_one(body, v, run.edge(), &run.faces()) {
+        if runs_out_onto(body, v, run.edge(), &run.faces()).is_none() {
             continue;
         }
         for (j, (ends, s)) in run.ends().iter().zip(run.blend().supports()).enumerate() {
@@ -581,7 +596,7 @@ pub(crate) fn run_on(
             let Some(&support) = run.faces().get(j) else {
                 continue;
             };
-            let Some(curve) = support_edge(body, v, run.edge(), support) else {
+            let Some((next, curve)) = support_edge(body, v, run.edge(), support) else {
                 continue;
             };
             budget.charge(1).map_err(Missed::Exhausted)?;
@@ -604,29 +619,67 @@ pub(crate) fn run_on(
                 Some(gb) if gb != 0.0 && (gb > 0.0) == (gv > 0.0) => {}
                 _ => continue,
             }
-            let at = reached + gr * out / (gv - gr);
-            // owed only where the secant puts it within as far again as the run went: a side
-            // that barely falls (a near-straight turn) is no run-out short of its edge
-            if (at - reached).abs() > out.abs() {
+            let limit = t_v + out.signum() * reach;
+            if on.get(end).copied().flatten() == Some(limit) {
                 continue;
             }
-            // twice the secant's step, and at least as far again as the run already went
-            let want = reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs());
+            let at = reached + gr * out / (gv - gr);
+            let want = if (at - reached).abs() <= out.abs() {
+                // twice the secant's step, and at least as far again as the run already went
+                reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs())
+            } else {
+                // past where the secant is owed: a side that barely falls (a near-straight
+                // turn) is no run-out short of its edge, one that bends to it from along it is
+                if !matches!(crate::chain::runs_on(body, run.edge(), next, v), Ok(true)) {
+                    continue;
+                }
+                let Some(gm) = side(s, curve, t_v + 0.5 * out, budget, stop)? else {
+                    continue;
+                };
+                let Some(x) = bends_to([gv, gm, gr]).map(|x| x * out.abs()) else {
+                    continue;
+                };
+                if x * (1.0 - SLACK) > reach {
+                    continue;
+                }
+                let far = x * (1.0 + SLACK);
+                if far < reach {
+                    t_v + out.signum() * far
+                } else {
+                    limit
+                }
+            };
             *slot = Some(match *slot {
                 Some(w) if (w - want) * out >= 0.0 => w,
                 _ => want,
             });
         }
     }
-    Ok(on)
+    Ok(further)
 }
 
-/// Whether vertex `v` of edge `e` is a run-out's corner as [`end_face`] reads one: two other
-/// edges, each between a support (one of `supports`) and one same end face.
-fn runs_out_onto_one(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceId]) -> bool {
-    let Some(vertex) = body.vertex(v) else {
-        return false;
-    };
+/// Where the parabola through the sides `g` at 0, 1/2 and 1 next reaches zero past 1.
+fn bends_to([g0, gm, g1]: [f64; 3]) -> Option<f64> {
+    let c = 2.0 * (g0 - 2.0 * gm + g1);
+    let b = g1 - g0 - c;
+    let root = (b * b - 4.0 * c * g0).sqrt();
+    // `c = 0` is the line: its root is the secant's, too far already
+    let first = [(-b + root) / (2.0 * c), (-b - root) / (2.0 * c)]
+        .into_iter()
+        .filter(|x| x.is_finite() && *x > 1.0)
+        .fold(f64::INFINITY, f64::min);
+    first.is_finite().then_some(first)
+}
+
+/// The one end face of vertex `v` of edge `e` where it is a run-out's corner as [`end_face`]
+/// reads one: two other edges, each between a support (one of `supports`) and that face.
+pub(crate) fn runs_out_onto(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    supports: &[FaceId],
+) -> Option<FaceId> {
+    let vertex = body.vertex(v)?;
     let mut ends = Vec::new();
     for x in vertex.edges().filter(|x| x.id() != e) {
         let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
@@ -634,17 +687,17 @@ fn runs_out_onto_one(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceId]) -
             [s, f] | [f, s] if supports.contains(&s) && !supports.contains(&f) => Some((s, f)),
             _ => None,
         };
-        let Some(off) = off else {
-            return false;
-        };
-        ends.push(off);
+        ends.push(off?);
     }
-    matches!(ends[..], [(sa, f), (sb, g)] if f == g && sa != sb)
+    match ends[..] {
+        [(sa, f), (sb, g)] if f == g && sa != sb => Some(f),
+        _ => None,
+    }
 }
 
-/// The curve of the edge at `v` other than `e` that bounds face `support`: `None` unless
+/// The edge at `v` other than `e` that bounds face `support`, and its curve: `None` unless
 /// there is one such edge.
-fn support_edge(body: &Brep, v: VertexId, e: EdgeId, support: FaceId) -> Option<&Curve> {
+fn support_edge(body: &Brep, v: VertexId, e: EdgeId, support: FaceId) -> Option<(EdgeId, &Curve)> {
     let mut found = body
         .vertex(v)?
         .edges()
@@ -654,7 +707,7 @@ fn support_edge(body: &Brep, v: VertexId, e: EdgeId, support: FaceId) -> Option<
         return None;
     }
     match ek.shape() {
-        EdgeShape::Curve { curve, .. } => Some(curve),
+        EdgeShape::Curve { curve, .. } => Some((ek.id(), curve)),
         EdgeShape::Collapsed => None,
     }
 }

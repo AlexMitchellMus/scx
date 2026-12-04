@@ -438,14 +438,8 @@ fn every_corner_gets_a_route() {
                 CornerKind::End(_) => {
                     CornerRoute::Built(CornerEvent::End(scx_blend::EndKind::OnEndFace))
                 }
-                CornerKind::Turn if asks.len() == 1 => {
-                    CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
-                }
-                CornerKind::Turn => CornerRoute::ViaSetback {
-                    event: CornerEvent::Turn(TurnKind::Mitre),
-                    why: SetbackWhy::UnequalSizes,
-                    fallback: None,
-                },
+                // equal or not, a turn is mitred (row `PF933`)
+                CornerKind::Turn => CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)),
                 // equal rounds meet on a sphere; x and y at 1 with z at 2 are a suitcase
                 // corner on a horn torus (row BL13)
                 CornerKind::Meet { .. } => CornerRoute::Built(CornerEvent::Ball),

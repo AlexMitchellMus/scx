@@ -46,10 +46,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -63,7 +63,8 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
 use scx_ssi::general::{
-    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, Taken, Traced, refit,
+    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, SharedRegion, Taken, Traced,
+    refit,
 };
 use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
@@ -72,6 +73,7 @@ use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::points::Point;
+use crate::reading::{Answer, Readings};
 use crate::split_faces::distance_range;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -106,8 +108,12 @@ pub(crate) struct Section {
     pub(crate) pcurves: [Option<Curve2>; 2],
     /// What the general intersector's certificate states of the curve (`QK3c`): carried to
     /// the edge as its recorded accuracy and to the uses as their bounds. `None` for the
-    /// closed forms' curves, which are exact.
+    /// closed forms' curves, which are exact but for `near`.
     pub(crate) stated: Option<Stated>,
+    /// How far the section may stand from a closed form's curve where that is an exact pair's
+    /// answer to a near one ([`IntersectionCurve::near`]): the edge's recorded accuracy. Zero
+    /// for every other curve.
+    pub(crate) near: Length,
     /// The record of a curve taken by the pin's sampled span test (BO40): its sampled
     /// deviation, [`Basis::Sampled`] owing what the test names (`Owed::TracedSpan`, or
     /// `Owed::TangentContact` where the surfaces touch on it, `PT13f`); `None` for a certified or
@@ -187,8 +193,13 @@ pub(crate) struct Coincidence {
     pub(crate) faces: [FaceId; 2],
     /// Whether the faces' normals agree there (else they are opposite).
     pub(crate) same: bool,
-    /// The overlap's pieces of some width, as SS4 gives them (in each surface's uv).
-    pub(crate) overlaps: Vec<Overlap>,
+    /// What the faces share, as the intersector gives it, the polygons of some width alone.
+    pub(crate) shared: Vec<SharedRegion>,
+    /// Where a face of the pair was read ([`crate::reading`]), the sum of both faces' proved
+    /// distances from the surfaces read, in mm; 0 for surfaces compared as they are. A film
+    /// between the two no thicker is the nets' own distance from what they were read as, not
+    /// a solid ([`crate::guard`]).
+    pub(crate) film: f64,
 }
 
 /// An isolated point where the surfaces touch, on both faces and inside one.
@@ -221,6 +232,11 @@ pub(crate) struct FaceFace {
     /// other side by the pin's coincident drop, sampled: what builds from them owes
     /// [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange) (80 `BO23m`).
     pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
+    /// The face pairs whose answer is sampled ([`general::intersect_sampled`]), with the proof
+    /// it owes, in the pairs' order: the result owes it wherever it is built from the answer,
+    /// which may be that the faces do not cross, so each pair is recorded even where no section
+    /// of it is left (PF693).
+    pub(crate) sampled: Vec<([FaceId; 2], Owed)>,
 }
 
 impl FaceFace {
@@ -505,6 +521,13 @@ fn place(
         }
     }
     let foot = face_foot(of.face, of.side, p, budget, stop)?;
+    // A net ends at its rim, where a plane or cylinder it was read as ([`crate::reading`])
+    // runs on: a point past it has its foot on the rim, and no uv there is its own.
+    if matches!(of.face.surface(), Surface::Nurbs(_))
+        && foot.distance > ops.coincidence(of.face.accuracy(), acc)
+    {
+        return Ok(Place::Outside);
+    }
     match foot.side {
         Some(UvSide::Inside) => Ok(Place::Inside),
         Some(UvSide::Outside) => Ok(Place::Outside),
@@ -611,9 +634,15 @@ fn judge(
     // common, the first sample's first.
     match (near, along) {
         (None, Some((side, held, first))) => {
+            // A held edge the merge holds both ends on comes first: a piece runs along an
+            // edge only with both ends on it (the pin's `curve_piece_runs_along_edge`). A piece
+            // no longer than the coincidence near a corner is within it of the edge across
+            // the corner too, and may be nearer that one (`PF983`: an arc 1e-3 long beside a
+            // line's end and the arc it meets there).
+            let both = |e: EdgeId| matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e));
             let nearest = held
                 .iter()
-                .min_by(|p, q| p.1.total_cmp(&q.1))
+                .min_by(|p, q| both(q.0).cmp(&both(p.0)).then(p.1.total_cmp(&q.1)))
                 .map_or(first, |&(e, _)| e);
             // The samples stop short of the piece's ends: a piece from a point beyond
             // coincidence of the edge to one on it (a stub the merge kept apart from the
@@ -965,6 +994,21 @@ impl<'a> Cuts<'a> {
         }
     }
 
+    /// How far `p` stands past the span's end at `t` along the curve's outward tangent there;
+    /// zero at a parameter inside the span, or where the curve has no direction.
+    fn past_end(&self, t: f64, p: Point3) -> f64 {
+        let (c, span) = (self.curve, self.span);
+        let (side, way) = if t <= span.min() {
+            (Approach::Above, -1.0)
+        } else if t >= span.max() {
+            (Approach::Below, 1.0)
+        } else {
+            return 0.0;
+        };
+        c.tangent_dir(t, side)
+            .map_or(0.0, |u| (way * (p - c.point(t)).dot(u.as_vec())).max(0.0))
+    }
+
     /// The parameter on the curve over the span of a point within `reach` of `p`, or
     /// `None`: the inversion's foot inside the span, or an end of the span the point is at.
     fn at(&self, p: Point3, reach: f64) -> Option<f64> {
@@ -994,6 +1038,13 @@ const OBLIQUE: f64 = 16.0;
 /// within `d / s` of their curve, `s` the sine of half the narrower angle between them
 /// (`sqrt((1 - |cos|) / 2)`, the normals read at the curve's nearest point). `None` past
 /// that, past [`OBLIQUE`] times `d`, or where a surface has no normal there.
+///
+/// The bound is about the curve's nearest point, a foot. An end of the span that `p` lies
+/// beyond along the curve's way on is not one: the intersection runs on past it (another
+/// traced curve of the pair, or a piece the span leaves), so an end stands for `p` only
+/// when `p` is no further past it than `d` along the tangent, as [`Cuts::at`] takes an end
+/// within `d` (PF943: a seam's crossing 1.24e-5 past a curve's end, given that end, left
+/// the other seam's crossing there without its section).
 fn oblique_cut(
     of: &[Of<'_>; 2],
     cuts: &Cuts<'_>,
@@ -1006,6 +1057,9 @@ fn oblique_cut(
         return Ok(None);
     };
     let q = cuts.curve.point(t);
+    if cuts.past_end(t, p) > d {
+        return Ok(None);
+    }
     let mut normals = [Vec3::ZERO; 2];
     for (n, o) in normals.iter_mut().zip(of) {
         let foot = face_foot(o.face, o.side, q, budget, stop)?;
@@ -1302,21 +1356,6 @@ fn from_total_key(k: i64) -> f64 {
     f64::from_bits(k)
 }
 
-/// The oriented normal of `s` at `uv`; `None` at a cone's apex and on a NURBS surface.
-fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
-    Some(
-        match s {
-            Surface::Plane(k) => k.normal(uv),
-            Surface::Cylinder(k) => k.normal(uv),
-            Surface::Cone(k) => k.normal(uv)?,
-            Surface::Sphere(k) => k.normal(uv),
-            Surface::Torus(k) => k.normal(uv),
-            _ => return None,
-        }
-        .as_vec(),
-    )
-}
-
 /// The centroid of a polygon's vertices.
 pub(crate) fn centroid(poly: &[Point2]) -> Option<Point2> {
     let n = poly.len();
@@ -1353,17 +1392,23 @@ fn has_width(s: &Surface, poly: &[Point2], reach: f64) -> bool {
     })
 }
 
-/// Whether the faces' normals agree over `o`: at the first of its centroid and vertices
+/// Whether the faces' normals agree over `o`: at the first of a polygon's centroid and vertices
 /// where both have one (the polygons are matched vertex for vertex, so their centroids are
-/// one point too).
-fn same_sense(sa: &Surface, sb: &Surface, o: &Overlap) -> bool {
-    let at = centroid(&o.on_a)
-        .into_iter()
-        .zip(centroid(&o.on_b))
-        .chain(o.on_a.iter().copied().zip(o.on_b.iter().copied()));
-    for (ua, ub) in at {
+/// one point too), or of the points beside a region the faces bound.
+fn same_sense(sa: &Surface, sb: &Surface, o: &SharedRegion) -> bool {
+    let at: Vec<[Point2; 2]> = match o {
+        SharedRegion::Polygon(Overlap { on_a, on_b }) => centroid(on_a)
+            .into_iter()
+            .zip(centroid(on_b))
+            .chain(on_a.iter().copied().zip(on_b.iter().copied()))
+            .map(|(a, b)| [a, b])
+            .collect(),
+        SharedRegion::InBothFaces(at) => at.clone(),
+    };
+    for [ua, ub] in at {
+        let normal = |s: &Surface, uv| s.normal(uv, [Approach::Above; 2]);
         if let (Some(na), Some(nb)) = (normal(sa, ua), normal(sb, ub)) {
-            return na.dot(nb) > 0.0;
+            return na.as_vec().dot(nb.as_vec()) > 0.0;
         }
     }
     true
@@ -1560,7 +1605,7 @@ struct Found {
     /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
     /// meet): the curves are cut there, and the point is a vertex of each piece.
     branches: Vec<Point3>,
-    coincident: Vec<Overlap>,
+    coincident: Vec<SharedRegion>,
 }
 
 impl Found {
@@ -1568,7 +1613,10 @@ impl Found {
     fn closed(answer: Intersection) -> Option<Self> {
         let (curves, points, branches, coincident) = match answer {
             Intersection::Empty => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-            Intersection::Coincident(pieces) => (Vec::new(), Vec::new(), Vec::new(), pieces),
+            Intersection::Coincident(pieces) => {
+                let shared = pieces.into_iter().map(SharedRegion::Polygon).collect();
+                (Vec::new(), Vec::new(), Vec::new(), shared)
+            }
             Intersection::Pieces { curves, points } => (
                 curves
                     .into_iter()
@@ -1611,6 +1659,19 @@ impl Found {
         })
     }
 
+    /// The closed forms' answer to a pair with a NURBS face read as the plane or cylinder it
+    /// is: each curve states the readings' bound ([`Answer::bound`]), and has no pcurve in a
+    /// net's uv (stage 5 fits one).
+    fn read(answer: &Answer) -> Option<Self> {
+        let mut found = Self::closed(answer.met.clone())?;
+        let stated = answer.bound().map(|curve| Stated {
+            curve,
+            on_surface: [0.0; 2],
+        });
+        found.stated.fill(stated);
+        Some(found)
+    }
+
     /// The general intersector's answer: each 3D B-spline over its knots' domain, with the
     /// pcurves traced beside it (stage 5 writes them where a surface has no exact pcurve;
     /// a join keeps a side's only where both arcs' run on in uv, and a closed curve's only
@@ -1624,12 +1685,15 @@ impl Found {
     /// sampled against the same bar ([`general::sampled_deviation`], BO40), and kept Sampled
     /// (`Owed::TracedSpan`); one that fails the samples too is refused `Uncertified`: with
     /// the whole zone as the bar the later stages built wrong or undecided bodies (73
-    /// §25.2, §27). `surfaces` are the two the branches were traced on.
+    /// §25.2, §27). `surfaces` are the two the branches were traced on. With `owed`, the answer
+    /// is sampled ([`general::intersect_sampled`]): every branch is kept Sampled at what its
+    /// certificate bounds.
     fn traced(
         t: Traced,
         res: Resolution,
         seams: [[Option<f64>; 2]; 2],
         surfaces: [&Surface; 2],
+        owed: Option<Owed>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, SsiError> {
@@ -1664,7 +1728,14 @@ impl Found {
                 b.pcurves = pcurves;
                 Some(dev)
             } else {
-                None
+                owed.map(|owed| {
+                    let Stated { curve, on_surface } = Stated::of(c);
+                    let [p, q] = on_surface;
+                    Taken {
+                        dev: curve.to_surfaces().mm().max(p).max(q),
+                        owed,
+                    }
+                })
             };
             let node = |e: End| match e {
                 End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
@@ -1844,6 +1915,7 @@ impl Found {
                     curve: Curve::Nurbs(Arc::new(a.curve)),
                     span,
                     contact: a.contact,
+                    near: Length::ZERO,
                 };
                 (c, a.closed)
             })
@@ -1982,27 +2054,50 @@ const fn joins(kind: NodeKind) -> bool {
 }
 
 /// Each direction's period where the box `uv` spans one whole period of `face`'s surface
-/// and the face has no seam edge (no edge it uses twice): a face a Boolean made, whose
-/// seam was dropped, so that the curve crosses the seam at no point of the face's boundary.
-/// None for a face that keeps its seam, whose edge there cuts the curve as any edge does.
+/// and the face keeps no seam edge (an edge it uses twice) along that box's rim, so the
+/// curve crosses the rim at no point of the face's boundary: a face a Boolean made, whose
+/// seam was dropped, or one whose seam edge lies elsewhere than where the box starts (a
+/// torus band with its seam on the inner side). None for a seam edge on the rim, which cuts
+/// the curve there as any edge does.
 fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
-    let mut edges: Vec<EdgeId> = face
+    let mut uses: Vec<_> = face
         .loops()
-        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .flat_map(|l| l.uses().map(Use::record))
         .collect();
-    let n = edges.len();
-    edges.sort_unstable();
-    edges.dedup();
-    if edges.len() != n {
-        return [None, None];
-    }
+    uses.sort_unstable_by_key(|u| u.edge);
+    let kept: Vec<_> = uses
+        .array_windows::<2>()
+        .filter(|[a, b]| a.edge == b.edge)
+        .flatten()
+        .collect();
     let d = face.surface().domain();
-    let axis = |dom: ParamDomain, e: Extent1d| match dom {
-        ParamDomain::Periodic { period, .. } if e.length() >= period => Some(period),
+    let axis = |dom: ParamDomain, e: Extent1d, at: fn(Point2) -> f64| match dom {
+        ParamDomain::Periodic { period, .. } if e.length() >= period => {
+            let on_rim = |p: Point2| {
+                let turns = (at(p) - e.min()) / period;
+                (turns - turns.round()).abs() <= SEAM_ON_RIM
+            };
+            let along = kept.iter().any(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => {
+                    [interval.min(), interval.mid(), interval.max()]
+                        .into_iter()
+                        .all(|t| on_rim(curve.point(t)))
+                }
+                UseGeom::Point(p) => on_rim(*p),
+            });
+            (!along).then_some(period)
+        }
         _ => None,
     };
-    [axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval())]
+    [
+        axis(d.u, uv.x_interval(), |p| p.x),
+        axis(d.v, uv.y_interval(), |p| p.y),
+    ]
 }
+
+/// How near, in turns, a kept seam edge stands to the rim of the box a pair was worked in
+/// to be that rim: far over an angle's rounding, far under any seam placed elsewhere.
+const SEAM_ON_RIM: f64 = 1e-6;
 
 /// Stage 4 over the stages before it. A branch point of a pair (where its curves cross, the
 /// surfaces tangent there: two equal cylinders whose axes meet) that is inside both faces
@@ -2024,8 +2119,35 @@ pub(crate) fn face_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
+    stage(ops, found, false, budget, stop)
+}
+
+/// [`face_face`], with the sampled answer of a pair that has no proved one
+/// ([`general::intersect_sampled`]): for a caller that records [`FaceFace::sampled`] in what it
+/// builds.
+///
+/// # Errors
+///
+/// As [`face_face`].
+pub(crate) fn face_face_sampled(
+    ops: Operands<'_>,
+    found: &mut Interference,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceFace, BooleanError> {
+    stage(ops, found, true, budget, stop)
+}
+
+/// [`face_face`], or [`face_face_sampled`] when `sampled`.
+fn stage(
+    ops: Operands<'_>,
+    found: &mut Interference,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceFace, BooleanError> {
     let mut added = Vec::new();
-    let mut out = pairs(ops, found, &mut added, budget, stop)?;
+    let mut out = pairs(ops, found, &mut added, sampled, budget, stop)?;
     found.points.extend(added);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
@@ -2056,7 +2178,7 @@ fn traced_as<'s>(
 }
 
 /// `acc` widened by `bound` (a bound of 0 leaves it as it is).
-fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
+pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
     if bound <= 0.0 {
         return acc;
     }
@@ -2068,13 +2190,14 @@ fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
     }
 }
 
-/// [`face_face`], the branch points made merged points into `added` (numbered after
+/// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
     added: &mut Vec<Point>,
+    sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
@@ -2083,6 +2206,7 @@ fn pairs(
     let res = ops.a.resolution();
     let mut out = FaceFace::default();
     let mut beside = Vec::new();
+    let mut readings = Readings::default();
     for &(fa, fb) in &found.pairs {
         stop.check()?;
         let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
@@ -2123,14 +2247,17 @@ fn pairs(
             pa.accuracy.unwrap_or(Accuracy::ZERO),
             pb.accuracy.unwrap_or(Accuracy::ZERO),
         ];
-        let (acc_a, acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
-        let reach = ops.coincidence(acc_a, acc_b);
+        let (mut acc_a, mut acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
+        let mut reach = ops.coincidence(acc_a, acc_b);
+        let mut film = 0.0;
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
         // No closed form here: the pair is dropped when its faces provably cannot touch
-        // (`apart`, a few hundred box tests), else the general intersector (73 row SM9)
-        // answers it, or refuses with its own cause. This is the tangent contact's third
-        // tier too (BO22: stated facts, then the closed forms, then tracing): a valley the
-        // intersector cannot trace is its `Untraced` or `Singular`.
+        // (`apart`, a few hundred box tests). Else a NURBS face is read as the plane or
+        // cylinder it is, where that is proved and gives a closed form ([`Readings`]). Else
+        // the general intersector (73 row SM9) answers it, or refuses with its own cause.
+        // This is the tangent contact's third tier too (BO22: stated facts, then the closed
+        // forms, then tracing): a valley the intersector cannot trace is its `Untraced` or
+        // `Singular`.
         let undecided =
             |budget: &mut Budget| -> Result<Option<Extent3d>, BooleanError> {
                 let xa = face_a.bounding_box().ok_or(BooleanError::Defect(
@@ -2168,26 +2295,53 @@ fn pairs(
                 if undecided(budget)?.is_none() {
                     continue;
                 }
-                let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
-                let seams = [seams(face_a, wa), seams(face_b, wb)];
-                let within = res.approx();
-                let (na, nb) = (&*ta.0, &*tb.0);
-                let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                let read = readings
+                    .intersect(
+                        ops,
+                        [face_a, face_b],
+                        [&ua, &ub],
+                        [pa.accuracy, pb.accuracy],
+                        budget,
+                        stop,
+                    )?
+                    .and_then(|r| Some((Found::read(&r)?, r.gaps)));
+                if let Some((f, [ga, gb])) = read {
+                    (acc_a, acc_b) = (widened(pa.accuracy, ga), widened(pb.accuracy, gb));
+                    reach = ops.coincidence(acc_a, acc_b);
+                    film = ga + gb;
+                    f
+                } else {
+                    let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
+                    let seams = [seams(face_a, wa), seams(face_b, wb)];
+                    let within = res.approx();
+                    let (na, nb) = (&*ta.0, &*tb.0);
+                    let (traced, owed) = if sampled {
+                        general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                    } else {
+                        general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                            .map(|t| (t, None))
+                    }
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-                Found::traced(traced, res, seams, [na, nb], budget, stop)
-                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+                    out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
+                    Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
+                        .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+                }
             };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
-        let overlaps: Vec<Overlap> = found_here
+        let shared: Vec<SharedRegion> = found_here
             .coincident
             .into_iter()
-            .filter(|o| has_width(sa, &o.on_a, reach))
+            .filter(|o| match o {
+                SharedRegion::Polygon(o) => has_width(sa, &o.on_a, reach),
+                SharedRegion::InBothFaces(_) => true,
+            })
             .collect();
-        if let Some(first) = overlaps.first() {
+        if let Some(first) = shared.first() {
             out.coincident.push(Coincidence {
                 faces: [fa, fb],
                 same: same_sense(sa, sb, first),
-                overlaps,
+                shared,
+                film,
             });
         }
         if found_here.curves.is_empty() && found_here.points.is_empty() {
@@ -2641,6 +2795,21 @@ fn sections(
     });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
+        // From a merged point back to it and never past its reach: the point itself, not a
+        // curve (`PF770`; the edge's spans drop theirs in `lying`, `PF854`). Where a curve of
+        // the pair touches a rim the intersector cuts it twice there, and the scrap between
+        // the cuts has every sample on the rim or beside it. So is a piece between two
+        // merged points that never leaves one end's reach: both points cut the curve within
+        // that reach of the one, and the piece is that point (`PF983`: a point a zone off a
+        // wall cuts a section across it where the point beside it does).
+        if let [Some(_), Some(_)] = ends
+            && at
+                .into_iter()
+                .flatten()
+                .any(|p| curve.stays_within(t.min(), t.max(), p.at, reach + p.gap))
+        {
+            continue;
+        }
         match judge(ops, ix, of, &curve, t, at, None, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {
@@ -2690,6 +2859,7 @@ fn sections(
                     pcurves: pcurves.clone(),
                     sampled: sampled.map(sampled_record),
                     stated,
+                    near: c.near,
                 });
             }
         }
@@ -3322,4 +3492,31 @@ fn lying(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod past_end_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::Cuts;
+
+    /// A point past a span's end along the curve's way on stands that far past it; one
+    /// beside the end, or beside the span inside it, stands nowhere past (PF943).
+    #[test]
+    fn a_point_past_a_span_end_is_measured_along_the_curve() {
+        let curve = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        let cuts = Cuts::new(&curve, &span);
+        let past = cuts.past_end(1.0, Point3::new(1.0 + 1.2e-5, 1e-6, 0.0));
+        assert!((past - 1.2e-5).abs() < 1e-15, "{past}");
+        let before = cuts.past_end(0.0, Point3::new(-3e-5, 0.0, 0.0));
+        assert!((before - 3e-5).abs() < 1e-15, "{before}");
+        assert_eq!(cuts.past_end(1.0, Point3::new(1.0, 2e-5, 0.0)), 0.0);
+        assert_eq!(cuts.past_end(1.0, Point3::new(1.0 - 1e-3, 2e-5, 0.0)), 0.0);
+        assert_eq!(cuts.past_end(0.5, Point3::new(5.0, 0.0, 0.0)), 0.0);
+    }
 }

@@ -32,7 +32,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Boundary, ParamAxis};
 
 use crate::{Result, Surface, SurfaceError};
 
@@ -223,8 +223,10 @@ fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
 
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
 /// least chord speed across the box in each direction, the same `scale` in both. A direction
-/// that repeats is grown to one period at most.
-fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
+/// that repeats is grown to one period at most, and a side that is one point (a pole) is
+/// not grown: past it the surface turns over itself.
+#[must_use]
+pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
     let (u, v) = (fb.x_interval(), fb.y_interval());
     let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
     // The least chord speed across the box in one direction, at the other's ends and middle.
@@ -257,7 +259,14 @@ fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
     let d = s.domain();
     let mu = by(speed(u, v, false)).min(room(d.u, u));
     let mv = by(speed(v, u, true)).min(room(d.v, v));
-    Extent2d::from_bounds(u.min() - mu, v.min() - mv, u.max() + mu, v.max() + mv).unwrap_or(fb)
+    let past = |side: Boundary, by: f64| if s.collapsed_side(side) { 0.0 } else { by };
+    Extent2d::from_bounds(
+        u.min() - past(Boundary::UMin, mu),
+        v.min() - past(Boundary::VMin, mv),
+        u.max() + past(Boundary::UMax, mu),
+        v.max() + past(Boundary::VMax, mv),
+    )
+    .unwrap_or(fb)
 }
 
 /// `s` continued past a face's box `fb` by `margin` (model length) on every side, and the

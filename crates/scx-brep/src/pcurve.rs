@@ -15,10 +15,11 @@
 //! inside its edge's reach, records its certified distance ([`standing_off`]), and one not proved
 //! within it is refused, [`PcurveWriteError::PastReach`]; `None` is only for one exact up to
 //! rounding (01 §2.1). What is accepted is within the body's resolution: `pcurve_of`'s
-//! lifting check runs at the approximation tolerance, half the zone, so the check's
-//! sampling (9 parameters; a sinusoidal miss between two of them is at most
-//! `1 / cos(pi / 8)` of the larger sampled one) still leaves the pcurve within the zone
-//! everywhere.
+//! lifting check runs at the approximation tolerance, half the zone, at 9 parameters. A line
+//! or a conic misses sinusoidally, at most `1 / cos(pi / 8)` of the larger sampled miss between
+//! two of them, so its pcurve is within the zone everywhere. A spline may do anything there: it
+//! is bounded over the whole edge ([`between_samples`]), and one that no
+//! bound decides owes [`Owed::CurveOnSurface`].
 //!
 //! The rules it keeps (07 §3 rule 5, 63 §6.7, the checks of [`finish`](crate::finish)):
 //!
@@ -51,7 +52,7 @@ use std::sync::Arc;
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -64,7 +65,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Standing, Surface,
-    pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_pcurve, standing_of,
+    pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_off_plane, spline_pcurve,
+    standing_of,
 };
 
 use crate::check::jumps;
@@ -531,14 +533,14 @@ impl Draft {
     /// within `within` of the face (a stitch's coincidence) names that distance; whether a
     /// gap past the edge's reach is a raise is the caller's to say. All or nothing.
     ///
-    /// A face the body's check would refuse as wrapping (a surface's axis put slightly off
-    /// the seam's line, or a refit sphere's or torus's meridians off their circles) has its
+    /// A face whose loops span more than a period (a surface's axis put slightly off the
+    /// seam's line, or a refit sphere's or torus's meridians off their circles) has its
     /// seam written as one iso line pair where the uses joining it stand: a seam whose
     /// pcurves are not iso lines first gets its near form (a meridian or parallel within
     /// the seam's reach, [`scx_surface::near_form`]), and the uses joining it are turned
     /// along the period to meet it. The pair and the turned uses are the curves' pcurves
-    /// only to within a gap, so each is certified and returned as a projected use is. A
-    /// face the check passes is not changed.
+    /// only to within a gap, so each is certified and returned as a projected use is. No
+    /// other face is changed.
     ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
@@ -773,6 +775,10 @@ impl Draft {
                                         )?,
                                     };
                                     certified(gap)
+                                }
+                                // On it at the samples: a spline may leave it between them.
+                                Standing::Exact if bound.is_none() && proof.is_none() => {
+                                    between_bound(edge, surface, &pc, curve, interval, zone, re)?
                                 }
                                 _ => bound,
                             };
@@ -1180,22 +1186,7 @@ fn standing_off(
     zone: f64,
     re: f64,
 ) -> Result<Length, PcurveWriteError> {
-    /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
-    /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
-    /// search that runs out is refused below, not recorded.
-    const WORK: u64 = 4096;
-    /// And as many for each knot of the edge and its pcurve: a search reads every span (four
-    /// points, or one closed bound) before it can bound anything, and a traced edge may have
-    /// tens of thousands.
-    const PER_KNOT: u64 = 8;
-    let knots = match curve {
-        Curve::Nurbs(n) => n.knots().len(),
-        _ => 0,
-    } + match pc {
-        Curve2::Nurbs(n) => n.knots().len(),
-        _ => 0,
-    };
-    let work = WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64));
+    let work = gap_work(pc, curve);
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let search = |aim| {
@@ -1206,6 +1197,28 @@ fn standing_off(
         }
     };
     let fine = zone / 64.0;
+    // A surface held by its definition is read through its net, so no bracket of its gap is
+    // narrower than the net's recorded bound on either side. Where that is past the width asked
+    // for, no less is asked, and only a gap proved within the reach is taken: the wider bracket
+    // lets nothing further off through.
+    if let Surface::Procedural(p) = surface
+        && p.exact_net().is_none()
+        && 2.0 * p.bound() > fine
+    {
+        let (width, reach) = (fine + 2.0 * p.bound(), zone.max(re));
+        let mut gap = search(Aim::Decide {
+            allowance: zone,
+            width,
+        })?;
+        if gap.upper() > reach && gap.lower() <= reach && gap.width() > width {
+            gap = search(Aim::Width(width))?;
+        }
+        return if gap.upper() <= reach {
+            Ok(Length::from_mm(gap.upper()))
+        } else {
+            Err(PcurveWriteError::PastReach { edge, gap })
+        };
+    }
     let mut gap = search(if spline {
         Aim::Against(zone)
     } else {
@@ -1219,6 +1232,142 @@ fn standing_off(
     } else {
         Err(PcurveWriteError::PastReach { edge, gap })
     }
+}
+
+/// The points a use's gap search evaluates at most.
+fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
+    /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
+    /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
+    /// search that runs out gives no bound.
+    const WORK: u64 = 4096;
+    /// And as many for each knot of the edge and its pcurve: a search reads every span (four
+    /// points, or one closed bound) before it can bound anything, and a traced edge may have
+    /// tens of thousands.
+    const PER_KNOT: u64 = 8;
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    } + match pc {
+        Curve2::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    };
+    WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64))
+}
+
+/// How a spline edge stands to a pcurve that meets it to rounding at
+/// the samples of [`Standing::Exact`], between them ([`between_samples`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Between {
+    /// Within a thousandth of the zone of it everywhere, the width a line or conic's own gap
+    /// is searched to.
+    Exact,
+    /// Proved within this distance of it.
+    Within(Length),
+    /// Proved farther from it than the reach at some point.
+    Off(Bracket),
+    /// Neither: the search ended first.
+    Undecided,
+    /// Not looked at here: a line or a conic, which the writer's own rule bounds where it
+    /// makes the form (the module's sinusoidal miss on an analytic surface, the certified iso
+    /// of a NURBS face's conic row). It proves nothing by itself.
+    NotHere,
+}
+
+/// Whether `curve` stays within `reach` of `pc`'s image on `surface` over all of `over`,
+/// for a pcurve found on it at samples alone (research 91, row 1). Nine samples say nothing
+/// of a spline between them, which has as many freedoms as control points. A spline on a
+/// plane is bounded by its control points, on any other surface, a NURBS or procedural one
+/// too, by [`pcurve_edge_gap`]. A curve that is no spline is [`Between::NotHere`].
+#[must_use]
+pub fn between_samples(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+    reach: Length,
+) -> Between {
+    if !matches!(curve, Curve::Nurbs(_)) {
+        return Between::NotHere;
+    }
+    let (zone, reach) = (zone.mm(), reach.mm());
+    let fine = zone / 1024.0;
+    let judge = |upper: f64| {
+        if upper <= fine {
+            Some(Between::Exact)
+        } else if upper <= reach {
+            Some(Between::Within(Length::from_mm(upper)))
+        } else {
+            None
+        }
+    };
+    if let Surface::Plane(plane) = surface
+        && let Some(found) = spline_off_plane(curve, pc, plane, over).and_then(|d| judge(d.mm()))
+    {
+        return found;
+    }
+    let search = |aim| {
+        let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+        match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut budget, &stop) {
+            Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Some(gap),
+            Err(_) => None,
+        }
+    };
+    let width = zone / 64.0;
+    let mut gap = search(Aim::Decide {
+        allowance: fine,
+        width,
+    });
+    // a search that finds it past the fine distance ends there, its upper end anywhere
+    if gap.is_some_and(|g| g.lower() > fine && g.lower() <= reach && g.upper() > reach) {
+        gap = search(Aim::Decide {
+            allowance: reach,
+            width,
+        })
+        .or(gap);
+    }
+    match gap {
+        Some(gap) => match judge(gap.upper()) {
+            Some(found) => found,
+            None if gap.lower() > reach => Between::Off(gap),
+            None => Between::Undecided,
+        },
+        None => Between::Undecided,
+    }
+}
+
+/// The record of a use whose curve is on its pcurve at the samples ([`between_samples`]).
+///
+/// # Errors
+///
+/// [`PcurveWriteError::PastReach`] for a curve proved past the edge's reach `re` between them.
+fn between_bound(
+    edge: EdgeId,
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    interval: Extent1d,
+    zone: f64,
+    re: f64,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    let [zone, reach] = [zone, re].map(Length::from_mm);
+    match between_samples(surface, pc, curve, interval, zone, reach) {
+        // a line or conic's form is bounded where it was made
+        Between::Exact | Between::NotHere => Ok(None),
+        Between::Within(gap) => Ok(certified(gap)),
+        Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),
+        Between::Undecided => Ok(undecided(reach)),
+    }
+}
+
+/// The record of a use whose curve was seen within `reach` of its pcurve at samples and
+/// proved neither there nor off it between them ([`Between::Undecided`]).
+#[must_use]
+pub fn undecided(reach: Length) -> Option<Arc<Recorded>> {
+    let basis = Basis::Sampled {
+        owed: Owed::CurveOnSurface,
+    };
+    Accuracy::new(reach).map(|acc| Arc::new(Recorded { acc, basis }))
 }
 
 /// A use's record of a certified gap.
@@ -1247,7 +1396,7 @@ fn given_bound(
         return Ok(g.bound.clone());
     }
     match standing_of(&g.pcurve, curve, surface, interval) {
-        Standing::Exact => Ok(None),
+        Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, re),
         Standing::Near => {
             standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, re).map(certified)
         }
@@ -1344,7 +1493,7 @@ fn net_pole(n: &NurbsSurface<3>, p: Point3, reach: f64) -> Option<ParamAxis> {
 }
 
 /// Where a use in `sense` over `interval` of `pc` starts and ends.
-fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
+pub(crate) fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
     let (a, b) = (pc.point(interval.min()), pc.point(interval.max()));
     match sense {
         Sense::Forward => [a, b],
@@ -1408,8 +1557,10 @@ fn iso_moved(pc: &Curve2, d: usize, to: f64) -> Option<Curve2> {
 /// row of the face is wider than the period by its ends' mismatch. Gives the changed uses
 /// as (loop, use), for their gaps to be certified as a projection's are (75 §13.81b).
 ///
-/// Only a face the check would refuse as wrapping there (`check::wraps`, the check's own
-/// test on the same samples) is changed: a face the check passes is written as before.
+/// Only a face whose loops span more than a period there (`check::past_a_period`, on the
+/// check's own samples) is changed: no other can cover a place twice. One that does span more
+/// may still cover each place once, where the pair wiggles alike a period apart; it is put on
+/// iso lines all the same, the simpler form of the same seam.
 fn seam_pair(
     surface: &Surface,
     loops: &mut [LoopRecord],
@@ -1431,8 +1582,8 @@ fn seam_pair(
     if !seamed || periods.iter().all(Option::is_none) {
         return moved;
     }
-    // The check's verdict, taken again only after a change.
-    let mut wrapping: Option<[bool; 2]> = None;
+    // Taken again only after a change.
+    let mut past: Option<[bool; 2]> = None;
     // A direction's change can widen the other (its uses along that one turned), so the
     // directions are taken again while one still wraps, at most twice round.
     for (d, period) in periods.iter().enumerate().cycle().take(4) {
@@ -1442,11 +1593,11 @@ fn seam_pair(
             UseGeom::Point(p) => [*p, *p],
             UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
         };
-        let w = *wrapping.get_or_insert_with(|| crate::check::wraps(domain, loops));
+        let w = *past.get_or_insert_with(|| crate::check::past_a_period(domain, loops));
         if !w.get(d).copied().unwrap_or(false) {
             continue;
         }
-        wrapping = None;
+        past = None;
         // A use's pcurve, or `near`'s closed form of its edge lifted to where it stands.
         let refit = |u: &EdgeUse| -> Option<Curve2> {
             let UseGeom::Pcurve { curve, interval } = &u.geom else {
@@ -1789,7 +1940,7 @@ fn onto_own_copy(domain: &UvDomain, ends: &[Point2]) -> [f64; 2] {
 }
 
 /// The pole segment from `start` to `end` in the use's direction, over `[0, 1]`.
-fn pole_segment(
+pub(crate) fn pole_segment(
     start: Point2,
     end: Point2,
     sense: Sense,
@@ -2255,7 +2406,7 @@ pub enum FitCause {
         /// What failed.
         reason: &'static str,
     },
-    /// The curve's angle spans half a period or more.
+    /// The curve's angle has no line near it ([`PcurveFitError::WideBand`]).
     WideBand,
     /// The curve ends on the surface's axis at `at`.
     PoleTangent {
@@ -2307,9 +2458,8 @@ impl FitCause {
             | Self::Jumps { .. }
             | Self::PoleTangent { .. }
             | Self::NotFinite => ErrorKind::Refused,
-            // A band half a period wide or more (a curve skimming a pole, its angle turning
-            // fast) is the fitter's limit, as `PcurveFitError::WideBand` has it, not a fault
-            // in the caller's topology (BO40a).
+            // A curve whose angle no line is near (`PcurveFitError::WideBand`) is the fitter's
+            // limit, not a fault in the caller's topology (BO40a).
             Self::ProceduralFace | Self::Missed | Self::WideBand => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
@@ -2353,7 +2503,7 @@ impl fmt::Display for FitCause {
             Self::ProceduralFace => f.write_str("fit on a procedural face is not built"),
             Self::Jumps { at } => write!(f, "curve's uv on the NURBS face jumps at {at}"),
             Self::Defect { reason } => write!(f, "fit failed inside: {reason}"),
-            Self::WideBand => f.write_str("curve's angle spans half a period or more"),
+            Self::WideBand => f.write_str("curve's angle has no line near it"),
             Self::PoleTangent { at } => write!(f, "curve ends on the surface's axis at {at}"),
             Self::NotFinite => f.write_str("curve, uv or bound is not finite"),
             Self::Fit(e) => write!(f, "{e}"),

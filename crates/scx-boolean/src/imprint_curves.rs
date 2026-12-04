@@ -22,7 +22,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Resolution;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Atom, Bbox, CrossError, Place, Region, Segment, Which, crossings, point_on};
@@ -327,6 +327,7 @@ pub(crate) fn imprint_kept(
                 pcurves: [k.pcurve.clone(), None],
                 sampled: None,
                 stated: None,
+                near: Length::ZERO,
             })
             .collect(),
         ..FaceFace::default()

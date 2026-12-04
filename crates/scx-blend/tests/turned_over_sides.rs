@@ -653,25 +653,22 @@ fn both_blends_are_on_one_budget() {
     assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
 }
 
-/// The same refusal at a vertex where no seam ends is the first blend's, unchanged: the rim at
-/// `y = R` alone runs out at its far end, where it meets the end's arc, with the post's seam far
-/// from every cusp or down the other one.
+/// No seam is turned at a vertex where none ends: the end's arc alone, with the post's seam far
+/// from every cusp or down one, is capped where it runs on into the rims (row `PF939`), and the
+/// post's seams stay where they were. What comes off is its triangle swept half a turn, by
+/// Pappus, `d` along the top and `h` down the side.
 #[test]
-fn an_end_with_no_seam_is_refused_as_it_was() {
-    for body in [slot_and_post(), seam_at_cusp(-R)] {
-        let asks = [ask(&body, &Map::IDENTITY, &MIDDLES[..1], sides(1.0, 1.0))];
-        let err = run(&body, &asks, &BlendOptions::default()).unwrap_err();
-        let InsertError::Corner {
-            vertex,
-            kind: CornerKind::End(EndKind::RunsOut),
-        } = err
-        else {
-            panic!("{err:?}")
-        };
-        let at = body.vertex(vertex).unwrap().point();
-        assert!((at - Point3::new(-25.0, R, R)).length() < 1e-9, "{at:?}");
-        for (seam, _) in own_seams(&body) {
-            assert!(!body.edge(seam).unwrap().ends().contains(&vertex));
+fn an_end_with_no_seam_is_capped_and_no_seam_turned() {
+    for (body, expected) in [
+        (slot_and_post(), (10, 22, 14)),
+        (seam_at_cusp(-R), (10, 21, 13)),
+    ] {
+        for (d, h) in [(1.0, 1.0), (1.0, 0.5), (0.5, 1.0)] {
+            let asks = [ask(&body, &Map::IDENTITY, &MIDDLES[1..2], sides(d, h))];
+            let out = run(&body, &asks, &BlendOptions::default()).unwrap();
+            let v = mass(&body) - PI * (R - d / 3.0) * 0.5 * d * h;
+            judge_as(&format!("{d} / {h}"), &out.done.body, expected, v);
+            assert_eq!(own_seams(&body), own_seams(&out.done.body));
         }
     }
 }

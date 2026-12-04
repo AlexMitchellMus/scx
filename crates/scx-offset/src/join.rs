@@ -52,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
@@ -68,6 +68,7 @@ use scx_surface::Surface;
 use crate::error::{JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported};
 use crate::faces::offsets_by;
 use crate::meets::{Meet, meet_surface};
+use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 
@@ -191,7 +192,7 @@ fn joined(
     match join {
         Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
             Some(done) => Ok(done),
-            None => extend_resolved(body, asks, cx),
+            None => extend_resolved(body, asks, &[], cx),
         },
         Join::Round => crate::round::round(body, asks, cx),
     }
@@ -262,14 +263,16 @@ const fn sectioned(e: &OffsetError) -> bool {
 
 /// [`Join::Extend`] on faces that touch no blend: the extended join, gated, with a refusal or
 /// a crossing that a change of topology may cause offset again by winding number (module
-/// docs, step 5). The work is the
+/// docs, step 5). `rounds` are the asked faces that are rounds moved in place
+/// ([`crate::moved_round`]), the only procedural faces let in. The work is the
 /// replacement's plus the budget's, or the budget's alone when step 5 builds the body.
 pub(crate) fn extend_resolved(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    rounds: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    kinds(body, asks)?;
+    kinds(body, asks, rounds)?;
     let mut budget = cx.budget();
     let done = match extended(body, asks, &mut budget, cx) {
         Ok(done) => done,
@@ -289,7 +292,7 @@ pub(crate) fn extend(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    kinds(body, asks)?;
+    kinds(body, asks, &[])?;
     let mut budget = cx.budget();
     extended(body, asks, &mut budget, cx)
 }
@@ -332,12 +335,23 @@ fn replaced_on_nets(
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
     let mut alongs: BTreeMap<FaceId, f64> = BTreeMap::new();
     let mut nets = false;
+    let mut rounds: Vec<FaceId> = Vec::new();
+    let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     for (face, _, along, meet) in made {
         match meet {
-            Meet::Exact(s) => with.push((face, s)),
+            Meet::Exact(s) => {
+                nets |= matches!(s, Surface::Nurbs(_));
+                with.push((face, s));
+            }
             Meet::Net(s) => {
                 nets = true;
                 with.push((face, s));
+            }
+            Meet::Round(round) => {
+                nets = true;
+                with.push((face, round.net));
+                rails.extend(round.rails);
+                rounds.push(face);
             }
             Meet::No(why) => {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
@@ -349,14 +363,22 @@ fn replaced_on_nets(
         alongs.insert(face, along.mm());
     }
     // An edge between two faces tangent along it and moved alike is moved along their shared
-    // normal, not met: their nets touch there and have no transverse section (row `PF81`,
-    // [`crate::smooth::tangent_edges`]). Only a net's edges are read.
+    // normal, not met: their nets touch there and have no transverse section (row `PF81`).
+    // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
+    // Only a net's edges are read.
     if !nets {
         return Ok(scx_local::replace_faces(body, &with, cx));
     }
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
-    let given = crate::smooth::tangent_edges(body, &alongs, &new, budget, stop);
-    Ok(scx_local::replace_faces_given(body, &with, given, cx))
+    let mut given = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
+    given.extend(rails);
+    let mut made = scx_local::replace_faces_given(body, &with, given, cx);
+    if let Ok(done) = &mut made
+        && !rounds.is_empty()
+    {
+        done.body = moved_round::recorded(&done.body, &rounds, cx)?;
+    }
+    Ok(made)
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the
@@ -403,9 +425,9 @@ fn resolve(
     }
 }
 
-/// No asked face and no neighbour across its edges is procedural: the general surface
+/// No asked face and no neighbour across its edges is procedural but `rounds`: the general surface
 /// intersection reads no procedural surface yet (`OF3n` as built).
-fn kinds(body: &Brep, asks: &[(FaceId, Length)]) -> Result<(), OffsetError> {
+fn kinds(body: &Brep, asks: &[(FaceId, Length)], rounds: &[FaceId]) -> Result<(), OffsetError> {
     for &(id, _) in asks {
         // A face not in the body is the face step's refusal.
         let Some(face) = body.face(id) else { continue };
@@ -414,9 +436,10 @@ fn kinds(body: &Brep, asks: &[(FaceId, Length)]) -> Result<(), OffsetError> {
             near.extend(u.edge().fins().map(|f| f.face));
         }
         for f in near {
-            if body
-                .face(f)
-                .is_some_and(|n| matches!(n.surface(), Surface::Procedural(_)))
+            if !rounds.contains(&f)
+                && body
+                    .face(f)
+                    .is_some_and(|n| matches!(n.surface(), Surface::Procedural(_)))
             {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Kind {
                     face: f,

@@ -80,6 +80,7 @@ use crate::pin_cache::{self, Dec, Pins};
 mod deviation;
 mod forward;
 mod read_back;
+mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNT: &str = include_str!("fillets_count.txt");
@@ -122,8 +123,8 @@ const DIFFERS: [(&str, &str); 5] = [
     ),
     ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
     (
-        "report-chamfer-slanted-side-front-upright-corner#17",
-        "PF922",
+        "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
+        "bug:closing-round-to-tolerance",
     ),
 ];
 
@@ -136,6 +137,17 @@ const DIFFERS: [(&str, &str); 5] = [
 /// the two offsets (9 from the notch's axis, 4 under the ramp), cut at the wall. 12 by 16, 20
 /// by 30 and 30 by 50 Gauss points agree to 1e-9.
 ///
+/// `22151-fillet-wing-cusps-tangent-chain-r2#5` (row `PF901`): the body with the convex rounds
+/// alone by its level slices' areas, 121943.728741256, and what the concave ball leaves of the
+/// groove it rolls in, 37.094246809, over its centre's path: on the circle over the top, then on
+/// the curve both 2 off the cone and 4 from the line's round's axis, the rays from the centre cut
+/// at the cone, the round and the top. The rule on one, two and four pieces agrees to 6e-6.
+///
+/// `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` and its r 5 and r 7 (row
+/// `PF901`): the bar and the cylinder in closed form, less the front round's strip, plus the
+/// concave round along the back half of the arc and the ball's fill in front by its centre's
+/// path. Two splits of the rule agree to 1e-6.
+///
 /// `every-pocket-rim-edges-r2#3` and `every-pocket-floor-and-rim-edges-r2#3`
 /// (`bug:mitred-round-turn`): the cases mitre the two rim rounds at each corner of the pocket,
 /// which takes `r³ (5/3 - π/2)` there. The ball turning about the corner's edge takes the
@@ -143,11 +155,55 @@ const DIFFERS: [(&str, &str); 5] = [
 /// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
 /// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
-const TRUTHS: [(&str, usize, f64, f64); 3] = [
+///
+/// `4365-fillet-top-outline-chain-ending-at-boss#3` (row `PF901` group 14): the plate and boss,
+/// `(2400 - (4 - π) 100) 10 + 1000 π`, less 140.676931234: the round's depth over its strip
+/// outside the boss's circle, integrated by Gauss and Legendre (10, 20 and 40 nodes agree to
+/// 1e-9). `scx-blend`'s `chain_end_at_boss.rs` says it in full.
+///
+/// `851-fillet-arc-top-edge-9-5#3` and `851-fillet-arc-top-edge-full-wall-height#3` (row
+/// `PF895`): the cases' own formula, the plate's `9591.394099417253` less
+/// `int_21^(21+s) ρ asin(21/ρ) (s - sqrt(s² - (ρ - 21 - s)²)) dρ` for the round of radius `s`
+/// over the R21 arc, down to the back plane the arc runs into. The cases give
+/// 9065.809611486 and 9011.120424705, which is 256 equal panels of 20 Gauss points in `ρ`: `asin`
+/// has a square root's end at `ρ = 21`, and that rule leaves `1.76e-5` and `1.96e-5` on the
+/// body. With `ρ = 21 + s (1 - cos t)` the integrand is smooth, and Simpson's rule at 2,000 and
+/// 20,000 steps agrees to `2e-11`, as slices in `z` by tanh-sinh do to `1e-9`.
+///
+/// `851-fillet-top-front-then-upright#3` and `851-fillet-arc-then-top-front#3` (row `PF896`):
+/// the plate with the corner's three edges rounded at `r = 2`, in closed form but for one
+/// smooth integral. In plan the rounds leave flat what is `r` inside the front and the wall,
+/// and at a distance `d` from that region they take `r - sqrt(r² - d²)` of the height. With the
+/// wall's axis at `X = 62 1/6` and the ball's centre at `x = X - sqrt(23² - r²)`,
+/// `a = asin(r/23)`, they take of the plate's `9591.394099417` (its 10 mm of height):
+/// the front's strip `x r² (1 - π/4) = 33.695740158`; the wall's,
+/// `int_21^23 (r - sqrt(r² - (23 - ρ)²)) ρ (asin(21/ρ) - a) dρ = 23.903652827`; the ball's
+/// sector, turned `π/2 - a`, `(π/2 - a) r³/6 = 1.978306459`; and the whole height over the
+/// `0.747259428 mm²` between that sector and the sharp corner, `7.472594283`.
+const TRUTHS: [(&str, usize, f64, f64); 12] = [
+    (
+        "4365-fillet-top-outline-chain-ending-at-boss",
+        3,
+        26142.508375946,
+        ACCURACY,
+    ),
+    ("851-fillet-arc-top-edge-9-5", 3, 9065.809593920, ACCURACY),
+    (
+        "851-fillet-arc-top-edge-full-wall-height",
+        3,
+        9011.120405090,
+        ACCURACY,
+    ),
     (
         "4143-fillet-notch-rim-on-bspline-ramp",
         3,
         27517.057014499,
+        ACCURACY,
+    ),
+    (
+        "22151-fillet-wing-cusps-tangent-chain-r2",
+        5,
+        121980.822988,
         ACCURACY,
     ),
     ("every-pocket-rim-edges-r2", 3, 20911.749780915474, ACCURACY),
@@ -157,6 +213,31 @@ const TRUTHS: [(&str, usize, f64, f64); 3] = [
         20994.522664680597,
         ACCURACY,
     ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-solver-residues",
+        5,
+        9584.0539953,
+        ACCURACY,
+    ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues",
+        5,
+        9484.8707744,
+        ACCURACY,
+    ),
+    (
+        "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues",
+        5,
+        9368.9535799,
+        ACCURACY,
+    ),
+    (
+        "851-fillet-top-front-then-upright",
+        3,
+        9524.343805690,
+        ACCURACY,
+    ),
+    ("851-fillet-arc-then-top-front", 3, 9524.343805690, ACCURACY),
 ];
 const OPS: [&str; 5] = [
     "blend_dropping",
@@ -1203,6 +1284,31 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
+        case: "1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 far",
+        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        row: "PF839",
+    },
+    relations::Known {
+        case: "1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 far",
+        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        row: "PF839",
+    },
+    relations::Known {
+        case: "report-fillet-edge-tangent-at-one-end-into-cylinder#3 far",
+        cause: "the rib from the tangent end is not found on the far copy (`blend_rib`) where the result in place builds: a case first built by PF840, whose first round ends in a fitted arc",
+        row: "PF843",
+    },
+    relations::Known {
+        case: "report-peg-front-round-r1-5-then-concave-round-r3#3 far",
+        cause: "the rib from the tangent end is not found on the far copy (`blend_rib`) where the result in place builds: a case first built by PF840, whose first round ends in a fitted arc",
+        row: "PF843",
+    },
+    relations::Known {
+        case: "report-peg-front-round-then-concave-round-r2#3 far",
+        cause: "the rib from the tangent end is not found on the far copy (`blend_rib`) where the result in place builds: a case first built by PF840, whose first round ends in a fitted arc",
+        row: "PF843",
+    },
+    relations::Known {
         case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
         cause: "the far result's volume estimate gives up (`StepControl`) on a cone face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
@@ -1412,6 +1518,57 @@ fn wide_fillets_corpus_transformed() {
     ));
     eprintln!("{report}");
     assert!(sweep.clean(), "{report}");
+}
+
+/// The peg's front top edge and its concave arc rounded one after the other, either first,
+/// on the recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint
+/// (row PF840). The volumes are an independent quadrature's: the peg with its first round,
+/// and the second round's fill or cut integrated in columns, outside scx. Rounded concave
+/// arc first, the front's net is the pin's sampled fit next to its vanishing end.
+#[test]
+fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
+    let cs = calls();
+    for (case, truth) in [
+        (
+            "report-peg-front-round-then-concave-round-r2",
+            9_399.383_265_9,
+        ),
+        (
+            "report-fillet-edge-tangent-at-one-end-into-cylinder",
+            9_399.383_265_9,
+        ),
+        (
+            "report-peg-front-round-r1-5-then-concave-round-r3",
+            9_432.862_229_5,
+        ),
+        (
+            "report-peg-concave-round-then-front-round-r2",
+            9_404.789_811_5,
+        ),
+        (
+            "report-peg-concave-round-r3-then-front-round-r1-5",
+            9_440.033_708_5,
+        ),
+    ] {
+        let c = cs.iter().find(|c| c.case == case && c.index == 3).unwrap();
+        let o = open(&c.record).unwrap();
+        let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(BUDGET);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+            .unwrap()
+            .done
+            .body;
+        let v = scx_volume(&b).unwrap();
+        assert!((v - truth).abs() < 1.0e-5, "{case}: {v}");
+        assert_eq!(
+            (b.faces().len(), b.edges().len(), b.vertices().count()),
+            (11, 26, 16),
+            "{case}"
+        );
+    }
 }
 
 #[test]

@@ -13,8 +13,10 @@
 //!    and the surface's own parameters, steps 2 to 4 of [`patch`] (row `BL7n`). Where that
 //!    system cannot prove the crossing of a smooth seam (a double root), the edge's
 //!    [`fence`] is read in its place as an analytic face across, and the leave is
-//!    [`Leave::smooth`] (row `BL47`). A support or a face across that is procedural is
-//!    [`TraceError::Procedural`].
+//!    [`Leave::smooth`] (row `BL47`). A procedural face across (an earlier round's net) has no
+//!    crossing here either: its edge is passed over where the rail is proved clear of it over
+//!    the window ([`Leaver::clear`]), and is [`TraceError::Procedural`] where it is not. A
+//!    procedural support is [`TraceError::Procedural`].
 //! 2. **Window.** The bracket, widened back towards the face by its own width and then
 //!    doubled (at most [`WIDEN`] times) until some candidate's `g` has a proved sign at
 //!    both ends that differs: the inside end of the trace's bracket may be only near the
@@ -57,7 +59,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailKnot, RailSpan, RailSweep, Station};
 use scx_surface::patch::Patch;
 
-use crate::chain::curve_of;
+use crate::chain::{accuracy, curve_of};
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
@@ -206,11 +208,41 @@ pub(crate) fn leaves_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
+    let got = leaves_read(body, run, seams, bridged, budget, stop)?;
+    got.unsettled.map_or(Ok(got.read), Err)
+}
+
+/// What [`leaves_read`] reads of a run.
+pub(crate) struct Leaves {
+    /// The leaves with a crossing.
+    pub(crate) read: Vec<Leave>,
+    /// The first cause a rail has no crossing for ([`TraceError::NoCrossing`],
+    /// [`TraceError::Grazing`]).
+    pub(crate) unsettled: Option<TraceError>,
+    /// The run's ends where a rail has none.
+    pub(crate) open: [bool; 2],
+}
+
+/// [`leaves_in`], with the rails' ends no crossing is read at beside the other ends' leaves:
+/// an end at a tangent corner has no crossing, and the run's other ends are where they cross.
+pub(crate) fn leaves_read(
+    body: &Brep,
+    run: &Run,
+    seams: bool,
+    bridged: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Leaves, TraceError> {
+    let mut out = Leaves {
+        read: Vec::new(),
+        unsettled: None,
+        open: [false; 2],
+    };
     if let Some(closed) = run.closed() {
         // a closed-form run made its leaves with its rails (`crate::closed`)
-        return Ok(closed.leaves.clone());
+        out.read.clone_from(&closed.leaves);
+        return Ok(out);
     }
-    let mut out = Vec::new();
     for (j, ends) in run.ends().iter().enumerate() {
         for (end, e) in ends.iter().enumerate() {
             if bridged.get(end).copied().unwrap_or(false) {
@@ -218,7 +250,16 @@ pub(crate) fn leaves_in(
             }
             if let TraceEnd::Boundary { bracket } = e {
                 stop.check()?;
-                out.push(leave(body, run, j, end, *bracket, seams, budget, stop)?);
+                match leave(body, run, j, end, *bracket, seams, budget, stop) {
+                    Ok(l) => out.read.push(l),
+                    Err(cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. })) => {
+                        out.unsettled.get_or_insert(cause);
+                        if let Some(o) = out.open.get_mut(end) {
+                            *o = true;
+                        }
+                    }
+                    Err(cause) => return Err(cause),
+                }
             }
         }
     }
@@ -233,6 +274,17 @@ pub(crate) enum Across<'a> {
     Analytic(&'a Surface),
     /// A NURBS surface: crossed where the rail's point is the surface's ([`patch`]).
     Nurbs(&'a Surface),
+    /// A procedural surface: no crossing with it is certified, only that there is none
+    /// ([`Leaver::clear`]).
+    Procedural,
+}
+
+impl Across<'_> {
+    /// Whether it is an analytic kind, which the closed form's rails are cut with
+    /// ([`crate::closed`]).
+    pub(crate) const fn is_analytic(&self) -> bool {
+        matches!(self, Self::Analytic(_))
+    }
 }
 
 /// A boundary edge of the rail's face and the surface across it.
@@ -403,6 +455,17 @@ fn leave(
         }
     }
 
+    // the first crossing is the one found, or there is none, only where no procedural face's
+    // edge is met before it
+    let [a, b] = [bracket[0].min(bracket[1]), bracket[0].max(bracket[1])];
+    let met = best
+        .as_ref()
+        .map_or_else(|| Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)));
+    for c in &candidates {
+        if matches!(c.across, Across::Procedural) && !lv.clear(c, met, budget)? {
+            return Err(TraceError::Procedural { face: c.onto });
+        }
+    }
     let Some(Best {
         k,
         root,
@@ -460,7 +523,6 @@ pub(crate) fn candidates_of(
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
-    let zone = body.resolution().zone().mm();
     let mut out: Vec<Candidate<'_>> = Vec::new();
     for lp in f.loops() {
         for u in lp.uses() {
@@ -485,19 +547,16 @@ pub(crate) fn candidates_of(
                 .ok_or(TraceError::RegionUnproved { face: onto })?;
             let across = match across.surface() {
                 s @ Surface::Nurbs(_) => Across::Nurbs(s),
-                Surface::Procedural(_) => return Err(TraceError::Procedural { face: onto }),
+                Surface::Procedural(_) => Across::Procedural,
                 s => Across::Analytic(s),
             };
-            let accuracy = edge
-                .accuracy()
-                .map_or(zone, |r| r.acc.length().mm().max(zone));
             out.push(Candidate {
                 edge: id,
                 onto,
                 across,
                 curve,
                 interval,
-                accuracy,
+                accuracy: accuracy(body, edge),
                 ends: [
                     (edge.start().id(), edge.start().point()),
                     (edge.end().id(), edge.end().point()),
@@ -749,6 +808,26 @@ impl Leaver<'_> {
         let g = form.grad(jet.p);
         let d = g.x * dp.x + g.y * dp.y + g.z * dp.z;
         Ok(d.is_finite().then_some((d, r)))
+    }
+
+    /// Whether the rail is proved clear of `c`'s edge over `met`, widened by its own width on
+    /// either side: the box of the rail's foot there, by its sweep, is off the edge's by more
+    /// than the trace's tolerance and the edge's accuracy, so the rail as stored is clear of
+    /// the edge as stored. `false` too where the sweep is not proved.
+    fn clear(&self, c: &Candidate<'_>, met: Ivl, budget: &mut Budget) -> Result<bool, TraceError> {
+        let width = met.hi - met.lo;
+        let over = Ivl::new(met.lo - width, met.hi + width);
+        let Some(sweep) = patch::sweep(self, over, budget)? else {
+            return Ok(false);
+        };
+        let [u, v] = sweep.uv();
+        let Some(rail) = self.foot_over(u, v) else {
+            return Ok(false);
+        };
+        let edge = c.curve.enclose_over(c.interval[0], c.interval[1]);
+        let off = self.run.tolerance() + c.accuracy;
+        let apart = |p: Ivl, q: Ivl| p.lo - q.hi > off || q.lo - p.hi > off;
+        Ok(apart(rail.x, edge.x) || apart(rail.y, edge.y) || apart(rail.z, edge.z))
     }
 
     /// The candidate's crossing in `[a, b]`, where its `g` has proved opposite signs at the

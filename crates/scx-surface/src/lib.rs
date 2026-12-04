@@ -158,7 +158,7 @@ pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin,
+    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin, grown_by,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -183,15 +183,15 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
-    Check, CurveKind, PcurveError, Standing, SurfaceKind, near_form, pcurve_of,
-    pcurve_of_projection, pcurve_standing, standing_of,
+    Check, CurveKind, PcurveError, Standing, SurfaceKind, is_projection, near_form, pcurve_of,
+    pcurve_of_projection, pcurve_standing, pcurve_through, spline_off_plane, standing_of,
 };
 pub use plane::Plane;
 pub use procedural::{
     BlendSurface, Definition, DraftWall, Extrusion, Fold, Generator, InVolume, MAX_DRAFT_PIECES,
-    MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, Motion, NetProof, Offset, OffsetProof, PathMotion,
-    Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Revolution,
-    RevolvedError, RevolvedOffset, Screw, Sweep, offset_revolved, revolution_axis,
+    MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof, Offset, OffsetProof,
+    PathMotion, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw,
+    Revolution, RevolvedError, RevolvedOffset, Screw, Sweep, offset_revolved, revolution_axis,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};

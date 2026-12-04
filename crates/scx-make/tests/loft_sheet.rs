@@ -96,6 +96,7 @@ fn made(sections: &[Vec<PatchSide>], degree: usize, scope: Scope) -> Made<LoftSh
     let m = loft_sheet(
         sections,
         degree,
+        [scx_make::loft::Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -121,6 +122,7 @@ fn refused(sections: &[Vec<PatchSide>], degree: usize) -> LoftRefusal {
     refusal(loft_sheet(
         sections,
         degree,
+        [scx_make::loft::Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     ))
 }
@@ -511,8 +513,8 @@ fn a_line_and_its_tangent_arc_are_two_faces() {
     assert_eq!(traced(&m, 2), [[0, 2], [1, 3]]);
 }
 
-/// The walls through three closed sections are the solid loft's: its area less its ends'. The
-/// pin's sheet takes the sections' chord lengths where its solid takes their heights.
+/// The walls through closed sections are the solid loft's: its area less its ends'. These would
+/// cross their own ends at the chord lengths, so both are made at the planes' heights.
 #[test]
 fn a_closed_sheet_is_the_solid_loft_s_walls() {
     let at = |z: f64| {
@@ -552,7 +554,9 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let body: Vec<_> = body.collect();
         let (mut plain, document) = (PlainCx::new(), Document::default());
         let cx = &mut plain.cx(&document);
-        let sheet = loft_sheet(&sheet, 3, cx).unwrap().body;
+        let sheet = loft_sheet(&sheet, 3, [scx_make::loft::Leave::default(); 2], cx)
+            .unwrap()
+            .body;
         let whole = loft(&body, &Loft::new(), cx).unwrap().body;
         near(area_of(&sheet), area_of(&whole) - 200.0, 1e-9);
         // Four squares step so far sideways that both bodies' walls are read as folded.
@@ -732,7 +736,7 @@ fn opened(sections: &[Section]) -> Made<LoftSheet> {
 
 #[track_caller]
 fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
-    let m = loft_open(sections, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let m = loft_open(sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
     clean(&m.body, scope);
     m
 }
@@ -740,6 +744,7 @@ fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
 fn open_refused(sections: &[Section]) -> LoftRefusal {
     refusal(loft_open(
         sections,
+        &[],
         &mut PlainCx::new().cx(&Document::default()),
     ))
 }

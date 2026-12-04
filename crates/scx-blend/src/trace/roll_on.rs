@@ -22,7 +22,7 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, RailSpan, Side, Support, rail_curve};
+use scx_surface::blend::{Blend, RailSpan, Side, Size, Support, rail_curve};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -75,7 +75,14 @@ pub(crate) fn piece(
         return Ok(None);
     }
     let round = pick(next.blend().supports(), n);
-    match march_piece(body, run, at, swap, round.side(), tol, scale, budget, stop)? {
+    // equal setbacks held at every station (80 "BL54c as built") are held on the piece too: a
+    // run between planes keeps them by its offsets, which the round's wedge does not
+    let size = match next.blend().size() {
+        held @ Size::Setbacks(_) => held,
+        _ => run.blend().size(),
+    };
+    let side = round.side();
+    match march_piece(body, run, size, at, swap, side, tol, scale, budget, stop)? {
         Some(p) if p.whole => Ok(Some(p.run)),
         _ => Ok(None),
     }
@@ -98,6 +105,7 @@ pub(crate) struct Marched {
 fn march_piece(
     body: &Brep,
     run: &Run,
+    size: Size,
     at: Crossing,
     swap: usize,
     side: Side,
@@ -170,7 +178,7 @@ fn march_piece(
     } else {
         [round_s, kept_s]
     };
-    let blend = Blend::new(pair, own.spine().clone(), own.size(), own.section())
+    let blend = Blend::new(pair, own.spine().clone(), size, own.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         body,
@@ -183,6 +191,7 @@ fn march_piece(
         vanish: [None, None],
         zeros: [None, None],
         unrolled: [None, None],
+        swapped: [None, None],
         sampled: run.sampled(),
         // a roll-on piece marches from its seam knot, never choosing ([`super::Kept`])
         kept: None,
@@ -280,7 +289,7 @@ fn march_piece(
             Support::new(p1.shared().clone(), p1.side(), c1),
         ],
         own.spine().clone(),
-        own.size(),
+        size,
         own.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;
@@ -301,6 +310,8 @@ fn march_piece(
             sampled: tracer.sampled,
             // a roll-on piece runs from its seam to the join: nothing past either
             lims: lo_hi(limit),
+            tol,
+            swapped: [None; 2],
         },
         whole: exit.is_none(),
     }))
@@ -347,7 +358,19 @@ pub(crate) fn chained(
         let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
             return Ok(None);
         };
-        let Some(m) = march_piece(body, cur, at, swap, side, tol, scale, budget, stop)? else {
+        let Some(m) = march_piece(
+            body,
+            cur,
+            cur.blend().size(),
+            at,
+            swap,
+            side,
+            tol,
+            scale,
+            budget,
+            stop,
+        )?
+        else {
             return Ok(None);
         };
         if m.whole {

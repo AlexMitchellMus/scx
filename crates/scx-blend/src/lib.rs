@@ -76,6 +76,7 @@
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
 mod angle;
+mod apart;
 mod chain;
 mod cliff;
 mod closed;
@@ -97,6 +98,7 @@ mod leave;
 mod mixed;
 mod on_edge;
 mod overflow;
+mod own_splits;
 mod plan;
 mod planar_fill;
 mod query;
@@ -107,6 +109,7 @@ mod runout;
 mod seam_pieces;
 mod setback;
 mod size;
+mod split_support;
 mod tight;
 mod touch;
 mod trace;

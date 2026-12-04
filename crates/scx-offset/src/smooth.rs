@@ -23,7 +23,7 @@
 //! **Tangent edges on nets** (row `PF81`). The same carry, edge by edge, serves the
 //! face-by-face join where a net meets a face at a tangent edge (a shelled spline prism's
 //! cavity sides): the faces' offsets touch along the moved edge, so their section has no
-//! transverse branch to trace. [`tangent_edges`] gives the join those edges' moved lines and
+//! transverse branch to trace. [`moved_edges`] gives the join those edges' moved lines and
 //! circles, checked on both new surfaces at `SAMPLES` points, and the replacement takes
 //! them as given instead of intersecting.
 //!
@@ -209,15 +209,22 @@ pub(crate) fn carry(
     }))
 }
 
-/// The new curves of `body`'s tangent edges on a net (row `PF81`): each edge between two
-/// faces of `new`, one of them on a surface with no closed form (a net), whose faces' moves
-/// `w(t) = along n(t)` agree at [`SAMPLES`] points to the zone (the faces share a tangent
-/// plane there and are moved alike), and whose curve moved by `w` is a line or circle
-/// ([`moved_curve`]) lying on both new surfaces at those points. The pin extends such an
-/// edge (its tangent sector) rather than intersecting its faces' offsets, which touch along
-/// it. `alongs` is each moved face's distance along its natural normal. Any other edge is
-/// left to the replacement's section.
-pub(crate) fn tangent_edges(
+/// The new curves of `body`'s edges on a net that are their old ones moved along a face's
+/// normal, for the join to take as given. Each is a line or circle ([`moved_curve`]) that lies
+/// on both faces' new surfaces at [`SAMPLES`] points, to the zone. Two kinds are:
+///
+/// - **A tangent edge** (row `PF81`): both faces are moved, one of them on a surface with no
+///   closed form (a net), and their moves `w(t) = along n(t)` agree at those points to the
+///   zone. The pin extends such an edge (its tangent sector) rather than intersecting its
+///   faces' offsets, which touch along it.
+/// - **A square edge** (row `PF773`): one face is on a net and the other's new surface holds
+///   the edge moved along the net face's normal, as a flat through a ball's centre does. The
+///   section of the two is that curve, read without a trace, which a net's pole stops.
+///
+/// `alongs` is each moved face's distance along its natural normal. An end at a pole is not
+/// read for `w` (the normal there is the net's rounding), only for where the curve lies. Any
+/// other edge is left to the replacement's section.
+pub(crate) fn moved_edges(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
     new: &BTreeMap<FaceId, &Surface>,
@@ -240,6 +247,9 @@ pub(crate) fn tangent_edges(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
+        // A loft stores a straight ruling as a net's column: it is read as the line it is.
+        let line = curve.as_line().map(Curve::Line);
+        let curve = line.as_ref().unwrap_or(curve);
         if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
             continue;
         }
@@ -248,11 +258,11 @@ pub(crate) fn tangent_edges(
             continue;
         };
         let (fa, fb) = (ua.face().id(), ub.face().id());
-        let (Some(&sa), Some(&sb), Some(&da), Some(&db)) =
-            (new.get(&fa), new.get(&fb), alongs.get(&fa), alongs.get(&fb))
-        else {
-            continue;
-        };
+        let (oa, ob) = (ua.face().surface(), ub.face().surface());
+        let (sa, sb) = (
+            new.get(&fa).copied().unwrap_or(oa),
+            new.get(&fb).copied().unwrap_or(ob),
+        );
         if fa == fb || (analytic(sa) && analytic(sb)) {
             continue;
         }
@@ -261,35 +271,63 @@ pub(crate) fn tangent_edges(
         else {
             continue;
         };
-        let (oa, ob) = (ua.face().surface(), ub.face().surface());
-        let wa = |t: f64| -> Option<Vec3> {
-            Some(oa.normal(pa.point(t), [Approach::Above; 2])?.as_vec() * da)
-        };
-        let wb = |t: f64| -> Option<Vec3> {
-            Some(ob.normal(pb.point(t), [Approach::Above; 2])?.as_vec() * db)
+        let move_of = |s: &Surface, p: &Curve2, d: f64, t: f64| -> Option<Vec3> {
+            Some(s.normal(p.point(t), [Approach::Above; 2])?.as_vec() * d)
         };
         let ts = samples(*interval);
-        let alike = ts.iter().all(|&t| match (wa(t), wb(t)) {
-            (Some(a), Some(b)) => (a - b).length() <= tol,
-            _ => false,
-        });
-        if !alike {
-            continue;
+        let mut inner = ts.as_slice();
+        let [va, vb] = edge.ends();
+        if at_pole(body, va) {
+            inner = inner.get(1..).unwrap_or_default();
         }
-        let Some(moved) = moved_curve(curve, &ts, &wa, tol) else {
-            continue;
+        if at_pole(body, vb) {
+            inner = inner.split_last().map_or(inner, |(_, rest)| rest);
+        }
+        let (da, db) = (alongs.get(&fa), alongs.get(&fb));
+        let wa = da.map(|&d| move |t: f64| move_of(oa, pa, d, t));
+        let wb = db.map(|&d| move |t: f64| move_of(ob, pb, d, t));
+        let alike = match (&wa, &wb) {
+            (Some(wa), Some(wb)) => inner.iter().all(|&t| match (wa(t), wb(t)) {
+                (Some(a), Some(b)) => (a - b).length() <= tol,
+                _ => false,
+            }),
+            _ => false,
         };
-        let on = |s: &Surface, budget: &mut Budget| {
+        let on = |c: &Curve, s: &Surface, budget: &mut Budget| {
             ts.iter().all(|&t| {
-                s.invert(moved.point(t), None, None, budget, stop)
+                s.invert(c.point(t), None, None, budget, stop)
                     .is_ok_and(|i| i.foot().distance <= tol)
             })
         };
-        if on(sa, budget) && on(sb, budget) {
-            given.insert(edge.id(), moved);
+        let moved = if alike {
+            wa.and_then(|w| moved_curve(curve, inner, &w, tol))
+                .filter(|c| on(c, sa, budget) && on(c, sb, budget))
+        } else {
+            // The other face's surface first: it turns most edges down, and a closed form's
+            // foot is cheap.
+            let a = wa
+                .filter(|_| !analytic(sa))
+                .and_then(|w| moved_curve(curve, inner, &w, tol))
+                .filter(|c| on(c, sb, budget) && on(c, sa, budget));
+            a.or_else(|| {
+                wb.filter(|_| !analytic(sb))
+                    .and_then(|w| moved_curve(curve, inner, &w, tol))
+                    .filter(|c| on(c, sa, budget) && on(c, sb, budget))
+            })
+        };
+        if let Some(c) = moved {
+            given.insert(edge.id(), c);
         }
     }
     given
+}
+
+/// Whether a face of `body` has a pole at `v`.
+fn at_pole(body: &Brep, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|v| {
+        v.edges()
+            .any(|e| matches!(e.geometry().shape, EdgeShape::Collapsed))
+    })
 }
 
 /// [`SAMPLES`] parameters evenly over `ivl`, both ends included.

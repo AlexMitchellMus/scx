@@ -85,16 +85,17 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
-use scx_ssi::general::{self, OnSurface};
+use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+mod nodes;
 mod reach;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
@@ -176,7 +177,7 @@ pub enum ReplaceRefusal {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ReplaceUnsupported {
-    /// A replaced face, its new surface or a neighbour is procedural (a revolution or an
+    /// A replaced face's new surface or a neighbour is procedural (a revolution or an
     /// extrusion): no surface intersection reads its net yet (research 75 §13.27).
     Procedural {
         /// The face.
@@ -415,6 +416,7 @@ fn replace_core(
         no_wide: false,
         feet: Feet::default(),
         sampled: Some(Sampled::default()),
+        noded: Vec::new(),
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -885,6 +887,8 @@ pub(crate) struct Work<'a, 'b> {
     /// replacement's own sections, `PT16b`), what was so taken; `None` refuses it
     /// `Uncertified` as before.
     pub(crate) sampled: Option<Sampled>,
+    /// The sections joined through a crossing node ([`nodes::through`]).
+    pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -1073,7 +1077,7 @@ impl Work<'_, '_> {
         let replaced: Vec<FaceId> = self.new.keys().copied().collect();
         for &g in &replaced {
             let face = body.face(g).ok_or_else(|| absent(g.into()))?;
-            if is_procedural(face.surface()) || self.new.get(&g).is_some_and(is_procedural) {
+            if self.new.get(&g).is_some_and(is_procedural) {
                 return Err(ReplaceUnsupported::Procedural { face: g }.into());
             }
             for u in face.uses() {
@@ -1091,11 +1095,12 @@ impl Work<'_, '_> {
                 }
             }
             if a == b && !self.carries_face(a) {
-                // A NURBS face's seam has no iso-line rule here.
-                if !is_analytic(self.surface_of(a)?) {
-                    return Err(ReplaceUnsupported::Seam { face: a }.into());
-                }
                 seams.insert(e);
+                if !is_analytic(self.surface_of(a)?) {
+                    // Refused here, before any section is made, where the net has none.
+                    self.net_seam(a, e)?;
+                    continue;
+                }
                 if self.surface_of(a)?.domain().u.period().is_none() {
                     return Err(ReplaceRefusal::SeamOpens { face: a }.into());
                 }
@@ -1200,7 +1205,11 @@ impl Work<'_, '_> {
             let [a, b] = self.fins(e)?;
             let pair = [a.min(b), a.max(b)];
             let c = if seams.contains(&e) {
-                NewCurve::Seam(self.seam(a, e)?)
+                NewCurve::Seam(if is_analytic(self.surface_of(a)?) {
+                    self.seam(a, e)?
+                } else {
+                    self.net_seam(a, e)?
+                })
             } else if let Some(c) = traced.get(&pair) {
                 // The same two surfaces over the same box: one section, so the pair's edges
                 // lie on one curve and may be joined.
@@ -1229,7 +1238,10 @@ impl Work<'_, '_> {
                 }
                 Placing::Lone(g) => self.lone_point(v, *g)?,
                 Placing::Leaves(g) => self.leaving_point(v, *g, &curves)?,
-                Placing::Hit => match self.vertex(v, &changed, &curves, &boxed(&corners)?) {
+                Placing::Hit => match self.net_corner(v, &curves)?.map_or_else(
+                    || self.vertex(v, &changed, &curves, &boxed(&corners)?),
+                    |p| Ok((p, Vec::new())),
+                ) {
                     Ok((p, apex)) => {
                         at_apex.extend(apex);
                         p
@@ -1316,55 +1328,58 @@ impl Work<'_, '_> {
         Ok(one.filter(|g| self.new.contains_key(g)))
     }
 
-    /// The face whose pole `v` is, when `v` ends a collapsed edge of a replaced sphere or
-    /// cone face `g` (a pole on the face's boundary, as where a half ball's flat runs through
+    /// The face whose pole `v` is, when `v` ends a collapsed edge of a replaced sphere, cone or
+    /// NURBS face `g` (a pole on the face's boundary, as where a half ball's flat runs through
     /// both poles), and the new surface's pole lies on every other face's surface round `v`
     /// (within the resolution's approximation): the vertex is then placed there, as a lone
-    /// pole is (research 80 `OF11`). `None` otherwise, and the vertex is placed by a hit.
+    /// pole is (research 80 `OF11`). Where several faces have their pole at `v` (the halves of a
+    /// dome), `g` is the first and the others' new poles are at its own. `None` otherwise, and
+    /// the vertex is placed by a hit.
     fn pole_on_faces(
         &mut self,
         v: VertexId,
         touched: &BTreeSet<EdgeId>,
     ) -> Result<Option<FaceId>, LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let mut pole: Option<FaceId> = None;
-        let mut round: BTreeSet<FaceId> = BTreeSet::new();
+        let at = vx.point();
         let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        let mut poles: BTreeSet<FaceId> = BTreeSet::new();
+        let mut round: BTreeSet<FaceId> = BTreeSet::new();
         for e in edges {
             let faces = self.around(e)?;
-            let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
-            if touched.contains(&e) && matches!(edge.geometry().shape, EdgeShape::Collapsed) {
-                match faces.as_slice() {
-                    [g, ..] if faces.iter().all(|f| f == g) && pole.is_none_or(|p| p == *g) => {
-                        pole = Some(*g);
-                    }
-                    _ => return Ok(None),
-                }
+            if touched.contains(&e) && is_collapsed(self.body, e)? {
+                poles.extend(&faces);
             }
             round.extend(faces);
         }
-        let Some(g) = pole.filter(|g| self.new.contains_key(g)) else {
+        for &f in &poles {
+            let old = self.body.face(f).map(scx_brep::Face::surface);
+            let has_pole = match (old, self.new.get(&f)) {
+                (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
+                | (Some(Surface::Cone(_)), Some(Surface::Cone(_))) => true,
+                (Some(old), Some(new)) => net_pole(old, new, at, self.tol).is_some(),
+                _ => false,
+            };
+            if !has_pole {
+                return Ok(None);
+            }
+        }
+        let Some(&g) = poles.first() else {
             return Ok(None);
         };
-        let kinds = (
-            self.body.face(g).map(scx_brep::Face::surface),
-            self.new.get(&g),
-        );
-        if !matches!(
-            kinds,
-            (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
-                | (Some(Surface::Cone(_)), Some(Surface::Cone(_)))
-        ) {
-            return Ok(None);
-        }
         let p = self.lone_point(v, g)?;
         let within = self.res.approx().mm();
         for f in round {
             if f == g {
                 continue;
             }
-            let s = self.surface_of(f)?.clone();
-            if self.foot(&s, p)?.1 > within {
+            let off = if poles.contains(&f) {
+                self.lone_point(v, f)?.distance(p)
+            } else {
+                let s = self.surface_of(f)?.clone();
+                self.foot(&s, p)?.1
+            };
+            if off > within {
                 return Ok(None);
             }
         }
@@ -1482,6 +1497,9 @@ impl Work<'_, '_> {
                 if uv.y < 0.5 { south.point } else { north.point }
             }
             (Surface::Cone(_), Surface::Cone(c)) => c.pole().point,
+            (Surface::Nurbs(_), Surface::Nurbs(_)) => {
+                net_pole(&old, &new, old_p, self.tol).ok_or(ReplaceUnsupported::Seam { face: g })?
+            }
             (Surface::Torus(_), Surface::Torus(t)) if t.pole().is_none() => {
                 new.point(self.seam_start(g, old_p)?)
             }
@@ -1664,11 +1682,15 @@ impl Work<'_, '_> {
         // (research 80 OF3n), held to the same bar.
         match analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res) {
             Closed::Solved(Intersection::Coincident(_)) => Ok(NewCurve::Coincident),
-            Closed::Solved(Intersection::Pieces { curves, points }) => {
+            // A near pair's curve is no section to the zone: its edge would have to record how
+            // far it stands off, and the new edges here record only what is traced.
+            Closed::Solved(Intersection::Pieces { curves, points })
+                if curves.iter().all(|c| c.near == Length::ZERO) =>
+            {
                 let only_points = curves.is_empty() && !points.is_empty();
                 Ok(NewCurve::Pieces(curves, only_points))
             }
-            Closed::Solved(_) => Ok(NewCurve::Pieces(Vec::new(), false)),
+            Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
             _ => self.traced(e, (&sa, &ea), (&sb, &eb)),
         }
     }
@@ -1722,7 +1744,13 @@ impl Work<'_, '_> {
         for b in t.branches {
             let contact = b.contact();
             let c = &b.certificate;
-            let loose = c.curve.to_surfaces() > within
+            // Beside a crossing node the surfaces nearly touch, and the bound of the curve is
+            // its distance to the node, far more than it is off either surface. What an edge
+            // needs is proved by each side's residual.
+            let noded = matches!(b.ends, Ends::Open { start, end } if [start, end].iter().any(
+                |e| matches!(e, End::Node(n) if t.nodes.get(*n).is_some_and(|n| n.kind == NodeKind::Crossing)),
+            ));
+            let loose = (c.curve.to_surfaces() > within && !noded)
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
@@ -1746,11 +1774,13 @@ impl Work<'_, '_> {
                 {
                     let fit = Arc::new(fit);
                     sampled.curves.push((Arc::clone(&fit), dev));
-                    pieces.push(IntersectionCurve {
+                    let piece = IntersectionCurve {
                         span: fit.domain(),
                         curve: Curve::Nurbs(fit),
                         contact,
-                    });
+                        near: Length::ZERO,
+                    };
+                    pieces.push((piece, b.ends));
                     continue;
                 }
                 let at = b
@@ -1759,12 +1789,16 @@ impl Work<'_, '_> {
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
                 return Err(SsiError::Uncertified { at });
             }
-            pieces.push(IntersectionCurve {
+            let piece = IntersectionCurve {
                 curve: Curve::Nurbs(b.curve),
                 span,
                 contact,
-            });
+                near: Length::ZERO,
+            };
+            pieces.push((piece, b.ends));
         }
+        let (pieces, joined) = nodes::through(pieces, &t.nodes);
+        self.noded.extend(joined);
         let touches = t.touches.iter().map(|x| x.point).collect();
         Ok(Trace::Pieces { pieces, touches })
     }
@@ -1875,6 +1909,91 @@ impl Work<'_, '_> {
         }
     }
 
+    /// The new seam `e` of a face on a net `f`: the net's line at the start of `u`, where the
+    /// net repeats (its end lines proved one curve, `NurbsSurface::with_period`). A net that
+    /// does not repeat, one that repeats in `v` too (its face has a second seam), and an old
+    /// seam that does not run along `v` have no rule.
+    fn net_seam(&mut self, f: FaceId, e: EdgeId) -> Result<Curve, LocalError> {
+        let refused = || LocalError::from(ReplaceUnsupported::Seam { face: f });
+        let Surface::Nurbs(n) = self.surface_of(f)? else {
+            return Err(refused());
+        };
+        let repeats = |axis| n.param_domain(axis).period().is_some();
+        if !repeats(ParamAxis::U) || repeats(ParamAxis::V) {
+            return Err(refused());
+        }
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let along_v = face.uses().filter(|u| u.record().edge == e).all(|u| {
+            let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                return false;
+            };
+            let [a, m, b] =
+                [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+            let slack = 1.0e-6 * (b.y - a.y).abs();
+            (a.x - m.x).abs() <= slack && (b.x - m.x).abs() <= slack
+        });
+        if !along_v {
+            return Err(refused());
+        }
+        let line = n
+            .iso(ParamAxis::U, n.domain().min().x)
+            .map_err(|_| refused())?;
+        Ok(Curve::Nurbs(Arc::new(line)))
+    }
+
+    /// Where the new seam of a face on a net ends on a given curve that bounds the same face
+    /// ([`Work::given`]): the end of the seam's line, which is a corner of the net. A crossing
+    /// of the line with the neighbour's surface can miss it, since the line stops there.
+    /// `None` where `v` is no such corner, or the end is off a face round `v`.
+    fn net_corner(
+        &mut self,
+        v: VertexId,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+    ) -> Result<Option<Point3>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let (mut seam, mut given) = (None, Vec::new());
+        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        for e in vx.edges() {
+            let around = self.around(e.id())?;
+            match curves.get(&e.id()) {
+                Some(NewCurve::Seam(Curve::Nurbs(c))) => {
+                    seam = around.first().map(|&f| (Arc::clone(c), f));
+                }
+                Some(NewCurve::Given(c)) => given.push((c.clone(), around.clone())),
+                _ => {}
+            }
+            faces.extend(around);
+        }
+        let Some((line, f)) = seam else {
+            return Ok(None);
+        };
+        given.retain(|(_, around)| around.contains(&f));
+        if given.is_empty() {
+            return Ok(None);
+        }
+        let line = Curve::Nurbs(line);
+        let ParamDomain::Bounded(d) = line.domain() else {
+            return Ok(None);
+        };
+        'ends: for t in [d.min(), d.max()] {
+            let p = line.point(t);
+            for (c, _) in &given {
+                let inv = self.feet.invert(c, p, None, self.budget, self.stop)?;
+                if inv.foot().distance > self.tol {
+                    continue 'ends;
+                }
+            }
+            for &g in &faces {
+                let s = self.surface_of(g)?.clone();
+                if self.foot(&s, p)?.1 > self.tol {
+                    continue 'ends;
+                }
+            }
+            return Ok(Some(p));
+        }
+        Ok(None)
+    }
+
     /// Whether old edge `e` runs along `v` on face `f`'s old surface (its `u` the same at its
     /// start and middle, within a millionth of the period): a meridian of a torus.
     fn runs_along_v(&mut self, e: EdgeId, f: FaceId) -> Result<bool, LocalError> {
@@ -1930,6 +2049,7 @@ impl Work<'_, '_> {
                 Some(NewCurve::Pieces(ps, _)) => {
                     if let Some(c) = nearest_piece(ps, old, &mut self.feet, self.budget, self.stop)
                     {
+                        let c = self.along(e, v, ps).unwrap_or(c);
                         cands.push((3, c, fins));
                     }
                 }
@@ -1950,7 +2070,9 @@ impl Work<'_, '_> {
             let inv = self.feet.invert(c, old, None, self.budget, self.stop)?;
             return Ok((c.point(inv.foot().at), Vec::new()));
         }
-        cands.sort_by_key(|c| c.0);
+        // Of the sections, one through a crossing node first: the surfaces nearly touch there,
+        // and any other section of one of them meets the other at next to no angle.
+        cands.sort_by_key(|(rank, c, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // Two hits as far from the old point as each other (a line cutting a circle either
@@ -2035,6 +2157,47 @@ impl Work<'_, '_> {
             }
         }
         Ok((p, apex))
+    }
+
+    /// Of two or more sections `ps` joined through a crossing node, which pass about as near the
+    /// old vertex `v`, the one that runs along the old edge `e` there.
+    fn along(
+        &mut self,
+        e: scx_brep::Edge<'_>,
+        v: VertexId,
+        ps: &[IntersectionCurve],
+    ) -> Option<Curve> {
+        let noded: Vec<&Curve> = ps
+            .iter()
+            .map(|p| &p.curve)
+            .filter(|c| self.noded.iter().any(|n| nodes::is(c, n)))
+            .collect();
+        if noded.len() < 2 {
+            return None;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let t = if e.start().id() == v {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let (p, way) = (curve.point(t), curve.jet::<1>(t, Approach::Above).d[0]);
+        noded
+            .into_iter()
+            .filter_map(|c| {
+                let at = self
+                    .feet
+                    .invert(c, p, None, self.budget, self.stop)
+                    .ok()?
+                    .foot()
+                    .at;
+                let d = c.jet::<1>(at, Approach::Above).d[0];
+                Some((d.dot(way).abs() / d.length(), c))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, c)| c.clone())
     }
 
     /// Where a tie between hits is broken toward: the mean of the old corners of the curved
@@ -2394,6 +2557,27 @@ fn arc_mid(
         t1 -= per;
     }
     Ok(c.point(0.5 * (t0 + t1)))
+}
+
+/// The pole of net `new` on the side that is the pole at `p` (within `tol`) of net `old`:
+/// `None` where either side is no point, or where two sides of `old` are at `p`.
+fn net_pole(old: &Surface, new: &Surface, p: Point3, tol: f64) -> Option<Point3> {
+    let at = |s: &Surface, side: Boundary| {
+        let Surface::Nurbs(n) = s else { return None };
+        let d = n.domain();
+        s.collapsed_side(side).then(|| {
+            s.point(match side {
+                Boundary::UMin | Boundary::VMin => d.min(),
+                Boundary::UMax => Point2::new(d.x_max(), d.y_min()),
+                Boundary::VMax => Point2::new(d.x_min(), d.y_max()),
+            })
+        })
+    };
+    let mut sides = Boundary::ALL
+        .into_iter()
+        .filter(|&side| at(old, side).is_some_and(|q| q.distance(p) <= tol));
+    let side = sides.next()?;
+    sides.next().is_none().then(|| at(new, side))?
 }
 
 pub(crate) fn absent(entity: scx_brep::Entity) -> LocalError {

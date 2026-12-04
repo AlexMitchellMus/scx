@@ -119,6 +119,12 @@
 //!   bound to the intersection, the branch is cut at the pole ([`NodeKind::Pole`]), each side
 //!   keeping its own `u` at the pole's `v`. A seam crossing with so large a step and no pole
 //!   near is refused.
+//! - **Net pole.** A side of the net that is one point `P` on the field side is a row of zeros
+//!   of `g` in uv and no curve in space. Where a curve runs to `P` in some piece, every piece
+//!   at that side is traced by `g` over the distance from the side ([`off_pole`]): the curve
+//!   is the quotient's zero set and ends on the rim at the pole. Where none does, `P` is a
+//!   touch, and `g` is read as it is so that the touch is not lost. The quotient is at least `|g|`, the side's uv
+//!   length being 1, so what it proves within a margin `g` is too.
 //!
 //! Every other square within the coincidence that is not a graph (the surfaces run tangent
 //! within it, or touch to a higher order) is [`SsiError::Unresolved`].
@@ -143,7 +149,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
 use super::flat::FlatEdges;
@@ -152,16 +158,20 @@ use super::lens::{Around, Lenses, seam_loops, seams, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
-    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
+    Touch, Traced,
 };
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
     StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
-    range, rim, root, strict_sign,
+    off_pole, range, rim, root, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
+
+/// The Newton steps that put a clip point on the intersection ([`Out::on_rim`]).
+const RIM_STEPS: usize = 6;
 
 /// The steps of the bisection that places a clip point on a chord.
 const CLIP_STEPS: usize = 40;
@@ -221,14 +231,8 @@ pub(super) struct Bounds {
 /// tightly as one along them (74 §85.3).
 pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> Option<Bounds> {
     let delta = net.delta;
-    let pre = up(tol + delta);
-    let wide = grow(bbox, 4.0 * pre)?;
-    let shift = form.shift(form.reach(&wide));
-    if shift > pre {
-        return None;
-    }
-    let d = up(pre + shift);
-    let hull = form.local_hull(net, up(4.0 * pre + delta));
+    let (wide, shift, d) = reached(form, bbox, delta, tol)?;
+    let hull = form.local_hull(net, up(4.0 * up(tol + delta) + delta));
     let (l, m) = form.gradient(&wide, hull)?;
     let margin = (Ivl::from(tol) - Ivl::from(shift) - Ivl::from(delta)).lo;
     Some(Bounds {
@@ -240,6 +244,23 @@ pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> O
         },
         exact: up(l * up(shift + delta)),
     })
+}
+
+/// The box the apart proof of the points in `bbox` takes the gradient over, the form's shift
+/// there, and the distance `tol + shift + delta` it proves; `None` when the shift is past the
+/// proof's room.
+fn reached(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<(Extent3d, f64, f64)> {
+    let pre = up(tol + delta);
+    let wide = grow(bbox, 4.0 * pre)?;
+    let shift = form.shift(form.reach(&wide));
+    (shift <= pre).then(|| (wide, shift, up(pre + shift)))
+}
+
+/// [`Bounds::drop`] of a part of a piece, by the part's box alone.
+fn drop_bound(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<f64> {
+    let (wide, _, d) = reached(form, bbox, delta, tol)?;
+    let (l, _) = form.gradient(&wide, None)?;
+    Some(up(l * d))
 }
 
 /// Whether the piece of `s` over `uv` (box `bbox`) is proved more than `tol` from the zero
@@ -451,12 +472,19 @@ fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
 
 impl FieldRules<'_> {
     /// The screen's drop of a square with box `bbox` and field `g` (weights `wk`): every
-    /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin.
+    /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin, over
+    /// the whole piece or, where that is not enough, over the square. A piece long beside the
+    /// form (a quarter of a thin ring, 800 long, against a hole 0.06 across) has gradients
+    /// thousands of times the ones near the form, and by the piece's margin alone nothing
+    /// there could be told from a zero.
     /// Nothing in such a square needs the surface's partials: no zero, touch or critical
     /// point is reported from it.
     fn drops(&self, bbox: &Extent3d, g: &Bounded, wk: &Bounded) -> bool {
         self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
             || signed_past(g, wk, self.b.drop)
+            || (strict_sign(g).is_some()
+                && drop_bound(self.form, bbox, self.net.delta, self.tol)
+                    .is_some_and(|c| c < self.b.drop && signed_past(g, wk, c)))
     }
 
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
@@ -1107,6 +1135,11 @@ impl Out<'_> {
     /// within the ends' bound plus the sag, as the chord was. Its bound as the ends' plus the
     /// sag counted the sag twice once its span added the sag again (as the seam cut's did),
     /// which passed the bar by a rounding once the arcs were spaced to it (`QK3a`).
+    ///
+    /// It is then moved onto the intersection where Newton settles within the sag of the
+    /// chord (`PF770`). Left on the chord it is off the curve by up to the sag, and where the
+    /// cut falls just past a vertex that error over the short span turns the curve's slope
+    /// there: a blend along the edge read the bent span as a fold.
     fn clip(
         &self,
         a: &Placed,
@@ -1131,15 +1164,89 @@ impl Out<'_> {
         }
         let d = b.p - a.p;
         let dd = d.dot(d);
-        let t = if dd > 0.0 {
-            ((best.p - a.p).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
+        let off = |p: Point3| {
+            let t = if dd > 0.0 {
+                ((p - a.p).dot(d) / dd).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (p - (a.p + d * t)).length()
         };
-        let off = (best.p - (a.p + d * t)).length();
+        if let Some(on) = self.on_rim(&best)
+            && off(on.p) <= sag
+        {
+            best = on;
+        }
         let reach = a.p.max_dimension().max(b.p.max_dimension());
-        best.err = up(a.err.max(b.err) + up(off + gamma(16) * reach)).min(err);
+        best.err = up(a.err.max(b.err) + up(off(best.p) + gamma(16) * reach)).min(err);
         Ok(best)
+    }
+
+    /// The point of the intersection by `from`, a point of the net side, on the side of the
+    /// field side's extent that its foot is nearest: Newton on `S_net(uv) = S_field(q)`, that
+    /// side's coordinate of `q` kept. `None` where Newton does not settle to rounding inside
+    /// both extents.
+    ///
+    /// The side is read from `from`'s own foot: an outside point's foot on a closed surface
+    /// may be clamped to the far side of the extent.
+    fn on_rim(&self, from: &Placed) -> Option<Placed> {
+        let e = self.fe;
+        let (fixed, at) = [
+            (0, e.x_min(), from.q.x),
+            (0, e.x_max(), from.q.x),
+            (1, e.y_min(), from.q.y),
+            (1, e.y_max(), from.q.y),
+        ]
+        .into_iter()
+        .min_by(|l, r| (l.1 - l.2).abs().total_cmp(&(r.1 - r.2).abs()))
+        .map(|(fixed, at, _)| (fixed, at))?;
+        let mut uv = from.uv;
+        let mut q = from.q;
+        if fixed == 0 {
+            q.x = at;
+        } else {
+            q.y = at;
+        }
+        for _ in 0..RIM_STEPS {
+            let (n, f) = (
+                self.ns.jet::<1>(uv, [Approach::Above; 2]),
+                self.fs.jet::<1>(q, [Approach::Above; 2]),
+            );
+            let (p, r) = (self.ns.point(uv), self.fs.point(q));
+            let gap = r - p;
+            if gap.length() <= SLIVER * f64::EPSILON * p.max_dimension().max(1.0) {
+                return (self.ne.contains_point(uv, 0.0) && e.contains_point(q, 0.0)).then_some(
+                    Placed {
+                        uv,
+                        p,
+                        q,
+                        residual: gap.length(),
+                        ..*from
+                    },
+                );
+            }
+            let (su, sv) = (n.get(1, 0)?, n.get(0, 1)?);
+            let w = if fixed == 0 {
+                f.get(0, 1)?
+            } else {
+                f.get(1, 0)?
+            };
+            // su du + sv dv - w dq = gap, by Cramer's rule.
+            let det = su.dot(sv.cross(-w));
+            let du = gap.dot(sv.cross(-w)) / det;
+            let dv = su.dot(gap.cross(-w)) / det;
+            let dq = su.dot(sv.cross(gap)) / det;
+            if !(du.is_finite() && dv.is_finite() && dq.is_finite()) {
+                return None;
+            }
+            uv = Point2::new(uv.x + du, uv.y + dv);
+            if fixed == 0 {
+                q.y += dq;
+            } else {
+                q.x += dq;
+            }
+        }
+        None
     }
 }
 
@@ -2481,7 +2588,36 @@ pub(crate) fn trace(
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
+    // The net's sides that are one point, in the order of a cell's edges (module docs,
+    // "Net pole").
+    let poles = [
+        Boundary::UMin,
+        Boundary::UMax,
+        Boundary::VMin,
+        Boundary::VMax,
+    ]
+    .map(|side| ns.collapsed_side(side));
+    let ns_box = match ns {
+        Surface::Nurbs(n) => n.domain(),
+        _ => *ne,
+    };
     let uvs: Vec<Extent2d> = pieces.iter().map(|(uv, _)| *uv).collect();
+    let at_poles = |uv: &Extent2d| {
+        let on = rim(uv, &ns_box);
+        (0..4).filter(move |&k| poles.get(k) == Some(&true) && on.get(k) == Some(&true))
+    };
+    // Whether a curve runs to the pole at side `k` over some piece: the pole is then on a
+    // traced curve, and the pieces beside that curve need not report it.
+    let mut met = [None; 4];
+    let mut run_to = |k: usize| {
+        let find = || {
+            uvs.iter()
+                .filter(|uv| at_poles(uv).any(|on| on == k))
+                .filter_map(|uv| off_pole(&form.field(&Net::of(ns, uv)?)?, k))
+                .any(|(_, runs)| runs)
+        };
+        met.get_mut(k).is_some_and(|m| *m.get_or_insert_with(find))
+    };
     let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
@@ -2491,6 +2627,12 @@ pub(crate) fn trace(
             None => form.field(&net).ok_or_else(refuse)?,
         };
         let g = flat.settle(id, g);
+        let g = at_poles(&uv)
+            .find_map(|k| {
+                let (h, runs) = off_pole(&g, k)?;
+                (runs || run_to(k)).then_some(h)
+            })
+            .unwrap_or(g);
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
         let piece = FieldRules {
@@ -2717,14 +2859,8 @@ pub(crate) fn trace(
     traced.coincident = overlaps
         .into_iter()
         .map(|o| {
-            if nside == 0 {
-                o
-            } else {
-                Overlap {
-                    on_a: o.on_b,
-                    on_b: o.on_a,
-                }
-            }
+            let o = SharedRegion::Polygon(o);
+            if nside == 0 { o } else { o.turned() }
         })
         .collect();
     Ok(Some(traced))

@@ -38,7 +38,7 @@ use crate::SsiError;
 use crate::analytic::{self, Intersection, Overlap};
 use crate::general::implicit::Implicit;
 use crate::general::net::Net;
-use crate::general::{NodeKind, OnSurface, Traced, intersect};
+use crate::general::{NodeKind, OnSurface, SharedRegion, Traced, intersect};
 
 /// The accuracy the traces run at: coarse, so a debug run stays quick.
 const ACC: f64 = 1e-6;
@@ -731,13 +731,13 @@ fn a_coincident_patch_is_told_from_a_coplanar_neighbour() {
             "{name}: {t:?}"
         );
         assert_eq!(t.coincident.len(), want.len(), "{name}: {t:?}");
-        for (got, want) in t.coincident.iter().zip(&want) {
+        for (got, want) in t.coincident.iter().map(polygon).zip(&want) {
             assert_eq!(corners(&got.on_a), corners(&want.on_a), "{name}");
             assert_eq!(corners(&got.on_b), corners(&want.on_b), "{name}");
         }
         if area {
             assert_eq!(
-                corners(&t.coincident[0].on_a),
+                corners(&polygon(&t.coincident[0]).on_a),
                 corners(&[
                     Point2::new(0.0, 0.0),
                     Point2::new(1.0, 0.0),
@@ -747,6 +747,14 @@ fn a_coincident_patch_is_told_from_a_coplanar_neighbour() {
                 "{name}"
             );
         }
+    }
+}
+
+/// The polygon of a region a plane and a NURBS share.
+fn polygon(r: &SharedRegion) -> &Overlap {
+    match r {
+        SharedRegion::Polygon(o) => o,
+        SharedRegion::InBothFaces(_) => panic!("{r:?}"),
     }
 }
 
@@ -797,7 +805,11 @@ fn a_strip_of_the_patch_in_the_plane_is_the_region() {
             let plane = (Surface::Plane(Plane::new(f)), rect(-9.0, -9.0, 9.0, 9.0));
             let t = trace(&[plane, part_in_plane(&f, rise)], &mut Budget::unlimited())
                 .unwrap_or_else(|e| panic!("{rise:?}: {e:?}"));
-            let got: Vec<_> = t.coincident.iter().map(|o| corners(&o.on_b)).collect();
+            let got: Vec<_> = t
+                .coincident
+                .iter()
+                .map(|o| corners(&polygon(o).on_b))
+                .collect();
             let piece = |u: f64| {
                 let at = [(u, 1.0), (u + 1.0, 1.0), (u + 1.0, 2.0), (u, 2.0)];
                 corners(&at.map(|(u, v)| Point2::new(u, v)))
@@ -835,7 +847,12 @@ fn parts(patch: &(Surface, Extent2d)) -> Option<Vec<[Vec<Point2>; 2]>> {
     let run = |pair: [(Surface, Extent2d); 2]| match trace(&pair, &mut Budget::unlimited()) {
         Ok(t) => {
             assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
-            Some(t.coincident)
+            Some(
+                t.coincident
+                    .iter()
+                    .map(|o| polygon(o).clone())
+                    .collect::<Vec<_>>(),
+            )
         }
         Err(SsiError::Unresolved { .. }) => None,
         Err(e) => panic!("{e:?}"),
@@ -1690,6 +1707,189 @@ fn a_shallow_loop_cut_by_the_seams_is_one_touch() {
                 at.distance(want) <= res.zone().mm(),
                 "case {k}: {at:?} against {want:?}"
             );
+        }
+    }
+}
+
+// --- cuts at the field side's rim --------------------------------------------------------
+
+/// A round of radius 30 on a 100 block's edge, from its crest (`y` 30, `z` 100) down to the
+/// side `y` 0, over `x` in `along`, and the radius 25 hole down through it with its axis at
+/// `x` 50, `y`.
+fn round_and_hole(y: f64, along: [f64; 2]) -> [(Surface, Extent2d); 2] {
+    let round = Cylinder::new(
+        frame([0.0, 30.0, 70.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        mm(30.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let hole = Cylinder::new(
+        frame([50.0, y, -5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        mm(25.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let [x0, x1] = along;
+    [
+        (
+            Surface::Cylinder(round),
+            rect(30.0 * FRAC_PI_2, x0, 60.0 * FRAC_PI_2, x1),
+        ),
+        (Surface::Cylinder(hole), rect(0.0, 0.0, TAU * 25.0, 110.0)),
+    ]
+}
+
+/// The one branch of [`round_and_hole`] runs between the crest's points `half` either side of
+/// `x` 50. Its ends lie on both surfaces and on the crest, and at every knot its tangent is
+/// the surfaces' own: no span is bent by an end off the curve.
+fn cut_on_the_crest(y: f64, half: f64, along: [f64; 2]) {
+    let pair = round_and_hole(y, along);
+    let t = trace(&pair, &mut Budget::unlimited()).unwrap();
+    assert_eq!(t.branches.len(), 1, "y {y}");
+    let b = &t.branches[0];
+    let d = b.curve.domain();
+    let mut ends = [d.min(), d.max()].map(|s| p3(b.curve.point(s, Approach::Above).unwrap()));
+    ends.sort_by(|p, q| p.x.total_cmp(&q.x));
+    for (p, x) in ends.into_iter().zip([50.0 - half, 50.0 + half]) {
+        assert!(dist(p, p3([x, 30.0, 100.0])) < 1e-10, "y {y}: {p:?}");
+        assert!((p.z - 100.0).abs() < 1e-13, "y {y}: {p:?}");
+        let off = fmath::hypot(p.x - 50.0, p.y - y) - 25.0;
+        assert!(off.abs() < 1e-13, "y {y}: {off:e}");
+    }
+    for &s in b.curve.knots() {
+        let [p, c] = b.curve.derivs::<2>(s, Approach::Above).unwrap();
+        let (p, [cx, cy, cz]) = (p3(p), c);
+        let on_round = Vec3::new(0.0, p.y - 30.0, p.z - 70.0);
+        let on_hole = Vec3::new(p.x - 50.0, p.y - y, 0.0);
+        let way = on_round.cross(on_hole);
+        let c = Vec3::new(cx, cy, cz);
+        let turn = c.cross(way).length() / (c.length() * way.length());
+        assert!(turn < 1e-6, "y {y} at {s}: {turn:e}");
+    }
+}
+
+/// A branch cut at the field side's rim ends on the intersection, not on the chord that
+/// crosses the rim (#24797). At `y` 45 the cut falls just past a vertex, and an end off the
+/// round turns the tangent there.
+#[test]
+fn a_cut_at_the_rim_ends_on_both_surfaces() {
+    cut_on_the_crest(45.0, 20.0, [0.0, 100.0]);
+    cut_on_the_crest(40.0, 525_f64.sqrt(), [0.0, 100.0]);
+}
+
+/// The branch meets the rim at 1.6 degrees.
+#[test]
+fn a_cut_at_a_shallow_angle_to_the_rim_ends_on_both_surfaces() {
+    cut_on_the_crest(54.99, 0.4999_f64.sqrt(), [0.0, 100.0]);
+}
+
+/// The branch leaves the field side's extent at its corners.
+#[test]
+fn a_cut_at_the_rims_corners_ends_on_both_surfaces() {
+    cut_on_the_crest(45.0, 20.0, [30.0, 70.0]);
+    cut_on_the_crest(45.0, 20.0, [30.0, 100.0]);
+}
+
+// --- a net's pole --------------------------------------------------------------------------
+
+/// The circle a plane through the north pole of a NURBS sphere of radius 3 cuts, traced: the
+/// plane's normal leans `lean` out of the equator's plane, toward `turn` radians from the seam.
+/// On part of the net's pole side the curve runs to the pole and on the rest it does not.
+fn through_the_pole(turn: f64, lean: f64) -> Case {
+    let (sn, cs) = fmath::sin_cos(turn);
+    let (up, flat) = fmath::sin_cos(lean);
+    let n = Vec3::new(flat * cs, flat * sn, up);
+    let pole = Point3::new(0.0, 0.0, 3.0);
+    let sphere = Surface::Sphere(
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let side = Vec3::new(-sn, cs, 0.0);
+    let plane = Surface::Plane(Plane::new(Frame::new(pole, n, side).unwrap()));
+    let (c, across) = (Point3::ORIGIN + n * (3.0 * up), n.cross(side));
+    let r = 3.0 * flat;
+    Case {
+        name: "a plane through the pole",
+        pair: [
+            nurbs(&sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            (plane, rect(-7.0, -7.0, 7.0, 7.0)),
+        ],
+        surfs: [
+            Surf::Sphere {
+                centre: [0.0; 3],
+                radius: 3.0,
+            },
+            Surf::Plane {
+                point: [pole.x, pole.y, pole.z],
+                normal: [n.x, n.y, n.z],
+            },
+        ],
+        samples: (0..400)
+            .map(|i| {
+                let (s, k) = fmath::sin_cos(TAU * f64::from(i) / 400.0);
+                c + side * (r * k) + across * (r * s)
+            })
+            .collect(),
+    }
+}
+
+/// A plane through a net's pole: the whole circle is traced, and it passes through the pole.
+#[test]
+fn a_curve_through_a_nets_pole_is_traced_to_it() {
+    for turn in [0.3, 1.0, 2.5, 4.0] {
+        for lean in [0.0, 0.2, -0.7, 1.2] {
+            let case = through_the_pole(turn, lean);
+            let t = trace(&case.pair, &mut Budget::unlimited())
+                .unwrap_or_else(|e| panic!("{turn} {lean}: {e:?}"));
+            holds(&case, &t);
+        }
+    }
+}
+
+/// A hole 0.12 across against a quarter of a thin ring 1000 across (solidcore's #25120). The
+/// ring's piece is 800 long, so the field's gradient bound over it is thousands of times the
+/// bound beside the hole, and a square 0.01 from the hole could not be told from a zero of the
+/// field. Each square is judged by its own box too.
+#[test]
+fn a_small_hole_is_traced_on_a_long_thin_ring() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let (big, tube, r) = (500.0, 0.45, 0.06);
+    let ring = Surface::Torus(Torus::new(z([0.0; 3]), mm(big), mm(tube), Sense::Forward).unwrap());
+    for degrees in [0.0_f64, 0.0125] {
+        let a = degrees.to_radians();
+        let c = [500.5 * fmath::cos(a), 500.5 * fmath::sin(a)];
+        let hole =
+            Surface::Cylinder(Cylinder::new(z([c[0], c[1], 0.0]), mm(r), Sense::Forward).unwrap());
+        let t = intersect(
+            &hole,
+            &rect(0.25 * TAU * r, 0.0, 0.75 * TAU * r, 0.2375),
+            &ring,
+            &rect(0.0, -0.0015, 1.0, 0.5),
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{degrees}: {e:?}"));
+        assert!(!t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty());
+        for b in &t.branches {
+            let d = b.curve.domain();
+            for k in 0..=16 {
+                let s = d.min() + d.length() * f64::from(k) / 16.0;
+                let p = Point3::from(b.curve.point(s, Approach::Above).unwrap());
+                let off_hole = fmath::hypot(p.x - c[0], p.y - c[1]) - r;
+                let off_ring = fmath::hypot(fmath::hypot(p.x, p.y) - big, p.z) - tube;
+                assert!(
+                    off_hole.abs() <= 1e-5 && off_ring.abs() <= 1e-5,
+                    "{degrees}: {p:?}"
+                );
+            }
         }
     }
 }

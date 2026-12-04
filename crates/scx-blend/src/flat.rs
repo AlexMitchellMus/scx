@@ -362,8 +362,10 @@ pub(crate) fn flatten(
 }
 
 /// The lines of the edges between a face of `with` and a face left a net, where the line is
-/// still on both: taken as they are instead of traced again ([`flatten`]). A trace of such a
-/// line has thousands of control points, and every later step reads them all.
+/// still on both: taken as they are instead of traced again ([`flatten`], and the crease trim's
+/// own replacement). A trace of such a line has thousands of control points, and every later
+/// step reads them all. Where the line is the net's own side, the plane is off it by rounding:
+/// the two may cross partway along it, and a trace ends there, short of the edge's end.
 ///
 /// Every distance is proved over the whole edge, none is read at samples. The curve is in the
 /// hull of its control points, which are all within `tol / 2` of the line through its ends
@@ -371,7 +373,11 @@ pub(crate) fn flatten(
 /// plane, so all of it between them is. The edge records no accuracy, so its old curve was
 /// within the body's resolution of the net, and the pcurve writer bounds the line's own
 /// distance to the net when it fits it there, as for any edge.
-fn kept_lines(body: &Brep, with: &[(FaceId, Surface)], tol: f64) -> BTreeMap<EdgeId, Curve> {
+pub(crate) fn kept_lines(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+) -> BTreeMap<EdgeId, Curve> {
     let on: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let mut given = BTreeMap::new();
     for (&face, s) in &on {

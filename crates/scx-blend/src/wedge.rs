@@ -25,12 +25,13 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::TraceError;
-use crate::chain::{Chain, Measured, curve_of};
+use crate::chain::{Chain, Measured, accuracy, curve_of};
 use crate::size::Size;
 
 /// The most pieces [`widest_wedge`] splits an edge into. A piece's enclosure narrows in
@@ -77,7 +78,7 @@ pub(crate) fn unfold(
     let tolerance = links
         .iter()
         .filter_map(|l| body.edge(l.edge()))
-        .map(|e| e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone)))
+        .map(|e| accuracy(body, e))
         .fold(zone, f64::max);
     let margin = FOLD_MARGIN * tolerance;
     let ring = chain.is_closed() && links.len() == 1;
@@ -209,8 +210,8 @@ pub(crate) struct Widest {
 /// about the tangent, each by its use's sense, so the wedge's cosine is `s_0 s_1 n_0 . n_1 /
 /// (|n_0| |n_1|)` with `n` the natural normals `S_u x S_v` and `s` the uses' senses. Each
 /// piece of the edge's interval encloses it from the faces' normals over the box its
-/// pcurves reach there ([`Surface::normal_over`], [`Curve2::enclose_over`]); the piece with
-/// the lowest lower end is halved until that end is within `gap` of the least cosine
+/// pcurves reach there ([`Surface::normal_direction_over`], [`Curve2::enclose_over`]); the
+/// piece with the lowest lower end is halved until that end is within `gap` of the least cosine
 /// enclosed at a single parameter, until `clear` holds of the bound so far, or until
 /// [`MAX_PIECES`] are reached. The bound is the wedge of the lowest lower end, rounded up,
 /// so it holds wherever along the edge the widest wedge lies.
@@ -257,7 +258,11 @@ pub(crate) fn widest_wedge(
                 p.point_over(Ivl::from(a))
             };
             let box_of = |x: Ivl| Extent1d::new(x.lo, x.hi);
-            s.normal_over(Extent2d::from_intervals(box_of(uv.x)?, box_of(uv.y)?))
+            let uv = match s {
+                Surface::Procedural(_) => on_poles(p, uv),
+                _ => uv,
+            };
+            s.normal_direction_over(Extent2d::from_intervals(box_of(uv.x)?, box_of(uv.y)?))
         };
         // a piece whose normals are not enclosed clear of zero length holds every cosine:
         // it is halved until they are, or the bound refuses
@@ -376,6 +381,27 @@ fn golden(
     }
     least = least.min(fx).min(fy);
     Ok(least)
+}
+
+/// `uv`, an enclosure of values of `p`, cut to the box of its poles, which holds them all where
+/// the weights are positive: along a side of its surface's box the enclosure rounds past it,
+/// and an offset has its normal from its base only over the box.
+fn on_poles(p: &Curve2, uv: Point2<Ivl>) -> Point2<Ivl> {
+    let Curve2::Nurbs(c) = p else {
+        return uv;
+    };
+    if c.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+        return uv;
+    }
+    let cut = |x: Ivl, k: usize| {
+        let poles = c.points().iter().filter_map(|q| q.get(k));
+        let (lo, hi) = poles.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &q| {
+            (l.min(q), h.max(q))
+        });
+        let (a, b) = (x.lo.max(lo), x.hi.min(hi));
+        if a <= b { Ivl::new(a, b) } else { x }
+    };
+    Point2::new(cut(uv.x, 0), cut(uv.y, 1))
 }
 
 /// The length of `n`, enclosed: each component's square never below zero (`x * x` takes its

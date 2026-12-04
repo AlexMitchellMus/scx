@@ -419,6 +419,13 @@ fn pair(
                 })
                 .collect()
         });
+    // A closed form's curve stands off only where it answers a near pair.
+    let off = match &closed {
+        Some(Intersection::Pieces { curves, .. }) => {
+            curves.iter().map(|c| claim_of(c.near)).fold(0.0, f64::max)
+        }
+        _ => 0.0,
+    };
     let claims = fitted.iter().map(|(_, _, c)| claim_of(*c));
     let pair = Pair {
         body,
@@ -427,7 +434,7 @@ fn pair(
         caps: [a, b].map(span_of),
         width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
         allowed,
-        settles: settles(allowed, claims.fold(0.0, f64::max)),
+        settles: settles(allowed, claims.fold(off, f64::max)),
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
         .iter()
@@ -438,11 +445,12 @@ fn pair(
     match &closed {
         Some(Intersection::Pieces { curves, .. }) => {
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
+                let claim = claim_of(c.near);
                 let spans = unshared(
                     &c.curve,
                     c.span,
                     &shared_bounds,
-                    2.0 * allowed,
+                    2.0 * allowed + claim,
                     None,
                     budget,
                     stop,
@@ -451,7 +459,10 @@ fn pair(
                     Ok(s) => s,
                     Err(h) => return halt(h, open, out),
                 } {
-                    items.push(Item::on(&c.curve, s0, s1));
+                    items.push(Item {
+                        claim,
+                        ..Item::on(&c.curve, s0, s1)
+                    });
                 }
             }
         }
