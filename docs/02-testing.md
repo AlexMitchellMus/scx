@@ -383,6 +383,32 @@ have alone). The six builds became three; each remaining build is one feature ch
 testkit feature other than these) keeps its crate in a build of its own: `build_key` in `xtask` and
 its unit test hold this.
 
+### 8.10 The build directory kept between CI runs (TB5, 12-04)
+
+The `tests` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
+from the last committed snapshot) instead of building every scx crate from nothing. Only a push to
+main commits the disk; a branch or pull request mounts a clone and never writes back, so nothing a
+branch builds can reach main's disk. A fork that sets `CI_RUNNER` has no disk and builds clean, as
+before. The key holds the repository, the job, a hash of `rust-toolchain.toml` and one of the
+`[profile]` tables of `Cargo.toml`, so another toolchain or profile starts a clean disk.
+
+`cargo xtask warm-target prepare --target target [--writer]` runs before the build. A fresh checkout
+gives every file the checkout's time, and cargo would rebuild every workspace crate whatever the disk
+holds; `prepare` keeps `git ls-files -s` of the tree the disk was built from in `target/.warm-index`,
+sets every tracked file and directory to an old time, and sets every file whose blob differs from
+that tree (or that it lacks) to now. Cargo then rebuilds exactly the crates whose files changed,
+and what depends on them: a source, an `include_str!` data file and a build script's input alike
+(cargo's own file lists tie each file to its crate). A deleted or renamed file marks its directory.
+The writer (main) records the tree at once and lists the files it marked in `.warm-pending`;
+`cargo xtask warm-target seal` clears the list once the build and tests passed, so a failed main run
+leaves its files marked for the next. A missing or unreadable index, another toolchain (`rustc -vV`,
+`cargo --version`) or profile variable, or a disk over 85% full empties it for a clean build: never a
+failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
+`include_str!` file, build script input, deleted test file, other toolchain, damaged index).
+
+To force a clean run, set the repository variable `WARM_SALT` to a new value: it is part of the key,
+so the next run on any branch finds no disk (and main commits a new one).
+
 ### 8.7 One test program per big crate (TB1, 12-04)
 
 A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
