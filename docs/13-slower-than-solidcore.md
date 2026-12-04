@@ -448,6 +448,25 @@ profile was taken of the arc rim.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF939 as built".
 
+### A cap at a slant and a join past a smooth crossing (PF973, 2026-12-04)
+
+Instructions of the operation alone, main c870b6d1f against branch `pf973`, on the leaning block (chamfer 1). scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| lean 4, the round's edge and the wall's | 330.0M | 444.3M, refused | 1388.5M, built | 4.2 |
+| lean 0.1, the same | 308.6M | 544.0M, refused | 2189.2M, built | 7.1 |
+| lean −4, the top's edge and the round's | 386.5M | 655.9M, refused | 2005.1M, built | 5.2 |
+| lean −0.1, the same | 370.8M | 583.9M, refused | 2211.0M, built | 6.0 |
+
+**Where the time goes.** A flat profile of lean 0.1 puts about 60% in interval series products (`blend::net::ser`
+and `patch::Jet2` multiplication, `interval::point_times`), the blend net's certificate, as in PF936 and PF939. No call
+graph was taken, so the split between the cap's cut and the rails is not known.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here

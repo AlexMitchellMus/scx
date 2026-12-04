@@ -16929,7 +16929,7 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
 
-## PF973 as built (2026-12-04): a cap past a smooth crossing
+## PF973 as built (2026-12-04): caps at a slant and past a smooth crossing
 
 **(b) The join's crossing where the run ends on a cap.** The leaning block (chamfer 1, the top's edge and the round's, lean −4 and −0.1, both orders). On the round, the round's rail crosses two smooth edges: onto the top just past the join, and onto the wall at the cap. Read without seams, both have no crossing (`NoCrossing`), so the run is `Unsettled` with both ends open. The seam re-read (`onto_links`) gave up on the whole run because the cap's end has no other link, and `join_read` then refused the cap. Now, when one open end meets another link and another open end meets none, `joins_read` (plan.rs) reads the run with seams and adds only those crossings at the linked ends that `roll_on_next` accepts and that were not read already. The run is still reported `Unsettled`, and the open-end `retain` after it is unchanged. Any run without that mix takes the old path.
 
@@ -16944,4 +16944,30 @@ Both bodies are the same solid. The pin merges the top's chamfer and its run pas
 
 **Corpora.** The fillets corpus takes the mixed path in the 15 `18823-c…` calls only. There it reads one crossing, which the open-end `retain` then drops, so every plan reads as before. Outcome and volume are unchanged in all 342 rows. Work is up by 66 to 69 units on the 11 that build (0.04%), and the other four stay refused as before. The blend replay corpus never takes it.
 
-Solidcore bugs: none.
+**(a) A cap that cuts the round at a slant.** The leaning block (chamfer 1, the round's edge and the wall's, lean 4 and 0.1, both orders). The cap at the top is on the plane square to the round's edge there, which cuts the cylinder at a slant. The chamfer's section at the vertex is off that plane: the cylinder foot is 0.068 off it at lean 4 and 0.0049 at lean 0.1. Now each rail stops where it crosses the square plane (`cap_by`: `station_on` along the spine at its rate there, which carries PF922's end-plane station over to an arc spine). A foot the plane holds at the vertex's parameter stays there, so every square cap is unchanged. Where the rails cross apart, geom ends the round on `EndAt::Square`: the round cut by that plane is the rib (`square_cut`, through the same `cut_through` as an end face's cut, over the plane's uv about both rail ends). The spoke on the cylinder is the exact ellipse the plane cuts (`spoke_curve` via `plane_cut`), turned so its short arc runs from the rail's end to the vertex. `spoke_holds` now also checks that the spoke's ends are within the approximation tolerance of the foot and the vertex.
+
+| lean | scx off (both orders, turned, mirrored) | pin off | scx F/E/V | pin F/E/V |
+|---|---|---|---|---|
+| 4 | 4.865190500 | 4.865190498 | 10/22/14 | 10/22/14 |
+| 0.1 | 5.578444051 | 5.578444050 | 10/22/14 | 10/22/14 |
+
+The cap's vertices are the pin's (lean 4: (16.7689, 0.69878, 9.98875)). Neither is sampled. The first approach, a cap on the plane through the vertex and the section's two feet, was dropped: it took off 4.859651639 and 5.577647376 as a second cap rule.
+
+**Still refused: [1, 2] at lean −4 and −0.1** (pin 11/25/16). The round's rail crosses the top's smooth edge before the square plane. The pin runs the chamfer on over the top to that plane. scx would need that rail's crossing read at the cap end and the run continued onto the top to the station, which neither (b) nor (a) does. Proposed as its own row.
+
+**Corpora.** The fillets corpus is unchanged in outcome and volume in all 342 rows, against main c870b6d1f. Only the 11 `18823-c…` rows of (b) differ, in work. The blend replay corpus is unchanged in its totals (295: 261 built, 5 differs, 23 refused, 6 unsupported).
+
+**Cost of the operation alone** (instructions; scx refused these before):
+
+| ask | pin | scx before (refused) | scx now | over pin |
+|---|---|---|---|---|
+| lean 4, [1, 2] | 330.0M | 444.3M | 1388.5M | 4.2 |
+| lean 0.1, [1, 2] | 308.6M | 544.0M | 2189.2M | 7.1 |
+| lean −4, [0, 1] | 386.5M | 655.9M | 2005.1M | 5.2 |
+| lean −0.1, [0, 1] | 370.8M | 583.9M | 2211.0M | 6.0 |
+
+A flat profile of lean 0.1 puts about 60% of the time in interval series products (`blend::net::ser` and `patch::Jet2` multiplication, `interval::point_times`). That is the blend net's certificate, as in PF936 and PF939. No call graph was taken. See docs/13.
+
+**Not found:** the pin's rule for which end a chain is walked from (PF987). Nothing in plan.rs speaks to it.
+
+Sampled: none. Solidcore bugs: none.
