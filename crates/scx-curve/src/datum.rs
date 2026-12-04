@@ -9,14 +9,18 @@
 // bracket when the width asked is below its floor, and the datum then refuses with that floor
 // (`LengthBelowFloor`); scx's enclosure has no floor to give, so that case refuses
 // [`DatumError::LengthNotEnclosed`] with the width asked. Refusals are
-// `scx_algo::geom::datum::DatumError`.
+// `scx_algo::geom::datum::DatumError`. The pin's `straight` is `Curve::line_within`, the one
+// line test of a curve: its band is about the line through the curve's ends over the extent
+// (the pin's first and last control points, the same for a clamped curve over its knots), and
+// it also asks the control points to run along it one way, so a NURBS curve that doubles
+// back on its line is refused where the pin took it.
 //! A curve's line or circle, certified within the linear tolerance, and the point a fraction
 //! of the way along it (or along a chain of curves) by arc length: the curve half of the
 //! datum constructions (`scx_algo::geom::datum`).
 //!
 //! | Rust | solidcore (`geom::datum::curve`) |
 //! |---|---|
-//! | [`line_of`] (and its `straight`) | `line_of`, `straight`, `finite`, `euclidean` |
+//! | [`line_of`] (by `Curve::line_within`) | `line_of`, `straight`, `finite`, `euclidean` |
 //! | [`circle_of`], [`CircleDatum`] | `circle_of`, `circle_on`, `datum::Circle` |
 //! | [`point_at_fraction`], [`Along`] | `point_at_fraction`, `point_within`, `along_by_arc_length`, `Along` |
 //! | [`point_at_fraction_of_chain`] | `point_at_fraction_of_chain`, `end_point` |
@@ -72,69 +76,37 @@ pub struct Along {
     pub bound: f64,
 }
 
-/// The line of points that all lie within `tol.linear` of the chord from the first to the
-/// last: by the convex hull property of a B-spline (Piegl and Tiller, *The NURBS Book*, §2.2
-/// and §4.2) the curve lies within it when its control points do. A curve whose control
-/// points do not all lie on its chord is refused, even where a sub-interval of it would be
-/// straight: that is the conservative side.
-fn straight(points: &[Point3], tol: &Tolerances) -> Result<Line> {
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return Err(DatumError::NotStraight);
-    };
-    let linear = tol.linear.mm();
-    let chord = *last - *first;
-    if chord.length() <= linear {
-        return Err(DatumError::NotStraight);
-    }
-    let off_chord = points.iter().any(|q| {
-        scx_algo::geom::line::line_point_distance(*first, chord, *q).is_none_or(|(d, _)| d > linear)
-    });
-    if off_chord {
-        return Err(DatumError::NotStraight);
-    }
-    Ok(Line {
-        origin: *first,
-        direction: unit_or_no_direction(chord)?,
-    })
-}
-
-/// The line of a curve over `over`, certified within the linear tolerance.
+/// The line of a curve over `over`, certified within the linear tolerance by
+/// [`Curve::line_within`], the one line test of a curve.
 ///
-/// - A line is its line, from its point at `over`'s start: [`DatumError::NoDirection`] when
-///   its points at the two ends of `over` are within `tol.linear`.
-/// - A NURBS curve is its line when every control point lies within `tol.linear` of the
-///   chord from its first control point to its last, by the convex hull property (a rational
-///   curve's weights are positive, as it holds for: its constructor refuses others).
+/// - A line is its line, from its point at `over`'s start.
+/// - A NURBS curve is its line when every control point lies within `tol.linear` of the line
+///   through its ends over `over` and they run along it one way: by the convex hull property
+///   (Piegl and Tiller, *The NURBS Book*, §2.2 and §4.2) the curve lies within that band.
 /// - Every other kind (a circle, an ellipse, a parabola, a hyperbola) is refused as not
 ///   straight.
 ///
 /// # Errors
 ///
-/// [`DatumError::NoDirection`] and [`DatumError::NotStraight`] as above;
-/// [`DatumError::NotFinite`] for a line's end not finite.
+/// [`DatumError::NoDirection`] for a line whose points at the ends of `over` are within
+/// `tol.linear`, [`DatumError::NotStraight`] for a NURBS curve whose ends are, or that is not
+/// straight as above; [`DatumError::NotFinite`] for an end not finite.
 pub fn line_of(c: &Curve, over: Extent1d, tol: &Tolerances) -> Result<Line> {
-    match c {
-        Curve::Line(l) => {
-            let (a, b) = ends(c, over)?;
-            if (b - a).length() <= tol.linear.mm() {
-                return Err(DatumError::NoDirection);
-            }
-            Ok(Line {
-                origin: a,
-                direction: unit_or_no_direction(l.direction())?,
-            })
-        }
-        Curve::Nurbs(n) => {
-            // the weights are positive and finite: the curve's constructor checks them
-            let points: Vec<Point3> = n
-                .points()
-                .iter()
-                .map(|p| Point3::new(p[0], p[1], p[2]))
-                .collect();
-            straight(&points, tol)
-        }
-        _ => Err(DatumError::NotStraight),
+    let short = match c {
+        Curve::Line(_) => DatumError::NoDirection,
+        Curve::Nurbs(_) => DatumError::NotStraight,
+        _ => return Err(DatumError::NotStraight),
+    };
+    let linear = tol.linear.mm();
+    let (a, b) = ends(c, over)?;
+    if (b - a).length() <= linear {
+        return Err(short);
     }
+    let (origin, direction) = c.line_within(over, linear).ok_or(DatumError::NotStraight)?;
+    Ok(Line {
+        origin,
+        direction: unit_or_no_direction(direction)?,
+    })
 }
 
 /// The circle of a curve: a circle is its circle, exact (its frame's origin, its axis turned

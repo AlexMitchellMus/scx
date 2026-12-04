@@ -19614,3 +19614,111 @@ The pin's check that the 45-degree station's corners lie on the skin is not port
 **Cost.** New entry point; no existing route changes (the loft's `middle` is the same code moved into a helper).
 
 **Sampled.** None. **Solidcore bugs.** None.
+## blend-feet port slice 6 as built (2026-12-04): a shaped end's zone is proved under its leg law (PF591)
+
+**What.** The pin proves a weld bead's feet on every segment, including a tapered or rounded end's zone. There it uses the zone's leg law (`prove_law`, `LegLaw`, `FootRamp::at_share`): over the zone, from the whole section to where the legs have fallen to `PROOF_LEG_SHARE` (0.25) of the weld's, each piece's leg is enclosed between its two ends' legs (the law is monotone over a zone). The stations nearer the tip are searched, because the feet close on the root there. Until now scx proved the whole-leg segments only and searched every zone station.
+
+`scx_weld::foot::proof` now has the pin's route:
+
+- `LegLaw` (`whole`, `at`, `leg`, `proved`);
+- `Joint::prove_law(law, a, b)`, which replaces `prove_segment`;
+- `side_pieces`, `side_work` and `prove_work` take the law. `side_work` sets each piece's reach from the smaller leg at either end under the law. `prove_piece` takes the leg as an interval.
+
+`Ramp::at_share` is the inverse of `Ramp::share`. The build proves every segment under its own law. `SegmentProof::within` records the part proved, and `try_station` searches a station outside it instead of refusing it as unproved. The leg search's proof (`size.rs`) takes `LegLaw::whole`, as before. `Owed::FootRamp`'s description now says that only the tip's quarter and the zone's net are still owed.
+
+**Result changes.** None in the tests: every shaped-end test builds as before. The zone's stations are now solved from the proved pieces, with the same feet, to within the solver's tolerance.
+
+**Tests.** `foot::proof::tests::a_shaped_end_s_zone_is_proved_under_its_leg_law` checks a taper from 4 to its tip at 0:
+
+- it is proved over exactly `[1, 4]`;
+- each side's pieces cover that range;
+- a station inside it gets the closed-form feet at the law's legs;
+- a station at 0.5, past the proof, is searched;
+- a round's proof reaches `1 - sqrt(1 - 1/16)` of the zone, where the legs are 1.25.
+
+The pin has no unit test of `prove_law`. Its shaped-end tests are already ported (`tapered_ends_take_a_third_of_their_zone`, `rounded_ends_take_two_thirds_of_their_zone`, `a_tapered_end_s_toes_are_checked_under_its_leg_law`), and they now run through the proof.
+
+**Costs.** `instructions:u` on one core, before and after: tapered_ends_take_a_third_of_their_zone 690.0M -> 693.2M (+0.5%), rounded_ends_take_two_thirds_of_their_zone 227.9M -> 244.8M (+7.4%), rod_shaped_spans_take_less_than_square 778.7M -> 798.3M (+2.5%), a_tapered_end_s_toes_are_checked_under_its_leg_law 144.8M -> 148.4M (+2.5%). This is the proof's work over each zone, which the pin does as well. A round's zone takes the most: its legs fall fastest near the full section, so its pieces are short.
+
+**Sampled.** Unchanged site and kind (`Owed::FootRamp`): what is owed is now smaller, as described above. **Solidcore bugs.** None.
+## num port slice 2 as built (12-04): small numerics, the sketch rectangles, path footprints, extended levels
+
+Area port (ledger area `num`), slice 2: the small pin helpers outside the Forms.
+
+**Mapping.**
+
+- `geom::extent3d::Extent3d::ray_entry -> scx_num::extent3d::Extent3d::ray_entry (whole; meets_ray is now ray_entry().is_some(), as in the pin)`
+- `geom::vector3d::Vec3::direction_cosine -> scx_num::vector3d::Vec3::direction_cosine (whole)`
+- `geom::polyline::{simplify, loop_turn, simplify_indices} -> scx_algo::geom::polyline::<same> (whole, on Point3)`
+- `geom::segment_band::contact -> scx_algo::geom::segment_band::contact (whole, on Point2)`
+- `math::{rectangle_corner, rectangle_frame, rectangle_three_point_dimensions, rectangle_three_point} -> scx_num::math::<same> (whole, on Point2; the square's side is the sign of an exact Expansion, where the pin used its diff_products_sign)`
+- `geom::endpoint_incidence::EndpointIncidence2::{new, cell, degree_two} -> scx_algo::geom::endpoint_incidence::<same> (whole; the grid hashes with FixedState)`
+- `geom::footprint::{path_runs_inside, run_crosses, loop_edges, in_region, in_loop} -> scx_algo::geom::footprint::<same> (whole, on Point2; a region is Vec<Vec<Point2>>)`
+- `geom::extended_levels::{extended_levels, roots, torus_roots} -> scx_surface::extended_levels::<same> (whole over datum::Analytic and a Frame)`. The pin's bounding-sphere `Carried::Torus` is `torus_span`. The torus quartic's roots come from `scx_algo::polynomial::solve_quartic`, which replaces the pin's bisecting `real_roots` and `evaluate`.
+- `geom::bore_copies::{along, across, stretch, share_a_stretch, relate}`: not ported here. At the pin they live in the app crate feature-holes, so they are feature logic for scx-prismatic (corrected in slice 4: not-ported, not not-needed).
+- `geom::datum::curve::straight -> replaced by scx_curve::Curve::line_within`. This follows the coordinator's ruling of one line test per curve. `scx_curve::datum::line_of` now calls `line_within`, which also requires the control points to run one way along the line. So a curve that doubles back on its line is refused where the pin took it.
+
+**Tests.** The pin's tests for each item are ported:
+- `ray_entry_is_the_distance_to_the_padded_box_and_agrees_with_meets_ray`, without its NaN box, which scx cannot build;
+- `direction_cosine_checks_lengths_and_normalizes`;
+- the seven polyline tests;
+- the three segment-band tests;
+- the five rectangle tests;
+- the two endpoint-incidence tests;
+- the eight footprint tests;
+- the two extended-levels tests.
+
+One new test: `a_spline_doubling_back_on_its_line_is_not_straight`. Removed: none.
+
+**Cost.** `meets_ray` now does one `dir.length()` on a hit, and only tests and difftests call it. Everything else is new code that no existing scx caller reaches yet.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Left in `geom/spline_space.rs`.** `Interpolant::complete`, `embed`, `tensor_fit`, `contract` and `Monotone::with_end_factors` are still open. They extend `scx_make::patch` (`across::fit_across`, `gordon::monotone`), so they will be ported with the patch code.
+
+## num port slice 3 as built (12-04): the Forms' number helpers
+
+Area port (ledger area `num`), slice 3. These are the pin's dense helpers under the Forms (#8877). None of them needs a cage or a subdivision body, so they live in scx-num.
+
+**Mapping.**
+
+- `geom::affine_fit::{between, farthest, rigid, fit_pairs, proper_axes, frame, mapped_axes, frame_vector, frame_point, rigid_motion, unit} -> scx_num::affine_fit::<same>` (whole, over `Affine` and `Point3`).
+  - The determinant floor is the sign of an exact `Expansion`.
+  - `from_frame`, `point`, `vector` and `finite` are replaced by `Affine::from_axes`, `Affine::apply`, `Affine::apply_vec` and `Vec3::is_finite`.
+  - `apply` adds the translation first where the pin's `point` added it last. That moves the last bit at most, inside the 1e-8 residual.
+- `geom::mesh_edit::{deform, reverses_winding, placed_point, snap_to_plane, crossing, mirror, mirror_seam_limit, plane_snap_limit} -> scx_num::mesh_edit::<same>` (whole).
+  - The pin read the placement's rows. Here the same numbers come from `Affine`'s axis images.
+- `geom::regularized_fit::{solve, dot, invalid} -> scx_num::regularized::{damped_least_squares, dot, RegularizedError}` (whole, the same arithmetic).
+  - The pin's guards for a missing factor row cannot fail and are cell reads here.
+- `geom::ordered_solve::{Band, Normal, BlockNormal, cholesky, dimension, filled, error, refuse} -> scx_num::ordered_solve::<same>` (whole, the pin's summation order).
+  - Refusals are `SolveError`, the pin's `LinearSolveFailure`. An allocation that fails is `Exhausted`.
+  - The ledger had the pin's `Band` as replaced by `scx_nurbs::fit::band`. That one is a Givens least-squares solve and not the fill's normal-equation Cholesky, so `Band` is ported here and those keys now read ported.
+  - `scx_nurbs_surface::fair` keeps a private banded Cholesky of its own, scaled and with a different order. It is left alone; whether to fold it into this one is for its owner.
+- `geom::section_reach::*` (21): not ported here. At the pin they live in the app crate feature-drawing, so they are feature logic for scx-drawing (corrected in slice 4: not-ported, not not-needed).
+
+**Tests.** All of the pin's tests are ported:
+- 3 for affine_fit;
+- 3 for mesh_edit;
+- 3 for regularized;
+- 3 for ordered_solve, from the pin's `spline_space` tests.
+
+The ordered_solve hostile-input test checks each `SolveError` in place of the pin's `nurbs_failure`. New tests:
+- `translation_frame_and_rigid_motion` covers the frame helpers and `rigid_motion`, which the pin had no test for;
+- `winding_units_and_mirror` covers `reverses_winding`, `placed_point`, `mirror` and `mirror_seam_limit`.
+
+Removed: none.
+
+**Cost.** No existing caller reaches any of this: it is all new code with no callers yet. The callers are the Forms, which are not ported.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## num port slice 4 as built (12-04): what is left of the num worklist
+
+Slice 4 is ledger work only; it changes no code.
+
+- `geom::bore_copies` (5) and `geom::section_reach` (21) are now not-ported, with targets in the feature families: scx-prismatic and scx-drawing. They are hole copies and section jogs, which are feature logic, so they are owed, not dropped. Slices 2 and 3 had called them not needed.
+- `geom::spline_space::{Interpolant::complete, embed, tensor_fit, contract, Monotone::with_end_factors}` (5): not ported. The only caller of each is the pin's `nurbs::network`, for the tension and condition fits (#23841) and the end strengths (#24169). In scx the network is `scx_make::patch` (`across::fit_across`, `gordon::monotone`), and its remaining 67 functions are not ported yet. These five belong with that work, so the ledger note points there.
+- `geom::datum::curve::along_by_arc_length` stays partial until the curve area gives arc length a floor (slice 1).
+- The Forms (PF858) are the rest: about 6,400 pin lines in the `form_*`, `rim_coincidence` and `parameter_line` files. They wait on Brett's ruling on scope and on which crate they go in.
+
+**Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.

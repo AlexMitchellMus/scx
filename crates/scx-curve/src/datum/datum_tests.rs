@@ -535,3 +535,15 @@ fn an_empty_chain_is_refused() {
         Err(DatumError::NoPieces)
     );
 }
+
+/// A cubic whose control points double back along its line is refused (not in the pin's
+/// tests: `Curve::line_within` asks the points to run one way, where the pin's `straight` only
+/// asked them to lie on the line).
+#[test]
+fn a_spline_doubling_back_on_its_line_is_not_straight() {
+    let back = vec![[0.0; 3], [3.0, 0.0, 0.0], [1.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+    assert_eq!(
+        line_of(&cubic(back), unit(), &tol()),
+        Err(DatumError::NotStraight)
+    );
+}
