@@ -597,11 +597,20 @@ pub enum Owed {
     /// two-way distance between the candidate and the source enclosed over the whole trim,
     /// not at stations.
     GuidedFit,
+    /// The size a refused blend names as its fit (the pin's `fit_size` searches,
+    /// `scx_blend`'s `fit`): where two rounds' bands meet, read by the ball's gap at 32
+    /// stations along the spine and golden steps between them, then bisected on the radius;
+    /// and where a rail leaves its faces, read at 33 stations and golden steps along each
+    /// face boundary. A meeting between stations, or a second one inside a step, is not
+    /// seen. A caller rebuilds at the size named. Owed: an enclosure of the touching
+    /// radius (the least radius at which the ball reaches the other band or the face
+    /// boundary over the whole spine), not a search at stations.
+    FitSize,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -653,6 +662,7 @@ impl Owed {
         Self::ConvexFill,
         Self::SeamWinding,
         Self::GuidedFit,
+        Self::FitSize,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -710,6 +720,7 @@ impl Owed {
             Self::ConvexFill => "ConvexFill",
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
+            Self::FitSize => "FitSize",
         }
     }
 
@@ -809,6 +820,7 @@ impl Owed {
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
             Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
             Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
+            Self::FitSize => "solidcore::blend::fillet_executive::session::fit_size::bands_meet_at",
         }
     }
 }

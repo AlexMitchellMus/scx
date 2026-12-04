@@ -128,6 +128,7 @@ pub use corner::{
 };
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
+pub use fit::FIT_BASIS;
 pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};

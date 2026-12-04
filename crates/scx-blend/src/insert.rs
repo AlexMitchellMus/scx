@@ -507,7 +507,9 @@ pub enum InsertError {
     /// mitre point of their planes lies outside the corner, so neither the facet nor the
     /// mitre closes it, row `BL43`), or a blend whose faces overlap or leave the part (rows
     /// `BL42`). `fits` is the largest size of `edge`'s ask ([`Size::scale`]) that builds, the
-    /// asks held in their ratios; the blend was built at it to find it.
+    /// asks held in their ratios. Where rounds' bands meet or a rail leaves its faces it is
+    /// the pin's fit of that cause, read at stations ([`FIT_BASIS`](crate::FIT_BASIS));
+    /// otherwise the blend was built at it to find it.
     TooLarge {
         /// An edge of the ask that limits: for a corner, the chamfer's.
         edge: EdgeId,
@@ -1644,7 +1646,7 @@ fn runs_on_across_seams(
 /// edge of a constant size, the largest size at which its rails stay on its faces
 /// ([`crate::fit::largest_size_on_its_faces`]); where an ask lies past that bound by more
 /// than its edge's accuracy, the refusal [`InsertError::TooLarge`] naming the least such
-/// bound less the pin's fit margin ([`crate::fit::FIT_MARGIN`] accuracies: the bound is open,
+/// bound less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open,
 /// at it a rail ends at a point of the boundary). `None` where no asked edge is past its
 /// bound. A law is not sized (no single size).
 fn faces_fit(
@@ -1667,7 +1669,7 @@ fn faces_fit(
             if !(own > fit + accuracy) {
                 continue;
             }
-            let named = (fit - crate::fit::FIT_MARGIN * accuracy).max(0.0);
+            let named = (fit - crate::plan::FIT_MARGIN * accuracy).max(0.0);
             if least.is_none_or(|(l, _)| named < l) {
                 least = Some((named, e));
             }
