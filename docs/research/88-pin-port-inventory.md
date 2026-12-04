@@ -19913,6 +19913,34 @@ Area builder blend-exec, branch `area-blend-exec-2`. Coordinator ruling after sl
 **Tests.** Added `bands_cross::rounds_whose_bands_meet_name_the_radius_where_they_touch` (two hole rims and a boss foot by an edge name the touching radius in closed form, 1.75 and 1.5, to 1e-9 and never past it, and build at it). Un-ignored `pin_move_pm1_8c::a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split` (PF117, which passes on main: sound, and the closed-form volume to 1e-11). No test removed or loosened.
 
 **Sampled.** The fits are the pin's sampled searches (stations, bisections, golden steps) but name a number in a refusal only; nothing built rests on them, so no `Owed` site is added. **Solidcore bugs.** `bands-meet-between-stations` (Suspected: by reading, the ported search run).
+## blend-exec port slice 3 as built (12-04): chamfer bands on a plane meet in closed form
+
+Area builder blend-exec, branch `area-blend-exec-3`. Slice 2 left chamfers whose bands meet on a shared plane (`planar_bands`, PT203) to `refit`. This slice ports the pin's contact for them, tags the named fits `Sampled { owed: FitSize }` (coordinator 12-04, wire 129) and keeps one fit margin (`crate::plan::FIT_MARGIN`; `fit.rs`'s copy is gone).
+
+**The pin's route.** `creation_bands_meet`, for each pair of asked edges that share no vertex and each face pair, first asks `planar_bands::contact` where both are constant chamfer bands on one plane (the other face a plane, or an extrusion square to it). Parallel lines meet where the edges are closest: the exact family of feet over the stretch both cover, less each neighbour's strip and each open end's tolerance (`family::feet`, on exact algebraic endpoints, `interval::retained_parameter`). Lines that are not parallel and face each other meet on their weighted bisector (`opposing`), cut to the edges' ends (a planar cap closed, an open end not) and to the first stretch on the face. Equal offsets name `gap / widths` as it is; otherwise a thousand tolerances come off the gap and `gamma(7)` off the scale.
+
+**Built** (`scx-blend`).
+- `planar_bands.rs` (new): `band`, `supports`, `corner_band`, `inward`, `endpoint_cap`, `kept_witness`, `normal_contact`, `gap_proved_under`, `closest_feet`, `contact`, and the modules `interval` (exact on `scx_num::expansion::Expansion`), `family` and `opposing`.
+- `insert.rs`: `chamfer_bands_fit` (pairs of asked chord-section edges that are not laws, sharing no vertex; `as_scale` where every ask is a chamfer and the offsets are not all one; the least overlapping contact named in the first edge's ask). `bands_fit` takes the least of it and the rounds' fit.
+- `scx_num::expansion::Expansion::quotient`: an exact quotient read once (the family's line parameters).
+- `scx_num::cert::Owed::FitSize` (wire 129, `fit_size`), `scx_blend::FIT_BASIS`.
+
+**Differs from the pin.** Each names no fit, and the trial builds answer, as before this slice:
+- a band whose curve is not a line (the pin's global curve solver for the closest feet);
+- another face that is a NURBS surface whose net is an extrusion (`net_extrusion_axis`);
+- a face edge `intersect_curve` cannot cross with the plane through the bisector.
+The pin's arithmetic-range errors do not arise (`Expansion` has no exponent limit). `prepare_straight_band`, `overlap_candidate` and `scale_at` are the pin's pre-build overlap refusal; scx refuses band crossings at the trace (`BandsCross`) and they are not ported.
+
+**Results.** The skewed land of #21417 (`bands_cross`, the slot's side leaning `atan(1/9)`) names `cos / (1 + cos)` to 1e-15 at 0.502 and 0.9 (refit gave 0.49845), and the size named builds. At 1.0 it is refused earlier, by a rail leaving its edge's end (`Unrolled`), as before. After the slice no chamfer pair in scx-blend's tests reaches `refit` on a plane. Chamfers on hole rims (cylinders) still go to `refit`: the pin fits them with `bands_meet_at` on a scale, which `bands_fit` takes for rounds only.
+
+**Mapping.**
+- `planar_bands::{band, corner_band, inward, endpoint_cap, kept_witness, normal_contact, gap_proved_under, contact} -> scx_blend::planar_bands::*` (whole; `band` partial: net extrusions)
+- `planar_bands::retained_contact -> scx_blend::planar_bands::contact` (whole)
+- `planar_bands::closest_feet -> scx_blend::planar_bands::closest_feet` (partial: parallel lines only)
+- `planar_bands::family::* -> scx_blend::planar_bands::family::*` (whole)
+- `planar_bands::interval::* -> scx_blend::planar_bands::interval::*` (whole; the exact helpers fold into `Expansion`)
+- `planar_bands::opposing::* -> scx_blend::planar_bands::opposing::*` (whole, except `overlap_candidate_prepared` and `scale_at`)
+- `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers off a plane; the face and point named)
 ## curve port slice 3 as built (12-04): the pin's length bracket
 
 Area port, curve. 31 ledger rows (1218 pin lines): 17 `ported` (819), 4 `replaced` (87), 10 `duplicate` (312). The ten `length_bound` rows that slice 2 set back to `partial` are now ported (coordinator 12-04).

@@ -109,7 +109,7 @@ fn curve_stop(e: CurveError) -> Option<InsertError> {
 
 /// The nearest point of `surface` to `p`, from `near`: its parameters, or `None` where the
 /// search fails (a stop or spent budget is the error).
-fn foot(
+pub(crate) fn foot(
     surface: &Surface,
     p: Point3,
     near: Option<Point2>,
