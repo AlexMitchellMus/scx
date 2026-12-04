@@ -68,6 +68,7 @@ mod setback_fill_g2;
 mod setback_insert;
 mod setback_overlap;
 mod sheet_tube;
+mod side_edge_turn;
 mod size;
 mod slant_rim;
 mod spindle_round;
