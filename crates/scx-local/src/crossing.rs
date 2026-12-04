@@ -299,10 +299,19 @@ fn resolve_face(
                 if j == from {
                     continue;
                 }
-                match r.classify(mid) {
-                    Ok(Place::Inside) => wind += turn,
-                    Ok(Place::Outside) => {}
-                    _ => return Ok(None),
+                // At a crossing with loop `j`, the side the use leaves it on (or comes into it
+                // from) decides, as the pin's `side_left_at_crossing` reads it: a stretch a
+                // hair from the other loop has no middle its region places (#18301's rim).
+                let inside = match crossing_side(&draft, &fr, &record, &crossing_vertices, u, j)? {
+                    Some(left) => left == (*turn > 0),
+                    None => match r.classify(mid) {
+                        Ok(Place::Inside) => true,
+                        Ok(Place::Outside) => false,
+                        _ => return Ok(None),
+                    },
+                };
+                if inside {
+                    wind += turn;
                 }
             }
             let s = Stretch {
@@ -552,6 +561,76 @@ fn resolve_face(
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
     Ok(Some(Done::new(made, changes, Report::empty(calls))))
+}
+
+/// The direction loop `lp`'s use `u` runs at its vertex `at` (its start when `leaving`, its
+/// end otherwise), along its sense, in the plane's frame `fr`.
+fn use_direction(draft: &Draft, fr: &Frame, u: &EdgeUse, leaving: bool) -> Option<Vec2> {
+    let g = draft.edge(u.edge)?.geometry();
+    let EdgeShape::Curve { curve, interval } = &g.shape else {
+        return None;
+    };
+    let forward = u.sense == Sense::Forward;
+    let (t, from) = if forward == leaving {
+        (interval.min(), Approach::Above)
+    } else {
+        (interval.max(), Approach::Below)
+    };
+    let d = curve.jet::<1>(t, from).d[0] * u.sense.sign();
+    Some(Vec2::new(d.dot(fr.x().as_vec()), d.dot(fr.y().as_vec())))
+}
+
+/// Whether use `u` lies left of loop `j` where they cross: at its start, the side it leaves
+/// the crossing on; else at its end, the side it comes from. `None` where `u` touches no
+/// crossing with `j`, or the two run too nearly along each other there to tell.
+fn crossing_side(
+    draft: &Draft,
+    fr: &Frame,
+    record: &FaceRecord,
+    crossings: &[VertexId],
+    u: &EdgeUse,
+    j: usize,
+) -> Result<Option<bool>, LocalError> {
+    let g = draft
+        .edge(u.edge)
+        .ok_or_else(|| absent(u.edge.into()))?
+        .geometry();
+    let Some(other) = record.loops.get(j) else {
+        return Ok(None);
+    };
+    for leaving in [true, false] {
+        let v = if leaving {
+            g.start(u.sense)
+        } else {
+            g.end(u.sense)
+        };
+        if !crossings.contains(&v) {
+            continue;
+        }
+        // Loop `j`'s use leaving `v`.
+        let Some(w) = other.uses.iter().find(|w| {
+            draft
+                .edge(w.edge)
+                .is_some_and(|e| e.geometry().start(w.sense) == v)
+        }) else {
+            continue;
+        };
+        let (Some(tj), Some(tu)) = (
+            use_direction(draft, fr, w, true),
+            use_direction(draft, fr, u, leaving),
+        ) else {
+            continue;
+        };
+        // Coming in, the use lies on the side its reversed direction points to.
+        let tu = if leaving { tu } else { -tu };
+        let cross = tj.x * tu.y - tj.y * tu.x;
+        // The product's rounding is within a few units in the last place of the lengths'
+        // product; the pin's `side_left_at_crossing` asks 64 of them.
+        if cross.abs() > 64.0 * f64::EPSILON * tj.length() * tu.length() {
+            return Ok(Some(cross > 0.0));
+        }
+    }
+    Ok(None)
 }
 
 /// Merges vertex `gone` into `keep`, the edges ending at `gone` ending at `keep` instead.
@@ -883,7 +962,8 @@ fn meet(
             let mut path: Vec<Piece> = Vec::new();
             let (mut i, mut t, mut up) = (first, t0, up);
             let mut done = false;
-            for _ in 0..pieces.len() {
+            // Each piece once, a closed one in its two parts.
+            for _ in 0..=pieces.len() {
                 let Some(c) = pieces.get(i) else { break };
                 let end = if up { c.span.max() } else { c.span.min() };
                 if let Some(tb) = on(i, pb, work)?
@@ -902,14 +982,14 @@ fn meet(
                 path.push((c.curve.clone(), iv, up));
                 // The next piece begins or ends where this one ends.
                 let q = c.curve.point(end);
+                // A closed piece runs on from its own other end.
                 let next = pieces.iter().enumerate().find_map(|(j, d)| {
-                    if j == i {
-                        return None;
-                    }
                     let (lo, hi) = (d.span.min(), d.span.max());
-                    if d.curve.point(lo).distance(q) <= tol {
+                    let from_lo = j != i || up;
+                    let from_hi = j != i || !up;
+                    if from_lo && d.curve.point(lo).distance(q) <= tol {
                         Some((j, lo, true))
-                    } else if d.curve.point(hi).distance(q) <= tol {
+                    } else if from_hi && d.curve.point(hi).distance(q) <= tol {
                         Some((j, hi, false))
                     } else {
                         None

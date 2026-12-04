@@ -21369,6 +21369,21 @@ Costs (instructions:u, slice 14's tip against this):
 Every change is under 0.01%: one `Blend::still` read per closed-form attempt.
 
 **Sampled.** None. **Solidcore bugs.** None.
+## offset port slice 2 as built (12-04): the wall a moved face misses (PF885); crossings read by their sides
+
+**PF885 (#18252).** `scx_local::missed_wall(body, with, named)` (from the draft's `passed_wall`, now shared): of the faces a failed replacement names, a moved face and a kept cylinder or cone crossing at a corner whose third face is a plane, the new surface proved apart from the wall on that plane and within a certified `clear` of the corner (the pin's `reach::corner_refusal`). The draft keeps `DraftRefusal::MissesWall`. The offset names it at its public boundary, after `FaceCloses` and `PastSide` (`closes::named`, where the join refuses `TopologyChanges`): new `OffsetError::MissesWall { face, wall, vertex, clear }`, kind Refused, name `offset_misses_wall`, the pin's `SideMissesFace`. The internal routes (shell, planar winding) still see `TopologyChanges`, so nothing they build changes. Test `pin_fix_pf885.rs`: the #18252 frustum's side offset by 2.5 either way past the rim notch is refused naming the notch's wall; the notch inside the top builds. Left: `side_misses_face`'s edge-end form where the corner has no plane.
+
+**Crossings read by their sides (#18301 rim touch).** A stretch a hair from the other loop (the lens no wider than the tolerance where the moved rim passes the hole's rim at a shallow angle) has no middle the other loop's region places. Its winding is now read from the side it leaves (or comes into) a crossing with that loop on, the pin's `side_left_at_crossing` (`crossing_side`, the pin's 64-ulp turn test); containment of its middle otherwise. The meet's chain also runs a closed section piece on from its own other end. `crossing_loops::a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind` (un-ignored: the boolean area fixed its input) builds both turns, up 8 within the issue's 5.33e-6 and down 8 to 1e-9.
+
+Mapping:
+
+- `reach::corner_refusal -> scx_local::missed_wall (whole)`
+- `reach::side_misses_face -> scx_local::missed_wall (partial: the edge-end form with no plane at the corner)`
+- `reach::reach_uncertified -> replaced by closes::named (the join's refusal stands where no wall is named)`
+- `crossing_loops::side_left_at_crossing -> scx_local::crossing::crossing_side (whole)`
+- `crossing_loops::crossed_again_apart -> scx_local::crossing::carrier_meets (partial: touches not built)`
+
+sampled: none. solidcore bugs: none new.
 ## blend-removal port slice 1 as built (2026-12-04): rounds off NURBS, sphere and torus neighbours
 
 Area port (blend-removal, from the blend-exec slice notes above). The pin's fillet removal (`blend/fillet_removal.rs`) takes a four-sided fillet off whatever its neighbours are: every SMLib surface is an `SmBSplineSurface`, so `intersect_tangent_surfaces` traces the two tangent faces' meet on out-of-bounds copies, and `grow_face` grows each face's domain to the new edge (`expand_relative(2.0)`, `ExpandBoundarySpan`, `UpdateAnalyticalDomain`). scx's `delete_faces` collapse refused any neighbour that was not a plane, cylinder or cone (`DeleteUnsupported::Surface`). This slice lifts that refusal for NURBS, sphere and torus neighbours. Procedural neighbours are still refused.
