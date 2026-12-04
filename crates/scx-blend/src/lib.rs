@@ -115,6 +115,7 @@ mod setback;
 mod size;
 mod split_support;
 mod tight;
+mod too_small;
 mod touch;
 mod trace;
 mod turn;
