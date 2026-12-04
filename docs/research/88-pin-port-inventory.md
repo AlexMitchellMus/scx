@@ -21235,3 +21235,57 @@ The existing remove tests pass unchanged; no test was removed.
 **Ledger.** Ported: `delete_face`, `_with_body_identity`, `_in`, `delete_face_nesting`, `delete_faceuses`, `other_face_edge_uses`, `is_upward_use` and `split_disconnected_shells`, to `remove_faces`. Also ported: `delete_faces_batch`, `_in`, `resolve_merged_shell`, `faceuse_all_vertices`, `VertexDsu::{find, union}`, `compute_wire_split_seeds`, `faceuse_seed_vertex` and `reconcile_shells_after_batch`, to `remove_faces_keeping`. Partial: `regroup_split_region`. Still partial, for later slices: `collapse_zero_area_two_edge_faces*` and `remove_slit_loops_where_solids_touch` (repair).
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 11 as built (2026-12-05): tangency along an edge of a NURBS or blend face (PT400b, part 1)
+
+**What.** `scx_bodyq::tangent_all_along` refused any edge with a NURBS face or a procedural blend face on either side (`Unsupported::Nurbs`). So fillet recognition (`scx_local::blend`), the tangent face chain, the move-face tear test and the offset's standing test all stopped there. It now decides such an edge by the pin's route (`query::tangent_edge`, `Use`): it reads the face's normal from the use's pcurve on the face's NURBS form. That form is the NURBS surface, or the placed net of a blend, whose points are the surface's exactly (`Procedural::exact_net`).
+
+**How** (`scx-bodyq/src/net_use.rs`, `along.rs`):
+- `along::Faces::Uses` holds each side as a closed-form field or a `NetUse`.
+- At a parameter, the pcurve's point is enclosed, and `S_u x S_v` comes from the net's partials over that box.
+- Over a piece, the pcurve is a Taylor model in the piece's variable (`along::Span`, now shared with the edge curve's model). Where the `(u, v)` box lies in one knot cell, `S_u` and `S_v` are their Taylor polynomials about the box's middle in `(du, dv)`, to total order 5. The order-6 Lagrange remainder is enclosed over the whole box. Elsewhere, the cells' hull is used, as the pin bounds a piece over its cells.
+- The pieces are cut at the pcurves' knots too. The proof is `along::prove`, as for the analytic faces.
+- Only the angle claim reads uses. `continuity` and `convex_along` refuse such a face as before, at the same face.
+
+**Two cases the pin's shape did not cover in scx's terms:**
+- **An iso-line pcurve.** A line along an axis, or a NURBS curve whose control points share a coordinate, holds that coordinate exactly. Its Taylor model's rounding straddled the knot line it runs on (a conic round's net runs past the face, with the face's ends on interior knots of multiplicity 3), so every piece fell to the cells' hull and never decided.
+- **The face's side of a knot line** is read from the use's direction: the face lies left of its loops in uv. Across a C0 knot line, the other span is not the face's surface.
+
+**Mapping.**
+- Ported:
+  - `Use::new` -> `NetUse::new` (with `along::Edge::of`).
+  - `Use::raw`, `Use::f`, `face_use_normal` -> `NetUse::normal_at` and `Side::normal_at`.
+  - `Use::raw_box`, `Use::f_box` -> `NetUse::normal_over`.
+  - `Use::one_cell`, `meets` -> `NetUse::cell`.
+  - `decide` -> `along::Claim::along_uses`.
+- Replaced:
+  - `Pair::node` -> the at-point closure of `prove`.
+  - `Use::pcurve` -> `Curve2::point_over`.
+  - `Use::pcurve_hull`, `Use::sub_span_box`, `sub_span_hull`, `split` -> `along::Span::model` (a Taylor model of the pcurve, not a Bezier sub-span hull).
+  - `Use::uv_box` -> the models' range.
+  - `Use::point`, `Use::n_w_direct`, `Use::n_w`, `clamp` -> `scx_nurbs_surface` `partials_over_piece` and `partials_over_continued`.
+  - `knot_lines`, `domain` -> `KnotVector`.
+  - `Use::crossing`, `crossing_cut`, `bernstein_value` -> the cells' hull with `prove`'s halving.
+- Not needed:
+  - `Use::read_sign`: the orientation comes from the record (natural normal, fins' senses).
+  - `Use::margin`, `Pair::margin`, `Margin::angle`: an scx blend face is its net exactly, so its margin is 0.
+
+**Left (PT400b, later):**
+- The G2 proof over nets (`basis2`, `Use::pcurve_ders`, `second`, `starred`, `cells`, `bend_on`, `bend_margin`, `g2_*`), so `continuity` still refuses.
+- `tube_*`, `edge_nurbs`, `curve_h`, `side_along`.
+- `convex_along` over NURBS faces.
+- The pin's refusal of a pcurve a period off its face (`a_pcurve_a_period_off_its_face_is_refused`) is not needed: an scx body's check proves each pcurve on its surface.
+
+**Tests.**
+- `scx-bodyq` `tangent_edge`:
+  - `a_nurbs_face_meets_its_plane_at_its_slope` (45 degrees);
+  - `a_nurbs_twin_box_is_square`;
+  - `a_nurbs_twin_cylinder_has_square_caps_and_a_tangent_seam` (a rational net; the seam under 1e-9 at a micro-radian);
+  - `a_nurbs_twin_stadium_is_tangent_where_its_lines_meet_its_arcs` (1e-6 rad on a 10,000-unit budget);
+  - `continuity_still_waits_for_a_nurbs_face`.
+- Replaced, on purpose:
+  - `tangent_edge::nurbs_face_is_pending` proved the refusal, which is now an answer.
+  - `face_chain::a_nurbs_face_is_named_and_the_chain_goes_on` proved the chain named the refused edge. It is now `a_nurbs_face_is_read_through_its_pcurve`: the edge is decided, and a NURBS twin stadium chains its four walls.
+- `scx-blend` `round_tangency::a_round_meets_its_faces_smoothly_and_its_ends_square` (the pin's `a_round_meets_its_faces_smoothly` and `a_procedural_round_is_smooth`): a conic round's rails are tangent, bound 9e-12, in 160 budget units each; its ends and the block's edges are square.
+
+**Sampled.** None. **Solidcore bugs.** None.

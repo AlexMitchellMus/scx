@@ -30,7 +30,7 @@
 
 use core::ops::{Add, Mul, Sub};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -42,6 +42,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
+use crate::net_use::NetUse;
 
 /// The Taylor models' coefficient count: degree 5 in a piece's parameter.
 pub(crate) const N: usize = 6;
@@ -393,12 +394,29 @@ impl<T: Num> Mul for Ser<T> {
 // ---- the edge and its two faces --------------------------------------------------------------
 
 /// The two faces across an edge.
-pub(crate) enum Faces {
+pub(crate) enum Faces<'a> {
     /// One analytic surface on both sides with one oriented normal field (a seam, or two
     /// faces of one surface): every drop across the edge is exactly 0.
     Same,
     /// Two fields, each signed to its face's orientation across the edge.
     Two(Box<[Field; 2]>),
+    /// At least one face with no field (a NURBS face, a blend), each such face's normal read
+    /// from its use's pcurve on its NURBS form ([`NetUse`]). Only the angle between the
+    /// normals is read this way.
+    Uses {
+        /// Face a's and face b's.
+        sides: Box<[Side<'a>; 2]>,
+        /// The first face read through its use.
+        net: FaceId,
+    },
+}
+
+/// One face across the edge, by how its normal is read.
+pub(crate) enum Side<'a> {
+    /// A closed-form field of the edge curve's point.
+    Field(Field),
+    /// The use's pcurve on the face's NURBS form.
+    Net(NetUse<'a>),
 }
 
 /// An edge to run along: its curve, its interval and where to cut it first (a NURBS curve's
@@ -407,17 +425,16 @@ pub(crate) struct Edge<'a> {
     pub(crate) curve: &'a Curve,
     pub(crate) lo: f64,
     pub(crate) hi: f64,
-    pub(crate) faces: Faces,
+    pub(crate) faces: Faces<'a>,
 }
 
-impl Faces {
+impl Faces<'_> {
     /// The faces on surfaces `a` and `b`, face b's natural normal turned where `turn` is
     /// `-1` (its use runs the same way along the edge as face a's).
     ///
     /// One analytic surface oriented alike on both sides is [`Faces::Same`]: its normal is
-    /// a function of the point, so the two sides agree to every order. A NURBS surface's two
-    /// sides of a seam are at different parameters, where its normals need not agree (the
-    /// seam angle, SU6b): that waits with every NURBS face.
+    /// a function of the point, so the two sides agree to every order. A NURBS surface has no
+    /// field: `Unsupported` here; [`Edge::of`] reads such a face through its use.
     pub(crate) fn between(
         [(sa, fa), (sb, fb)]: [(&Surface, FaceId); 2],
         turn: f64,
@@ -436,11 +453,23 @@ impl Faces {
         b.sign = kb * turn;
         Ok(Self::Two(Box::new([a, b])))
     }
+
+    /// The two fields, `None` for [`Faces::Same`]; `Unsupported` at the first face read
+    /// through its use, for the claims that need a field (the gap, the bends).
+    pub(crate) fn fields(&self) -> Result<Option<&[Field; 2]>, BodyqError> {
+        match self {
+            Self::Same => Ok(None),
+            Self::Two(f) => Ok(Some(f)),
+            Self::Uses { net, .. } => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                at: Entity::Face(*net),
+            })),
+        }
+    }
 }
 
 impl<'a> Edge<'a> {
     /// The part `[lo, hi]` of `curve`, with `faces` across it.
-    pub(crate) const fn across(curve: &'a Curve, lo: f64, hi: f64, faces: Faces) -> Self {
+    pub(crate) const fn across(curve: &'a Curve, lo: f64, hi: f64, faces: Faces<'a>) -> Self {
         Self {
             curve,
             lo,
@@ -481,7 +510,40 @@ impl<'a> Edge<'a> {
         };
         let (sa, sb) = (surface(fa.face)?, surface(fb.face)?);
         let turn = if fa.sense == fb.sense { -1.0 } else { 1.0 };
-        let faces = Faces::between([(sa, fa.face), (sb, fb.face)], turn)?;
+        let faces = if Field::of(sa).is_some() && Field::of(sb).is_some() {
+            Faces::between([(sa, fa.face), (sb, fb.face)], turn)?
+        } else {
+            // A face with no field is read through its use: its pcurve on its NURBS form.
+            let side =
+                |s: &'a Surface, fin: scx_brep::Fin, k: f64| -> Result<Side<'a>, BodyqError> {
+                    if let Some((mut f, sense)) = Field::of(s) {
+                        f.sign = sense * k;
+                        return Ok(Side::Field(f));
+                    }
+                    let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                        at: Entity::Face(fin.face),
+                    });
+                    let net = NetUse::net_of(s).ok_or(nurbs)?;
+                    let (pcurve, interval) = e
+                        .uses()
+                        .find(|u| u.fin() == fin)
+                        .and_then(|u| match u.geom() {
+                            UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
+                            UseGeom::Point(_) => None,
+                        })
+                        .ok_or(nurbs)?;
+                    Ok(Side::Net(NetUse::new(net, pcurve, interval, fin.sense, k)))
+                };
+            let net = if Field::of(sa).is_none() {
+                fa.face
+            } else {
+                fb.face
+            };
+            Faces::Uses {
+                sides: Box::new([side(sa, fa, 1.0)?, side(sb, fb, turn)?]),
+                net,
+            }
+        };
         Ok(Self {
             curve,
             lo: interval.min(),
@@ -511,28 +573,15 @@ impl<'a> Edge<'a> {
     }
 
     /// The curve's point and derivative over `[lo, hi]` as Taylor models in
-    /// `s = (t - m) / delta`, `m` the middle; `None` if the jets are not finite.
+    /// `s = (t - m) / delta`, `m` the middle ([`Span`]); `None` if the jets are not finite.
     pub(crate) fn piece(&self, lo: f64, hi: f64) -> Option<(Vec3<Tm>, Vec3<Tm>)> {
-        let m = 0.5 * (lo + hi);
-        let delta = round_up((hi - m).max(m - lo));
-        let at = self.curve.jet_over::<Ivl, 7>(Ivl::from(m), Approach::Above);
+        let span = Span::of(lo, hi);
+        let at = self
+            .curve
+            .jet_over::<Ivl, 7>(Ivl::from(span.m), Approach::Above);
         let over = self
             .curve
             .jet_over::<Ivl, 7>(Ivl::new(lo, hi), Approach::Above);
-        let ds = Ivl::from(delta);
-        // delta^k / k!, k = 0..=N
-        let mut scale = [Ivl::from(1.0); N + 1];
-        for k in 1..=N {
-            let prev = scale.get(k - 1).copied().unwrap_or(Ivl::whole());
-            if let Some(s) = scale.get_mut(k) {
-                *s = prev * ds / Ivl::from(k as f64);
-            }
-        }
-        let power = if N.is_multiple_of(2) {
-            Ivl::new(0.0, 1.0)
-        } else {
-            Ivl::new(-1.0, 1.0)
-        };
         let p0 = Vec3::new(at.point.x, at.point.y, at.point.z);
         // derivative k of C at m (k = 0 the point), and over the piece
         let der = |k: usize| -> Option<Vec3<Ivl>> {
@@ -544,22 +593,10 @@ impl<'a> Edge<'a> {
         };
         let der_over = |k: usize| over.d.get(k - 1).copied();
         let model = |shift: usize| -> Option<Vec3<Tm>> {
-            let mut cs: [Vec3<Ivl>; N] =
-                [Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(0.0)); N];
-            for (k, c) in cs.iter_mut().enumerate() {
-                let s = scale.get(k).copied()?;
-                *c = der(k + shift)? * s;
-            }
-            let r = der_over(N + shift)? * (scale.get(N).copied()? * power);
-            let axis = |f: fn(&Vec3<Ivl>) -> Ivl, r: Ivl| {
-                let coeffs: [Ivl; N] = cs.map(|v| f(&v));
-                Tm::from_poly(&coeffs, r)
-            };
-            Some(Vec3::new(
-                axis(|v| v.x, r.x),
-                axis(|v| v.y, r.y),
-                axis(|v| v.z, r.z),
-            ))
+            let r = der_over(N + shift)?;
+            let axis =
+                |f: fn(&Vec3<Ivl>) -> Ivl| span.model(|k| der(k + shift).map(|v| f(&v)), f(&r));
+            Some(Vec3::new(axis(|v| v.x)?, axis(|v| v.y)?, axis(|v| v.z)?))
         };
         let c = model(0)?;
         let dc = model(1)?;
@@ -576,6 +613,52 @@ impl<'a> Edge<'a> {
         let j = self.curve.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
         let [d] = j.d;
         (Vec3::new(j.point.x, j.point.y, j.point.z), d)
+    }
+}
+
+/// A piece `[lo, hi]` of the edge's parameter as a Taylor model's variable:
+/// `s = (t - m) / delta` over `[-1, 1]`, `m` the middle and `delta` the half width rounded up.
+/// Every model over one piece is in this one variable, so the two faces' models combine.
+pub(crate) struct Span {
+    /// The middle.
+    pub(crate) m: f64,
+    /// `delta^k / k!`, `k = 0..=N`.
+    scale: [Ivl; N + 1],
+    /// The range of `s^N` over `[-1, 1]`.
+    power: Ivl,
+}
+
+impl Span {
+    /// The piece `[lo, hi]`.
+    pub(crate) fn of(lo: f64, hi: f64) -> Self {
+        let m = 0.5 * (lo + hi);
+        let delta = round_up((hi - m).max(m - lo));
+        let ds = Ivl::from(delta);
+        let mut scale = [Ivl::from(1.0); N + 1];
+        for k in 1..=N {
+            let prev = scale.get(k - 1).copied().unwrap_or(Ivl::whole());
+            if let Some(s) = scale.get_mut(k) {
+                *s = prev * ds / Ivl::from(k as f64);
+            }
+        }
+        let power = if N.is_multiple_of(2) {
+            Ivl::new(0.0, 1.0)
+        } else {
+            Ivl::new(-1.0, 1.0)
+        };
+        Self { m, scale, power }
+    }
+
+    /// The Taylor model of a function whose derivative `k < N` at the middle is `at(k)` (`k = 0`
+    /// its value) and whose derivative `N` over the whole piece is `over`: Taylor's theorem
+    /// with the Lagrange remainder.
+    pub(crate) fn model(&self, at: impl Fn(usize) -> Option<Ivl>, over: Ivl) -> Option<Tm> {
+        let mut cs = [Ivl::from(0.0); N];
+        for (k, c) in cs.iter_mut().enumerate() {
+            *c = at(k)? * self.scale.get(k).copied()?;
+        }
+        let r = over * (self.scale.get(N).copied()? * self.power);
+        Some(Tm::from_poly(&cs, r))
     }
 }
 
@@ -858,6 +941,91 @@ impl Claim {
             stop,
             |lo, hi| self.over(edge, f, lo, hi),
             |t| self.at(edge, f, t),
+        )
+    }
+}
+
+impl Side<'_> {
+    /// The oriented unit normal at `t`, the curve's point `p` there.
+    fn normal_at(&self, p: Vec3<Ivl>, t: f64) -> Option<Vec3<Ivl>> {
+        match self {
+            Self::Field(f) => Some(f.foot(p)?.n0 * Ivl::from(f.sign)),
+            Self::Net(n) => n.normal_at(t),
+        }
+    }
+
+    /// The oriented unit normal over `[lo, hi]`, the curve's point model `p` there.
+    fn normal_over(&self, p: Option<&Vec3<Tm>>, lo: f64, hi: f64) -> Option<Vec3<Tm>> {
+        match self {
+            Self::Field(f) => Some(f.foot(*p?)?.n0 * Tm::num(f.sign)),
+            Self::Net(n) => n.normal_over(lo, hi),
+        }
+    }
+}
+
+impl Claim {
+    /// [`Claim::along`] for faces read through their uses ([`Faces::Uses`]): an angle claim
+    /// only, `Unsupported` at the first such face for any other. The pieces are cut at the
+    /// pcurves' knots as well as the curve's.
+    pub(crate) fn along_uses(
+        self,
+        edge: &Edge<'_>,
+        sides: &[Side<'_>; 2],
+        net: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Proof, BodyqError> {
+        let Self::Angle(..) = self else {
+            return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                at: Entity::Face(net),
+            }));
+        };
+        let mut cuts: Vec<f64> = edge.pieces().iter().map(|&(lo, _)| lo).collect();
+        for s in sides {
+            if let Side::Net(n) = s {
+                cuts.extend(n.knots(edge.lo, edge.hi));
+            }
+        }
+        cuts.push(edge.hi);
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        let pieces: Vec<(f64, f64)> = cuts
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        let [a, b] = sides;
+        prove(
+            &pieces,
+            budget,
+            stop,
+            |lo, hi| {
+                let p = edge.piece(lo, hi).map(|(p, _)| p);
+                let n = a
+                    .normal_over(p.as_ref(), lo, hi)
+                    .zip(b.normal_over(p.as_ref(), lo, hi));
+                let Some((na, nb)) = n else {
+                    return OnPiece::Open;
+                };
+                let (d, s) = chord([na, nb]);
+                let q = [d.range(), s.range()];
+                match self.judge(q) {
+                    AtPoint::Holds => OnPiece::Holds(self.bracket(q)),
+                    _ => OnPiece::Open,
+                }
+            },
+            |t| {
+                let (p, _) = edge.point(t);
+                match a.normal_at(p, t).zip(b.normal_at(p, t)) {
+                    Some(n) => {
+                        let (d, s) = chord([n.0, n.1]);
+                        self.judge([d, s])
+                    }
+                    None => AtPoint::Open(Ivl::whole()),
+                }
+            },
         )
     }
 }

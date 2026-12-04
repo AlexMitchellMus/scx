@@ -10,6 +10,7 @@
 )]
 
 use crate::along_common;
+use crate::common::nurbs_twin;
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -320,10 +321,102 @@ fn refusals() {
 }
 
 #[test]
-fn nurbs_face_is_pending() {
+fn a_nurbs_face_meets_its_plane_at_its_slope() {
+    // the patch rises at 45 degrees from the floor's edge, its natural normal
+    // (0, -1, -1) / sqrt 2; the finished sheet runs it coherently with the floor, its normal
+    // turned to (0, 1, 1) / sqrt 2, 45 degrees from the floor's +z (the analytic faces' rule)
+    let (body, e, _) = along_common::nurbs_meets_plane();
+    parts_by(&body, e, 0.25 * PI, 1e-9);
+}
+
+#[test]
+fn a_nurbs_twin_box_is_square() {
+    let m = block(
+        &Frame::WORLD,
+        [
+            Length::from_mm(10.0),
+            Length::from_mm(6.0),
+            Length::from_mm(4.0),
+        ],
+        &doc(),
+    )
+    .unwrap();
+    let twin = nurbs_twin(&m.body);
+    for e in twin.edges() {
+        parts_by(&twin, e.id(), FRAC_PI_2, 1e-9);
+    }
+}
+
+#[test]
+fn a_nurbs_twin_cylinder_has_square_caps_and_a_tangent_seam() {
+    // the twin's wall is a rational net: its normal along the caps' circles and the seam
+    let m = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(3.0),
+        Length::from_mm(7.0),
+        &doc(),
+    )
+    .unwrap();
+    let twin = nurbs_twin(&m.body);
+    let f = m.faces;
+    for cap in [f.bottom, f.top] {
+        let es = between(&twin, f.wall, cap);
+        assert!(!es.is_empty());
+        for e in es {
+            parts_by(&twin, e, FRAC_PI_2, 1e-9);
+        }
+    }
+    let s = seams(&twin);
+    assert!(!s.is_empty());
+    for e in s {
+        match tangency(&twin, e, 1e-6) {
+            Tangency::Tangent { bound } => assert!(bound < 1e-9, "{bound}"),
+            other => panic!("{e}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_nurbs_twin_stadium_is_tangent_where_its_lines_meet_its_arcs() {
+    // tangent to a micro-radian on a modest budget: the normals are Taylor models along the
+    // pcurves, so the bound falls with the piece faster than its width
+    let (body, f) = stadium();
+    let twin = nurbs_twin(&body);
+    let walls = &f.walls[0];
+    for (i, &w) in walls.iter().enumerate() {
+        let next = walls[(i + 1) % walls.len()];
+        for e in between(&twin, w, next) {
+            let mut budget = Budget::new(10_000);
+            match tangent_all_along(&twin, e, 1e-6, &mut budget, &Stop::new()) {
+                Ok(Tangency::Tangent { bound }) => assert!(bound < 1e-9, "{bound}"),
+                other => panic!("{e}: {other:?}"),
+            }
+        }
+        for cap in [f.start, f.end] {
+            for e in between(&twin, w, cap) {
+                parts_by(&twin, e, FRAC_PI_2, 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn continuity_still_waits_for_a_nurbs_face() {
     let (body, e, face) = along_common::nurbs_meets_plane();
     assert_eq!(
-        tangent_all_along(&body, e, SMOOTH, &mut Budget::unlimited(), &Stop::new()),
+        scx_bodyq::continuity(
+            &body,
+            e,
+            &scx_bodyq::ContinuityTolerances {
+                gap: Length::from_mm(1e-6),
+                angle: SMOOTH,
+                curvature: 1e-6,
+                curvature_rate: 1e-6,
+                curvature_accel: 1e-6,
+            },
+            &mut Budget::unlimited(),
+            &Stop::new()
+        ),
         Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
             at: Entity::Face(face)
         }))

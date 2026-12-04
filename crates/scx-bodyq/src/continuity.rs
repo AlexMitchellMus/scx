@@ -7,7 +7,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 
-use crate::along::{Claim, Edge, Faces, Proof, angle_claim, tolerance};
+use crate::along::{Claim, Edge, Proof, angle_claim, tolerance};
 use crate::error::BodyqError;
 
 /// An order of contact across an edge.
@@ -144,7 +144,7 @@ pub(crate) fn along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Continuity, BodyqError> {
-    let Faces::Two(f) = &e.faces else {
+    let Some(f) = e.faces.fields()? else {
         let none = Measured {
             at: e.lo,
             bracket: Ivl::from(0.0),
