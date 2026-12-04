@@ -3609,11 +3609,9 @@ post_foot chamfer_fit_5, chamfer_rev0, chamfer_rev1 build to truth; chamfer_aske
 None worse. The unfiltered bless also moves 14283-chamfer-tangent-bore-edges#3 from trace_stalled to geom_run_out: main 8ebb6584 gives the same, the count file was stale.
 
 **Still refused, by cause.**
-- 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3, 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 (BL9 Turn): the flattening is refused, a vertex of a flattened wall moves past
-  the tolerance (`flat::flatten` / `crease::moved`), so the corner stays on its nets, whose rails reach apart. Open: why the vertex moves (the recognised plane or the replace).
-- 1080-chamfer-equal-slope-basin-1-mm-rim-loop-2#3 (BL9 Turn): flattened, its turns route; the flattened blend refuses BL16 `Unrolled Interacts` (the 2 mm chamfer runs past
-  the 1 mm rim), so it falls back. Open on the unrolled overflow (BL16 rows), not on PT8.
-- 851-chamfer-arc-and-top-front-2#3 (BL9 Turn): a plane chamfer turning with a net (cone wall) chamfer; `turn::closes` needs two nets. Open: a plane-and-net mitre.
+- 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3, 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 and 1080-chamfer-equal-slope-basin-1-mm-rim-loop-2#3 (BL9 Turn): the
+  flattened body's turns route, and its blend refuses, so the refusal shown is the one the nets had. The causes are in "PF901 group 13, 851 as built" (12-04): not the turn.
+- 851-chamfer-arc-and-top-front-2#3 (BL9 Turn): built 12-04, the same section. The arc's chamfer is a cone, not a net as this line had it.
 - BL15 swept (cov-fillet-turn-swept-boss-base-r1#12, replay boss_swept): scx has no turn option (pin `TurnChoice` Mitre/Swept/Auto) and no torus corner (pin swept.rs). Open:
   `BlendOptions::turn`, `TurnKind::Swept`, the pin's classify_swept refusals and the torus patch, a row of its own (~600 LOC).
 
@@ -12641,7 +12639,7 @@ Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). 
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
 | 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | trace.rs | M | |
 | 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `session/two_offsets.rs`; `fillet_geom/tangent_end_rib.rs:606` (inf) | `runout.rs crossing` | M | |
-| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 23831: PF528 |
+| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 851: built, "PF901 group 13, 851 as built"; 23831: PF528 |
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs` (inf) | insert.rs | L | |
@@ -13572,6 +13570,43 @@ The programs that read higher at first were counted again, six times a side, and
 **Checks.** The shared full run over the merged tip (lint, the tests of the changed crates and of their users, the difftests) and `pin-ledger --check`.
 
 Sampled: none added. Solidcore bugs: `bug:capsule-shell-bridges-split-dome`, already catalogued; its scx line is updated.
+
+## PF901 group 13, 851 as built (12-04)
+
+`851-chamfer-arc-and-top-front-2#3` was refused `BL9: blend_corner Turn`. Its arc's chamfer is a cone and its front's a plane, and `turn::closes` took two nets only. The mitre is a parabola. 23831's chamfer #9, the group's other case, is PF528's and has its own branch.
+
+**What changed (`turn.rs`, `corner.rs`).**
+- `chord_turn` also routes two analytic chamfers, one of them a cone or a plane, whose side rails leave at one point. A net with an analytic face, and side rails that end apart, are refused as before.
+- `section` takes the mitre from `analytic::intersect` over both faces' boxes. Two surfaces can meet in two branches, on two nappes, or in one branch with two arms. The piece taken has both of the corner's points on it, and runs between the rails of both faces.
+- A plane chamfer between two circles is a flat ring, and the other chamfer can be about another axis (both on one ball). The other's climb doesn't show that the mitre stays on the ring, and a larger chamfer's mitre does cut back over the inner circle. `meets_ring` looks for the rails along the mitre, and the corner is refused `CornerError::Leaves` where it meets one between its ends. A plane chamfer between two lines needs no such check: `section`'s doc has the reason.
+  In the test's part the ring is refused at offsets 5 and 6, where the mitre cuts back over the ring's inner circle and the ring's face would cross itself. Solidcore's answer at those two offsets isn't known: it has not been run on that part.
+- Where there is no closed form (two cones not as steep as each other), the mitre is marched, as two analytic rounds on one curved support already were, and is sampled.
+- `crossing`, which finds where the two shared rails meet, alternated feet for 64 steps. Rails at a shallow angle were still 9e-5 mm apart then, and the corner was refused `Apart`. It now goes on along the tangents where the steps run out. Rails that settle within the 64 steps get the same point as before.
+
+**Solidcore's path.** `blend_corner::exact_mitre_curve`, then `srf_srf_intersection_with_context` (`fillet_geom/p4.rs`).
+
+**The case.** Volume 9453.635956795. An independent integral, the plate's area at each level of the chamfers, gives 9453.635956378. The case's own figure is 9453.635955326 and the one recorded with solidcore's run 9453.635941480. Faces, edges and vertices are 8, 17 and 11, as solidcore's.
+
+The body is 4.2e-7 over the integral because the arc's top rail has radius 22.9999999957, not 23: `geom::analytic_rail` moves the spine through the traced foot at the run's middle, and the foot is 4.3e-9 off. It is not the turn's: the arc chamfered alone has the same rail, to the last digit, before and after this change. So the plate's test allows 1e-8 on points and 1e-6 on the volume, where the other exact mitres are held to 1e-9 on points.
+
+**Tests.** `tests/chamfer_turn.rs`, against closed forms: the three conics on a hollow and a crowned wall, with the asks in both orders; a hyperbola with its other branch, on the other nappe, in reach; the two arms of one branch at the two ends of a half disc; the arc with the upright at its end; two arcs; moved copies; the case's plate; a ball with a flat ring and a cone, built at four sizes and refused at two where the mitre leaves the ring.
+
+**Count rows.** One moves: the case, to built truth.
+
+**The three basin rims that show the same refusal.** They are among the nine rims of PF835 to PF837. Their faces are nets, and the body with its nets put on their planes is tried first. Every turn routes there. What stops them is later, and the refusal shown is the first body's:
+
+| Case | What stops the flattened body | What stops the nets |
+|---|---|---|
+| `1080-chamfer-equal-slope-basin-1-mm-rim-loop-2#3` | `Unrolled Interacts`: two chamfers run past the 1 mm rim beside each other | v4, v6 `Turn` |
+| `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3` | the same `Interacts` | v4 `Turn`: `sides` cannot read the corner |
+| `5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3` | `RunOut`, e5 on f9 | v4 `Turn`: the two nets' side rails end apart |
+
+A march of a net with an analytic face was tried for 1080 and taken out. The case does not reach it, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3`, exact on its flattened body, came out sampled, because a corner that routes is not flattened.
+
+**Cost.** Instructions on one machine, main against the branch: all fillets cases 2,618G and 2,616G; the case 0.56G (refused) and 0.79G (built, checked and measured); 1080 1.448G both; the 5835 chamfers 3.980G and 3.981G. The case was not measured against solidcore.
+
+**Sampled.** No new site and no new tag. Two cones not as steep as each other reach the march's `Owed::RibTrace`; no corpus row does. Solidcore bugs: none.
+
 ## PF892 as built (12-04), with PF766 and PF891
 
 Three changes to the trace and the net of a round, each its own commit. `4143-fillet-notch-rim-on-bspline-ramp#3`, which the pin builds and scx refused, is built.
