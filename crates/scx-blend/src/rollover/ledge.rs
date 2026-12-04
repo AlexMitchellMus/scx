@@ -109,7 +109,7 @@ pub(crate) fn level(body: &Brep, plan: &Plan, cx: &Cx<'_>) -> Option<(Brep, Chan
     let asked: BTreeSet<EdgeId> = plan
         .chains()
         .iter()
-        .flat_map(|c| c.chain().links().iter().map(|l| l.edge()))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
         .collect();
     let mut splits = BTreeSet::new();
     for planned in plan.chains() {
@@ -418,7 +418,7 @@ mod tests {
             let q = curve.point(0.5 * (interval.min() + interval.max()));
             q.z.abs() <= 1.3 && (q.y < -1.0 || q.x > 1.0)
         };
-        let edges: Vec<EdgeId> = corner.edges().filter(top).map(|e| e.id()).collect();
+        let edges: Vec<EdgeId> = corner.edges().filter(top).map(scx_brep::Edge::id).collect();
         assert_eq!((edges.len(), corner.edges().count()), (2, 4), "{off:?}");
         let asks = [BlendAsk {
             edges,
