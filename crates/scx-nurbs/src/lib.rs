@@ -49,6 +49,7 @@ pub mod bezier;
 pub mod circle_deviation;
 mod coarse;
 mod compatible;
+pub mod conic;
 mod curve;
 mod curves;
 pub mod deviation;
@@ -74,6 +75,7 @@ mod trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
 pub use coarse::Coarse;
+pub use conic::{CircularArc, ConicDegree, ConicError, EllipseAngle, EllipticalArc};
 pub use curve::NurbsCurve;
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
