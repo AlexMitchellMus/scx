@@ -1124,6 +1124,18 @@ fn face(
     build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
 }
 
+/// The spine parameter a rail's run ends at where it leaves its face in the certified window
+/// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there,
+/// else the window's middle. A run that ended within rounding of the knot would put the knot
+/// in its net (row PF766); the pin's surface is skinned through the traced sections and has
+/// no knot of the spine's.
+fn leaves_at(spine: &Curve, own: f64, [a, b]: [f64; 2]) -> f64 {
+    match spine {
+        Curve::Nurbs(n) if a <= own && own <= b && n.knots().contains(&own) => own,
+        _ => 0.5 * (a + b),
+    }
+}
+
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
 fn ready(
@@ -1161,11 +1173,14 @@ fn ready(
             }
         }
     }
+    let tv = match edge.shape() {
+        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
+        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
+    };
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
-        for ((end, t), at) in r.iter_mut().enumerate().zip(traced) {
+        for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
             if let Some(l) = leave(j, end) {
-                let [a, b] = l.t();
-                *t = 0.5 * (a + b);
+                *t = leaves_at(blend.spine(), own, l.t());
             } else if let TraceEnd::Boundary { bracket: [a, b] } = at {
                 *t = 0.5 * (a + b);
             }
@@ -1174,10 +1189,6 @@ fn ready(
     // at a smooth vertex's cap (row BL10) both rails stop at the vertex's spine parameter,
     // once each rail is on its face up to it: its trace left the face no earlier (a bracket
     // holding the vertex is the face's own edge in the cap plane)
-    let tv = match edge.shape() {
-        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
-        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
-    };
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
     // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
@@ -3962,17 +3973,56 @@ fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, projected};
-    use scx_curve::{Circle, Curve};
+    use super::{Off, Projected, leaves_at, projected};
+    use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, Surface};
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// A rail whose certified window holds the edge's end on a knot of its spine ends on that
+    /// knot (row PF766). A window that holds the edge's end off a knot, or no knot of the
+    /// edge's end, keeps its middle to the bit, as does one on a spine with no knots.
+    #[test]
+    fn a_rail_leaving_at_its_spines_end_knot_ends_on_it() {
+        let end = 16.389607926718973;
+        let p = |x: f64| [x, x * x, 0.0];
+        let curve = NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 5.0, end, end, end, end]).unwrap(),
+            [0.0, 1.0, 2.0, 3.0, 4.0].map(p).to_vec(),
+            None,
+        )
+        .unwrap();
+        let spine = Curve::Nurbs(std::sync::Arc::new(curve));
+        let held = [16.389607926717684, 16.38960792672027];
+        assert_ne!(0.5 * (held[0] + held[1]), end);
+        assert_eq!(leaves_at(&spine, end, held), end);
+        assert_eq!(leaves_at(&spine, 0.0, [-1.2685e-12, 1.2643e-12]), 0.0);
+        // the window's own bounds are held, what is a step outside them is not
+        assert_eq!(leaves_at(&spine, end, [end, end + 1e-12]), end);
+        let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
+        for (own, w) in [
+            (end, [end.next_up(), end + 3e-12]),
+            (end, [end - 3e-12, end.next_down()]),
+            (end, [15.1, 15.3]),
+            // the edge ends inside the spine, or the window is about another knot
+            (12.0, [12.0 - 1e-12, 12.0 + 3e-12]),
+            (end, [5.0 - 1e-12, 5.0 + 3e-12]),
+        ] {
+            assert_eq!(leaves_at(&spine, own, w).to_bits(), middle(w).to_bits());
+        }
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        assert_eq!(
+            leaves_at(&line, end, held).to_bits(),
+            middle(held).to_bits()
+        );
+    }
 
     fn cylinder() -> Surface {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
