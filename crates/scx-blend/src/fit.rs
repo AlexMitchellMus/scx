@@ -12,8 +12,9 @@
 //!
 //! Each is the pin's search, with the pin's counts ([`STEPS`] steps, then a bisection or a
 //! golden-section search of [`BISECTIONS`] or [`GOLDEN`] steps): the fit it names is the
-//! pin's, read to the same sampling. A refusal carries only the number, so nothing built
-//! rests on it; the blend asked again at that size is traced and judged as any other.
+//! pin's, read to the same sampling. A refusal carries only the number, but a caller
+//! rebuilds at it, so the fits are sampled ([`FIT_BASIS`], owed [`Owed::FitSize`]); the blend
+//! asked again at that size is traced and judged as any other.
 //!
 //! Deviations: the pin drops points on each base surface's domain extended as its offset
 //! surface is ([`scx_surface::Surface::invert`] finds the nearest point over the whole
@@ -24,6 +25,7 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -32,6 +34,12 @@ use scx_surface::blend::Side;
 use scx_surface::{Surface, SurfaceError};
 
 use crate::insert::InsertError;
+
+/// The basis of every fit named here: the pin's searches at stations, which a meeting
+/// between two stations escapes. Owed: an enclosure of the touching radius.
+pub const FIT_BASIS: Basis = Basis::Sampled {
+    owed: Owed::FitSize,
+};
 
 /// The pin's `lSteps` (`fit_size.rs` `STEPS`): the stations along a boundary edge, and the
 /// steps of a ball's search for its radius.
@@ -48,10 +56,6 @@ const GOLDEN: usize = 60;
 /// The pin's bound on a station's parameter at an end of the blended edge, as a share of its
 /// interval (`ball_through_at`: `1e-9 (1 + length)`).
 const AT_END: f64 = 1.0e-9;
-
-/// The pin's fit margin (`creation_solver_fit`): a thousand of the blended edge's
-/// tolerances, taken off an open bound when it is named.
-pub(crate) const FIT_MARGIN: f64 = 1000.0;
 
 /// What a fit sizes (the pin's `FitKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +109,7 @@ fn curve_stop(e: CurveError) -> Option<InsertError> {
 
 /// The nearest point of `surface` to `p`, from `near`: its parameters, or `None` where the
 /// search fails (a stop or spent budget is the error).
-fn foot(
+pub(crate) fn foot(
     surface: &Surface,
     p: Point3,
     near: Option<Point2>,
