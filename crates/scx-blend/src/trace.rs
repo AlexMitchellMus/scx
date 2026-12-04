@@ -905,14 +905,11 @@ fn trace_links(
             *to = Some(t);
         }
     }
-    // a smooth joint where one link's rail crosses the seam onto the other's face nearer the
-    // join than the insert tells vertices apart (row `PF1006`): no roll-on piece fits there,
-    // so the link runs to its crossing and the other to the section that holds
-    // its ball there, one section both reach (the pin's Join)
-    let reach = crate::insert::vertex_reach(
-        tolerance.mm(),
-        runs.iter().map(Run::bound).fold(0.0, f64::max),
-    );
+    // a smooth joint where one link's rail crosses the seam onto the other's face before the
+    // join (rows `PF1006`, `PF1017`): the link runs to its crossing and the other to the
+    // section that holds its ball there, one section both reach (the pin's Join), and no
+    // roll-on piece is built between them. Where the other's spine holds no section there,
+    // neither moves and the plan reads the crossing as its roll-on piece (row `BL47b`).
     for k in 0..pairs {
         let next = (k + 1) % n;
         let (Some(a), Some(b), Some(la), Some(lb)) =
@@ -935,13 +932,13 @@ fn trace_links(
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
         let mut moved = Vec::new();
         for (from, fe, jf, to, te, jt) in [(a, ea, k, b, eb, next), (b, eb, next, a, ea, k)] {
-            let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, reach, budget, stop)?
-            else {
+            let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, budget, stop)? else {
                 continue;
             };
-            moved.push((jf, fe, t));
-            if let Some(s) = closed::still::section(body, to, te, c)? {
-                moved.push((jt, te, s));
+            match closed::still::held(body, to, te, c)? {
+                Some(closed::still::Held::At(s)) => moved.extend([(jf, fe, t), (jt, te, s)]),
+                Some(closed::still::Held::Vertex) => moved.push((jf, fe, t)),
+                None => {}
             }
             break;
         }

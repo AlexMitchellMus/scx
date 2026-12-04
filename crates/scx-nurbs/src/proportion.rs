@@ -45,6 +45,7 @@ use core::fmt;
 
 use scx_num::certified::{above, gamma};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Vec3;
 
 use crate::{NurbsCurve, NurbsError};
@@ -370,10 +371,28 @@ impl NurbsCurve<3> {
     /// [`ProportionError::Unclamped`] for unclamped end knots, and a NURBS cause from the
     /// knot insertions.
     pub fn length_enclosure(&self, width: f64) -> Result<Option<(f64, f64)>, ProportionError> {
+        self.length_enclosure_over(self.domain(), width)
+    }
+
+    /// [`NurbsCurve::length_enclosure`] of the curve over `range`, a part of its domain:
+    /// each end of `range` strictly inside the domain is inserted to multiplicity `p` with
+    /// the interior knots, its rounding counted as theirs, and only the pieces inside
+    /// `range` summed (the pin's `Curve::length_reached` over an interval). `None` also for
+    /// a `range` that is empty or leaves the domain, or a curve whose pieces are not one per
+    /// knot span (a knot of multiplicity above `p`).
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::length_enclosure`].
+    pub fn length_enclosure_over(
+        &self,
+        range: Extent1d,
+        width: f64,
+    ) -> Result<Option<(f64, f64)>, ProportionError> {
         if !(width.is_finite() && width > 0.0) {
             return Ok(None);
         }
-        let Some((beziers, rounds)) = self.bezier_pieces()? else {
+        let Some((beziers, rounds)) = self.bezier_pieces(range)? else {
             return Ok(None);
         };
         let polynomial = !self.is_rational();
@@ -438,24 +457,37 @@ impl NurbsCurve<3> {
 
     /// The homogeneous Bezier points `[w x, w y, w z, w]` of each non-empty span, and how
     /// many insertion rounds made them. Returns `None` for more spans than [`MAX_PIECES`].
-    fn bezier_pieces(&self) -> Result<Option<(Beziers, usize)>, ProportionError> {
+    fn bezier_pieces(&self, range: Extent1d) -> Result<Option<(Beziers, usize)>, ProportionError> {
         if !self.knot_vector().is_clamped() {
             return Err(ProportionError::Unclamped);
         }
         let p = self.degree();
         let domain = self.domain();
+        let whole = range == domain;
+        let inside =
+            domain.min() <= range.min() && range.max() <= domain.max() && range.min() < range.max();
+        if !(whole || inside) {
+            return Ok(None);
+        }
         let mut curve = self.clone();
         let mut rounds = 0_usize;
         let mut interior: Vec<f64> = self
             .knots()
             .iter()
             .copied()
+            .chain([range.min(), range.max()])
             .filter(|&u| domain.min() < u && u < domain.max())
             .collect();
+        interior.sort_by(f64::total_cmp);
         interior.dedup();
         if interior.len() >= MAX_PIECES {
             return Ok(None);
         }
+        // The knot span each piece covers, for a part of the domain.
+        let breaks: Vec<f64> = core::iter::once(domain.min())
+            .chain(interior.iter().copied())
+            .chain(core::iter::once(domain.max()))
+            .collect();
         for u in interior {
             let missing = p.saturating_sub(curve.knot_vector().multiplicity(u));
             if missing > 0 {
@@ -479,7 +511,14 @@ impl NurbsCurve<3> {
             return Ok(None);
         }
         let pieces = (homogeneous.len() - 1) / p;
+        if !whole && pieces + 1 != breaks.len() {
+            return Ok(None);
+        }
         let out = (0..pieces)
+            .filter(|&k| {
+                whole
+                    || matches!(breaks.get(k..=k + 1), Some(&[a, b]) if range.min() <= a && b <= range.max())
+            })
             .filter_map(|k| homogeneous.get(k * p..=k * p + p).map(<[_]>::to_vec))
             .collect();
         Ok(Some((out, rounds)))

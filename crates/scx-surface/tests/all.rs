@@ -39,6 +39,7 @@ mod plane_patch_tp;
 mod project;
 mod recognize;
 mod ruled_strip;
+mod seam_moved_extrusion;
 mod src_b_truth;
 mod tangent_field;
 mod tangent_side;

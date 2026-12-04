@@ -16,6 +16,7 @@
 //!   winds once round a sphere's or a cone's axis is joined to the pole on the face's side;
 //!   two loops that wind once each, opposite ways in one direction, are joined to each
 //!   other along an iso line (split at the crossing where the second has no vertex there).
+//!   A ring torus face with no bounds at all is the whole torus and gets both its seams.
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
 
@@ -37,6 +38,8 @@ use crate::import::{BuildError, Waits};
 const MAX_SPLITS: usize = 8;
 /// Steps per use in a lifted chain.
 const STEPS: usize = 16;
+/// The most rulings a band's seam through its other loops tries (the pin's 100).
+const MAX_RULINGS: usize = 100;
 
 fn co(p: Point2, k: usize) -> f64 {
     if k == 0 { p.x } else { p.y }
@@ -442,13 +445,29 @@ impl Assembler<'_> {
             .filter(|&i| lifted.get(i).is_some_and(|l| l.turns != [0, 0]))
             .collect();
         let seam = match *winding.as_slice() {
+            [] if nat.is_empty() && points.is_empty() => {
+                return match &surface {
+                    Surface::Torus(t) if t.pole().is_none() => {
+                        self.whole_torus(fi, entity, &surface)
+                    }
+                    _ => Ok(()),
+                };
+            }
             [] if points.is_empty() => return Ok(()),
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_sphere(&surface, &mut points)?
             }
             [] => return wait(Waits::VertexLoop),
             [a] => self.seam_to_pole(&surface, &lifted, a, pers, &mut points)?,
-            [a, b] => self.band(&surface, &lifted, a, b, pers)?,
+            [a, b] => match self.band(&surface, &lifted, a, b, pers)? {
+                None if points.is_empty()
+                    && lifted.len() > 2
+                    && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) =>
+                {
+                    return self.band_through(fi, entity, &surface, &lifted, [a, b], pers);
+                }
+                seam => seam,
+            },
             _ => None,
         };
         let Some(seam) = seam else {
@@ -458,6 +477,67 @@ impl Assembler<'_> {
             return wait(Waits::VertexLoop);
         }
         self.add_seam(fi, entity, seam)
+    }
+
+    /// A ring torus face with no bounds at all, both its seams left out by the writer (pin
+    /// #22997, `whole_surface` and `torus_seams`): the whole torus. It gets the circle round
+    /// the axis at `v = 0` and the circle round the tube at `u = 0`, through one new vertex,
+    /// as one loop running round the whole `(u, v)` box counter-clockwise about the natural
+    /// normal: round the axis, round the tube, back round the axis, back round the tube.
+    fn whole_torus(&mut self, fi: usize, entity: u64, surface: &Surface) -> Result<()> {
+        let seamless = || BuildError::Pending {
+            entity,
+            waits: Waits::Seamless,
+        };
+        let at = |u: f64, v: f64| surface.point(Point2 { x: u, y: v });
+        let v = self.draft.add_vertex(VertexRecord::new(at(0.0, 0.0)))?;
+        // Each circle through the surface's points at quarter turns of one parameter, the
+        // other held at 0: its centre midway between the opposite points, its x axis to the
+        // start, its normal so that it runs the way the parameter does.
+        let mut uses = Vec::with_capacity(2);
+        for along in [0, 1] {
+            let p = |t: f64| if along == 0 { at(t, 0.0) } else { at(0.0, t) };
+            let (a, q, h) = (p(0.0), p(0.25), p(0.5));
+            let c = a + (h - a) * 0.5;
+            let x = a - c;
+            let frame = Frame::new(c, x.cross(q - c), x).ok_or_else(seamless)?;
+            let circle = Circle::new(frame, Length::from_mm(x.length()), Sense::Forward)
+                .map_err(|_| seamless())?;
+            let interval = Extent1d::new(0.0, core::f64::consts::TAU).ok_or_else(seamless)?;
+            let curve = Curve::Circle(circle);
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: curve.clone(),
+                    interval,
+                },
+                [v, v],
+            ))?;
+            self.edges.push(EdgeIn {
+                entity,
+                id,
+                curve,
+                interval,
+                ends: [v, v],
+                file: false,
+            });
+            uses.push(id);
+        }
+        let [ring, tube] = uses[..] else {
+            return Err(seamless());
+        };
+        let mut lp = vec![
+            (ring, Sense::Forward),
+            (tube, Sense::Forward),
+            (ring, Sense::Reversed),
+            (tube, Sense::Reversed),
+        ];
+        if let Some(f) = self.faces.get_mut(fi) {
+            if !f.natural {
+                lp = reversed(&lp);
+            }
+            f.loops = vec![lp];
+        }
+        Ok(())
     }
 
     /// A sphere bounded by points alone: a meridian from the south pole to the north.
@@ -717,6 +797,216 @@ impl Assembler<'_> {
         Ok(None)
     }
 
+    /// The seam of a band on a cylinder or a cone between its winding loops `la` and `lb` (the
+    /// face on `la`'s left) when its other loops together reach every angle, so no ruling from
+    /// one to the other misses them (pin `seam_through_loops`, #25089: a tube with windows
+    /// overlapping in angle). The seam runs along one ruling through the loops it crosses:
+    /// from `la` up to the first other loop, on from where the ruling leaves it to the next, and
+    /// so on to `lb`, each stretch a seam edge joining the loops at its ends, as
+    /// [`Self::add_seam`] joins two. Cut so, the band with its holes is one disc in `(u, v)`
+    /// (J. Erickson and S. Har-Peled, "Optimally cutting a surface into a disk", Discrete
+    /// Comput. Geom. 31 (2004) 37-59): no window is crossed twice in one stretch, which would cut
+    /// a piece off.
+    ///
+    /// The rulings tried are the middles of the ranges between the loops' vertices' angles,
+    /// widest first. One is taken where its crossings, from `la` up, are one of `la`, two of each
+    /// other loop it meets, one after the other and each loop once, and one of `lb`, each
+    /// further than the zone from the next. Each crossing is at a vertex of its edge or splits
+    /// the edge there. Any other shape waits ([`Waits::Seamless`]).
+    fn band_through(
+        &mut self,
+        fi: usize,
+        entity: u64,
+        surface: &Surface,
+        lifted: &[Lifted],
+        [a, b]: [usize; 2],
+        pers: [Option<f64>; 2],
+    ) -> Result<()> {
+        let seamless = || {
+            Err(BuildError::Pending {
+                entity,
+                waits: Waits::Seamless,
+            })
+        };
+        let Some(la) = lifted.get(a) else {
+            return seamless();
+        };
+        let k = match la.turns {
+            [t, 0] if t.abs() == 1 => 0,
+            [0, t] if t.abs() == 1 => 1,
+            _ => return seamless(),
+        };
+        let Some(pk) = pers.get(k).copied().flatten() else {
+            return seamless();
+        };
+        let ps = pers.get(1 - k).copied().flatten();
+        let ta = la.turns.get(k).copied().unwrap_or(0);
+        // Left of a loop running `+u` is `+v`; left of one running `+v` is `-u`.
+        let side = if k == 0 { ta.signum() } else { -ta.signum() } as f64;
+        let zone = self.doc.resolution().zone().mm();
+        // Each other loop must wind round nothing: a hole in the band.
+        if lifted
+            .iter()
+            .enumerate()
+            .any(|(i, l)| i != a && i != b && l.turns != [0, 0])
+        {
+            return seamless();
+        }
+        // The angles of the loops' vertices, and the ranges between them round the turn,
+        // widest first.
+        let mut ends: Vec<f64> = lifted
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter_map(Use::first)
+            .map(|p| co(p, k).rem_euclid(pk))
+            .collect();
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        let mut ranges: Vec<(f64, f64)> = Vec::with_capacity(ends.len());
+        for (i, &x) in ends.iter().enumerate() {
+            let next = ends
+                .get(i + 1)
+                .copied()
+                .or_else(|| ends.first().map(|f| f + pk));
+            if let Some(y) = next {
+                ranges.push((y - x, x + 0.5 * (y - x)));
+            }
+        }
+        ranges.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.total_cmp(&y.1)));
+        // (height along the face's side from `la`, loop, edge, curve parameter, uv point).
+        let mut chosen: Option<Vec<Crossed>> = None;
+        for &(width, c) in ranges.iter().take(MAX_RULINGS) {
+            if width.is_nan() || width <= 0.0 {
+                break;
+            }
+            let mut found = Vec::new();
+            for (li, l) in lifted.iter().enumerate() {
+                for u in &l.uses {
+                    for t in crossings(u, k, c, pk) {
+                        found.push((li, u.edge, t, u.at(t)));
+                    }
+                }
+            }
+            let Some(&(_, _, _, from)) = found.iter().find(|x| x.0 == a) else {
+                continue;
+            };
+            let height = |p: Point2| {
+                let mut d = (co(p, 1 - k) - co(from, 1 - k)) * side;
+                if let Some(ps) = ps {
+                    d = d.rem_euclid(ps);
+                }
+                d
+            };
+            let mut crossed: Vec<Crossed> = found
+                .into_iter()
+                .map(|(li, e, t, p)| (height(p), li, e, t, p))
+                .collect();
+            crossed.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let n = crossed.len();
+            let loop_at = |i: usize| crossed.get(i).map(|x| x.1);
+            let mut ordered = n >= 4
+                && n.is_multiple_of(2)
+                && loop_at(0) == Some(a)
+                && n.checked_sub(1).and_then(loop_at) == Some(b);
+            let mut others: Vec<usize> = Vec::new();
+            for i in (1..n.saturating_sub(1)).step_by(2) {
+                let (Some(x), Some(y)) = (loop_at(i), loop_at(i + 1)) else {
+                    ordered = false;
+                    break;
+                };
+                ordered &= x == y && x != a && x != b && !others.contains(&x);
+                others.push(x);
+            }
+            let apart = crossed.windows(2).all(|w| match w {
+                [p, q] => (surface.point(q.4) - surface.point(p.4)).length() > zone,
+                _ => true,
+            });
+            if ordered && apart {
+                chosen = Some(crossed);
+                break;
+            }
+        }
+        let Some(crossed) = chosen else {
+            return seamless();
+        };
+        // Each crossing's vertex: an end of its edge it is at, else a split of the edge there.
+        // An edge met twice is split at its higher parameter first, so its lower crossing is on
+        // the first piece.
+        let mut vertex: Vec<Option<VertexId>> = vec![None; crossed.len()];
+        let mut cuts: Vec<(EdgeId, f64, usize)> = Vec::new();
+        for (i, &(_, _, e, t, _)) in crossed.iter().enumerate() {
+            let Some(x) = self.edge_in(e) else {
+                return seamless();
+            };
+            let (iv, [e0, e1]) = (x.interval, x.ends);
+            let eps = 1e-9 * iv.length();
+            let at = if (t - iv.min()).abs() <= eps {
+                Some(e0)
+            } else if (t - iv.max()).abs() <= eps {
+                Some(e1)
+            } else {
+                cuts.push((e, t, i));
+                None
+            };
+            if let Some(slot) = vertex.get_mut(i) {
+                *slot = at;
+            }
+        }
+        cuts.sort_by(|x, y| x.0.cmp(&y.0).then(y.1.total_cmp(&x.1)));
+        if cuts.len() > MAX_SPLITS {
+            return seamless();
+        }
+        let mut now: Vec<(EdgeId, EdgeId)> = Vec::new();
+        for (e, t, i) in cuts {
+            let id = now.iter().rev().find(|x| x.0 == e).map_or(e, |x| x.1);
+            let Some((v, [lower, _])) = self.split(id, t)? else {
+                return seamless();
+            };
+            now.push((e, lower));
+            if let Some(slot) = vertex.get_mut(i) {
+                *slot = Some(v);
+            }
+        }
+        // The stretches inside the face, from the lowest: each joins the loops at its ends.
+        for (pair, ends) in crossed.chunks(2).zip(vertex.chunks(2)) {
+            let ([lo, hi], [Some(va), Some(vb)]) = (pair, ends) else {
+                return seamless();
+            };
+            let start = with(lo.4, k, c_of(lo.4, k, pk, crossed.first().map(|x| x.4)));
+            let end = with(start, 1 - k, co(start, 1 - k) + (hi.0 - lo.0) * side);
+            let Some((curve, interval)) = seam_curve(surface, start, end) else {
+                return seamless();
+            };
+            let (Some(sa), Some(sb)) = (self.loop_of(fi, *va), self.loop_of(fi, *vb)) else {
+                return seamless();
+            };
+            if sa == sb {
+                return seamless();
+            }
+            self.add_seam(
+                fi,
+                entity,
+                Seam {
+                    a: Some(sa),
+                    va: *va,
+                    b: Some(sb),
+                    vb: *vb,
+                    curve,
+                    interval,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The loop of face `fi` with a use that leaves vertex `v`.
+    fn loop_of(&self, fi: usize, v: VertexId) -> Option<usize> {
+        let f = self.faces.get(fi)?;
+        f.loops
+            .iter()
+            .position(|l| l.iter().any(|&u| self.start_of(u) == Some(v)))
+    }
+
     /// Adds `seam` to face `fi` as an edge of its entity, and makes its loops one: the first
     /// loop from the seam's start, the seam, the second loop from its end, the seam back.
     fn add_seam(&mut self, fi: usize, entity: u64, seam: Seam) -> Result<()> {
@@ -811,4 +1101,52 @@ fn crossing(u: &Use, k: usize, c: f64, pk: f64) -> Option<f64> {
         return Some(0.5 * (a + b));
     }
     None
+}
+
+/// A ruling's crossing of a loop: its height along the face's side from the first rim's, the
+/// loop, the edge, the edge curve's parameter and the lifted point.
+type Crossed = (f64, usize, EdgeId, f64, Point2);
+
+/// The ruling's coordinate `k` at `p`: the ruling through the first crossing `first`, taken
+/// to the period `p` lies in, so every stretch lies on one line.
+fn c_of(p: Point2, k: usize, pk: f64, first: Option<Point2>) -> f64 {
+    let c = first.map_or_else(|| co(p, k), |f| co(f, k));
+    c + ((co(p, k) - c) / pk).round() * pk
+}
+
+/// Every curve parameter in `u`'s range where its lifted coordinate `k` is `c` modulo `pk`,
+/// by bisection between the samples that bracket it: each crossing once, a sample on the line
+/// counted with the pair it enters.
+fn crossings(u: &Use, k: usize, c: f64, pk: f64) -> Vec<f64> {
+    let off = |g: f64| (g - c + 0.5 * pk).rem_euclid(pk) - 0.5 * pk;
+    let mut out = Vec::new();
+    let pairs = u.ts.iter().zip(&u.pts).zip(u.ts.iter().zip(&u.pts).skip(1));
+    for ((&t0, &p0), (&t1, &p1)) in pairs {
+        let (d0, d1) = (off(co(p0, k)), off(co(p1, k)));
+        // Past the opposite line the offset jumps a period: no crossing there.
+        let jump = (d1 - d0).abs();
+        if jump.is_nan() || jump >= 0.5 * pk {
+            continue;
+        }
+        if !((d0 < 0.0 && d1 >= 0.0) || (d1 < 0.0 && d0 >= 0.0)) {
+            continue;
+        }
+        let f = |t: f64| off(co(u.at(t), k));
+        let (mut a, mut b) = (t0, t1);
+        let mut fa = d0;
+        for _ in 0..60 {
+            if fa == 0.0 {
+                break;
+            }
+            let m = 0.5 * (a + b);
+            let fm = f(m);
+            if (fm < 0.0) == (fa < 0.0) {
+                (a, fa) = (m, fm);
+            } else {
+                b = m;
+            }
+        }
+        out.push(if fa == 0.0 { a } else { 0.5 * (a + b) });
+    }
+    out
 }
