@@ -11,13 +11,16 @@ mod build;
 mod connect;
 mod error;
 mod flat;
+mod frames;
 mod free;
 mod grid;
 mod guide;
+mod handles;
 mod hull;
 mod leave;
 mod nurbs;
 mod pair;
+mod points;
 mod rails;
 mod runs;
 mod section;
@@ -32,13 +35,18 @@ mod warp;
 pub use build::{Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, loft, loft_to_point};
 pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use error::{End, LoftDefect, LoftError, LoftRefusal};
+pub use frames::{EndFrame, ON_END, loft_end_frames, loft_sheet_end_frames};
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
+pub use handles::{
+    EndArrows, EndArrowsGiven, arrow_angle, end_arrows, outline_lengths, outline_place,
+};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
 pub use leave::{LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave};
 pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
     pair,
 };
+pub use points::{loft_paired_points, loft_section_point, profile_fraction, profile_point};
 pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
 pub use runs::{RunSection, SectionRun, joined_pieces, section_runs, unify_columns};
 pub use section::Section;
