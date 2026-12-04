@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The parameter a given arc length from a start, enclosed (research 88, area curve slice
-//! 1): the exact parameter lies between two parameters proved from the length enclosures of
-//! [`NurbsCurve::length_enclosure_over`], and the curve between them is proved no longer
+//! 1, its brackets slice 3): the exact parameter lies between two parameters proved from the
+//! length brackets of [`NurbsCurve::length_bracket`], and the curve between them is proved no longer
 //! than the bound returned.
 //!
 //! Ported from the pin's `curve/arc_length_enclosure.rs` (`enclose_parameter_at_length`,
@@ -9,8 +9,9 @@
 //! which has no upstream.
 //!
 //! **Construction.** The length `L(t)` from the start to `t` increases with `t`, and
-//! [`NurbsCurve::length_enclosure_over`] gives a bracket `[l(t), u(t)]` of it. For the
-//! length `s` asked:
+//! [`NurbsCurve::length_bracket`] gives a bracket `[l(t), u(t)]` of it, as narrow as the
+//! coordinates' rounding lets it be, none refused for its width (the pin's `length_reached`).
+//! For the length `s` asked:
 //!
 //! - `t_a`, the greatest `t` found with `u(t) <= s`, is at most the exact parameter `t*`:
 //!   `L(t_a) <= u(t_a) <= s = L(t*)`, and `L` increases;
@@ -36,7 +37,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 
 use crate::NurbsCurve;
-use crate::proportion::ProportionError;
+use crate::length::LengthError;
 
 /// The share of the accuracy that one bracket's width, or one bisection's gap, may use: the
 /// enclosure spans at most four of them, and its halves' brackets one more; an eighth leaves
@@ -88,8 +89,16 @@ pub enum ArcLengthError {
     NotEnclosed,
     /// The parameter resolution ran out before the enclosure closed.
     NotResolved,
-    /// A cause from the length enclosure.
-    Proportion(ProportionError),
+    /// The bound reached is past the accuracy asked: the brackets' floor (their rounding)
+    /// leaves it no narrower (the pin's `LengthBelowFloor`).
+    BelowFloor {
+        /// The accuracy asked.
+        accuracy: f64,
+        /// The bound reached.
+        floor: f64,
+    },
+    /// A cause from the length bracket.
+    Bracket(LengthError),
 }
 
 impl ArcLengthError {
@@ -97,7 +106,7 @@ impl ArcLengthError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Proportion(e) => e.kind(),
+            Self::Bracket(e) => e.kind(),
             _ => ErrorKind::Refused,
         }
     }
@@ -111,7 +120,8 @@ impl ArcLengthError {
             Self::StartOutside { .. } => "arc_length_start_outside",
             Self::NotEnclosed => "arc_length_not_enclosed",
             Self::NotResolved => "arc_length_not_resolved",
-            Self::Proportion(e) => e.name(),
+            Self::BelowFloor { .. } => "arc_length_below_floor",
+            Self::Bracket(e) => e.name(),
         }
     }
 }
@@ -133,16 +143,20 @@ impl fmt::Display for ArcLengthError {
             Self::NotResolved => {
                 f.write_str("the parameter resolution ran out before the enclosure closed")
             }
-            Self::Proportion(e) => e.fmt(f),
+            Self::BelowFloor { accuracy, floor } => write!(
+                f,
+                "an accuracy of {accuracy} is below the floor {floor} the brackets reach"
+            ),
+            Self::Bracket(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for ArcLengthError {}
 
-impl From<ProportionError> for ArcLengthError {
-    fn from(e: ProportionError) -> Self {
-        Self::Proportion(e)
+impl From<LengthError> for ArcLengthError {
+    fn from(e: LengthError) -> Self {
+        Self::Bracket(e)
     }
 }
 
@@ -172,8 +186,9 @@ impl NurbsCurve<3> {
             return Ok((0.0, 0.0));
         }
         let range = Extent1d::new(lo, hi).ok_or(ArcLengthError::NotEnclosed)?;
-        self.length_enclosure_over(range, width)?
-            .ok_or(ArcLengthError::NotEnclosed)
+        // taken as it stands, none refused for its width (module docs)
+        let b = self.length_bracket(range, width)?;
+        Ok((b.lower, b.upper))
     }
 
     /// The parameter `length` (negative: backwards) along the curve from `start`, enclosed to
@@ -183,8 +198,10 @@ impl NurbsCurve<3> {
     /// # Errors
     ///
     /// [`ArcLengthError::Accuracy`], [`ArcLengthError::Length`] and
-    /// [`ArcLengthError::StartOutside`] for the inputs; [`ArcLengthError::NotEnclosed`] where
-    /// an enclosure cannot be made narrow enough; [`ArcLengthError::NotResolved`] where the
+    /// [`ArcLengthError::StartOutside`] for the inputs; [`ArcLengthError::BelowFloor`] where
+    /// the brackets' rounding leaves the bound past the accuracy;
+    /// [`ArcLengthError::NotEnclosed`] where an end's rounding is not finite;
+    /// [`ArcLengthError::NotResolved`] where the
     /// parameter's resolution runs out first; the enclosure's own causes.
     pub fn parameter_at_length(
         &self,
@@ -264,6 +281,14 @@ impl NurbsCurve<3> {
             .1
             .max(self.bracket(middle, far, eps)?.1)
             + rounding;
+        // a bracket wider than asked leaves a bound past the accuracy: refused, never
+        // answered loosely
+        if bound > accuracy {
+            return Err(ArcLengthError::BelowFloor {
+                accuracy,
+                floor: bound,
+            });
+        }
         Ok(AtLength::Reached {
             param: middle,
             bound,
