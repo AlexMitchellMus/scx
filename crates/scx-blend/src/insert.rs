@@ -2041,6 +2041,12 @@ fn chamfer_bands_fit(
 /// [`InsertError::TooSmall`], each naming the fit; where no scale builds, or a size is not a
 /// scalable one (a law), `first` is answered as it was. A stop or a spent budget in a trial
 /// is answered as it is. Runs on a failure only, never on a blend that builds.
+///
+/// The pin has no such search: it names its fits from the geometry (`fit_size`,
+/// `planar_bands`). It is kept only for a `Trim`, `Rib` or `Finish` failure the pin's fits
+/// leave unnamed: a draft that is not a body at a sliver narrower than the reach, and a rib
+/// that ends at no rail's end (named too small). Each is a row to fix, and this goes with
+/// the last of them; a band crossing no longer comes here (coordinator 12-04).
 fn refit(
     body: &Brep,
     asks: &[BlendAsk],
