@@ -2,8 +2,9 @@
 //! Row `PF899`, the pin's #12342 (`12342-round-wall-and-ledge-edges-r5-refused`): a wall 4 wide
 //! stands on a base 3 wider, and the wall's upright edge and the ledge's are both rounded, the
 //! wall's round wider than the wall and the ledge's wide enough to pass under it. Row `PF978`: the
-//! wall's round of 1 and the ledge's both run out on the ledge's top. The volumes are in closed
-//! form, from the sections.
+//! wall's round of 1 and the ledge's both run out on the ledge's top. Row `PF984`: the ledge's
+//! round is capped on the ledge's top wherever it runs out there, as the pin caps it. The volumes
+//! are in closed form, from the sections.
 
 #![allow(
     clippy::unwrap_used,
@@ -162,6 +163,9 @@ fn a_round_under_the_wall_is_built_where_the_walls_round_takes_the_rest() {
         (5.0, 5.0, 9_242.426_134_804_866, [10, 24, 16]),
         (5.0, 3.5, 9_269.787_868_971_69, [10, 24, 16]),
         (6.0, 4.0, 9_170.681_147_174_535, [10, 24, 16]),
+        // row PF984: the ledge's round of 3 under a wall's round of 5 or 6
+        (5.0, 3.0, 9_276.762_428_661_274, [10, 24, 16]),
+        (6.0, 3.0, 9_185.703_275_736_716, [10, 24, 16]),
     ];
     for (wall, ledge, pin, counted) in cases {
         let want = rounded([WALL, BASE], [wall, ledge]);
@@ -191,47 +195,59 @@ fn the_ledge_alone_leaves_the_underside() {
     assert_eq!(counts(&out), [10, 23, 15]);
 }
 
-/// A wall 4.5 wide on a base 7.5 wide: the proof's distance from the wall's round's axis passes
-/// its radius and the zone at a ledge of about 7.21385. Just under it the pin's volume and
-/// counts; just over it refused as before, though the pin builds it (10223.163781246292, 10/24/16).
+/// Row `PF984`: a wall 4.5 wide on a base 7.5 wide, where the ledge's section reaches past what
+/// the wall's round takes (from a ledge round of about 7.21385). The ledge's round is capped on
+/// the ledge's top all the same, as the pin caps it: the pin's volumes and counts, which are the
+/// closed form's.
 #[test]
-fn a_near_miss_either_side_of_the_proof() {
-    let (want, pin) = (rounded([4.5, 7.5], [5.0, 7.2138]), 10_223.166_877_457_21);
-    assert!((want - pin).abs() <= 1e-12 * want);
-    let out = both([4.5, 7.5, 0.0], [5.0, 7.2138], &Map::IDENTITY).unwrap();
-    sound(&out);
-    assert!((vol(&out) - want).abs() <= 1e-11 * want);
-    assert_eq!(counts(&out), [10, 24, 16]);
-    let refused = both([4.5, 7.5, 0.0], [5.0, 7.2139], &Map::IDENTITY).unwrap_err();
-    let corner = matches!(
-        &refused,
-        InsertError::Unrolled {
-            why: RollWhy::Corner { .. },
-            ..
+fn a_ledge_round_capped_past_what_the_walls_round_takes() {
+    let cases = [
+        (7.2138, 10_223.166_877_457_206),
+        (7.2139, 10_223.163_781_246_292),
+        (7.3, 10_220.482_016_283_906),
+    ];
+    for (ledge, pin) in cases {
+        let want = rounded([4.5, 7.5], [5.0, ledge]);
+        assert!((want - pin).abs() <= 1e-12 * want, "{want} {pin}");
+        for map in [Map::IDENTITY, turned(), mirrored()] {
+            let out = both([4.5, 7.5, 0.0], [5.0, ledge], &map).unwrap();
+            sound(&out);
+            let shown = format!("{ledge} {}", map.name);
+            assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+            assert_eq!(counts(&out), [10, 24, 16], "{shown}");
         }
-    );
-    assert!(corner, "{refused:?}");
-    assert_eq!(refused.kind(), ErrorKind::Unsupported);
+    }
 }
 
-/// A leaning wall: its faces are not square to the ledge's top, and the pair is refused as
-/// before, though the pin builds it (9442.00884370366, 10/24/16).
+/// Row `PF984`: a leaning wall (its top moved 1 towards -x or +x), its faces not square to the
+/// ledge's top, the wall's round 5 and the ledge's 5 or 6. The ledge's round is capped on the
+/// ledge's top as upright: the pin's volumes and counts.
 #[test]
-fn a_leaning_wall_is_refused() {
-    let refused = both([WALL, BASE, 1.0], [5.0, 5.0], &Map::IDENTITY).unwrap_err();
-    let corner = matches!(
-        &refused,
-        InsertError::Unrolled {
-            why: RollWhy::Corner { .. },
-            ..
+fn a_leaning_wall() {
+    let cases = [
+        (1.0, 5.0, 9_442.008_843_703_665),
+        (1.0, 6.0, 9_418.402_641_677_385),
+        (-1.0, 5.0, 9_042.831_939_689_228),
+        (-1.0, 6.0, 9_019.225_737_662_95),
+    ];
+    for (lean, ledge, pin) in cases {
+        for map in [Map::IDENTITY, turned(), mirrored()] {
+            let out = both([WALL, BASE, lean], [5.0, ledge], &map).unwrap();
+            sound(&out);
+            let shown = format!("{lean} {ledge} {}", map.name);
+            assert!(
+                (vol(&out) - pin).abs() <= 1e-11 * pin,
+                "{shown} {}",
+                vol(&out)
+            );
+            assert_eq!(counts(&out), [10, 24, 16], "{shown}");
         }
-    );
-    assert!(corner, "{refused:?}");
+    }
 }
 
 /// Where the base also stands out on the wall's inner side, the pin refuses the pair (a blend
-/// past its faces on the boundary away from its creases); the same proof holds, and the volume is
-/// the sum of the two regions'.
+/// past its faces on the boundary away from its creases); the ledge's round is capped on the
+/// ledge's top as elsewhere, and the volume is the sum of the two regions'.
 #[test]
 fn a_base_wider_on_both_sides() {
     for (base, ledge, counted) in [(7.5, 5.0, [11, 27, 18]), (15.0, 5.0, [11, 27, 18])] {
@@ -244,8 +260,7 @@ fn a_base_wider_on_both_sides() {
 }
 
 /// A ledge round of 7 has its rail on the wall's inner edge, x = 16, where the plan's reading of
-/// the rail as running out or as off its face goes either way. Upright it runs out and is proved
-/// covered: the pin's volume and counts. Turned or mirrored it is off its face and refused as
+/// the rail as running out or as off its face goes either way. Upright it runs out and is capped: the pin's volume and counts. Turned or mirrored it is off its face and refused as
 /// before (`Interacts`), though the pin builds it: row `PF899`'s open part.
 #[test]
 fn a_ledge_round_whose_rail_is_on_the_walls_edge() {

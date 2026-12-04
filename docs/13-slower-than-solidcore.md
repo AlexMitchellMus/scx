@@ -19,6 +19,21 @@ Each entry gives:
 
 ## Entries
 
+### A hollow lofted tube cut in half and joined (PF693, booleans/1140, 2026-12-04)
+
+scx `pf1140` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh booleans <case> pf1140`: user-mode instructions on one core.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 | 41.0G | 97.6G | 2.38 |
+| sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 (under the limit, for comparison) | 30.0G | 34.1G | 1.14 |
+
+**Where the time goes.** A flat profile of the case: most of it is interval enclosures of NURBS patches (`scx-nurbs-surface` `enclose`, `taylor` and `homogeneous`, and interval products). They are reached from the edge/face search (`scx-surface` `nurbs_hits`) and from the face/face survey (`scx-ssi` `general`). The scx figure includes the contract check and the volume. No split by stage was taken. On main the case was refused, after 135.6G (case-cost, main 6ee724238). The two rulings of pf1140 (merging a sliver into its neighbour, and reading a crossing at a corner) do not add searches. They let the case finish.
+
+**Ideas left** (estimates): the pin answers these pairs by tolerance with no proof. A cheaper exclusion before the certified edge/face search, with a box test on the patch hulls against the curve's pieces, might save part of it (not measured).
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
 ### A chamfer that ends where its support is split (PF937, 2026-12-04)
 
 scx `pf937` against solidcore 08ddd4cd09. 23831's edges 22 and 31 chamfered alone. User-mode instructions of the one

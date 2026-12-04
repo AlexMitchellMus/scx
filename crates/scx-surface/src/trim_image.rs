@@ -82,8 +82,10 @@ const MAX_PATCHES: usize = 4;
 /// pass the surface's knot range and still be enclosed on the end span: 64 units in the
 /// last place, for control points that pass the knots by the rounding of whatever made
 /// them. That the stretch past the knots holds no feature of the surface is ARGUED (it is
-/// rounding of a point on the boundary), as at the pin.
-const KNOT_RANGE_SLACK: f64 = 64.0 * f64::EPSILON;
+/// rounding of a point on the boundary), as at the pin. The same rounding bounds how far an
+/// edge's parameter range may fall short of a boundary edge's on the same curve
+/// (`scx-boolean` `own_edge`).
+pub const KNOT_RANGE_SLACK: f64 = 64.0 * f64::EPSILON;
 
 /// The turn, in units of `ε` (as a cross product over the lengths), below which a C0
 /// knot's two tangents are parallel to rounding ([`has_corner_knot`]).
