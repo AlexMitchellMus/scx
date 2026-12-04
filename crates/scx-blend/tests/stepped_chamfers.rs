@@ -17,8 +17,8 @@
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Origin, Origins};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -31,6 +31,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+use scx_testkit::relations::{Map, mirrored, moved, turned};
 
 /// Where the slope of the step meets the cove.
 const TURN: Point3 = Point3::new(-4.993_595_976_083_25, 29.0, 14.0);
@@ -75,21 +76,21 @@ fn chamfered(body: &Brep, at: &[[f64; 3]], d: f64) -> Blended {
     with_cx(|cx| blend(body, &asks, cx)).unwrap()
 }
 
-fn part() -> Brep {
+/// The centre of the cove's circle, in its section.
+const CENTRE: Point2 = Point2::new(-9.9, 29.962_912_017_836_1);
+
+/// The wide block under the step and the narrow one on it, with the slope. The front of the
+/// wide one goes down from the step by `front`, which ends at `low`.
+fn blocks(low: Point2, front: impl FnOnce(Point2, Point2) -> Segment) -> Brep {
     let p = Point2::new;
-    let centre = p(-9.9, 29.962_912_017_836_1);
-    let (low, mid, high) = (
-        p(-5.257_616_545_573_7, 28.105_958_636_065_74),
-        p(TURN.x, TURN.y),
-        p(-4.9, 29.962_912_017_836_1),
-    );
+    let (mid, high) = (p(TURN.x, TURN.y), p(-4.9, 29.962_912_017_836_1));
     let round = |ps: &[Point2]| -> Vec<Segment> {
         ps.windows(2).map(|w| Segment::line(w[0], w[1])).collect()
     };
     let mut wide = round(&[mid, p(20.9, 29.0), p(12.9, 9.0), p(-12.9, 9.0), low]);
-    wide.push(Segment::arc(centre, low, mid, Sense::Forward));
+    wide.push(front(low, mid));
     let mut narrow = round(&[high, p(-4.9, 65.0), p(20.9, 65.0), p(20.9, 29.0), mid]);
-    narrow.push(Segment::arc(centre, mid, high, Sense::Forward));
+    narrow.push(Segment::arc(CENTRE, mid, high, Sense::Forward));
     let (low, high) = (extruded(wide, 14.0), extruded(narrow, 14.0));
     // the upper block's faces across, its step at 45 degrees up from the lower one's side
     let across = round(&[
@@ -109,7 +110,14 @@ fn part() -> Brep {
     let across = extruded_on(&side, across, 30.0);
     let cut = |a: &Brep, b: &Brep, op| with_cx(|cx| boolean(a, b, op, cx).unwrap().body);
     let high = cut(&high, &across, BooleanOp::Intersect);
-    let part = cut(&low, &high, BooleanOp::Union);
+    cut(&low, &high, BooleanOp::Union)
+}
+
+fn part() -> Brep {
+    let low = Point2::new(-5.257_616_545_573_7, 28.105_958_636_065_74);
+    let part = blocks(low, |low, mid| {
+        Segment::arc(CENTRE, low, mid, Sense::Forward)
+    });
     assert!(
         (vol(&part) - 33_231.903_546_8).abs() <= 1e-6,
         "{}",
@@ -193,26 +201,253 @@ fn two_chamfers_that_share_no_support_meet_on_a_seam_and_a_cut_each() {
     assert_eq!(owed, Some(Owed::RibTrace));
 }
 
-/// Row `PF937`: the slope's edge and the one above it alone, which the pin chamfers (volume
-/// 33229.355110949524 of the model's body). The join is read, but the chain's free end at the
-/// step is not built: the cove below the step, one of the two end faces there, carries on the
-/// chamfer's own support, so it cuts the chamfer along its rail and nowhere across it.
+/// The ask for the slope's edge and the one above it alone, `size` a chamfer or a round.
+fn end_ask(part: &Brep, size: Size) -> [BlendAsk; 1] {
+    let section = match size {
+        Size::Chamfer(_) => Section::Chord,
+        _ => Section::Circle,
+    };
+    [BlendAsk {
+        edges: vec![edge_at(part, SLOPE), edge_at(part, UP)],
+        size,
+        section,
+    }]
+}
+
+fn chamfer(d: f64) -> Size {
+    Size::Chamfer(Chamfer::Equal(Length::from_mm(d)))
+}
+
+fn round(r: f64) -> Size {
+    Size::Radius(Length::from_mm(r))
+}
+
+/// The edge between the cove's two faces, at the step.
+fn cove_split(body: &Brep) -> Edge<'_> {
+    let round = |f: FaceId| matches!(body.face(f).unwrap().surface(), Surface::Cylinder(_));
+    let mut found: Vec<Edge<'_>> = body
+        .edges()
+        .filter(|e| e.fins().all(|f| round(f.face) && on_cove(body, f.face)))
+        .collect();
+    assert_eq!(found.len(), 1);
+    found.remove(0)
+}
+
+/// Whether `f` lies on a cylinder of the cove's radius.
+fn on_cove(body: &Brep, f: FaceId) -> bool {
+    match body.face(f).unwrap().surface() {
+        Surface::Cylinder(c) => (c.radius().mm() - 5.0).abs() <= 1e-9,
+        _ => false,
+    }
+}
+
+/// Row `PF937`: the slope's edge and the one above it alone end at the step, where the cove is
+/// split in two. The blend's rail on the cove runs on over the split, and the split is put
+/// back up to the rail. Volumes: the pin's, and an integral computed apart from both kernels
+/// (for a chamfer of the removed sections, for a round of the region under the ball's
+/// envelope). Faces, edges and vertices: the pin's 16, 38 and 24, and one face, three edges
+/// and two vertices more for the roll-on piece at the other join (88, "PF528 as built").
 #[test]
-fn a_chamfer_that_ends_where_its_own_cylinder_carries_on_is_refused() {
+fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
+    // the size, then for the chamfer and for the round the pin's volume and the integral
+    let rows = [
+        (
+            0.1,
+            [33_231.876_267_781_7, 33_231.876_267_801_6],
+            [33_231.891_880_234_6, 33_231.891_880_254_4],
+        ),
+        (
+            0.25,
+            [33_231.734_626_413_2, 33_231.734_626_433_6],
+            [33_231.831_186_041_9, 33_231.831_186_061_3],
+        ),
+        (
+            0.5,
+            [33_231.239_523_268_5, 33_231.239_523_296_7],
+            [33_231.618_128_714_4, 33_231.618_128_734_9],
+        ),
+        (
+            0.7,
+            [33_230.622_140_235_6, 33_230.622_140_286_3],
+            [33_231.350_944_687_1, 33_231.350_944_699_8],
+        ),
+        (
+            0.8,
+            [33_230.243_680_416_1, 33_230.243_680_487_7],
+            [33_231.186_430_903_7, 33_231.186_430_921_8],
+        ),
+    ];
     let part = part();
-    let (slope, cove) = (edge_at(&part, SLOPE), edge_at(&part, COVE));
-    let asks = [BlendAsk {
-        edges: vec![slope, edge_at(&part, UP)],
-        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
-        section: Section::Chord,
-    }];
-    let refused = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
-    let InsertError::EndFaces { vertex, cause } = &refused else {
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let body = moved(&part, &map).unwrap();
+        for (d, chamfered, rounded) in rows {
+            // the chamfer's net is within the approximation tolerance of its ruled face, the
+            // round's nearer by far
+            for (size, truths, off) in [(chamfer(d), chamfered, 2e-5), (round(d), rounded, 3e-7)] {
+                let asks = end_ask(&part, size);
+                let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
+                // the full check is the slow part: every size upright, the ends of the range moved
+                if map == Map::IDENTITY || d == 0.1 || d == 0.8 {
+                    sound(&out);
+                }
+                let shown = format!("{} {:?}", map.name, asks[0].size);
+                let counts = [
+                    out.faces().count(),
+                    out.edges().count(),
+                    out.vertices().count(),
+                ];
+                assert_eq!(counts, [16 + 1, 38 + 3, 24 + 2], "{shown}");
+                let v = vol(&out);
+                for truth in truths {
+                    assert!((v - truth).abs() <= off, "{shown}: {v} against {truth}");
+                }
+            }
+        }
+    }
+}
+
+/// Row `PF937`: what is left of the split is on the old edge's own curve, with the old edge's
+/// far end, and its two faces and the edge itself are told as the old ones. The step's other
+/// edges keep their curves.
+#[test]
+fn the_split_is_put_back_on_its_own_line_and_told_as_itself() {
+    let part = part();
+    let old = cove_split(&part);
+    let EdgeShape::Curve { curve, interval } = old.shape() else {
+        panic!("{old:?}");
+    };
+    let [kept, gone] = {
+        let mut fs: Vec<FaceId> = old.fins().map(|f| f.face).collect();
+        fs.sort();
+        [fs[0], fs[1]]
+    };
+    let turn = part
+        .vertices()
+        .find(|v| (v.point() - TURN).length() <= 1e-9)
+        .unwrap();
+    for size in [chamfer(0.5), round(0.5)] {
+        let asks = end_ask(&part, size);
+        let Done { body, changes, .. } = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done;
+        let new = cove_split(&body);
+        let EdgeShape::Curve {
+            curve: c,
+            interval: t,
+        } = new.shape()
+        else {
+            panic!("{new:?}");
+        };
+        assert_eq!(c, curve);
+        assert!(t.min() >= interval.min() && t.max() <= interval.max());
+        let cut = interval.length() - t.length();
+        assert!((0.1..1.0).contains(&cut), "{cut}");
+        // the rail is cut there, both pieces on its curve with the distance it had recorded
+        let end = |t: f64| curve.point(t);
+        let cut_at = [end(t.min()), end(t.max())]
+            .into_iter()
+            .min_by(|a, b| (*a - TURN).length().total_cmp(&(*b - TURN).length()))
+            .unwrap();
+        let at = body
+            .vertices()
+            .find(|v| (v.point() - cut_at).length() <= 1e-9)
+            .unwrap();
+        let rail: Vec<_> = at
+            .edges()
+            .filter(|e| e.id() != new.id())
+            .map(|e| match e.shape() {
+                EdgeShape::Curve { curve, .. } => (curve.clone(), e.accuracy().cloned()),
+                EdgeShape::Collapsed => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(rail.len(), 2);
+        assert_eq!(rail[0], rail[1]);
+        let far = |t: f64| (curve.point(t) - TURN).length();
+        let fars = [interval, t].map(|t| far(t.min()).max(far(t.max())));
+        assert!((fars[0] - fars[1]).abs() <= 1e-9, "{fars:?}");
+
+        // the edge comes from the old one, the new face from the one it was
+        assert!(changes.edges.removed.contains(&old.id()));
+        let from = |id: EdgeId| changes.edges.created.iter().find(|(e, _)| *e == id);
+        assert_eq!(
+            from(new.id()).unwrap().1,
+            Origins::new(vec![Origin::Edge(old.id())])
+        );
+        let other = new.fins().map(|f| f.face).find(|f| *f != kept).unwrap();
+        let from = changes.faces.created.iter().find(|(f, _)| *f == other);
+        assert_eq!(from.unwrap().1, Origins::new(vec![Origin::Face(gone)]));
+        assert!(changes.faces.removed.contains(&gone));
+        assert!(changes.faces.merged.is_empty() && changes.faces.split.is_empty());
+        // and each is on its own side of the line
+        for (was, is) in [(kept, kept), (gone, other)] {
+            let sense = |e: &Edge<'_>, f| e.fins().find(|x| x.face == f).unwrap().sense;
+            assert_eq!(sense(&old, was), sense(&new, is));
+        }
+
+        let asked = &asks[0].edges;
+        for e in turn
+            .edges()
+            .filter(|e| e.id() != old.id() && !asked.contains(&e.id()))
+        {
+            let (EdgeShape::Curve { curve: a, .. }, EdgeShape::Curve { curve: b, .. }) =
+                (e.shape(), body.edge(e.id()).unwrap().shape())
+            else {
+                panic!("{e:?}");
+            };
+            assert_eq!(a, b);
+            let faces = |e: &Edge<'_>| -> Vec<FaceId> { e.fins().map(|f| f.face).collect() };
+            assert_eq!(faces(&e), faces(&body.edge(e.id()).unwrap()));
+        }
+    }
+}
+
+/// The refusal of the two edges' blend at the step, checked to be the free end's.
+fn refused_at_the_step(part: &Brep, size: Size) -> InsertError {
+    let refused = with_cx(|cx| blend(part, &end_ask(part, size), cx)).unwrap_err();
+    let InsertError::EndFaces { vertex, .. } = &refused else {
         panic!("{refused:?}");
     };
     assert!((part.vertex(*vertex).unwrap().point() - TURN).length() <= 1e-9);
-    let shown = format!("{cause:?}");
-    let crossing = format!("Crossing {{ edge: {slope:?}, other: {cove:?} }}");
-    assert!(shown.contains(&crossing), "{shown}");
     assert_eq!(refused.kind(), ErrorKind::Unsupported);
+    refused
+}
+
+/// Row `PF953`: from about 0.85 on the rail leaves the cove's lower face too, over its edge
+/// with the slanted front, and the first refusal stands. The pin builds these: chamfers of 1
+/// and 1.2 leave 33229.355110949524 and 33228.30222194662, rounds 33230.79814978499 and
+/// 33230.33453545566.
+#[test]
+fn a_blend_that_runs_past_its_whole_cylinder_is_refused_as_before() {
+    let part = part();
+    let (slope, cove) = (edge_at(&part, SLOPE), edge_at(&part, COVE));
+    for size in [
+        chamfer(0.9),
+        chamfer(1.0),
+        chamfer(1.2),
+        round(1.0),
+        round(1.2),
+    ] {
+        let shown = format!("{:?}", refused_at_the_step(&part, size));
+        let crossing = format!("Crossing {{ edge: {slope:?}, other: {cove:?} }}");
+        assert!(shown.contains(&crossing), "{shown}");
+    }
+}
+
+/// Only an edge that splits one surface is taken out. With a front under the step on a
+/// cylinder of another radius, smooth at the step, and with a plane one, which makes a crease
+/// there, the same blends are refused.
+#[test]
+fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
+    // the same tangent at the step, radius 6
+    let d = Point2::new(TURN.x, TURN.y) - CENTRE;
+    let wider = Point2::new(TURN.x - 1.2 * d.x, TURN.y - 1.2 * d.y);
+    let a = -0.39_f64;
+    let low = Point2::new(wider.x + 6.0 * a.cos(), wider.y + 6.0 * a.sin());
+    let smooth = blocks(low, |low, mid| {
+        Segment::arc(wider, low, mid, Sense::Forward)
+    });
+    let crease = blocks(Point2::new(-6.0, 28.0), Segment::line);
+    for part in [smooth, crease] {
+        for size in [chamfer(0.5), round(0.5)] {
+            refused_at_the_step(&part, size);
+        }
+    }
 }
