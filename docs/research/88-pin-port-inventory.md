@@ -16221,6 +16221,26 @@ A blend that isn't refused `Off` does no new work. A refusal that finds a strip 
 
 Sampled: none new. Solidcore bugs: one new, above.
 
+## PF960 as built, first part (2026-12-04): an offset is read by its definition
+
+**What was wrong.** A record whose face is an offset by its definition (`offset`: the base, the distance, the bound its net is certified within, and the map from the net's parameters to the base's) was refused at `definition.offset`. The body of case `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` has one, so call #2 landed `input`.
+
+**What is read.** `scx_import_sc` reads schema 5's `offset`. Its face is built as the kernel's `Offset` of the record's base, with the record's net as its net. Nothing is fitted. The map (reversed, scaled or swapped parameters) is applied to the base, so the surface keeps the record's parameters.
+
+- The bound is what the record states, and `Offset::from_net` proves the net within it by the certificate a fit is accepted by. The pin certifies it again on reading too. Where the certificate stops past the stated bound without showing a point past it, its own bound is kept and the offset is marked unproven.
+- A net surely past the bound is refused (`ProceduralError::NotAsStated`), and so is a net past the base's domain (`PastBase`). A distance of zero, a negative bound and a singular map are refused when the record is checked.
+- An offset of a blend (`blend_offset`) is still not read.
+
+**Two fixes to a pcurve's gap** on a surface read through a net with a bound. Neither raises a tolerance.
+
+| Fix | What it proves | Tested at its edge |
+|---|---|---|
+| `gap::nurbs::kept_in` | A NURBS pcurve with positive weights is a convex combination of its control points, so if they are all in the net's domain the curve is too. Before, the enclosure of a piece along a side could round past the side (1.9e-15 in this body) and the gap was unbounded. Without a period the points must be in the domain exactly | `a_pcurve_along_a_padded_nets_side_is_held_by_its_poles`: a control point on the side, and one the least step past it |
+| `scx_brep::pcurve::standing_off` | A bracket read through a net is no narrower than twice the net's recorded bound, so no less is asked. A gap is taken only where its upper end is within the edge's reach, so the wider bracket lets nothing further off through | `a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach`: a reach just wider than the upper end, and one just narrower |
+
+**Open.** Call #2 now opens its body and is refused at the chamfer: the wedge at edge 4 is not bounded, as an offset's normal has no enclosure. The second part is the pin's `prepare_closed_chamfer_supports`.
+
+**Sampled.** No site.
 ## PF907b as built (12-04): two part walls on one cylinder
 
 `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` is built. A groove runs along a pocket's wall, round its corners. The corner of the pocket is an exact cylinder and the groove's wall there is a net fitted to it, so the two are one surface and the general intersector had no answer (`ssi_pair`).
