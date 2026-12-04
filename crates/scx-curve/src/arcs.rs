@@ -595,6 +595,19 @@ impl Arcs {
         self.count() as f64 * self.span
     }
 
+    /// Whether the parameters `lo ..= hi` fit this direction's [`Arcs::bezier`]: within one
+    /// turn, past it only by the rounding of its ends (a window converted from degrees,
+    /// `-180 .. 180` landing an ulp long, is the whole turn), or inside the half turn's
+    /// `[0, 1]`.
+    pub fn fits(self, lo: f64, hi: f64) -> bool {
+        if self.is_turn() {
+            let slack = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + self.length());
+            hi - lo <= self.length() + slack
+        } else {
+            0.0 <= lo && hi <= self.length()
+        }
+    }
+
     /// `(cos, sin)` at the break where span `k` starts, exactly: a quarter turn from the
     /// start angle times `k`.
     fn at_break(self, k: i64) -> (f64, f64) {

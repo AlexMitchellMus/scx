@@ -807,7 +807,8 @@ impl Build<'_> {
     /// surface by more than its accuracy, and by no more than the coincidence of the two
     /// entities, meets the face there by the operands' own accuracies: how far it lies off is
     /// recorded as its accuracy (PF606) and the loops are written again. The distance is
-    /// certified, and no entity is matched by it.
+    /// certified, and no entity is matched by it. An edge is refused as off the face only
+    /// when that certified distance is past the coincidence (PF1022).
     fn write_loops<T>(
         &mut self,
         surface: &Surface,
@@ -827,28 +828,42 @@ impl Build<'_> {
                 return Err(loops_error(&e, operand, f));
             };
             let within = self.met(edge, operand, f);
-            if miss > within {
-                return Err(loops_error(&e, operand, f));
-            }
             let refused =
                 BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
             if recorded.contains(&edge) {
-                return Err(refused);
+                return Err(if miss > within {
+                    loops_error(&e, operand, f)
+                } else {
+                    refused
+                });
             }
-            let Some(EdgeShape::Curve { curve, interval }) =
-                self.draft.edge(edge).map(|v| v.geometry().shape.clone())
-            else {
-                return Err(refused);
+            let gap = match self.draft.edge(edge).map(|v| v.geometry().shape.clone()) {
+                Some(EdgeShape::Curve { curve, interval }) => {
+                    let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
+                    match curve_surface_gap(&curve, &interval, surface, aim, budget, stop) {
+                        Ok(gap) => Some(gap),
+                        Err(GapError::Undecided {
+                            why: Short::Stopped,
+                            ..
+                        }) => return Err(BooleanError::Cancelled),
+                        Err(GapError::Undecided { reached, .. }) => Some(reached),
+                        Err(_) => None,
+                    }
+                }
+                _ => None,
             };
-            let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
-            let gap = match curve_surface_gap(&curve, &interval, surface, aim, budget, stop) {
-                Ok(gap) => gap,
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                Err(GapError::Undecided { reached, .. }) => reached,
-                Err(_) => return Err(refused),
+            // The writer's `miss` is one sample, rounded: a few units in the last place past
+            // the coincidence it cannot tell which side the edge lies (`PF1022`: two straight
+            // edges a hair under one zone apart, run along each other by
+            // `faceface::line_on_line`, the one read 7.3e-16 past it off the other's face).
+            // The edge is off the face, a defect of the stage that put it there, only where
+            // its certified distance is past the coincidence too. Where that distance
+            // straddles it, the edge's bound is unproven, as for any gap past it below.
+            if miss > within && gap.is_none_or(|g| g.lower() > within) {
+                return Err(loops_error(&e, operand, f));
+            }
+            let Some(gap) = gap else {
+                return Err(refused);
             };
             if gap.upper().is_nan() || gap.upper() > within {
                 return Err(refused);

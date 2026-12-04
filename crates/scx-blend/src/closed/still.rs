@@ -185,13 +185,36 @@ pub(super) fn turned(
 /// Join puts it (the still ball beside it, row `PF896`; the other link's end ball at a joint
 /// that turns, row `PF979`). Past the vertex the links join at, or short of it. `None` where
 /// that is the vertex, to the run's bound, and where no section of the spine's, as far as it
-/// goes, holds the centre.
+/// goes, holds the centre: [`held`] tells the two apart.
 pub(crate) fn section(
     body: &Brep,
     run: &Run,
     end: usize,
     c: Point3,
 ) -> Result<Option<f64>, TraceError> {
+    Ok(match held(body, run, end, c)? {
+        Some(Held::At(t)) => Some(t),
+        Some(Held::Vertex) | None => None,
+    })
+}
+
+/// Where the section of a run holding a centre lies ([`held`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Held {
+    /// At this spine parameter, past the vertex or short of it.
+    At(f64),
+    /// At the vertex, to the run's bound: the run's end there holds it.
+    Vertex,
+}
+
+/// The section of `run` at its `end` that holds the centre `c`, as [`section`]; `None` only
+/// where no section of the spine's, as far as it goes, holds it.
+pub(crate) fn held(
+    body: &Brep,
+    run: &Run,
+    end: usize,
+    c: Point3,
+) -> Result<Option<Held>, TraceError> {
     let (_, over) = curve_of(body, run.edge())?;
     let curve = run.blend().spine();
     let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
@@ -217,7 +240,11 @@ pub(crate) fn section(
         }
         if step.abs() * d1.length() <= ROUNDING * (1.0 + c.to_vec().length()) {
             let moved = (curve.point(t) - curve.point(from)).length();
-            return Ok((moved > run.tolerance() * SHARE).then_some(t));
+            return Ok(Some(if moved > run.tolerance() * SHARE {
+                Held::At(t)
+            } else {
+                Held::Vertex
+            }));
         }
     }
     Ok(None)

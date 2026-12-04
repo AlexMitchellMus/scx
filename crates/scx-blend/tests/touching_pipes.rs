@@ -13,14 +13,13 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, GeomError, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -271,32 +270,22 @@ fn pieces_of_the_quartic_on_curves_of_their_own() {
 /// other two, the short end link's rails are off their faces along the whole link, and the
 /// long link's leave across their supports' side edges at the chain's end, onto the end
 /// plane: the pin's `leaves_past_an_end`. The plan traces the end link past the end, its
-/// rails on their supports continued, and takes the long link's leaves as the end's; the
-/// end plane's cut across their join is refused by name until it is built. On curves of
-/// their own as on one curve, placed as the case is, turned and mirrored.
+/// rails on their supports continued; the long link's round ends on the plane's cut to the
+/// join's section, the section and the cut on, and the end link's round below the plane is
+/// a lens bounded by the section and the plane's cut round its tip. One round face per link,
+/// as the pin's: the volume the analytic's, the body sound. On curves of their own as on one
+/// curve, placed as the case is, turned and mirrored.
 #[test]
-fn cut_near_the_end_is_planned_past_the_end() {
-    let past = |body: &Brep, map: &Map| {
-        let edges = arc_edges(body);
-        let body = moved(body, map).unwrap();
-        let refused = blended(&body, edges).unwrap_err();
-        assert!(
-            matches!(
-                &refused,
-                InsertError::Geom {
-                    cause: GeomError::PastEnd { .. },
-                    ..
-                }
-            ),
-            "{} {refused:?}",
-            map.name
-        );
-        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
-    };
+fn cut_near_the_end_builds_a_lens_past_the_end() {
     for map in maps() {
-        for cut in [cut_at(&part(), &[PIN[2]]), cut_at(&part(), &PIN)] {
-            past(&cut, &map);
-            past(&pieces(&cut), &map);
+        for (cut, n) in [
+            (cut_at(&part(), &[PIN[2]]), [10, 24, 16]),
+            (cut_at(&part(), &PIN), [12, 30, 20]),
+        ] {
+            let (_, got) = rounded(&cut, &map);
+            let (_, pgot) = rounded(&pieces(&cut), &map);
+            assert_eq!(got, n, "{}", map.name);
+            assert_eq!(pgot, n, "{}", map.name);
         }
     }
 }
