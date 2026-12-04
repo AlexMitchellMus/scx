@@ -12503,6 +12503,100 @@ the diagonal. At its display setting it has 2835 (`bug:display-mesh-folds`).
 **Left.** Our own display mesh of this body has no fold, but 365,908 to 442,570 triangles at chords 0.02 to
 0.002, where solidcore's has about 16,900. It is the same to the bit without this change.
 
+### PF910 as built, the charge: a shaping round charges its scans (12-04)
+
+**Cause.** A shaping round holds each sharp triangle's circumcentre against every boundary segment and
+every point the round has taken, and charged the budget for neither. On a face whose shaping goes on adding
+points that is nearly all the work, so a budget did not bound the time. The equal-round tee
+(`cov-junction-tee-equal-round#3`) at a chord of 0.005 of the diagonal and a smallest angle of 0.2 rad ran
+for 13 s on a budget of 1e6.
+
+**Built** (`scx-tess` `shape.rs`). One unit for every 64 segments or points a circumcentre is held against,
+rounded up per scan. One such test takes about 3 ns and the mesher's other units about 300 ns each. No
+limit of the mesher moved, and where both finish the mesh is the same to the bit.
+
+**It does not make the tee mesh.** At 0.005 the tee is `Exhausted` on a budget of 1e6 after 0.11 s, of 1e7
+after 0.8 s and of 3e7 after 2.6 s. solidcore finishes it, with 734 triangles. At 0.02 it finishes with 550 triangles
+and 134,649 units, f5 left at 0.0557 rad, as before. PF910 stays open for this, with PF919.
+
+**The sweep.** 508 bodies at chords 0.005 and 0.02, smallest angle 0.2. The charge takes four meshes over
+1e6 units that finished under it, and all four still finish:
+
+| Body | Chord | Triangles | Units before | Units now |
+|---|---|---|---|---|
+| `1488-fillet-slab-end-after-nudged-loft-join#3` | 0.005 | 6,676 | 775,446 | 1,138,532 |
+| same | 0.02 | 6,028 | 677,557 | 1,005,504 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 0.005 | 14,116 | 803,556 | 1,976,955 |
+| same | 0.02 | 16,370 | 849,573 | 2,444,713 |
+
+On a budget of 3e7, 22 of the 1016 are `Exhausted`. Fourteen of them ran past 60 s before. Eight finished
+before, after 7 to 43 s: `k0.002_concave_round`, `k0.003_concave_round` and `k0.005_concave_round` at both
+chords, `k0.0015_concave_round` at 0.005, and
+`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` at 0.005. No library code asks for a smallest
+angle, and the tests that do have no budget, so no caller runs out.
+
+**Five more bodies, built again.** Their stored records hold no net and are refused on reading (PF932).
+Built today they read back. On 1e6 units the charge exhausts none that finished: the pinched tee at both
+chords, the equal-round tee at 0.005 and the `r5` peg at 0.005 were `Exhausted` before, after 3 to 13 s,
+and are now after about 0.1 s.
+
+**Cost.** User instructions of one program run (it reads the body and meshes it once, at 0.005), best of three.
+
+| Body | Angle 0.2, before | now | No angle, before | now |
+|---|---|---|---|---|
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 1,684,112,749 | 1,683,285,317 (-0.05%) | 614,939,021 | 614,187,122 (-0.12%) |
+| `22186-free-caps-on-a-through-opening#0` | 391,309,911 | 391,461,676 (+0.04%) | 111,694,534 | 111,927,586 (+0.21%) |
+| `report-peg-front-curvature-round-r2#3` | 662,072,858 | 661,164,363 (-0.14%) | 126,736,407 | 126,594,938 (-0.11%) |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 5,974,770,866 | 5,975,224,598 (+0.01%) | 11,828,015 | 11,832,420 (+0.04%) |
+
+Three longer runs (7e9 to 5e10, nearly all of it there without the angle too) are 0.36 to 0.45% lower, with and
+without it.
+
+**Tests.** `a_unit_is_charged_for_every_sixty_four_begun` and
+`a_round_charges_what_its_circumcentres_are_held_against` (`shape.rs`).
+`a_round_with_a_closing_piece_reads_back_as_built` (difftest, `t_fillets/read_back.rs`) writes and reads the
+smallest body we have whose round ends in a closing piece: the same record, the same volume to the bit, and a
+solid under the full check.
+
+### PF910, held for PF919: solidcore's `Crowded` rule, and `Narrow`
+
+solidcore leaves a triangle whose new point would crowd a corner it has. Ported to scx (no point within
+a quarter of its triangle's longest side, in space, of the corners around it or of the round's own points), shaping
+ends on seven more meshes (listed below), but 19 of the sweep's 1016 are still `Exhausted` on 3e7, against 22. It is
+not merged, because it also leaves angles that solidcore does not. Over the sweep, 27 faces are sharper than 0.2 rad that were not, or sharper than they were, and 2 are
+no longer named. Of the 27, 22 could be compared with solidcore's mesh of its own body at the same settings,
+and it meets 0.2 on all 22:
+
+| Body | Chord | scx with the rule, rad | solidcore, rad |
+|---|---|---|---|
+| `22186-free-caps-on-a-through-opening#0` | 0.005 | eight faces 0.1989 | 0.2021 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 0.005 | f6 0.1983, f10 0.0937, f11 0.1987, f12 0.1532 | no face under 0.2 |
+| same | 0.02 | f6 0.1818, f11 0.1751, f12 0.1749 | no face under 0.2 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.005 | f1 0.1538 | 0.2390 |
+| same | 0.02 | f1 0.1811 | 0.2733 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.005 | f9 0.1475 (0.1853 without) | no face under 0.2 |
+| `cov-fillet-section-curvature-pipe-on-plate-r2#3` | 0.005 | f9 0.1583 | 0.2097 |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | 0.005 | f7 0.1762 | 0.2315 |
+| `report-peg-front-curvature-round-r2#3` | 0.005 | f7 0.1695 | 0.2188 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 0.005 | f9 0.1891 | 0.2014 |
+
+Five on three bodies have not been compared: bulge 48.3 f38 (0.0984 to 0.0063, both chords),
+`17346-pocket-floor-round-r4-over-r2-corners` f23 and f24 (0.1068, at 0.005) and
+`ladder_012_variable_round_runs_on_into_the_upright_round` f7 (0.1522, at 0.005).
+
+These finish only with the rule, on 1e6 units: the equal-round tee at 0.005 (1596 triangles), the pinched tee
+`16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` at 0.005 (1988) and 0.02 (846), and
+`report-peg-front-and-concave-rounds-together-r5#5` at 0.005 (774). In the sweep, on 3e7:
+`17346-convex-box-top-round-r5-over-r2-corners` and `17346-pocket-floor-round-r5-over-r2-corners` at 0.005,
+and `ladder_012` at 0.02. Even so the tee's f7 is left at 0.056 rad, where solidcore leaves 0.117.
+
+solidcore keeps its triangles Delaunay by their angles in space and puts each new point at the foot of the
+circumcentre in space. scx triangulates in `uv`. Whether that is why the rule costs scx more is PF919's
+question.
+
+**`Narrow` is not ported.** On the tee at 0.005, alone, it does not end the shaping on 1e8 units. Beside `Crowded` it gives 1770
+triangles and leaves one more face short, f3 at 0.063 rad. At 0.02 it changes only the units, by 485.
+
 ## PF841 as built (12-03)
 
 Branch `pf841`. The march of a rib on a torus, a cylinder or a spline gave the rib's edge pcurves that left it by up to 2.3e-4, with a record of 5e-6. The march is PF791's (`rib_march.rs`, from its branch, landed here alone); PF841 adds the record's reading of each step's pcurves, its margin, the closing chord, and the tests.
