@@ -239,13 +239,13 @@ fn the_middle_of_a_symmetric_bezier() {
     assert!(along.bound <= t.linear.mm());
     assert!((*along.tangent - Vec3::X).length() < 1e-6);
 
-    // A tolerance finer than the certified length can be is refused, not estimated: scx's
-    // enclosure has no floor to report, so the refusal names the width asked.
+    // A tolerance finer than the certified length can be is refused, not estimated, naming
+    // the floor the brackets reach, as the pin.
     let refused = point_at_fraction(&edge, unit(), 0.5, &with_linear(1e-15));
     assert!(
         matches!(
             refused,
-            Err(DatumError::LengthNotEnclosed { .. } | DatumError::LengthBelowFloor { .. })
+            Err(DatumError::LengthBelowFloor { asked, floor }) if asked == 1e-15 && floor > asked
         ),
         "{refused:?}"
     );
@@ -271,18 +271,12 @@ fn a_third_of_a_rational_quarter_circle_is_inside_its_enclosure() {
     );
     assert!(along.bound <= t.linear.mm(), "{:e}", along.bound);
     assert!((*along.tangent - Vec3::new(-s30, c30, 0.0)).length() < 1e-5);
-    // a finer tolerance encloses the point tighter, and the exact one is still inside. The
-    // pin solves this one; scx's parameter-at-length enclosure of the rational form does not
-    // close at the half of 1e-6 it is asked (an open gap of the arc-length solve), and the
-    // datum then refuses by name rather than estimate.
+    // a finer tolerance encloses the point tighter, and the exact one is still inside, as
+    // the pin solves it (the parameter at a length on the rational form, asked half of 1e-6)
     let fine = with_linear(1e-6);
-    match point_at_fraction(&edge, unit(), 1.0 / 3.0, &fine) {
-        Ok(tight) => {
-            assert!((tight.point - exact).length() <= tight.bound);
-            assert!(tight.bound <= fine.linear.mm(), "{:e}", tight.bound);
-        }
-        Err(e) => assert_eq!(e, DatumError::LengthNotEnclosed { asked: 0.5e-6 }),
-    }
+    let tight = point_at_fraction(&edge, unit(), 1.0 / 3.0, &fine).expect("a finer point");
+    assert!((tight.point - exact).length() <= tight.bound);
+    assert!(tight.bound <= fine.linear.mm(), "{:e}", tight.bound);
 }
 
 /// The length of the cubic Bezier of `points` from 0 to `t`, by Simpson's rule on 2^16 steps
@@ -523,7 +517,7 @@ fn a_chain_too_short_or_too_fine_is_refused_by_variant() {
         matches!(
             refused,
             Err(DatumError::LengthBelowFloor { asked, floor }) if asked == 1e-15 && floor > asked
-        ) || matches!(refused, Err(DatumError::LengthNotEnclosed { .. })),
+        ),
         "{refused:?}"
     );
 }

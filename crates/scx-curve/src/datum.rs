@@ -3,12 +3,10 @@
 // 08ddd4cd09, #23716), which has no upstream.
 // Changes: the curve is scx's [`Curve`] over an extent (the pin's record label and its
 // parameter interval); a line's ends are its points at the extent's ends. The length
-// brackets are `NurbsCurve::length_enclosure_over` of the curve's NURBS form and the
-// parameter at a length is `Curve::parameter_at_length` (the pin's `length_reached` and
-// `find_parameter_at_arc_length_within`). The pin's `length_reached` returns its narrowest
-// bracket when the width asked is below its floor, and the datum then refuses with that floor
-// (`LengthBelowFloor`); scx's enclosure has no floor to give, so that case refuses
-// [`DatumError::LengthNotEnclosed`] with the width asked. Refusals are
+// brackets are `Curve::length_bracket` taken as they stand and the parameter at a length is
+// `Curve::parameter_at_length` (the pin's `length_reached` and
+// `find_parameter_at_arc_length_within`). A point whose bound its rounding floors leave wider
+// than the tolerance refuses with that floor (`LengthBelowFloor`), as the pin. Refusals are
 // `scx_algo::geom::datum::DatumError`. The pin's `straight` is `Curve::line_within`, the one
 // line test of a curve: its band is about the line through the curve's ends over the extent
 // (the pin's first and last control points, the same for a clamped curve over its knots), and
@@ -181,9 +179,9 @@ fn check_extent(over: Extent1d) -> Result<()> {
 /// # Errors
 ///
 /// - [`DatumError::PastEnd`] for a fraction outside `[0, 1]`;
-/// - [`DatumError::LengthNotEnclosed`] when the whole length, or the length to the point,
-///   cannot be enclosed as narrowly as the tolerance needs, and
-///   [`DatumError::LengthBelowFloor`] when the bound passes it;
+/// - [`DatumError::LengthBelowFloor`] when the bound, from the length brackets and the
+///   parameter's enclosure as narrow as their rounding lets them be, passes the tolerance;
+///   [`DatumError::LengthNotEnclosed`] when the parameter's enclosure fails outright;
 /// - [`DatumError::ArcLengthNotSolved`] when no parameter is enclosed within the tolerance
 ///   (the parameters are too coarse) or the curve cannot be measured;
 /// - [`DatumError::NotFinite`] for a fraction that is NaN or an extent not finite and
@@ -235,13 +233,13 @@ fn point_within(
     }
 }
 
-/// The length bracket `(lo, hi)` of `c` over `over`, no wider than `width`.
+/// The length bracket `(lo, hi)` of `c` over `over`, asked `width`: taken as it stands, as
+/// the pin's `length_reached`. A bracket its rounding (or the piece cap) leaves wider is still
+/// certified; the callers judge their bound against the tolerance, and refuse with that
+/// floor only where what the brackets prove is wider than it.
 fn bracket(c: &Curve, over: Extent1d, width: f64) -> Result<(f64, f64)> {
-    let form = c.nurbs_form(over).map_err(datum_of)?;
-    form.curve
-        .length_enclosure(width)
-        .map_err(|_| DatumError::LengthNotEnclosed { asked: width })?
-        .ok_or(DatumError::LengthNotEnclosed { asked: width })
+    let b = c.length_bracket(over, width).map_err(datum_of)?;
+    Ok((b.lower, b.upper))
 }
 
 /// A curve cause as a datum refusal: a curve not finite as [`DatumError::NotFinite`], every
@@ -277,6 +275,20 @@ fn along_by_arc_length(
         match c.parameter_at_length(over, over.min(), target, budget / SOLVE_SHARE) {
             Ok(AtLength::Reached { param, bound } | AtLength::PastEnd { param, bound }) => {
                 (param, bound)
+            }
+            // the enclosure's floor, with the slack the bound adds, is the point's floor where
+            // it passes the tolerance (the pin's order: the bound first); one within it is a
+            // parameter not solved to the share asked
+            Err(CurveError::ArcLength(ArcLengthError::BelowFloor { floor, .. })) => {
+                let floor = floor + slack;
+                return Err(if floor > budget {
+                    DatumError::LengthBelowFloor {
+                        asked: budget,
+                        floor,
+                    }
+                } else {
+                    DatumError::ArcLengthNotSolved
+                });
             }
             Err(CurveError::ArcLength(ArcLengthError::NotEnclosed)) => {
                 return Err(DatumError::LengthNotEnclosed {
