@@ -21797,3 +21797,43 @@ Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other
 The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
+
+## ssi port slice 3 as built (2026-12-04): the crossing mode of the tangent pass
+
+Area builder `ssi`, branch `area-ssi-3`. This ports the crossing mode of the pin's tangent curve tracer (`m_bTangent` false) and the crossing-branch part of `find_tangent_curves`.
+
+**What.** The tracer gets a crossing mode (`Tracer::crossing`). Its solves leave the normals free. Its march runs on through the contacts where crossing branches meet (`Tracer::node_ahead`, using `Tracer::solve_node`). Its probe keeps a direction only where the surfaces meet (`Tracer::meets`).
+
+In the pass:
+- A contact with no tangent direction is a crossing node when all of these hold:
+  - the crossing probe finds two or more directions;
+  - those directions are not along one line (`along_one_line`);
+  - the surfaces meet there.
+- The crossing branches through each node are marched both ways, on through the nodes they meet. This includes the node in the other parameter charts at an extent's corner (`charts`).
+- The branches are cut at the crossing nodes, which follow the tangent nodes as `NodeKind::Crossing`.
+- A crossing branch's certificate is `CurveBound::ToIntersection`.
+- The pass now also runs where the march refused with `Stalled`.
+
+**Mapping.**
+- `tangent_tracer::TangentTracer::meets -> general::tangent::tracer::Tracer::meets` (whole). The pin compares the gap with a counted rounding bound. Here the test is whether the enclosures of the two points overlap, each taken over the one-ulp parameter box (`Patch::jet1`). That works for every kind a patch encloses; the pin has no bound for a cone.
+- `tangent_tracer::plane_point_rounding -> Tracer::meets` (replaced by the patch enclosure).
+- `tangent_tracer::TangentTracer::solve_node -> Tracer::solve_node` (whole).
+- `tangent_tracer::TangentTracer::march -> Tracer::march` (whole; its node block is `Tracer::node_ahead`).
+- `tangent_tracer::TangentTracer::probe -> Tracer::probe` (whole; the crossing filter is now in).
+- `tangent_curves::along_one_line -> general::tangent::along_one_line` (whole).
+- `tangent_curves::find_tangent_curves -> general::tangent::trace` (whole, slices 1-3).
+- `tangent_curves::add_tangent_nodes -> Traced::nodes` (replaced: the crossing and tangent nodes are traced nodes, and a consumer makes a vertex where `NodeKind::meets`).
+- `tangent_curves::covers_crossing -> Candidates::leave_found` (replaced: the pass runs where `intersect` refused, before the rest is surveyed, so there is no marcher curve to keep or drop).
+
+**Results.** No count-file row moves. New answer: the exact saddle `z = xy` on a floor. `intersect` refuses it (the march stalls at the origin in place, and it is undecided when turned). It now gets one crossing node at the origin and four branches to the rims along the axes, checked against the closed form.
+
+**Tests.** New:
+- `an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node`: both frames, both orders.
+- `the_crossing_probe_goes_on_only_where_the_surfaces_meet`: the pin's `the_probe_continues_only_where_the_surfaces_meet`, on B-spline patches, at the origin and at 1e6.
+- `a_contact_where_the_surfaces_do_not_meet_is_no_crossing_node`: the pin's `a_contact_where_the_surfaces_do_not_meet_is_no_node`, for the decision itself. Through `intersect`, `z = xy + 1e-9` is already answered.
+
+No tests removed.
+
+**Sampled.** No new site: the pass's answer still owes `TangentTrace`.
+
+**Cost.** Measured as instructions:u over 20 calls in turned frame 1, pinned to one core. The exact saddle costs about 293.5M per answered call, against about 105.5M for the old refusal. The crossing probe runs only at a contact with no tangent direction, so the tangent cases are unchanged.

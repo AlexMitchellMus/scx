@@ -189,13 +189,17 @@ fn moved(
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
         Err(e) if sampled => {
             // The pin's order: the curves along the sides with the marcher's, then its
-            // tangent curve pass where a valley refused.
+            // tangent curve pass where the march refused at a valley, a stall or an
+            // undecided pair.
             if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
                 return Ok((t, Some(owed)));
             }
             if matches!(
                 e,
-                SsiError::Untraced { .. } | SsiError::Singular { .. } | SsiError::Unresolved { .. }
+                SsiError::Untraced { .. }
+                    | SsiError::Singular { .. }
+                    | SsiError::Unresolved { .. }
+                    | SsiError::Stalled { .. }
             ) && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
             {
                 return Ok((t, Some(owed)));

@@ -10,12 +10,15 @@
 //! | `SolveMode` and the `m_iFix2` cell | [`Hold`], passed to each solve |
 //! | `TangentTracer::{clamp, residual, solve}` | [`Tracer::solve`] |
 //! | `TangentTracer::solve4` | the march's `solve4` |
-//! | `TangentTracer::{drop_dir, exit_fraction, step, march, probe, regular_at}` | the same names |
+//! | `TangentTracer::{drop_dir, exit_fraction, step, march, probe, regular_at, solve_node, meets}` | the same names |
+//! | `m_bTangent` | [`Tracer::crossing`] |
+//! | `plane_point_rounding`, the `point_rounding` `meets` reads | the surfaces' point enclosures ([`Tracer::meets`]) |
 //! | `tc_uv_der`, `tc_poly_dist`, `tc_near_poly`, `tc_tangents` | [`uv_velocity`], [`poly_distance`], [`near_poly`], [`tangents`] |
 //!
-//! Only the tangent mode is here: the crossing mode (`m_bTangent` false: the march through the
-//! contacts where crossing branches meet, `solve_node`, and `meets`) is not ported; a contact
-//! the pin would trace crossing branches through is left unanswered by the caller.
+//! Both modes are here: the tangent mode (the normals parallel too) and the crossing mode
+//! ([`Tracer::crossing`], the pin's `m_bTangent` false), whose march runs on through the contacts
+//! where crossing branches meet ([`Tracer::solve_node`]) and whose probe keeps only directions
+//! where the surfaces meet ([`Tracer::meets`]).
 //!
 //! Every constant below is the pin's, named where it is used. A surface that cannot be
 //! evaluated at a point (a value not finite) is `None` there, as the pin's failed evaluation
@@ -27,12 +30,14 @@
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::super::march::solve4;
+use super::super::patch::Patch;
 use crate::error::SsiError;
 
 /// The directions `probe` tries on its circle (the pin's `PROBE_DIRS`).
@@ -71,6 +76,12 @@ impl Contact {
         let [u, v, s, t] = self.x;
         [Point2::new(u, v), Point2::new(s, t)]
     }
+
+    /// The angle between the tangent planes (the pin's `TcPt::ang`).
+    pub(in crate::general) fn ang(&self) -> f64 {
+        let [a, b] = self.n;
+        fmath::asin(a.cross(b).length().min(1.0))
+    }
 }
 
 /// What a solve holds besides the contact rows (the pin's `TC_PLANE`, `TC_FIX`,
@@ -97,6 +108,16 @@ enum Step {
     Failed,
 }
 
+/// What a crossing march meets on a step (the node block of the pin's `march`).
+enum Ahead {
+    /// No node.
+    Clear,
+    /// A node, pushed onto the points.
+    Node(Contact),
+    /// The march ends.
+    End,
+}
+
 /// The residual rows, their Jacobian and the two evaluations they come from.
 struct Residual {
     r: Vec<f64>,
@@ -104,7 +125,7 @@ struct Residual {
     e: [Eval; 2],
 }
 
-/// The tracer over two surfaces and their extents (the pin's `TcTracer` in its tangent mode).
+/// The tracer over two surfaces and their extents (the pin's `TcTracer`).
 #[derive(Clone, Debug)]
 pub(in crate::general) struct Tracer<'a> {
     s: [&'a Surface; 2],
@@ -117,6 +138,9 @@ pub(in crate::general) struct Tracer<'a> {
     l: f64,
     /// The second normal's orientation relative to the first on the curve (`m_dSign`).
     pub(in crate::general) sign: f64,
+    /// Crossing curves: points where the surfaces meet, their normals free (the pin's
+    /// `m_bTangent` false). Else tangent curves.
+    crossing: bool,
 }
 
 fn unit(v: Vec3) -> Vec3 {
@@ -146,7 +170,23 @@ impl<'a> Tracer<'a> {
             size,
             l: 0.05 * size,
             sign: 1.0,
+            crossing: false,
         }
+    }
+
+    /// This tracer in the crossing mode: its solves leave the normals free, its march runs on
+    /// through the contacts it meets, and its probe keeps the directions where the surfaces
+    /// meet.
+    pub(in crate::general) fn crossing(&self) -> Self {
+        Self {
+            crossing: true,
+            ..self.clone()
+        }
+    }
+
+    /// The coincidence, in mm.
+    pub(in crate::general) const fn tol(&self) -> f64 {
+        self.tol
     }
 
     /// Surface `k` at `uv` with its second partials, unit normal and the normal's partials;
@@ -224,8 +264,8 @@ impl<'a> Tracer<'a> {
         [a.x, a.y, b.x, b.y]
     }
 
-    /// The residual rows and Jacobian at `x` (the pin's `residual`): the gap, the normals'
-    /// difference weighted by `l`, and the rows `hold` adds, a held parameter weighted to a
+    /// The residual rows and Jacobian at `x` (the pin's `residual`): the gap, in the tangent
+    /// mode the normals' difference weighted by `l`, and the rows `hold` adds, a held parameter weighted to a
     /// length by its partial. `None` where a surface cannot be evaluated.
     fn residual(&self, x: &[f64; 4], hold: &Hold) -> Option<Residual> {
         let e = self.evals(x)?;
@@ -246,12 +286,14 @@ impl<'a> Tracer<'a> {
             [e0.su, e0.sv, e1.su, e1.sv],
             [1.0, 1.0, -1.0, -1.0],
         );
-        let (l, ls) = (self.l, -self.sign * self.l);
-        rows(
-            (e0.n - e1.n * self.sign) * l,
-            [e0.nu, e0.nv, e1.nu, e1.nv],
-            [l, l, ls, ls],
-        );
+        if !self.crossing {
+            let (l, ls) = (self.l, -self.sign * self.l);
+            rows(
+                (e0.n - e1.n * self.sign) * l,
+                [e0.nu, e0.nv, e1.nu, e1.nv],
+                [l, l, ls, ls],
+            );
+        }
         if let Some((q, t)) = hold.plane {
             r.push((e0.p - q).dot(t));
             j.push([e0.su.dot(t), e0.sv.dot(t), 0.0, 0.0]);
@@ -275,7 +317,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// Levenberg-Marquardt on the residual from `x`, then the pin's acceptance: a gap of at
-    /// most a tenth of the tolerance, normals within `1e-8`, the plane and the held
+    /// most a tenth of the tolerance, in the tangent mode normals within `1e-8`, the plane and the held
     /// parameters kept (the pin's `solve`). `None` where it is not accepted.
     fn solve(&self, x: [f64; 4], hold: &Hold) -> Option<Contact> {
         let mut x = self.clamp(x);
@@ -352,7 +394,7 @@ impl<'a> Tracer<'a> {
             .plane
             .is_none_or(|(q, t)| (e0.p - q).dot(t).abs() <= 0.1 * self.tol);
         let accepted = gap <= 0.1 * self.tol
-            && dn.length() <= 1e-8
+            && (self.crossing || dn.length() <= 1e-8)
             && on_plane
             && kept(hold.fix)
             && kept(hold.fix2);
@@ -383,6 +425,36 @@ impl<'a> Tracer<'a> {
                 ..Hold::default()
             },
         )
+    }
+
+    /// The contact the solve in the tangent mode finds from a point of a crossing curve, its
+    /// orientation that of the point's normals (the pin's `solve_node`).
+    pub(in crate::general) fn solve_node(&self, from: &Contact) -> Option<Contact> {
+        let [a, b] = from.n;
+        let tangent = Self {
+            crossing: false,
+            sign: if a.dot(b) < 0.0 { -1.0 } else { 1.0 },
+            ..self.clone()
+        };
+        tangent.solve_free(from.x)
+    }
+
+    /// Whether the two surfaces may meet at `x` (the pin's `meets`): the enclosures of their
+    /// points over the parameters within one ulp of `x` overlap. Points apart by more than the
+    /// rounding of their evaluation and a parameter step read as not meeting, as the pin's
+    /// counted bound reads them; here the bound is the enclosure's, for every kind a patch
+    /// encloses (the pin has none for a cone). `None` where a point cannot be enclosed.
+    pub(in crate::general) fn meets(&self, x: &[f64; 4]) -> Option<bool> {
+        let [ua, ub] = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
+        let point = |k: usize, uv: Point2| {
+            let ulp = |t: f64| Ivl::outward_ulp(t, t);
+            Patch::at(self.s.get(k)?, uv)?
+                .jet1(ulp(uv.x), ulp(uv.y))
+                .map(|j| j.p)
+        };
+        let (a, b) = (point(0, ua)?, point(1, ub)?);
+        let apart = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
+        Some(!(apart(a.x, b.x) || apart(a.y, b.y) || apart(a.z, b.z)))
     }
 
     /// A vector in space dropped into both parameter planes (the pin's `drop_dir`): `None`
@@ -524,6 +596,15 @@ impl<'a> Tracer<'a> {
     /// fails or turns more than 6 degrees, down to `1e-7` sizes or ten tolerances (the
     /// pin's); at most 20000 steps and 5000 points.
     ///
+    /// In the crossing mode with `nodes` (the pin's `m_pNodes`) the curve runs on through the
+    /// contacts where it meets other branches: a node of `nodes` ahead within the step, or a
+    /// least angle between the tangent planes under 3 degrees where the contact solved
+    /// ([`Tracer::solve_node`]) is within two steps and the surfaces meet there (added to
+    /// `nodes` unless one is within a hundred tolerances). The node is a point of the curve,
+    /// which goes on along the direction its probe finds within 45 degrees of the arrival, and
+    /// ends there where none is; it closes through `start` when it arrives there along `t0`
+    /// (the pin's; at most 20 nodes passed).
+    ///
     /// # Errors
     ///
     /// [`SsiError::Budget`] and [`SsiError::Stopped`]: one unit per step tried.
@@ -532,6 +613,7 @@ impl<'a> Tracer<'a> {
         p0: &Contact,
         t0: Vec3,
         start: &Contact,
+        mut nodes: Option<&mut Vec<Contact>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<Contact>, bool), SsiError> {
@@ -544,6 +626,9 @@ impl<'a> Tracer<'a> {
         let mut cur = *p0;
         let mut t = t0;
         let mut travel = 0.0;
+        let mut node_passes = 0;
+        // The pin's: a contact whose planes are within a hundredth of a degree is a node.
+        let mut cur_is_node = p0.ang() < 0.01_f64.to_radians();
         let mut iter = 0;
         while iter < 20000 && pts.len() < 5000 {
             budget.charge(1)?;
@@ -575,6 +660,44 @@ impl<'a> Tracer<'a> {
                 h *= 0.5;
                 continue;
             }
+            if self.crossing
+                && let Some(nodes) = nodes.as_deref_mut()
+            {
+                let at_node = self.node_ahead(&mut pts, nodes, &cur, &next, t, d, cur_is_node);
+                if matches!(at_node, Ahead::End) {
+                    return Ok((pts, false));
+                }
+                if let Ahead::Node(m) = at_node {
+                    let back = pts.len().checked_sub(2).and_then(|i| pts.get(i));
+                    let t_in = back.map_or(t, |b| unit(m.p - b.p));
+                    // The pin's: through the start within a hundred tolerances, along `t0`.
+                    if (m.p - start.p).length() < 100.0 * self.tol && t_in.dot(t0) > 0.5 {
+                        if let Some(last) = pts.last_mut() {
+                            *last = *start;
+                        }
+                        return Ok((pts, true));
+                    }
+                    node_passes += 1;
+                    if node_passes > 20 {
+                        return Ok((pts, false));
+                    }
+                    let cos45 = fmath::cosd(45.0);
+                    let on = self.probe(&m).and_then(|out| {
+                        out.into_iter()
+                            .filter(|o| o.dot(t_in) > cos45)
+                            .max_by(|a, b| a.dot(t_in).total_cmp(&b.dot(t_in)))
+                    });
+                    let Some(on) = on else {
+                        return Ok((pts, false));
+                    };
+                    t = on;
+                    travel += (m.p - cur.p).length();
+                    cur = m;
+                    h = h0;
+                    cur_is_node = true;
+                    continue;
+                }
+            }
             // Closing back onto the start.
             if !end && pts.len() >= 3 && travel > 4.0 * h {
                 let ds = start.p - cur.p;
@@ -590,6 +713,7 @@ impl<'a> Tracer<'a> {
                 return Ok((pts, false));
             }
             cur = next;
+            cur_is_node = false;
             t = tn;
             if d_cos > cos1_5 {
                 h = (h * 1.5).min(h_max);
@@ -598,13 +722,75 @@ impl<'a> Tracer<'a> {
         Ok((pts, false))
     }
 
+    /// The node a crossing march meets on its step from `cur` to `next` (of length `d` along
+    /// `t`), pushed onto `pts` (the node block of the pin's `march`). The march ends at a known
+    /// node ahead whose contact cannot be solved, or is solved more than a hundred tolerances
+    /// from it.
+    #[allow(clippy::too_many_arguments)] // the march's state at the step
+    fn node_ahead(
+        &self,
+        pts: &mut Vec<Contact>,
+        nodes: &mut Vec<Contact>,
+        cur: &Contact,
+        next: &Contact,
+        t: Vec3,
+        d: f64,
+        cur_is_node: bool,
+    ) -> Ahead {
+        // The pin's: a node ahead within the step, not the one just left (ten tolerances).
+        let ahead = nodes.iter().find(|n| {
+            let dm = n.p - cur.p;
+            let dd = dm.length();
+            dd >= 10.0 * self.tol && dd <= 1.05 * d + 10.0 * self.tol && dm.dot(t) > 0.5 * dd
+        });
+        if let Some(known) = ahead {
+            // The node in this curve's parameters (a periodic seam can part them).
+            let Some(m) = self
+                .solve_node(cur)
+                .filter(|m| (m.p - known.p).length() <= 100.0 * self.tol)
+            else {
+                return Ahead::End;
+            };
+            pts.push(m);
+            return Ahead::Node(m);
+        }
+        let before = pts.len().checked_sub(2).and_then(|i| pts.get(i));
+        let Some(before) = before.filter(|_| !cur_is_node) else {
+            return Ahead::Clear;
+        };
+        // The pin's: a least angle under 3 degrees between the planes.
+        let (a, b, c) = (before.ang(), cur.ang(), next.ang());
+        if !(b < a && b <= c && b < 3.0_f64.to_radians()) {
+            return Ahead::Clear;
+        }
+        let m = self
+            .solve_node(cur)
+            .filter(|m| (m.p - cur.p).length() < 2.0 * d && self.meets(&m.x) != Some(false));
+        let Some(m) = m else {
+            return Ahead::Clear;
+        };
+        if (m.p - cur.p).dot(t) > 0.0 {
+            pts.push(m);
+        } else if let Some(last) = pts.last_mut() {
+            *last = m;
+        }
+        if !nodes
+            .iter()
+            .any(|n| (n.p - m.p).length() < 100.0 * self.tol)
+        {
+            nodes.push(m);
+        }
+        Ahead::Node(m)
+    }
+
     /// The tangent-plane directions in which the contact goes on from `p` (the pin's
     /// `probe`): 24 directions on a circle of radius `2e-3` model sizes, a contact solved on
     /// the plane across each, those within `0.35` of the radius of their aim kept and
     /// clustered within 30 degrees. `None` where the surfaces coincide about `p` (three
     /// neighbouring directions each find the contact along themselves, within half the angle
     /// between two directions); no direction at a point where either parametrization is not
-    /// regular.
+    /// regular. In the crossing mode a direction counts only where the surfaces meet
+    /// ([`Tracer::meets`]), not where they are only within the tolerance of each other.
     pub(in crate::general) fn probe(&self, p: &Contact) -> Option<Vec<Vec3>> {
         let [ua, ub] = p.uv();
         if !self.regular_at(0, ua) || !self.regular_at(1, ub) {
@@ -633,7 +819,9 @@ impl<'a> Tracer<'a> {
             let Some(q) = self.solve_on_plane(ahead(&p.x, &duv, r), q_pt, d) else {
                 continue;
             };
-            if (q.p - q_pt).length() > 0.35 * r {
+            if (q.p - q_pt).length() > 0.35 * r
+                || (self.crossing && self.meets(&q.x) == Some(false))
+            {
                 continue;
             }
             let hv = q.p - p.p;
