@@ -69,6 +69,7 @@ use scx_surface::{
     standing_of,
 };
 
+use crate::check::jumps;
 use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
@@ -329,7 +330,7 @@ impl Draft {
 
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
     /// keeping those it resolves: the same records. A caller rewriting one face after each
-    /// change to a few of its edges calls [`KeptUses::forget`] on each edge it changed (its
+    /// change to a few of its edges calls [`KeptUses::take`] on each edge it changed (its
     /// curve, its interval or its ends) and resolves those again, where `exact_loops`
     /// resolves every use of the face each time (PF34: a helix wall's joins, each written
     /// over the whole face, made the union quadratic in the turns). `kept` serves one face
@@ -406,6 +407,60 @@ impl Draft {
         doc: &Document,
     ) -> Result<ExactLoop, PcurveWriteError> {
         self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact(&[]))
+    }
+
+    /// The uses of `face` resolved for [`Draft::exact_loops_kept`] on its own surface: each
+    /// exact, as [`Draft::exact_loops`] writes them, where the exact writer has every one;
+    /// else (a joined top, with edges up to a zone off its plane, or a fitted pcurve's
+    /// edge) the pcurves and recorded
+    /// bounds the face holds, as they are. One or the other for the whole face, so its uses
+    /// are placed in uv together. A rewrite of the face after a change to some of its edges
+    /// then needs no exact pcurve for the others. A caller giving the face another surface
+    /// starts from [`KeptUses::new`]. `None` for a face the draft does not hold.
+    #[must_use]
+    pub fn kept_uses(&self, face: FaceId, doc: &Document) -> Option<KeptUses> {
+        let res = doc.resolution();
+        let view = self.face(face)?;
+        let surface = view.surface();
+        // A pole's segment is made from its neighbours, which may move.
+        let uses: Vec<_> = view
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter_map(|u| {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    return None;
+                };
+                let edge = self.edge(u.edge)?;
+                matches!(edge.shape(), Some(EdgeShape::Curve { .. }))
+                    .then_some((u, edge, curve, *interval))
+            })
+            .collect();
+        let mut kept = KeptUses::new();
+        let mut held = false;
+        for (u, _, _, _) in &uses {
+            let Ok(item) = self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) else {
+                held = true;
+                break;
+            };
+            kept.items.insert((u.edge, u.sense == Sense::Forward), item);
+        }
+        if held {
+            kept = KeptUses::new();
+            for (u, edge, curve, interval) in uses {
+                let kind = Kind::Curve {
+                    pc: curve.clone(),
+                    interval,
+                    projected: false,
+                    bound: u.bound.clone(),
+                    proof: None,
+                };
+                let item = Item::new(&edge, u.sense, kind, res.zone().mm());
+                kept.items.insert((u.edge, u.sense == Sense::Forward), item);
+            }
+        }
+        Some(kept)
     }
 
     /// Writes every use of `face` with its exact pcurve from its edge, as
@@ -642,19 +697,16 @@ impl Draft {
         mode: &mut Mode<'_>,
     ) -> Result<Item, PcurveWriteError> {
         let zone = res.zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
         let view = self.edge(edge).ok_or_else(|| Absent {
             entity: edge.into(),
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
-        let re = reach(view.accuracy());
-        let vertex = |v: Option<crate::view::Vertex<'_, crate::view::Drafting<'_>>>| {
-            v.map(|v| (v.point(), reach(v.accuracy())))
-        };
-        let ends = match sense {
-            Sense::Forward => [vertex(view.start()), vertex(view.end())],
-            Sense::Reversed => [vertex(view.end()), vertex(view.start())],
-        };
+        let re = reach(view.accuracy(), zone);
+        let start = match sense {
+            Sense::Forward => view.start(),
+            Sense::Reversed => view.end(),
+        }
+        .map(|v| (v.point(), reach(v.accuracy(), zone)));
         let given = match &*mode {
             Mode::Fit(f) => f
                 .given
@@ -767,7 +819,7 @@ impl Draft {
                 }
             }
             EdgeShape::Collapsed => {
-                let pole = ends[0].and_then(|(p, rv)| {
+                let pole = start.and_then(|(p, rv)| {
                     poles(surface)
                         .into_iter()
                         .flatten()
@@ -783,7 +835,7 @@ impl Draft {
                         proof: None,
                     },
                     _ => Kind::Collapsed {
-                        pole: pole.or_else(|| match (surface, ends[0]) {
+                        pole: pole.or_else(|| match (surface, start) {
                             (Surface::Nurbs(n), Some((p, rv))) => net_pole(n, p, zone + re + rv),
                             _ => None,
                         }),
@@ -791,21 +843,34 @@ impl Draft {
                 }
             }
         };
-        // The use's own reach: the zone, or its fitted bound where that is past it.
-        let ru = match &kind {
-            Kind::Curve { bound: Some(b), .. } => b.acc.length().mm().max(zone),
-            _ => zone,
-        };
-        let budget = |e: &Option<(Point3, f64)>| ru + re + e.map_or(0.0, |(_, rv)| rv);
-        let (start_budget, end_budget) = (budget(&ends[0]), budget(&ends[1]));
-        Ok(Item {
-            edge,
-            sense,
-            kind,
-            start_budget,
-            end_budget,
-        })
+        Ok(Item::new(&view, sense, kind, zone))
     }
+}
+
+/// Whether the exact pcurve of `curve` over `interval` on `surface` turns further round a
+/// closed direction than a body's check follows: its samples would jump a period
+/// ([`GeometryCause::PeriodJump`](crate::GeometryCause::PeriodJump)), so no edge of a body
+/// may run along all of it. A thread's crest cut by the rod's seam once a turn is such a
+/// curve when its pieces would run on into one edge; a caller joining edges asks this of the
+/// joined curve first and keeps the pieces. `false` where `curve` has no exact pcurve there,
+/// which the writer then refuses on its own.
+#[must_use]
+pub fn turns_past_check(
+    surface: &Surface,
+    curve: &Curve,
+    interval: Extent1d,
+    res: Resolution,
+) -> bool {
+    let domain = surface.domain();
+    if domain.u.period().is_none() && domain.v.period().is_none() {
+        return false;
+    }
+    pcurve_standing(curve, surface, interval, res).is_ok_and(|(pc, _)| jumps(domain, &pc, interval))
+}
+
+/// A recorded accuracy's reach: `zone`, or the record where it is past that.
+fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
+    r.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
 
 /// [`Draft::loop_uses`]' placing: the uses `items` of loop `lp` placed in uv, each pcurve
@@ -990,9 +1055,21 @@ impl KeptUses {
         Self::default()
     }
 
-    /// Drops what was kept of `edge`'s uses: its curve, interval or ends changed.
-    pub fn forget(&mut self, edge: EdgeId) {
-        self.items.retain(|&(e, _), _| e != edge);
+    /// Takes out what is kept of `edge`'s uses: its curve, interval or ends changed.
+    #[must_use]
+    pub fn take(&mut self, edge: EdgeId) -> Self {
+        Self {
+            items: [true, false]
+                .into_iter()
+                .filter_map(|forward| self.items.remove_entry(&(edge, forward)))
+                .collect(),
+        }
+    }
+
+    /// Keeps `uses` again, in place of what is kept of those uses now: the change they were
+    /// taken out for was undone.
+    pub fn put_back(&mut self, uses: Self) {
+        self.items.extend(uses.items);
     }
 }
 
@@ -1006,6 +1083,35 @@ struct Item {
     /// fitted bound past it), its edge's and its vertex's.
     start_budget: f64,
     end_budget: f64,
+}
+
+impl Item {
+    /// `edge`'s use in `sense` resolved to `kind`, with its ends' budgets.
+    fn new(
+        edge: &crate::view::Edge<'_, crate::view::Drafting<'_>>,
+        sense: Sense,
+        kind: Kind,
+        zone: f64,
+    ) -> Self {
+        let own = match &kind {
+            Kind::Curve { bound, .. } => reach(bound.as_deref(), zone),
+            Kind::Collapsed { .. } => zone,
+        } + reach(edge.accuracy(), zone);
+        let budget = |v: Option<crate::view::Vertex<'_, crate::view::Drafting<'_>>>| {
+            own + v.map_or(0.0, |v| reach(v.accuracy(), zone))
+        };
+        let (start, end) = match sense {
+            Sense::Forward => (edge.start(), edge.end()),
+            Sense::Reversed => (edge.end(), edge.start()),
+        };
+        Self {
+            edge: edge.id(),
+            sense,
+            kind,
+            start_budget: budget(start),
+            end_budget: budget(end),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

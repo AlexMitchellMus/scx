@@ -29,13 +29,14 @@
 //!   keep a piece there, each such piece gets a point loop at the touch's vertex
 //!   ([`cells::touches`]).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
     KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom,
-    UvSide, VertexId,
+    UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -1291,9 +1292,11 @@ fn vertices(m: &mut Imprint) {
 /// Joins two edges that meet at a vertex no other edge ends at, run on along one curve and
 /// bound the same faces the same way, whichever way each line is stored: the vertex goes.
 ///
-/// Each join rewrites its faces' pcurves; the uses it did not change are kept from the
-/// face's last write ([`KeptUses`], PF34), so a face of `n` joins resolves each use about
-/// once rather than `n` times (a helix wall's joins made the union quadratic in the turns).
+/// Each join rewrites its faces' loops, resolving only the joined edge's uses: the others
+/// keep the pcurves and bounds the face holds ([`KeptUses`]). A face of `n` joins so writes
+/// each use about once rather than `n` times (PF34: a helix wall's joins made the union
+/// quadratic in the turns), and a joined top, with edges up to a zone off it and so without
+/// an exact pcurve, still loses the vertices on its straight runs (PF605).
 fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), BooleanError> {
     let mut kept = BTreeSet::new();
     let mut uses: BTreeMap<FaceId, KeptUses> = BTreeMap::new();
@@ -1558,8 +1561,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 
 /// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
-/// join into a curve neither the closed forms nor the fitter take). The pieces keep their
-/// pcurves then.
+/// join into a curve neither the closed forms nor the fitter take). It leaves them too, before
+/// touching either, when the joined curve turns round a face's surface further than a
+/// body's edge may ([`turns_past_check`]: a thread's crest, cut by the rod's seam once a
+/// turn, would run on across it). The pieces keep their pcurves then.
 fn apply_join(
     m: &mut Imprint,
     v: VertexId,
@@ -1567,6 +1572,20 @@ fn apply_join(
     doc: Document,
     uses: &mut BTreeMap<FaceId, KeptUses>,
 ) -> Result<bool, BooleanError> {
+    let mut faces = j.faces.clone();
+    faces.dedup();
+    for &f in &faces {
+        let view = m.draft.face(f).ok_or_else(defect)?;
+        if turns_past_check(view.surface(), &j.curve, j.interval, doc.resolution()) {
+            return Ok(false);
+        }
+    }
+    // Seeded from the faces as they stand, before the kept edge takes the joined curve.
+    for &f in &faces {
+        if let Entry::Vacant(e) = uses.entry(f) {
+            e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
+        }
+    }
     let (shape, ends) = {
         let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
         let old = (g.shape.clone(), g.ends);
@@ -1577,9 +1596,8 @@ fn apply_join(
         g.ends = j.ends;
         old
     };
-    let mut faces = j.faces.clone();
-    faces.dedup();
     let mut written = Vec::with_capacity(faces.len());
+    let mut taken = Vec::with_capacity(faces.len());
     for &f in &faces {
         let view = m.draft.face(f).ok_or_else(defect)?;
         let loops: Vec<Vec<(EdgeId, Sense)>> = view
@@ -1594,18 +1612,19 @@ fn apply_join(
                     .collect()
             })
             .collect();
-        let kept = uses.entry(f).or_default();
-        kept.forget(j.keep);
+        let kept = uses.get_mut(&f).ok_or_else(defect)?;
+        taken.push((f, kept.take(j.keep)));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
             Ok(w) => written.push(w),
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
                 g.shape = shape;
                 g.ends = ends;
-                // What was kept of the joined edge's uses was the joined curve's.
-                for f in &faces {
-                    if let Some(k) = uses.get_mut(f) {
-                        k.forget(j.keep);
+                // The edge's uses are the piece's again: a joined top's may have no exact
+                // pcurve to resolve them from.
+                for (f, was) in taken {
+                    if let Some(k) = uses.get_mut(&f) {
+                        k.put_back(was);
                     }
                 }
                 return Ok(false);
