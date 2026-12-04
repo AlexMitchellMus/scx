@@ -30,6 +30,7 @@
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
 pub mod blend;
+mod crossing;
 mod cvs;
 mod delete;
 pub mod dome;
@@ -48,6 +49,7 @@ mod seams;
 mod untrim;
 mod wedge;
 
+pub use crossing::{Resolved, resolve_crossing_loops};
 pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
     move_face_net, tied_points,
