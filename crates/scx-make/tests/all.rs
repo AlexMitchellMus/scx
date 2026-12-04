@@ -24,6 +24,7 @@ mod loft_flat;
 mod loft_hull;
 mod loft_rails;
 mod loft_rails_space;
+mod loft_sheet;
 mod loft_slab_tp;
 mod loft_spirals;
 mod loft_to_point;

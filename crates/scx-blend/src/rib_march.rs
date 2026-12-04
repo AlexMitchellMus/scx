@@ -1340,6 +1340,13 @@ mod tests {
         assert_eq!(got.err(), Some(Miss::Declined));
     }
 
+    /// A round, its cut by section angle and the angle back from a point.
+    type Cut<'a> = (
+        &'a Surface,
+        &'a dyn Fn(f64) -> Point3,
+        &'a dyn Fn(Point3) -> f64,
+    );
+
     /// The end cylinder `x^2 + y^2 = 100` touched at `(10, 0, 0)` by a round of radius 1, a
     /// cylinder about `x = 9` and a torus of major radius 20 through it. Each rib is exact at
     /// every section angle: it is a cubic within the tolerance, the curve's end away from the
@@ -1375,9 +1382,8 @@ mod tests {
         };
         // the section angle of a point on each
         let of_straight = |q: Point3| fmath::atan2(q.z, q.x - 9.0);
-        let of_turned = |q: Point3| fmath::atan2(q.z, 20.0 - (29.0 - q.x).hypot(q.y));
-        type Read<'a, A, B> = &'a dyn Fn(A) -> B;
-        let cuts: [(&Surface, Read<'_, f64, Point3>, Read<'_, Point3, f64>); 2] = [
+        let of_turned = |q: Point3| fmath::atan2(q.z, 20.0 - fmath::hypot(29.0 - q.x, q.y));
+        let cuts: [Cut<'_>; 2] = [
             (&straight, &on_straight, &of_straight),
             (&turned, &on_turned, &of_turned),
         ];

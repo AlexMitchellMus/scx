@@ -460,7 +460,7 @@ fn leave(
     let [a, b] = [bracket[0].min(bracket[1]), bracket[0].max(bracket[1])];
     let met = best
         .as_ref()
-        .map_or(Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)));
+        .map_or_else(|| Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)));
     for c in &candidates {
         if matches!(c.across, Across::Procedural) && !lv.clear(c, met, budget)? {
             return Err(TraceError::Procedural { face: c.onto });

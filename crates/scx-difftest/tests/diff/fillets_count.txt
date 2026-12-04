@@ -205,7 +205,7 @@
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built truth pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built - pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built truth pin=built -
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
@@ -314,7 +314,7 @@ report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=buil
 report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built sampled pin=built owed=RibTangentEnd
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built sampled pin=built owed=RibTangentEnd
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built sampled pin=built owed=RibTangentEnd differs=1e-6
 report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-bar-top-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
@@ -338,5 +338,5 @@ report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
 report-round-inside-corner-ending-on-coves#13 built truth pin=built -
 report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
-round-slot-back-wall-across-a-rounded-groove-r0-9#25 built - pin=built -
+round-slot-back-wall-across-a-rounded-groove-r0-9#25 built truth pin=built -
 s3267-round-notched-top-loop-auto-turn#2 built truth pin=built -
