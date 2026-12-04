@@ -21643,6 +21643,36 @@ It declines (the refusal stands) where a valley lies on no traced curve, where a
 **Sampled.** One site: `general::tangent::trace`, owing `TangentTrace` (wire 117). Owed: an enclosure of each span's distance from both surfaces (the bound is the measured worst at the Hermite middles and the points), a proof that the curve is the whole contact, and that it ends on the rim where the trace stopped. Pin method: `tangent_curves::find_tangent_curves`.
 
 **Deviation.** The tracer's evaluation uses scx's `jet` with the limit normal where a partial vanishes. The pin put in an arbitrary tangent there. The pole test (sphere on a plane) passes either way.
+
+## ssi port slice 2 as built (12-04, branch area-ssi-2)
+
+**What.** Tangent nodes in the tangent curve pass (`general::tangent`), plus a wider trigger and wider seeds.
+- **Nodes.** A contact the probe leaves in more than two directions is a tangent node: the pin's "node of several tangential branches", each branch marched from it. It is a new `NodeKind::Tangent`, and its branches end at `End::Node`. `NodeKind::meets` is true for `Crossing` and `Tangent`: branches meet there as curves of their own, a vertex. scx-boolean (`faceface.rs`, the node points) and scx-local (`replace/nodes.rs`, the arcs paired through a node) now ask `meets` instead of comparing with `Crossing`, one line each, as the coordinator ruled. The rest's nodes follow the pass's, with their branches' node indices shifted.
+- **Nodes found late.** Where two runs come within the node reach of each other away from a node, the contact solved there is a node too: its seed came after the seeds of the runs through it, which the pin's seed order leaves to chance. Runs are cut at every node they pass (`split`): the points within the reach give way to the node, and a closed run opens there.
+- **Trigger.** The pass also runs where `intersect` refuses an undecided pair (`Unresolved`), as well as at a valley (`Untraced`, `Singular`). A curve of contact points reads as undecided when turned off the axes.
+- **Seeds.** The survey's valleys first, then the middles of its pairs whose normal cones are not apart or not bounded (`Survey::parallel_pairs`). These are the pin's node pairs passed over for parallel normals. The plans no longer seed, so an undecided pair no longer stops the pass. `valleys` shares the cone test with it (`loops::cones`), with no change to what it finds.
+
+**Mapping.**
+- `tangent_tracer::tc_poly_dist` -> `general::tangent::tracer::poly_distance` (whole).
+- `tangent_curves::find_tangent_curves` -> `general::tangent::trace` (partial: tangent nodes are now ported; the crossing mode and interior ends are left).
+
+**Results.** No count-file row moves. New answer: `z = x^2 y^2` resting on a floor along both axes. The pin traces four branches from the origin; `intersect` refuses it (a flat valley in place, `Unresolved` when turned). It now gets one tangent node at the origin and four branches to the rims, checked against the closed form.
+
+**Tests.** New:
+- `crossed_troughs_on_a_floor_meet_at_a_tangent_node` (in place and turned, both orders);
+- `a_run_through_a_node_is_split_there` (open, away, and closed runs);
+- `the_polyline_distance_of_three_points` (the rest of the pin's `tangent_tangents_of_three_points`).
+
+Removed: none.
+
+**Sampled.** No new site: the pass's answer still owes `TangentTrace`.
+
+**Cost.** Measured as instructions:u over 20 calls in turned frame 1, pinned to one core. Each refused call is compared with the same call when it is answered.
+- Trough on a floor: about 679M per answered call. The old refusal was about 104M. This is unchanged from slice 1, so the new seeds from the parallel pairs add no measurable cost.
+- Crossed troughs (node case): about 2.10G per answered call. The old refusal was about 402M.
+
+Most of the cost is in the surveys' interval enclosures. It is paid only on pairs that `intersect` refuses.
+
 ## brep port slice 6 as built (2026-12-04): a face cut along its surface's knots
 
 Area builder `brep`, branch `area-brep-6`. This ports the pin's `SmBrep::SubdivideFaceAtDiscontinuities` and `subdivide_face_at_knots` (`brep::p10`).
@@ -22337,6 +22367,45 @@ The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
 
+## ssi port slice 3 as built (2026-12-04): the crossing mode of the tangent pass
+
+Area builder `ssi`, branch `area-ssi-3`. This ports the crossing mode of the pin's tangent curve tracer (`m_bTangent` false) and the crossing-branch part of `find_tangent_curves`.
+
+**What.** The tracer gets a crossing mode (`Tracer::crossing`). Its solves leave the normals free. Its march runs on through the contacts where crossing branches meet (`Tracer::node_ahead`, using `Tracer::solve_node`). Its probe keeps a direction only where the surfaces meet (`Tracer::meets`).
+
+In the pass:
+- A contact with no tangent direction is a crossing node when all of these hold:
+  - the crossing probe finds two or more directions;
+  - those directions are not along one line (`along_one_line`);
+  - the surfaces meet there.
+- The crossing branches through each node are marched both ways, on through the nodes they meet. This includes the node in the other parameter charts at an extent's corner (`charts`).
+- The branches are cut at the crossing nodes, which follow the tangent nodes as `NodeKind::Crossing`.
+- A crossing branch's certificate is `CurveBound::ToIntersection`.
+- The pass now also runs where the march refused with `Stalled`.
+
+**Mapping.**
+- `tangent_tracer::TangentTracer::meets -> general::tangent::tracer::Tracer::meets` (whole). The pin compares the gap with a counted rounding bound. Here the test is whether the enclosures of the two points overlap, each taken over the one-ulp parameter box (`Patch::jet1`). That works for every kind a patch encloses; the pin has no bound for a cone.
+- `tangent_tracer::plane_point_rounding -> Tracer::meets` (replaced by the patch enclosure).
+- `tangent_tracer::TangentTracer::solve_node -> Tracer::solve_node` (whole).
+- `tangent_tracer::TangentTracer::march -> Tracer::march` (whole; its node block is `Tracer::node_ahead`).
+- `tangent_tracer::TangentTracer::probe -> Tracer::probe` (whole; the crossing filter is now in).
+- `tangent_curves::along_one_line -> general::tangent::along_one_line` (whole).
+- `tangent_curves::find_tangent_curves -> general::tangent::trace` (whole, slices 1-3).
+- `tangent_curves::add_tangent_nodes -> Traced::nodes` (replaced: the crossing and tangent nodes are traced nodes, and a consumer makes a vertex where `NodeKind::meets`).
+- `tangent_curves::covers_crossing -> Candidates::leave_found` (replaced: the pass runs where `intersect` refused, before the rest is surveyed, so there is no marcher curve to keep or drop).
+
+**Results.** No count-file row moves. New answer: the exact saddle `z = xy` on a floor. `intersect` refuses it (the march stalls at the origin in place, and it is undecided when turned). It now gets one crossing node at the origin and four branches to the rims along the axes, checked against the closed form.
+
+**Tests.** New:
+- `an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node`: both frames, both orders.
+- `the_crossing_probe_goes_on_only_where_the_surfaces_meet`: the pin's `the_probe_continues_only_where_the_surfaces_meet`, on B-spline patches, at the origin and at 1e6.
+- `a_contact_where_the_surfaces_do_not_meet_is_no_crossing_node`: the pin's `a_contact_where_the_surfaces_do_not_meet_is_no_node`, for the decision itself. Through `intersect`, `z = xy + 1e-9` is already answered.
+
+No tests removed.
+
+**Sampled.** No new site: the pass's answer still owes `TangentTrace`.
+
+**Cost.** Measured as instructions:u over 20 calls in turned frame 1, pinned to one core. The exact saddle costs about 293.5M per answered call, against about 105.5M for the old refusal. The crossing probe runs only at a contact with no tangent direction, so the tangent cases are unchanged.
 ## surface port slice 7 as built (12-04)
 
 This slice has three parts: the crossings below, the kernel planar chart and five vertex chamfer rows.
@@ -22509,6 +22578,30 @@ This is the curve area port of the pin's curve/point global solve (`Curve::globa
   - drop point On and Foot.
   
   The pin has no unit tests of the global point solve. No tests were removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+
+## curve port slice 8 as built (12-05): the circle read-back
+
+This is the curve area port of the circle half of the pin's `BSplineCurve::create_analytic_curve` and of its `turns_more_than_once`. It is built as `scx_curve::as_arc` (`Curve::as_arc`) and wired into the B-spline route of `scx_brep::draft::curve_join`. It covers 3 ledger rows: 2 `ported` and 1 `replaced` (the curve dispatch).
+
+- **Route.** The pin reads a rational quadratic curve as an arc when twenty samples lie on one circle within its scaled zero, then checks the ends. Here the candidate circle passes through the curve's points at 0, 1/3 and 2/3 of the range, and the claim is proved:
+  - Each span within the range is halved until it turns less than a quarter.
+  - Each piece is within the tolerance of the circle's arc between its ends, both ways, every rounding counted (`scx_nurbs::circle_deviation::hausdorff_about_circle`, the piece against itself, so twice its distance).
+- **The arc.** The frame is at the centre, with its x axis through the range's start and its z axis the way the curve turns. The angle range is the sum of the pieces' turns. A piece that turns back is no arc. So is a range that turns past `2π + 1e-6`, the pin's `turns_more_than_once` bound.
+- **Join.** The B-spline route of `curve_join` now reads a joined curve back as a circle within the pin's scaled zero, `EFF_ZERO (1 + |C(0.456789)|∞)`, after the line read-back. It does so only onto an edge with a recorded accuracy, which grows by the scaled zero. An exact edge keeps the joined B-spline, because it has no accuracy to grow, and the join refuses a growth it cannot record.
+- **Not ported.** The `SmCircle` that keeps the B-spline with its interior knots doubled: scx's `Circle` is analytic.
+- **Tests.**
+  - `crates/scx-curve/tests/as_arc_truth.rs` has 5 tests:
+    - a whole circle;
+    - a part from a span's middle;
+    - a clockwise circle;
+    - non-arcs (an ellipse, a wrong weight, a cubic, a range past the domain, no tolerance);
+    - an exact circle at the pin's scaled zero.
+  - `scx-brep` heal has 1 new test, `a_split_spline_arc_joins_back_as_a_circle`. In it, an exact pair keeps the B-spline and a recorded pair becomes the circle.
+  
+  No tests were removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
@@ -22812,6 +22905,40 @@ Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spli
 
 **Sampled.** `Owed::FilletRibs` (121): the ribs are classified from samples (pin method `solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v`). **Solidcore bugs.** None.
 
+## ssi PF1053 as built (2026-12-04): a found pair cut no smaller than a leaf of the pin's cache
+
+**What.** `Candidates::leave_found` (the rule of the pin's `find_interior_curves_from_node_pairs`
+for pairs near a curve already found) cut every met pair until both pieces were flat or no
+larger than the resolution. Two weld bead toes lying on one cylinder within 0.0055–0.0135 of
+each other along a strip (the PF1035 cause B union, `pf1035_branch_beads_leg_22_unite`) have
+pieces that are met but not flat down to the resolution there, so the strip was cut into
+millions of floor-size pairs: over 5.9M pairs looked at in seven minutes, and the union did not
+finish in twenty. The pin never cuts below the leaves of its surface cache
+(`SurfaceCache::test_against_tolerances`, `surface_cache/p2.rs`): a side under 1/1000 of the
+cache domain's (`min_side_length_ratio_uv`) is not split; the other side is split instead
+when it is over 1/100 of the domain's, else the node is a leaf. `split_longer` now keeps that
+rule over the extents the candidate pairs are over (`LEAF_SIDE`, `LEAF_OTHER`, named for the
+pin's constants), and a met pair neither of whose pieces can be cut is dropped, as one at the
+resolution was before.
+
+**Mapping.** `surface_cache::p2::SurfaceCache::test_against_tolerances` (core area): its last
+rule, the smallest side of a leaf, ported into `Candidates::split_longer`, as `is_flat` ported
+its `cache_tolerances` (no ledger state moved: the key is the core area's).
+
+**Results.** The bead union now ends in about 4 s with the survey's own refusal of the strip:
+`Unsupported(SsiPair { .. cause: Unresolved { size: 0.0100 } })` from the search of the rest of
+the pairs (`rim_curves` step 3, the survey), where the pin would run its local solve from the
+middle of each leaf pair away from what is found and trace what it finds (the unported part of
+`find_interior_curves_from_node_pairs`, ledger partial). That search is the next step for the
+union to answer.
+
+**Tests.** Added `a_piece_is_cut_no_smaller_than_a_leaf_of_the_pin`: a trough `z = 1000 y^2`
+over a floor, all of it near what is found, is still bent at a thousandth of its sides; its
+pieces now stop at 0.0017 (side 2), where without the rule they went down to 6e-5 with 3.2
+times the work (146k units against 473k). None removed.
+
+**Sampled.** No new site: the leaf rule is a rule of effort inside `leave_found`, whose answer
+is already sampled (`Owed::BoundaryCurve` on the rim curve answer).
 ## blend-removal port slice 3 as built (2026-12-04): fillet removal rows mapped, rings beside NURBS faces
 
 Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, and the ring removal's NURBS sides. The pin's `RingFilletRemoval` takes any tangent face beside a ring fillet: it grows a B-spline side past its domain (`find_side_edge_extension`, `expand_relative(2.0)`), intersects the two sides and installs the closed meet. scx `delete` ring refused a NURBS side as `DeleteUnsupported::Surface`.
@@ -22843,3 +22970,23 @@ Area builder blend-corners, branch `area-blend-corners-3`. The pin's End refusal
 **Tests.** `runout::past_side::tests`: the largest ball over an edge is its peak; a probe reaching the radius finds none. The fillets test names a `PastSideEdge` refusal's fit. None removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## Fix mass StepControl at a net's end as built (12-04): the line's end span is read
+
+The body is a 20 x 20 x 6 box, its vertical edge rounded R8, then the bottom chain along that corner rounded R5.9. Its volume at relative accuracy 1e-12 stopped with `Defect(StepControl)` on the foot round's face. That face is a blend net: degree 3 along the corner with triple knots about 4e-4 apart, quadratic rational across. At 1e-9 it answered 2059.8958015370595. The pin answers 2059.895801537053 at both accuracies.
+
+**Cause.** An inner integral at the net's upper end, `u = pi/2` (and one ulp past it), stepped by about 7e-12 relative within two ulps of `v`. That is the rounding of the short spans' partial `S_u`, as for 88 `PF99`. The last attempt reads that rounding from the net's polygon (`Polygon::along`) over `(u, u.next_up())`, "the span at `u` from above". At the domain's upper end no span lies there, so the bound read nothing and halving never passed. The line itself is evaluated on the last span there.
+
+**Fix.** A new `read_span` (scx-mass `face.rs`) gives the range the line is actually read on: just above `u`, and at or past either end of the domain the end span. `Inner::at` reads the polygon bound over it. Nothing else changes. Only a face whose earlier attempts gave up reaches the last attempt, so every other face's result is the same bits.
+
+**Result.** At 1e-12 the volume is 2059.8958015370595 ± 3.39e-7, within its stated error of the pin's value. At 1e-9 it is unchanged.
+
+This is not a pin port. The pin passes the same pieces by holding each to the whole face's scale (`kronrod_integrate_with`). scx keeps the per-piece share and reads the net's rounding, as 88 `PF38` and `PF99` built.
+
+**Tests.**
+- `face::tests::a_line_at_a_nets_end_reads_its_end_span` (scx-mass): the bound over the range above the end reads 0, and `read_span` at and past both ends reads the whole span's bound.
+- `rounded_foot_volume::a_rounded_foot_of_a_rounded_corner_has_its_volume_at_1e_12` (scx-blend): the body at 1e-9 and 1e-12, each within its stated error of the pin's value.
+
+No tests were removed.
+
+Sampled: none. Solidcore bugs: none.
