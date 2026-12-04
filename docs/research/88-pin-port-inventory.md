@@ -20522,6 +20522,54 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 
 **Cost.** Everything is new code; no existing caller reaches it.
 
+## surface port slice 5 as built (12-04)
+
+**What.** `skin_strips` takes rails: `StripSkin::rails` (the pin's `opt.rail`, with `params` as the pin's `ts`, required). The degree across is the rails'. The skin's knots across are merged with the rails' (`skin::rails::merge_knots`, the pin's `merge_knot_vectors`: knots within `PTOL` of the domain are one knot). The rails' control points, refined, become the skin's first and last rows. The pin's steps are kept in its order:
+
+- A polynomial skin takes the rails as given. `Skinned::through` reports how far they miss the sections.
+- A rational skin checks each section's ends on its rails within `MODEL_TOL`, otherwise `SkinError::SectionOffRail`. A section whose end weight differs from its rail's by more than `WEIGHT_TOL` is reparametrised by the pin's Moebius map (`skin::rails::end_weights`, the pin's `Curve::reparam_end_weights`); a degenerate map is `EndWeights`.
+- Where a rail's end tangent passes through the origin (in space, within `2 MODEL_TOL`), everything is moved by the mean of the skin's corners (or the rail's farthest control point) and moved back at the end. The pin's `CPoint::translate` arithmetic, `((x / w) + t) w`, is kept.
+- Strips with rails:
+  - With two rails, a strip must be colinear with both rails in homogeneous space (squared sine below `ZERO_COEFFICIENT_TOL`).
+  - With one rail, a strip must be colinear with it in space, otherwise `StripNotTangent`. A G1 strip that is not colinear in homogeneous space has its inner line moved and reweighted (`adjust_weight_scale`, then `adjust_line`); parallel lines there are `WeightScale`.
+- A C1 strip's derivative must equal its rail's within `MODEL_TOL` in homogeneous space (`StripRailC1`).
+- G1 magnitudes with rails:
+  - They are the rails' end speeds.
+  - With one rail, the other side's lengths are the section chords scaled by the rail's speed over the chord of its points at `params`.
+  - With one rail, a strip that already matches on the side opposite the rail is scaled by a constant. Otherwise the linear function is used, as with two rails.
+- Removal keeps the rails' knots.
+
+**Matched to the pin.** Eight probes run the pin's function (dir V) and `skin_strips` on the same input. Knots agree exactly and control points agree within 1.3e-15. The probes cover:
+- two polynomial rails on an interior knot, with and without removal;
+- a rational rail whose weight reparametrises the sections;
+- a C1 strip on one rail;
+- G1 strips on rail 0 and on rail 1;
+- a rational G1 strip moved by `adjust_weight_scale`;
+- a rational skin translated off the origin.
+
+**Deviations.**
+- Two rails must share one knot vector, otherwise `RailKnots(Rails)`. The pin refines the second rail by the first's merge.
+- Given knots must be of the rails' degree, otherwise `RailKnots(Degree)`. The pin refuses this through its knot count.
+- The removal runs after the translation back; the pin runs it before. It measures Euclidean distance, which the translation does not change.
+- The bound is formed against the rows translated there and back, so it differs from the bound against the input sections by rounding.
+- A strip given at a side other than the pin's (`Top` for the first section, `Bottom` for the last) is read at its own inner line. The pin uses the inner line of its turned or continued copy, so the one-rail adjustment can differ there. At the pin's sides the result is the same.
+
+**Helpers.** `skin::rails` holds private ports of `cpts_are_colinear` (3D and 4D), `dist_pt_line_seg_tol`, `isect_line_line` (unbounded), `adjust_weight_scale`, `adjust_line`, `merge_knot_vectors`, `reparam_end_weights` and `max_pos_vector`. The geometry rows (`geom::*`, area nurbs) are mapped in bulk to `scx_num`, but `scx_num` has no such functions; these private ports are the only ones. `reparam_end_weights` (PT902, area nurbs) is private here until the nurbs area ports it on `NurbsCurve`.
+
+**Extension rows.** The `surface::extend` rows were mapped in bulk to `scx_surface::extend`, which does Natural only. They are now corrected:
+- Natural: `Local::natural` -> `NurbsSurface::extended`, partial.
+- The Tangent, Curvature and Ruled mirror constructions (`mirrored_by`, `mirrored`, `ruled`, `ruled_product`, `mirror` and their helpers): not-ported. Their port is a later area-surface slice, which reverses 78 LO1 (ruled 12-04).
+- The distance solve (`extended_by_distance*`, `solve` and its helpers): not-ported, and belongs to local-make's `scx_surface::extend_by_distance`.
+- The `Local` net machinery: partial.
+- The `analytic`, `ball`, `blend`, `measure` and `sides` rows keep their bulk mapping until that slice audits them.
+- The two pin extensions stay separate:
+  - `srf_adv::p3::extend_rec` (scx `extended_side`/`extended_over`) is reached in the pin as G1R by unbounded evaluation (fillet geometry, offset surfaces) and as C-max by `expand_boundary_span` (fillet removal). Its G1/G2 branches have no live caller.
+  - `extended_by_distance`'s mirror modes are reached by the extend feature, blends and offset sheets.
+
+**Rows.** 61: in the skin, 2 ported, 2 replaced and 3 not needed (`adjust_line`, `adjust_weight_scale`, `merge_knot_vectors`; `adjust_rows`, `adjust_cols`; `column`, `set_column`, `opt_rail`), and `create_skin_srf_boundary_continuity_mapped` stays partial for its `KnotMap` output; plus 52 extension rows corrected.
+
+**Tests.** `tests/skin_strips.rs` adds `rails_become_the_first_and_last_rows_on_one_knot_vector`, `a_rational_section_is_reparametrised_to_its_rails_weights`, `a_g1_strip_is_made_tangent_to_its_one_rail_in_homogeneous_space`, `rails_need_the_sections_parameters`, `a_rational_section_off_its_rail_is_refused` and `a_c1_strip_unlike_its_rail_is_refused`.
+
 **Sampled.** None. **Solidcore bugs.** None.
 
 ## Forms port slice 6 as built (12-04): display guides held as triangle sides
