@@ -1970,7 +1970,7 @@ impl Found {
             branches: t
                 .nodes
                 .iter()
-                .filter(|n| n.kind == NodeKind::Crossing)
+                .filter(|n| n.kind.meets())
                 .map(|n| n.point)
                 .collect(),
             coincident: t.coincident,

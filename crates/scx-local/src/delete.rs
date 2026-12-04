@@ -10,8 +10,8 @@
 //!   is a hole of it (a boss's foot, a pocket's or hole's rim): the loop is taken off and the
 //!   neighbour's own surface covers the gap. No geometry is computed, so the neighbour may be
 //!   any surface.
-//! - **Collapse.** The piece has one cycle running over three or four distinct analytic
-//!   neighbours, with one spoke edge (not on `G`) at each junction between two runs. Three
+//! - **Collapse.** The piece has one cycle running over three or four distinct analytic or
+//!   NURBS neighbours, with one spoke edge (not on `G`) at each junction between two runs. Three
 //!   neighbours meet at one point: the junctions merge there and the spokes extend to it.
 //!   Four neighbours close to an edge: for each pair of opposite neighbours `(n_t, n_t+2)`
 //!   the two junction pairs move to where the spokes meet the opposite face, and the new
@@ -44,6 +44,14 @@
 //!   neighbour takes in place of its own, its seam run on to the kept vertex. The fused faces
 //!   take one stored surface and the heal merges them across the kept edges. Surfaces meant
 //!   to be one but rounded apart are not one, and the gap stays refused.
+//! - **Continued neighbours.** A collapse's NURBS neighbour is continued past its domain
+//!   before its meets are sought, as the pin's fillet removal grows a face
+//!   (`blend/fillet_removal.rs`, `grow_face`, `intersect_tangent_surfaces`): its domain grows
+//!   by twice its length each way (the pin's `expand_relative(2.0)`) and its end pieces'
+//!   polynomials run on over the growth ([`scx_surface::extend`], exact). The continued
+//!   surface is the one the meets are traced on and the one the face keeps; a refused
+//!   extension leaves the surface as it was. Edges on a continued or NURBS surface take
+//!   fitted pcurves.
 //!
 //! The predicate of §2.6 (a closure through other faces needs the Boolean branch) is checked
 //! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
@@ -60,10 +68,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord, UseGeom,
-    VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord,
+    UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
 use scx_num::budget::Budget;
@@ -81,7 +89,9 @@ use scx_surface::Surface;
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
-use crate::replace::{NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic};
+use crate::replace::{
+    NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic, uses_within,
+};
 
 mod mouths;
 
@@ -192,7 +202,7 @@ pub enum DeleteUnsupported {
         /// The vertex.
         vertex: VertexId,
     },
-    /// A collapsing neighbour is not on a plane, cylinder or cone.
+    /// A collapsing neighbour is on a surface that is neither analytic nor NURBS (a procedural one).
     Surface {
         /// The face.
         face: FaceId,
@@ -377,8 +387,12 @@ pub fn delete_faces_within(
         Err(e) => return Err(e),
     };
     let calls = work.calls;
-    let made = made?;
-    Ok(Done::new(made.0, made.1, Report::empty(calls)))
+    let (made, changes, raised) = made?;
+    Ok(Done::new(
+        made,
+        changes,
+        Report::new(Vec::new(), Vec::new(), raised, calls),
+    ))
 }
 
 /// The faces sharing an edge with `f`, less `f`.
@@ -592,6 +606,9 @@ struct Plan {
     /// Neighbour pairs on one surface (exactly, [`one_surface`]) that become one face: every
     /// face of a connected group takes its least face's surface and the heal merges them.
     fuse: Vec<(FaceId, FaceId)>,
+    /// NURBS neighbours continued past their domains ([`continue_nurbs`]): each takes its
+    /// continued surface where its new loops leave its own domain.
+    wide: BTreeMap<FaceId, Surface>,
 }
 
 /// The gap cycles of each piece, then the closure of each.
@@ -700,9 +717,11 @@ fn plan(
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
         if !near.is_empty() {
-            let carriers = carriers(body, cycles, &faces)?;
+            let (carriers, every) = carriers(body, cycles, &faces)?;
             let mut rest = near.as_slice();
-            while let Some((at, r)) = patch_meets(work, rest, &meets, &carriers, &gaps, &zones)? {
+            while let Some((at, r)) =
+                patch_meets(work, rest, &meets, (&carriers, every), &gaps, &zones)?
+            {
                 let f = *nth(rest, at)?;
                 let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? else {
                     return Err(r.into());
@@ -883,7 +902,8 @@ struct Carrier {
 }
 
 impl Carrier {
-    /// Signed distance of `p` (plane along its normal, cylinder and sphere radially).
+    /// Signed distance of `p` (plane along its normal, cylinder and sphere radially, torus
+    /// from its tube's centre circle).
     fn dist(&self, p: Point3) -> Option<f64> {
         match &self.surface {
             Surface::Plane(s) => {
@@ -898,26 +918,38 @@ impl Carrier {
                 Some((q - z * h).length() - s.radius().mm())
             }
             Surface::Sphere(s) => Some((p - s.frame().origin()).length() - s.radius().mm()),
+            Surface::Torus(s) => {
+                let f = s.frame();
+                let q = p - f.origin();
+                let z = *f.z();
+                let h = q.dot(z);
+                let rho = (q - z * h).length() - s.major().mm();
+                Some((rho * rho + h * h).sqrt() - s.minor().mm())
+            }
             _ => None,
         }
     }
 }
 
-/// The plane, cylinder and sphere neighbours of a piece's cycles, each with the side its
-/// deleted faces lie on (taken at the deleted vertex farthest from it).
+/// The plane, cylinder, sphere and torus neighbours of a piece's cycles, each with the side
+/// its deleted faces lie on (taken at the deleted vertex farthest from it), and whether every
+/// neighbour is analytic (a NURBS neighbour has no distance here, so no test may rest on
+/// every carrier).
 fn carriers(
     body: &Brep,
     cycles: &[Vec<Bound>],
     gone: &[FaceId],
-) -> Result<Vec<Carrier>, LocalError> {
+) -> Result<(Vec<Carrier>, bool), LocalError> {
     let mut pts = Vec::new();
     for &g in gone {
         pts.extend(face_points(body, g)?);
     }
     let seen: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
     let mut out = Vec::new();
+    let mut every = true;
     for f in seen {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        every &= is_analytic(face.surface());
         let c = Carrier {
             surface: face.surface().clone(),
             inside: 1.0,
@@ -933,7 +965,7 @@ fn carriers(
             });
         }
     }
-    Ok(out)
+    Ok((out, every))
 }
 
 /// The first face of `near` the heal's extended surfaces meet inside the patch's reach, if any,
@@ -945,7 +977,7 @@ fn patch_meets(
     work: &Work<'_, '_>,
     near: &[FaceId],
     meets: &[FaceId],
-    carriers: &[Carrier],
+    (carriers, every): (&[Carrier], bool),
     gaps: &[Extent3d],
     zones: &[Extent3d],
 ) -> Result<Option<(usize, DeleteRefusal)>, LocalError> {
@@ -989,7 +1021,7 @@ fn patch_meets(
         // side): a face strictly outside every carrier, with its box inside the deleted
         // faces' boxes, lies in the material taken off and would be left floating (the pin's
         // defeature refuses a cavity in a removed bevel, `issue_3218_defeature_limits.rs`).
-        let removal = !carriers.is_empty() && carriers.iter().all(|c| c.inside > 0.0);
+        let removal = every && !carriers.is_empty() && carriers.iter().all(|c| c.inside > 0.0);
         let corners = box_corners(&b);
         let within = |g: &Extent3d| corners.iter().all(|p| g.contains_point(*p, 0.0));
         if removal && gaps.iter().any(within) {
@@ -1456,7 +1488,11 @@ fn ring(
             .face(x.face)
             .ok_or_else(|| absent(x.face.into()))?
             .surface();
-        if !is_analytic(s) {
+        // A NURBS side is continued past its domain, as the pin's ring removal grows its
+        // tangent faces ("Continued neighbours"); a procedural one is refused.
+        if matches!(s, Surface::Nurbs(_)) {
+            continue_nurbs(work, x.face)?;
+        } else if !is_analytic(s) {
             return Err(DeleteUnsupported::Surface { face: x.face }.into());
         }
         rails.push(bound_use(body, &x)?);
@@ -1503,12 +1539,28 @@ fn ring(
         0.5 * (p0.y + p1.y),
         0.5 * (p0.z + p1.z),
     );
-    let Some(pc) = closed_near(&pieces, mid)? else {
-        return Err(refuse());
-    };
-    if pc.contact == Contact::Tangent {
+    if pieces.iter().any(|pc| pc.contact == Contact::Tangent) {
         return Err(DeleteUnsupported::TangentMeet { edge: gap }.into());
     }
+    // The closed meet: a closed form's periodic piece nearest the rails, else (a NURBS side,
+    // or an analytic pair with no closed form) the traced pieces joined into the closed curve
+    // (as a mouth's, [`mouths::closed_from`]) from the foot of the first cycle's vertex on
+    // the nearest piece.
+    let traced = closed_near(&pieces, mid)?.is_none();
+    let first = if traced {
+        let mut near: Option<(f64, Point3)> = None;
+        for pc in &pieces {
+            let inv = work.foot_on(&pc.curve, p0)?;
+            let f = inv.foot();
+            if near.is_none_or(|(d, _)| f.distance < d) {
+                near = Some((f.distance, pc.curve.point(f.at)));
+            }
+        }
+        let (_, q) = near.ok_or_else(refuse)?;
+        mouths::closed_from(work, &pieces, q)?.ok_or_else(refuse)?
+    } else {
+        closed_near(&pieces, mid)?.ok_or_else(refuse)?.curve.clone()
+    };
     // The new vertex: where a spoke reaches the other neighbour, else the foot of the first
     // cycle's vertex on the new edge.
     let p = match spokes.first() {
@@ -1519,9 +1571,9 @@ fn ring(
             };
             p
         }
-        None => pc.curve.point(pc.curve.invert(p0, None)?.foot().at),
+        None => first.point(work.foot_on(&first, p0)?.foot().at),
     };
-    if pc.curve.invert(p, None)?.foot().distance > work.tol {
+    if work.foot_on(&first, p)?.foot().distance > work.tol {
         return Err(refuse());
     }
     let keep = b[0].from.min(b[1].from);
@@ -1531,14 +1583,25 @@ fn ring(
     let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
         return Err(refuse());
     };
-    // The new closed edge from `p`, run the way the first cycle's rail ran.
-    let curve = pc.curve.clone();
-    let t0 = curve.invert(p, None)?.foot().at;
-    let period = curve.domain().period().ok_or_else(refuse)?;
-    let ivl = Extent1d::new(t0, t0 + period).ok_or_else(refuse)?;
+    // The new closed edge from `p`, run the way the first cycle's rail ran: a periodic curve
+    // over the turn from `p`, a traced one rejoined to start at `p`.
+    let (curve, ivl) = if traced {
+        let curve = mouths::closed_from(work, &pieces, p)?.ok_or_else(refuse)?;
+        let Curve::Nurbs(n) = &curve else {
+            return Err(refuse());
+        };
+        let ivl = n.domain();
+        (curve, ivl)
+    } else {
+        let t0 = first.invert(p, None)?.foot().at;
+        let period = first.domain().period().ok_or_else(refuse)?;
+        (first, Extent1d::new(t0, t0 + period).ok_or_else(refuse)?)
+    };
     let mut senses = Vec::with_capacity(2);
     for (k, u) in rails.iter().enumerate() {
-        senses.push(rail_sense(body, u, *nth(&[p0, p1], k)?, &curve)?);
+        let from = *nth(&[p0, p1], k)?;
+        let t = work.foot_on(&curve, from)?.foot().at;
+        senses.push(rail_sense(body, u, t, &curve)?);
     }
     let [s0, s1] = senses[..] else {
         return Err(LocalDefect::Boundary.into());
@@ -1574,6 +1637,9 @@ fn ring(
     plan.edges.push((curve, ivl, [keep, keep]));
     for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
+        if let Some(w) = work.wide.get(&x.face) {
+            plan.wide.insert(x.face, w.clone());
+        }
         let ed = plan.edits.entry((x.face, x.lp)).or_default();
         ed.out.insert(x.pos);
         ed.out.extend(r.iter().map(|y| y.pos));
@@ -1587,14 +1653,14 @@ fn ring(
 
 /// The piece within `tol` of every point of `on`.
 fn piece_through<'p>(
+    work: &mut Work<'_, '_>,
     pieces: &'p [scx_ssi::analytic::IntersectionCurve],
     on: &[Point3],
-    tol: f64,
 ) -> Option<&'p scx_ssi::analytic::IntersectionCurve> {
+    let tol = work.tol;
     pieces.iter().find(|pc| {
         on.iter().all(|&p| {
-            pc.curve
-                .invert(p, None)
+            work.foot_on(&pc.curve, p)
                 .is_ok_and(|i| i.foot().distance <= tol)
         })
     })
@@ -1674,8 +1740,9 @@ fn closed_near(
     Ok(best.map(|(_, pc)| pc))
 }
 
-/// The way the rail's use `u`, which starts at `from`, runs along the closed `curve`.
-fn rail_sense(body: &Brep, u: &EdgeUse, from: Point3, curve: &Curve) -> Result<Sense, LocalError> {
+/// The way the rail's use `u`, which starts over the parameter `at` of the closed `curve`
+/// (the foot of its start there), runs along it.
+fn rail_sense(body: &Brep, u: &EdgeUse, at: f64, curve: &Curve) -> Result<Sense, LocalError> {
     let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
     let EdgeShape::Curve {
         curve: rc,
@@ -1696,12 +1763,7 @@ fn rail_sense(body: &Brep, u: &EdgeUse, from: Point3, curve: &Curve) -> Result<S
     // The new curve's direction where the rail's vertex stands over it, not at the new
     // vertex: a ring's two vertices may sit at different turns of it (CO28: a countersink's
     // rim vertex and its bore's seam).
-    let along = curve
-        .jet::<1>(
-            curve.invert(from, None)?.foot().at,
-            scx_nurbs::Approach::Above,
-        )
-        .d[0];
+    let along = curve.jet::<1>(at, scx_nurbs::Approach::Above).d[0];
     Ok(if d.dot(along) >= 0.0 {
         Sense::Forward
     } else {
@@ -2454,10 +2516,14 @@ fn collapse(
             .face(r.face)
             .ok_or_else(|| absent(r.face.into()))?
             .surface();
-        let ok = is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_));
-        if !ok {
+        if !matches!(s, Surface::Nurbs(_)) && !is_analytic(s) {
             return Err(DeleteUnsupported::Surface { face: r.face }.into());
         }
+    }
+    // A NURBS neighbour is continued past its domain by its end pieces before its meets are
+    // sought, as the pin's fillet removal does (module docs, "Continued neighbours").
+    for r in &runs {
+        continue_nurbs(work, r.face)?;
     }
     // The spoke at each junction, and no other edge off the gap inside a run.
     let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
@@ -2623,8 +2689,17 @@ fn collapse(
         let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
             return Err(absent(e.into()));
         };
-        // The part added to the spoke.
-        let (a, b) = (ivl.min().min(old.min()), ivl.max().max(old.max()));
+        // The part added to the spoke, with the new interval taken in the old one's period
+        // (a closed spoke's new interval may come a whole turn on: a quarter turn's cap
+        // meeting a torus).
+        let near = match curve.domain().period() {
+            Some(per) => {
+                let turns = ((old.mid() - ivl.mid()) / per).round();
+                Extent1d::new(ivl.min() + turns * per, ivl.max() + turns * per).unwrap_or(ivl)
+            }
+            None => ivl,
+        };
+        let (a, b) = (near.min().min(old.min()), near.max().max(old.max()));
         if a < old.min() {
             patch = patch.union(enclose(&curve, a, old.min())?);
         }
@@ -2635,6 +2710,9 @@ fn collapse(
     }
     for r in &runs {
         plan.touched.insert(r.face);
+        if let Some(x) = work.wide.get(&r.face) {
+            plan.wide.insert(r.face, x.clone());
+        }
         for b in &r.bounds {
             let ed = plan.edits.entry((r.face, b.lp)).or_default();
             ed.out.insert(b.pos);
@@ -2778,7 +2856,7 @@ fn round_ends(
             if i.is_multiple_of(3) && pc.contact == Contact::Tangent {
                 return Err(DeleteUnsupported::TangentMeet { edge: ge }.into());
             }
-            let Some((curve, ivl)) = arc(&pc.curve, from, to, near)? else {
+            let Some((curve, ivl)) = arc(work, &pc.curve, from, to, near)? else {
                 continue;
             };
             let mid = curve.point(0.5 * (ivl.min() + ivl.max()));
@@ -3055,7 +3133,7 @@ fn corner(
             if c.invert(t, None)?.foot().distance > tol {
                 continue;
             }
-            if let Some(a) = arc(c, j, t, mid)? {
+            if let Some(a) = arc(work, c, j, t, mid)? {
                 found = Some(a);
                 break;
             }
@@ -3440,7 +3518,7 @@ fn band_try(
         let Some(pc) = through else {
             return Ok(None);
         };
-        let Some((curve, ivl)) = arc(&pc.curve, pa, pb, run_mid(body, r)?)? else {
+        let Some((curve, ivl)) = arc(work, &pc.curve, pa, pb, run_mid(body, r)?)? else {
             return Ok(None);
         };
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
@@ -3784,7 +3862,7 @@ fn meet_edge(
         };
         // On the other spoke of the pair too (not another branch of the same surfaces).
         let other = &nth(spokes, also)?.1;
-        if other.invert(p, None)?.foot().distance > tol {
+        if work.foot_on(other, p)?.foot().distance > tol {
             return Ok(None);
         }
         pts.push(p);
@@ -3848,7 +3926,7 @@ fn meet_edge(
         .into_iter()
         .chain(lifted.iter().map(|(q, _)| *q))
         .collect();
-    let Some(pc) = piece_through(&pieces, &on, tol) else {
+    let Some(pc) = piece_through(work, &pieces, &on) else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {
@@ -3861,18 +3939,18 @@ fn meet_edge(
     // seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
         let near = edge_middle(body, gap_edge)?;
-        let Some(a) = arc(&pc.curve, pb, pa, near)? else {
+        let Some(a) = arc(work, &pc.curve, pb, pa, near)? else {
             return Ok(None);
         };
         a
     } else {
         let qs: Vec<Point3> = lifted.iter().map(|(q, _)| *q).collect();
-        let Some(a) = arc_through(&pc.curve, pb, pa, &qs)? else {
+        let Some(a) = arc_through(work, &pc.curve, pb, pa, &qs)? else {
             return Ok(None);
         };
         a
     };
-    let Some(cuts) = cut_at(&curve, ivl, &lifted, [vb, va], [t, at(t + 2)])? else {
+    let Some(cuts) = cut_at(work, &curve, ivl, &lifted, [vb, va], [t, at(t + 2)])? else {
         return Ok(None);
     };
     let mut survivor = BTreeMap::new();
@@ -3993,18 +4071,19 @@ struct Cut {
 /// The arc of `c` from `from` to `to` (either sense of `c`) that holds every point of
 /// `through` inside it.
 fn arc_through(
+    work: &mut Work<'_, '_>,
     c: &Curve,
     from: Point3,
     to: Point3,
     through: &[Point3],
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
     for cand in [c.clone(), c.reversed()] {
-        let Some(ivl) = span_of(&cand, from, to)? else {
+        let Some(ivl) = span_of(work, &cand, from, to)? else {
             continue;
         };
         let mut inside = true;
         for &q in through {
-            let t = within(&cand, ivl.min(), cand.invert(q, None)?.foot().at);
+            let t = within(&cand, ivl.min(), work.foot_on(&cand, q)?.foot().at);
             inside &= t > ivl.min() && t < ivl.max();
         }
         if inside {
@@ -4015,9 +4094,14 @@ fn arc_through(
 }
 
 /// The interval of `c` from `from` to `to`, a closed curve's taken onwards from `from`.
-fn span_of(c: &Curve, from: Point3, to: Point3) -> Result<Option<Extent1d>, LocalError> {
-    let t0 = c.invert(from, None)?.foot().at;
-    let mut t1 = c.invert(to, None)?.foot().at;
+fn span_of(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<Option<Extent1d>, LocalError> {
+    let t0 = work.foot_on(c, from)?.foot().at;
+    let mut t1 = work.foot_on(c, to)?.foot().at;
     if let Some(per) = c.domain().period() {
         while t1 <= t0 {
             t1 += per;
@@ -4048,6 +4132,7 @@ fn within(c: &Curve, t0: f64, t: f64) -> f64 {
 /// points, each piece with the bound of each run whose place it takes: run `runs[0]` runs
 /// along the curve, `runs[1]` against it. `None` when a run's seams come in the wrong order.
 fn cut_at(
+    work: &mut Work<'_, '_>,
     curve: &Curve,
     ivl: Extent1d,
     lifted: &[(Point3, &Carry)],
@@ -4057,7 +4142,7 @@ fn cut_at(
     let mut at: Vec<(f64, &Carry)> = Vec::with_capacity(lifted.len());
     for (q, c) in lifted {
         at.push((
-            within(curve, ivl.min(), curve.invert(*q, None)?.foot().at),
+            within(curve, ivl.min(), work.foot_on(curve, *q)?.foot().at),
             c,
         ));
     }
@@ -4151,6 +4236,7 @@ fn edge_middle(body: &Brep, e: EdgeId) -> Result<Point3, LocalError> {
 
 /// The arc of `c` from `from` to `to` (either sense of `c`) whose middle is nearest `near`.
 fn arc(
+    work: &mut Work<'_, '_>,
     c: &Curve,
     from: Point3,
     to: Point3,
@@ -4158,7 +4244,7 @@ fn arc(
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
     let mut best: Option<(f64, Curve, Extent1d)> = None;
     for cand in [c.clone(), c.reversed()] {
-        let Some(ivl) = span_of(&cand, from, to)? else {
+        let Some(ivl) = span_of(work, &cand, from, to)? else {
             continue;
         };
         let d = cand.point(ivl.mid()).distance(near);
@@ -4196,7 +4282,7 @@ fn apply(
     gone: &BTreeSet<FaceId>,
     plan: &Plan,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, scx_brep::Changes), LocalError> {
+) -> Result<(Brep, scx_brep::Changes, Vec<Raise>), LocalError> {
     let mut draft = body.edit();
     // New edges first, so the loops can use them.
     let mut new_ids = Vec::new();
@@ -4369,6 +4455,11 @@ fn apply(
         }
     }
     let mut touched = plan.touched.clone();
+    for (&f, x) in &plan.wide {
+        draft
+            .edit_face(f, |rec| rec.surface = x.clone())
+            .ok_or_else(|| absent(f.into()))?;
+    }
     for &f in root.keys() {
         let r = find(&root, f);
         let surface = body
@@ -4381,10 +4472,37 @@ fn apply(
             .ok_or_else(|| absent(f.into()))?;
         touched.insert(f);
     }
+    // A face on a NURBS surface, or with a NURBS edge, has pcurves with no closed form: they
+    // are fitted (FT6), as the face replacement's are. Every other face's are exact.
+    let mut raised = Vec::new();
+    let mut budget = cx.budget();
     for &f in &touched {
-        draft
-            .write_pcurves(f, cx.doc)
-            .map_err(LocalDefect::Pcurves)?;
+        if fitted(&draft, f, plan) {
+            let fit = draft
+                .write_pcurves_fitting(f, cx.doc, &mut budget, cx.stop)
+                .map_err(|e| match cx.stop.check() {
+                    Err(_) => LocalError::Stopped,
+                    Ok(()) => LocalDefect::Pcurves(e).into(),
+                })?;
+            raised.extend(fit.into_iter().filter_map(|u| u.raise));
+        } else {
+            draft
+                .write_pcurves(f, cx.doc)
+                .map_err(LocalDefect::Pcurves)?;
+        }
+    }
+    // A continued face whose uses stay on its own surface's domain keeps that surface: the
+    // continued one is the same there, bit for bit, so the pcurves hold on it.
+    for &f in plan.wide.keys() {
+        let own = body
+            .face(f)
+            .ok_or_else(|| absent(f.into()))?
+            .surface()
+            .clone();
+        let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
+        if uses_within(&rec.loops, &own) {
+            rec.surface = own;
+        }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
     open.extend(new_ids.iter().copied());
@@ -4398,9 +4516,65 @@ fn apply(
     draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
-    draft
+    let (made, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| LocalDefect::Finish(u.cause).into())
+        .map_err(|u| LocalDefect::Finish(u.cause))?;
+    Ok((made, changes, raised))
+}
+
+/// Whether face `f` of `draft` needs the fitting pcurve writer: its surface is not analytic
+/// (a NURBS neighbour, continued or not), or one of its edges is a NURBS curve.
+fn fitted(draft: &Draft, f: FaceId, plan: &Plan) -> bool {
+    let Some(face) = draft.face(f) else {
+        return false;
+    };
+    if plan.wide.contains_key(&f) || !is_analytic(face.surface()) {
+        return true;
+    }
+    face.uses().any(|u| {
+        draft.edge(u.record().edge).is_some_and(|e| {
+            matches!(
+                &e.geometry().shape,
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(_),
+                    ..
+                }
+            )
+        })
+    })
+}
+
+/// The pin's fillet removal intersects its neighbours with their surfaces evaluated out of
+/// bounds over their domains grown by twice their size each way
+/// (`FilletRemoval::find_side_edge_extensions`, `expand_relative(2.0)`), and grows a face
+/// past its domain by its boundary spans (`grow_face`, `ExpandBoundarySpan`). A NURBS
+/// neighbour `f` is so continued here, by its end pieces' own polynomials
+/// ([`scx_surface::extend`], exact), into [`Work::wide`]. A continuation refused (a weight
+/// that would not stay positive) leaves the surface as it is, cut over its own domain.
+fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    /// The pin's growth of a neighbour's domain, in its own sizes each way.
+    const PIN_GROWTH: f64 = 2.0;
+    if work.wide.contains_key(&f) {
+        return Ok(());
+    }
+    let s = work.body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+    let Surface::Nurbs(n) = s else {
+        return Ok(());
+    };
+    let d = n.domain();
+    let grow = |e: Extent1d| {
+        Extent1d::new(
+            e.min() - PIN_GROWTH * e.length(),
+            e.max() + PIN_GROWTH * e.length(),
+        )
+    };
+    let (Some(u), Some(v)) = (grow(d.x_interval()), grow(d.y_interval())) else {
+        return Ok(());
+    };
+    if let Ok(x) = scx_surface::extend(s, Extent2d::from_intervals(u, v)) {
+        work.wide.insert(f, x.surface);
+    }
+    Ok(())
 }
 
 /// The `i`th item, a defect when it is not there.

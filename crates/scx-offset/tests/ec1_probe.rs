@@ -320,12 +320,12 @@ fn crossed_bores(d: f64) -> f64 {
 
 /// A bore crossed by an equal-radius cylinder whose axis misses the bore's by 1e-5: the Steinmetz
 /// solid of the two bores, to within the miss. At the tolerance itself the axes are no longer
-/// snapped to meet (the snap must now clear the tolerance by the rounding), and the general
-/// path refuses the near-meeting pair by name.
+/// snapped to meet (the snap must now clear the tolerance by the rounding); the general path
+/// stalls at the near-meeting points and the tangent curve pass answers them as nodes.
 #[test]
-fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_refused_by_name() {
+fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_builds() {
     let want = 8000.0 - 2.0 * PI * 9.0 * 20.0 + 16.0 * 27.0 / 3.0;
-    refused(&equal_bore_cross(1e-5), "Unresolved");
+    truth(&equal_bore_cross(1e-5), want, 1e-9);
     // At 1e-3 a section piece's angle on a bore swings by half a turn or more and back; its
     // pcurve is fitted on one copy of the angle, and the crossing builds.
     let apart = 8000.0 - 2.0 * PI * 9.0 * 20.0 + crossed_bores(1e-3);
@@ -333,16 +333,6 @@ fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_refused_by_name() {
     // exactly crossing, and a miss far inside the tolerance, both build
     truth(&equal_bore_cross(0.0), want, 1e-9);
     truth(&equal_bore_cross(1e-7), want, 1e-9);
-}
-
-#[test]
-#[ignore = "EC1: refused (SsiPair Unresolved) on a valid bore crossing, equal radii with axes 1e-5 apart"]
-fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_builds() {
-    truth(
-        &equal_bore_cross(1e-5),
-        8000.0 - 2.0 * PI * 9.0 * 20.0 + 16.0 * 27.0 / 3.0,
-        1e-4,
-    );
 }
 
 /// Two equal cylinders overlapping by the document's tolerance.

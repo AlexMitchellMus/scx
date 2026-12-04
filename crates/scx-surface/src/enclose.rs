@@ -85,6 +85,30 @@ impl Surface {
         }
     }
 
+    /// Certified boxes of the pieces of `uv`: a NURBS surface's cut at its knot lines (each
+    /// piece's box as [`Surface::box_over`] gives it, so met with the control points that act
+    /// on it), any other kind's the one box over the whole. Their union holds the surface
+    /// over `uv`, and a bound read piece by piece (a radial range about an axis, say) is
+    /// tighter than one read from the union.
+    ///
+    /// `None` when a piece cannot be enclosed (as [`Surface::box_over`]).
+    #[must_use]
+    pub fn piece_boxes(&self, uv: Extent2d) -> Option<Vec<Extent3d>> {
+        let Self::Nurbs(n) = self else {
+            return Some(vec![self.box_over(uv)?]);
+        };
+        let us = knot_parts(n.knot_vector(ParamAxis::U), uv.min().x, uv.max().x)?;
+        let vs = knot_parts(n.knot_vector(ParamAxis::V), uv.min().y, uv.max().y)?;
+        let mut out = Vec::with_capacity(us.len() * vs.len());
+        for &(u0, u1, _) in &us {
+            for &(v0, v1, _) in &vs {
+                let cell = Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1))?;
+                out.push(self.box_over(cell)?);
+            }
+        }
+        Some(out)
+    }
+
     /// An interval holding `dir . S(u, v)` for every `(u, v)` in `uv`, certified as
     /// [`Surface::box_over`] is (outward interval arithmetic, never samples): the range of
     /// the surface along a direction, for proofs that two pieces lie on opposite sides of a
@@ -1160,6 +1184,45 @@ mod tests {
             a.size().x <= whole.size().x && whole.size().x <= 1.12 * a.size().x,
             "{whole:?} against {a:?}"
         );
+    }
+
+    /// A NURBS torus's pieces are its knot-span patches, each holding its own part of the
+    /// surface and inside the whole box; their union is the whole box, and every piece is far
+    /// smaller than it. An analytic kind is one piece, its box.
+    #[test]
+    fn piece_boxes_are_the_knot_span_patches() {
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let n: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let all = uv(0.0, 0.0, 1.0, 1.0);
+        let whole = holds(&n, all);
+        let Surface::Nurbs(net) = &n else {
+            panic!("a NURBS surface")
+        };
+        let spans = |axis| {
+            let k = net.knot_vector(axis).knots();
+            k.windows(2).filter(|w| w[1] > w[0]).count()
+        };
+        let pieces = n.piece_boxes(all).unwrap_or_else(|| panic!("pieces"));
+        assert_eq!(pieces.len(), spans(ParamAxis::U) * spans(ParamAxis::V));
+        assert!(pieces.len() > 1, "{}", pieces.len());
+        let mut union: Option<Extent3d> = None;
+        for b in &pieces {
+            assert!(b.is_contained_by(&whole, 1e-12), "{b:?} past {whole:?}");
+            assert!(b.size().length() < 0.75 * whole.size().length(), "{b:?}");
+            union = Some(union.map_or(*b, |u| u.union(*b)));
+        }
+        let union = union.unwrap_or_else(|| panic!("no piece"));
+        assert!(
+            whole.is_contained_by(&union, 1e-12),
+            "{union:?} against {whole:?}"
+        );
+        let s = Surface::from(t);
+        assert_eq!(s.piece_boxes(all), s.box_over(all).map(|b| vec![b]));
     }
 
     /// Every sampled `dir . S` (with the evaluation's own rounding as slack) lies in the

@@ -437,7 +437,7 @@ impl Branch {
 
 /// Whether `p`, within `tol` of the intersection, is on one of `branches`: no farther than
 /// `tol` and the branch's own bound together.
-fn on_branch(
+pub(super) fn on_branch(
     p: Point3,
     branches: &[Branch],
     tol: f64,
@@ -463,7 +463,7 @@ fn on_branch(
 
 /// Whether `curve` over `over` comes within `tol` of `region`, by its boxes, halved until one
 /// near it is no larger than the region.
-fn runs_through(curve: &Curve, over: Extent1d, region: &Extent3d, tol: f64) -> bool {
+pub(super) fn runs_through(curve: &Curve, over: Extent1d, region: &Extent3d, tol: f64) -> bool {
     let size = region.max_length().max(tol);
     let mut stack = vec![(over.min(), over.max())];
     while let Some((a, b)) = stack.pop() {

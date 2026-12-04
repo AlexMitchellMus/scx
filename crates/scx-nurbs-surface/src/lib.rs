@@ -62,6 +62,7 @@ mod enclose;
 mod error;
 mod eval;
 mod eval_over;
+mod extend_exact;
 mod extend_side;
 pub mod fair;
 #[cfg(test)]
@@ -78,6 +79,7 @@ mod net;
 pub mod net_edit;
 pub mod parameter_line;
 pub mod patch_tree;
+pub mod planar_chart;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;
@@ -92,13 +94,14 @@ mod sweeps_tests;
 mod toward;
 
 pub use bernstein::BernsteinForm;
-pub use collapse::{Collapse, PoleNormal};
+pub use collapse::{Collapse, ON_RANGE_SLACK, OntoKnots, PoleNormal, RATIONAL_BOUND_LEVELS};
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
 pub use error::{
     CollapseCause, EnclosureCause, ExtendCause, NetCause, NurbsSurfaceError, RestrictCause,
     WeightCause,
 };
+pub use extend_exact::{ExactContinuity, Growth, MAX_MIRROR_STEPS, SideExtension, SideRows};
 pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuity};
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
