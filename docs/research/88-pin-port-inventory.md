@@ -20523,6 +20523,62 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## Forms port slice 6 as built (12-04): display guides held as triangle sides
+
+Area port (Forms, PF858, research 92), slice 6. It ports the pin's `mesher/guided.rs` into scx-tess. The result is a display mesh of a body of spline rectangles whose triangle sides run along given paths, for a profile drawn on a Forms skin. The route was ruled 12-04 (coordinator).
+
+**Route, and why it differs.** The pin meshes the whole body first. It then cuts each face's finished triangles so the paths become sides (`cdt::constrain_existing`, on spade). It checks each new cell at four sample points (`qualify`) and refuses a cell past the tolerance. scx-tess has no spade CDT. Here each face's paths go in as slit constraints of the face's own triangulation, inside `grid_face`, before `refine` (`FaceGuides::place`, then `collect`):
+- Each straight uv piece is cut into steps as short as the grid asks of an edge's pcurve, because refinement never adds a point on a constraint.
+- Where two pieces cross, or a piece crosses a crease line, both are split at the pin's intersection formula. The crossing test is the exact `orient2d`, with the pin's 64-ulp guard for near-parallel pieces.
+- So every triangle near a guide is held to the grid's proved chord and angle bound, in place of a sampled check, and none is refused for needing more points.
+- The guides' nodes are those steps and crossings, not the pin's crossings with a finished mesh.
+
+**Mapping.**
+- `mesher::guided::mesh_with_guides -> scx_tess::guided::mesh_with_guides` (whole, by the route above). It takes a `TessSpec`, `Budget` and `Stop` for the pin's tolerance and size.
+- `mesher::guided::rectangle -> scx_tess::guided::rectangle` (whole).
+- `mesher::guided::qualify` is replaced by `refine`'s proved per-triangle bound (`face::grid_face`).
+- `mesher::guided::fail` is replaced by typed causes:
+  - `TessRefusal::Guide { guide, GuideFault }`;
+  - `TessUnsupported::GuidedChart { face, ChartFault }` and `GuideArrangement { face }`;
+  - `TessDefect::GuideLost { face }`.
+- `mesher::edges::insert_parameters -> scx_tess::edge::insert_parameters` (whole).
+- `mesher::plan_with_stations -> scx_tess::face::plan_with` (whole: stations and guides). `plan` is `plan_with` with neither.
+- `mesher::cdt::constrain_existing` is replaced by the slit constraints that `FaceGuides::place` sets before refinement. scx's `cdt::triangulate` holds them.
+
+**Limits, as in the pin.**
+- Every face must be a spline rectangle.
+- The caps are 64 faces, 20 000 stations and 200 000 mesh points.
+- A spec with a smallest angle (shaping) is refused, because shaping would cut the guides' sides; the pin used display specs only.
+
+**Tests.** The pin's guided.rs has no inline tests. The pin's `cdt.rs` tests of `constrain_existing` are not ported, because that function is replaced. New tests:
+- `guides_run_along_triangle_sides_shared_across_the_rim`:
+  - the mesh oracle passes;
+  - every consecutive pair of guide points is a triangle side;
+  - edge stations are the edge curve's points, shared with the side faces;
+  - two paths share one crossing node.
+- `no_guides_is_the_plain_plan`: with no guides, the mesh equals `plan`'s bit for bit.
+- `refusals_name_the_guide_and_fault`.
+- `edge_stations_become_samples_of_their_edge`.
+
+Removed: none.
+
+**plan unchanged.** With no stations and no guides, every path is the old one. A side-channel hash of `plan`'s whole result agrees bit for bit between main and this branch, over 104 bodies: every testkit kind, seeds 0 to 3, chords 0.05 and 0.005 mm. The added work on a plain `plan` is one empty-slice binary search per face and one `.get` per edge.
+
+**Cost on a guided case.** The test block has a C1 bump top, chord 0.005 mm, and two guides, one crossing the other. Release build, main box:
+- `plan`: 21 196 triangles and 10 600 points, in 88 to 100 ms.
+- With the guides: 21 370 triangles (+0.8%) and 10 687 points, in 92 to 95 ms, within the noise.
+- The guides have 38 and 50 nodes.
+
+**Sampled.** None: the guided cells go through `refine`'s proved bound. **Solidcore bugs.** None.
+
+**Forms leftovers, mapped in this slice (ledger only).** These are the remaining ledger keys tagged Forms, outside the Forms files:
+- Ops `ordered_solve::Normal::{new, blocks, add, solve}` are duplicates of `scx_num::ordered_solve`, and its `classify` is replaced by `SolveError`.
+- Ops `rational_rim::{rational_rim_gap, rational_rim_to_native_gap}` are duplicates of `scx_nurbs_surface::rim_coincidence` (slice 2).
+- Ops `spline_space::Interpolant::*` are duplicates of the kernel `Interpolant`'s mapping (`scx_make::patch::across::fit_across`), and its `classify` is replaced by `NurbsError`.
+- Ops `spline_space::embed` is partial: quad_cap's private `embed` (slice 4).
+- `eval::pcurve::{segment_guide, insert_guide_knot, guide_factors}` are replaced by `NurbsSurface::restrict` and `NurbsCurve::trimmed`.
+- `eval::planar_tensor::PlanarTensor::of` is partial: quad_cap's private `planar_frame`. The ops `face_surface` caller and `parameter_curve`, `parameter_box` and `rectangular_trim` are left; `planar_frame` folds into their port.
   The edges come from `pick_at` (distance to the curve over its interval or to an end), within the larger of four times the tolerance and the tolerance plus the slack, so every edge the rules read is found. A periodic face's own seam is passed over. The rules are the pin's:
   - the nearest edge within the tolerance;
   - an edge between other faces less than four times as far makes the pick none of them;
