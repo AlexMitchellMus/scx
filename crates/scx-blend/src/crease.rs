@@ -57,31 +57,16 @@
 //! round would share an edge with a face that is not its own or at its ends (a pocket it
 //! opens, [`RollWhy::Blocked`]).
 //!
-//! **An end another round takes the rest of** (row `PF899`, pin #12342). A wall stands on a
-//! ledge, and the round of the ledge's edge is wide enough to pass under the wall: its rail
-//! runs out at the ledge's end ([`EndKind::RunsOut`]). Alone it is capped on the ledge's plane
-//! and leaves the wall's underside there, in the pin and here, with no crease trim. Beside a
-//! round that needs the trim it is capped on that plane only where no underside is left. That is
-//! proved, for straight circular rounds with axes square to the plane ([`covers`]). Let `r` be
-//! the round that runs out and `o` another that ends on the same end face from the other side,
-//! both rolling on one face `F`, and let `o`'s other face `H` meet the end face in an edge.
-//!
-//! - What `r`'s section has behind `H` is bounded by `F` from `o`'s corner point `K` to `r`'s
-//!   foot `P`, by `H` from `K` to the point `X` where it first meets `r`'s circle, and by the arc
-//!   from `X` to `P`. The circle is convex and that part is outside it, so it lies in the
-//!   triangle `K P X`.
-//! - The triangle lies in `o`'s wedge, between `F` and `H`: `P` is on the one ray from `K` and `X`
-//!   on the other (each checked), and a wedge is convex.
-//! - `o`'s circle touches both rays, so it parts its wedge in the part at the corner, which `o`
-//!   takes, and the rest. The triangle holds `K` and is connected, so where it stays clear of the
-//!   disc it lies in the part `o` takes. It stays clear where its three sides do: a disc inside
-//!   the triangle would touch the ray `K P` on that side.
-//! - The sides' distance from `o`'s axis is bounded below in interval arithmetic, and must be
-//!   more than `o`'s radius and the zone.
-//!
-//! Every round is taken away or the call is refused, so `o` is there whenever `r` is capped so;
-//! its cut is read for the proof, not taken from an earlier round, so the order of the asks
-//! does not matter.
+//! **An end that runs out beside another round** (rows `PF899`, `PF984`, pin #12342). A wall
+//! stands on a ledge, and the round of the ledge's edge is wide enough to pass under the wall:
+//! its rail runs out at the ledge's end ([`EndKind::RunsOut`]). Alone it is capped on the
+//! ledge's plane and leaves the wall's underside there, in the pin and here, with no crease
+//! trim. Beside a round that needs the trim it is capped on that plane too ([`ran_out`]), as
+//! the pin does: its `overflow_first` takes the overflowing round first, trimmed at its
+//! creases, and the round that runs out in a second pass on that body, capped on the end
+//! face's plane like any rail that runs out, whatever of the wall's underside the first round
+//! left. The two regions lie on either side of the plane (`apart`, [`back_to_back`]), so the
+//! body is the same in either order.
 //!
 //! **Two rounds that run out on one face from either side** (row `PF978`, pin #12342 with the
 //! wall's round 1 and the ledge's 5). With no overflow in the plan, the wall's round runs out on
@@ -98,8 +83,8 @@
 //! capped the same way. The two regions lie on either side of the plane, so the order does not
 //! change the body, and what each leaves on the plane (the ledge's top, the wall's underside)
 //! meets the other's only where the two caps' arcs cross. Where the test fails the insert
-//! answers as before. A Boolean that then fails (row `PF983`) is the pair's refusal, as before,
-//! with the Boolean's cause ([`RollWhy::Boolean`]).
+//! answers as before. The Boolean builds the near-coincident sizes just past 3 and 4 (rows
+//! `PF983`, `PF991`), so it answers there as anywhere else.
 //!
 //! **Two regions on either side of one end face** (row `PF989`, pin #12342 with the wall's
 //! round 1 and the ledge's 7). Wherever two rounds' cuts lie on one planar end face, coplanar
@@ -393,10 +378,6 @@ enum Entry {
 /// The rounds and their regions, every check passed: what [`take`] takes away.
 struct Ready {
     overflow: Overflow,
-    entry: Entry,
-    /// A corner of unequal walls whose gap is filled (row `PF837`): its refusal where a
-    /// Boolean does not finish.
-    uneven_at: Option<VertexId>,
     rounds: Vec<Round>,
     regions: Vec<(Brep, FaceId)>,
     /// The end faces each region runs on through, by round.
@@ -633,7 +614,7 @@ fn prepare(
             let cut: Cut = loop {
                 // an end face written as a NURBS surface is read (`flat`) when a cut first
                 // asks for it, and the cut tried again
-                match end_cut(body, plan, &rounds, r, v, &flats, tol, entry) {
+                match end_cut(body, plan, &rounds, r, v, &flats, tol) {
                     Ok(c) => break c,
                     Err(RollWhy::NotPlane { face }) if !flats.tried(face) => {
                         flats.plane(body, face, r.chain, budget, cx)?;
@@ -647,6 +628,12 @@ fn prepare(
                     Err(why) => return Err(refuse(why)),
                 }
             };
+            // a corner of unequal walls on a rail leaving past its planar end face: the rail
+            // runs out at the end face (row BL23), as the pin runs it out there before its
+            // corner fills the gap, so the gap is not filled here (row PF985)
+            if beyond && let Some(g) = cut.gap {
+                return Err(refuse(RollWhy::NotMirror { vertex: g.vertex }));
+            }
             // a run-on past the end face: every edge at the vertex convex, so the body
             // lies behind the end face there
             if cut.past.is_some() && (beyond || !convex_edges_at(body, v, r, budget, cx)?) {
@@ -665,14 +652,6 @@ fn prepare(
     {
         return Err(refuse(RollWhy::Interacts { chain }));
     }
-    // a corner of unequal walls whose gap is filled ([`uneven`], row `PF837`): where a region or
-    // its Boolean does not finish, the corner answers the refusal it had before (`NotMirror`),
-    // so the routes that took that refusal still do
-    let uneven_at = ends_of
-        .iter()
-        .flatten()
-        .flatten()
-        .find_map(|c| c.gap.map(|g| g.vertex));
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
     // the end faces each region runs on through, by round
@@ -697,9 +676,6 @@ fn prepare(
             .find_map(|(v, c)| c.and_then(|c| c.past).map(|_| v));
         let made = match (made, ran_on) {
             (Ok(Ok(w)), _) => w,
-            (Ok(Err(_)) | Err(_), _) if let Some(vertex) = uneven_at => {
-                return Err(refuse(RollWhy::NotMirror { vertex }));
-            }
             (Ok(Err(_)) | Err(_), Some(v)) => return Err(refuse(RollWhy::Cap { vertex: v })),
             (Ok(Err(why)), None) => return Err(refuse(why)),
             (Err(cause), None) => {
@@ -722,8 +698,6 @@ fn prepare(
     }
     Ok(Ready {
         overflow,
-        entry,
-        uneven_at,
         rounds,
         regions,
         cuts_of,
@@ -744,8 +718,6 @@ fn take(
 ) -> Result<Creased, InsertError> {
     let Ready {
         overflow,
-        entry,
-        uneven_at,
         rounds,
         regions,
         cuts_of,
@@ -796,20 +768,6 @@ fn take(
                 return Err(refuse(RollWhy::Cap {
                     vertex: ran_on.unwrap_or(r.ends[0]),
                 }));
-            }
-            // entered by [`meet`]'s test, a Boolean that fails is the pair's refusal, as the
-            // insert refused it before, with the Boolean's cause (row PF983)
-            Err(BooleanError::Defect(cause)) if entry == Entry::Meet => {
-                return Err(refuse(RollWhy::Boolean {
-                    edge: r.edge,
-                    cause,
-                }));
-            }
-            Err(e)
-                if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::Defect)
-                    && let Some(vertex) = uneven_at =>
-            {
-                return Err(refuse(RollWhy::NotMirror { vertex }));
             }
             Err(e) => {
                 return Err(InsertError::Crease {
@@ -1261,7 +1219,6 @@ fn end_cut(
     v: VertexId,
     flats: &Flats,
     tol: f64,
-    entry: Entry,
 ) -> Check<Cut> {
     let Some(vx) = body.vertex(v) else {
         return Err(RollWhy::Crowded { vertex: v });
@@ -1314,8 +1271,8 @@ fn end_cut(
                 _ => flats.get(*g),
             };
             // a rail that runs out there and runs on into its face past the vertex ends on the
-            // end face continued (row `PF837`, [`runs_into`]); any other run-out is capped
-            // only where another round covers it ([`covered`]). A NURBS end face is read
+            // end face continued (row `PF837`, [`runs_into`]); any other run-out is capped on
+            // the end face's plane ([`ran_out`], row `PF984`). A NURBS end face is read
             // first, as below, to see whether the rail runs into it.
             if kind == EndKind::RunsOut
                 && p.is_none()
@@ -1335,7 +1292,7 @@ fn end_cut(
                     (0..2).any(|k| runs_into(body, r, k, &es, at, (*g, n), tol))
                 });
             if kind == EndKind::RunsOut && !into {
-                return covered(body, plan, rounds, r, (v, at), (&es, *g), flats, tol, entry);
+                return ran_out(body, r, (v, at), *g);
             }
             let Some(p) = p else {
                 // a NURBS end face is read first (the caller's `NotPlane` turn): one that is
@@ -1359,24 +1316,13 @@ fn end_cut(
     }
 }
 
-/// The cap on the planar end face `g` of the round `r` whose rail runs out at `v`, where another
-/// round takes all that would stand over it (row `PF899`, module docs): a round that ends on
-/// `g` from the other side and is proved to [`cover`](covers) the part of `r`'s section past it.
-/// Entered by [`meet`]'s test, also where another chain's round runs out on `g` from the other
-/// side (row `PF978`): each is capped on `g`'s plane ([`plane_cap`]). Refused
-/// ([`RollWhy::Corner`]) where no round is.
-#[allow(clippy::too_many_arguments)]
-fn covered(
-    body: &Brep,
-    plan: &Plan,
-    rounds: &[Round],
-    r: &Round,
-    (v, at): (VertexId, Point3),
-    (es, g): (&[EdgeId], FaceId),
-    flats: &Flats,
-    tol: f64,
-    entry: Entry,
-) -> Check<Cut> {
+/// The cap on the planar end face `g` of the straight round `r` whose rail runs out at `v`
+/// (rows `PF899`, `PF978`, `PF984`; module docs): `g`'s plane ([`plane_cap`]), as the pin caps a
+/// rail that runs out, in its second pass on the body the overflowing rounds left
+/// (`overflow_first`). What `r`'s section has past the plane is left standing; another round
+/// may take it or not. Refused ([`RollWhy::Corner`]) for a turned round or an edge along the
+/// plane.
+fn ran_out(body: &Brep, r: &Round, (v, at): (VertexId, Point3), g: FaceId) -> Check<Cut> {
     let refused = RollWhy::Corner { vertex: v };
     let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface) else {
         return Err(refused);
@@ -1384,58 +1330,7 @@ fn covered(
     if r.turned.is_some() {
         return Err(refused);
     }
-    let n: Vec3 = p.frame().z().into();
-    let zone = body.resolution().zone().mm();
-    let cut = line_cap(plan, r, es, body, (v, false), at, (g, n), tol).ok();
-    let by = |cut: &Cut, o: &Round| {
-        o.edge != r.edge
-            && o.turned.is_none()
-            && o.ends.into_iter().any(|w| {
-                // its own cut there, the same whichever round is cut first
-                plan.corner(w).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace))
-                    && end_cut(body, plan, rounds, o, w, flats, tol, entry)
-                        .is_ok_and(|c| back_to_back(cut, &c, zone) && covers(body, r, o, &c, zone))
-            })
-    };
-    if let Some(cut) = cut.filter(|c| c.on == Some(g))
-        && rounds.iter().any(|o| by(&cut, o))
-    {
-        return Ok(cut);
-    }
-    // entered by [`meet`]'s test: another chain's round that runs out on `g` from the other
-    // side. Each is capped on `g` itself, as the pin caps a rail that runs out alone (row
-    // PF978), so the two regions meet back to back there.
-    if entry != Entry::Meet {
-        return Err(refused);
-    }
-    let Some(mine) = plane_cap(r, v, at, g, n) else {
-        return Err(refused);
-    };
-    let meets = |o: &Round| {
-        o.chain != r.chain
-            && o.turned.is_none()
-            && o.ends.into_iter().any(|w| {
-                if w == v
-                    || plan.corner(w).map(crate::Corner::kind)
-                        != Some(CornerKind::End(EndKind::RunsOut))
-                {
-                    return false;
-                }
-                let Some(wx) = body.vertex(w) else {
-                    return false;
-                };
-                let mut ws: Vec<EdgeId> = wx.edges().map(scx_brep::Edge::id).collect();
-                ws.sort_unstable();
-                ws.dedup();
-                end_face(body, o.edge, &ws) == Some(g)
-                    && plane_cap(o, w, wx.point(), g, n)
-                        .is_some_and(|c| back_to_back(&mine, &c, zone))
-            })
-    };
-    if rounds.iter().any(meets) {
-        return Ok(mine);
-    }
-    Err(refused)
+    plane_cap(r, v, at, g, p.frame().z().into()).ok_or(refused)
 }
 
 /// The straight round `r` capped at its end vertex `v` (at `at`) on the plane of end face
@@ -1460,100 +1355,6 @@ fn back_to_back(a: &Cut, b: &Cut, gap: f64) -> bool {
         && a.on == b.on
         && a.normal == -b.normal
         && (a.at - b.at).dot(a.normal).abs() <= gap * a.normal.length()
-}
-
-/// Whether the round `o`, cut on an end face by `c`, is proved to take all of the straight round
-/// `r`'s section in that plane that lies behind `o`'s edge (module docs, "An end another round
-/// takes the rest of").
-fn covers(body: &Brep, r: &Round, o: &Round, c: &Cut, zone: f64) -> bool {
-    let (Some((rc, rr)), Some((oc, or)), Some(g), Some(n)) =
-        (r.circle, o.circle, c.on, unit(c.normal))
-    else {
-        return false;
-    };
-    // both sections lie in the end face's plane
-    if [r, o]
-        .iter()
-        .any(|x| unit(x.dir).is_none_or(|d| d.cross(n).length() > 1e-12))
-    {
-        return false;
-    }
-    // one face under both, `o`'s other face meeting the end face in an edge at its vertex
-    // each face of `r` with its foot, and each face of `o` with its own and the other's
-    let [ra, rb] = r.faces;
-    let [oa, ob] = o.faces;
-    let [pa, pb] = r.feet;
-    let [qa, qb] = o.feet;
-    let pairs = [
-        (ra, pa, oa, qa, ob, qb),
-        (ra, pa, ob, qb, oa, qa),
-        (rb, pb, oa, qa, ob, qb),
-        (rb, pb, ob, qb, oa, qa),
-    ];
-    let Some((_, foot, _, own, behind, other)) = pairs.into_iter().find(|p| p.0 == p.2) else {
-        return false;
-    };
-    let meets = o.ends.into_iter().filter_map(|w| body.vertex(w)).any(|w| {
-        w.point() == c.at
-            && w.edges().any(|e| {
-                let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-                on.contains(&g) && on.contains(&behind)
-            })
-    });
-    let (Some(along), Some(down), Some(ours)) = (unit(own), unit(other), unit(foot)) else {
-        return false;
-    };
-    if !meets || along.cross(ours).length() > 1e-12 || along.dot(ours) < 0.0 {
-        return false;
-    }
-    // from `o`'s corner point, in the plane of the end face
-    let iv = |v: Vec3| v.map(Ivl::from);
-    let flat = |v: Vec3| {
-        let (v, n) = (iv(v), iv(n));
-        v - n * v.dot(n)
-    };
-    let corner = flat(r.start - c.at);
-    let (along, down) = (iv(along), iv(down));
-    let foot = corner + iv(foot);
-    // the corner lies between `r`'s own and `r`'s foot, and the foot on `o`'s side of it
-    let s = foot.dot(along);
-    let off = foot - along * s;
-    if corner.dot(along).hi > 0.0 || s.lo <= zone || off.dot(off).sqrt().hi > zone {
-        return false;
-    }
-    let foot = along * s;
-    // where `o`'s other face meets `r`'s circle first
-    let centre = corner + iv(rc);
-    let rr = Ivl::from(rr);
-    let half = centre.dot(down);
-    let root = half * half - (centre.dot(centre) - rr * rr);
-    if root.lo <= 0.0 {
-        return false;
-    }
-    let first = half - root.sqrt();
-    if first.lo <= 0.0 {
-        return false;
-    }
-    let cross = down * first;
-    let axis = iv(oc);
-    let zero = iv(Vec3::new(0.0, 0.0, 0.0));
-    let clear = Ivl::from(or) + Ivl::from(zone) + off.dot(off).sqrt();
-    [(zero, foot), (zero, cross), (foot, cross)]
-        .into_iter()
-        .all(|(a, b)| {
-            // the distance from the axis to the segment from a to b, from below
-            let (w, e) = (axis - a, b - a);
-            let ee = e.dot(e);
-            let t = w.dot(e) / ee;
-            let least = if t.hi <= 0.0 {
-                w.dot(w)
-            } else if t.lo >= 1.0 {
-                (axis - b).dot(axis - b)
-            } else {
-                w.dot(w) - t * t * ee
-            };
-            least.lo > (clear * clear).hi
-        })
 }
 
 /// The end face's plane (normal `n`) as the cap of the straight round `r` at `v`.

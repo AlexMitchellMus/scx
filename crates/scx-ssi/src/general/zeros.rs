@@ -2208,7 +2208,7 @@ fn path_bend(n: &NurbsSurface<3>, uv: [Ivl; 2], d: [Ivl; 2], dd: [Ivl; 2]) -> Op
 }
 
 /// How many times [`derivative_bounds`] halves a box whose weights are not proved positive.
-const WEIGHT_SPLITS: u32 = 6;
+pub(super) const WEIGHT_SPLITS: u32 = 6;
 
 /// [`derivative_bounds`]' norms over `b`, before rounding up, halving `b` across its wider
 /// side (relative to `whole`) where the weights are not proved positive, `depth` times at
@@ -2234,20 +2234,26 @@ fn jet_bounds(
         Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
             if depth > 0 =>
         {
-            let [u, v] = b;
-            let rel = |x: Ivl, w: Ivl| (x.hi - x.lo) / (w.hi - w.lo).max(f64::MIN_POSITIVE);
-            let halves = if rel(u, whole[0]) >= rel(v, whole[1]) {
-                let m = u.mid();
-                [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
-            } else {
-                let m = v.mid();
-                [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
-            };
+            let halves = weight_halves(b, whole);
             let ([au, av], ad) = jet_bounds(n, halves[0], whole, depth - 1)?;
             let ([bu, bv], bd) = jet_bounds(n, halves[1], whole, depth - 1)?;
             Some(([au.max(bu), av.max(bv)], ad.max(bd)))
         }
         Err(_) => None,
+    }
+}
+
+/// `b` halved across its wider side, relative to `whole`: the split of a box whose weights
+/// the enclosure cannot prove positive.
+pub(super) fn weight_halves(b: [Ivl; 2], whole: [Ivl; 2]) -> [[Ivl; 2]; 2] {
+    let [u, v] = b;
+    let rel = |x: Ivl, w: Ivl| (x.hi - x.lo) / (w.hi - w.lo).max(f64::MIN_POSITIVE);
+    if rel(u, whole[0]) >= rel(v, whole[1]) {
+        let m = u.mid();
+        [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
+    } else {
+        let m = v.mid();
+        [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
     }
 }
 

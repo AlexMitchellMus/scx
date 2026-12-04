@@ -72,8 +72,28 @@ fn taken(r: f64) -> f64 {
 fn a_cap_pinched_at_the_walls_corner_is_split_there() {
     for ops in [pair!("l3.0001-identity"), pair!("l3.0001-turned")] {
         let out = subtract(&ops).unwrap();
-        built(&out, [10, 22, 14]);
+        built(&out, [9, 21, 14]);
         let want = vol(&ops[0]) - 10.0 * taken(3.0001);
+        assert!(
+            (vol(&out) - want).abs() <= 1e-11 * want,
+            "{} {want}",
+            vol(&out)
+        );
+    }
+}
+
+/// Mirrored, the cap's line and the round's arc leave the wall's corner 1e-4 from where they
+/// meet at a tangent, within 1.7e-9 of each other between: one edge, not a 2-gon face (row
+/// `PF991`). At 3.00004 the 2-gon's turn was not certified (`LoopSense`).
+#[test]
+fn a_cusp_between_a_line_and_an_arc_is_one_edge() {
+    for (ops, l) in [
+        (pair!("l3.0001-mirrored"), 3.0001),
+        (pair!("l3.00004-mirrored"), 3.00004),
+    ] {
+        let out = subtract(&ops).unwrap();
+        built(&out, [9, 21, 14]);
+        let want = vol(&ops[0]) - 10.0 * taken(l);
         assert!(
             (vol(&out) - want).abs() <= 1e-11 * want,
             "{} {want}",
@@ -86,7 +106,7 @@ fn a_cap_pinched_at_the_walls_corner_is_split_there() {
 fn a_short_arc_beside_a_corner_runs_along_the_arc_holding_its_ends() {
     let ops = pair!("l4.003-identity");
     let out = subtract(&ops).unwrap();
-    built(&out, [11, 26, 17]);
+    built(&out, [10, 25, 17]);
     let want = vol(&ops[0]) - 42.0 * taken(1.0);
     assert!(
         (vol(&out) - want).abs() <= 1e-11 * want,
