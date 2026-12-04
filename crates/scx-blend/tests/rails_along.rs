@@ -228,27 +228,63 @@ fn the_longer_of_two_arcs_is_split_where_the_shorter_ends() {
     }
 }
 
-/// A plate at each end: the rails run together in the middle of the front, which is two faces
+/// The faces all of whose vertices lie on the outer cylinder: the plates' fronts.
+fn fronts(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| {
+            f.record().loops.iter().flat_map(|l| &l.uses).all(|u| {
+                b.edge(u.edge).unwrap().ends().iter().all(|v| {
+                    let p = b.vertex(*v).unwrap().point();
+                    (fmath::hypot(p.x, p.y) - OUTER).abs() < 1e-9
+                })
+            })
+        })
+        .count()
+}
+
+/// A plate at each end: the rails run together in the middle of the front, which falls in two
 /// without the stretch. On the straight wall each blend's region is taken away by a Boolean,
-/// which splits the first one's rail. The bent wall's rounds are written as they are, where a face
-/// is not parted (row `PF972`): a refusal, not a body whose front lies on itself.
+/// which splits the first one's rail. The bent wall's rounds are written into the body: the front
+/// is parted into the two plates' fronts on the one cylinder, and the stretch is one edge between
+/// the two blends (row `PF972`), as in the pin's result.
 #[test]
 fn rails_that_run_together_in_the_middle_of_a_face() {
     let straight = joined(
         slab(0.0, 50.0, 9.0, 10.0),
         vec![slab(-1.0, 0.0, 0.0, 10.0), slab(50.0, 51.0, 0.0, 10.0)],
     );
+    let (plate, wall) = (0.1, 1.2);
     let bent = joined(
-        sector(0.0, 1.2, 9.0, 10.0),
-        vec![sector(-0.1, 0.0, 0.0, 10.0), sector(1.2, 1.3, 0.0, 10.0)],
+        sector(0.0, wall, 9.0, 10.0),
+        vec![
+            sector(-plate, 0.0, 0.0, 10.0),
+            sector(wall, wall + plate, 0.0, 10.0),
+        ],
     );
+    let flat = 0.5 * (OUTER * OUTER - INNER * INNER);
+    let mut edges = picks(&bent, |p| (fmath::hypot(p.x, p.y) - OUTER).abs() < 1e-9);
     for section in [Section::Circle, Section::Chord] {
-        let edges = picks(&straight, |p| p.y.abs() < 1e-9);
-        let b = blended(&straight, &[ask(&edges, 0.5, section)]).unwrap();
-        let want = 1400.0 - corner(section, 0.5).0 * 102.0;
-        sound("straight", &b, want);
-        let edges = picks(&bent, |p| (fmath::hypot(p.x, p.y) - OUTER).abs() < 1e-9);
-        let e = blended(&bent, &[ask(&edges, 0.5, section)]).unwrap_err();
-        assert!(e.starts_with("Strip"), "{e}");
+        let ask_straight = picks(&straight, |p| p.y.abs() < 1e-9);
+        let b = blended(&straight, &[ask(&ask_straight, 0.5, section)]).unwrap();
+        sound("straight", &b, 1400.0 - corner(section, 0.5).0 * 102.0);
+        for r in [0.25, 0.5] {
+            let (a, m) = corner(section, r);
+            let want = flat * (wall + 20.0 * plate) - (a * OUTER - m) * (2.0 * wall + 2.0 * plate);
+            for order in ["upper first", "lower first"] {
+                let case = format!("bent, {section:?}, r {r}, {order}");
+                let b = blended(&bent, &[ask(&edges, r, section)]).unwrap();
+                sound(&case, &b, want);
+                if r == 0.5 {
+                    assert_eq!(fronts(&b), 2, "{case}");
+                    let got = along(&b);
+                    let want = [OUTER * plate, OUTER * plate, OUTER * wall];
+                    assert_eq!(got.len(), 3, "{case}: {got:?}");
+                    for (g, w) in got.iter().zip(want) {
+                        assert!((g - w).abs() < 1e-5, "{case}: {got:?}");
+                    }
+                }
+                edges.reverse();
+            }
+        }
     }
 }
