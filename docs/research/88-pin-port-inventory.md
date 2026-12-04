@@ -14287,6 +14287,15 @@ The 33 larger ones are two cases, ruled on and accepted. Both come from **one kn
 - Of the test programs, the largest rises are 0.8% (blend `trace`, `trace_past` and `mixed_vertices`) and, in absolute terms, 2G (`slant_rim` and `seam_band`, 0.3% each).
 - The two elbows of PF700 halve but stay over 1.5 times the pin: 11.46G, 7.2 times the pin, at 60 degrees and 11.62G, 6.0 times, at 90. They are in docs/13.
 
+**Merged with PF800.** PF800 landed first and gave made uses a recorded distance inside the resolution, from an older closed form that took a piece on one surface cell.
+
+- **Replaced:** that one-cell form, its slack for a rounding past a knot line and its cuts at crossings. The composition bounds a piece on every cell it meets, so none of them is needed. `fitted_pcurve_gap` went with them; its one caller asks `pcurve_edge_gap`.
+- **Kept:** PF800's chart work for cones, spheres and tori.
+- **Tests changed:** two of PF800's unit counts fell from 2 to 1. The smooth sheet of many knots is now held to one unit a cell (64) at both aims, where it was held to fewer at the loose one. `a_pcurve_across_a_crease_is_cut_there` no longer asserts the crossings, which nothing computes now.
+- **Test removed on purpose:** `the_steepest_slope_holds_the_sampled_one`, which tested the slack's slope bound, removed with it.
+- The table of recorded bounds above, and the cost table below, were taken before PF800 was merged.
+- **Against main with PF800** (main 536c5fb64 and the branch with it merged, one run each, the two on different kinds of core of one processor): booleans 5708.78G to 5611.97G (0.983), fillets 2181.84G to 2156.91G (0.989). No row changed its outcome. Work counts changed in 20 rows, and a measured value in three of them, where a pcurve has other knots: the areas of the two `793` coil cuts by 6.6e-8 in 2.6e3 mm2, and the volume of `12034-round-loft-square-to-circle-circular-rim` by 4e-6 in 1.7e4 mm3. The pin gives 8.5e-5 mm2 and 1.1e-4 mm3 from both.
+
 **The pin's tests.**
 
 | Pin test | scx |
