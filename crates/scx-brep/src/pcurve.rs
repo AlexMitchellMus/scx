@@ -428,44 +428,60 @@ impl Draft {
     }
 
     /// The uses of `face` resolved for [`Draft::exact_loops_kept`] on its own surface: each
-    /// exact, as [`Draft::exact_loops`] writes it, or, where the exact writer has none for
-    /// it (a joined top's edge up to a zone off its plane), the pcurve and recorded bound
-    /// the face holds, as they are. A rewrite of the face after a change to some of its
-    /// edges then needs no exact pcurve for the others. A caller giving the face another
-    /// surface starts from [`KeptUses::new`]. `None` for a face the draft does not hold.
+    /// exact, as [`Draft::exact_loops`] writes them, where the exact writer has every one;
+    /// else (a joined top, with edges up to a zone off its plane) the pcurves and recorded
+    /// bounds the face holds, as they are. One or the other for the whole face, so its uses
+    /// are placed in uv together. A rewrite of the face after a change to some of its edges
+    /// then needs no exact pcurve for the others. A caller giving the face another surface
+    /// starts from [`KeptUses::new`]. `None` for a face the draft does not hold.
     #[must_use]
     pub fn kept_uses(&self, face: FaceId, doc: &Document) -> Option<KeptUses> {
         let res = doc.resolution();
         let view = self.face(face)?;
         let surface = view.surface();
+        // A pole's segment is made from its neighbours, which may move.
+        let uses: Vec<_> = view
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter_map(|u| {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    return None;
+                };
+                let edge = self.edge(u.edge)?;
+                matches!(edge.shape(), Some(EdgeShape::Curve { .. }))
+                    .then_some((u, edge, curve, *interval))
+            })
+            .collect();
         let mut kept = KeptUses::new();
-        for u in view.record().loops.iter().flat_map(|l| &l.uses) {
-            let UseGeom::Pcurve { curve, interval } = &u.geom else {
-                continue;
-            };
-            // A pole's segment is made from its neighbours, which may move.
-            let Some(edge) = self.edge(u.edge) else {
-                continue;
-            };
-            if !matches!(edge.shape(), Some(EdgeShape::Curve { .. })) {
-                continue;
-            }
-            let item = match self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) {
-                Ok(item) => item,
+        let mut held = false;
+        for (u, _, _, _) in &uses {
+            match self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) {
+                Ok(item) => {
+                    kept.items.insert((u.edge, u.sense == Sense::Forward), item);
+                }
                 Err(e) if e.kind() == ErrorKind::Unsupported => {
-                    let kind = Kind::Curve {
-                        pc: curve.clone(),
-                        interval: *interval,
-                        projected: false,
-                        bound: u.bound.clone(),
-                        proof: None,
-                    };
-                    Item::new(&edge, u.sense, kind, res.zone().mm())
+                    held = true;
+                    break;
                 }
                 // Resolved again, and refused the same way, when the face is written.
-                Err(_) => continue,
-            };
-            kept.items.insert((u.edge, u.sense == Sense::Forward), item);
+                Err(_) => {}
+            }
+        }
+        if held {
+            kept = KeptUses::new();
+            for (u, edge, curve, interval) in uses {
+                let kind = Kind::Curve {
+                    pc: curve.clone(),
+                    interval,
+                    projected: false,
+                    bound: u.bound.clone(),
+                    proof: None,
+                };
+                let item = Item::new(&edge, u.sense, kind, res.zone().mm());
+                kept.items.insert((u.edge, u.sense == Sense::Forward), item);
+            }
         }
         Some(kept)
     }
