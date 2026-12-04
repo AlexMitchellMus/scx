@@ -17168,3 +17168,46 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 - `PF984`: cap a `RunsOut` end on its plane in general, as the pin does (the PF899b near miss at 7.2139 is one such case).
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF953 A as built (2026-12-04): a step's rail run past the cove onto the face beyond
+
+**The case.** The step on the union of two blocks, the narrow one standing on the wide one, both under one cove (a cylinder of radius 5) that runs up the front of both. The step's edge, along y = 29 at z = 10, is chamfered or rounded. At the cove the rail on the step's top leaves onto the cove, the one end face round the vertex. From a size of about 1 the rail on the narrow block's side runs past the cove onto that block's front, the plane x = -4.9, which the cove meets tangentially. On main the end was refused (`EndFaces`, an `Unrolled` `Leaves` overflow) for chamfers and rounds of 1, 2 and 3.9.
+
+**What solidcore does.** `make_nx1_corner_topology` takes the faces round the vertex between the corner's two side edges, and walks on past tangent and G1-continuation edges (WR-457, WR-499, WR-593). The rail that runs past the cove onto the front ends there, and the end is cut by the cove and the front in turn (`finish_nx1_end`).
+
+**What scx does.**
+- `corner::faces_round` is the one walk round an end vertex: from support 0 to support 1, each face next to the last along one of the vertex's other edges and each edge taken once. It returns the faces, one, two or more, and the edges between them. `two_end_faces` (row `BL14h`, three other edges) and `end_faces` (row `PF976`, more) are its two-face and many-face cases.
+- `corner::end_chain` builds on it: the faces round the vertex, with the face a rail leaves onto past the first or the last of them added at that side, joined by the edge the two share. The plan's `past_end_faces`, the geometry's end and `uncertified_end` all use it, so there is one chain shape.
+- The plan takes a leave past the end faces as the end (not an overflow) as follows:
+  - With two end faces (three other edges, row `BL16-cove`), topology only, as before.
+  - Otherwise the face beyond must continue its end face smoothly across the edge they share, to the pin's tangency, and lie on another surface.
+  - Across a crease the rail leaves its face before the end, an overflow as before (`a_cap_narrowing_below_the_radius_overflows_where_its_width_is_the_radius`, `a_round_ending_at_a_shallow_crease_ends_on_the_plane_through_it`).
+  - A face on the end face's own surface is a split of it (the stair twin of `pin_move_pm1_8c`, and PF953 B's cove split, which is B's roll-on).
+
+**Volumes and counts.** Every size is tested upright, turned and mirrored, with the full check and the contract (`a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both`). The pin's body is the same part cut from one extrusion. The integral is the added section's depth times the step's length at each height, split where the step's start leaves the cove, computed apart from both kernels. scx is within 1e-6 of both everywhere, and upright within 1e-7; the turned round of 0.5 is the farthest, 4.3e-7.
+
+| Size | Chamfer, pin | Round, pin | Counts (both) |
+|---|---|---|---|
+| 0.5 | 33028.6241811287 | 33026.7791720666 | 14/34/22 |
+| 1 | 33038.3137622318 | 33030.9403309686 | 14/34/22 |
+| 2 | 33077.0436904145 | 33047.5720754460 | 14/34/22 |
+| 3.9 | 33221.7095539618 | 33109.6846948831 | 14/34/22 |
+| 4 | 33231.9035467800 | 33114.0612150854 | 13/31/20 |
+
+**Cost** (user instructions of one blend call, release, one core; the body's own making subtracted):
+
+| Call | Before | After | Solidcore |
+|---|---|---|---|
+| chamfer 1 | 47.7M (refused) | 49.6M | 605M |
+| chamfer 2 | 47.7M (refused) | 49.6M | 632M |
+| chamfer 3.9 | 46.2M (refused) | 48.0M | 652M |
+| round 1 | 0.13M (refused) | 44.8M | 1530M |
+| round 3.9 | 0.15M (refused) | 25.4M | 1341M |
+
+The added work on every other end is the walk round the vertex, which was already made for three other edges, and one edge read where a single end face has a rail past it.
+
+**Corpora.** No row moves (case-cost over fillets, blend replay and Booleans, 980 cases: total 6560.6G to 6552.8G instructions, none over 1.2). Three fillets cases now end through the chain rather than the route they took before, cheaper and still `built truth`: `report-round-wider-than-a-round-the-edge-ends-on` 8.86G to 1.17G, `report-chamfer-wider-than-a-round-the-edge-ends-on` 0.088G to 0.078G, `5181-two-distance-chamfer-runs-past-tapered-sides` 0.078G to 0.066G. 23831's `chamfer-chain-folds-onto-a-step-over-a-cove` (#8) and 4141's `fillet-corner-after-wedge-cut-beside-bspline` (#3) cost the same and build as before.
+
+**Not in this row.** PF953 B (23831 edges 22 and 31 alone from about 0.85, the cove split at the step) goes on its own branch: the roll-on across the same-surface split decided up front, the run-on past a chain end decided up front, and `split_support` removed.
+
+Sampled: none. Solidcore bugs: none new.
