@@ -21720,3 +21720,34 @@ Degree reduction (pin `bezier::reduce_degree`, `degree_reduce_coefs`; `crv_tool:
   `a_bezier_piece_reduces_by_one_degree`,
   `bad_tolerances_and_unclamped_curves_are_refused`. The pin's `huge_degree_is_an_error`
   has no counterpart (a `KnotVector` caps the degree at `MAX_DEGREE`).
+
+## nurbs port slice 10 as built
+
+Degenerate runs (pin `crv_nurb::Curve::degen_segs`; `crv_tool::p2` `Curve::remove_segs`,
+`Curve::remove_degen_segs`), in the new scx-nurbs `runs` module.
+
+- `NurbsCurve<3>::degenerate_runs(tolerance)`: the knot spans no longer than the tolerance,
+  consecutive ones merged while their lengths sum within it, as the pin's. A span's length
+  is a certified upper bound (`length_bracket` at width `tolerance`, the accuracy the pin
+  asks of its arc length), after the chord rules it out: every run reported is proved short.
+  The pin's single-span polyline check is implied and not repeated; a span of length zero
+  continues a run (the pin starts a new entry, which its removal merges).
+- `NurbsCurve::without_runs(runs, gap) -> Option<curve>`: each run collapses to one
+  parameter (its middle, or the domain end it touches); the pieces between runs are trimmed,
+  mapped linearly onto the parameters left and joined end to end, the ends at a joint
+  replaced by their midpoint (`joined`). The domain is kept. The pin squeezes each run to
+  `5e-5` of the domain, shifts the other knots and cuts the stretch out, with the point at
+  the run's middle as the joint; that fixed stretch has no counterpart here.
+- Runs may start and end anywhere in the domain (the pin requires knots); runs touching are
+  one; out of order, empty or outside: `ParameterOutside`; ends further apart than `gap`:
+  `EndsApart` (the pin does not check). Runs over the whole domain remove the interior knots
+  within `gap`, certified and summed (the pin does so only for several runs, and leaves the
+  curve for one).
+- `remove_degen_segs` is the two calls in turn.
+- The pin's callers (`BSplineCurve::trim`'s short end spans, `without_pole_end_spans`) stay
+  mapped as replaced (area curve): scx's `trimmed` leaves span removal to its caller.
+- Tests (scx-nurbs `runs`): pin ports `a_curve_of_one_span_is_left`,
+  `a_curve_without_short_spans_has_no_runs`, `the_runs_given_are_removed_and_others_refused`
+  (its run `[0, 0.25]` not at a knot is accepted here, so that case is dropped); new
+  `an_interior_run_collapses_to_its_middle`,
+  `runs_over_the_whole_domain_remove_the_interior_knots`, `a_bad_tolerance_is_refused`.

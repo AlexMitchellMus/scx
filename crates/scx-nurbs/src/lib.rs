@@ -14,8 +14,9 @@
 //!   clamping, splits at C0 knots and corners, a join of two curves end to end within a
 //!   gap ([`NurbsCurve::joined`]), knot removal within a certified bound
 //!   ([`NurbsCurve::remove_knot`], [`KnotRemoval`]), degree reduction within a certified
-//!   bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]) and a linear extension past an end
-//!   ([`NurbsCurve::extended_linearly`]);
+//!   bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]), degenerate runs found and
+//!   removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]) and a linear
+//!   extension past an end ([`NurbsCurve::extended_linearly`]);
 //! - products of a scalar function ([`NurbsCurve<1>`]) and a curve, and derivative curves
 //!   ([`NurbsCurve::times`], [`NurbsCurve::reweighted`], [`NurbsCurve::derivative_curve`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
@@ -63,6 +64,7 @@ mod reduce;
 mod removal;
 mod reverse;
 mod run_tree;
+mod runs;
 pub mod span_tree;
 pub mod step;
 mod trim;
