@@ -889,14 +889,25 @@ fn plan_body(
                 for (k, run) in t.runs().iter().enumerate() {
                     let ev = ends(body, run.edge())?;
                     let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)));
-                    let (mut ls, unsettled) =
-                        crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)
-                            .map_err(|cause| PlanError::trace(ask, cause))?;
+                    let crate::leave::Leaves {
+                        read: mut ls,
+                        unsettled,
+                        open,
+                    } = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)
+                        .map_err(|cause| PlanError::trace(ask, cause))?;
                     if let Some(cause) = unsettled {
                         overflows.push(Overflow::Unsettled {
                             chain: index,
                             run: k,
                             cause,
+                        });
+                        // an end one of whose rails has no crossing is not known to run past
+                        // the corner's faces by the other's: it is left open whole
+                        ls.retain(|l| {
+                            open.get(l.end()) != Some(&true)
+                                || ev
+                                    .get(l.end())
+                                    .is_some_and(|&v| face_holds(body, l.onto(), v))
                         });
                     }
                     // row BL23: a rail that leaves only past its end face's plane, the end

@@ -208,15 +208,23 @@ pub(crate) fn leaves_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
-    match leaves_read(body, run, seams, bridged, budget, stop)? {
-        (out, None) => Ok(out),
-        (_, Some(cause)) => Err(cause),
-    }
+    let got = leaves_read(body, run, seams, bridged, budget, stop)?;
+    got.unsettled.map_or(Ok(got.read), Err)
 }
 
-/// [`leaves_in`], with the first rail's end no crossing is read at
-/// ([`TraceError::NoCrossing`], [`TraceError::Grazing`]) beside the other ends' leaves: an
-/// end at a tangent corner has no crossing, and the run's other ends are where they cross.
+/// What [`leaves_read`] reads of a run.
+pub(crate) struct Leaves {
+    /// The leaves with a crossing.
+    pub(crate) read: Vec<Leave>,
+    /// The first cause a rail has no crossing for ([`TraceError::NoCrossing`],
+    /// [`TraceError::Grazing`]).
+    pub(crate) unsettled: Option<TraceError>,
+    /// The run's ends where a rail has none.
+    pub(crate) open: [bool; 2],
+}
+
+/// [`leaves_in`], with the rails' ends no crossing is read at beside the other ends' leaves:
+/// an end at a tangent corner has no crossing, and the run's other ends are where they cross.
 pub(crate) fn leaves_read(
     body: &Brep,
     run: &Run,
@@ -224,13 +232,17 @@ pub(crate) fn leaves_read(
     bridged: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Leave>, Option<TraceError>), TraceError> {
+) -> Result<Leaves, TraceError> {
+    let mut out = Leaves {
+        read: Vec::new(),
+        unsettled: None,
+        open: [false; 2],
+    };
     if let Some(closed) = run.closed() {
         // a closed-form run made its leaves with its rails (`crate::closed`)
-        return Ok((closed.leaves.clone(), None));
+        out.read.clone_from(&closed.leaves);
+        return Ok(out);
     }
-    let mut out = Vec::new();
-    let mut unsettled = None;
     for (j, ends) in run.ends().iter().enumerate() {
         for (end, e) in ends.iter().enumerate() {
             if bridged.get(end).copied().unwrap_or(false) {
@@ -239,16 +251,19 @@ pub(crate) fn leaves_read(
             if let TraceEnd::Boundary { bracket } = e {
                 stop.check()?;
                 match leave(body, run, j, end, *bracket, seams, budget, stop) {
-                    Ok(l) => out.push(l),
+                    Ok(l) => out.read.push(l),
                     Err(cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. })) => {
-                        unsettled.get_or_insert(cause);
+                        out.unsettled.get_or_insert(cause);
+                        if let Some(o) = out.open.get_mut(end) {
+                            *o = true;
+                        }
                     }
                     Err(cause) => return Err(cause),
                 }
             }
         }
     }
-    Ok((out, unsettled))
+    Ok(out)
 }
 
 /// The surface across a boundary edge, as its crossing is certified.
