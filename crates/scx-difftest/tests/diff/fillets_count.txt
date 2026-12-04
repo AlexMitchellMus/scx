@@ -54,7 +54,7 @@
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built sampled pin=built owed=TraceAtSeam
 15858-round-spline-loft-equal-sections-rim#4 built sampled pin=built owed=TraceAtSeam
 15858-round-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
-15934-round-cylinder-wall-edge-across-the-cylinders-split#5 unsupported - pin=built BL16: blend_unrolled Concave
+15934-round-cylinder-wall-edge-across-the-cylinders-split#5 built truth pin=built -
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 built sampled pin=built owed=RibTrace

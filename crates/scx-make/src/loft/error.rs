@@ -122,6 +122,59 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
+    /// A connector has no point on a section: a segment that is not there, a fraction of it
+    /// outside 0 to 1, or no point given ([`Loft::with_connectors`](super::Loft::with_connectors)).
+    ConnectorOffSection {
+        /// Which connector.
+        connector: usize,
+        /// Which section.
+        section: usize,
+    },
+    /// Two connectors meet on a section, but not on every one.
+    ConnectorsCoincide {
+        /// The earlier connector.
+        first: usize,
+        /// The later.
+        second: usize,
+        /// Which section.
+        section: usize,
+    },
+    /// Two connectors come round, or along, a section in another order than the first one.
+    ConnectorsCross {
+        /// The earlier connector.
+        first: usize,
+        /// The later.
+        second: usize,
+        /// Which section.
+        section: usize,
+    },
+    /// A connector and a rail come round a section in another order than round the first, or meet
+    /// on some sections only.
+    ConnectorCrossesRail {
+        /// Which connector.
+        connector: usize,
+        /// Which rail.
+        rail: usize,
+        /// Which section.
+        section: usize,
+    },
+    /// Two rails come round a section with connectors in another order than round the first.
+    RailsCross {
+        /// The earlier rail.
+        first: usize,
+        /// The later.
+        second: usize,
+        /// Which section.
+        section: usize,
+    },
+    /// A connector is at the end of an open section, but not of every one
+    /// ([`loft_open`](super::loft_open)).
+    ConnectorAtEnd {
+        /// Which connector.
+        connector: usize,
+        /// A section it is at the end of.
+        section: usize,
+    },
     /// Two rails meet a section at one point (within the resolution).
     RailsMeet {
         /// Which section.
@@ -361,6 +414,14 @@ impl LoftError {
             Self::Refused(LoftRefusal::Rails { .. }) => "loft_rail_count",
             Self::Refused(LoftRefusal::RailCrossing { .. }) => "loft_rail_crossing",
             Self::Refused(LoftRefusal::OffSection { .. }) => "loft_rail_off_section",
+            Self::Refused(LoftRefusal::ConnectorOffSection { .. }) => "loft_connector_off_section",
+            Self::Refused(LoftRefusal::ConnectorsCoincide { .. }) => "loft_connectors_coincide",
+            Self::Refused(LoftRefusal::ConnectorsCross { .. }) => "loft_connectors_cross",
+            Self::Refused(LoftRefusal::ConnectorCrossesRail { .. }) => {
+                "loft_connector_crosses_rail"
+            }
+            Self::Refused(LoftRefusal::RailsCross { .. }) => "loft_rails_cross",
+            Self::Refused(LoftRefusal::ConnectorAtEnd { .. }) => "loft_connector_at_end",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
@@ -464,6 +525,42 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::OffSection { rail, section }) => write!(
                 f,
                 "rail {rail} crosses section {section}'s plane away from the section"
+            ),
+            Self::Refused(LoftRefusal::ConnectorOffSection { connector, section }) => {
+                write!(f, "connector {connector} has no point on section {section}")
+            }
+            Self::Refused(LoftRefusal::ConnectorsCoincide {
+                first,
+                second,
+                section,
+            }) => write!(
+                f,
+                "connectors {first} and {second} meet on section {section} but not on every section"
+            ),
+            Self::Refused(LoftRefusal::ConnectorsCross {
+                first,
+                second,
+                section,
+            }) => write!(
+                f,
+                "connectors {first} and {second} come in another order on section {section} than on the first"
+            ),
+            Self::Refused(LoftRefusal::ConnectorCrossesRail {
+                connector,
+                rail,
+                section,
+            }) => write!(
+                f,
+                "connector {connector} crosses rail {rail} at section {section}"
+            ),
+            Self::Refused(LoftRefusal::RailsCross {
+                first,
+                second,
+                section,
+            }) => write!(f, "rails {first} and {second} cross at section {section}"),
+            Self::Refused(LoftRefusal::ConnectorAtEnd { connector, section }) => write!(
+                f,
+                "connector {connector} is at the end of section {section} but not of every section"
             ),
             Self::Refused(LoftRefusal::RailsMeet { section }) => {
                 write!(f, "two rails meet section {section} at one point")

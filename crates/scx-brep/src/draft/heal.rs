@@ -884,7 +884,7 @@ impl Draft {
     /// stands in for the joined use. Returns the join and the faces whose pcurves the
     /// caller must write (each face of the two edges); on the writer's refusal the caller
     /// puts the draft back.
-    pub(crate) fn join_edges_at_rewriting(
+    fn join_edges_at_rewriting(
         &mut self,
         vertex: VertexId,
     ) -> Result<(EdgeJoin, Vec<FaceId>), Refusal> {
@@ -898,6 +898,29 @@ impl Draft {
         let plan = self.plan_join(vertex, &BTreeSet::new(), &stars, true)?;
         let faces = plan.faces.iter().map(|(f, _)| *f).collect();
         Ok((self.apply_join(plan, &mut stars), faces))
+    }
+
+    /// [`Draft::join_edges_at`] with no edge protected, where two uses' pcurves need not be
+    /// one curve running on: the faces of the two edges then get their exact pcurves anew
+    /// ([`Draft::write_pcurves`]), as after a merge that put a seam of the surface between
+    /// the pieces.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::join_edges_at`]; [`Why::Uses`] also where a face has no exact pcurves. The
+    /// draft is unchanged.
+    pub fn join_edges_at_anew(
+        &mut self,
+        vertex: VertexId,
+        doc: &Document,
+    ) -> Result<EdgeJoin, Refusal> {
+        let backup = self.clone();
+        let (join, faces) = self.join_edges_at_rewriting(vertex)?;
+        if faces.iter().all(|&f| self.write_pcurves(f, doc).is_ok()) {
+            return Ok(join);
+        }
+        *self = backup;
+        Err(Refusal::Left(Why::Uses))
     }
 
     /// Joins every pair of edges that [`Draft::join_edges_at`] would, in the order of the
