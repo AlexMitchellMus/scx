@@ -409,6 +409,14 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `SectionPlanes::reach` keeps the chord-length skin when the skin at the planes' heights has control points farther out sideways, whether or not the first crosses itself.
 - scx: makes both at the planes' heights, where every slice is one square: 635.4167 and 848.1536. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_take_the_heights`. Current pin.
 
+**Lofts whose sections go back down** (row PF964) cross their own ends the same way, and two come out inside out.
+
+- Input: `loft` through circles on parallel planes, at least one plane at or below the one before: the eight such cases of the conformance suite's `invalid-calls`, 17eb9ab401c50c5b, be02ce1d3175b30b, 02d7c7e79581069e, a3310817e2a505b9, 6fefa8cf170fae92, 6ef578551aac7049, d25e408b3a5dad3a and 2247d636ea61bbf3. Also five squares, each (x, y, half side, height) of its centre: (0.0628, −3.5622, 2.3156, 0), (3.3121, −0.5796, 5.6389, 4.1540), (−0.0385, 2.0569, 5.2397, 5.4236), (1.1716, 1.6496, 2.1569, 1.2687), (3.4517, 1.6753, 5.1091, −2.0174), full digits in the test.
+- solidcore: builds all nine, and its own check at `CheckLevel::All` reports no failure on any. Two are inside out: 6ef578551aac7049 has the volume −16.710409351422445 and d25e408b3a5dad3a −82.77350082159795. The squares have 234.6552.
+- Truth: scx's full check proves faces crossing in 17eb9ab401c50c5b, be02ce1d3175b30b, 6ef578551aac7049, d25e408b3a5dad3a and 2247d636ea61bbf3, and folds in 17eb9ab401c50c5b, 6fefa8cf170fae92 and d25e408b3a5dad3a. 02d7c7e79581069e and a3310817e2a505b9 are good solids (their last step goes back inside the wall). The squares' shell is proved inside out by the plane of its lowest cap, which has the whole shell on one side, and its volume is +234.655 to within 0.002 by the quadrature: a shell that does not cross itself cannot be both.
+- Cause: the loft turns no section round. Its walls follow the sections wherever they go, and the volume's sign is not looked at.
+- scx: builds the circles with the same walls, right side out (6ef578551aac7049 encloses +16.710409351422445; the crossings stay, and the full check finds them), and refuses the squares by name (`loft_inside_out`) whichever way round it makes them. Evidence: `crates/scx-make/tests/loft_back.rs`. Current pin.
+
 ### `loft-shape-depends-on-place`
 
 **A loft through a circle and squares has another shape when it is moved.**
