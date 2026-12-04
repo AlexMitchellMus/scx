@@ -398,6 +398,107 @@ impl Path {
         self.pieces.get(i).map(|m| m.start / self.total)
     }
 
+    /// The fractions of the path's arc length at which it meets the plane through `origin`
+    /// square to `normal`, in order along the path (the pin's `Path::plane_crossings`,
+    /// solidcore-sweep `stations.rs`, #24503). In closed form on every piece: a line meets the
+    /// plane where its signed distance from it, linear along the line, is 0; an arc where
+    /// `A cos phi + B sin phi + C` is 0, at `phi = atan2(B, A) +- acos(-C / hypot(A, B))`, with
+    /// `A`, `B` the normal's parts along the arc's radius at its start and a quarter turn on,
+    /// and `C` the signed distance of its centre. A point within the resolution's zone of the
+    /// plane is on it (the rule by which the pieces meet), so a piece's end on the plane is
+    /// counted once where two pieces meet there, a root within the zone of an end is that end,
+    /// and an arc that only touches the plane meets it once.
+    ///
+    /// # Errors
+    ///
+    /// [`FrameError::Normal`] for a normal of no length or not finite;
+    /// [`FrameError::InPlane`] for a piece lying in the plane;
+    /// [`FrameError::HelixCrossing`] for a helix piece.
+    pub fn plane_crossings(
+        &self,
+        origin: Point3,
+        normal: Vec3,
+        res: Resolution,
+    ) -> Result<Vec<f64>, FrameError> {
+        let n = normal.normalized().ok_or(FrameError::Normal)?;
+        let n = n.as_vec();
+        let zone = res.zone().mm();
+        let on = |p: Point3| (p - origin).dot(n).abs() <= zone;
+        let mut out: Vec<f64> = Vec::new();
+        // whether the piece before ended on the plane: the next one starts at that point
+        let mut joint_on = false;
+        for (index, m) in self.pieces.iter().enumerate() {
+            let (p0, _, p1, _) = m
+                .piece
+                .ends()
+                .ok_or(FrameError::Piece(PieceFault::Radius))?;
+            let (on0, on1) = (on(p0), on(p1));
+            let mut local: Vec<f64> = Vec::new();
+            match m.piece {
+                Piece::Line { from, to } => {
+                    if on0 && on1 {
+                        return Err(FrameError::InPlane { index });
+                    }
+                    let (d0, d1) = ((from - origin).dot(n), (to - origin).dot(n));
+                    if !on0 && !on1 && (d0 < 0.0) != (d1 < 0.0) {
+                        local.push(d0 / (d0 - d1));
+                    }
+                }
+                Piece::Arc { .. } => {
+                    let Some(s) = m.piece.screw() else {
+                        return Err(FrameError::Piece(PieceFault::Radius));
+                    };
+                    let axis = s.axis.as_vec();
+                    let (a, b) = (n.dot(s.radial), n.dot(axis.cross(s.radial)));
+                    let c = (s.foot - origin).dot(n);
+                    let reach = fmath::hypot(a, b);
+                    let radius = s.radial.length();
+                    // `a`, `b` carry the radius. The arc's plane is parallel to the plane
+                    // where they vanish: every point is `c` from it.
+                    if reach <= zone {
+                        if on0 {
+                            return Err(FrameError::InPlane { index });
+                        }
+                    } else if c.abs() <= reach {
+                        let middle = fmath::atan2(b, a);
+                        let half = fmath::acos((-c / reach).clamp(-1.0, 1.0));
+                        // only touching (within the zone): the two roots are one, on the
+                        // plane's side of the centre
+                        let bases = if reach - c.abs() <= zone {
+                            let side = if c <= 0.0 { 0.0 } else { core::f64::consts::PI };
+                            vec![middle + side]
+                        } else {
+                            vec![middle - half, middle + half]
+                        };
+                        let near = zone / radius;
+                        for base in bases {
+                            let mut phi = base.rem_euclid(core::f64::consts::TAU);
+                            while phi < s.angle {
+                                let at_start = on0 && phi <= near;
+                                let at_end = on1 && s.angle - phi <= near;
+                                if phi > 0.0 && !at_start && !at_end {
+                                    local.push(phi / s.angle);
+                                }
+                                phi += core::f64::consts::TAU;
+                            }
+                        }
+                    }
+                }
+                Piece::Helix { .. } => return Err(FrameError::HelixCrossing { index }),
+            }
+            local.sort_by(f64::total_cmp);
+            if on0 && !joint_on {
+                out.push(m.start / self.total);
+            }
+            out.extend(local.iter().map(|f| (m.start + f * m.length) / self.total));
+            if on1 {
+                out.push((m.start + m.length) / self.total);
+            }
+            joint_on = on1;
+        }
+        Ok(out)
+    }
+
     /// Each piece with the fraction of the path's length at which it starts and the corner
     /// before it (none for the first): what a sweep builds its walls from.
     pub fn joints(&self) -> impl Iterator<Item = (&Piece, f64, Option<&Corner>)> + '_ {
@@ -580,6 +681,18 @@ pub enum FrameError {
     Fraction(f64),
     /// A corner the path does not have.
     NoCorner(usize),
+    /// A plane's normal of no length, or not finite.
+    Normal,
+    /// Piece `index` lies in the plane it was to cross.
+    InPlane {
+        /// The piece.
+        index: usize,
+    },
+    /// Piece `index` is a helix, whose crossings with a plane have no closed form.
+    HelixCrossing {
+        /// The piece.
+        index: usize,
+    },
 }
 
 impl FrameError {
@@ -593,6 +706,9 @@ impl FrameError {
             Self::DoublesBack { .. } => "doubles_back",
             Self::Fraction(_) => "fraction",
             Self::NoCorner(_) => "no_corner",
+            Self::Normal => "plane_normal",
+            Self::InPlane { .. } => "piece_in_plane",
+            Self::HelixCrossing { .. } => "helix_crossing",
         }
     }
 }
@@ -610,6 +726,12 @@ impl fmt::Display for FrameError {
             }
             Self::Fraction(u) => write!(f, "the fraction {u} is outside [0, 1]"),
             Self::NoCorner(j) => write!(f, "the path has no corner {j}"),
+            Self::Normal => f.write_str("a plane's normal has no length or is not finite"),
+            Self::InPlane { index } => write!(f, "piece {index} lies in the plane"),
+            Self::HelixCrossing { index } => write!(
+                f,
+                "piece {index} is a helix: where it meets a plane is not found"
+            ),
         }
     }
 }
