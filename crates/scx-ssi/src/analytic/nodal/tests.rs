@@ -326,7 +326,7 @@ fn a_part_of_the_tube_cuts_the_eight() {
             let mut far = 0.0_f64;
             for i in 0..=200 {
                 let p = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 200.0);
-                let out = p.x.hypot(p.y) - big;
+                let out = fmath::hypot(p.x, p.y) - big;
                 let turn = fmath::atan2(p.z, out).rem_euclid(TAU);
                 // At the node the angle is read from rounding.
                 if p.distance(points[0]) > 1e-6 {
@@ -372,7 +372,7 @@ impl Section {
         let mut z = 0.0;
         for _ in 0..4 {
             let y = (self.at - z * self.nz) / self.normal().y;
-            let out = x.hypot(y) - (big - small);
+            let out = fmath::hypot(x, y) - (big - small);
             z = side * (out * (2.0 * small - out)).max(0.0).sqrt();
             if out < 0.0 {
                 return None;
@@ -388,8 +388,8 @@ impl Section {
         let ([big, small], n) = (self.radii, self.normal());
         let mut q = p;
         for _ in 0..6 {
-            let rho = q.x.hypot(q.y);
-            let tube = (rho - big).hypot(q.z);
+            let rho = fmath::hypot(q.x, q.y);
+            let tube = fmath::hypot(rho - big, q.z);
             let g = Vec3::new(
                 q.x / rho * (rho - big) / tube,
                 q.y / rho * (rho - big) / tube,

@@ -50,23 +50,24 @@ fn world(o: [f64; 3]) -> Frame {
 }
 
 /// The torus and the block whose wall stands `off` past the touch, carried by `map`.
-fn pair(off: f64, map: Option<&Affine>, doc: &Document) -> [Brep; 2] {
+fn pair(off: f64, map: Option<&Affine>) -> [Brep; 2] {
+    let doc = Document::default();
     let mm = Length::from_mm;
-    let ring = made::torus(&world([0.0; 3]), mm(BIG), mm(SMALL), doc)
+    let ring = made::torus(&world([0.0; 3]), mm(BIG), mm(SMALL), &doc)
         .unwrap()
         .body;
     let block = made::block(
         &world([-20.0, BIG - SMALL + off, -10.0]),
         [mm(40.0), mm(20.0), mm(20.0)],
-        doc,
+        &doc,
     )
     .unwrap()
     .body;
     [ring, block].map(|b| match map {
         Some(m) => {
             let mut d = b.edit();
-            d.transform(m, doc).unwrap();
-            d.finish(doc).map(|(b, _)| b).unwrap()
+            d.transform(m, &doc).unwrap();
+            d.finish(&doc).map(|(b, _)| b).unwrap()
         }
         None => b,
     })
@@ -107,7 +108,7 @@ const PIN: [f64; 3] = [919.0905615426244, 2239.1828468059703, 18239.18284680597]
 /// off the touch, by no less than the node's opening, and nothing where it is on it.
 fn all(off: f64, map: Option<&Affine>) {
     let doc = Document::default();
-    let [ring, block] = pair(off, map, &doc);
+    let [ring, block] = pair(off, map);
     let (cap, whole) = (past(4000), 2.0 * PI * PI * BIG * SMALL * SMALL);
     assert!((cap - past(2000)).abs() <= 1e-9);
     let slab = 40.0 * 20.0 * 20.0;
@@ -139,7 +140,7 @@ fn all(off: f64, map: Option<&Affine>) {
         let v = volume(&body);
         let stated: Vec<f64> = body
             .edges()
-            .filter_map(|e| e.accuracy())
+            .filter_map(scx_brep::Edge::accuracy)
             .map(|r| match r.basis {
                 Basis::Certified(c) => {
                     assert_eq!(
