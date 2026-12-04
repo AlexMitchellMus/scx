@@ -83,7 +83,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::Closed;
+use scx_surface::{Closed, Cylinder};
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip};
@@ -494,11 +494,29 @@ fn touches(axes: &Axes, [big, small]: [f64; 2], (n, p0): (Vec3, Point3)) -> bool
     at.mul(&at).sub(&rhs).sign() == 0
 }
 
-/// The cylinder of radius `big` (`a`'s) against the smaller one of radius `r` (`b`'s),
-/// when their axes are exactly square and `big - r > 0` apart: the lobes' form and the
-/// node.
-fn square_cylinders(a: &Revolution, big: f64, b: &Revolution, r: f64) -> Option<(Trig, V)> {
-    let (oa, za, ob, zb) = (a.axes.o, a.axes.z, b.axes.o, b.axes.z);
+/// Whether two cylinders are the tangent tee (module docs) on their input doubles: their
+/// axes exactly square and exactly `R - r > 0` apart, `R` the larger radius. The class
+/// [`intersect`](super::intersect) answers with the nodal quartic, so a caller can decide
+/// on it before asking: the pair is that closed form's, certified to a sixteenth of the
+/// tolerance, or [`Closed::General`] where its rounding cannot be bounded so; never
+/// another closed form or the general path's trace. Either order; the senses do not
+/// matter.
+#[must_use]
+pub fn tangent_tee(a: &Cylinder, b: &Cylinder) -> bool {
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let axis = |c: &Cylinder| (c.frame().origin(), *c.frame().z());
+    if ra > rb {
+        tee([axis(a), axis(b)], ra, rb).is_some()
+    } else {
+        tee([axis(b), axis(a)], rb, ra).is_some()
+    }
+}
+
+/// Whether the axes `[(o_a, z_a), (o_b, z_b)]` of a cylinder of radius `big` and one of
+/// radius `r` are exactly square and `big - r > 0` apart, on the input doubles: `(o_b -
+/// o_a) . (z_a x z_b)` (its sign says on which side of `a`'s axis `b`'s lies), `None`
+/// off the class.
+fn tee([(oa, za), (ob, zb)]: [(Point3, Vec3); 2], big: f64, r: f64) -> Option<Expansion> {
     let ae = [za.x, za.y, za.z].map(Expansion::of);
     let be = [zb.x, zb.y, zb.z].map(Expansion::of);
     if dot_e(&ae, &be).sign() != 0 {
@@ -524,9 +542,14 @@ fn square_cylinders(a: &Revolution, big: f64, b: &Revolution, r: f64) -> Option<
     let triple = dot_e(&w, &axb);
     let lhs = triple.mul(&triple);
     let rhs = gap.mul(&gap).mul(&dot_e(&ae, &ae)).mul(&dot_e(&be, &be));
-    if lhs.sub(&rhs).sign() != 0 {
-        return None;
-    }
+    (lhs.sub(&rhs).sign() == 0).then_some(triple)
+}
+
+/// The cylinder of radius `big` (`a`'s) against the smaller one of radius `r` (`b`'s),
+/// when they are the tangent tee ([`tee`]): the lobes' form and the node.
+fn square_cylinders(a: &Revolution, big: f64, b: &Revolution, r: f64) -> Option<(Trig, V)> {
+    let (oa, za, ob, zb) = (a.axes.o, a.axes.z, b.axes.o, b.axes.z);
+    let triple = tee([(oa, za), (ob, zb)], big, r)?;
     let one = Ivl::from(1.0);
     let unit = |v: V| scale(v, one / dot(v, v).sqrt());
     let (ah, bh) = (unit(ivv(za)), unit(ivv(zb)));
