@@ -496,9 +496,8 @@ fn either_side_of_an_upright_side() {
                     let out =
                         blended(&b, &[e], d, rounded).unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     assert_solid(&out, want, &what);
-                    // leaning in, a cap of its own on the wall's plane (row PF934)
-                    let faces = if s < 0.0 { [14, 31, 19] } else { [13, 30, 19] };
-                    assert_eq!(counts(&out), faces, "{what}");
+                    // leaning in, the cap on the wall's plane is part of the wall (row PF934)
+                    assert_eq!(counts(&out), [13, 30, 19], "{what}");
                 }
             }
         }

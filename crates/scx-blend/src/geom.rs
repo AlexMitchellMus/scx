@@ -397,6 +397,10 @@ pub enum FaceEnd {
         vertex: VertexId,
         /// The section at the vertex.
         rib: Rib,
+        /// The end face whose plane the cap was put on, which it is merged into (row
+        /// `PF934`): the end face of a cap on its plane (row `PF922`), or the cliff's end face
+        /// of a free cap (row `PF923`). `None` for a cap whose plane no face gave.
+        wall: Option<FaceId>,
     },
     /// The round rolls on across a smooth seam of a support onto an earlier round (row
     /// `BL47b`): the section at the crossing, made at the chain's join `vertex`, shared by
@@ -998,7 +1002,9 @@ enum EndAt {
     /// face `f`; its cap is [`Ready`]'s.
     Crest(VertexId, FaceId, usize),
     Corner(VertexId),
-    Capped(VertexId, f64),
+    /// The cap at the vertex, at the spine's parameter, and the cliff's end face whose plane
+    /// it is on (row `PF923`).
+    Capped(VertexId, f64, Option<FaceId>),
     /// A free cap on the plane of an end face (row `PF922`).
     OnPlane(VertexId, FaceId),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
@@ -1281,8 +1287,10 @@ fn ready(
     // each rail's station, in support order, and the end face of a cap on that face's plane
     // (row PF922)
     let mut on_plane: [Option<(FaceId, [f64; 2])>; 2] = [None, None];
-    let at = capped.iter_mut().zip(&mut on_plane);
-    for ((slot, plane), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
+    // the cliff's end face a free cap is put on (row PF923)
+    let mut cliff: [Option<FaceId>; 2] = [None, None];
+    let at = capped.iter_mut().zip(&mut on_plane).zip(&mut cliff);
+    for (((slot, plane), wall), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
         *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => true,
             // a run-out end no end face cuts, capped at the vertex (row PT6)
@@ -1298,7 +1306,7 @@ fn ready(
                 match cap {
                     // the cap on a cliff's end face comes before the cut (row PF923)
                     Some(cap) if cap.on.is_none() && chained(v, end) => {
-                        crate::corner::caps_on_cliff_face(
+                        *wall = crate::corner::cliff_face(
                             body,
                             plan,
                             &cap,
@@ -1309,7 +1317,8 @@ fn ready(
                         .map_err(|cause| match cause {
                             crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
                             _ => GeomError::Stopped,
-                        })?
+                        })?;
+                        wall.is_some()
                     }
                     cap => cap.is_some(),
                 }
@@ -1501,6 +1510,7 @@ fn ready(
             return Ok(EndAt::Capped(
                 v,
                 if end == 0 { ta.min(tb) } else { ta.max(tb) },
+                cliff.get(end).copied().flatten(),
             ));
         }
         if let Some(Some(f)) = run_out.get(end) {
@@ -2366,13 +2376,15 @@ impl Ctx<'_> {
                     self.round_crest(&surface, &rails, end, vertex, f, k, pre, budget)?
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
-                EndAt::Capped(vertex, t) => FaceEnd::Capped {
+                EndAt::Capped(vertex, t, wall) => FaceEnd::Capped {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
+                    wall,
                 },
                 EndAt::OnPlane(vertex, f) => FaceEnd::Capped {
                     vertex,
                     rib: self.plane_cut(&surface, round_box(&rails), &rails, end, f, budget)?,
+                    wall: Some(f),
                 },
             });
         }
@@ -2479,7 +2491,7 @@ impl Ctx<'_> {
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Cut(vertex, _)
                 | EndAt::Cuts(vertex, ..)
-                | EndAt::Capped(vertex, _)
+                | EndAt::Capped(vertex, ..)
                 | EndAt::OnPlane(vertex, _)
                 | EndAt::Spoke(vertex, ..)
                 | EndAt::Crest(vertex, ..) => {
@@ -3881,9 +3893,10 @@ impl Ctx<'_> {
                     }
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
-                EndAt::Capped(vertex, t) => FaceEnd::Capped {
+                EndAt::Capped(vertex, t, wall) => FaceEnd::Capped {
                     vertex,
                     rib: section(t, budget)?,
+                    wall,
                 },
                 EndAt::OnPlane(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
@@ -3891,6 +3904,7 @@ impl Ctx<'_> {
                     FaceEnd::Capped {
                         vertex,
                         rib: self.plane_cut(&net, Some(re), &rails, end, f, budget)?,
+                        wall: Some(f),
                     }
                 }
             });

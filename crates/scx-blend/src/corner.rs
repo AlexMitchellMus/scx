@@ -1951,9 +1951,10 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
     })
 }
 
-/// Whether the round of `e` ends at `v` on the plane of `cap`, its free cap there, though the
-/// cut of both end faces would close it too (row `PF923`): `cap` lies on the end face the pin
-/// puts its own cap on.
+/// The end face whose plane `cap`, the free cap of the round of `e` at `v`, lies on, where
+/// the round ends there though the cut of both end faces would close it too (row `PF923`):
+/// the end face the pin puts its own cap on, which the cap is merged into (row `PF934`).
+/// `None` where the round does not end so.
 ///
 /// The pin (`make_nx1_corner_topology`, `finish_nx1_end`) asks of each support's edge at the
 /// vertex whether it bends as the round's edge does, a smooth one counting as if it did
@@ -1964,21 +1965,21 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
 /// vertex's edges; here that end is the cut of both faces, or the plane of the squarer one
 /// where neither side edge leaves the vertex in the other's end face
 /// ([`crate::free_cap::end_plane`], row `PF922`).
-pub(crate) fn caps_on_cliff_face(
+pub(crate) fn cliff_face(
     body: &Brep,
     plan: &Plan,
     cap: &Cap,
     size: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, TraceError> {
+) -> Result<Option<FaceId>, TraceError> {
     let (v, e) = (cap.vertex, cap.edge);
     let (Some(corner), Some(bend)) = (plan.corner(v), bend_of(plan, e)) else {
-        return Ok(false);
+        return Ok(None);
     };
     let supports = cap.spokes.map(|s| s.face);
     let Some((_, ends)) = two_end_faces(body, corner.others(), supports) else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut along = [false; 2];
     for (slot, s) in along.iter_mut().zip(&cap.spokes) {
@@ -1987,18 +1988,18 @@ pub(crate) fn caps_on_cliff_face(
                 Ok(c) => c == crate::plan::Character::Sharp(bend),
                 Err(PlanError::Exhausted(x)) => return Err(x.into()),
                 Err(PlanError::Stopped) => return Err(TraceError::Stopped),
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(None),
             };
     }
     let Surface::Plane(p) = &cap.plane else {
-        return Ok(false);
+        return Ok(None);
     };
     let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
     let [f, g] = ends;
     Ok(match along {
-        [true, false] => flush_with(body, g, n),
-        [false, true] => flush_with(body, f, n),
-        _ => false,
+        [true, false] => Some(g).filter(|&g| flush_with(body, g, n)),
+        [false, true] => Some(f).filter(|&f| flush_with(body, f, n)),
+        _ => None,
     })
 }
 
