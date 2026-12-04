@@ -175,6 +175,76 @@ fn crossings_odd(span: Vec<H>, p: Point2) -> Option<bool> {
     Some(odd)
 }
 
+/// Pieces one span of a curve may be halved into before [`extent_along`] gives up on its reach
+/// (the pin's `MAX_EXTENT_PIECES`).
+const EXTENT_PIECES: usize = 4096;
+
+/// How far the closed loop `segs` reaches along the unit `d` and against it: the least and the
+/// greatest `d · p` over its points (the pin's `Region2::extent_along`). Lines and arcs exactly;
+/// any other curve to within `eps`, by halving its spans until their control points' projections
+/// bound the extreme that tightly. `None` for an `eps` that is not finite and above 0, an empty
+/// loop, or a span that will not tighten within [`EXTENT_PIECES`].
+pub(crate) fn extent_along(segs: &[Seg], d: Vec2, eps: f64) -> Option<(f64, f64)> {
+    if !(eps.is_finite() && eps > 0.0) || segs.is_empty() {
+        return None;
+    }
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in segs {
+        hi = hi.max(seg_max_along(s, d, eps)?);
+        lo = lo.min(-seg_max_along(s, -d, eps)?);
+    }
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// The greatest `d · p` over the points of `s`: a line's ends; an arc's ends, or its circle's
+/// point along `d` where the arc passes it; any other curve's spans by [`span_max_along`].
+fn seg_max_along(s: &Seg, d: Vec2, eps: f64) -> Option<f64> {
+    let along = |p: Point2| d.x * p.x + d.y * p.y;
+    match *s {
+        Seg::Line { start, end } => Some(along(start).max(along(end))),
+        Seg::Arc { centre, .. } => Some(if arc_miss(s, d) == 0.0 {
+            along(centre) + arc_radius(s)[0]
+        } else {
+            along(s.start()).max(along(s.end()))
+        }),
+        _ => spans(s).into_iter().try_fold(f64::NEG_INFINITY, |best, c| {
+            Some(best.max(span_max_along(c, d, eps)?))
+        }),
+    }
+}
+
+/// The greatest `d · p` over a rational span, within `eps`: the span lies in its control points'
+/// hull, so their greatest projection bounds it above and its ends' bound it below; halved until
+/// the two meet.
+fn span_max_along(span: Vec<H>, d: Vec2, eps: f64) -> Option<f64> {
+    let along = |q: &H| point_of(*q).map(|p| d.x * p.x + d.y * p.y);
+    let ends = |c: &[H]| Some(along(c.first()?)?.max(along(c.last()?)?));
+    if span.len() < 2 || !span.iter().all(|q| q.iter().all(|x| x.is_finite())) {
+        return None;
+    }
+    let mut best = ends(&span)?;
+    let mut todo = vec![span];
+    let mut pieces = 0_usize;
+    while let Some(c) = todo.pop() {
+        pieces += 1;
+        if pieces > EXTENT_PIECES {
+            return None;
+        }
+        best = best.max(ends(&c)?);
+        let hull = c
+            .iter()
+            .map(along)
+            .try_fold(f64::NEG_INFINITY, |m, a| Some(m.max(a?)))?;
+        if hull <= best + eps {
+            continue;
+        }
+        let (l, r) = split(&c, |a, b| toward(a, b, 0.5));
+        todo.push(l);
+        todo.push(r);
+    }
+    best.is_finite().then_some(best)
+}
+
 /// The parameter of the arc `s` at its point `at`: from the angle of `at` round its centre. A
 /// point a little before its start or past its end is taken onto the nearer end.
 fn arc_param(s: &Seg, at: Point2) -> f64 {

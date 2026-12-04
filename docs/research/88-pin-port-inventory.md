@@ -22301,6 +22301,44 @@ The prism short-run rows of slice 8 are amended: `short_runs` and `short_seg` ar
 not not-needed (ruled 12-04 by the coordinator).
 
 None removed. Cost: none on built routes (new functions). Sampled: none. Solidcore bugs: none.
+
+## local-make port slice 11 as built
+
+The tongue reads (the pin's `feature-sheet-metal` `flat/meet.rs`, ledger rows
+`develop::meet::*`, PF856) are in `scx_sheetmetal::meet`. They tell whether a flange laid out
+in a hole lies clear in it:
+
+- `zone_middle`: the mean of a zone's edges' ends.
+- `zones_cross`: two bends' lines cross, both of some length, the sine between them above the
+  pin's `PARALLEL` (1e-6).
+- `overlap_across`: how far a piece hanging from a bend runs past where its common part with
+  another begins, and how far that part reaches, across the bend on the piece's side. Read off
+  the outer loops' own curves to the pin's `REACH` (1e-9), not their control points.
+- `shared_edge_ways`: how long the straight edges two pieces share run along the bend and
+  across it, to the pin's `ON_LINE` (1e-7) and `SQUARE` (0.1).
+
+Deviations from the pin:
+
+- The pin returns `Option<(f64, f64)>`. Here the results are `Overrun { past, overlap }` and
+  `SharedEdges { along, across }`, and a zone of no length or a reach not measured is a typed
+  `MeetRefusal` (`ZoneLength`, `Reach`).
+- The reach along a way is the crate's own `cross::extent_along`, a port of the pin's
+  `Region2::extent_along` for `Seg` loops: lines and arcs exactly, any other curve's rational
+  spans halved until the control points' projections meet the ends' within the asked
+  closeness, at most the pin's 4096 pieces (`EXTENT_PIECES`). The pin's kernel row
+  `prism::profile::Region2::extent_along` (planar) is not changed by this slice.
+
+Mapping (all whole, `develop::meet::` prefix): `zone_middle`, `way`, `zones_cross`,
+`overlap_across`, `shared_edge_ways` -> the same names in `scx_sheetmetal::meet` (`way`
+private).
+
+Tests added, in scx-sheetmetal `tests/meet.rs`, from the pin's `flat/tests.rs` cases:
+`a_zones_middle_and_whether_two_bends_lines_cross`,
+`a_piece_running_into_another_across_its_bend_reads_its_overrun_and_their_overlap`,
+`a_curved_pieces_overrun_across_its_bend_is_read_off_the_curve_not_its_control_points`,
+`the_edges_two_pieces_share_are_read_along_and_across_the_bend`.
+
+None removed. Cost: none on built routes (new functions). Sampled: none. Solidcore bugs: none.
 ## blend-removal port slice 2 as built (2026-12-04): NURBS rounds identified
 
 Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spline face as a fillet by its iso curves: the rails are the boundary isos across one direction, each carrying a tangent outer-loop edge; the ribs are the isos at the domain ends and interior knots, each a degenerate point, a line, an arc (circular or near-circular) or a G1-G3 Hermite interpolant; the radius is constant when every rib agrees. When both directions read as a round, the smaller radius wins, else the direction the face is larger along. scx `identify` read only analytic rounds (cylinder, cone, torus, sphere) and refused NURBS faces as `NotAFillet::Kind`.
