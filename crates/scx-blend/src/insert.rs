@@ -75,8 +75,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
-    LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
+    Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
+    FinishCause, LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
+    between_samples, undecided,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -94,7 +95,7 @@ use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
-    curve_curve_gap, pcurve_of, spline_pcurve,
+    curve_curve_gap, is_projection, pcurve_of, spline_pcurve,
 };
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
@@ -4334,6 +4335,7 @@ impl Insert<'_> {
                 }
             }
         }
+        self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
         }
@@ -5796,6 +5798,63 @@ impl Insert<'_> {
                 }
             })
             .ok_or(bad)
+    }
+
+    /// Checks between the samples each new spline edge the body calls exact on its face
+    /// ([`between_samples`]): one proved past the zone is refused, and one not decided owes
+    /// [`Owed::CurveOnSurface`] on that use. Only [`pcurve_of`]'s forms are looked at: a traced
+    /// or a fitted pcurve came with its own proof, not recorded inside the tolerance, or with
+    /// its own tag.
+    fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
+        let zone = self.res.zone();
+        let mut owed = Vec::new();
+        for &edge in new {
+            // an edge an earlier step removed has nothing to check
+            let Some(e) = self.draft.edge(edge) else {
+                continue;
+            };
+            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+                continue;
+            };
+            if e.accuracy().is_some() || !matches!(curve, Curve::Nurbs(_)) {
+                continue;
+            }
+            for u in e.uses().flatten() {
+                let (None, UseGeom::Pcurve { curve: pc, .. }) = (u.bound(), u.geom()) else {
+                    continue;
+                };
+                let face = u.face();
+                let own = match (face.surface(), pc) {
+                    (Surface::Plane(p), _) => is_projection(curve, pc, p),
+                    (_, pc) => !matches!(pc, Curve2::Nurbs(_)),
+                };
+                if !own {
+                    continue;
+                }
+                match between_samples(face.surface(), pc, curve, *interval, zone, zone) {
+                    // only splines come here
+                    Between::Exact | Between::Within(_) | Between::NotHere => {}
+                    Between::Off(_) => {
+                        let face = face.id();
+                        return Err(InsertError::Unbounded { edge, face });
+                    }
+                    Between::Undecided => owed.push((face.id(), edge)),
+                }
+            }
+        }
+        for (face, edge) in owed {
+            let bound = undecided(zone);
+            self.draft
+                .edit_face(face, |rec| {
+                    for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if u.edge == edge {
+                            u.bound.clone_from(&bound);
+                        }
+                    }
+                })
+                .ok_or(InsertError::Loop { face })?;
+        }
+        Ok(())
     }
 
     /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its

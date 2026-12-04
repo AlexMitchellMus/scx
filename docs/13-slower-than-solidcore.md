@@ -840,3 +840,19 @@ reached. Follow-up: PF986.
   17th is refused, then the step spends 0.98 s finding no answer for it.
 - Ideas left: find why the 15th pair's critical-point survey costs 12.8 s; and make the step give up at once on a
   pair where no side of one patch runs along the other, before its search of the rest.
+
+Found on 2026-12-04 while building Owed 99. Each spline edge on a NURBS or procedural face is now checked between its
+samples (research 88, "Owed 99 as built"). In the Booleans corpus most of the new work is on given trim curves on
+NURBS faces, which nothing bounded before. The corpus total went from 3254.1G to 3361.9G (1.033) and no row moved.
+Each Booleans case was run before and after, one core, the process cost taken off; solidcore's is the call alone.
+
+| Case | solidcore | scx before | scx after | Ratio after | Follow-up |
+|---|---|---|---|---|---|
+| `crashes/2992-join-disk-and-36-twisted-loft-blades#111` | 144.3G | 412.6G | 421.5G | 2.92 | PF988 |
+| `sweeps/2005-closed-sweep-twisted-cut-inside-a-torus#6` | 11.8G | 5.0G | 13.1G | 1.11 | PF988 |
+| `sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6` | 12.3G | 0.66G | 1.23G | 0.10 | none needed |
+
+- Where the time goes: in 2005, 16 given NURBS pcurves on NURBS faces are searched with `pcurve_edge_gap`. The
+  extra work is spread out: the 15 largest increases make up half of the 108G, on lofts, sweeps and modelled threads.
+  2992 was already 2.86 times solidcore before this change.
+- Tried: nothing. A search can't be skipped up front: these are real spline edges with no other bound.

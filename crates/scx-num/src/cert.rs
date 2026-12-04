@@ -526,11 +526,17 @@ pub enum Owed {
     /// it took 7.0 s where the samples take 0.2 s, and its net stood 3.7e-5 from the moved round
     /// where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as built").
     MovedRound,
+    /// Whether a spline edge keeps within its reach of a plane, cylinder, cone, sphere or torus
+    /// between the nine samples its pcurve meets it at to rounding (research 91, row 1; the
+    /// pin's `check_uv_trim_curve_at` looks at the two ends only). Given only where the control
+    /// points on a plane and the gap search on the rest end with neither answer: a curve proved
+    /// past the reach is refused. Owed: that gap enclosed within the reach.
+    CurveOnSurface,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -575,6 +581,7 @@ impl Owed {
         Self::RailMeetings,
         Self::RailEnd,
         Self::MovedRound,
+        Self::CurveOnSurface,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -625,6 +632,7 @@ impl Owed {
             Self::RailMeetings => "RailMeetings",
             Self::RailEnd => "RailEnd",
             Self::MovedRound => "MovedRound",
+            Self::CurveOnSurface => "CurveOnSurface",
         }
     }
 
@@ -716,6 +724,7 @@ impl Owed {
             }
             Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
             Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
+            Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
         }
     }
 }

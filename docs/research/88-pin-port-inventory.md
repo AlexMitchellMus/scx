@@ -16538,6 +16538,46 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 
 Sampled: none. Solidcore bugs: none new.
 
+## Owed 99 as built (2026-12-04): a spline edge between the samples of its pcurve
+
+**What was open** (research 91, row 1). `pcurve_of` calls a pcurve exact when it meets the edge's curve at 9 points. For a line or a conic that is enough. A spline can leave a plane, cylinder, cone, sphere or torus between them, and its use was recorded as exact. Solidcore samples too: `check_uv_trim_curve_at` looks at the two ends only.
+
+**What is there now.** `scx_brep::between_samples` bounds the gap over the whole edge:
+
+| Surface | Bound |
+|---|---|
+| a plane, the pcurve the curve's own projection | the furthest control point of the spans in range from the plane (`scx_surface::spline_off_plane`) |
+| any other, or where that leaves it open | `pcurve_edge_gap` to a thousandth of the zone; where that ends on a point further off, again to the reach |
+
+| Answer | The pcurve writer | The blends (`owe_between`) |
+|---|---|---|
+| within a thousandth of the zone | no record | no record |
+| proved within the reach | the distance, certified | no record, as for their other bounds inside the tolerance (`PF818`) |
+| proved past the reach | refused, `PastReach` | refused, `Unbounded` |
+| neither | `CurveOnSurface`, sampled | `CurveOnSurface`, sampled |
+
+The writer's reach is the edge's, the blends' is the zone. An edge that already has an accuracy record is left as it is. The blends look only at `pcurve_of`'s forms: a traced rail, a traced end rib or a fitted pcurve came with its own proof, or with its own tag. The first version looked at those too, and tagged five built corpus rows whose proof had been made and then not recorded. Other crates that write their uses themselves are not changed (`PF818`).
+
+**Found.** No corpus row moved, and none has the tag: fillets, blend_replay, Booleans, cadir, defeature, offset, sketch and STEP, against main a74784b04. The tag is met in a test alone, a rosette of 400 waves whose pcurve is one rounding off its projection.
+
+**Tests** (`scx-brep/tests/pcurve.rs`): `a_spline_off_its_surface_between_samples_is_recorded_or_refused`, `a_fitted_spline_near_its_surface_is_proved_there`, `a_spline_no_proof_decides_between_the_samples_is_sampled`.
+
+**Costs**, instructions in user space, one thread on one core, main a74784b04 against the branch on it. The whole case or corpus, its reading and checks included:
+
+| | Main | Now |
+|---|---|---|
+| `10876-fillet-…` | 4857.65M | 4858.02M |
+| `1207-fillet-concave-…` | 5414.51M | 5416.32M |
+| `22821-round-…` | 1573.74M | 1573.76M |
+| `4141-fillet-…` | 595.14M | 594.84M |
+| `485-fillet-d-prism-top-outline-arc-and-flat` | 314.19M | 392.18M |
+| step_replay | 556,532M | 556,532M |
+| cadir_replay | 7051.06M | 7051.13M |
+| offset_replay | 21,036.60M | 21,037.91M |
+
+The D-shaped prism pays for the second search: its two mitres are cubic fits 1.2e-6 off both rounds. The call alone, with its check and volume: 0.308G before, 0.386G now, 1.81G at the pin.
+
+**NURBS and procedural faces (second pass).** The first version answered `Exact` for a spline on a NURBS or procedural face without a check. The writer's own iso line there is certified to the approximation tolerance by `nurbs_iso`, but recorded as exact; an iso on a procedural face's net is certified against the net only; and a given trim curve kept on a NURBS face (the pin's glue keeps them) was checked at the 9 samples alone. `pcurve_edge_gap` reads both kinds of surface, so they are searched as an analytic face is. A line or a conic is not looked at here: its form is bounded where it is made (the sinusoidal rule above, `conic_iso`'s certificate on a NURBS face), and the answer is `Between::NotHere`, which proves nothing, not `Exact`. Test: `a_spline_on_a_nurbs_face_is_searched_between_the_samples` (exact, within 3e-6, off, and a circle not looked at). No row of the eight corpora moves. Cost, the same way, before and after: 485 390.69M and 390.69M; step_replay 556,107M and 556,108M; cadir_replay 6863.37M and 6863.39M; offset_replay 20,344.56M and 20,344.59M; Booleans 3,268,534M and 3,376,519M (3.3% more, the lofts' and sweeps' spline edges on NURBS faces, now searched).
 ## PF962 as built (12-04)
 
 Builder PF962, branch `pf962`. A cove's chamfer and a slope's that share the cove, and whose side rails reach the step's sharp edge apart, now end at the step. They were refused `Corner { Turn }` (row `BL22b`). The pin's end there is the `FilletXSideFace` one: one face cut by the other's side face.
