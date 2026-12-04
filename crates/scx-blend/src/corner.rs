@@ -1926,8 +1926,8 @@ pub(crate) struct Cap {
     /// edge.
     pub(crate) on: Option<FaceId>,
     /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
-    /// `PF934`): set only by [`crate::free_cap::two_caps`], on the later of two rounds that
-    /// end apart (row `PF993`). `None` for every other cap.
+    /// `PF934`): set only by [`crate::free_cap::two_caps`], on each of two rounds that end
+    /// apart whose cap has a flush wall (rows `PF993`, `PF1018`). `None` for every other cap.
     pub(crate) wall: Option<FaceId>,
     /// Its sides: support 0's, turned where support 0's front is the solid's.
     pub(crate) sides: [ShellId; 2],

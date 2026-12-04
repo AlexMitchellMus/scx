@@ -76,8 +76,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
-    FinishCause, LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
-    between_samples, undecided,
+    FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
+    VertexRecord, between_samples, undecided,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -3128,11 +3128,13 @@ fn once_routed(
         &mut made,
         &mut filled,
     )?;
+    let continued = core::mem::take(&mut ins.continued);
+    join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
     // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
     // its vertex, as the pin's does
-    for v in core::mem::take(&mut ins.continued) {
+    for v in continued {
         let _kept = draft.join_curves_at(v, cx.doc);
     }
     cx.stop.check()?;
@@ -5306,6 +5308,56 @@ impl Insert<'_> {
             .ok_or(InsertError::Rib { vertex: cap.vertex })
     }
 
+    /// The curve, interval and ends of the spoke from `p` (at `at`) to the vertex `v` shared by
+    /// two caps that are both built into their walls (row `PF1018`), on the line of the edge
+    /// the two walls meet along at `v` and running on from it, so that the spoke and that edge
+    /// are one line with the vertex between ([`join_walled_pairs`]). `None` where the caps at
+    /// `v` are not two with two walls, the walls share no line edge at `v`, or `at` is off its
+    /// line by more than the approximation tolerance: the spoke is then its own line.
+    fn walls_run_on(
+        &self,
+        v: VertexId,
+        p: VertexId,
+        at: Point3,
+    ) -> Option<(Curve, Extent1d, [VertexId; 2])> {
+        let mut here = self.caps.iter().filter(|c| c.vertex == v);
+        let (Some(a), Some(b), None) = (here.next(), here.next(), here.next()) else {
+            return None;
+        };
+        let (Some(wa), Some(wb)) = (a.wall, b.wall) else {
+            return None;
+        };
+        let mut walls = [wa, wb];
+        walls.sort_unstable();
+        let edge = self.draft.edges().find(|e| {
+            e.ends().contains(&v) && {
+                let mut f: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                f.sort_unstable();
+                f == walls
+            }
+        })?;
+        let ends = edge.ends();
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval,
+        } = &edge.geometry().shape
+        else {
+            return None;
+        };
+        let d = l.direction();
+        let t = (at - l.origin()).dot(d) / d.dot(d);
+        if !((l.point(t) - at).length() <= self.res.approx().mm()) {
+            return None;
+        }
+        // the spoke runs into v where the edge runs out of it, and out of v where it runs in
+        let (over, ends) = match ends {
+            [x, y] if x == v && y != v => (Extent1d::new(t, interval.min())?, [p, v]),
+            [x, y] if y == v && x != v => (Extent1d::new(interval.max(), t)?, [v, p]),
+            _ => return None,
+        };
+        Some((Curve::Line(*l), over, ends))
+    }
+
     /// Adds `cap`'s face on its rib `rib` (over `over`) and its two spokes (row `BL10`): each
     /// spoke ([`Self::spoke`]) from its rail's end to the vertex, put in the gap its support
     /// leaves, or where the support's next edge runs through the rail's end, that edge cut
@@ -5438,18 +5490,20 @@ impl Insert<'_> {
                 continue;
             }
             let two = s.kind == SpokeKind::Split && twin(s.next);
-            if two && let Some(&(.., id, p)) = shared.iter().find(|m| (m.0, m.1) == (v, s.next)) {
-                let at = self
-                    .verts
-                    .iter()
-                    .find(|n| n.id == p)
-                    .map(|n| n.point)
-                    .ok_or_else(|| bad.clone())?;
-                let line = Curve::Line(Line::through(at, cap.point).map_err(|_| bad.clone())?);
-                let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
-                let on_cap = pcurve_of(&line, plane, unit, self.res)
+            if two && let Some(&(.., id, _)) = shared.iter().find(|m| (m.0, m.1) == (v, s.next)) {
+                // the edge the other cap made, on its own curve
+                let geom = self
+                    .draft
+                    .edge(id)
+                    .ok_or_else(|| bad.clone())?
+                    .geometry()
+                    .clone();
+                let EdgeShape::Curve { curve, interval } = &geom.shape else {
+                    return Err(bad);
+                };
+                let on_cap = pcurve_of(curve, plane, *interval, self.res)
                     .map_err(|_| InsertError::Loop { face: s.face })?;
-                pieces.push((id, [p, v], on_cap, unit));
+                pieces.push((id, geom.ends, on_cap, *interval));
                 continue;
             }
             let p = self.vertex_at(v, s.foot, Some(s.face))?;
@@ -5472,12 +5526,27 @@ impl Insert<'_> {
                 Ok(id)
             };
             if two {
-                let id = make(self)?;
+                // both caps in their walls (row PF1018): the spoke runs on the line of the
+                // walls' edge below the vertex, so that the two join ([`join_walled_pairs`])
+                let (id, ends, curve, over) = match self.walls_run_on(v, p, at) {
+                    Some((curve, over, ends)) => {
+                        let id = self.draft.add_edge(EdgeGeom::new(
+                            EdgeShape::Curve {
+                                curve: curve.clone(),
+                                interval: over,
+                            },
+                            ends,
+                        ))?;
+                        self.draft.derive(id, Origin::Vertex(v))?;
+                        (id, ends, curve, over)
+                    }
+                    None => (make(self)?, [p, v], line.clone(), unit),
+                };
                 self.reend(s.next, v, v, budget)?;
                 shared.push((v, s.next, id, p));
-                let on_cap = pcurve_of(&line, plane, unit, self.res)
+                let on_cap = pcurve_of(&curve, plane, over, self.res)
                     .map_err(|_| InsertError::Loop { face: s.face })?;
-                pieces.push((id, [p, v], on_cap, unit));
+                pieces.push((id, ends, on_cap, over));
                 edges.push(id);
                 continue;
             }
@@ -8823,6 +8892,39 @@ fn crossing(
         prev = here;
     }
     Ok(best)
+}
+
+/// Where both caps at a vertex are built into their walls (row `PF1018`), the edge the two
+/// caps share ([`Insert::add_cap`]'s `shared` spoke) lies between the two walls, and so does
+/// the edge the walls met along below the vertex: where the two are one line, the vertex
+/// goes and they are one edge, as the pin's are (its triangular opening: 14 faces, 36
+/// edges, 23 vertices). Where they are not one curve, the vertex is a corner and stays.
+///
+/// # Errors
+///
+/// [`InsertError::Rib`] at the vertex where the join is a candidate and refused.
+fn join_walled_pairs(
+    draft: &mut Draft,
+    caps: &[Cap],
+    doc: scx_brep::Document,
+) -> Result<(), InsertError> {
+    let mut at: Vec<VertexId> = caps.iter().map(|c| c.vertex).collect();
+    at.sort_unstable();
+    at.dedup();
+    for v in at {
+        let mut here = caps.iter().filter(|c| c.vertex == v);
+        let (Some(a), Some(b), None) = (here.next(), here.next(), here.next()) else {
+            continue;
+        };
+        if a.wall.is_none() || b.wall.is_none() {
+            continue;
+        }
+        match draft.join_edges_at_anew(v, &doc) {
+            Ok(_) | Err(Refusal::NotACandidate) => {}
+            Err(_) => return Err(InsertError::Rib { vertex: v }),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
