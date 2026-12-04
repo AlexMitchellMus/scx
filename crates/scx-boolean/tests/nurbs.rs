@@ -317,25 +317,24 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         .unwrap()
         .body;
         let half = run(&pipe, &half, BooleanOp::Intersect, doc).unwrap();
-        let planes = [turn + 0.7, turn + 2.0].map(|t: f64| {
-            Surface::Plane(scx_surface::Plane::new(frame(
-                [0.0; 3],
-                [t.cos(), t.sin(), 0.0],
-                Z,
-            )))
-        });
-        let walls: Vec<FaceId> = pipe
-            .faces()
-            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
-            .map(|f| f.id())
-            .collect();
+        // One plane after the other: they cross on the axis, inside the caps.
         let mut scratch = Scratch::new();
         let (stop, settings) = (Stop::new(), Settings::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let tools = planes.each_ref().map(scx_boolean::Tool::Surface);
-        let ring = scx_boolean::split_faces(&pipe, &walls, &tools, &mut cx)
-            .unwrap()
-            .body;
+        let mut ring = pipe.clone();
+        for t in [turn + 0.7, turn + 2.0] {
+            let plane = scx_surface::Plane::new(frame([0.0; 3], [t.cos(), t.sin(), 0.0], Z));
+            let plane = Surface::Plane(plane);
+            let walls: Vec<FaceId> = ring
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .map(|f| f.id())
+                .collect();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let tool = [scx_boolean::Tool::Surface(&plane)];
+            ring = scx_boolean::split_faces(&ring, &walls, &tool, &mut cx)
+                .unwrap()
+                .body;
+        }
         let on_net = |b: &Brep| {
             b.faces()
                 .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
