@@ -21,7 +21,7 @@
 
 use scx_brep::{Brep, EdgeId};
 use scx_curve::{Curve, Ellipse};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -106,6 +106,75 @@ pub(super) fn end_ball(
     blend
         .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
         .map(|s| Some((s.centre(), s.bound())))
+        .map_err(|cause| TraceError::Station {
+            edge: run.edge(),
+            cause,
+        })
+}
+
+/// Where `run`'s rail leaves its face across the smooth seam onto the face of `next`, the
+/// link it joins at its edge's end `i` (`j` that end of `next`'s edge), within `reach` of
+/// `next`'s rail at that join (row `PF1006`): the crossing's certified spine parameter
+/// ([`crate::leave::leave`]) and the ball there. The roll-on piece past the seam (row
+/// `BL47b`) would run from the crossing to `next`'s rail at the join, no farther apart than
+/// the insert tells vertices apart by, so no piece can be built: the links meet at the
+/// crossing's section instead, as the pin's Join puts them. `None` where one rail does not
+/// end at the join and the other cross there, the rails' faces are not one shared and one
+/// across the seam, `next` does not reach its join in both rails, the rail's crossing is not
+/// read or is not that seam's, or it is farther than `reach`.
+pub(super) fn crossing_ball(
+    body: &Brep,
+    run: &Run,
+    i: usize,
+    next: &Run,
+    j: usize,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Point3)>, TraceError> {
+    let joined = |e: Option<&TraceEnd>| matches!(e, Some(TraceEnd::Join { .. }));
+    let ends = run.ends().map(|e| e.get(i).copied());
+    let (k, bracket) = match ends {
+        [Some(TraceEnd::Boundary { bracket }), b] if joined(b.as_ref()) => (0, bracket),
+        [a, Some(TraceEnd::Boundary { bracket })] if joined(a.as_ref()) => (1, bracket),
+        _ => return Ok(None),
+    };
+    if !next.ends().iter().all(|e| joined(e.get(j))) {
+        return Ok(None);
+    }
+    let (faces, theirs) = (run.faces(), next.faces());
+    let (Some(&off), Some(&kept)) = (faces.get(k), faces.get(1 - k)) else {
+        return Ok(None);
+    };
+    if theirs.contains(&off) || !theirs.contains(&kept) {
+        return Ok(None);
+    }
+    let Some(across) = (0..2).find(|&m| theirs.get(m).is_some_and(|f| !faces.contains(f))) else {
+        return Ok(None);
+    };
+    let (Some(n), Some(&onto)) = (next.blend().supports().get(across), theirs.get(across)) else {
+        return Ok(None);
+    };
+    let (_, ts) = curve_of(body, next.edge())?;
+    let Some(&at) = ts.get(j) else {
+        return Ok(None);
+    };
+    let theirs_at = n.surface().point(n.rail().point(at));
+    let l = match crate::leave::leave(body, run, k, i, bracket, true, budget, stop) {
+        Ok(l) => l,
+        // no crossing read there: the leaves read it as their own ([`crate::leave::leaves_read`])
+        Err(TraceError::NoCrossing { .. } | TraceError::Grazing { .. }) => return Ok(None),
+        Err(cause) => return Err(cause),
+    };
+    if !l.smooth() || l.onto() != onto || !(l.point().distance(theirs_at) <= reach) {
+        return Ok(None);
+    }
+    let [a, b] = l.t();
+    let t = 0.5 * (a + b);
+    let blend = run.blend();
+    blend
+        .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
+        .map(|st| Some((t, st.centre())))
         .map_err(|cause| TraceError::Station {
             edge: run.edge(),
             cause,

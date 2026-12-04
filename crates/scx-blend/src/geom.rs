@@ -3680,7 +3680,12 @@ impl Ctx<'_> {
     ) -> Result<Vec<CutPiece>, GeomError> {
         let e = self.edge();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
-        match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], self.res) {
+        // the closed forms read at the approximation tolerance the pieces are certified to: a
+        // plane within the zone of square to a cylinder's axis cuts it in an ellipse, not the
+        // circle the zone would read, which lies off the plane by more (row `PF1006`); half a
+        // resolution is always one, so `self.res` is never taken
+        let fine = Resolution::new(self.res.approx()).unwrap_or(self.res);
+        match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], fine) {
             // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut: a
             // rib records no distance from the section.
             Closed::Solved(Intersection::Pieces { curves, .. })

@@ -17840,3 +17840,55 @@ Equal rounds are unchanged: their axes meet, and their ellipse is kept. An asked
 Block (10, 5) now refuses after the section is built, at the trim, rather than in the setback solve: +6%, a third of the pin's refusal.
 
 **Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
+
+## PF1006 as built (12-04): a crossing too near the join meets at its section
+
+**What failed.** In `tests/roll_on.rs`, `leaning(lean)` chamfered along `front(&body, &[0, 1, 2])` was refused at three leans the pin builds (10/22/14, check clean):
+- 3e-4 and 1e-4: the insert refused with `Loop { face: 0 }`;
+- 3e-5: the round itself failed, `Pcurve NotOnSurface`, a miss of 9e-6 at t = pi/2.
+
+**Truth.** A lean `l` takes `l / 60` less off than at no lean, plus a term in `l` squared, so the formula is `square - l / 60`. The pin's volumes, with the front edges picked by position on the copy read back from the record, are 2.3e-9 off it at 3e-4, 2.6e-10 off at 1e-4 and 7.5e-6 off at 3e-5. PF979's pin figures for this body (14.0946751083 and so on) came from edges picked by native index, which differ between the two copies. They are not pin values and not a pin bug.
+
+**Cause 1: 3e-5, the round.** The front plane leans 3e-6 rad off square to the round's axis, within the zone. So `scx-ssi`'s analytic plane-cylinder cut gives a circle, which sits r sin(lean) = 9e-6 off the plane. `geom.rs` `Ctx::cut_pieces` certifies its pieces to the approximation tolerance (5e-6), and the circle fails that. The pin's cut is the exact ellipse.
+- **As built:** `cut_pieces` asks for the cut at a resolution whose zone is the approximation tolerance. The near-square cut is then the ellipse.
+
+**Cause 2: 3e-4 and 1e-4, the chamfer.** The top's rail crosses the round's smooth seam `l / 10` before the join. That makes the roll-on piece past the seam (BL47b, PF528) 3e-5 and 1e-5 long. Both are shorter than the insert's vertex reach (4 tol + bound, 4.9e-5 here), so both ends of the piece became one vertex and `splice_piece` refused with `Loop`. The pin does not build a piece. Its Join (OnExtendEdge) meets the two links at the crossing, at every lean.
+
+**As built (cause 2).**
+- `insert.rs` names the reach `vertex_reach(tol, bound)`, and the trace reads it too.
+- `trace.rs` `trace_links` adds a pass after PF979's turned-joint pass, at each smooth joint with no still ball and no turn. `centre::crossing_ball` looks for this shape: one link's rail ends at the join (Join), the other crosses (Boundary) onto the next link's face, and the next link reaches the join on both rails.
+- It reads that crossing certified (`leave::leave`, now `pub(crate)`, with seams). If the crossing is that seam's and lies within the reach of the next link's rail at the join, the link runs to the crossing, and the next link runs to the section that holds its ball there (`closed::still::section`). That is one section both reach, as in the pin's Join.
+- The route is decided at planning, from the geometry, not after a failed splice. A crossing farther than the reach keeps its roll-on piece (1e-3 builds as before, 11/25/16, 2.6e-8 off the formula; the pin is 10/22/14 there).
+
+**Results.** All built and checked Solid at 10/22/14:
+
+| lean | scx off the formula | pin off the formula |
+|---|---|---|
+| 3e-4 | -2.2e-9 | -2.3e-9 |
+| 1e-4 | -1.0e-10 | -2.6e-10 |
+| 3e-5 | +3.5e-6 (no crossing read: it is 3e-6 from the join) | +7.5e-6 |
+| -3e-4 | -2.2e-9 | |
+| -1e-4 | -1.0e-10 | |
+| -3e-5 | +1.3e-10 | |
+
+The three outward leans were refused on main too (`Loop`). ±1e-5 are unchanged: no crossing is read there, and the volume is 1.7e-5 off, under the bound of `a_turn_under_the_pins_tolerance_runs_on_as_one_chain`.
+
+**Cost.** The chamfer op alone, in instructions:u, best of 3 on one core:
+
+| lean | main | branch | pin |
+|---|---|---|---|
+| 3e-4 | 2.157G, refused | 2.588G | 2.796G (0.93x) |
+| 1e-4 | 2.159G, refused | 2.590G | 2.795G (0.93x) |
+| 3e-5 | the round refused | 2.184G | 0.396G (5.5x) |
+| -3e-4, -1e-4, -3e-5 | 2.14G, refused | 2.59G | |
+| 1e-3 | 2.2719G | 2.2783G (+0.3%, the crossing read) | |
+| 0 | 58.96M | 58.96M | |
+
+Most of the work at every lean is the net's certified products (`blend::net::ser`, `patch::Jet2`), which main runs too. At 3e-5 the pin does far less (its volume is 7.5e-6 off the formula); why is not yet read. Cutting that work is left for a perf row: it is the leaning route as a whole, not this change.
+
+**Tests.**
+- New: `a_crossing_too_near_the_join_for_a_piece_meets_at_its_section`, covering the six leans against the formula with the pin's counts.
+- None removed.
+- The pin's fix has no test of its own to port: the Join route is the pin's from the start.
+
+**Sampled.** None. **Solidcore bugs.** None.

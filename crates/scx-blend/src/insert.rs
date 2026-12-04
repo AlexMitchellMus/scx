@@ -1957,6 +1957,13 @@ fn others_then_trimmed(
     }))
 }
 
+/// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
+/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. The
+/// trace reads it too (row `PF1006`): a roll-on piece narrower than it cannot be built.
+pub(crate) fn vertex_reach(tol: f64, bound: f64) -> f64 {
+    4.0 * tol + bound
+}
+
 /// Row `BL63c`: the chain traced past its face ([`crate::plan::plan_past`]) and cut at the
 /// creases on sampled sections ([`crate::crease_trim`]); `None` where the plan or the trim
 /// does not take it.
@@ -2945,7 +2952,7 @@ fn once_routed(
             }
         }
     }
-    let reach = 4.0 * tol + bound;
+    let reach = vertex_reach(tol, bound);
     let mut extra = Vec::new();
     let mut points = Vec::new();
     for (v, route) in routes {
