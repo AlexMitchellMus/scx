@@ -83,6 +83,7 @@ mod corner;
 mod crease;
 mod crease_trim;
 mod crossing_ends;
+mod end_fits;
 mod error;
 mod fill;
 mod flat;

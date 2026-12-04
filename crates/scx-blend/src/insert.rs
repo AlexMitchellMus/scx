@@ -2462,25 +2462,131 @@ fn once(
             && crate::turn::plane_turn(body, plan, c))
         .then_some(*v)
     });
-    let made =
-        once_mixed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
-            match (two, plane) {
-                (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
-                    vertex,
-                    cause: Box::new(e),
-                },
-                (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => {
-                    InsertError::ViaSetback {
-                        vertex,
-                        event: CornerEvent::Turn(TurnKind::Mitre),
-                        why: SetbackWhy::NotPlanar,
-                    }
-                }
-                _ => e,
+    let made = once_mixed(
+        body,
+        plan,
+        asks,
+        routes,
+        rolled,
+        Ends::Judged,
+        opts,
+        budget,
+        cx,
+    )
+    .and_then(|pass| match pass {
+        Pass::Made(made) => Ok(*made),
+        // a section off its end face (row PF819): cut at the creases too
+        Pass::Overflows(o) => {
+            let hollow = meets_hollow(body, plan, asks, &o, budget, cx)?;
+            if hollow && let Some(e) = no_room(body, plan, asks, routes, opts, budget, cx)? {
+                return Err(e);
             }
-        })?;
+            match crate::crease::crease(body, plan, asks, o, budget, cx) {
+                Err(e @ (InsertError::Unrolled { .. } | InsertError::Crease { .. })) if !hollow => {
+                    Err(no_room(body, plan, asks, routes, opts, budget, cx)?.unwrap_or(e))
+                }
+                made => made,
+            }
+        }
+    })
+    .map_err(|e| match (two, plane) {
+        (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
+            vertex,
+            cause: Box::new(e),
+        },
+        (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::Turn(TurnKind::Mitre),
+            why: SetbackWhy::NotPlanar,
+        },
+        _ => e,
+    })?;
     crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
+}
+
+/// Whether the end section of `overflow` meets a convex edge of its end face: a hollow lies
+/// behind it, which the blend would open.
+fn meets_hollow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: &Overflow,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Overflow::End {
+        chain,
+        met: Some(edge),
+        ..
+    } = *overflow
+    else {
+        return Ok(false);
+    };
+    let Some(ask) = plan.chains().get(chain).and_then(|c| asks.get(c.ask())) else {
+        return Ok(false);
+    };
+    match crate::plan::convex(body, edge, ask.size.scale().mm(), budget, cx.stop) {
+        Ok(convex) => Ok(convex),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The room check's refusal ([`crate::room::breaks`]) of the blend trimmed on its end faces whether
+/// or not its sections lie on them, where it has one: a size that opens a pocket is refused
+/// as such, with the size that fits, and not for what the crease trim does not take.
+fn no_room(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let made = match once_routed(
+        body,
+        plan,
+        asks,
+        routes,
+        None,
+        Ends::AsTrimmed,
+        opts,
+        budget,
+        cx,
+    ) {
+        Ok(Pass::Made(made)) => made,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Ok(Pass::Overflows(_)) | Err(_) => return Ok(None),
+    };
+    match crate::room::breaks(&made.0, &made.1, &made.2, &made.3, budget, cx.stop) {
+        Ok(()) => Ok(None),
+        Err(e @ InsertError::BreaksThrough(_)) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a routed pass asks that its end sections lie on their end faces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Asked ([`crate::end_fits`]).
+    Judged,
+    /// Not asked: each end face is trimmed on its section.
+    AsTrimmed,
+}
+
+/// What a pass made.
+type Made = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
+
+/// How a routed pass ends.
+enum Pass {
+    /// Every face inserted.
+    Made(Box<Made>),
+    /// Nothing written: the section of this end does not lie on its end face
+    /// ([`crate::end_fits`]).
+    Overflows(Overflow),
 }
 
 /// [`once_routed`], where a Mixed corner (row `BL65`) that cannot finish answers the
@@ -2493,15 +2599,17 @@ fn once_mixed(
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     rolled: Option<OverflowPlan>,
+    ends: Ends,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+) -> Result<Pass, InsertError> {
     let crossed = routes.iter().find_map(|(v, r)| match r {
         CornerRoute::RailsCross { edges } => Some((*v, *edges)),
         _ => None,
     });
-    once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match crossed {
+    once_routed(body, plan, asks, routes, rolled, ends, opts, budget, cx).map_err(|e| match crossed
+    {
         Some((vertex, edges)) if e.kind() == ErrorKind::Unsupported => InsertError::RailsCross {
             vertex,
             edges,
@@ -2548,10 +2656,11 @@ fn once_routed(
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     rolled: Option<OverflowPlan>,
+    ends: Ends,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+) -> Result<Pass, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     // each setback corner's fill (row BL14d), or its refusal, before any face is read
     let mut fills = Vec::new();
@@ -2608,7 +2717,7 @@ fn once_routed(
             plan,
             routes,
             &fills,
-            &crowded_ends(body, plan, routes),
+            &crowded_ends(body, plan, routes, &got),
             chain,
             &got,
         )?;
@@ -2766,7 +2875,12 @@ fn once_routed(
             _ => {}
         }
     }
-    let crowded = crowded_ends(body, plan, routes);
+    if ends == Ends::Judged
+        && let Some(o) = crate::end_fits::overflow(body, plan, &all, reach, res, budget, cx.stop)?
+    {
+        return Ok(Pass::Overflows(o));
+    }
+    let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
     let mut draft = body.edit();
     let mut made = Vec::new();
@@ -2811,7 +2925,7 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
-    Ok((out, changes, made, filled))
+    Ok(Pass::Made(Box::new((out, changes, made, filled))))
 }
 
 /// A setback corner's fill and the face ends the corner solve put on its sections, in the
@@ -2943,9 +3057,10 @@ fn apart_fit(
     (fits > body.resolution().approx().mm()).then_some((edge, fits))
 }
 
-/// A crowded run-out end (row `PT15g`, [`crate::runout::end_shape`]): its vertex, the end
-/// face `F`, the support `S_o` whose rail runs out past the vertex, and the face `G` across
-/// from `F` there.
+/// An end cut by one face alone at a vertex of three other edges (row `PT15g`,
+/// [`crate::runout::end_shape`]; row `PF820`, where the rail does not run out but ends before
+/// the face it leaves onto): its vertex, the end face `F`, the support `S_o` whose rail ends
+/// on `F`'s surface past the vertex, and the face `G` across from `F` there.
 #[derive(Debug, Clone, Copy)]
 struct Crowded {
     vertex: VertexId,
@@ -2954,8 +3069,14 @@ struct Crowded {
     across: FaceId,
 }
 
-/// Each run-out end at a crowded vertex of four edges ([`Crowded`]).
-fn crowded_ends(body: &Brep, plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Vec<Crowded> {
+/// Each end at a crowded vertex of four edges ([`Crowded`]) that one face cuts alone; `faces`
+/// are the blend faces made.
+fn crowded_ends<'a>(
+    body: &Brep,
+    plan: &Plan,
+    routes: &[(VertexId, CornerRoute)],
+    faces: impl IntoIterator<Item = &'a BlendFace>,
+) -> Vec<Crowded> {
     let mut out = Vec::new();
     for (c, (v, route)) in plan.corners().iter().zip(routes) {
         let (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) = (route, c.blended())
@@ -2971,7 +3092,57 @@ fn crowded_ends(body: &Brep, plan: &Plan, routes: &[(VertexId, CornerRoute)]) ->
             });
         }
     }
+    for f in faces {
+        for end in f.ends() {
+            if let FaceEnd::Cut { vertex, face, .. } = end
+                && !out.iter().any(|c| c.vertex == *vertex)
+            {
+                out.extend(short_end(body, plan, f, *vertex, *face));
+            }
+        }
+    }
     out
+}
+
+/// The end of `blend` at `vertex` cut by `end_face` alone though its rails leave onto two
+/// end faces (row `PF820`): the rail that leaves onto the other was cut back to `end_face`'s
+/// surface.
+fn short_end(
+    body: &Brep,
+    plan: &Plan,
+    blend: &BlendFace,
+    vertex: VertexId,
+    end_face: FaceId,
+) -> Option<Crowded> {
+    let c = plan.corner(vertex)?;
+    if c.kind() != CornerKind::End(EndKind::OnEndFace) {
+        return None;
+    }
+    let supports = blend.rails().each_ref().map(FaceRail::face);
+    let (_, fg) = corner::two_end_faces(body, c.others(), supports)?;
+    let end = usize::from(body.edge(blend.edge())?.end().id() == vertex);
+    let (_, leaves) = crate::runout::run_of(plan, blend.edge())?;
+    let own = |j: usize, f: FaceId| {
+        leaves
+            .iter()
+            .any(|l| l.rail() == j && l.end() == end && l.onto() == f)
+    };
+    let [f0, f1] = fg;
+    if !(own(0, f0) && own(1, f1)) {
+        return None;
+    }
+    let [s0, s1] = supports;
+    let (ran_out, across) = match end_face {
+        f if f == f1 => (s0, f0),
+        f if f == f0 => (s1, f1),
+        _ => return None,
+    };
+    Some(Crowded {
+        vertex,
+        end_face,
+        ran_out,
+        across,
+    })
 }
 
 /// The run-out ends ([`crate::runout::crossing`]) whose crossing is not proved the rail's only
@@ -5786,9 +5957,10 @@ impl Insert<'_> {
         self.continuation((v, at), to, [support, across], Origin::Vertex(v), budget)
     }
 
-    /// The marched edge from the kept vertex `v` (at `at`) to the rail's vertex `id` (at
-    /// `to`) where `support` and `across`'s surface meet ([`Insert::extend_past`],
-    /// [`Insert::extend_crowded`]), Sampled with the rib's owed proof.
+    /// The edge from the kept vertex `v` (at `at`) to the rail's vertex `id` (at `to`) where
+    /// `support` and `across`'s surface meet ([`Insert::extend_past`],
+    /// [`Insert::extend_crowded`]): the line of two planes, else marched, Sampled with the
+    /// rib's owed proof.
     fn continuation(
         &mut self,
         (v, at): (VertexId, Point3),
@@ -5801,6 +5973,33 @@ impl Insert<'_> {
         let (Some(ss), Some(fs)) = (surface(support), surface(across)) else {
             return Ok(None);
         };
+        // two planes meet along the line itself (row `PF820`)
+        if let (Surface::Plane(_), Surface::Plane(_)) = (&ss, &fs)
+            && let (Ok(line), Some(over)) = (Line::through(at, to), Extent1d::new(0.0, 1.0))
+        {
+            let curve = Curve::Line(line);
+            if let (Ok(on_support), Ok(on_across)) = (
+                pcurve_of(&curve, &ss, over, self.res),
+                pcurve_of(&curve, &fs, over, self.res),
+            ) {
+                let edge = self.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve,
+                        interval: over,
+                    },
+                    [v, id],
+                ))?;
+                self.draft.derive(edge, origin)?;
+                return Ok(Some(Extension {
+                    edge,
+                    vertex: v,
+                    over,
+                    support: (support, on_support),
+                    across: (across, on_across),
+                    both: false,
+                }));
+            }
+        }
         let bounded = |s: &Surface| match s {
             Surface::Nurbs(n) => Some(n.domain()),
             _ => None,

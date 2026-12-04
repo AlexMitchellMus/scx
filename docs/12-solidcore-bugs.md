@@ -28,6 +28,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
+- [`boss-on-chamfered-corner-dropped`](#boss-on-chamfered-corner-dropped): chamfering a corner that a boss stands on removes the boss without a word.
+- [`pocket-corner-on-chamfer-line-non-manifold`](#pocket-corner-on-chamfer-line-non-manifold): a chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
 
@@ -241,6 +243,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the exact solid.
 - Evidence: research 80, "BL59 as built".
 - Seen: earlier pin.
+
+### `boss-on-chamfered-corner-dropped`
+
+**Chamfering a corner that a boss stands on removes the boss without a word.**
+
+- Input: a block 20 × 20 × 10 with a boss 1 × 1 × 5 on its top, from (0.5, 0.5) to (1.5, 1.5). The upright edge at (0, 0) is chamfered by 5.
+- Truth: the chamfer takes the prism under the line x + y = 5, volume 125, and nothing above the top. The boss, volume 5, then stands on nothing: the answer is two solids of 3880 in all, or a refusal.
+- solidcore: the chamfered block alone (7 faces, 15 edges, 10 vertices), with no boss and no error.
+- scx: refuses (`RollWhy::Loose`).
+- Evidence: `crates/scx-blend/tests/end_section.rs`, `a_boss_only_on_the_corner_is_refused`; research 88, "PF819 as built".
+- Seen: current pin.
+
+### `pocket-corner-on-chamfer-line-non-manifold`
+
+**A chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.**
+
+- Input: a block 20 × 20 × 10 with a pocket 4 × 4 in its top, 5 deep, from (2.5, 2.5). The upright edge at (0, 0) is chamfered by 5.
+- Truth: the chamfer's plane x + y = 5 holds the pocket's upright edge at (2.5, 2.5), z from 5 to 10. The material beside that edge has no thickness there, so four faces meet along it and no manifold solid exists.
+- solidcore: a body of 12 faces, 28 edges and 18 vertices, with the pocket's edge lying loose in the chamfer's face, and no error. A pocket that crosses the line is refused as too large.
+- scx: refuses (the trim's Boolean cannot place the pocket's upright edge; a pocket of another depth is refused as `RollWhy::Blocked`).
+- Evidence: `crates/scx-blend/tests/end_section.rs`, `a_chamfer_that_opens_a_pocket_is_refused`; research 88, "PF819 as built".
+- Seen: current pin.
 
 ### `body-minus-itself-is-invalid-empty`
 

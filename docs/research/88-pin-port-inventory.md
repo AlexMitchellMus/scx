@@ -13026,6 +13026,127 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 - PF891: 4143, refused after 27G. (Built 12-04, "PF892 as built".)
 - PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
 
+## PF819 as built (12-03)
+
+Builder PF819, branch `pf819c` (with PF820), on main c6ce83e51; its figures are on the mains they name. `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` was built wrong: the chamfer's line on the ledge (z = 30) runs from (0,47) to (3,50), across the lip's inner corner (1,49). Trimming the ledge on that line left its outer loop crossing its inner loop.
+
+**Cause.** An end face was trimmed on the blend's end section without asking whether the section lies on the face. The pin asks (`end_sections_fit_their_faces`, WR-631) and hands the end to its cliff overflow.
+
+**Built.** `scx-blend` `end_fits.rs`. The rib a blend ends on is the end face's crossing with the blend's surface, so an edge of the end face meets the rib only where it meets that surface. `intersect_curve` answers that, certified: no sampling and no tolerance raised.
+
+- **Contact.** An edge that crosses the rib, touches it, has a vertex on it or runs along it. Contacts within the rib's reach of its ends are the end's own. A support's edge is not asked: a rail that leaves its support is found already.
+- **No contact, but cut off.** A loop that lies whole in the corner the rib cuts off (planar end face, convex chain). Nothing met the rib, so the trim kept the loop outside its face.
+- **Then.** The end is an `Overflow::End` and the crease trim (`crease.rs`) takes the blend's region from the body. The lip stays whole and overhangs the cut, as on the pin.
+- **Hollow.** Where the edge met is convex, the blend would open what lies behind it. The plain trim's room check is asked first, so today's `blend_breaks_through` and the size that fits are kept.
+- **Pieces.** The crease trim refuses a result with more separate solids than the body had: `RollWhy::Loose { edge }`. This holds for every crease trim.
+- **Opened.** For `Overflow::End`, a made face that shares an edge with a face not its own or at its ends is refused, `RollWhy::Blocked`.
+
+**The corpus case.** V = 22473, the hand-worked solid and the pin's. It has 18 faces where the pin has 22 (edges 51, vertices 32). The input's inner walls are parted at the ledge into coplanar pairs; the crease trim is a boolean, which joins the four pairs, and the pin leaves them parted. The solid is the same. `end_section.rs` builds the same solid with its walls already joined and asserts 18 faces, 43 edges and 28 vertices; the corpus result's own edges and vertices were not counted. The loose triangle (2,49) (1,48) (1,49) is the lip's foot over the cut, a face of its own. The loop probe of PF776 finds no crossing.
+
+**Tests.** `tests/end_section.rs`, nine tests. Each built body is checked Solid, its volume is a closed form and no plane face's edges cross. The lip is run in the world's frame and a turned one, on all four corners.
+
+| Body | chamfer | Branch |
+|---|---|---|
+| the lip | below 2, short of the lip's corner | +1 face, +3 edges, +2 vertices, as on main |
+| | 2, the line touches the corner | +1, +4, +2 |
+| | above 2 | +2, +7, +4 |
+| | 4.5, through the wall | `BreaksThrough`, as on main |
+| | a round under the lip | built |
+| a box boss on the line, or touching it from outside | 5 | built, the boss whole |
+| a boss that stands only on the corner | 5 | `Loose`; main left it loose without a word |
+| a boss left on one vertex or one edge | 5 | `Loose` |
+| a pocket on the line, a side along it, a step down | 5 | `BreaksThrough`, as on main |
+| a pocket whose corner touches the line | 5 | `Blocked`; a box pocket half as deep as the edge is long is refused first as `Crease`, the Boolean's `Defect(Classify)` (PF902) |
+| a pocket wholly in the corner | 5 | built, the pocket gone |
+| an arch with one foot on the corner | 5 | built |
+| a concave edge over a pocket | | `Concave` |
+
+The pin's `wr631_a307480_end_section_off_its_end_face` is ported as the lip and boss tests.
+
+**Not the pin's bodies.** Two of the pin's own answers were not copied: `bug:boss-on-chamfered-corner-dropped` and `bug:pocket-corner-on-chamfer-line-non-manifold`. Both are typed refusals here.
+
+**Cost** (instructions, one core, main 20330d005 against the branch, 980 cases, no status changed).
+
+| Corpus | Main | Branch | Ratio |
+|---|---|---|---|
+| fillets | 2053.20G | 2053.24G | 1.00002 |
+| blend_replay | 933.28G | 933.43G | 1.00016 |
+| booleans | 6769.32G | 6769.36G | 1.00001 |
+
+The blend call alone (one core, best of 3, main 365ed9321): the lip is 61.95M on main (the wrong solid) and 46.82M on the pin. With this row it was 73.37M, 1.57 times the pin: the crease trim's Boolean takes 11.7M and the corner's region 0.7M, less 1.4M of the trim it replaces. With the bracket change below it is 55.02M, 1.18 times the pin.
+
+**Refused cases.** `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits` and the refused `a_round_too_small...` first read 1.021 and 1.014 times main. Repeats agree to a few dozen instructions, so it was the new check and not noise: the search for a size that fits blends 19 times over, and each trial judged every end section. The check now asks first whether any edge of the end face is near the rib (for an arc, near its whole circle's box) and builds the rest only then. They are 1.008 (31.417M to 31.664M) and 1.001 (18.149M to 18.161M). `a_round_past_an_inside_round_is_refused_as_breaking_through#r30` is 1.033 (9.741M to 10.063M): an edge is near its rib and the crossings are asked for. Built calls of 1.5M to 5M in which an edge is near rise by up to 0.28M, at most 1.09 times (`#r25`, 3.191M to 3.474M); none of them is over 1.5 times the pin.
+
+**The bracket of a rail's exit** (`trace.rs`, a commit of its own). Where a rail leaves its face was found by halving, some 21 stations an exit at about 257k instructions each, where asking the face for a point's side costs about 745. `skip_halves` takes the halves by the side of the interpolated rail at each middle, solves only the two ends of the span they come to, and proves them: not proved off the face, and proved off it. An end on the other side than foretold is kept and the halves are taken again; after four failures every half is solved as before.
+
+- **The answer is halving's.** The middles are halving's own and the stations are solved from the same knots, so the bracket is the same to the last digit. A first version that solved beside the chord's exit found other brackets, as good; `bulge48` of `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail` then went from built to refused at 18 times the cost. It was dropped.
+- **More than one exit in a bracket.** Halving finds one of them, not always the first, as on main, and never the way back in. `skip_halves` finds the same one unless the rail passes a crossing nearer to a middle than the interpolation's error and then crosses again in the half taken by mistake. The bracket is then at another true exit, proved in the same way. `leaves` looks only about the bracket, so on main and here nothing in the trace finds an exit the bracket passed over.
+- **Tests** (`trace.rs`): a rail, straight and round, over a slot 0.3, 0.05 and 0.002 wide and then off the face's end, 72 bodies, each bracket equal to plain halving's and at most 10 stations. A side that crosses the rail at slopes of 5e-6 to 5e-10, equal to halving's. A side 1e-6 and 1e-9 inside the rail the whole way: the span's start. A side on the rail: never proved off, and the search ends at the span's end within 65 stations.
+
+| Calls (main 365ed9321) | Main | PF819 and PF820 | With the bracket |
+|---|---|---|---|
+| fillets, 340 | 849.577G | 849.606G | 843.815G |
+| blend_replay, 369 | 317.620G | 317.679G | 310.851G |
+
+No status, count row, volume or accuracy moved. 151 fillets calls are cheaper by more than 0.5%, the best 0.65 times in blend_replay (`17346-convex-box-top-round-r5-over-r2-corners`, 286.8M to 186.4M). The worst call against the two rows alone is 1.011 times (+19k of 1.6M); the largest rise is 1.8M of 62G. Calls over 1.5 times the pin fall from 60 to 52 and none is newly over.
+
+**Open.** PF822: the end section of a blend whose surface is a net (a law, a curvature section) is not judged, nor is a crossing not settled in 2048 units. Those ends are trimmed as before.
+
+**With PF677** (main c6ce83e51). Its check of loops left outside a face refuses the lip's wrong body of main. The body built here passes it: each face beside the chamfer has one loop, the ledge too. So do `#17` and its neighbour. `no_room` trims the end faces as if their sections lay on them, only to ask whether the blend breaks through. A loop left outside is expected there, so it asks `room::breaks`, the crossing half of the check. With the whole check, a boss on the corner, an opened pocket and a short rail with a boss were refused as `Consumed` before the crease trim was tried or its reason given.
+
+**With PF853** (main 9b66c6187). `once_routed` asks `end_fits::overflow` first, so a pass handed to the crease trim does not pay for `open_run_outs`. An end the crease trim cuts uses no rail's end: the Boolean finds it. A rail PF820 cuts back ends at its first crossing with the end face's surface, and `intersect_curve` encloses every crossing over the rail's whole run, so it owes no `RailEnd`; an end whose crossings are not settled is not cut back. The shorter rail still goes through `Insert::crossings` and `touch::meetings`, which tag what they do not prove. The line `continuation` makes of two planes is checked on both by `pcurve_of` and owes nothing itself; the run-out rail it leads to still records what it owes at its own end vertex.
+
+**Checks.** With PF820, on main 9b66c6187: one `branch-run`; `solidcore-bugs`; the pin-ledger check. No count row moved against main 1a6b1c8b4; the lip's row goes back to built, true, from PF677's refusal. No new Owed tag.
+
+## PF820 as built (12-03)
+
+Builder PF820, branch `pf819c` (after PF819), on main c6ce83e51; its figures are on the mains they name. `report-chamfer-slanted-side-into-upright-corner#17` was built wrong: the chamfer's new face was a bow-tie.
+
+**Cause.** The chamfer's rails leave onto two end faces, the upright's end `F` (x = 10) and its front `G`. The edge they share passes beside the blend and never meets it between the rails. `PT11g`'s grown search then took the crossing on the blend's continuation, past a rail that `F` had already cut. The cut to that point and back crossed the rail.
+
+**Built** (`scx-blend` `geom.rs`, `insert.rs`), for the exact chamfers and rounds.
+
+- **The rail ends on `F`** (`Ctx::short`). Where `F`'s surface cuts the rail at `C` before the rail's own end, and the cut from the other rail's end to `C` does not meet `G`'s surface, the blend ends on `F` alone and the rail at `C`. The crossings are certified (`intersect_curve`). The rail must cross `F`'s surface at `C` the same way as the other rail does at its end, both at a sine of `STEEP` (1e-3) or more. Without this, four rounds of `the_upright_round_runs_on_until_it_leaves_the_material` (r 0.55 to 0.7) ended on the far side of a cylinder, wrong by 2.7e-6 to 4.9e-6; `blend_replay` caught it.
+- **Not asked where the shared edge meets the blend strictly between the rails** (`Ctx::met_between`): the two cuts meet there.
+- **One crowded-end step.** `short_end` hands such an end to PT15g's `extend_crowded`. Its edge between two planes is now the exact line; any other pair is marched as before, Sampled under `RibTrace`.
+- **Where PT11g's search stays**, `clear_of_rails` asks whether a cut crosses a rail's kept run off its end, and refuses `GeomError::Crossing` if so or if not settled. A cut lies on its face's surface, so it can cross the rail only where the rail meets that surface.
+
+**Corpus.** The case is built with 13 faces, 30 edges and 19 vertices and V = 32608.370273, the closed form and the pin's. PF776's loop probe finds no crossing. One corpus end, this one, is short. No other fillets, blend_replay or booleans case gets a cut out of PT11g's search, so `clear_of_rails` rejects none of them; an end refused inside the search was not counted. No count row moved, so none went from sampled to truth.
+
+**Rounds.** Main refuses every round on this body with `Crossing`, and the branch builds them. With planar end faces a round could not double back: the search grows along the cylinder's axis and not round it. That is an argument and the runs below, not a proof for curved end faces, which `clear_of_rails` covers.
+
+**Tests.** `tests/short_end.rs`, seven tests on the body with its lean, chamfer drop and size as parameters. Each result is checked Solid, its volume is a closed form to 1e-11 and no face's edges cross.
+
+- The corpus body, its counts and the corner the bow-tie lacked.
+- Leans 0.02, 0.25, 0.6 and 1, drops 2, 4 and 7, sizes 0.05, 1 and 2.5, chamfer and round, both ends of the slab, the world's frame and a turned one.
+- The side leaning out and in by 0.25, 0.02 and 1e-3: the body just before the crossing appears and just after it.
+- Both ends in one call and in turn; the mould, where the same edge is concave.
+- Each side of `STEEP`: rails flatter and steeper than 1e-3 to the end plane, chamfers and rounds, sides leaning more and less than the rail. Nothing built has a face whose edges cross.
+- A boss at one end and a short rail at the other, with PF819's rule: the right solid, or refused as Crowded.
+
+No scx-blend test has a curved end face's far side; only the `blend_replay` rounds above do.
+
+**Across `STEEP`.** Above it the blend ends on `F` alone. Below it a chamfer whose side leans more than the rail is flat runs on to `G`, a valid solid that takes a little more; one that leans less is refused, `Crossing`. The shape so changes there. Rounds below it were refused in every case tried.
+
+**Two more wrong solids, found by the `STEEP` tests and fixed.**
+
+- A bow-tie on the two-cut path, from rails flatter than `STEEP`: `clear_of_rails` ran only where the search went past a rail. It now runs wherever the cuts do not meet strictly between the rails (`Ctx::between`).
+- **Older than PF819 and PF820, on main too.** Rounds beside a side leaning at 1 were built with faces whose edges cross, the volume off by up to 0.55% of what the round takes. `intersect_curve` puts a crossing at the curve's end where the curve stays within the zone up to it. The closed run's search limit is not a real end, so the rail's crossing was read there, off the edge, and dropped. `closed::inside_limit` seeks such a crossing again with the rail run on past the limit.
+
+**Cost** (instructions, one core, main 20330d005 against the branch, 980 cases, no status changed, none above main by more than 0.5%).
+
+| Corpus | Main | Branch | Ratio |
+|---|---|---|---|
+| fillets | 2058.66G | 2058.68G | 1.00001 |
+| blend_replay | 935.20G | 935.05G | 0.99984 |
+| booleans | 4877.03G | 4877.08G | 1.00001 |
+
+The blend call alone (one core, best of 3, main 365ed9321): `#17` is 90.89M on main (the wrong solid), 90.88M with this row and 68.74M with the bracket change (PF819's section); the pin's is 66.21M measured alone and 57.08M in the whole corpus, so 1.04 to 1.20 times the pin. `#5` of the same case is 163.8M on main and with this row and 112.5M with the bracket change; the pin's is 53.86M, 2.09 times (PF903). About half of the whole run is the rail march, which this row does not touch. Before `met_between`, `4141-fillet-corner-after-wedge-cut-beside-bspline` was 1.047 of main; it is 1.001.
+
+**Open.** PF823: variable and net blends at such an end keep the old path. PF824: larger rounds at a steeper lean (2 and 2.5 at 1.5, some at 1.2) are refused `Unrolled { Off, Crowded }` by the plan, on main too; whether a solid exists there was not worked out.
+
+**Checks.** As PF819's: one `branch-run` on the combined branch.
+
 ## PF765 as built (12-03)
 
 **Cause.** A trim that runs along a break line of its surface lands a few ulps to either side of it. Green's base was the trims' lowest `v`, so from a base an ulp below the line every inner integral had a span of its own, a few ulps wide, up to the line, evaluated in full (15 points), and the enclosure had cells for it. On `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` those were 1115 enclosure cells (189M instructions) and 7825 inner integrals (65M). Counted over the two corpora before the change, spans at most 1e-12 wide took 14.4% of the booleans' instructions (nets and tori: base to a line just above, and base to a trim along it).
