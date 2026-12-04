@@ -63,7 +63,8 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
 use scx_ssi::general::{
-    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, Taken, Traced, refit,
+    self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, SharedRegion, Taken, Traced,
+    refit,
 };
 use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
@@ -192,8 +193,8 @@ pub(crate) struct Coincidence {
     pub(crate) faces: [FaceId; 2],
     /// Whether the faces' normals agree there (else they are opposite).
     pub(crate) same: bool,
-    /// The overlap's pieces of some width, as SS4 gives them (in each surface's uv).
-    pub(crate) overlaps: Vec<Overlap>,
+    /// What the faces share, as the intersector gives it, the polygons of some width alone.
+    pub(crate) shared: Vec<SharedRegion>,
     /// Where a face of the pair was read ([`crate::reading`]), the sum of both faces' proved
     /// distances from the surfaces read, in mm; 0 for surfaces compared as they are. A film
     /// between the two no thicker is the nets' own distance from what they were read as, not
@@ -1391,15 +1392,20 @@ fn has_width(s: &Surface, poly: &[Point2], reach: f64) -> bool {
     })
 }
 
-/// Whether the faces' normals agree over `o`: at the first of its centroid and vertices
+/// Whether the faces' normals agree over `o`: at the first of a polygon's centroid and vertices
 /// where both have one (the polygons are matched vertex for vertex, so their centroids are
-/// one point too).
-fn same_sense(sa: &Surface, sb: &Surface, o: &Overlap) -> bool {
-    let at = centroid(&o.on_a)
-        .into_iter()
-        .zip(centroid(&o.on_b))
-        .chain(o.on_a.iter().copied().zip(o.on_b.iter().copied()));
-    for (ua, ub) in at {
+/// one point too), or of the points beside a region the faces bound.
+fn same_sense(sa: &Surface, sb: &Surface, o: &SharedRegion) -> bool {
+    let at: Vec<[Point2; 2]> = match o {
+        SharedRegion::Polygon(Overlap { on_a, on_b }) => centroid(on_a)
+            .into_iter()
+            .zip(centroid(on_b))
+            .chain(on_a.iter().copied().zip(on_b.iter().copied()))
+            .map(|(a, b)| [a, b])
+            .collect(),
+        SharedRegion::InBothFaces(at) => at.clone(),
+    };
+    for [ua, ub] in at {
         let normal = |s: &Surface, uv| s.normal(uv, [Approach::Above; 2]);
         if let (Some(na), Some(nb)) = (normal(sa, ua), normal(sb, ub)) {
             return na.as_vec().dot(nb.as_vec()) > 0.0;
@@ -1599,7 +1605,7 @@ struct Found {
     /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
     /// meet): the curves are cut there, and the point is a vertex of each piece.
     branches: Vec<Point3>,
-    coincident: Vec<Overlap>,
+    coincident: Vec<SharedRegion>,
 }
 
 impl Found {
@@ -1607,7 +1613,10 @@ impl Found {
     fn closed(answer: Intersection) -> Option<Self> {
         let (curves, points, branches, coincident) = match answer {
             Intersection::Empty => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-            Intersection::Coincident(pieces) => (Vec::new(), Vec::new(), Vec::new(), pieces),
+            Intersection::Coincident(pieces) => {
+                let shared = pieces.into_iter().map(SharedRegion::Polygon).collect();
+                (Vec::new(), Vec::new(), Vec::new(), shared)
+            }
             Intersection::Pieces { curves, points } => (
                 curves
                     .into_iter()
@@ -2319,16 +2328,19 @@ fn pairs(
                 }
             };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
-        let overlaps: Vec<Overlap> = found_here
+        let shared: Vec<SharedRegion> = found_here
             .coincident
             .into_iter()
-            .filter(|o| has_width(sa, &o.on_a, reach))
+            .filter(|o| match o {
+                SharedRegion::Polygon(o) => has_width(sa, &o.on_a, reach),
+                SharedRegion::InBothFaces(_) => true,
+            })
             .collect();
-        if let Some(first) = overlaps.first() {
+        if let Some(first) = shared.first() {
             out.coincident.push(Coincidence {
                 faces: [fa, fb],
                 same: same_sense(sa, sb, first),
-                overlaps,
+                shared,
                 film,
             });
         }
