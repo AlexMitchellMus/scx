@@ -228,6 +228,7 @@ impl Rolling<'_> {
             zeros: [None, None],
             past: self.run.past(),
             unrolled: [None, None],
+            swapped: [None, None],
             sampled: None,
             kept: None,
         };

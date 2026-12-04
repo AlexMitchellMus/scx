@@ -22,7 +22,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Definition;
 use scx_surface::Surface;
 use scx_surface::blend::{
     Blend, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
@@ -195,9 +196,21 @@ pub struct Run {
     lims: [f64; 2],
     /// The tolerance it was traced to.
     tol: f64,
+    /// Per support, the certified distance of a closed chamfer's support net from its face's
+    /// exact offset, where the pin's swapped one in ([`Run::swapped`]).
+    swapped: [Option<f64>; 2],
 }
 
 impl Run {
+    /// Per support, where the support is the pin's net of a closed chamfer on an offset
+    /// (research 88 `PF960`), its certified distance from the face's exact offset, the copy's
+    /// gap across the seam included: the rail's pcurve is checked against the face, with this
+    /// added to its reach. `None` where the support is the face's surface.
+    #[must_use]
+    pub const fn swapped(&self) -> [Option<f64>; 2] {
+        self.swapped
+    }
+
     /// The edge (the spine is its curve, by its own parameter).
     #[must_use]
     pub const fn edge(&self) -> EdgeId {
@@ -955,6 +968,8 @@ struct Tracer<'a> {
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
     unrolled: [Option<(ParamAxis, f64)>; 2],
+    /// Per support, a closed chamfer's support net's gap to its face ([`Run::swapped`]).
+    swapped: [Option<f64>; 2],
     /// At the run's start and end, where its law runs to zero at the edge's own end: the
     /// vertex there. The rails march to it and meet there.
     zeros: [Option<VertexId>; 2],
@@ -1117,6 +1132,7 @@ fn run(
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces);
     let mut unrolled = [None; 2];
+    let mut swapped = [None; 2];
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
             .face(*face_id)
@@ -1147,7 +1163,21 @@ fn run(
         }
         let side = sides.get(k).copied().unwrap_or(Side::Front);
         let mut surface = s.clone();
-        if seam_face == Some(*face_id)
+        // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
+        // the support is a net of the exact section closing smoothly, proved within the
+        // offset's bound, unrolled (research 88 `PF960`); the face keeps its exact offset
+        if let Some((net, gap)) = closed_chamfer_support(body, e, s, section, tol, budget, stop)?
+            && let Some((axis, l)) = unroll::closed_axis(&net)
+            && let Some(u) = unroll::unrolled(&net, axis, l)
+            && let Some(copy) = unroll::copy_gap(&net, axis, l)
+        {
+            surface = Surface::Nurbs(Arc::new(u));
+            if let (Some(slot), Some(g)) = (unrolled.get_mut(k), swapped.get_mut(k)) {
+                *slot = Some((axis, l));
+                // rounded up: the sum is widened by its own rounding
+                *g = Some((gap + copy) * (1.0 + f64::EPSILON));
+            }
+        } else if seam_face == Some(*face_id)
             && let Surface::Nurbs(n) = s
             && let Some((axis, l)) = unroll::closed_axis(n)
             && let Some(u) = unroll::unrolled(n, axis, l)
@@ -1194,6 +1224,7 @@ fn run(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
+        swapped,
         zeros: [None, None],
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
@@ -1296,6 +1327,7 @@ fn run(
                 sampled: None,
                 lims,
                 tol,
+                swapped: [None; 2],
             });
         }
     }
@@ -1647,6 +1679,7 @@ fn march_run(
         sampled: tracer.sampled,
         lims,
         tol: tracer.tol,
+        swapped: tracer.swapped,
     })
 }
 
@@ -2052,6 +2085,40 @@ pub(crate) fn seam_of_edge(body: &Brep, e: EdgeId) -> Option<(FaceId, EdgeId)> {
 /// other, and so does each rail beside it (its strip to the edge lies in the face), yet
 /// closes on itself in space: it meets the cut. Topology and the surface's kind only, so a
 /// rail that would stop at the seam is refused before its march.
+/// The pin's support for a chamfer on the closed edge `e` along the offset face surface `s`
+/// (`prepare_closed_chamfer_supports`): [`Offset::closed_chamfer_support`]'s net and its
+/// certified bound, the fit capped at the body's tolerance `tol` as the pin's. `None` for any
+/// other section, edge or surface, and where the offset keeps itself as the support.
+///
+/// # Errors
+///
+/// [`TraceError::Support`] where no net is proved within the offset's bound, the budget's and
+/// the stop's.
+fn closed_chamfer_support(
+    body: &Brep,
+    e: EdgeId,
+    s: &Surface,
+    section: Section,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsSurface<3>, f64)>, TraceError> {
+    let closed = body
+        .edge(e)
+        .is_some_and(|edge| edge.start().id() == edge.end().id());
+    let Surface::Procedural(p) = s else {
+        return Ok(None);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Ok(None);
+    };
+    if section != Section::Chord || !closed {
+        return Ok(None);
+    }
+    o.closed_chamfer_support(tol, budget, stop)
+        .map_err(|cause| TraceError::Support { edge: e, cause })
+}
+
 fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
     faces.into_iter().find(|&f| {
         laps_cut(body, e, f)
@@ -3850,6 +3917,7 @@ mod tests {
             vanish: [None; 2],
             past: [false; 2],
             unrolled: [None; 2],
+            swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
             kept: None,
@@ -4441,6 +4509,7 @@ mod tests {
             .unwrap(),
             past: [false; 2],
             unrolled: [None; 2],
+            swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
             kept: None,
