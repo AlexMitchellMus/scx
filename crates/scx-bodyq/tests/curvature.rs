@@ -4,6 +4,7 @@
 //! saddle on a torus's inner equator reads +1 / r round the tube and -1 / (R - r) along it.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 
+#[path = "along_common/mod.rs"]
 mod along_common;
 
 use along_common::doc;

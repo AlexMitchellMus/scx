@@ -11,6 +11,7 @@
     clippy::float_cmp
 )]
 
+#[path = "along_common/mod.rs"]
 mod along_common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

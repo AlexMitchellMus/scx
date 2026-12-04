@@ -11,6 +11,7 @@
     clippy::indexing_slicing
 )]
 
+#[path = "common/mod.rs"]
 mod common;
 
 use scx_bodyq::{BodyqError, BodyqUnsupported, RayPicked, pick};

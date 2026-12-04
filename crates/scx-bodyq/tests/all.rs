@@ -1,0 +1,49 @@
+// Written for solidcorex. Apache-2.0.
+//! All of this crate's integration tests as one test program: each file of `tests/` is a module
+//! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
+
+mod betti;
+mod cap;
+mod classify;
+mod classify_walls;
+mod comb_pick;
+mod contact;
+mod continuity;
+mod convex_along;
+mod curvature;
+mod curve_on_face;
+mod edge_contacts;
+mod face_chain;
+mod face_reads;
+mod face_surface;
+mod face_uv;
+mod flush_contact;
+mod interiors;
+mod joint;
+mod normal_angle;
+mod nurbs_cast;
+mod nurbs_pick;
+mod one_surface;
+mod pick;
+mod pick_at;
+mod plane_height_truth;
+mod project_onto_body;
+mod ray_edges;
+mod ray_hits;
+mod reads;
+mod recognize;
+mod rise;
+mod round_face;
+mod sheet_seams;
+mod spacing;
+mod src_c_curve_on;
+mod still_names;
+mod straight;
+mod tangent_bounds;
+mod tangent_edge;
+mod thin;
+mod tight_box;
+mod tight_turning_tp;
+mod tp_src_e;
+mod truth_ops_a;
+mod wall;

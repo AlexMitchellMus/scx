@@ -8,6 +8,7 @@
     clippy::indexing_slicing
 )]
 
+#[path = "along_common/mod.rs"]
 mod along_common;
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};

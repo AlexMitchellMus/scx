@@ -4,6 +4,7 @@
 //! construction's.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "along_common/mod.rs"]
 mod along_common;
 
 use along_common::{deg, doc, extrude_polygon, stadium};

@@ -10,6 +10,7 @@
     clippy::indexing_slicing
 )]
 
+#[path = "along_common/mod.rs"]
 mod along_common;
 
 use along_common::{doc, nurbs_meets_plane};

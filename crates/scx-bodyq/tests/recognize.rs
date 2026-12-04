@@ -32,6 +32,7 @@ use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, cylinder, ex
 use scx_testkit::bodies::{Kind, generate};
 
 #[path = "common/mod.rs"]
+#[path = "common/mod.rs"]
 mod common;
 
 // ---- helpers -------------------------------------------------------------------------------
