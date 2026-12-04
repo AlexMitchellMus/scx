@@ -18514,6 +18514,7 @@ Every corpus was blessed (blend, booleans, cadir, defeature, fillets, offset, sk
 **Open.** A circle across two spans of the iso (a round's image whose span break falls inside the ball's arc) is still refused; the pin's traced sections would build it. Proposed row: the crowned wall's NURBS image fails `scx_check::contract` (`Mass SignUndecided`) on its 3e-14 sliver span, a mass enclosure that does not narrow on a near-empty span.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
 ## PF994 as built (12-04): a lifted seam put back, and a side edge joined with its continuation
 
 Builder PF994, branch `pf994`. Fillets `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` (a round 1 along a slanted tube's joint on a cylinder's side, the joint's ends on the crease into the cylinder's top chamfer): the pin builds 7 faces, 14 edges and 9 vertices; main built 7/17/12, the same volume.
@@ -18537,6 +18538,25 @@ Builder PF994, branch `pf994`. Fillets `16654-fillet-tube-joint-across-a-chamfer
 
 **Sampled.** No new site; the joined edge keeps the continuation's `RibTrace`. **Solidcore bugs.** None new.
 
+## PF1004 as built (12-04): the tangent tee decided before its section is asked
+
+**Cause.** PF933's `turn::tee_section` asked `analytic::intersect` for the two rounds' section on every pair of cylinder rounds and took the march where the answer was not the nodal quartic to the bit, or where not exactly one run qualified: try, then fall back. Whether a pair is the tee is a fact of its input doubles, so it is now decided first.
+
+**Built.**
+
+- scx-ssi: `analytic::tangent_tee(a, b)`, public. Two cylinders whose axes are exactly square and exactly `R - r > 0` apart, on the input doubles (`Expansion`), in either order. It is the test `nodal::square_cylinders` used inline; that test is now one function, `nodal::tee`, which both call, so the predicate and the closed form cannot disagree.
+- scx-blend: `turn::tee(body, faces)` holds where both faces' surfaces are cylinders, they share a rail on a plane support, and `tangent_tee` holds. `exact_mitre` and `exact_side_turn` ask it once, then call either `tee_section` or `march_rounds`, never both.
+- Once the class is decided, a failed section is refused by type, not marched: `CornerError::TeeUnanswered` where the closed form is `General` (its control points' rounding is not bounded within a sixteenth of the tolerance, or its crossings with the faces' boxes are not isolated), and `CornerError::TeeRuns { runs }` where not exactly one run from the side point to the shared rails' crossing lies between both rounds' rails.
+
+**The pin.** `calc_nx2_vert_fillet_x_fillet` (`fillet_geom/p4.rs`) has no closed form. It marches the two surfaces (`srf_srf_intersection`), and where the march gives no curve it refuses: `FilStatus::SurfIntFailure`, `corner_intersection_failed`. The two new causes are scx's equivalent of that refusal: the section it found is not one it can use. Off the class (turned bodies, radii that are not doubles such as 0.1) scx marches as the pin does, Sampled under `Owed::RibTangentEnd`, unchanged. No corpus case and no test reaches either new refusal (the count files are unchanged), so the pin's answer on such an input is not measured. `TeeUnanswered` needs coordinates large enough that the control points' rounding passes a sixteenth of the tolerance; no such body was built.
+
+**Pin map.** `fillet_geom/p4.rs::calc_nx2_vert_fillet_x_fillet` -> `turn::exact_mitre` / `turn::exact_side_turn` (partial, as before: the tee in closed form, else the march); its `SurfIntFailure` refusal -> `CornerError::TeeUnanswered` / `TeeRuns` in the tee class, `CornerError::Trace` off it.
+
+**Tests.** New: `analytic::nodal::tests::the_tee_is_decided_before_asking` (the predicate holds in both orders where `intersect` answers the quartic, and fails off the class by one rounding of the offset, a tilt of 1e-12 or with equal radii); `turn::tee_tests::a_tee_section_with_no_run_between_its_ends_is_refused_not_marched` (a tee pair whose ends are off its section: `TeeRuns { runs: 0 }`). `unequal_turn` (both routes: placements 0-2 take the tee to 1e-11, the turned placement and radius 0.1 the march) passes unchanged. None removed. `TeeUnanswered` and `TeeRuns` with two runs have no input built for them (test-gaps.md).
+
+**Cost.** Instructions:u of each `unequal_turn` test, best of 3, one pinned core, main 9f0b69e29 vs branch: the block's tee 944.38M / 944.36M; all placements 9200.1M / 9214.1M (+0.15%); near the faces' size 452.35M / 453.12M (+0.17%); the step 282.53M / 282.68M (+0.05%); refused 102.80M / 102.92M (+0.12%); through equal radii 3315.4M / 3319.0M (+0.11%). All within the 0.5% noise bar. Corpora (`case-cost.sh`, fillets, booleans, blend replay; 980 cases): total 5069.1 / 5068.8 Ginstr, no case over the thresholds. The class test is a few `Expansion` products per turn; off the class the closed-form attempt is no longer made.
+
+**Sampled.** None new; the march off the class keeps `Owed::RibTangentEnd` (turn.rs `march_rounds`). **Solidcore bugs.** None.
 ## PF1005 as built (12-04): no G1 drop in the pin; Gⁿ corners it never sets back are refused up front
 
 **Cause.** PF911 left five kinds of Gⁿ corner on `setback_fill_g2` (scx-make's `n_sided_curvature`, recorded `G2Unproven`) and named the first a G1 drop (`graph_g1_curved`). Read against the pin, there is no drop for a Gⁿ round. The pin's `classify_setback` (solidcore-blend `blend_corner/setback.rs`) builds a Setback only when every round is circular or one Gⁿ kind (`BlendCurve`) of constant radius; beside a natural quadric it takes all-circular rounds only (smlib#85), so a Gⁿ round beside a curved face gives no Setback, and `fill_hole_with` refuses order 2 at any curved face as well. `graph_g1_curved` serves circular rounds. A circle among Gⁿ rounds gives none unless a setback is asked (then order 1, G1); a law gives none; only N×N corners (three or more rounds, every edge blended) are classified. A sharp edge at the vertex (a turn or a join) is not a Setback corner: the pin mitres or meets it.

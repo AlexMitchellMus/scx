@@ -3174,6 +3174,20 @@ pub enum CornerError {
         /// The bound, in mm.
         bound: f64,
     },
+    /// Two plane rounds in the tangent tee (row `PF1004`, [`analytic::tangent_tee`]) whose
+    /// closed-form section is not answered within a sixteenth of the tolerance: the rounding
+    /// of its control points is not bounded so, or its crossings with the faces' boxes are
+    /// not isolated. The pin's march finds no curve there (`SurfIntFailure`).
+    ///
+    /// [`analytic::tangent_tee`]: scx_ssi::analytic::tangent_tee
+    TeeUnanswered,
+    /// Two plane rounds in the tangent tee (row `PF1004`) whose section holds not exactly one
+    /// run from the side point to the shared rails' crossing between both rounds' rails: how
+    /// many it holds.
+    TeeRuns {
+        /// The runs that qualify.
+        runs: usize,
+    },
     /// A Mixed corner (row `BL65`, [`CornerRoute::RailsCross`]) has no closed-form edges.
     Mixed(MixedError),
     /// A Mixed corner's Coons patch, or a pcurve fitted on it, is not made within the
@@ -3211,6 +3225,13 @@ impl fmt::Display for CornerError {
             Self::Fit { bound } => write!(
                 f,
                 "the mitre of two rounds is fitted only within {bound:e} mm"
+            ),
+            Self::TeeUnanswered => {
+                f.write_str("the section of the two rounds is not answered in closed form")
+            }
+            Self::TeeRuns { runs } => write!(
+                f,
+                "the section of the two rounds holds {runs} runs between their ends, not one"
             ),
             Self::Mixed(c) => write!(f, "the Mixed corner has no closed-form edges: {c}"),
             Self::Patch => write!(f, "the Mixed corner's patch or a pcurve on it is not made"),
