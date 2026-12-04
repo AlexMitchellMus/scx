@@ -84,7 +84,7 @@ fn edges_at(body: &Brep, z: f64) -> Vec<EdgeId> {
                 .iter()
                 .all(|v| (v.point().z - z).abs() < 1e-9)
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -192,7 +192,7 @@ fn sloping_fin(mirrored: bool) -> Brep {
 /// The strips give the square term, their common rectangle and the side strip's sloping end
 /// the cube. The fin unrounded is `100 + 30 - 13.5`.
 fn sloping_fin_volume(r: f64) -> f64 {
-    let (pi, a) = (core::f64::consts::PI, 0.75_f64.atan());
+    let (pi, a) = (core::f64::consts::PI, scx_num::fmath::atan(0.75));
     let strips = 5.5 - 1.5 * pi + 0.5 * a;
     let corner = 53.0 / 120.0 - 3.0 * pi / 8.0 + 9.0 * a / 8.0;
     116.5 + strips * r * r + corner * r * r * r
