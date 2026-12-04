@@ -1488,7 +1488,11 @@ fn ring(
             .face(x.face)
             .ok_or_else(|| absent(x.face.into()))?
             .surface();
-        if !is_analytic(s) {
+        // A NURBS side is continued past its domain, as the pin's ring removal grows its
+        // tangent faces ("Continued neighbours"); a procedural one is refused.
+        if matches!(s, Surface::Nurbs(_)) {
+            continue_nurbs(work, x.face)?;
+        } else if !is_analytic(s) {
             return Err(DeleteUnsupported::Surface { face: x.face }.into());
         }
         rails.push(bound_use(body, &x)?);
@@ -1535,12 +1539,28 @@ fn ring(
         0.5 * (p0.y + p1.y),
         0.5 * (p0.z + p1.z),
     );
-    let Some(pc) = closed_near(&pieces, mid)? else {
-        return Err(refuse());
-    };
-    if pc.contact == Contact::Tangent {
+    if pieces.iter().any(|pc| pc.contact == Contact::Tangent) {
         return Err(DeleteUnsupported::TangentMeet { edge: gap }.into());
     }
+    // The closed meet: a closed form's periodic piece nearest the rails, else (a NURBS side,
+    // or an analytic pair with no closed form) the traced pieces joined into the closed curve
+    // (as a mouth's, [`mouths::closed_from`]) from the foot of the first cycle's vertex on
+    // the nearest piece.
+    let traced = closed_near(&pieces, mid)?.is_none();
+    let first = if traced {
+        let mut near: Option<(f64, Point3)> = None;
+        for pc in &pieces {
+            let inv = work.foot_on(&pc.curve, p0)?;
+            let f = inv.foot();
+            if near.is_none_or(|(d, _)| f.distance < d) {
+                near = Some((f.distance, pc.curve.point(f.at)));
+            }
+        }
+        let (_, q) = near.ok_or_else(refuse)?;
+        mouths::closed_from(work, &pieces, q)?.ok_or_else(refuse)?
+    } else {
+        closed_near(&pieces, mid)?.ok_or_else(refuse)?.curve.clone()
+    };
     // The new vertex: where a spoke reaches the other neighbour, else the foot of the first
     // cycle's vertex on the new edge.
     let p = match spokes.first() {
@@ -1551,9 +1571,9 @@ fn ring(
             };
             p
         }
-        None => pc.curve.point(pc.curve.invert(p0, None)?.foot().at),
+        None => first.point(work.foot_on(&first, p0)?.foot().at),
     };
-    if pc.curve.invert(p, None)?.foot().distance > work.tol {
+    if work.foot_on(&first, p)?.foot().distance > work.tol {
         return Err(refuse());
     }
     let keep = b[0].from.min(b[1].from);
@@ -1563,14 +1583,25 @@ fn ring(
     let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
         return Err(refuse());
     };
-    // The new closed edge from `p`, run the way the first cycle's rail ran.
-    let curve = pc.curve.clone();
-    let t0 = curve.invert(p, None)?.foot().at;
-    let period = curve.domain().period().ok_or_else(refuse)?;
-    let ivl = Extent1d::new(t0, t0 + period).ok_or_else(refuse)?;
+    // The new closed edge from `p`, run the way the first cycle's rail ran: a periodic curve
+    // over the turn from `p`, a traced one rejoined to start at `p`.
+    let (curve, ivl) = if traced {
+        let curve = mouths::closed_from(work, &pieces, p)?.ok_or_else(refuse)?;
+        let Curve::Nurbs(n) = &curve else {
+            return Err(refuse());
+        };
+        let ivl = n.domain();
+        (curve, ivl)
+    } else {
+        let t0 = first.invert(p, None)?.foot().at;
+        let period = first.domain().period().ok_or_else(refuse)?;
+        (first, Extent1d::new(t0, t0 + period).ok_or_else(refuse)?)
+    };
     let mut senses = Vec::with_capacity(2);
     for (k, u) in rails.iter().enumerate() {
-        senses.push(rail_sense(body, u, *nth(&[p0, p1], k)?, &curve)?);
+        let from = *nth(&[p0, p1], k)?;
+        let t = work.foot_on(&curve, from)?.foot().at;
+        senses.push(rail_sense(body, u, t, &curve)?);
     }
     let [s0, s1] = senses[..] else {
         return Err(LocalDefect::Boundary.into());
@@ -1606,6 +1637,9 @@ fn ring(
     plan.edges.push((curve, ivl, [keep, keep]));
     for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
+        if let Some(w) = work.wide.get(&x.face) {
+            plan.wide.insert(x.face, w.clone());
+        }
         let ed = plan.edits.entry((x.face, x.lp)).or_default();
         ed.out.insert(x.pos);
         ed.out.extend(r.iter().map(|y| y.pos));
@@ -1706,8 +1740,9 @@ fn closed_near(
     Ok(best.map(|(_, pc)| pc))
 }
 
-/// The way the rail's use `u`, which starts at `from`, runs along the closed `curve`.
-fn rail_sense(body: &Brep, u: &EdgeUse, from: Point3, curve: &Curve) -> Result<Sense, LocalError> {
+/// The way the rail's use `u`, which starts over the parameter `at` of the closed `curve`
+/// (the foot of its start there), runs along it.
+fn rail_sense(body: &Brep, u: &EdgeUse, at: f64, curve: &Curve) -> Result<Sense, LocalError> {
     let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
     let EdgeShape::Curve {
         curve: rc,
@@ -1728,12 +1763,7 @@ fn rail_sense(body: &Brep, u: &EdgeUse, from: Point3, curve: &Curve) -> Result<S
     // The new curve's direction where the rail's vertex stands over it, not at the new
     // vertex: a ring's two vertices may sit at different turns of it (CO28: a countersink's
     // rim vertex and its bore's seam).
-    let along = curve
-        .jet::<1>(
-            curve.invert(from, None)?.foot().at,
-            scx_nurbs::Approach::Above,
-        )
-        .d[0];
+    let along = curve.jet::<1>(at, scx_nurbs::Approach::Above).d[0];
     Ok(if d.dot(along) >= 0.0 {
         Sense::Forward
     } else {

@@ -16,6 +16,7 @@ mod chamfer_angle;
 mod chamfer_apex;
 mod chamfer_corner;
 mod chamfer_notched_loop;
+mod chamfer_sides_chain;
 mod chamfer_turn;
 mod cliff;
 mod cliff_joins;

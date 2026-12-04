@@ -60,6 +60,7 @@ mod open_conic;
 mod places;
 pub mod plane_of;
 mod projected;
+mod property;
 pub mod proximity;
 mod tangent;
 
@@ -76,6 +77,7 @@ pub use offset::{OffsetError, PlanarOffset};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 pub use places::Place;
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
+pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;
