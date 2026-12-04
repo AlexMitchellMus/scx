@@ -76,6 +76,7 @@
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
 mod angle;
+mod apart;
 mod chain;
 mod cliff;
 mod closed;
