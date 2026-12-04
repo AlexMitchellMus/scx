@@ -16072,3 +16072,27 @@ A blend that isn't refused `Off` does no new work. A refusal that finds a strip 
 - PF975: the plate is 8 high and the cylinder 11, and the cylinder's wall is one closed face with its own seam where the split was. Solidcore builds it at 1817.4003720048652 (the closed form) with 10 faces, 24 edges and 16 vertices, and its check passes. scx answers `TooLarge`, fits 0.7128, the radius whose contact reaches the seam. With the seam on the far side scx builds it. The seam must be turned away, as PF915 does. `a_contact_past_the_cylinders_own_seam_is_refused` holds the refusal.
 
 Sampled: none new. Solidcore bugs: one new, above.
+
+## PF940 C as built (2026-12-04): a part's area split at its middle
+
+**Cause.** A face's loop sign is the signed area `∮(u-c)dv`, enclosed part by part (`boundary.rs::part_area`). The first-order form takes `v'`'s width times the part's whole distance from the centre. On a thin band of a moved cylinder that width never shrinks far enough, so the sign stays undecided after every cut. That left the moved common of three thread cases refused.
+
+**Change.** After the first-order form has failed on a part (and only then), `part_area` also encloses it as `(u(m)-c)(v(b)-v(a)) + w(U-u(m))V'`. Here `m` is the part's middle, `U` and `V'` are the part's boxes, and the three point values are the chart's interval values. The split is exact (`∫(u-c)v' = (u(m)-c)∫v' + ∫(u-u(m))v'`), so the answer is intersected with today's form and can only narrow it. The end points are the ones the part's neighbours use, lifted by the same shift across a seam. Where a point value at a pole or a singular spot of the chart isn't bounded, the part keeps today's form.
+
+**Decided signs.** Logging old against new in every face's sign over the workspace suite (corpora included) gave 882,331 signs: 755,252 Greater, 126,969 Less and 110 None, all the same before and after. The thread cases add 7 faces, all on cylinders, that go from undecided to Greater: 2 each in m8 `d45c3ab70dc055d7`, m12-on-the-cone `64f96d45ab98ef64` and m12 `83db98d7527e898a`, and 1 in m8-on-the-shank `a9477b02ed44f8b1`. No decided sign flipped.
+
+**Cases.** The moved common now builds in m8 `d45c3ab7` (within 2.2e-12 of the unmoved), m12-on-the-cone `64f96d45` (within 4.9e-7 of V=74.93) and m12 `83db98d7` (-3.1e-6 of 87.572, about 4e-9 mm over its area). Each checks as its unmoved common does. `a9477b02` still refuses on its NURBS face (PF970). No corpus row moves.
+
+**Tests.** A thin band on a cylinder moved up to 1e4 from the origin is decided in both senses (a clockwise loop is negative). A band thinner than its rounding stays undecided in both senses. Each part's split form holds the integral (Simpson's rule) and narrows most parts by at least half.
+
+**Cost.** User instructions of one runner process per case, release, one core, same host:
+
+| Case | Before | After |
+|---|---|---|
+| thread-runout-m8 `d45c3ab7` (all ops, moved common refused before) | 236.8 G | 273.0 G |
+| crossing-cylinders `a1325ca3` | 72.597 G | 72.617 G |
+| cone-cylinder-coaxial `abd4261b` | 4.181 G | 4.181 G |
+
+The m8 rise is the moved common being built rather than refused.
+
+Sampled: none. Solidcore bugs: none.
