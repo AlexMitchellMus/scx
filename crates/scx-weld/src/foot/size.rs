@@ -18,7 +18,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::proof::{Toe, point_over};
+use super::proof::{LegLaw, Toe, point_over};
 use super::{CLOSED_SEGMENTS, Joint, Miss, Plan, law_at};
 use crate::error::BeadError;
 
@@ -135,10 +135,11 @@ impl<'a> Joint<'a> {
         let proved = |leg: f64, budget: &mut Budget| -> Result<bool, BeadError> {
             let trial = self.with_leg(i, leg);
             for &[a, b] in &segments {
-                let Ok(work) = trial.side_pieces(i, a, b, budget, cx)? else {
+                let law = LegLaw::whole(trial.legs());
+                let Ok(work) = trial.side_pieces(i, law, a, b, budget, cx)? else {
                     return Ok(false);
                 };
-                if trial.prove_work(i, work, budget, cx)?.is_err() {
+                if trial.prove_work(i, law, work, budget, cx)?.is_err() {
                     return Ok(false);
                 }
             }
@@ -200,7 +201,7 @@ impl<'a> Joint<'a> {
                 let Ok(toe) = tried.side_toe(i, t, leg * share, near.as_ref(), budget, cx)? else {
                     return Ok(false);
                 };
-                if Self::toe_off_face(sup, toe.uv) {
+                if Self::toe_off_face(sup, toe.uv) && !tried.excused(toe.foot, tried.legs()) {
                     return Ok(false);
                 }
                 near = Some(toe);

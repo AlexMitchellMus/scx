@@ -350,6 +350,35 @@ fn leg_past_the_face_names_its_room() {
     built(&c, legs(REACH, 5.0), Crown::Flat);
 }
 
+/// PF592: on spans a straight joint between planes is the toes' (the pin's
+/// `beads_together`, its `planar_and_foot` only for whole runs), so a leg past its face is
+/// refused as a toe off it, with the same room as the whole run's closed form, to the
+/// face's accuracy, and that room builds on the spans.
+#[test]
+fn a_leg_past_its_face_on_spans_names_the_whole_runs_room() {
+    let c = corner(FRAC_PI_2);
+    let spans = BeadRun::new(&[(0.25, 0.75)], [BeadEnd::Square; 2]).unwrap();
+    for (d, face) in [([50.0, 5.0], c.floor), ([5.0, 50.0], c.wall)] {
+        let err = run_along(&c.body, joint(&c, legs(d[0], d[1])), Crown::Flat, &spans).unwrap_err();
+        let BeadError::Refused(BeadRefusal::ToeOffFace {
+            face: f, leg, room, ..
+        }) = err
+        else {
+            panic!("{err:?}")
+        };
+        assert_eq!(f, face);
+        assert_eq!(leg.mm(), 50.0);
+        // the room less the face's accuracy (2.4e-6 here), so the size named builds
+        assert!(room.mm() <= REACH && room.mm() > REACH - 1e-5, "{room:?}");
+        let fits = if face == c.floor {
+            legs(room.mm(), 5.0)
+        } else {
+            legs(5.0, room.mm())
+        };
+        run_along(&c.body, joint(&c, fits), Crown::Flat, &spans).unwrap();
+    }
+}
+
 #[test]
 fn outside_and_tangent_edges_are_refused() {
     let c = corner(FRAC_PI_2);
@@ -556,6 +585,13 @@ fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
     let body = scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
+    let (joint, plate_top) = foot_circle(&body);
+    (body, joint, plate_top)
+}
+
+/// The circle of radius [`ROD`] about the z axis at z = 0 on `body`, and the plate's top
+/// along it.
+fn foot_circle(body: &Brep) -> (EdgeId, FaceId) {
     let joint = body
         .edges()
         .find(|e| {
@@ -576,8 +612,64 @@ fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
         .find(|f| matches!(f.surface(), Surface::Plane(_)))
         .unwrap()
         .id();
-    let joint = joint.id();
-    (body, joint, plate_top)
+    (joint.id(), plate_top)
+}
+
+/// The pin's `a_convex_bead_under_a_face_beyond_its_toe_is_refused`, scaled to the rod of
+/// radius 10: a hook stands on the plate 8 beyond the rod and reaches back over the plate's
+/// toe of legs 4, to 3 from the rod and 2.2 above the plate, above the chord there and below
+/// the arc of a sagitta of 1, which would cut it. The convex bead is not built, naming a
+/// face that is not one of its supports; the flat bead, under the chord, builds.
+#[test]
+fn a_convex_bead_under_a_face_beyond_its_toe_is_refused() {
+    let doc = Document::default();
+    let block = |o: [f64; 3], s: [f64; 3]| {
+        let r = [
+            p(o[0], o[1]),
+            p(o[0] + s[0], o[1]),
+            p(o[0] + s[0], o[1] + s[1]),
+            p(o[0], o[1] + s[1]),
+        ];
+        let outer = (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(o[2]), mm(o[2] + s[2])),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let (mut part, _, _) = rod_on_plate();
+    // the hook: a post sunk in the plate, and on it a lip back towards the rod
+    for (o, s) in [
+        ([ROD + 8.0, -8.0, -1.0], [3.0, 16.0, 3.3]),
+        ([ROD + 3.0, -10.0, 2.2], [9.0, 20.0, 2.0]),
+    ] {
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        part = scx_boolean::boolean(&part, &block(o, s), scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+    }
+    let (edge, plate) = foot_circle(&part);
+    let joint = rod_joint(edge, plate, legs(4.0, 4.0));
+    let err = run(&part, joint, Crown::Convex(mm(1.0))).unwrap_err();
+    let BeadError::Unsupported(BeadUnsupported::FaceBeyondToe { face, .. }) = err else {
+        panic!("{err:?}")
+    };
+    let supports: Vec<FaceId> = part
+        .edge(edge)
+        .unwrap()
+        .uses()
+        .map(|u| u.face().id())
+        .collect();
+    assert!(!supports.contains(&face), "{face:?}");
+    let flat = run(&part, joint, Crown::Flat).unwrap();
+    assert_solid(&flat.done.body);
 }
 
 fn rod_joint(edge: EdgeId, plate: FaceId, legs: Legs) -> Joint {
@@ -962,4 +1054,96 @@ fn a_tapered_end_s_toes_are_checked_under_its_leg_law() {
     let tapered = BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Taper; 2]).unwrap();
     let b = run_along(&body, j, Crown::Flat, &tapered).unwrap();
     assert_solid(&b.done.body);
+}
+
+/// `c.body` with every plane written as its NURBS image over the face's box (some
+/// exporters write every plane so), each net's first point moved `off` along the plane's
+/// normal (0: exactly flat), and, with `lines`, every edge written as a NURBS line of
+/// degree 1 over an interval that is not its length, its pcurves fitted again.
+fn as_flat_nurbs(c: &Corner, off: f64, lines: bool) -> Brep {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+    let doc = Document::default();
+    let mut draft = c.body.clone().into_draft();
+    for f in c.body.faces() {
+        let Surface::Plane(pl) = f.surface() else {
+            continue;
+        };
+        let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        let n = pl.frame().z().as_vec();
+        let mut net = image.points().clone();
+        let first = &mut net.row_mut(0).unwrap()[0];
+        *first = [
+            first[0] + n.x * off,
+            first[1] + n.y * off,
+            first[2] + n.z * off,
+        ];
+        draft.face_mut(f.id()).unwrap().surface =
+            Surface::Nurbs(Arc::new(image.with_points(net).unwrap()));
+    }
+    if lines {
+        for g in c.body.edges() {
+            let ends = [g.start().point(), g.end().point()].map(|p| [p.x, p.y, p.z]);
+            let knots = KnotVector::new(1, vec![12.9, 12.9, 38.7, 38.7]).unwrap();
+            let line = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+            draft.edge_mut(g.id()).unwrap().shape = EdgeShape::Curve {
+                interval: line.domain(),
+                curve: Curve::Nurbs(Arc::new(line)),
+            };
+        }
+        for f in c.body.faces() {
+            draft
+                .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        }
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The pin's `flat_faces_written_as_b_splines_get_the_bead_of_their_plane` (`flat_plane`,
+/// `straight`): faces written as NURBS images of their planes, bent at most half the
+/// approximation tolerance off them, and with `lines` every edge a NURBS line too, get the
+/// closed-form bead of the planes (its section, the plain corner's volume, the room of the
+/// faces' NURBS trims). Bent 1.5 times that far (inside the zone, so the part stands), they
+/// are not proved flat and the bead is the toes', which do not prove it (typed unsupported),
+/// as the pin refuses it (there as a curved joint).
+#[test]
+fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
+    let c = corner(FRAC_PI_2);
+    let approx = Document::default().resolution().approx().mm();
+    for crown in [Crown::Flat, Crown::Convex(mm(1.0))] {
+        let plain = built(&c, legs(5.0, 5.0), crown);
+        let want = volume(&plain.done.body);
+        for (times, lines) in [(0.0, false), (0.5, false), (0.0, true), (0.5, true)] {
+            let body = as_flat_nurbs(&c, times * approx, lines);
+            let b = run(&body, joint(&c, legs(5.0, 5.0)), crown)
+                .unwrap_or_else(|e| panic!("{times} {lines} {crown:?}: {e:?}"));
+            assert_solid(&b.done.body);
+            assert_eq!(b.section, plain.section, "{times} {lines} {crown:?}");
+            close(volume(&b.done.body), want, 1e-9);
+        }
+        let body = as_flat_nurbs(&c, 1.5 * approx, false);
+        let err = run(&body, joint(&c, legs(5.0, 5.0)), crown).unwrap_err();
+        // Flat: the toes' path is not certified; convex: the arc's clearance of a support
+        // that is no plane is not proved.
+        let refused = match crown {
+            Crown::Flat => matches!(
+                err,
+                BeadError::Unsupported(BeadUnsupported::NotCertified { .. })
+            ),
+            _ => matches!(
+                err,
+                BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. })
+            ),
+        };
+        assert!(refused, "{crown:?}: {err:?}");
+        // The NURBS trims' room is the lines' own, in closed form.
+        let body = as_flat_nurbs(&c, 0.0, true);
+        let err = run(&body, joint(&c, legs(50.0, 5.0)), crown).unwrap_err();
+        let BeadError::Refused(BeadRefusal::LegPastFace { face, room, .. }) = err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(face, c.floor);
+        close(room.mm(), REACH, 1e-12);
+    }
 }

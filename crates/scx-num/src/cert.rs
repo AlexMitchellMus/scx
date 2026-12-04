@@ -439,6 +439,9 @@ pub enum Owed {
     /// is read as the pin reads it: where the curve is coincident (the normals and curvatures
     /// agree at its middle, `compute_curve_type`) nothing more is looked for, otherwise the
     /// rest is searched in the pieces of the patches that do not meet a curve already found.
+    /// Where the sides only cross the other patch, the curves are marched from those points
+    /// first, as the pin traces from its boundary start points (`SurfaceIntersector`'s
+    /// `trace_curve` loop in `p5`), and the rest is searched away from them alike.
     /// Owed: that the patches do not meet away from the curves found by more than the
     /// resolution, beside a curve and, at a coincident one, anywhere.
     BoundaryCurve,
@@ -508,11 +511,12 @@ pub enum Owed {
     SpineFrame,
     /// A weld bead's shaped end (row `FB-c`, the pin's `FootRamp` and `LegLaw`,
     /// `scx_weld::bead` with a tapered or rounded `BeadEnd`): over a taper's or a round's zone the
-    /// legs and the sagitta shrink with the end's share to the tip, each foot is searched by
-    /// Newton at its station and the zone's net interpolated through the scaled rows, checked
-    /// at the midpoints, and each scaled section's sagitta checked against its own station
-    /// bound there. Owed: the pin's proof of the feet under the leg law over the part of the
-    /// zone it reaches (`prove_law`, to a quarter of the legs), and the zone's net enclosed.
+    /// legs and the sagitta shrink with the end's share to the tip. The feet are proved under
+    /// the leg law from the whole section to a quarter of the legs (the pin's `prove_law`);
+    /// nearer the tip each foot is searched by Newton at its station, as in the pin. The
+    /// zone's net is interpolated through the scaled rows, checked at the midpoints, and each
+    /// scaled section's sagitta checked against its own station bound there. Owed: the feet
+    /// nearer the tip than a quarter of the legs, and the zone's net enclosed.
     FootRamp,
     /// Whether the rails of two blends on one support meet, and where (row `PF853`, the pin's
     /// `SessionObjects::split_touching_rails`, `scx_blend::touch`): the pair's nearest samples
