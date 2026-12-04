@@ -20522,8 +20522,127 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 
 **Cost.** Everything is new code; no existing caller reaches it.
 
+## surface port slice 5 as built (12-04)
+
+**What.** `skin_strips` takes rails: `StripSkin::rails` (the pin's `opt.rail`, with `params` as the pin's `ts`, required). The degree across is the rails'. The skin's knots across are merged with the rails' (`skin::rails::merge_knots`, the pin's `merge_knot_vectors`: knots within `PTOL` of the domain are one knot). The rails' control points, refined, become the skin's first and last rows. The pin's steps are kept in its order:
+
+- A polynomial skin takes the rails as given. `Skinned::through` reports how far they miss the sections.
+- A rational skin checks each section's ends on its rails within `MODEL_TOL`, otherwise `SkinError::SectionOffRail`. A section whose end weight differs from its rail's by more than `WEIGHT_TOL` is reparametrised by the pin's Moebius map (`skin::rails::end_weights`, the pin's `Curve::reparam_end_weights`); a degenerate map is `EndWeights`.
+- Where a rail's end tangent passes through the origin (in space, within `2 MODEL_TOL`), everything is moved by the mean of the skin's corners (or the rail's farthest control point) and moved back at the end. The pin's `CPoint::translate` arithmetic, `((x / w) + t) w`, is kept.
+- Strips with rails:
+  - With two rails, a strip must be colinear with both rails in homogeneous space (squared sine below `ZERO_COEFFICIENT_TOL`).
+  - With one rail, a strip must be colinear with it in space, otherwise `StripNotTangent`. A G1 strip that is not colinear in homogeneous space has its inner line moved and reweighted (`adjust_weight_scale`, then `adjust_line`); parallel lines there are `WeightScale`.
+- A C1 strip's derivative must equal its rail's within `MODEL_TOL` in homogeneous space (`StripRailC1`).
+- G1 magnitudes with rails:
+  - They are the rails' end speeds.
+  - With one rail, the other side's lengths are the section chords scaled by the rail's speed over the chord of its points at `params`.
+  - With one rail, a strip that already matches on the side opposite the rail is scaled by a constant. Otherwise the linear function is used, as with two rails.
+- Removal keeps the rails' knots.
+
+**Matched to the pin.** Eight probes run the pin's function (dir V) and `skin_strips` on the same input. Knots agree exactly and control points agree within 1.3e-15. The probes cover:
+- two polynomial rails on an interior knot, with and without removal;
+- a rational rail whose weight reparametrises the sections;
+- a C1 strip on one rail;
+- G1 strips on rail 0 and on rail 1;
+- a rational G1 strip moved by `adjust_weight_scale`;
+- a rational skin translated off the origin.
+
+**Deviations.**
+- Two rails must share one knot vector, otherwise `RailKnots(Rails)`. The pin refines the second rail by the first's merge.
+- Given knots must be of the rails' degree, otherwise `RailKnots(Degree)`. The pin refuses this through its knot count.
+- The removal runs after the translation back; the pin runs it before. It measures Euclidean distance, which the translation does not change.
+- The bound is formed against the rows translated there and back, so it differs from the bound against the input sections by rounding.
+- A strip given at a side other than the pin's (`Top` for the first section, `Bottom` for the last) is read at its own inner line. The pin uses the inner line of its turned or continued copy, so the one-rail adjustment can differ there. At the pin's sides the result is the same.
+
+**Helpers.** `skin::rails` holds private ports of `cpts_are_colinear` (3D and 4D), `dist_pt_line_seg_tol`, `isect_line_line` (unbounded), `adjust_weight_scale`, `adjust_line`, `merge_knot_vectors`, `reparam_end_weights` and `max_pos_vector`. The geometry rows (`geom::*`, area nurbs) are mapped in bulk to `scx_num`, but `scx_num` has no such functions; these private ports are the only ones. `reparam_end_weights` (PT902, area nurbs) is private here until the nurbs area ports it on `NurbsCurve`.
+
+**Extension rows.** The `surface::extend` rows were mapped in bulk to `scx_surface::extend`, which does Natural only. They are now corrected:
+- Natural: `Local::natural` -> `NurbsSurface::extended`, partial.
+- The Tangent, Curvature and Ruled mirror constructions (`mirrored_by`, `mirrored`, `ruled`, `ruled_product`, `mirror` and their helpers): not-ported. Their port is a later area-surface slice, which reverses 78 LO1 (ruled 12-04).
+- The distance solve (`extended_by_distance*`, `solve` and its helpers): not-ported, and belongs to local-make's `scx_surface::extend_by_distance`.
+- The `Local` net machinery: partial.
+- The `analytic`, `ball`, `blend`, `measure` and `sides` rows keep their bulk mapping until that slice audits them.
+- The two pin extensions stay separate:
+  - `srf_adv::p3::extend_rec` (scx `extended_side`/`extended_over`) is reached in the pin as G1R by unbounded evaluation (fillet geometry, offset surfaces) and as C-max by `expand_boundary_span` (fillet removal). Its G1/G2 branches have no live caller.
+  - `extended_by_distance`'s mirror modes are reached by the extend feature, blends and offset sheets.
+
+**Rows.** 61: in the skin, 2 ported, 2 replaced and 3 not needed (`adjust_line`, `adjust_weight_scale`, `merge_knot_vectors`; `adjust_rows`, `adjust_cols`; `column`, `set_column`, `opt_rail`), and `create_skin_srf_boundary_continuity_mapped` stays partial for its `KnotMap` output; plus 52 extension rows corrected.
+
+**Tests.** `tests/skin_strips.rs` adds `rails_become_the_first_and_last_rows_on_one_knot_vector`, `a_rational_section_is_reparametrised_to_its_rails_weights`, `a_g1_strip_is_made_tangent_to_its_one_rail_in_homogeneous_space`, `rails_need_the_sections_parameters`, `a_rational_section_off_its_rail_is_refused` and `a_c1_strip_unlike_its_rail_is_refused`.
+
 **Sampled.** None. **Solidcore bugs.** None.
 
+
+## local-make port slice 5 as built (12-04): a one-face NURBS sheet grown by a distance
+
+The pin's `extend_sheet` on a sheet of one B-spline face (`one_face` -> `surface_grown`) now
+has an scx route. scx-surface gains `extend_by_distance`, the solve of the pin's
+`Surface::extended_by_distance` for Natural. It takes the iso curve across the side's middle,
+continues it as its end piece's polynomial, and finds the parameter where its arc length
+from the side is the distance. The bracket doubles up to the pin's `BRACKET_TRIES` (60); the
+parameter is the certified `NurbsCurve::parameter_at_length` to the pin's `STOP` (`1e-9 d`).
+The surface is then `extend`ed to that box. The continued iso is the continued surface's
+iso, so the length is the surface's own. Natural is `NurbsSurface::extended`'s end-piece
+continuation, the pin's route, ruled 12-04 with the coordinator.
+
+The mode is a parameter, `ContinueAs` {Natural, Tangent, Curvature, Ruled}, as the pin's
+`Continuity`. The three mirrors refuse `ContinuationNotBuilt` until the surface area ports
+them into `scx_surface::extend`.
+
+scx-local `Grow::nurbs` takes one picked edge on a face that is its surface's whole box. It
+reads the box sides exactly from the uses' straight pcurve ends (`box_side`), where the pin
+samples nine points within ten tolerances (`SAMPLES`, `near`), so no sampled site is
+added. It extends the surface by the distance, moves the picked edge to the new side's iso,
+and runs the two side edges on along their isos. The face's surface is replaced in the
+draft (`Plan.surfaces`).
+
+Mapping:
+
+- `surface::extend::Surface::extended_by_distance`, `extended_by_distance_at`, `solve` ->
+  `scx_surface::extend::extend_by_distance` (partial: Natural on a NURBS surface; the mirror
+  steps, the least-step rule and offset surfaces are left with the mirrors)
+- `surface::extend::exact`, `says`, `reaches` -> replaced by
+  `scx_nurbs::NurbsCurve::parameter_at_length` (`AtLength::Reached` / `PastEnd`, certified)
+- `surface::extend::not_exact` -> replaced by `SurfaceError::Across`, which scx-local maps to
+  `ExtendUnsupported::NotExact`
+- `surface::extend::workable` -> not ported (naming a distance that works on a refusal)
+- `surface::extend::below_resolution`, `below_least_step` -> partial: `extend_sheet` refuses
+  a distance within the resolution zone up front (`BelowResolution`)
+- ops `extend::one_face` -> `scx_local::extend::extend_sheet` (partial: holed and several-edge
+  NURBS faces, and curved analytic faces grown as surfaces, are left)
+- ops `extend::surface_grown` -> `scx_local::extend::Grow::nurbs` (partial, as above)
+- ops `extend::grown_side`, `collapsed`, `on_edges` -> replaced by
+  `scx_local::extend::box_side` (exact)
+- ops `extend::near` -> not needed: no sampled tolerance
+- ops `extend::pieces_extended`, `merged_extended`, `side_extended` -> not ported:
+  several-face sheets, and `side_extend` on a B-spline face, are next
+
+These rows were marked `ported` to `scx_surface::extend::extend` / `extend_sheet` before.
+They are corrected here.
+
+Merging slice 4 with main: `plane_loops` keeps one segment per use (Lobes and the crossing
+walk index uses). A NURBS edge's Bezier spans are read only by the region check, through
+`plane_region_loops`.
+
+Tests added:
+
+- scx-surface `tests/extend.rs`:
+  - `natural_by_a_distance_continues_the_parabola_on_itself_at_both_ends`, from the pin:
+    the arc to the new side is `d` in closed form, on the parabola.
+  - `bad_asks_by_a_distance_are_refused`: from the pin's `bad_asks_are_refused`, plus the
+    three unbuilt modes and an analytic kind.
+- scx-local `tests/extend.rs`:
+  - `a_nurbs_sheet_grows_on_its_own_surface_by_the_length_across`: the parabola sheet past
+    `x = 1` (closed-form arc) and past `z = 1` (exactly `+0.75`).
+  - `a_nurbs_sheet_not_grown_natural_is_unsupported`.
+
+None removed. The pin's rational Natural case (`a_circle_continues_on_itself_...`) is not
+ported. scx's `length_enclosure_over` cannot enclose a rational iso to `1e-9 d` (it returns
+`None` below about `1e-6`), so it refuses `NotExact`. It is listed in coord test-gaps as an
+scx-nurbs arc-length gap.
+
+Cost: none on existing routes. Plane faces take the old path. Sampled: none. Solidcore bugs:
+none.
 ## Forms port slice 6 as built (12-04): display guides held as triangle sides
 
 Area port (Forms, PF858, research 92), slice 6. It ports the pin's `mesher/guided.rs` into scx-tess. The result is a display mesh of a body of spline rectangles whose triangle sides run along given paths, for a profile drawn on a Forms skin. The route was ruled 12-04 (coordinator).
@@ -20603,6 +20722,75 @@ Removed: none.
 
 **Corpora, cost.** New entry points only. **Sampled.** None. **Solidcore bugs.** None.
 
+## ops port slice 7 as built (2026-12-04): the outline's cuts at a rim, a plane face's level, the STEP product walk mapped
+
+**What.** Three pieces of the pin's ops layer.
+
+- `measure::Body::outline_cuts` (with `across`) is now `scx_bodyq::outline_cuts`. It finds where the rim of a set of faces cuts an outline drawn in a plane. Each rim edge is met with the plane by `intersect_curve`. An end within the edge's coincidence of a vertex takes that vertex, and a vertex is cut once. A meeting is kept where the outline's foot inside its interval is within that coincidence. A meeting inside an edge is cut where the outline meets the surface of the face across the edge.
+- `measure::Body::face_square_level` is now `scx_bodyq::face_square_level`. It gives the signed level of a planar face along a direction square to it, with the face's coincidence.
+- The seven `step_assembly` rows were partial, but `scx_step::products::tree` already ports them. They are now mapped piece by piece:
+  - `placed_bodies` to `tree`;
+  - `representation_closure` to `Walk::closure`;
+  - `Walk::definition` to `ProductStructure::instances` with `tree`;
+  - `Walk::representation` to `Walk::rep`;
+  - `occurrence_matrix` and `link_matrix` to `Walk::occurrence`;
+  - `frame` to `frame`.
+
+**Differences from the pin.**
+
+- *outline_cuts: the cut on the face across.* The pin runs a local Newton solve from the foot, then accepts the answer inside the edge's tube. scx intersects the outline with the face's surface over the outline's whole interval and takes the meeting inside the edge's tube that lies nearest the foot. Where there is none, the result is the typed refusal `BodyqRefusal::NoCut { edge, face }`. The pin reported its kernel's status instead.
+- *outline_cuts: a rim edge with no face across, or more than one.* No face across is `BodyqRefusal::OneSided`. More than one is `BodyqUnsupported::NonManifold`. The pin returned `Unsupported` for both.
+- *outline_cuts: the parameter.* The outline is an scx `Curve` whose own parameter is the answer, so the pin's record parameter conversion and `on_interval` have no counterpart.
+- *face_square_level.* The tilt is compared with the pin's `MODEL_TOL` (as `SQUARE_TILT`) alone, because an scx plane's normal carries no proved bound to add to it. The level is read at the foot of the first edge's middle rather than at the centroid. Both are points of the same plane.
+- *step_assembly.* Where the pin refused a file, or guessed identity, scx gives a typed `World::Unplaced` with its cause and keeps reading the file:
+  - an occurrence with no placement: `NoRelationship`;
+  - `NoTransformation`;
+  - a link that is not about the child: `NotAboutChild`;
+  - two different placements: `Several`;
+  - a singular frame: `Degenerate`.
+
+**Tests.**
+
+- In `crates/scx-bodyq/tests/outline_cuts.rs`:
+  - the contour of a ball cut by y = 3, whose cuts are at atan2(3, 4) and its mirror, on the disc across the rim. The pin's version of this test uses a ball with a hole bored through it.
+  - the frustum's silhouette, from the pin's cone test (second body), giving 1/4 and the end;
+  - the cube's front face cut once at each vertex;
+  - the refusals.
+- In `crates/scx-bodyq/tests/measure.rs`: `a_plane_square_to_the_direction_is_found_at_its_signed_level`, after the pin's kernel test.
+- None removed.
+- The pin's tests built on a boolean are not ported, because scx-bodyq's tests have no boolean: the hole seen off axis with traced rims, and the hemisphere meeting a cylinder smoothly. They are listed as test gaps.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 8 as built (2026-12-04): a region's narrow parts worn away, a surface's flat corners, the rest of the ops rows mapped
+
+**What.**
+
+- `mid_sheet::eroded` is now `scx_planar::eroded`, with the kernel's `eroding_copies` as `scx_planar::eroding_copies`. The regions and eight copies of them, moved half the width along directions 45 degrees apart, are intersected in turn by exact region Booleans. A part wider than the width keeps its middle. A straight strip no wider than about 0.92 of the width keeps nothing. `Segment::translated` moves one segment.
+- `check::face_flat_corners` is now `scx_surface::flat_corners`. It names the natural corners of a surface where the two first derivatives are non-zero and parallel within the pin's angle, read inward from the corner.
+- The remaining non-Forms ops rows are mapped with one line each:
+  - `joint_offset` (2 rows): not needed, as research 80 (PM1-5) records;
+  - `line_split::points_along_segment`: replaced by `scx_planar::profiles`;
+  - `cylinder_wall` (2), `hlr` (3) and `heal` (3) rows: not ported, with their PF rows named;
+  - `develop` (2): deferred, app feature crate, not in pin;
+  - the `face_pair` and `mid_joint` forwarders: noted as waiting on the kernel builders (bodyq area).
+
+**Differences from the pin.**
+
+- *eroded: errors.* The pin refused a bad width or a failed Boolean with its kernel's status. scx gives `ErodeError::Width`, `ErodeError::Moved` (a moved copy that is not a region) or `ErodeError::Boolean` with the Boolean's own cause.
+- *eroded: tolerance.* The pin passed a tolerance; scx uses the caller's `Resolution`.
+- *eroded: early stop.* scx stops as soon as the common part is empty. The answer is the same.
+
+**Tests.**
+
+- In `crates/scx-planar/tests/erode.rs`, the pin's three tests on the same regions and widths:
+  - `eroding_copies_are_the_region_moved_eight_ways_and_refuse_a_bad_width` (kernel);
+  - `a_strip_wears_away_and_a_square_beside_or_joined_to_it_does_not` (ops);
+  - `a_thin_ring_whose_copies_all_cover_its_hole_leaves_nothing` (ops).
+- In `crates/scx-surface/src/health/tests.rs`: `flat_corners_name_their_points`.
+- None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## Forms port slice 4 as built (12-04): fills, linkage, regularity, quad caps and recharts
 
 Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the fill family: the Coons fill of four directed rows, the guided fit's tensor basis, G^n linkage jets, the outward-rounded regularity proof of a rational cap, quad caps from four exact rim sides, and the recharts (Duffy triangles and the source charts of a guided fit, with its guide loop).
