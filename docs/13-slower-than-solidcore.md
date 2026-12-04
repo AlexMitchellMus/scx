@@ -160,6 +160,25 @@ certificate for the surface (PF755 step 2).
 
 **Follow-up:** PF792, PF755. The measurements are in research 88, "PF791 as built".
 
+### A round whose net is run on past both ends (PF891, 2026-12-04)
+
+Instructions of the operation alone, branch `pf892`. Before, scx refused the case.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `4143-fillet-notch-rim-on-bspline-ramp#3` | 14.3G | 27.2G, refused | 142.5G, built | 10.0 |
+
+**Where the time goes.** Three nets are certified in turn: over the rails, with the trace run on past one end, and
+with it run on past both. The first two are refused when an end face's cut does not fit, and the next starts
+from nothing. In a profile of the case, taken when the third net was longer than it is now, 46% is the series
+arithmetic of the nets' certificates (`scx_surface::blend::net::ser`) alone. How the rest divides was not measured.
+
+**Ideas left.** Keep the spans proved for one net in the next, which is the same net and more. Run on past both ends
+at once, as solidcore does, which saves the second net. Find that the cut does not fit before the net is
+certified. None has been tried.
+
+**Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same

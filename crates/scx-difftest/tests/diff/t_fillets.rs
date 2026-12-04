@@ -14,7 +14,7 @@
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
 //! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on a case's one blend
 //! call when that call is its last step; a case whose expected outcome is a refusal takes a
-//! refusal as correct.
+//! refusal as correct. [`TRUTHS`] has the volumes worked out here where a case names none.
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
@@ -97,24 +97,24 @@ const HANGS: [(&str, &str); 0] = [];
 /// says the pin gives every edge the first edge's equal-area weight, and its edges meet at
 /// 105 and 93.8 deg, while scx proves the weight per section. scx encloses 4725.954, the pin
 /// 4731.954. It stays here until the case has a truth or a ruling on the pin's volume.
-const KNOWN: [(&str, &str); 3] = [
-    (
-        "cov-fillet-g2-oblique-three-edge-corner#3",
-        "pin volume off by its own record (first edge's weight for every edge); no truth yet",
-    ),
-    (
-        "24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5",
-        "24060's corner as a distance-and-angle chamfer: scx builds the concave bevel uncut by \
-         the convex one (16234.14 against 16230.653924441); the convex-first turns (PF36) take \
-         only equal chamfers, and their reach to these sizes is #24756, row PM1-7-b",
-    ),
-    (
-        "24691-chamfer-two-distances-slot-rim-running-into-post-foot#5",
-        "24060's corner as a two-distances chamfer: scx builds the concave bevel uncut by the \
-         convex one (16234.14 against 16230.653924441); the convex-first turns (PF36) take only \
-         equal chamfers, and their reach to these sizes is #24756, row PM1-7-b",
-    ),
-];
+const KNOWN: [(&str, &str); 1] = [(
+    "cov-fillet-g2-oblique-three-edge-corner#3",
+    "pin volume off by its own record (first edge's weight for every edge); no truth yet",
+)];
+
+/// Volumes worked out here for calls whose case names none, with their relative tolerance.
+///
+/// `4143-fillet-notch-rim-on-bspline-ramp#3` (row `PF891`): the plate less its slot and notch,
+/// 27603.900382286 by quadrature, less what the ball leaves uncovered at the rim, 86.843367787:
+/// the column between the ramp and the ball's canal over each point of the canal, its centre on
+/// the two offsets (9 from the notch's axis, 4 under the ramp), cut at the wall. 12 by 16, 20
+/// by 30 and 30 by 50 Gauss points agree to 1e-9.
+const TRUTHS: [(&str, usize, f64, f64); 1] = [(
+    "4143-fillet-notch-rim-on-bspline-ramp",
+    3,
+    27517.057014499,
+    ACCURACY,
+)];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -344,7 +344,10 @@ fn calls_of(want: impl Fn(&str) -> bool) -> Vec<Call> {
                 ([only], Some(v)) if *only == i && i + 1 == steps.len() => {
                     Some((v, e["tolerance"].clone()))
                 }
-                _ => None,
+                _ => TRUTHS
+                    .iter()
+                    .find(|(c, k, ..)| *c == name && *k == i)
+                    .map(|&(.., v, rel)| (v, serde_json::json!({ "rel": rel }))),
             };
             out.push(Call {
                 case: name.clone(),
