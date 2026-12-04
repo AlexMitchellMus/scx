@@ -389,6 +389,38 @@ impl<'a> Memo<'a> {
         let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
         (u, v, du.lo == 0.0 && du.hi == 0.0)
     }
+
+    /// `u` and `v`, a piece's ranges over `[t0, t1]`, each cut to its values at the ends
+    /// where its derivative over the cell keeps one sign (the mean value theorem): a box
+    /// evaluation's wrapping can otherwise push the range across a knot line the piece
+    /// never reaches (the pin's `tighten_monotone`).
+    fn tightened(&mut self, p: &Piece<'a>, (t0, t1): (f64, f64), u: Ivl, v: Ivl) -> (Ivl, Ivl) {
+        if t0 >= t1 {
+            return (u, v);
+        }
+        let d = self
+            .coeffs(p, Ivl::new(t0, t1), 1)
+            .get(1)
+            .copied()
+            .unwrap_or([Ivl::whole(); 2]);
+        let mono = |x: Ivl| x.lo >= 0.0 || x.hi <= 0.0;
+        let (mono_u, mono_v) = (mono(d[0]), mono(d[1]));
+        if !mono_u && !mono_v {
+            return (u, v);
+        }
+        let mut at = |t: f64| self.coeffs(p, Ivl::from(t), 0).first().copied();
+        let (Some(a), Some(b)) = (at(t0), at(t1)) else {
+            return (u, v);
+        };
+        let clamp = |cur: Ivl, h: Ivl| {
+            let (lo, hi) = (cur.lo.max(h.lo), cur.hi.min(h.hi));
+            if lo <= hi { Ivl::new(lo, hi) } else { cur }
+        };
+        (
+            if mono_u { clamp(u, a[0].hull(b[0])) } else { u },
+            if mono_v { clamp(v, a[1].hull(b[1])) } else { v },
+        )
+    }
 }
 
 /// A trim's knots, each with how smooth the trim is across it (see [`curve_joins`]), kept
@@ -645,6 +677,33 @@ fn eval<const L: usize>(
             at: Entity::from(face.id()),
         }),
     })
+}
+
+/// The spans of a column from `base` to a piece whose `v` ranges over `v`: the lines
+/// between them, from the base toward it, in `(base, v.lo]` above it, `[v.hi, base)` below;
+/// a piece straddling a line has its last span straddle it too, enclosed by its range until
+/// split clear. A piece held exactly at `level` on a line adds no span from that line to
+/// itself: the span is empty, its integrand zero (the pin's `constant_v_at`).
+fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End, End)> {
+    let ends: Vec<f64> = if v.lo >= base {
+        rough(s, Dir::V, base, f64::next_up(v.lo))
+    } else if v.hi <= base {
+        let mut b = rough(s, Dir::V, f64::next_down(v.hi), base);
+        b.reverse();
+        b
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::with_capacity(ends.len() + 1);
+    let mut a = End::Const(base);
+    for b in ends.into_iter().map(End::Const).chain([End::Curve]) {
+        let empty = matches!((a, b, level), (End::Const(x), End::Curve, Some(l)) if x == l);
+        if !empty {
+            out.push((a, b));
+        }
+        a = b;
+    }
+    out
 }
 
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`: an analytic
@@ -1177,20 +1236,7 @@ impl<'a> Engine<'a, '_> {
         if flat {
             return Ok(());
         }
-        // The lines between the base and the piece, from the base toward it: in
-        // `(base, v.lo]` above it, `[v.hi, base)` below; a piece straddling a line has its
-        // last span straddle it too, enclosed by its range until split clear.
-        let ends: Vec<f64> = if v.lo >= base {
-            rough(s, Dir::V, base, f64::next_up(v.lo))
-        } else if v.hi <= base {
-            let mut b = rough(s, Dir::V, f64::next_down(v.hi), base);
-            b.reverse();
-            b
-        } else {
-            Vec::new()
-        };
-        let mut a = End::Const(base);
-        for b in ends.into_iter().map(End::Const).chain([End::Curve]) {
+        for (a, b) in column_spans(s, base, v, p.level(1)) {
             self.add(
                 Kind::Span {
                     face,
@@ -1205,7 +1251,6 @@ impl<'a> Engine<'a, '_> {
                 t1,
                 depth,
             )?;
-            a = b;
         }
         Ok(())
     }
@@ -1348,7 +1393,7 @@ impl<'a> Engine<'a, '_> {
         // Between two constant ends the integrand is `g(u(t), s) u'(t)`: its integral over
         // `t` is that of `g` over `u` from `u(t0)` to `u(t1)` whatever the trim does between,
         // so a cell across joins follows the chord instead, one smooth run.
-        let (trace, cuts, u, v) =
+        let (trace, cuts, mut u, v) =
             if let (End::Const(_), End::Const(_), false) = (ends.0, ends.1, cuts.is_empty()) {
                 let at = |memo: &mut Memo<'a>, t: f64| {
                     memo.coeffs(&p, Ivl::from(t), 0)
@@ -1363,14 +1408,25 @@ impl<'a> Engine<'a, '_> {
                 let (u, v, _) = self.memo.ranges(&p, t0, t1);
                 (Trace::Trim, cuts, u, v)
             };
-        let at = |e: End| match e {
+        let surface = fc.surface();
+        let at = |v: Ivl, e: End| match e {
             End::Const(c) => Ivl::from(c),
             End::Curve => v,
         };
-        let (va, vb) = (at(ends.0), at(ends.1));
-        let vr = span_range(va, vb, s0, s1);
-        let surface = fc.surface();
-        let (on_u, on_v) = (crosses(surface, Dir::U, u), crosses(surface, Dir::V, vr));
+        let reads = |u: Ivl, v: Ivl| {
+            let (va, vb) = (at(v, ends.0), at(v, ends.1));
+            let vr = span_range(va, vb, s0, s1);
+            let on = (crosses(surface, Dir::U, u), crosses(surface, Dir::V, vr));
+            (va, vb, vr, on)
+        };
+        let (mut va, mut vb, mut vr, (mut on_u, mut on_v)) = reads(u, v);
+        // A trim cell that seems to cross a line is read again with its ranges cut by
+        // monotonicity first, as the pin does before it ranges a cell.
+        if (on_u || on_v) && matches!(trace, Trace::Trim) {
+            let (ut, vt) = self.memo.tightened(&p, (t0, t1), u, v);
+            u = ut;
+            (va, vb, vr, (on_u, on_v)) = reads(u, vt);
+        }
         if on_u || on_v {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
@@ -3009,6 +3065,51 @@ mod tests {
         let cols = piece_columns(&s, &across);
         assert_eq!(cols.len(), 2, "{cols:?}");
         assert!((cols[0].1 - (u - 1.0)).abs() < 1e-12, "{cols:?}");
+    }
+
+    /// The pin's `constant_v_at_is_exact_on_the_piece_control_points`: a piece held at
+    /// `v` on a sphere's one `v` line (its arcs' join) adds no span from the line to itself; a
+    /// piece whose `v` only reaches the line, or held off it, keeps its last span.
+    #[test]
+    fn a_piece_held_on_a_v_line_adds_no_empty_span() {
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        let f = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let s = Surface::Sphere(
+            scx_surface::Sphere::new(f, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        // the sphere's one `v` line, its arcs' join
+        let lines = rough(&s, Dir::V, -10.0, 10.0);
+        let [l] = lines.as_slice() else {
+            panic!("{lines:?}")
+        };
+        let l = *l;
+        let (lo, hi) = (l - 0.5, l + 0.5);
+        let on = column_spans(&s, lo, Ivl::from(l), Some(l));
+        assert!(
+            matches!(on.as_slice(), [(End::Const(a), End::Const(b))] if *a == lo && *b == l),
+            "{on:?}"
+        );
+        assert_eq!(column_spans(&s, lo, Ivl::from(l), None).len(), 2);
+        assert_eq!(
+            column_spans(&s, lo, Ivl::new(l, l + 0.25), Some(l + 0.1)).len(),
+            2
+        );
+        assert_eq!(
+            column_spans(&s, lo, Ivl::from(l + 0.25), Some(l + 0.25)).len(),
+            2
+        );
+        let below = column_spans(&s, hi, Ivl::from(l), Some(l));
+        assert!(
+            matches!(below.as_slice(), [(End::Const(a), End::Const(b))] if *a == hi && *b == l),
+            "{below:?}"
+        );
     }
 
     /// A kept coefficient set cut to each degree is the curve's own coefficients at that

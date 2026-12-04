@@ -952,7 +952,12 @@ fn heal(
             }
         }
     }
-    let sense = rail_sense(body, &used, p0, &ring.curve)?;
+    let sense = rail_sense(
+        body,
+        &used,
+        ring.curve.invert(p0, None)?.foot().at,
+        &ring.curve,
+    )?;
     let t0 = ring.curve.invert(p, None)?.foot().at;
     let Some(whole) = ring
         .curve
@@ -1650,7 +1655,7 @@ fn mouth_curve(
 }
 
 /// The traced pieces joined end to end into the closed curve through `at`, run from there.
-fn closed_from(
+pub(super) fn closed_from(
     work: &mut Work<'_, '_>,
     pieces: &[IntersectionCurve],
     at: Point3,
