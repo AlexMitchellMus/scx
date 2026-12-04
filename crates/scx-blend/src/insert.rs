@@ -3660,12 +3660,15 @@ fn refuse_ends(
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
+                // the lens past a chain's end (row PF997): the plan read the run before's
+                // leaves across the side edges at the chain's end
                 FaceEnd::Join { .. }
                 | FaceEnd::Rounded { .. }
                 | FaceEnd::Seam { .. }
                 | FaceEnd::Capped { .. }
                 | FaceEnd::Mitred { .. }
-                | FaceEnd::SideCut { .. } => {}
+                | FaceEnd::SideCut { .. }
+                | FaceEnd::Lens { .. } => {}
             }
         }
     }
@@ -3698,6 +3701,20 @@ struct CrestEnd {
     section: (EdgeId, Extent1d),
     q: VertexId,
     crest: crate::Crest,
+}
+
+/// A lens past a chain's end as made (row `PF997`, [`FaceEnd::Lens`]): the join, the end
+/// face, the section's edge and span, the end face's three cuts (from rail 0's end, round
+/// the tip, to rail 1's end, with their pcurves on the face), the tip's edge, the lens, and
+/// the chain and run of the face before it.
+struct LensEnd {
+    vertex: VertexId,
+    face: FaceId,
+    section: (EdgeId, Extent1d),
+    tip: EdgeId,
+    cuts: Vec<OnFace>,
+    lens: crate::Lens,
+    at: (usize, usize),
 }
 
 /// A side edge continued past its corner to a rail's end ([`Insert::extend_past`], row
@@ -3928,6 +3945,8 @@ impl Insert<'_> {
         // each side face's cut, its blend face's chain and run, and how far off its pcurves are
         let mut side_cuts = Vec::new();
         let mut crests = Vec::new();
+        // the lenses past chains' ends (row PF997)
+        let mut lenses: Vec<LensEnd> = Vec::new();
         // the corners whose two end faces' shared edge is not at the vertex (row BL7n-b)
         let mut past: Vec<(VertexId, EdgeId)> = Vec::new();
         for (c, got) in all.iter().enumerate() {
@@ -4075,6 +4094,44 @@ impl Insert<'_> {
                             mitred.push((c, r, k, chain));
                             first.ok_or(InsertError::Rib { vertex: *vertex })?
                         }
+                        // the run before a link past the chain's end (row PF997): the end
+                        // face's cut to the join's section, the section, the cut on to rail
+                        // 1's end; the lens takes the section and the face's cut round its tip
+                        FaceEnd::Lens {
+                            vertex,
+                            face,
+                            ribs: three,
+                            lens,
+                        } => {
+                            let [c0, section, c1] = &**three;
+                            let mut on = Vec::with_capacity(3);
+                            for rib in [c0, &lens.cut, c1] {
+                                let id = self.cut_rib(*vertex, rib, &[*face])?;
+                                let on_face =
+                                    rib.on_face().ok_or(InsertError::Loop { face: *face })?;
+                                self.grow(*face, rib)?;
+                                on.push((id, on_face.clone(), rib.over()));
+                            }
+                            let sec = self.rib(*vertex, section.curve(), section.over())?;
+                            let (Some(first), Some(tip), Some(last)) =
+                                (on.first(), on.get(1), on.get(2))
+                            else {
+                                return Err(InsertError::Rib { vertex: *vertex });
+                            };
+                            let chain = vec![first.0, sec, last.0];
+                            lenses.push(LensEnd {
+                                vertex: *vertex,
+                                face: *face,
+                                section: (sec, section.over()),
+                                tip: tip.0,
+                                cuts: on,
+                                lens: lens.as_ref().clone(),
+                                at: (c, r),
+                            });
+                            let first = chain.first().copied();
+                            mitred.push((c, r, k, chain));
+                            first.ok_or(InsertError::Rib { vertex: *vertex })?
+                        }
                         FaceEnd::Mitred { vertex, ribs } => {
                             let mut chain = Vec::with_capacity(ribs.len());
                             for (s, rib) in ribs {
@@ -4153,6 +4210,30 @@ impl Insert<'_> {
         }
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
+        }
+        // a lens past a chain's end (row PF997): the side edges at the chain's end re-end at
+        // the rails' ends by the join, the end face takes the three cuts between them, and
+        // the end link leaves its supports' loops
+        for l in &lenses {
+            let others = self.plan.corner(l.lens.end).map(|c| c.others().to_vec());
+            for x in others.unwrap_or_default() {
+                self.reend(x, l.lens.end, l.vertex, budget)?;
+            }
+            self.close_gap_with(l.face, &l.cuts)?;
+            let on: Vec<FaceId> = self
+                .draft
+                .edge(l.lens.edge)
+                .map_or_default(|x| x.fins().map(|f| f.face).collect());
+            for face in on {
+                self.draft
+                    .edit_face(face, |rec| {
+                        for lp in &mut rec.loops {
+                            lp.uses.retain(|u| u.edge != l.lens.edge);
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face })?;
+            }
+            corners.push(l.lens.end);
         }
         for (face, news, ends, join) in core::mem::take(&mut self.free_pieces) {
             self.splice_piece(face, &news, ends, join)?;
@@ -4295,11 +4376,36 @@ impl Insert<'_> {
                             touched.push(*face);
                         }
                         FaceEnd::Cuts { cuts: two, .. } => touched.extend(two.iter().map(|c| c.0)),
+                        FaceEnd::Lens { face, .. } => touched.push(*face),
                         _ => {}
                     }
                 }
             }
             ids.push(chain_ids);
+        }
+        // each lens past a chain's end (row PF997), its sides the run before's
+        let mut lens_edges = Vec::with_capacity(lenses.len());
+        for l in &lenses {
+            budget.charge(1)?;
+            let (chain, run) = l.at;
+            let before = ids
+                .get(chain)
+                .and_then(|x| x.get(run))
+                .copied()
+                .ok_or(InsertError::Rib { vertex: l.vertex })?;
+            let face = self.add_lens(l, before, tol, budget)?;
+            let planned = self.plan.chains().get(chain).ok_or(InsertError::Geom {
+                chain,
+                cause: GeomError::NoChain { chain },
+            })?;
+            made.push(MadeFace {
+                face,
+                edge: l.lens.edge,
+                chain,
+                ask: planned.ask(),
+                blend: l.lens.blend.clone(),
+            });
+            lens_edges.push(l.tip);
         }
         let mut contact_edges = Vec::new();
         // ribs between two faces of one corner (a split apex's, row BL29c), made once
@@ -4378,6 +4484,7 @@ impl Insert<'_> {
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
         new_edges.extend(extended.iter().map(|x| x.edge));
+        new_edges.extend(lens_edges);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
@@ -4412,6 +4519,9 @@ impl Insert<'_> {
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
+        }
+        for l in &lenses {
+            self.draft.remove_edge(l.lens.edge);
         }
         for b in self.plan.bridges() {
             self.draft.remove_edge(b.edge);
@@ -5695,6 +5805,79 @@ impl Insert<'_> {
         self.draft.derive(id, Origin::Vertex(c.vertex))?;
         faces.push(id);
         Ok(())
+    }
+
+    /// Builds a lens past a chain's end (row `PF997`, [`FaceEnd::Lens`]): a face on the end
+    /// link's round bounded by the join's section (its pcurve on the lens fitted on the
+    /// lens's net, as a join's second face takes a shared section) and the end face's cut
+    /// round the tip. Its sides are those of the face before it (`before`), whose net agrees
+    /// with support 0's normal as the lens's does.
+    fn add_lens(
+        &mut self,
+        l: &LensEnd,
+        before: FaceId,
+        tol: f64,
+        budget: &mut Budget,
+    ) -> Result<FaceId, InsertError> {
+        let bad = InsertError::Rib { vertex: l.vertex };
+        let surface = l.lens.surface.clone();
+        let (sec, sec_over) = l.section;
+        let sec_curve = match &self
+            .draft
+            .edge(sec)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .shape
+        {
+            EdgeShape::Curve { curve, .. } => curve.clone(),
+            EdgeShape::Collapsed => return Err(bad),
+        };
+        let Surface::Procedural(p) = &surface else {
+            return Err(bad);
+        };
+        let net = Surface::Nurbs(Arc::new(p.exact_net().ok_or_else(|| bad.clone())?.clone()));
+        let (on_lens, bound) = on_net(&net, &sec_curve, sec_over, self.res, tol, budget, self.stop)
+            .ok_or_else(|| bad.clone())??;
+        let ends = |me: &Self, id: EdgeId| me.draft.edge(id).map(scx_brep::Edge::ends);
+        let [s0, s1] = ends(self, sec).ok_or_else(|| bad.clone())?;
+        let [t0, t1] = ends(self, l.tip).ok_or_else(|| bad.clone())?;
+        let tip_over = l.lens.cut.over();
+        // the section from s0 to s1, then the tip's cut back from s1 to s0
+        let tip_sense = if [t0, t1] == [s1, s0] {
+            Sense::Forward
+        } else if [t0, t1] == [s0, s1] {
+            Sense::Reversed
+        } else {
+            return Err(bad);
+        };
+        let mut first = EdgeUse::new(sec, Sense::Forward, on_lens);
+        first.bound = bound;
+        let mut uses = vec![
+            first,
+            EdgeUse::new(
+                l.tip,
+                tip_sense,
+                UseGeom::Pcurve {
+                    curve: l.lens.cut.on_blend().clone(),
+                    interval: tip_over,
+                },
+            ),
+        ];
+        if !fit_loop(&mut uses, 0, &surface.domain()) {
+            return Err(InsertError::Loop { face: l.face });
+        }
+        turn_outer(&mut uses, &surface, l.face)?;
+        let sides = self
+            .draft
+            .face(before)
+            .ok_or(InsertError::Loop { face: before })?
+            .record()
+            .sides;
+        let id =
+            self.draft
+                .add_face(FaceRecord::new(surface, sides, vec![LoopRecord::new(uses)]))?;
+        self.draft.derive(id, Origin::Edge(l.lens.edge))?;
+        Ok(id)
     }
 
     /// Builds a spoke end (row `BL35s`, research 80): the support's edge `e_k` on the end
@@ -7233,6 +7416,7 @@ impl Insert<'_> {
                         vec![section, cut]
                     })
                 }
+                Some(FaceEnd::Lens { ribs: three, .. }) => Some(three.iter().collect()),
                 _ => None,
             };
             match (f.ends().get(k), walked) {
