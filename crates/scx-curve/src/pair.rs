@@ -1,0 +1,715 @@
+// Written for solidcorex. Apache-2.0.
+//! The nearest and the farthest points of two curves (row `PT410`): the one answer of the
+//! pin's `Curve::global_curve_solve` for `Minimize`, `Maximize`, `ProjectedMinimize` and
+//! `ProjectedMaximize` with `SolutionRequested::Single`.
+//!
+//! The pin runs its global solver over the two curves' caches: boxes culled against the best
+//! answer so far (`CcGlobalSolver::may_contain_answers`), a Newton solve in each pair of leaves
+//! (`curve_solve_newton`, `local_curve_solve`), the answers filtered and the best kept. Here
+//! the same branch and bound runs over pairs of parameter ranges, one of each curve, with every
+//! bound proved: each curve's points over its range are enclosed, so the
+//! distances over a pair of ranges lie in an interval. A pair whose interval cannot beat the
+//! best answer by more than the tolerance is dropped, and the pair with the most promising
+//! bound is halved next, on the curve whose points spread wider. The search ends when no pair
+//! left can beat the best answer by more than the tolerance: the answer is then within the
+//! tolerance of the true extreme. No Newton step is needed: the best point evaluated is the
+//! answer.
+//!
+//! | pin | here |
+//! |---|---|
+//! | `Minimize`, `Maximize` with `Single` | [`Curve::pair_extreme`] with [`PairGoal::Nearest`], [`PairGoal::Farthest`] and [`Seen::Whole`] |
+//! | `ProjectedMinimize`, `ProjectedMaximize` along `opt_vectors[0]` (`n × d × n`, so scaled by `|n|²`) | [`Seen::Along`] a unit view: the distance square to it |
+//! | the caches' boxes and `may_contain_answers` | the enclosures of the two curves over each pair of ranges |
+//! | the Newton solve in each pair of leaves, its filter and `projected_minimum_stationary` | the best point evaluated, proved within the tolerance of the extreme |
+//! | a projected `Single` maximum's feasible witnesses and corner bounds | the ranges' corners are the first points evaluated; every bound is proved |
+//! | `dist_tol` | the tolerance the answer is proved within |
+//! | `Normalize` with `All` (`FindCcNormalEnfo`, its Newton solve and the pin's line test) | [`Curve::common_normals`]: every common normal, each proved unique in its pair of ranges by the Krawczyk test, or a pair spreading under the tolerance |
+//! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
+
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::{Ivl, cmax, cmin};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
+
+use crate::Curve;
+use crate::property::{PropertyError, charge, pieces, tolerance};
+
+type Result<T> = core::result::Result<T, PropertyError>;
+
+/// Which extreme of the distance between two curves [`Curve::pair_extreme`] finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairGoal {
+    /// The least distance (the pin's `Minimize`).
+    Nearest,
+    /// The greatest distance (the pin's `Maximize`).
+    Farthest,
+}
+
+/// How the distance between two points is seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    /// In space.
+    Whole,
+    /// Along a view: the distance square to it, between the points' shadows on a plane
+    /// across it (the pin's projected operations).
+    Along(UnitVec3),
+}
+
+/// The pair of points [`Curve::pair_extreme`] answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairAnswer {
+    /// The parameters: the curve asked's, then the other's.
+    pub at: [f64; 2],
+    /// The points at them.
+    pub points: [Point3; 2],
+    /// The distance between them, as seen.
+    pub distance: f64,
+}
+
+impl Curve {
+    /// The points of this curve over `over` and of `other` over `other_over` that are nearest
+    /// or farthest apart (`goal`), the distance seen as `seen` (module docs): the answer's
+    /// distance is within `tol` of the extreme, proved. Where several pairs are as near (or
+    /// as far) within `tol`, the first one found is given.
+    ///
+    /// # Errors
+    ///
+    /// [`PropertyError::Range`] for a range that is not a finite range of its curve,
+    /// [`PropertyError::Breaks`] for one that crosses more breaks than a search takes,
+    /// [`PropertyError::Tolerance`] for a `tol` that is not positive and finite or under what
+    /// floating point can tell apart there, [`PropertyError::Exhausted`] and
+    /// [`PropertyError::Stopped`] (one unit of `budget` for each pair of ranges halved).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pair_extreme(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        goal: PairGoal,
+        seen: Seen,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<PairAnswer> {
+        let tol = tolerance(tol)?;
+        let search = Pair {
+            curves: [self, other],
+            goal,
+            seen,
+        };
+        let cuts = [pieces(self, over)?, pieces(other, other_over)?];
+        let mut best: Option<Best> = None;
+        // the corners of the two ranges first: an extreme is often at an end
+        for s in [over.min(), over.max()] {
+            for t in [other_over.min(), other_over.max()] {
+                search.consider([s, t], &mut best);
+            }
+        }
+        let mut heap = BinaryHeap::new();
+        for a in cuts[0].windows(2) {
+            for b in cuts[1].windows(2) {
+                if let ([a0, a1], [b0, b1]) = (a, b) {
+                    let cell = search.cell([[*a0, *a1], [*b0, *b1]]);
+                    search.consider(cell.mid(), &mut best);
+                    heap.push(cell);
+                }
+            }
+        }
+        while let Some(cell) = heap.pop() {
+            let Some(found) = best else {
+                // the corners are always evaluated
+                return Err(PropertyError::Tolerance { tol });
+            };
+            if search.gain(&cell, found.value) <= tol {
+                break;
+            }
+            charge(budget, stop)?;
+            let Some(halves) = cell.halves() else {
+                // two ranges too short to halve whose bound is wider than the tolerance
+                return Err(PropertyError::Tolerance { tol });
+            };
+            for half in halves {
+                let child = search.cell(half);
+                search.consider(child.mid(), &mut best);
+                if let Some(b) = best
+                    && search.gain(&child, b.value) > tol
+                {
+                    heap.push(child);
+                }
+            }
+        }
+        let found = best.ok_or(PropertyError::Tolerance { tol })?;
+        let points = [self.point(found.at[0]), other.point(found.at[1])];
+        Ok(PairAnswer {
+            at: found.at,
+            points,
+            distance: search.float_distance(points[0], points[1]),
+        })
+    }
+}
+
+/// The best pair so far, with its distance's proved bound on the goal's side: the upper
+/// bound for the nearest, the lower for the farthest.
+#[derive(Clone, Copy, Debug)]
+struct Best {
+    at: [f64; 2],
+    value: f64,
+}
+
+struct Pair<'a> {
+    curves: [&'a Curve; 2],
+    goal: PairGoal,
+    seen: Seen,
+}
+
+/// A pair of ranges, one of each curve, each inside one piece of its curve, with the
+/// distances over it enclosed and the key the search orders them by.
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    ranges: [[f64; 2]; 2],
+    /// How wide each curve's points spread over its range.
+    spread: [f64; 2],
+    bound: Ivl,
+    /// The bound on the goal's side, larger first: `-lo` for the nearest, `hi` for the
+    /// farthest.
+    key: f64,
+}
+
+impl Cell {
+    fn mid(&self) -> [f64; 2] {
+        self.ranges.map(|[a, b]| a + (b - a) / 2.0)
+    }
+
+    /// The two halves of the curve whose points spread wider (the other when that range
+    /// cannot be halved); `None` when neither can.
+    fn halves(&self) -> Option<[[[f64; 2]; 2]; 2]> {
+        halves(self.ranges, self.spread)
+    }
+}
+
+impl PartialEq for Cell {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Cell {}
+
+impl PartialOrd for Cell {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Cell {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key.total_cmp(&other.key)
+    }
+}
+
+impl Pair<'_> {
+    /// The pair of ranges `ranges` with its distances enclosed.
+    fn cell(&self, ranges: [[f64; 2]; 2]) -> Cell {
+        let [[a0, a1], [b0, b1]] = ranges;
+        let (ia, ib) = (Ivl::new(a0, a1), Ivl::new(b0, b1));
+        let ja = self.curves[0].enclose_derivs_over::<2>(ia);
+        let jb = self.curves[1].enclose_derivs_over::<2>(ib);
+        let w = self.seen(sub(pt(ja.point), pt(jb.point)));
+        let natural = sum_sq(w);
+        // `f = |W|²` about the middle, to second order: `f(m) + ∇f(m)·Δ + ΔᵀH(box)Δ / 2`.
+        // Near an extreme inside the ranges the gradient vanishes, so the bound closes as the
+        // square of the ranges' widths, where the box of the points alone closes as their
+        // width.
+        let (sm, tm) = (a0 + (a1 - a0) / 2.0, b0 + (b1 - b0) / 2.0);
+        let ca = self.curves[0].jet_over::<Ivl, 1>(Ivl::from(sm), Approach::Above);
+        let cb = self.curves[1].jet_over::<Ivl, 1>(Ivl::from(tm), Approach::Above);
+        let wm = self.seen(sub(pt(ca.point), pt(cb.point)));
+        let (am1, bm1) = (self.seen(vc(ca.d[0])), self.seen(vc(cb.d[0])));
+        let (a1d, a2d) = (self.seen(vc(ja.d[0])), self.seen(vc(ja.d[1])));
+        let (b1d, b2d) = (self.seen(vc(jb.d[0])), self.seen(vc(jb.d[1])));
+        // ∂f/∂s = 2 W·A', ∂f/∂t = -2 W·B'
+        let gs = dot(wm, am1).times_point(2.0);
+        let gt = dot(wm, bm1).times_point(-2.0);
+        // f_ss / 2 = A'·A' + W·A'', f_tt / 2 = B'·B' - W·B'', f_st / 2 = -A'·B'
+        let hss = sum_sq(a1d).add_ulp(dot(w, a2d));
+        let htt = sum_sq(b1d).sub_ulp(dot(w, b2d));
+        let hst = dot(a1d, b1d).times_point(-1.0);
+        let ds = ia.sub_ulp(Ivl::from(sm));
+        let dt = ib.sub_ulp(Ivl::from(tm));
+        let taylor = sum_sq(wm)
+            .add_ulp(gs.mul_ulp(ds))
+            .add_ulp(gt.mul_ulp(dt))
+            .add_ulp(hss.mul_ulp(square(ds)))
+            .add_ulp(hst.mul_ulp(ds.mul_ulp(dt)).times_point(2.0))
+            .add_ulp(htt.mul_ulp(square(dt)));
+        let f = meet(natural, taylor);
+        let root = Ivl::new(cmax(f.lo, 0.0), f.hi).sqrt();
+        let bound = Ivl::outward_ulp(root.lo, root.hi);
+        let key = match self.goal {
+            PairGoal::Nearest => -bound.lo,
+            PairGoal::Farthest => bound.hi,
+        };
+        Cell {
+            ranges,
+            spread: [spread(ja.point), spread(jb.point)],
+            bound,
+            key: if key.is_nan() { f64::INFINITY } else { key },
+        }
+    }
+
+    /// How much a pair with `cell`'s bound could beat `best` by.
+    fn gain(&self, cell: &Cell, best: f64) -> f64 {
+        let g = match self.goal {
+            PairGoal::Nearest => best - cell.bound.lo,
+            PairGoal::Farthest => cell.bound.hi - best,
+        };
+        if g.is_nan() { f64::INFINITY } else { g }
+    }
+
+    /// Evaluates the pair at `at` and keeps it when it is better than `best`.
+    fn consider(&self, at: [f64; 2], best: &mut Option<Best>) {
+        let p = self.curves[0].point_over(Ivl::from(at[0]));
+        let q = self.curves[1].point_over(Ivl::from(at[1]));
+        let f = sum_sq(self.seen(sub(pt(p), pt(q))));
+        let root = Ivl::new(cmax(f.lo, 0.0), f.hi).sqrt();
+        let d = Ivl::outward_ulp(root.lo, root.hi);
+        let value = match self.goal {
+            PairGoal::Nearest => d.hi,
+            PairGoal::Farthest => d.lo,
+        };
+        if value.is_nan() {
+            return;
+        }
+        let better = match (*best, self.goal) {
+            (None, _) => true,
+            (Some(b), PairGoal::Nearest) => value < b.value,
+            (Some(b), PairGoal::Farthest) => value > b.value,
+        };
+        if better {
+            *best = Some(Best { at, value });
+        }
+    }
+
+    /// The difference `d` of two points (or a derivative) as seen: square to the view.
+    fn seen(&self, d: [Ivl; 3]) -> [Ivl; 3] {
+        match self.seen {
+            Seen::Whole => d,
+            Seen::Along(view) => {
+                let v = view.as_vec();
+                let n = [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+                let along = dot(d, n);
+                [
+                    d[0].sub_ulp(along.mul_ulp(n[0])),
+                    d[1].sub_ulp(along.mul_ulp(n[1])),
+                    d[2].sub_ulp(along.mul_ulp(n[2])),
+                ]
+            }
+        }
+    }
+
+    /// The distance between `p` and `q`, as seen, in floating point.
+    fn float_distance(&self, p: Point3, q: Point3) -> f64 {
+        let d = p - q;
+        match self.seen {
+            Seen::Whole => d.length(),
+            Seen::Along(view) => {
+                let n = view.as_vec();
+                (d - n * d.dot(n)).length()
+            }
+        }
+    }
+}
+
+fn pt(p: Point3<Ivl>) -> [Ivl; 3] {
+    [p.x, p.y, p.z]
+}
+
+fn vc(v: Vec3<Ivl>) -> [Ivl; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn sub(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [a[0].sub_ulp(b[0]), a[1].sub_ulp(b[1]), a[2].sub_ulp(b[2])]
+}
+
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    a[0].mul_ulp(b[0])
+        .add_ulp(a[1].mul_ulp(b[1]))
+        .add_ulp(a[2].mul_ulp(b[2]))
+}
+
+/// `|a|²` enclosed, never below zero.
+fn sum_sq(a: [Ivl; 3]) -> Ivl {
+    square(a[0]).add_ulp(square(a[1])).add_ulp(square(a[2]))
+}
+
+/// The common part of two enclosures of one value; the first where they miss each other
+/// (which only a NaN can make).
+fn meet(a: Ivl, b: Ivl) -> Ivl {
+    let (lo, hi) = (cmax(a.lo, b.lo), cmin(a.hi, b.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { a }
+}
+
+/// The widest side of an enclosure.
+fn spread(p: Point3<Ivl>) -> f64 {
+    let w = Vec3::new(p.x.hi - p.x.lo, p.y.hi - p.y.lo, p.z.hi - p.z.lo);
+    cmax(cmax(w.x, w.y), w.z)
+}
+
+/// `x²` enclosed, never below zero.
+fn square(x: Ivl) -> Ivl {
+    let m = Ivl::new(x.mig(), x.mag());
+    m.mul_ulp(m)
+}
+
+// ---- common normals --------------------------------------------------------------------
+
+/// A common normal of two curves ([`Curve::common_normals`]): a pair of points whose gap is
+/// square to both curves (a crossing, where the gap is nought, included).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommonNormal {
+    /// The parameters: the curve asked's, then the other's.
+    pub at: [f64; 2],
+    /// The ranges the answer is known within: one of each curve.
+    pub within: [Extent1d; 2],
+    /// Whether exactly one common normal is proved within `within` (`at` then polished to
+    /// it); otherwise one is not ruled out there, and each curve's points over its range
+    /// spread less than the tolerance.
+    pub proved: bool,
+}
+
+impl Curve {
+    /// The common normals of this curve over `over` and `other` over `other_over` (the pin's
+    /// `global_curve_solve` with `Normalize`, every answer): the pairs of points whose gap
+    /// `W = A(s) − B(t)` is square to both curves, `W·A′ = W·B′ = 0`. Pairs of ranges are
+    /// halved until each is ruled out (an enclosure of either equation misses 0), holds
+    /// exactly one answer (the Krawczyk test of the two equations), or spreads less than
+    /// `tol` on both curves. A small pair the test cannot settle is tested once more widened
+    /// to three times about its middle (within its pieces on a NURBS curve, whose breaks can
+    /// be corners; within the range on an analytic curve), since an answer on its edge is
+    /// strictly inside no pair. Touching small pairs left are given as one unproved answer.
+    /// In order of the first parameter, then the second.
+    ///
+    /// Two curves that share a family of common normals (concentric circles in one plane,
+    /// parallel stretches) have a line of answers no pair of ranges can isolate: the search
+    /// then runs out of its budget.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::pair_extreme`].
+    pub fn common_normals(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<CommonNormal>> {
+        let tol = tolerance(tol)?;
+        let curves = [self, other];
+        let cuts = [pieces(self, over)?, pieces(other, other_over)?];
+        // a pair is widened within its pieces on a NURBS curve, whose breaks can be
+        // corners, and within the range on an analytic one, whose breaks are only cuts
+        let limit = |c: &Curve, over: Extent1d, piece: [f64; 2]| match c {
+            Self::Nurbs(_) => piece,
+            _ => [over.min(), over.max()],
+        };
+        let mut stack = Vec::new();
+        for a in cuts[0].windows(2).rev() {
+            for b in cuts[1].windows(2).rev() {
+                if let ([a0, a1], [b0, b1]) = (a, b) {
+                    let ranges = [[*a0, *a1], [*b0, *b1]];
+                    let limits = [
+                        limit(self, over, ranges[0]),
+                        limit(other, other_over, ranges[1]),
+                    ];
+                    stack.push((ranges, limits));
+                }
+            }
+        }
+        let mut proved: Vec<CommonNormal> = Vec::new();
+        let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
+        while let Some((ranges, limits)) = stack.pop() {
+            match normal_test(curves, ranges, limits, tol) {
+                Normal::None => {}
+                Normal::One(at, ranges) => {
+                    let inside = |c: &CommonNormal| {
+                        c.within[0].min() <= at[0]
+                            && at[0] <= c.within[0].max()
+                            && c.within[1].min() <= at[1]
+                            && at[1] <= c.within[1].max()
+                    };
+                    if !proved.iter().any(inside)
+                        && let Some(within) = extents(ranges)
+                    {
+                        proved.push(CommonNormal {
+                            at,
+                            within,
+                            proved: true,
+                        });
+                    }
+                }
+                Normal::Small => near.push(ranges),
+                Normal::Split(spread) => {
+                    charge(budget, stop)?;
+                    match halves(ranges, spread) {
+                        Some([lo, hi]) => {
+                            stack.push((hi, limits));
+                            stack.push((lo, limits));
+                        }
+                        None => near.push(ranges),
+                    }
+                }
+            }
+        }
+        let mut out = proved;
+        out.extend(joined(near));
+        out.sort_by(|p, q| {
+            p.at[0]
+                .total_cmp(&q.at[0])
+                .then(p.at[1].total_cmp(&q.at[1]))
+        });
+        Ok(out)
+    }
+}
+
+/// What [`normal_test`] says of a pair of ranges.
+enum Normal {
+    /// No common normal there.
+    None,
+    /// Exactly one within these ranges, polished to these parameters.
+    One([f64; 2], [[f64; 2]; 2]),
+    /// Not ruled out, and both curves' points spread less than the tolerance.
+    Small,
+    /// Undecided: halve it; how wide each curve's points spread.
+    Split([f64; 2]),
+}
+
+/// The two equations `g = (W·A′, W·B′)` and their Jacobian
+/// `[[A′·A′ + W·A″, −A′·B′], [A′·B′, −B′·B′ + W·B″]]`, from jets of the two curves.
+fn equations(
+    a: &scx_num::jet::CurveJet<2, Ivl>,
+    b: &scx_num::jet::CurveJet<2, Ivl>,
+) -> ([Ivl; 2], [[Ivl; 2]; 2]) {
+    let w = sub(pt(a.point), pt(b.point));
+    let (a1, a2, b1, b2) = (vc(a.d[0]), vc(a.d[1]), vc(b.d[0]), vc(b.d[1]));
+    let ab = dot(a1, b1);
+    let g = [dot(w, a1), dot(w, b1)];
+    let j = [
+        [sum_sq(a1).add_ulp(dot(w, a2)), ab.times_point(-1.0)],
+        [ab, dot(w, b2).sub_ulp(sum_sq(b1))],
+    ];
+    (g, j)
+}
+
+/// What the Krawczyk test says of a pair of ranges.
+enum Kraw {
+    /// No common normal there.
+    None,
+    /// Exactly one, polished to these parameters.
+    One([f64; 2]),
+    /// Undecided; how wide each curve's points spread.
+    Open([f64; 2]),
+}
+
+/// Tests a pair of ranges: `limits` are the ranges a small undecided pair may be widened
+/// within ([`Curve::common_normals`]).
+fn normal_test(
+    curves: [&Curve; 2],
+    ranges: [[f64; 2]; 2],
+    limits: [[f64; 2]; 2],
+    tol: f64,
+) -> Normal {
+    match krawczyk(curves, ranges) {
+        Kraw::None => Normal::None,
+        Kraw::One(at) => Normal::One(at, ranges),
+        Kraw::Open(spread) if spread[0] <= tol && spread[1] <= tol => {
+            // a common normal on the edge of a pair (a break of a piece, or a halving
+            // line) is never strictly inside one: try the pair widened to three times
+            // about its middle
+            let widen = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
+                let w = b - a;
+                [(a - w).max(lo), (b + w).min(hi)]
+            };
+            let wide = [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])];
+            match krawczyk(curves, wide) {
+                Kraw::One(at) => Normal::One(at, wide),
+                _ => Normal::Small,
+            }
+        }
+        Kraw::Open(spread) => Normal::Split(spread),
+    }
+}
+
+fn krawczyk(curves: [&Curve; 2], ranges: [[f64; 2]; 2]) -> Kraw {
+    let [[a0, a1], [b0, b1]] = ranges;
+    let x = [Ivl::new(a0, a1), Ivl::new(b0, b1)];
+    let ja = curves[0].enclose_derivs_over::<2>(x[0]);
+    let jb = curves[1].enclose_derivs_over::<2>(x[1]);
+    let (g_box, j_box) = equations(&ja, &jb);
+    let m = [a0 + (a1 - a0) / 2.0, b0 + (b1 - b0) / 2.0];
+    let ma = curves[0].jet_over::<Ivl, 2>(Ivl::from(m[0]), Approach::Above);
+    let mb = curves[1].jet_over::<Ivl, 2>(Ivl::from(m[1]), Approach::Above);
+    let (g_mid, j_mid) = equations(&ma, &mb);
+    let dx = [x[0].sub_ulp(Ivl::from(m[0])), x[1].sub_ulp(Ivl::from(m[1]))];
+    let [dx0, dx1] = dx;
+    let [[j00, j01], [j10, j11]] = j_box;
+    let [g0, g1] = g_mid;
+    // g over the box: its natural enclosure met with the mean-value form
+    let g = [
+        meet(
+            g_box[0],
+            g0.add_ulp(j00.mul_ulp(dx0)).add_ulp(j01.mul_ulp(dx1)),
+        ),
+        meet(
+            g_box[1],
+            g1.add_ulp(j10.mul_ulp(dx0)).add_ulp(j11.mul_ulp(dx1)),
+        ),
+    ];
+    if g.iter().any(|gi| !holds_zero(*gi)) {
+        return Kraw::None;
+    }
+    // K = m − Y g(m) + (I − Y J(box)) (X − m), Y the inverse of J at the middle
+    let [[m00, m01], [m10, m11]] = j_mid.map(|row| row.map(Ivl::mid));
+    let det = m00 * m11 - m01 * m10;
+    if det.is_finite() && det != 0.0 {
+        let [y00, y01, y10, y11] = [m11 / det, -m01 / det, -m10 / det, m00 / det].map(Ivl::from);
+        let row = |ya: Ivl, yb: Ivl, mi: f64, unit: [f64; 2]| {
+            let yg = ya.mul_ulp(g0).add_ulp(yb.mul_ulp(g1));
+            // the row of I − Y J(box)
+            let e0 = Ivl::from(unit[0]).sub_ulp(ya.mul_ulp(j00).add_ulp(yb.mul_ulp(j10)));
+            let e1 = Ivl::from(unit[1]).sub_ulp(ya.mul_ulp(j01).add_ulp(yb.mul_ulp(j11)));
+            Ivl::from(mi)
+                .sub_ulp(yg)
+                .add_ulp(e0.mul_ulp(dx0))
+                .add_ulp(e1.mul_ulp(dx1))
+        };
+        let k = [
+            row(y00, y01, m[0], [1.0, 0.0]),
+            row(y10, y11, m[1], [0.0, 1.0]),
+        ];
+        if k.iter()
+            .zip(x)
+            .any(|(ki, xi)| ki.lo > xi.hi || ki.hi < xi.lo)
+        {
+            return Kraw::None;
+        }
+        if k.iter()
+            .zip(x)
+            .all(|(ki, xi)| ki.lo > xi.lo && ki.hi < xi.hi)
+        {
+            return Kraw::One(polish(curves, m, ranges));
+        }
+    }
+    Kraw::Open([spread(ja.point), spread(jb.point)])
+}
+
+/// Newton steps on `g` from `m`, kept inside `ranges`, where exactly one zero is proved.
+fn polish(curves: [&Curve; 2], m: [f64; 2], ranges: [[f64; 2]; 2]) -> [f64; 2] {
+    let mut at = m;
+    // each step at least halves the distance to a simple zero once close; the box is
+    // already small, so a few steps reach floating point
+    for _ in 0..POLISH_STEPS {
+        let ja = curves[0].jet_over::<Ivl, 2>(Ivl::from(at[0]), Approach::Above);
+        let jb = curves[1].jet_over::<Ivl, 2>(Ivl::from(at[1]), Approach::Above);
+        let (g, j) = equations(&ja, &jb);
+        let (g, j) = (g.map(Ivl::mid), j.map(|row| row.map(Ivl::mid)));
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !(det.is_finite() && det != 0.0) {
+            break;
+        }
+        let step = [
+            (j[1][1] * g[0] - j[0][1] * g[1]) / det,
+            (j[0][0] * g[1] - j[1][0] * g[0]) / det,
+        ];
+        let next = [
+            (at[0] - step[0]).clamp(ranges[0][0], ranges[0][1]),
+            (at[1] - step[1]).clamp(ranges[1][0], ranges[1][1]),
+        ];
+        if next == at || next.iter().any(|v| v.is_nan()) {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+/// The Newton steps [`polish`] takes at most (the pin's `curve_solve_newton` allows 20).
+const POLISH_STEPS: usize = 20;
+
+/// The halves of `ranges` on the curve whose points spread wider (the other when that range
+/// cannot be halved).
+fn halves(ranges: [[f64; 2]; 2], spread: [f64; 2]) -> Option<[[[f64; 2]; 2]; 2]> {
+    let first = usize::from(spread[1] > spread[0]);
+    for which in [first, 1 - first] {
+        let [a, b] = *ranges.get(which)?;
+        let m = a + (b - a) / 2.0;
+        if a < m && m < b {
+            let (mut lo, mut hi) = (ranges, ranges);
+            *lo.get_mut(which)? = [a, m];
+            *hi.get_mut(which)? = [m, b];
+            return Some([lo, hi]);
+        }
+    }
+    None
+}
+
+fn extents(ranges: [[f64; 2]; 2]) -> Option<[Extent1d; 2]> {
+    let [[a0, a1], [b0, b1]] = ranges;
+    Some([Extent1d::spanning(a0, a1)?, Extent1d::spanning(b0, b1)?])
+}
+
+/// The small pairs of ranges joined where they touch, each group one unproved answer at the
+/// middle of its hull.
+fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<CommonNormal> {
+    let touch = |p: &[[f64; 2]; 2], q: &[[f64; 2]; 2]| {
+        (0..2).all(|i| match (p.get(i), q.get(i)) {
+            (Some([a0, a1]), Some([b0, b1])) => a0 <= b1 && b0 <= a1,
+            _ => false,
+        })
+    };
+    let mut out = Vec::new();
+    while let Some(first) = near.pop() {
+        let mut group = vec![first];
+        let mut grew = true;
+        while grew {
+            grew = false;
+            let mut k = 0;
+            while k < near.len() {
+                let hit = near
+                    .get(k)
+                    .is_some_and(|q| group.iter().any(|p| touch(p, q)));
+                if hit {
+                    group.push(near.swap_remove(k));
+                    grew = true;
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        let hull = group.iter().fold(first, |h, r| {
+            [
+                [h[0][0].min(r[0][0]), h[0][1].max(r[0][1])],
+                [h[1][0].min(r[1][0]), h[1][1].max(r[1][1])],
+            ]
+        });
+        if let Some(within) = extents(hull) {
+            out.push(CommonNormal {
+                at: [within[0].mid(), within[1].mid()],
+                within,
+                proved: false,
+            });
+        }
+    }
+    out
+}
+
+fn holds_zero(x: Ivl) -> bool {
+    // a NaN end holds everything
+    !(x.lo > 0.0 || x.hi < 0.0)
+}
