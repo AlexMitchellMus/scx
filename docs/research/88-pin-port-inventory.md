@@ -12778,7 +12778,7 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14, and one with PF899a.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14, and one with PF899a, and one with PF899b.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
@@ -12789,7 +12789,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896 |
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
 | 5. The ball's contact past an edge of its face (listed as a concave crease trim; the pin trims at no crease here) | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. 15934 is built since 12-04 ("PF899a as built"). The last stopped first at `End(AtSmooth e11)`, v8, and is built since 12-04 ("PF895 as built") | 15934: `fillet_tangent_rollover.rs:760 cylinder_rollover_supports` (traced). Touching cylinders: `fillet_solver/p5/rails_fit.rs leaves_past_an_end` (reached 4 times, its answer only read). `blend_corner/end.rs:281` | `split_support.rs`; trace.rs | S; S to M | PF899 |
-| 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
+| 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts`; built since 12-04 ("PF899b as built") | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
 | 7. A ball that touches beyond a narrow arc (listed as a tangent rollover; the pin rolls nothing here) | round slot r0-9 #25 | built since 12-04 ("PF900 as built"). It was `Unrolled NotLine`, e23 | `fillet_exact/rational.rs:448` (`plane_section`) | `trace/centre.rs` | S | PF900 |
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` took planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | built | PF901 group 8 as built |
 | 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | `rollover/ledge.rs` | built | PF901 group 9 as built |
@@ -16314,3 +16314,49 @@ The one-plate walls cost 7 times main's wrong answer. The time is in the certifi
 **Tests.** `scx-blend/tests/rails_along.rs`: the wall on one plate, straight and bent round, rounded and chamfered, in both pick orders, to the closed-form volume, with a full check that finds and leaves nothing, nothing sampled, and the shared edge's and the own edge's lengths. The straight one also turned and mirrored. The wall between two plates: straight to its volume, bent refused. `touch.rs`: `an_end_inside_a_rail_it_runs_along_splits_it` and its arc twin, 0.9 and 1.1 of the reach about the other's end. `touching_rails.rs` `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` is back to an empty list under `Scope::Full` on its 8 bodies. None removed.
 
 **Sampled.** No site. Solidcore bugs: none.
+
+## PF899b as built (2026-12-04): a round under a wall whose own round takes the rest
+
+**The case.** 12342 #0, group 6 of the fillet cases. A wall 4 wide (x from 16 to 20) stands on a base 7 wide, and the base stands 3 proud of the wall as a ledge at z = -40. The wall's upright edge at (20, 20) and the ledge's at (23, 20) are both rounded 5. The wall's round is wider than the wall and is cut on the ledge's top by the crease trim. The ledge's round runs out at the ledge's top, under the wall (`EndKind::RunsOut`). scx refused it, first at `Corner` (the crease trim took no `RunsOut` end), then at `Interacts` (the two regions touch on the ledge's top).
+
+**What solidcore does.** It builds the truth, 9242.426134804866, with 10 faces, 24 edges and 16 vertices. The ledge's round alone is capped on the ledge's top and leaves the wall's underside open there: 9466.349540849364, 10/23/15, its check clean. scx did that already, and still does.
+
+**What scx does** (`crease.rs`, `covered`, `covers`, on the crease path only). A round `r` that runs out at `v` is capped on its end face's plane `g` where another asked round `o` ends on `g` from the other side and is proved to take all of `r`'s section that would stand over the cap. Both are straight circular rounds with axes square to `g`, and they share one face `F`. `o`'s other face `H` meets `g` in an edge at `o`'s vertex. The proof, written in the module docs:
+
+- What `r`'s section has behind `H` lies in the triangle of `o`'s corner point `K`, `r`'s foot `P` on `F`, and the point `X` where `H` first meets `r`'s circle. The circle is convex and that part lies outside it.
+- The triangle lies in `o`'s wedge between `F` and `H`, because `P` is on the one ray from `K` and `X` on the other, and both are checked.
+- `o`'s circle touches both rays, so it parts the wedge into the part at the corner, which `o` takes, and the rest. The triangle holds `K` and is connected, so if it stays clear of the disc it lies in the part `o` takes. The distance from `o`'s axis to the triangle's three sides is bounded below in interval arithmetic and must be more than `o`'s radius plus the zone.
+
+`o`'s cut is read for the proof, not taken from an earlier round, so the order of the asks does not matter: every test runs both orders. `apart` accepts two regions back to back on one end face only where one was capped by this proof. Without that limit, a wall 4 wide with a ledge round of 7.5 to 9, which is off the ledge's face, would be built where the pin refuses `NoRoom`. It is refused as before.
+
+**Volumes.** The closed form is the two regions' volumes subtracted from the part's, since they lie on either side of z = -40 (`over_ledge.rs`, `rounded`). All are tested upright, turned and mirrored, in both orders, with the full check and the contract.
+
+| Wall, ledge | Closed form | Solidcore | scx | Counts (both) |
+|---|---|---|---|---|
+| 5, 5 (the corpus case) | 9242.426134804866 | 9242.426134804866 | 9242.426134804866 | 10/24/16 |
+| 5, 3.5 | 9269.78786897169 | 9269.78786897169 | 9269.78786897169 | 10/24/16 |
+| 6, 4 | 9170.681147174539 | 9170.681147174535 | 9170.681147174539 | 10/24/16 |
+| 0, 5 (ledge alone, unchanged) | 9466.349540849362 | 9466.349540849364 | 9466.349540849362 | 10/23/15 |
+
+**Near miss.** With a wall 4.5 wide on a base 7.5 wide, the distance passes the radius plus the zone at a ledge round of about 7.21385. At 7.2138 scx builds 10223.166877457208, the closed form and solidcore's, with 10/24/16. At 7.2139 it is refused as before (`Corner`).
+
+**Builds where the pin refuses.** A base that stands out on the wall's inner side too, 7.5 or 15 wide, rounded 5 and 5. Solidcore answers Unsupported: "a blend past its faces lies on the body's boundary away from its creases". The same proof holds. scx builds 9442.426134804866 and 12442.426134804866, both the closed form, with 11/27/18, and the full check passes (`a_base_wider_on_both_sides`).
+
+**Cost.** User instructions of one blend call on the corpus part, release, one core. Solidcore's is its first call: repeated calls of 5,5 cost 0.8M, which looks like a cache.
+
+| | Before (refused) | After | Solidcore |
+|---|---|---|---|
+| 5, 5 | 0.52M | 32.1M | 206M |
+| 5, 3.5 | 0.53M | 32.3M | 206M |
+| 6, 4 | about 0 | 32.0M | 209M |
+
+**Corpora.** One row moves: 12342 r5 #0, from unsupported to built truth.
+
+**Open, as parity.**
+
+- A ledge round from about 7.21385 on a wall 4.5 wide on a base 7.5 wide: solidcore builds it (10223.163781246292 at 7.2139, 10/24/16); scx refuses it (`Corner`). There the section's corner reaches past the wall's round, so the proof does not hold. Solidcore makes other faces there (its made faces change at the same size), and what it does was not traced.
+- A leaning wall (its top moved 1 towards -x), rounded 5 and 5: solidcore builds 9442.00884370366, 10/24/16; scx refuses it (`Corner`), since the wall's faces are not square to the ledge's top.
+- **The answer depends on how the part is placed.** At a ledge round of 7 the ledge's rail lies exactly on the wall's inner edge, x = 16. Upright, the plan reads the rail as running out, the proof holds, and scx builds solidcore's 9190.921694020253 with 9/21/14. Turned or mirrored, the plan reads the same rail as off its face, and the pair is refused as before (`Interacts`). `a_ledge_round_whose_rail_is_on_the_walls_edge` holds both outcomes.
+- PF978: a wall round of 1 with a ledge round of 5. Solidcore builds it with an underside (9457.336263712055, 11/26/17); scx refuses it (`PastFace`), away from the crease path.
+
+Sampled: none. Solidcore bugs: none new.
