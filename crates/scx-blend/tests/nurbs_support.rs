@@ -19,11 +19,12 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Blended, InsertError, PlanError, Size, TraceError, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -337,6 +338,42 @@ fn a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam() {
         close(vol(out), PI * rr * rr * h - 2.0 * PI * at * area, 1e-6);
         assert_eq!(out.faces().len(), body.faces().len() + 1);
     }
+}
+
+/// The same round where the side records its period: the rail runs on past the cut as on a
+/// cylinder, with no unrolling, and the trace stays the pin's sampled one (`Owed::TraceAtSeam`,
+/// research 88 `PF717`: the certified one takes tens of times the pin's work there).
+#[test]
+fn a_rim_round_on_a_side_with_its_period_is_the_sampled_one_still() {
+    let (rr, h) = (5.0, 4.0);
+    let (body, rim, side) = nurbs_drum(h);
+    let Surface::Nurbs(n) = body.face(side).unwrap().surface().clone() else {
+        panic!("not NURBS");
+    };
+    let round = n.with_smooth_periods();
+    assert!(round.period(ParamAxis::U).is_some());
+    let mut draft = body.into_draft();
+    draft.face_mut(side).unwrap().surface = Surface::Nurbs(round);
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let r = 1.0;
+    let got = run(&body, rim, r).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let area = (1.0 - FRAC_PI_4) * r * r;
+    let at = rr - r * (5.0 / 6.0 - FRAC_PI_4) / (1.0 - FRAC_PI_4);
+    close(vol(out), PI * rr * rr * h - 2.0 * PI * at * area, 1e-6);
+    assert_eq!(out.faces().len(), body.faces().len() + 1);
+    let kinds: Vec<_> = sampled_warnings(out).into_iter().map(|w| w.kind).collect();
+    assert!(
+        kinds.contains(&WarningKind::Sampled {
+            owed: Owed::TraceAtSeam
+        }),
+        "{kinds:?}"
+    );
 }
 
 /// A side that does not close exactly (its last control row moved by one ulp) is not

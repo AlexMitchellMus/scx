@@ -1202,14 +1202,17 @@ fn window(s: &scx_surface::Surface) -> Option<Extent2d> {
 /// `bx` cut to the ends of each bounded direction of the surface's domain: a face lies on its
 /// surface's domain, so the loops' enclosures, rounded outward past an end the loops run
 /// along (a blend's net ends at exactly `0` and `1`), keep only the part the face can
-/// reach. A box that does not meet the domain, and a periodic or open direction, are left
-/// as they are.
+/// reach. The same rounding past the cut of a closed net is taken off; a face that runs on
+/// past it keeps its box. A box that does not meet the domain, and an open direction or an
+/// analytic kind's turn, are left as they are.
 fn within_domain(s: &scx_surface::Surface, bx: Extent2d) -> Extent2d {
     let d = s.domain();
+    let net = matches!(s, scx_surface::Surface::Nurbs(_));
     let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
         ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
             (lo.max(e.min()), hi.min(e.max()))
         }
+        ParamDomain::Periodic { .. } if net => d.up_to_cut(lo, hi),
         _ => (lo, hi),
     };
     let (u0, u1) = cut(d.u, bx.min().x, bx.max().x);

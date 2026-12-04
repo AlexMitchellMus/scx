@@ -29,6 +29,7 @@
 //!   reach a missing end, and a real end equal to the marker is not taken for one. A
 //!   one-sided domain's working end saturates at `±f64::MAX` where upstream's overflows.
 
+use crate::consts::EPS_REL;
 use crate::extent1d::Extent1d;
 use crate::extent2d::Extent2d;
 use crate::extent3d::Extent3d;
@@ -238,6 +239,24 @@ impl ParamDomain {
         })
     }
 
+    /// The range `[lo, hi]` of a direction that has a cut (a closed net's, at `base`), without
+    /// what its ends pass the cut by only a rounding: a range that is an enclosure of one
+    /// ending at the cut is grown past it, and read over it would take in the spans beyond.
+    /// A range that runs on past the cut, and any range of a direction with no period, is as
+    /// given.
+    #[must_use]
+    pub fn up_to_cut(&self, lo: f64, hi: f64) -> (f64, f64) {
+        let Self::Periodic { period, base } = *self else {
+            return (lo, hi);
+        };
+        let end = base + period;
+        let near = EPS_REL * (base.abs().max(end.abs()) + period);
+        let at = |cut: f64, past: f64, x: f64| {
+            if 0.0 < past && past <= near { cut } else { x }
+        };
+        (at(base, base - lo, lo), at(end, hi - end, hi))
+    }
+
     /// A finite range to work on, for half-width `h = rule.half_width()`:
     /// - a bounded direction: its range;
     /// - a periodic direction: the period from `base`;
@@ -324,6 +343,21 @@ mod tests {
         assert_eq!(two.len(), 2);
         assert!(two[0].0 <= 0.875 && two[0].1 == 1.0);
         assert!(two[1].0 == 0.0 && 0.125 <= two[1].1);
+    }
+
+    #[test]
+    fn a_range_ends_at_the_cut_it_passes_by_a_rounding() {
+        let d = ParamDomain::periodic(2.0, 1.0).unwrap();
+        assert_eq!(
+            d.up_to_cut(1.0f64.next_down(), 3.0f64.next_up()),
+            (1.0, 3.0)
+        );
+        // Inside, and past the cut for good.
+        assert_eq!(d.up_to_cut(1.5, 2.5), (1.5, 2.5));
+        assert_eq!(d.up_to_cut(0.5, 2.5), (0.5, 2.5));
+        assert_eq!(d.up_to_cut(2.5, 3.5), (2.5, 3.5));
+        let open = ParamDomain::Bounded(Extent1d::new(1.0, 3.0).unwrap());
+        assert_eq!(open.up_to_cut(0.5, 3.5), (0.5, 3.5));
     }
 
     #[test]

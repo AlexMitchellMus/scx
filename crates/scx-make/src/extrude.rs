@@ -40,6 +40,7 @@ use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::face_nurbs::face_surface;
 
 /// The two heights an extrusion runs between, along its frame's z axis (mm). Either order:
 /// an end below the start extrudes along `-z`.
@@ -526,10 +527,7 @@ fn general_wall(
         pcurve(top.0, top.1.reversed(), Point2::new(0.0, hi), flat, along)?,
         seam(start, u0, start.1.reversed())?,
     ];
-    asm.face_records(
-        Surface::Nurbs(Arc::new(surface)),
-        vec![LoopRecord::new(uses)],
-    )
+    asm.face_records(face_surface(Arc::new(surface)), vec![LoopRecord::new(uses)])
 }
 
 /// The wall surface of `s`, its front away from the solid: right of the direction of
