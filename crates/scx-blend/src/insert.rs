@@ -3112,6 +3112,7 @@ fn once_routed(
         past: Vec::new(),
         crowded,
         open,
+        continued: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -3131,6 +3132,13 @@ fn once_routed(
         &mut made,
         &mut filled,
     )?;
+    // a side edge and its continuation become one edge where nothing else ends at the corner
+    // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
+    // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
+    // its vertex, as the pin's does
+    for v in core::mem::take(&mut ins.continued) {
+        let _kept = draft.join_curves_at(v, cx.doc);
+    }
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -3762,6 +3770,9 @@ struct Insert<'a> {
     crowded: Vec<Crowded>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
+    /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
+    /// once the insert is done (row `PF994`).
+    continued: Vec<VertexId>,
     stop: &'a Stop,
 }
 
@@ -4406,11 +4417,13 @@ impl Insert<'_> {
             self.draft.remove_edge(b.edge);
         }
         for v in corners {
-            // a continued side edge keeps its corner, between it and its continuation
+            // a continued side edge keeps its corner, between it and its continuation, till
+            // the two are joined (row PF994)
             if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
                 self.draft.remove_vertex(v);
             }
         }
+        self.continued.extend(extended.iter().map(|x| x.vertex));
         self.rolls.sweep(self.draft);
         Ok(())
     }

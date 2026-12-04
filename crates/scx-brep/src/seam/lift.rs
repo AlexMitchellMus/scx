@@ -17,7 +17,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_surface::Surface;
 
 use super::{FaceRead, Layout, Rims, Rotation, about_axis, carried};
-use crate::draft::Draft;
+use crate::document::Document;
+use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord};
 
@@ -140,6 +141,11 @@ where
 }
 
 impl Lift {
+    /// The seam, as an index of the read edges.
+    pub(super) const fn seam_index(&self) -> usize {
+        self.seam.0
+    }
+
     /// The one arc the seam turned by `rot` ends on, and the face read with the seam grown
     /// (or shrunk) to it. No feature covers the new angle, so between its other end and the
     /// one arc that holds the angle the ruling lies inside the face. `None` where no arc or
@@ -219,60 +225,149 @@ impl Lift {
 
     /// Splits the arc, ends the seam at the new vertex, and takes the seam's side of its
     /// loop (the seam both ways and what lies past its other end) from the vertex it left to
-    /// the new one. Whether it could; on `false` the caller puts the draft back.
-    pub(super) fn carry(&self, draft: &mut Draft, face: FaceId, onto: Onto) -> bool {
-        let seam = self.id;
-        let Ok((w, _)) = draft.split_edge(onto.arc, onto.t) else {
-            return false;
+    /// the new one ([`move_end`]). The new vertex, and the seam's end that moved to it, as
+    /// [`Lifted`] records them; `None` where it could not, and the caller puts the draft back.
+    pub(super) fn carry(&self, draft: &mut Draft, face: FaceId, onto: Onto) -> Option<Lifted> {
+        let (w, _) = draft.split_edge(onto.arc, onto.t).ok()?;
+        let lifted = Lifted {
+            seam: self.id,
+            end: self.seam.1,
+            left: self.left,
+            landed: w,
+            at: self.at,
         };
-        let Some(mut uses) = draft
-            .face(face)
-            .and_then(|f| f.record().loops.get(self.at).map(|l| l.uses.clone()))
-        else {
-            return false;
-        };
-        // Start the loop where the walk leaves `left` along the seam.
-        let walk = |u: &EdgeUse| {
-            let [a, b] = draft.edge(u.edge)?.ends();
-            Some(match u.sense {
-                Sense::Forward => [a, b],
-                Sense::Reversed => [b, a],
-            })
-        };
-        let from = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[a, _]| a == v);
-        let to = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[_, b]| b == v);
-        let Some(out) = uses
-            .iter()
-            .position(|u| u.edge == seam && from(u, self.left))
-        else {
-            return false;
-        };
-        uses.rotate_left(out);
-        let Some(home) = uses
-            .iter()
-            .skip(1)
-            .position(|u| u.edge == seam && to(u, self.left))
-        else {
-            return false;
-        };
-        let mut side: Vec<EdgeUse> = uses.drain(..home + 2).collect();
-        let Some(cut) = uses.iter().position(|u| to(u, w)) else {
-            return false;
-        };
-        let tail = uses.split_off(cut + 1);
-        uses.append(&mut side);
-        uses.extend(tail);
-        draft.edit_face(face, |r| {
-            if let Some(l) = r.loops.get_mut(self.at) {
-                l.uses = uses;
-            }
-        });
-        if let Some(g) = draft.edge_mut(seam) {
-            if let Some(v) = g.ends.get_mut(self.seam.1) {
-                *v = w;
-            }
-            return true;
+        move_end(draft, face, &lifted, self.left, w).then_some(lifted)
+    }
+}
+
+/// A seam end [`Lift::carry`] moved off a feature: what the turn back needs to carry it
+/// back ([`back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Lifted {
+    /// The seam.
+    seam: EdgeId,
+    /// Which of its ends moved.
+    end: usize,
+    /// The vertex on the feature it left.
+    left: VertexId,
+    /// The vertex it landed on, splitting the rim's arc.
+    landed: VertexId,
+    /// The loop of the face that holds the seam.
+    at: usize,
+}
+
+impl Lifted {
+    /// The seam.
+    pub(super) const fn seam(&self) -> EdgeId {
+        self.seam
+    }
+
+    /// The vertex on the feature the seam's end left.
+    pub(super) const fn left(&self) -> VertexId {
+        self.left
+    }
+}
+
+/// Takes the seam's side of its loop (the seam both ways and what lies past its other end)
+/// from `from`, where the seam's end `lifted.end` lies, to the one use of the rest of the loop
+/// that ends at `to`, and ends the seam at `to`. Whether it could; on `false` the caller puts
+/// the draft back.
+fn move_end(
+    draft: &mut Draft,
+    face: FaceId,
+    lifted: &Lifted,
+    from: VertexId,
+    to: VertexId,
+) -> bool {
+    let seam = lifted.seam;
+    let Some(mut uses) = draft
+        .face(face)
+        .and_then(|f| f.record().loops.get(lifted.at).map(|l| l.uses.clone()))
+    else {
+        return false;
+    };
+    // Start the loop where the walk leaves `from` along the seam.
+    let walk = |u: &EdgeUse| {
+        let [a, b] = draft.edge(u.edge)?.ends();
+        Some(match u.sense {
+            Sense::Forward => [a, b],
+            Sense::Reversed => [b, a],
+        })
+    };
+    let leaves = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[a, _]| a == v);
+    let reaches = |u: &EdgeUse, v: VertexId| walk(u).is_some_and(|[_, b]| b == v);
+    let Some(out) = uses.iter().position(|u| u.edge == seam && leaves(u, from)) else {
+        return false;
+    };
+    uses.rotate_left(out);
+    let Some(home) = uses
+        .iter()
+        .skip(1)
+        .position(|u| u.edge == seam && reaches(u, from))
+    else {
+        return false;
+    };
+    let mut side: Vec<EdgeUse> = uses.drain(..home + 2).collect();
+    let mut cuts = uses
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| reaches(u, to))
+        .map(|(i, _)| i);
+    let (Some(cut), None) = (cuts.next(), cuts.next()) else {
+        return false;
+    };
+    let tail = uses.split_off(cut + 1);
+    uses.append(&mut side);
+    uses.extend(tail);
+    draft.edit_face(face, |r| {
+        if let Some(l) = r.loops.get_mut(lifted.at) {
+            l.uses = uses;
         }
-        false
+    });
+    if let Some(g) = draft.edge_mut(seam)
+        && let Some(v) = g.ends.get_mut(lifted.end)
+    {
+        *v = to;
+        return true;
+    }
+    false
+}
+
+/// Carries the seam end [`Lift::carry`] moved back to the vertex it left, and joins the
+/// rim's arc again at the vertex it landed on (`Draft::join_edges_at_anew`): the pin's
+/// `seams_back` turns the seam back to its input ruling and joins the edges at the turned
+/// seam's ends (`seam_turn::join_at`). The caller restores the seam's shape, the face's
+/// surface and the moved records between the two steps ([`Back::join`]). `None` where the
+/// face no longer holds the lifted layout: the seam not ending at the landed vertex, the
+/// vertex it left gone, or edges other than the seam and the arc's two pieces at the landed
+/// vertex; the caller then keeps the turned seam.
+pub(super) fn back(draft: &mut Draft, face: FaceId, lifted: &Lifted) -> Option<Back> {
+    let seam = draft.edge(lifted.seam)?;
+    if seam.ends().get(lifted.end) != Some(&lifted.landed) || draft.vertex(lifted.left).is_none() {
+        return None;
+    }
+    let at: Vec<EdgeId> = draft
+        .edges()
+        .filter(|e| e.ends().contains(&lifted.landed))
+        .map(crate::view::Edge::id)
+        .collect();
+    if at.len() != 3 || !at.contains(&lifted.seam) {
+        return None;
+    }
+    move_end(draft, face, lifted, lifted.landed, lifted.left).then_some(Back {
+        landed: lifted.landed,
+    })
+}
+
+/// A lifted seam end carried back ([`back`]): the arc's join left to do.
+pub(super) struct Back {
+    landed: VertexId,
+}
+
+impl Back {
+    /// Joins the rim's arc at the vertex the seam end landed on, writing the pcurves of its
+    /// faces again exactly.
+    pub(super) fn join(self, draft: &mut Draft, doc: Document) -> Option<EdgeJoin> {
+        draft.join_edges_at_anew(self.landed, &doc).ok()
     }
 }

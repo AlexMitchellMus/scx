@@ -4,7 +4,7 @@
 //! y), joined and cut at z = -2. The concave arc of their edge on the +y side, from (4, 6, -2)
 //! down through (0, 10, -10) to (-4, 6, -2), is rounded 1. The pin's Boolean leaves the arc
 //! cut in links ([`PIN`]); scx builds the links cut deep in the arc, on one curve or each on
-//! its own (row `PF992`), and refuses the cut near the end until row `PF997`.
+//! its own (row `PF992`), and plans the cut near the end past the chain's end (row `PF997`).
 
 #![allow(
     clippy::unwrap_used,
@@ -13,7 +13,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, GeomError, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
@@ -268,26 +268,35 @@ fn pieces_of_the_quartic_on_curves_of_their_own() {
 }
 
 /// Row `PF997`: cut at the pin's point near the end, (-4.09, 6.16, -2.12), alone or with the
-/// other two, the short end link's rail leaves its face across the end face's side edge,
-/// which is read as off the face and refused for a concave chain; the pin's
-/// `leaves_past_an_end` takes it. Refused today, on curves of their own as on one curve.
+/// other two, the short end link's rails are off their faces along the whole link, and the
+/// long link's leave across their supports' side edges at the chain's end, onto the end
+/// plane: the pin's `leaves_past_an_end`. The plan traces the end link past the end, its
+/// rails on their supports continued, and takes the long link's leaves as the end's; the
+/// end plane's cut across their join is refused by name until it is built. On curves of
+/// their own as on one curve, placed as the case is, turned and mirrored.
 #[test]
-fn cut_near_the_end_is_refused_until_pf997() {
-    let off = |body: &Brep| {
+fn cut_near_the_end_is_planned_past_the_end() {
+    let past = |body: &Brep, map: &Map| {
         let edges = arc_edges(body);
-        let refused = blended(body, edges).unwrap_err();
+        let body = moved(body, map).unwrap();
+        let refused = blended(&body, edges).unwrap_err();
         assert!(
             matches!(
                 &refused,
-                InsertError::Unrolled { overflow, why: RollWhy::Concave }
-                    if matches!(**overflow, Overflow::Off { .. })
+                InsertError::Geom {
+                    cause: GeomError::PastEnd { .. },
+                    ..
+                }
             ),
-            "{refused:?}"
+            "{} {refused:?}",
+            map.name
         );
         assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
     };
-    for cut in [cut_at(&part(), &[PIN[2]]), cut_at(&part(), &PIN)] {
-        off(&cut);
-        off(&pieces(&cut));
+    for map in maps() {
+        for cut in [cut_at(&part(), &[PIN[2]]), cut_at(&part(), &PIN)] {
+            past(&cut, &map);
+            past(&pieces(&cut), &map);
+        }
     }
 }
