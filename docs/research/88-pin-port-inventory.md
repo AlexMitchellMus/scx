@@ -16967,3 +16967,36 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 **Cost** (`instructions:u`, pf963 47fe45b4e against this branch, built the same way, new and changed tests skipped): scx-blend's tests 12373.60e9 to 12373.73e9 (+0.001%), its unit tests 9.941e9 to 9.952e9 (+0.1%); the fillets corpus 2183.172e9 to 2183.141e9 (unchanged); blend replay 644.575e9 to 644.614e9 (+0.006%). On the three-edge end the added work is one length test.
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF934 as built (2026-12-04)
+
+A round or chamfer whose end cap was put on the plane of an end face kept that cap as a face of its own, beside the face on the same plane. The solid was right, but the faces were not the pin's: 3369#3 had 13 faces and 27 edges where the pin has 11 and 25, and front-upright #17 had 14 and 31 where the pin has 13 and 30. The pin has no cap face there. `finish_nx1_end` (`fillet_corner/topology/nx1_end.rs`) closes the round on the end face's extended surface, and the rib becomes an edge of that face.
+
+**Built.** The face whose plane the cap is put on is recorded where the plane is chosen: `FaceEnd::Capped { wall }`. That face is either `EndAt::OnPlane`'s end face (PF922, PF963 and PF976's caps, `Cap::on`) or the cliff's end face of PF923's free cap. For the latter, `corner::cliff_face` (it was `caps_on_cliff_face`, a bool) now returns the face, and `EndAt::Capped` carries it. `Insert::add_cap` writes such a cap on that face's own surface, with its sides turned to match, so the two surfaces are equal exactly. Once every face is in, `Insert::merge_flush` merges each cap into its face with `Draft::merge_faces_across`, across an edge the two share. The merge is unconditional. A refusal is the typed defect `InsertError::Flush` (`blend_flush`), never a cap kept apart, and no corpus row or test reaches it. The solid does not change: each cap takes one face and one edge off the counts.
+
+**Caps with no wall, not merged.** These are caps whose plane no face gives: BL10's caps at a smooth vertex, BL14i's free caps off PF923's cliff route, BL38b's `two_caps` (each square to its edge through the vertex), and PT6's run-out caps. PT6 finds a face flush with its cap, but that face need not share an edge with it.
+
+**Corpus.** Main 06c6b436b against this branch, F/E/V of every built call through a side-channel probe (579 bodies over the fillets corpus and blend replay). Two rows move:
+
+| Call | Main | Branch | Pin |
+|---|---|---|---|
+| `3369-fillet-edge-ends-on-tangent-seam#3` | 13/27/16 | 11/25/16 | 11/25/16 |
+| `report-chamfer-slanted-side-front-upright-corner#17` | 14/31/19 | 13/30/19 | 13/30/19 |
+
+The fillets outcome table is identical line for line, volumes and work counts included. No count-file row moves in either corpus.
+
+**Differences by choice.** Blend replay's `post_foot_blends_stop_at_a_through_cut_corner` has BL38b's two caps, and each lies in the plane of the opening's wall. scx keeps both (17/40/24 for the chamfer, 17/42/26 for the round). The pin merges one of them (16/39/24 and 16/41/26, measured with the pin's own build). Merging both would give one face fewer than the pin, not the pin's count, so neither is done until the pin's rule for which cap it merges is known: row PF993. Where scx merges, it merges every cap that has a wall, including both ends of a chain: `pf21_e3_overhang` now has the pin's 11 faces, 25 edges and 16 vertices.
+
+**Tests.** Changed expectations, counts only, each a face and an edge fewer per merged cap:
+- `cap_at_cliff`: 11/25/16.
+- `cap_on_end_face::a_chamfer_ends_on_the_squarer_wall_however_the_body_lies`: 13/30/19.
+- `short_end::either_side_of_an_upright_side`: leaning in, now 13/30/19 like leaning out.
+- `pf21_e3_overhang`, in V/E/F order: one long edge and the short edge 16/25/11, the long pair 20/30/12.
+
+New: `short_end::a_round_along_the_wall_ends_on_the_wall_alone`. After the chamfer it checks that no edge lies between two faces on one plane, then rounds the wall's foot, which ends at the cap's old corner: Solid at 14/34/22, adding less than the full section. On main the cap's edge with the wall ran on from that corner, so the round left a face and an edge more (16/37/23 leaning in, 15/35/22 leaning out), and the edge itself could not be rounded ("the faces are smooth across the edge"). The pin's own change has no test of its own to port: the counts were never asserted there.
+
+**Cost.** Op only, one core, best of three (Ginstr), main → branch, against the pin: `3369#3` 0.045 → 0.043 (pin 0.330); front-upright `#17` 0.204 → 0.203 (pin 0.079; scx's figure covers both of the case's calls and the judging, and the ratio of 2.57 was the same before this change). Corpus per case, main against branch: net 6449.0 Ginstr on both sides, ratio 1.000, no case over the threshold.
+
+**Sampled.** None. The cap takes the wall's own surface, and the merge is exact.
+
+**Solidcore bugs.** None. The pin's one-cap result on `post_foot` is a difference by choice (above, PF993), not a recorded bug.
