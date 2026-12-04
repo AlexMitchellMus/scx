@@ -767,8 +767,7 @@ fn trace_links(
     // row PF997: the link past the chain's end has both its rails on their supports continued
     let own_past: Vec<FaceId> = past_link
         .and_then(|e| body.edge(e))
-        .map(|edge| edge.fins().map(|f| f.face).collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |edge| edge.fins().map(|f| f.face).collect());
     let ask_of = |e: EdgeId,
                   m: crate::chain::Measured,
                   joins: [Option<VertexId>; 2],
@@ -782,7 +781,11 @@ fn trace_links(
         size,
         section,
         tol: tolerance.mm(),
-        past: if past_link == Some(e) { &own_past } else { past },
+        past: if past_link == Some(e) {
+            &own_past
+        } else {
+            past
+        },
         neighbours,
         centred,
         kept,

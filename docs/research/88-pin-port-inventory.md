@@ -18202,3 +18202,28 @@ Over the corpora (case-cost, every case once per side) the total goes from 6916.
 **Corpora.** No row moves in any corpus (fillets, blend replay, booleans, step, cadir, defeature, offset, sketch).
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF997 as built (12-04): the link past the chain's end, traced and read (items 1 and 2)
+
+Branch `pf997`, slice 1 of row PF997 (items 1 and 2 of three; item 3 is Open).
+
+**The case.** The touching pipes of `cov-fillet-exact-cylinders-touching-at-a-point-r1` #3 (`touching_pipes.rs`, 88 PF992 as built), cut by the plane z = -2 at the pin's point near the end, (-4.089, 6.161, -2.123). The cut splits the concave arc into a long link and a short end link ending at (-4, 6, -2). With a ball of radius 1, the centre on the R10 face's offset leaves the end plane's half at centre height z = -1.2, and on the R5 face's offset at z = -1.4. The cut point's section has its centre at z = -1.191, and the arc's end at z = -1.06. So both rails of the long link leave onto the end plane just before the join. The short link's rails are off both faces along its whole length, though its round still dips below the plane until centre height about -1.153. Its true face is a small lens: the join's section between the two points where the plane cuts it, and the plane's cut around the tip.
+
+**Cause.** scx traced the short link as a link of the chain. Its first station is off the R10 face, so the trace gave `StartsOutside`, the plan `Overflow::Off`, and crease trim refused `Unrolled { Off, Concave }`.
+
+**The pin.** `leaves_past_an_end` (solidcore-blend `fillet_solver/p5/rails_fit.rs`) accepts a rail that leaves its face past the end through the face's side edge (`side_edge_ends`: the loop edge next to the filleted edge at an end). The pin's per-edge solver keeps one round face per link (`without_splits_at_picks`), so the short link is solved with both rails on their supports continued, and the long link's leaves are read at its own end vertex.
+
+**Built.**
+- Item 1, `trace.rs`: `trace_past_end` traces a chain with one end link (`past_link`) whose two rails run on their supports continued. Only that link takes the continued supports, and no centred retrace is tried for it. `traced_off` and `trace_links` take the link; every other caller passes `None`.
+- Item 2, `plan.rs`: where a concave open chain of two or more links starts off at its first or last link (`StartsOutside`) and is not traced past or with neighbours, `beyond_the_end` traces it with that link past the end. It is taken only when both rails of the run before leave at the join through a side edge of the end vertex that borders the face they leave (`side_crossing`, the pin's `side_edge_ends`). Otherwise the `StartsOutside` stands. The plan records the past end (`PastEnd`: the link, the join, the chain's end and the end face). Those leaves count as ending there, and the end corner stays on the end face (the link past the end is not read as running out).
+- `geom.rs`: a planned past end refuses `GeomError::PastEnd` (Unsupported, `geom_past_end`) before any face is made, until item 3 builds it. The refusal names the link and the end face.
+- One trace per chain: the plan takes the trace past the end in place of the refusal, without retrying. No constants: the side crossing is a topology test, and the tolerance is the plan's.
+- Pin map: `solidcore-blend fillet_solver/p5/rails_fit.rs::leaves_past_an_end` and `side_edge_ends` -> `scx_blend::plan::beyond_the_end`, `side_crossing` (partial: the cut across the join, item 3, is left). `FilletExecutive::load_fillet_solver` (one solver per edge, the end link's rails on their supports continued) -> `scx_blend::trace::trace_past_end` (partial: only the end link of an open chain).
+
+**Rows.** The fillets corpus re-blessed: only the target row changes, `unsupported BL16: blend_unrolled Concave` -> `unsupported geom_past_end`. blend_replay is unchanged. Neither builds yet.
+
+**Tests.** `touching_pipes::cut_near_the_end_is_refused_until_pf997` (it held `Unrolled { Off, Concave }`) is renamed on purpose to `cut_near_the_end_is_planned_past_the_end`. It now holds `Geom { PastEnd }` (Unsupported), for the cut alone and with the pin's other two cuts, on one curve and on pieces, upright, turned and mirrored. The uncut and deep-cut tests are unchanged (9/21/14 and 10/24/16).
+
+**Open (item 3).** Build the end. The long link ends with the plane's cut from its rail-0 leave to P2, then the join's section from P2 to P1 (shared with the lens), then the plane's cut from P1 to its rail-1 leave. The short link becomes the lens on its own net: the section P1-P2 and the plane's cut around the tip. The plane's loop takes the three pieces between the two side edges' new ends. That needs a cut that stops at an iso section rather than at a rail end (today `round_cut` cuts only between rail ends), and a face with no rails in insert. Note that `trace::past_end` cannot march a net past a join (its limit there is the join's parameter), so the long link's net reaches the join and no further. The lens's net is the short link's own. Then retarget the test to the pin's 16/39/25.
+
+**Sampled.** None. **Solidcore bugs.** None.
