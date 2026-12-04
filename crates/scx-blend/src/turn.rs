@@ -1635,29 +1635,32 @@ fn climbing(
         Surface::Cylinder(c) => Some(c.frame().z().as_vec()),
         _ => None,
     });
-    curves.into_iter().find_map(|piece| {
-        let curve = piece.curve;
-        let mut at = [0.0; 2];
-        for (t, p) in at.iter_mut().zip(ends) {
-            let foot = *curve.invert(p, None).ok()?.foot();
-            if !(foot.distance <= reach) {
-                return None;
+    curves
+        .into_iter()
+        .filter(|c| c.near == Length::ZERO)
+        .find_map(|piece| {
+            let curve = piece.curve;
+            let mut at = [0.0; 2];
+            for (t, p) in at.iter_mut().zip(ends) {
+                let foot = *curve.invert(p, None).ok()?.foot();
+                if !(foot.distance <= reach) {
+                    return None;
+                }
+                *t = foot.at;
             }
-            *t = foot.at;
-        }
-        let [t0, t1] = at;
-        let over = if curve.domain().period().is_some() {
-            crate::corner::short_arc(t0, t1)?
-        } else {
-            Extent1d::new(t0.min(t1), t0.max(t1)).filter(|o| o.length() > 0.0)?
-        };
-        let [d0, d1] = [over.min(), over.max()].map(|t| curve.tangent_dir(t, Approach::Above));
-        let (d0, d1) = (d0?.as_vec(), d1?.as_vec());
-        axes.iter()
-            .flatten()
-            .all(|z| d0.dot(*z) * d1.dot(*z) > 0.0)
-            .then_some((curve, over))
-    })
+            let [t0, t1] = at;
+            let over = if curve.domain().period().is_some() {
+                crate::corner::short_arc(t0, t1)?
+            } else {
+                Extent1d::new(t0.min(t1), t0.max(t1)).filter(|o| o.length() > 0.0)?
+            };
+            let [d0, d1] = [over.min(), over.max()].map(|t| curve.tangent_dir(t, Approach::Above));
+            let (d0, d1) = (d0?.as_vec(), d1?.as_vec());
+            axes.iter()
+                .flatten()
+                .all(|z| d0.dot(*z) * d1.dot(*z) > 0.0)
+                .then_some((curve, over))
+        })
 }
 
 /// Solves the turn mitre at `v` of two analytic faces, `[a, b]`: two chamfers

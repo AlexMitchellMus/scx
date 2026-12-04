@@ -956,8 +956,16 @@ fn plan_body(
                         ran_out.push((k, l.rail(), l.end(), inside));
                         false
                     });
+                    let size = a.size.scale().mm();
                     for l in ls.iter().filter(|l| l.smooth()) {
-                        if !cut_at_seam(body, &ls, l, tolerance, budget, stop)? {
+                        let cut = cut_at_seam(body, &ls, l, tolerance, budget, stop)?
+                            || match ev.get(l.end()) {
+                                Some(&v) => {
+                                    ends_past_bend(body, run, l, v, size, &bend_of, budget, stop)?
+                                }
+                                None => false,
+                            };
+                        if !cut {
                             rolls.push((k, *l));
                         }
                     }
@@ -1266,16 +1274,13 @@ fn end_at(
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
     // past the open end), and the round meeting a tangent edge is what the end is.
-    let mine = ctx.bend_of.get(&e).copied();
-    for &o in others {
-        if is_closed(body, o)? {
-            continue;
-        }
-        if runs_on(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })?
-            && Some(character(body, o, size, budget, stop)?) == mine.map(Character::Sharp)
-            && !run_on_leaves(body, v, e, o, budget, stop)?
-        {
-            return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
+    if let Some(&mine) = ctx.bend_of.get(&e) {
+        for &o in others {
+            if bend_runs_on(body, v, e, o, mine, size, budget, stop)?
+                && !run_on_leaves(body, v, e, o, budget, stop)?
+            {
+                return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
+            }
         }
     }
     // A rail that runs out at this end of its run.
@@ -1356,8 +1361,7 @@ fn into_the_part(
     let zone = body.resolution().zone().mm();
     let tolerance = |x: EdgeId| {
         body.edge(x)
-            .and_then(scx_brep::Edge::accuracy)
-            .map_or(zone, |r| r.acc.length().mm().max(zone))
+            .map_or(zone, |x| crate::chain::accuracy(body, x))
     };
     for (f, g) in [(f0, f1), (f1, f0)] {
         let Some(side) = crate::runout::side_chain(body, v, e, f).map_err(read_err)? else {
@@ -1483,6 +1487,68 @@ fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {
 fn other_end(body: &Brep, e: EdgeId, v: VertexId) -> Result<VertexId, PlanError> {
     let [s, t] = ends(body, e)?;
     Ok(if s == v { t } else { s })
+}
+
+/// Whether edge `o` continues `e` (of bend `mine`) at their vertex `v`: tangent there, open,
+/// and of its convexity.
+#[allow(clippy::too_many_arguments)]
+fn bend_runs_on(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    o: EdgeId,
+    mine: Bend,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    Ok(!is_closed(body, o)?
+        && runs_on(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })?
+        && character(body, o, size, budget, stop)? == Character::Sharp(mine))
+}
+
+/// Whether the blend of `run` ends at `seam`, a rail's crossing of a smooth seam, where the
+/// other rail runs out (row `PF936`): at the open end `v` an edge that is not asked continues
+/// the run's edge and turns into the face they share, so the blend runs out of the part
+/// ([`run_on_leaves`]), and the seam is the vertex's other edge, both between a support and
+/// the one face `seam` crosses onto ([`crate::runout::end_face`]'s corner). That face cuts
+/// the blend from the crossing to where the other rail meets the continuing edge. The
+/// crossing is certified ([`Leave::smooth`]); anywhere else the ball rolls on onto the face.
+#[allow(clippy::too_many_arguments)]
+fn ends_past_bend(
+    body: &Brep,
+    run: &Run,
+    seam: &Leave,
+    v: VertexId,
+    size: f64,
+    bend_of: &BTreeMap<EdgeId, Bend>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let e = run.edge();
+    let other_runs_out = run.ends().iter().enumerate().any(|(j, rail)| {
+        j != seam.rail() && matches!(rail.get(seam.end()), Some(TraceEnd::RunsOut { .. }))
+    });
+    if !other_runs_out
+        || crate::runout::runs_out_onto(body, v, e, &run.faces()) != Some(seam.onto())
+    {
+        return Ok(false);
+    }
+    let Some(&mine) = bend_of.get(&e) else {
+        return Ok(false);
+    };
+    let others = others_at(body, v, &[e])?;
+    if others.iter().any(|o| bend_of.contains_key(o)) {
+        return Ok(false);
+    }
+    for o in others {
+        if bend_runs_on(body, v, e, o, mine, size, budget, stop)?
+            && run_on_leaves(body, v, e, o, budget, stop)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the round of `e`, run on past `v` along `o` (an edge not asked that continues `e`

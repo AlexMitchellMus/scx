@@ -852,6 +852,10 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// faces', plus one unit per face inserted, and each setback corner's fill's
 /// ([`crate::setback_fill`]) plus one unit for its corner and one per fill face.
 ///
+/// Splits of one surface that end where asked edges meet are taken out first, on a copy (row
+/// `PF898`): the result's changes tell the faces merged and the edges joined by it, and a
+/// joined edge's faces name the ask its surviving edge was in.
+///
 /// Where rounds of both convexities meet ([`CornerEvent::Mixed`], row `BL11`) the blend is
 /// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
 /// pass's corners of one convexity; the changes are the two passes' composed
@@ -891,6 +895,35 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     crate::law_split::zero_ends(body, asks)?;
+    // the splits of one surface where asked edges meet, taken out first (row `PF898`)
+    let Some(clean) = crate::own_splits::out(body, asks, opts, cx) else {
+        return blend_clean(body, asks, opts, cx);
+    };
+    let Blended {
+        done,
+        mut made,
+        fills,
+    } = blend_clean(&clean.body, &clean.asks, opts, cx)?;
+    for m in &mut made {
+        m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
+    }
+    let changes = clean.changes.then(done.changes, &done.body, |o| o);
+    let report = reported(&done.body, done.report.work);
+    Ok(Blended {
+        done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
+}
+
+/// [`blend_with`] on a body with no split of one surface where asked edges meet: its closed
+/// faces' seams turned off the chains first, or off a refused end after.
+fn blend_clean(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
     if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {

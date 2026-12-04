@@ -29,6 +29,7 @@ mod cleanup;
 mod contacts;
 mod face_face;
 mod imprint;
+mod joins;
 mod nary;
 mod nonmanifold;
 mod sampled_span;

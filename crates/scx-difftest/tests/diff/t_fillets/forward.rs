@@ -16,6 +16,17 @@
 //! takes the pair of the faces around it, and the offset signs, its middle agrees with. A rail
 //! point (the grid's `v` ends) must also lie on one of the two supports.
 //!
+//! A cylinder's other support may be a torus of its radius whose circle touches the cylinder's
+//! axis and lies in a plane along it: the two are tangent all round one circle, and they also
+//! cross on a curve that meets it. With `x` from the touching point away from the torus's
+//! centre, `y` along its axis and `h` along the cylinder's, the offsets by the same `±r` to `R`
+//! cross where `h^2 = -4 M x` (`M` the torus's major radius) on `x^2 + y^2 = R^2`, which is
+//! smooth in `a`: `h = sqrt(4 M R) sin a`, `x = -R sin^2 a`, `y = R cos a sqrt(1 + sin^2 a)`.
+//!
+//! A chamfer of one offset (a chord across the ball's feet) is off by how far `p` is from the
+//! nearest such chord, its feet the centre's own on the two supports. Its offset is the
+//! definition's, as the ask names a setback; the case's volume is what holds that.
+//!
 //! **The grid.** `U` rows graded cubically toward both `u` ends, where the tangent end is,
 //! by `V` columns. A closing face with no two such supports has no truth here,
 //! and fails.
@@ -25,6 +36,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
 
 /// Rows along `u`, graded toward both ends.
@@ -56,6 +68,16 @@ impl Ruled {
         }
     }
 
+    /// The nearest point of it to `p`.
+    fn foot(&self, p: Point3) -> Point3 {
+        let d = p - self.o;
+        let h = d.dot(self.z);
+        let out = d - self.z * h;
+        let rho = out.length();
+        let normal = out * (1.0 / rho) - self.z * self.k;
+        p - normal * ((rho - self.r - self.k * h) / (1.0 + self.k * self.k))
+    }
+
     /// How far `p` is from it.
     fn off(&self, p: Point3) -> f64 {
         let d = p - self.o;
@@ -64,8 +86,80 @@ impl Ruled {
     }
 }
 
-/// Checks every closing face of `body`, a round of radius `r`, within `zone` of the exact
-/// envelope.
+/// A torus.
+#[derive(Clone, Copy)]
+struct Ring {
+    /// The centre.
+    o: Point3,
+    /// The unit axis.
+    z: Vec3,
+    /// The circle's radius.
+    major: f64,
+    /// The tube's radius.
+    minor: f64,
+}
+
+impl Ring {
+    /// The nearest point of the circle to `p`.
+    fn middle(&self, p: Point3) -> Point3 {
+        let w = p - self.o;
+        let flat = w - self.z * w.dot(self.z);
+        self.o + flat * (self.major / flat.length())
+    }
+
+    /// From the centre to the cylinder's axis, where the torus has the cylinder's radius and
+    /// its circle touches that axis in a plane along it.
+    fn touches(&self, c: &Ruled) -> Option<Vec3> {
+        let w = c.o - self.o;
+        let out = w - c.z * w.dot(c.z);
+        let square = c.z.dot(self.z).abs() < 1e-12 && out.dot(self.z).abs() < 1e-9;
+        let same = (out.length() - self.major).abs() < 1e-9 && (self.minor - c.r).abs() < 1e-9;
+        (c.k == 0.0 && square && same).then_some(out)
+    }
+}
+
+/// A support read here.
+#[derive(Clone, Copy)]
+enum Support {
+    Ruled(Ruled),
+    Ring(Ring),
+}
+
+impl Support {
+    /// The surface `d` outside this one.
+    fn offset(self, d: f64) -> Self {
+        match self {
+            Self::Ruled(c) => Self::Ruled(c.offset(d)),
+            Self::Ring(t) => Self::Ring(Ring {
+                minor: t.minor + d,
+                ..t
+            }),
+        }
+    }
+
+    /// The nearest point of it to `p`.
+    fn foot(&self, p: Point3) -> Point3 {
+        match self {
+            Self::Ruled(c) => c.foot(p),
+            Self::Ring(t) => {
+                let m = t.middle(p);
+                let w = p - m;
+                m + w * (t.minor / w.length())
+            }
+        }
+    }
+
+    /// How far `p` is from it.
+    fn off(&self, p: Point3) -> f64 {
+        match self {
+            Self::Ruled(c) => c.off(p),
+            Self::Ring(t) => ((p - t.middle(p)).length() - t.minor).abs(),
+        }
+    }
+}
+
+/// Checks every closing face of `body`, a round of radius `r` or a chamfer of one offset,
+/// within `zone` of the exact envelope.
 ///
 /// # Errors
 ///
@@ -83,8 +177,20 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
     if closing.is_empty() {
         return Ok(());
     }
-    let r = r.ok_or("forward: a closing round of more than one size has no truth here")?;
     for f in closing {
+        let Surface::Procedural(p) = f.surface() else {
+            continue;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            continue;
+        };
+        let chord = b.base().blend().section() == Section::Chord;
+        let r = match b.base().blend().size() {
+            Size::Constant(r) if chord => Some(r.mm()),
+            _ if chord => None,
+            _ => r,
+        };
+        let r = r.ok_or("forward: a closing round of more than one size has no truth here")?;
         let around = around(body, f.id());
         let dom = f.surface().domain();
         let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
@@ -110,16 +216,20 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
             f.surface().point(uv)
         };
         // the offsets the face's middle agrees with
-        let mut best: Option<([Spine; 2], [Ruled; 2])> = None;
+        let mut best: Option<(Vec<Spine>, [Support; 2])> = None;
         let mut fit = f64::INFINITY;
         for (i, c1) in around.iter().enumerate() {
             for c2 in around.iter().skip(i + 1) {
                 for (s1, s2) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
                     let (a, b) = (c1.offset(s1 * r), c2.offset(s2 * r));
-                    let (Some(s), Some(t)) = (Spine::new(a, b), Spine::new(b, a)) else {
+                    let feet = chord.then_some([*c1, *c2]);
+                    let s: Vec<_> = [Spine::new(a, b, feet), Spine::new(b, a, feet)]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if s.is_empty() {
                         continue;
-                    };
-                    let s = [s, t];
+                    }
                     let e = (0..=V)
                         .map(|j| off(&s, at(U / 2, j), r))
                         .fold(0.0, f64::max);
@@ -132,7 +242,7 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
         }
         let (spine, [c1, c2]) = best.ok_or_else(|| {
             format!(
-                "forward: face {:?} has no two cylinders or cones around it, so no truth here",
+                "forward: face {:?} has no two supports with a truth here around it",
                 f.id()
             )
         })?;
@@ -158,11 +268,12 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
 }
 
 /// The cylinders and cones of the faces across `face`'s edges and at its vertices, one for
-/// each surface.
-fn around(body: &Brep, face: FaceId) -> Vec<Ruled> {
+/// each surface, then the tori.
+fn around(body: &Brep, face: FaceId) -> Vec<Support> {
     let mut out: Vec<Ruled> = Vec::new();
+    let mut rings: Vec<(FaceId, Ring)> = Vec::new();
     let Some(f) = body.face(face) else {
-        return out;
+        return Vec::new();
     };
     let at_ends = f
         .loops()
@@ -188,6 +299,18 @@ fn around(body: &Brep, face: FaceId) -> Vec<Ruled> {
                 r: c.radius().mm(),
                 k: c.slope(),
             },
+            Some(Surface::Torus(t)) => {
+                if rings.iter().all(|(seen, _)| *seen != id) {
+                    let ring = Ring {
+                        o: t.frame().origin(),
+                        z: Vec3::from(t.frame().z()),
+                        major: t.major().mm(),
+                        minor: t.minor().mm(),
+                    };
+                    rings.push((id, ring));
+                }
+                continue;
+            }
             _ => continue,
         };
         let same = out.iter().any(|d| {
@@ -200,7 +323,8 @@ fn around(body: &Brep, face: FaceId) -> Vec<Ruled> {
             out.push(ruled);
         }
     }
-    out
+    let rings = rings.into_iter().map(|(_, t)| Support::Ring(t));
+    out.into_iter().map(Support::Ruled).chain(rings).collect()
 }
 
 /// A unit vector square to the unit `z`.
@@ -214,28 +338,44 @@ fn perp(z: Vec3) -> Vec3 {
     x * (1.0 / x.length())
 }
 
-/// `|dist(p, spine) - r|`, on the spine solved from either support.
-fn off(s: &[Spine; 2], p: Point3, r: f64) -> f64 {
-    (s[0].dist(p).min(s[1].dist(p)) - r).abs()
+/// `|dist(p, spine) - r|`, or with a chamfer how far `p` is from the nearest chord, on the
+/// spine solved from either support.
+fn off(s: &[Spine], p: Point3, r: f64) -> f64 {
+    let d = s.iter().map(|s| s.dist(p)).fold(f64::INFINITY, f64::min);
+    if s.iter().any(|s| s.feet.is_some()) {
+        d
+    } else {
+        (d - r).abs()
+    }
 }
 
 /// The intersection of two offset supports: the rolling ball's centre, solved from the first.
 struct Spine {
     c1: Ruled,
-    c2: Ruled,
+    c2: Support,
+    /// A chamfer's two supports, which its chords run between.
+    feet: Option<[Support; 2]>,
     e: [Vec3; 2],
     coarse: Vec<(f64, Point3)>,
 }
 
 impl Spine {
-    fn new(c1: Ruled, c2: Ruled) -> Option<Self> {
-        if c1.r <= 0.0 || c2.r <= 0.0 {
+    fn new(c1: Support, c2: Support, feet: Option<[Support; 2]>) -> Option<Self> {
+        let Support::Ruled(c1) = c1 else {
+            return None;
+        };
+        let r2 = match &c2 {
+            Support::Ruled(c) => c.r,
+            Support::Ring(t) => t.minor,
+        };
+        if c1.r <= 0.0 || r2 <= 0.0 {
             return None;
         }
         let e1 = perp(c1.z);
         let mut s = Self {
             c1,
             c2,
+            feet,
             e: [e1, c1.z.cross(e1)],
             coarse: Vec::new(),
         };
@@ -251,13 +391,24 @@ impl Spine {
         (!s.coarse.is_empty()).then_some(s)
     }
 
-    /// The centre on the first offset surface's ruling at angle `th`, on `root`'s side.
+    /// The centre on the first offset surface's ruling at angle `th`, on `root`'s side; with a
+    /// torus at `th` along the crossing, which has one side.
     fn at(&self, th: f64, root: f64) -> Option<Point3> {
+        let c2 = match &self.c2 {
+            Support::Ruled(c) => c,
+            Support::Ring(t) => {
+                let away = t.touches(&self.c1)?;
+                let (s, r) = (sin(th), t.minor);
+                let x = away * (1.0 - r * s * s / t.major);
+                let y = t.z * (r * cos(th) * (1.0 + s * s).sqrt());
+                let h = self.c1.z * ((4.0 * t.major * r).sqrt() * s);
+                return (root > 0.0).then(|| t.o + x + y + h);
+            }
+        };
         let [e1, e2] = self.e;
         let out = e1 * cos(th) + e2 * sin(th);
         let q = self.c1.o + out * self.c1.r;
         let d = self.c1.z + out * self.c1.k;
-        let c2 = &self.c2;
         let w = q - c2.o;
         let (h, dh) = (w.dot(c2.z), d.dot(c2.z));
         let (a, b) = (d - c2.z * dh, w - c2.z * h);
@@ -274,12 +425,23 @@ impl Spine {
         (self.c1.r + self.c1.k * t > 0.0 && rr + ss * t > 0.0).then_some(q + d * t)
     }
 
-    /// `p`'s distance to the spine: the nearest coarse sample, refined.
+    /// How far `p` is from the centre `c`, or with a chamfer from the chord of its feet.
+    fn gap(&self, p: Point3, c: Point3) -> f64 {
+        let Some([a, b]) = &self.feet else {
+            return (p - c).length();
+        };
+        let (a, b) = (a.foot(c), b.foot(c));
+        let (ab, ap) = (b - a, p - a);
+        let along = (ap.dot(ab) / ab.dot(ab).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        (ap - ab * along).length()
+    }
+
+    /// `p`'s distance to the spine, or to the nearest chord: the nearest coarse sample, refined.
     fn dist(&self, p: Point3) -> f64 {
         let mut best = f64::INFINITY;
         let mut near = 0.0;
         for &(th, c) in &self.coarse {
-            let d = (p - c).length();
+            let d = self.gap(p, c);
             if d < best {
                 best = d;
                 near = th;
@@ -289,10 +451,7 @@ impl Spine {
         // sample may lie on the other
         let h = core::f64::consts::TAU / SPINE as f64;
         for root in [-1.0, 1.0] {
-            let d = |th: f64| {
-                self.at(th, root)
-                    .map_or(f64::INFINITY, |c| (p - c).length())
-            };
+            let d = |th: f64| self.at(th, root).map_or(f64::INFINITY, |c| self.gap(p, c));
             let (mut lo, mut hi) = (near - 2.0 * h, near + 2.0 * h);
             for _ in 0..80 {
                 let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
