@@ -87,6 +87,7 @@ mod crossing_ends;
 mod end_fits;
 mod error;
 mod fill;
+mod fit;
 mod flat;
 mod free_cap;
 mod geom;
