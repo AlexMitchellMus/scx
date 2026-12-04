@@ -127,12 +127,6 @@ pub(crate) type Kept<'a> = Option<&'a BTreeSet<EdgeId>>;
 /// 29,500 spans (research 80, the `BL18b` as built section), under half of this.
 const MAX_SPANS: usize = 65_536;
 
-/// How far from tangent, as the sine of the angle each face's direction into it makes with
-/// the other face's tangent plane, an end of the edge may read and still be taken as a
-/// tangent end ([`TraceError::TangentEnd`]). The corpora's tangent ends read below 1e-15 and
-/// the nearest other end 0.27 (research 82, `XT10` as built).
-const TANGENT_END: f64 = 1e-9;
-
 /// How a rail ends at one end of its run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1186,7 +1180,7 @@ fn run(
     // a march toward an end where the faces meet tangentially never reaches it: the rails'
     // system turns singular there, and the run closes on the vertex (Tracer::close)
     let tracer = Tracer {
-        vanish: vanishing(body, e, [ta, tb], joins, budget, stop)?,
+        vanish: vanishing(body, e, [ta, tb], joins, tol / tracer.scale, budget, stop)?,
         zeros,
         ..tracer
     };
@@ -1522,6 +1516,7 @@ fn vanishing(
     e: EdgeId,
     ts: [f64; 2],
     joins: [Option<VertexId>; 2],
+    within: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<(f64, VertexId)>; 2], TraceError> {
@@ -1532,7 +1527,7 @@ fn vanishing(
         let (Some(&t), Some(&v)) = (ts.get(i), vertices.get(i)) else {
             continue;
         };
-        if tangent_end(body, e, t, budget, stop)? {
+        if tangent_end(body, e, t, within, budget, stop)? {
             if joins.get(i).copied().flatten().is_some() {
                 return Err(TraceError::TangentEnd { edge: e, t });
             }
@@ -1544,12 +1539,19 @@ fn vanishing(
 
 /// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
 /// into it lies in the other's tangent plane, and the two run on into each other (the
-/// first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end). A
+/// first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end).
+/// `within` bounds the sine of the angle between them: the blend's tolerance over its size, so
+/// the round's rails, the size times that angle apart, meet at the end within the tolerance
+/// (the pin's point section where the rails end closer than `approx_tol_3d`,
+/// `create_surface_from_curves`). An end on an earlier round's traced edge reads off tangent by
+/// that edge's accuracy, 2e-8 on the winged plate's (row PF901). What is marked here is only
+/// tried: the closing piece is certified to the tolerance itself ([`Tracer::close`]). A
 /// reading that fails there (no foot) is not taken as tangent: the march decides as before.
 fn tangent_end(
     body: &Brep,
     e: EdgeId,
     t: f64,
+    within: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
@@ -1560,7 +1562,7 @@ fn tangent_end(
     };
     let [n0, n1] = r.n;
     let [b0, b1] = r.into;
-    Ok(b1.dot(n0).abs() <= TANGENT_END && b0.dot(n1).abs() <= TANGENT_END && b0.dot(b1) <= 0.0)
+    Ok(b1.dot(n0).abs() <= within && b0.dot(n1).abs() <= within && b0.dot(b1) <= 0.0)
 }
 
 /// The solved stations a step's end is aimed at a formula's line by ([`Tracer::up_to_a_break`]).
