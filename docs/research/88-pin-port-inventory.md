@@ -21952,6 +21952,42 @@ Tests added (scx-make `tests/loft_dome.rs`, from the pin's
 None removed. Cost: none on routes already built (`loft_to_point` reaches the same plan
 through `Plan::to_apex`). Sampled: none. Solidcore bugs: none.
 
+## local-make port slice 8 as built (12-04): the centerline loft without caps (PF91, #24503)
+
+The pin's `loft_centerline` takes `cap`. With it, it is the solid, ported in slices 3 and 4.
+Without it, it is the open sheet of the same walls, now
+`scx_make::loft::loft_centerline_sheet`. There is no flag: two functions, one per result.
+Both share the plan and skin (`skin_along`). The sheet is written by the loft's grid into a
+one-sheet assembly (`Plan::sheet`), so it is exactly the solid's walls with no caps: the same
+faces, the same certificate.
+
+Mapping:
+
+- `sweep::loft_rails::centerline::loft_centerline` -> `scx_make::loft::loft_centerline`
+  (cap) and `scx_make::loft::loft_centerline_sheet` (no cap) (whole)
+- ops `sweep::centerline::loft_centerline` -> the same two (whole)
+
+Tests added (scx-make `tests/loft_centerline.rs`): `without_caps_the_loft_is_the_sheet_of_its_walls`.
+
+- Along a straight centerline: the frustum's four trapezoids, area `12 sqrt(101)`, closed form.
+- Along a quarter circle: the solid's walls, its area less the two caps' 20, with the solid's
+  certificate.
+
+The pin's prism sheet joins profile edges shorter than the resolution before it extrudes
+(`prism::sheet::short_runs` and `short_seg`, #24346). scx has no such runs to join:
+`Region::new` refuses a segment no longer than the resolution (`Degenerate::Short`) and a
+loop that touches itself (`PlanarError::Touching`). Both rows are not needed. The pin's test
+cases, a short step and a tiny round, are ported as a prism test that keeps each loop whole:
+
+- `prism::sheet::short_runs` -> not needed: `Region::new` refuses short segments
+- `prism::sheet::short_seg` -> not needed: the same
+
+Tests added (scx-make `tests/prism.rs`): `a_short_step_or_a_tiny_round_keeps_its_loop_whole`.
+It checks a step of height 2e-4 and a corner rounded at radius 2e-5, both just above the
+resolution. Each gives its face, edge and vertex counts and its closed-form volume and area.
+
+None removed. Cost: none (the solid's route is the same code, split in two). Sampled: none.
+Solidcore bugs: none.
 
 ## blend-removal port slice 2 as built (2026-12-04): NURBS rounds identified
 
