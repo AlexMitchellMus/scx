@@ -18727,3 +18727,30 @@ Mapping: pin `SeparateEndGroups::build` + `finish_nx1_end` (split-spoke case) ->
 **Cost.** No corpus case reaches these paths: fillets, booleans and the replays build no record and do not write STEP validation. The added work is one match per face, made only when reading a schema-4 record, plus two shared unit instances in a written STEP file.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## io port slice 2 as built (2026-12-04): record, native and convert rows mapped
+
+Ledger only: 190 io/record rows of `solidcore-record` and `solidcore-convert` are checked against scx code and mapped. No code changes.
+
+- **Ported (33).** The record checks: `brep::blend` validate and items, the `brep` geometry helpers (`numbers` … `surface`) and `brep::topology::{check, get}`. Each maps to the function of the same name in `scx_import_sc::record::validate::{blend, geometry, topology}`, refusal for refusal, with typed causes. Also `native::{decode, check}`, the binary reader (`bytes`, `length`, `string`, `read`) and `convert::frame`. scx's reader is stricter in two ways the pin's writer never triggers: it refuses a non-negative tag-3 integer and unsorted keys.
+- **Replaced (34).**
+  - The pin's per-field finite walks (`plane_finite`, `source_finite`, `value_within`) are replaced by decode-time refusals: every float is refused if it is non-finite or beyond `MAX_FLOAT`, and depth, text length and item count are capped (`Limits`).
+  - History composition (`Side`, `FaceOrigin`, `EdgeOrigin`, `History::substitute`, `over`) is replaced by live composition: `Changes::then` and scx-fates `History`. `mark_shared_split` is replaced by `History::shared_split`.
+  - The record-to-kernel copies (`curve`, `surface`, `curve2`) map to `build::geom`, and `build`/`data` map to `build::build`, which goes into a Draft with no SMLib data arrays.
+  - The write side (`convert::brep::record::*`) is replaced by scx-record's own writer.
+- **Not needed (105).**
+  - The writer half of the binary format.
+  - SMLib bookkeeping (`inverse`, `int`, `idx`, `undefined`).
+  - `backward_sheet_faces` and `turn_backward_faces`: SMLib stores a sheet face's side in its surface, while scx shells hold each face use's sense.
+  - Profile and plane copies, since scx has one set of value types.
+  - `recognised`, which only tests call.
+  - 44 rows that are no longer in the pin's solidcore: `convert::{develop, cell_grid, frame, round_face, shaft_spline}` and `record::shaft_spline` moved to the app's feature crates (refs #25258).
+- **Partial (9), owed.**
+  - `convert::brep::adopt` and the `convert::blend` record-to-kernel definition copies: scx builds a blend face on its net (`Kept::Form(Why::Blend)`). The pin rebuilds the blend from its definition and certifies the net against it (`adopt_definitions`), refusing a net it does not certify.
+  - `convert::brep::boundary`: scx keeps a ball patch on its form, where the pin certifies it on its sphere.
+  - `History::check_counts`: scx reads a body without its operands, so origins are not checked against operand counts.
+- **Not ported (9).**
+  - `record::brep::part`: lumps as records, region contacts, a compound of bodies that are apart, and canonical renumbering. These are body operations that belong on `scx_brep::Brep`.
+  - `convert::brep::to_kernel_unchecked`: the "Certify geometry off" marking, which is owed together with `adopt`.
+
+**Tests.** None added or removed. **Cost.** None. **Sampled.** None. **Solidcore bugs.** None.
