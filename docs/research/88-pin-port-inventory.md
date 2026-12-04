@@ -16875,3 +16875,57 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 **Sampled.** No site. Solidcore bugs: `as-wide-rim-chamfer-just-past-edge-invalid`.
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
+
+## PF968 as built (2026-12-04): field branches proved at the march step
+
+Branch `pf968`, three commits on main: A, B and C together, and a merge of main. **Not ready to land**: five tests of other crates fail on it (below). D, the runs that still fall back, is a later step.
+
+**A. A march branch turns at a C0 knot line** (`march.rs`, `march/certify.rs`). Where a surface has a knot line of full multiplicity and its partials jump across it, the branch writes a triple knot there and each side's span takes its tangent from its own piece. The certifier reads that piece's expansion, on the line too: the box on the line used to hull both pieces' partials, which no span across a crease could pass. Krawczyk's widened box at such an end reads the same piece, as a span at the rim reads its edge piece past the extent. Test: a bilinear roof creased at `u = 0.5` against a sphere gives one triple knot on the ridge. The march's own walk still stalls at such a crease, as on main.
+
+**B. The field path's runs proved by the march certifier** (`march::through`, `field::proved`). A crossing run of the field path is thinned to the march's step, its kept vertices are solved again on both surfaces, and the Hermite spans between them are proved by the march's certificate at bar/8. The solve uses a plane across the neighbour chord inside the run, and the nearest extent edge at an open end; a vertex that would move more than 8 tol is refused. A run whose ends are rims or seam nodes is tried. A run at a crossing or a pole keeps today's cubic. So does a refusal of the certifier, or a curve or on-surface bound past the bar. The proof has its own cap of `2n + 64` work units, charged to the caller. Where the caller has less left than that, running out is the caller's exhaustion, so the answer never depends on the budget. No tolerance is raised.
+
+**C. Three tests sample the curve, not its polygon.** Field `holds` read the knot polyline, tube `check` the control points, and `pole_trace`'s covering check 8 points a span. Across one long proved span, the polygon stands off the curve by more than the bar while the curve does not. They now read 128 curve points a span, with the same tolerances.
+
+**The seven cases** (main 1cad1177 against the branch, user instructions, one thread, one host; G). The pin's column is its op alone; the pin's check and mass were not measured, as `pf968`'s reader takes scx bodies only.
+
+| Case | Op | Check | Volume | Area | Spans | Mesh tris | Pin op |
+|---|---|---|---|---|---|---|---|
+| 2992-join | 66.5 → 53.9 | 714.5 → 61.6 | 171.8 → 4.1 | 140.0 → 4.1 | 626,822 → 9,881 | 294,652 → 294,578 | 120 |
+| 4505-join | 10.8 → 7.2 | 3432 → 77.5 | 112.2 → 1.4 | 83.7 → 1.0 | 3,837,526 → 38,869 | 158,592 → 158,390 | 22 |
+| 001-external-m10-full | 9.1 → 10.2 | 146.8 → 20.7 | 32.5 → 4.5 | 22.5 → 3.9 | 232,359 → 14,858 | 27,658 → 26,380 | 112 |
+| 4726-fine | 25.5 → 26.6 | 500.5 → 38.6 | 113.7 → 11.2 | 79.3 → 9.9 | 796,911 → 27,738 | 77,530 → 68,082 | 258 |
+| 793-coil-cut | 15.4 → 15.6 | 35.4 → 35.4 | 2.2 → 2.2 | 0.92 → 0.92 | 20,968 → 20,968 | 96,682 → 96,682 | 0.39 |
+| 3850-cross | 0.68 → 0.87 | 25.3 → 25.3 | 4.7 → 4.7 | 2.8 → 2.8 | 36,380 → 36,380 | 3,524 → 3,524 | 1.03 |
+| 1107-join | 1.37 → 1.55 | 29.3 → 0.89 | 5.45 → 0.22 | 3.23 → 0.15 | 42,556 → 981 | 1,674 → 1,692 | 12.0 |
+
+Every volume agrees to 1e-14 relative. Areas move by at most 7.8e-10 relative (2992, 1.1e-3 on 1.43e6), within the edges' stated accuracy times their length. The bodies of 2992, 4505 and 4726 are the same bits on two hosts and at one and eight threads.
+
+**The 4505 span multiplication** came from the field path's cubic: eight pcurves of 213,195 spans each, a mult-2 knot every 2.2 µm along 477 mm of coil. Those runs end at seam nodes, so they are proved now, and the case has 38,869 spans. It is no longer open in the form it had; what is left is D's.
+
+**The corpora** (case-cost, main c870b6d1 against the branch). Net 5256.5G → 3696.7G (0.70): booleans 2059 → 821 (0.40), blend_replay 788 → 647 (0.82), fillets 2409 → 2229 (0.93). Seventeen built cases cost more than 1.2 times what they did. The worst is 2552-thread-groove at 2.53 (2.3G → 5.8G); 18823 chain-and-wall fillets are at 1.23–1.57; 396, 13462, 3936, 4431 and 4829 are at 1.35–1.89. One refused case, 3604, is at 1.11. Where a proof fails partway, its work is spent before the cubic is written as well: in 2552, each run's proof refuses at a point about a third of the way along (`Uncertified`, 1e-3 from the traced points).
+
+**Rows that move** (unblessed):
+
+- booleans `1140-loft-hollow-tube-bands-halved-and-joined#6`: `unsupported nurbs` → `unsupported ssi_pair`. The same move is on main without this branch.
+- fillets `cov-fillet-g2-oblique-three-edge-corner#3`: `built MISSED … owed=RibTrace` → `built -`. It is in `KNOWN` and has to come off the list.
+- blend_replay, rail-end rounds: `#bulge47`, `#bulge48` and `#bulge48.05` go from `differs volume` 4.5e-11 to 1.9e-10 → `built truth`. `#bulge49` and `#bulge49.5` go from `differs volume` 1.7e-10 and 1.3e-10 → `built sampled owed=RailEnd`. `#bulge48.2`, `#bulge48.3` and `#bulge48.5` go from `sampled owed=CrestMarch` → `owed=RailEnd`.
+- blend_replay `a_tee_s_closed_saddle_is_a_closed_join`: `unsupported BL10 corner` → `unsupported no edge at …`. The test's `edge_at` asks for 1e-9, and the proved saddle edge passes further than that from the exact saddle point, though within its stated accuracy.
+- `tilt_area`, closed-form face areas at REL 1e-9. Six faces of groups 0, 3, 6, 7, 8 and 12 now differ by 3e-8 to 6e-8 relative (group 7 by 1.27e-9). Each move is within the face's edge bound (Σ length × stated accuracy): group 0, for example, moves 5.5e-8 against a bound of 9.0e-7. The old dense cubic was nearer the truth than it claimed (2.7e-6). The test asks more than the bar gives.
+
+**Open: five tests of other crates fail.** They pass on main.
+- `scx-blend` `bend_ends::a_rim_that_runs_on_between_other_faces_ends_as_it_did` and `an_arc_rim_between_other_faces_is_cut_past_the_vertex`: `Corner { End(AtSmooth) }`.
+- `scx-offset` `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward`: `Replace(Seam)`.
+
+These three fail with rim ends alone. Two more fail only when seam-node ends are proved too:
+- `shell_cut_ball::a_hole_right_through_just_inside_the_rim`: `TopologyChanges`;
+- `pin_move_pm1_5c::radial_holes_into_a_rim_round_follow_the_top`: `MixedLoops`.
+
+The likeliest cause is the re-solved end vertex: the nearest extent edge can move it by up to 8 tol from the traced rim point, where the cubic kept the point itself. This is not yet shown.
+
+**D, the runs that still fall back.**
+- 001 and 4726: each run's proof refuses within 5e-6 of an open rim end: the end solve again.
+- 3850: three runs refuse at their ends too.
+- 793: one run, of 20,876 points, refuses in its middle.
+- 2552: runs refuse partway.
+
+Sampled: none added. Solidcore bugs: none.
