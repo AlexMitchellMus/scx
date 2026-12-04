@@ -20629,3 +20629,33 @@ Removed: none.
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
+
+## io port slice 10 as built
+
+The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
+
+**The wrong solid it fixes.** A ball cut flat, written as a sphere face bounded by the cut's circle alone (clockwise about the outward normal, no seam edge) and the flat, read as the cap turned over when the sphere's frame axis does not pass through the cut. `write_faces` turns a bounded face whose loop does not bound a region, so the solid came out as the cap: volume 435.6 where the ball less its cap is 3753.2. There was no finding. A ball written as a cap and the rest round it read the same way.
+
+**As built** (`scx_step::assemble::seam`):
+- `seam_face`: a face with no seam points and no winding loop now tries `sphere_outside` first. If that seats the sphere anew, the face is seamed again on the new surface.
+- `Assembler::sphere_outside`: one loop on a sphere, with a settling neighbour (`patch_beside`), is reseated. The new frame keeps the centre and radius. Its axis runs towards the loop's mean point and its x axis through the loop's first vertex, as in the pin. The face is kept only if the loop, lifted again, winds once the way `u` falls (`turns == [-1, 0]`). That winding is the pin's clockwise test, read from the lift (exact on closed-form pcurves) instead of 16-sample longitude/latitude areas.
+- `Assembler::patch_beside`: a neighbour sharing an edge on the same sphere (centre and radius within the allowance) facing the same way, or a plane neighbour that runs every shared edge against the face and is `plane_settled`. The way a face is used is its natural flag; the pin also reads the shell's sides.
+- `Assembler::plane_settled`: the plane's exact loops about its natural normal (`Draft::exact_loops`) and `FaceRecord::is_bounded_region`, the same judgement the reader makes of every face. The pin integrates the areas of NURBS-form loops. No exact loops settles nothing, as in the pin.
+
+A loop that passes through a pole of its sphere's frame still waits on `step_waits_seamless` (a refusal, not a wrong solid). The torus outsides (`complete_outsides`) come next.
+
+Tests added (`scx-step` `tp_step`):
+- `a_ball_cut_flat_is_the_ball_less_its_cap`: four frames (axis along `z`, along `x`, and two oblique), each the ball less its cap in volume and area, with no findings. Under the old code the `z` frame gave 435.6.
+- `a_ball_cut_flat_with_no_flat_is_left_as_read`: the sphere face alone is a sheet, the cap, as the pin leaves it.
+- `a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball`: two faces on one sphere sharing one loop are the whole ball.
+
+Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::complete_sphere_outside` -> `scx_step::assemble::seam::Assembler::sphere_outside` (whole).
+- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: natural flag for the side; spheres only until the torus slice).
+- `Assembly::plane_settled` -> `Assembler::plane_settled` (whole; replaced by exact loops and `is_bounded_region`).
+
+**Sampled.** None new; the reseated face is seamed through `seam_face`, which tags `SeamWinding` as before. **Solidcore bugs.** None: the pin completes these faces.
+
+**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 902 tests, removed before the commit). `sphere_outside` ran 19 times: only on sphere faces with one loop that winds round nothing. 6 had no settling neighbour and stopped after one scan of the faces. 13 were lifted a second time on the reseated sphere: 5 wound `-1` and were completed (all five from the new tests), 7 wound `+1` (caps, left as read) and 1 wound `0`. No other test's result changed.
