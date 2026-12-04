@@ -988,7 +988,7 @@ fn seam_ends(ends: [EndAt; 2], seams: [Option<(VertexId, f64)>; 2]) -> [EndAt; 2
 }
 
 /// What one end of a run is, before its rib is built.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum EndAt {
     Join(VertexId, f64),
     Cut(VertexId, FaceId),
@@ -1015,52 +1015,44 @@ enum EndAt {
 /// The end faces a round's cut crosses in turn, from rail 0's end to rail 1's, and the edges
 /// each next two share: two faces (row `BL14h`), three or four where a rail runs past its
 /// end face onto the face beyond (row `BL16-cove`), and the faces round the far vertex of a
-/// shared edge the cuts meet past (row `PF1003`), up to [`CHAIN`].
-#[derive(Clone, Copy)]
+/// shared edge the cuts meet past (row `PF1003`), as many as the walk round it meets.
+#[derive(Clone)]
 struct Chain {
-    faces: [FaceId; CHAIN],
-    edges: [EdgeId; CHAIN - 1],
-    /// How many of `faces` are the chain's.
-    n: usize,
+    faces: Vec<FaceId>,
+    /// One fewer than `faces`.
+    edges: Vec<EdgeId>,
+    /// The first face and edge, named in a refusal.
+    head: (FaceId, EdgeId),
 }
 
 impl Chain {
     /// Two end faces meeting along `x`.
-    const fn two(faces: [FaceId; 2], x: EdgeId) -> Self {
-        let mut all = [faces[1]; CHAIN];
-        all[0] = faces[0];
+    fn two(faces: [FaceId; 2], x: EdgeId) -> Self {
         Self {
-            faces: all,
-            edges: [x; CHAIN - 1],
-            n: 2,
+            faces: faces.into(),
+            edges: vec![x],
+            head: (faces[0], x),
         }
     }
 
     /// The end faces of [`crate::corner::end_chain`].
     fn of(faces: &[FaceId], edges: &[EdgeId]) -> Option<Self> {
-        let n = faces.len();
-        if !(2..=CHAIN).contains(&n) || edges.len() + 1 != n {
-            return None;
-        }
-        let mut chain = Self::two([*faces.first()?, *faces.get(1)?], *edges.first()?);
-        chain.faces.get_mut(..n)?.copy_from_slice(faces);
-        chain.edges.get_mut(..n - 1)?.copy_from_slice(edges);
-        chain.n = n;
-        Some(chain)
+        let head = (*faces.first()?, *edges.first()?);
+        (edges.len() + 1 == faces.len()).then(|| Self {
+            faces: faces.into(),
+            edges: edges.into(),
+            head,
+        })
     }
 
     fn faces(&self) -> &[FaceId] {
-        self.faces.get(..self.n).unwrap_or(&self.faces)
+        &self.faces
     }
 
     fn edges(&self) -> &[EdgeId] {
-        self.edges.get(..self.n - 1).unwrap_or(&self.edges)
+        &self.edges
     }
 }
-
-/// The most end faces a [`Chain`] holds: a vertex the cuts pass with more faces round it is
-/// refused as before ([`GeomError::Crossing`]).
-const CHAIN: usize = 8;
 
 /// An end faces' shared edge readied to cross a round ([`Ctx::crossed`]).
 struct Crossed {
@@ -1738,11 +1730,11 @@ fn build(
     if let Some((round, curves)) = exact {
         return ctx.on_round(round, &curves, overs, ends, caps, budget);
     }
-    let refused = match ctx.on_net(along, overs, ends, budget, stop) {
+    let refused = match ctx.on_net(along, overs, ends.clone(), budget, stop) {
         Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
         built => return built,
     };
-    on_net_past(&ctx, along, overs, ends, past, refused, budget, stop)
+    on_net_past(&ctx, along, overs, &ends, past, refused, budget, stop)
 }
 
 /// The net whose cut at an end face the rails' net does not hold (`refused`, its face's
@@ -1763,7 +1755,7 @@ fn on_net_past(
     ctx: &Ctx<'_>,
     along: Extent1d,
     overs: [Extent1d; 2],
-    ends: [EndAt; 2],
+    ends: &[EndAt; 2],
     past: [bool; 2],
     refused: GeomError,
     budget: &mut Budget,
@@ -1797,7 +1789,7 @@ fn on_net_past(
             blend: run.blend(),
             ..*ctx
         };
-        match on.on_net(wide, overs, ends, budget, stop) {
+        match on.on_net(wide, overs, ends.clone(), budget, stop) {
             Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
             Err(GeomError::RibNeedsGeneral { face, .. }) => reach = Some(face),
             // the wider net does not land the cut either: the rails' net's refusal says why
@@ -1812,8 +1804,10 @@ fn on_net_past(
 /// where `past` allows it and the trace has not been run on before (`grown`). So each end is
 /// run on past once at most, and a refusal naming neither end's face, or one past which the
 /// trace has run on, ends the retries.
-fn runs_on(face: FaceId, ends: [EndAt; 2], past: [bool; 2], grown: [bool; 2]) -> [bool; 2] {
-    let [a, b] = ends.map(|e| matches!(e, EndAt::Cut(_, f) | EndAt::OnPlane(_, f) if f == face));
+fn runs_on(face: FaceId, ends: &[EndAt; 2], past: [bool; 2], grown: [bool; 2]) -> [bool; 2] {
+    let [a, b] = ends
+        .each_ref()
+        .map(|e| matches!(e, EndAt::Cut(_, f) | EndAt::OnPlane(_, f) if *f == face));
     [a && past[0] && !grown[0], b && past[1] && !grown[1]]
 }
 
@@ -2320,7 +2314,7 @@ impl Ctx<'_> {
         let mut shorts = [None, None];
         for (end, (at, slot)) in ends.iter().zip(&mut shorts).enumerate() {
             if let EndAt::Cuts(_, chain) = at
-                && chain.n == 2
+                && chain.faces.len() == 2
                 && let Some(re) = round_box(&rails)
                 && !self.met_between(&surface, &re, &rails, end, chain, budget)?
             {
@@ -2941,7 +2935,7 @@ impl Ctx<'_> {
         let faces = chain.faces();
         let general = GeomError::RibNeedsGeneral {
             edge: e,
-            face: chain.faces[0],
+            face: chain.head.0,
         };
         let re = *re.ok_or(general)?;
         let [r0, r1] = rails;
@@ -2969,13 +2963,13 @@ impl Ctx<'_> {
                 re.expanded_vec(Vec2::new(0.0, re.size().y))
                     .ok_or(GeomError::Crossing {
                         edge: e,
-                        other: chain.edges[0],
+                        other: chain.head.1,
                     })?;
             let ext = scx_surface::extend(surface, grown);
             continued = ext
                 .map_err(|_| GeomError::Crossing {
                     edge: e,
-                    other: chain.edges[0],
+                    other: chain.head.1,
                 })?
                 .surface;
             surface = &continued;
@@ -3060,7 +3054,7 @@ impl Ctx<'_> {
                     budget,
                 )?,
             )];
-            return Ok((one, *chain));
+            return Ok((one, chain.clone()));
         }
         let n = pieces.len();
         let mut out = Vec::with_capacity(n);
@@ -3089,10 +3083,10 @@ impl Ctx<'_> {
         if !between && !self.clear_of_rails(&out, rails, end, budget)? {
             return Err(GeomError::Crossing {
                 edge: e,
-                other: chain.edges[0],
+                other: chain.head.1,
             });
         }
-        Ok((out, *chain))
+        Ok((out, chain.clone()))
     }
 
     /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has
@@ -3108,8 +3102,8 @@ impl Ctx<'_> {
 
     /// `chain` with its `i`th edge, which ends at `w`, replaced by the faces round `w` between
     /// the edge's two faces and the edges between them in turn (row `PF1003`,
-    /// [`crate::corner::faces_round`]); `None` where `w` has no such walk, a face would be
-    /// met twice, or the chain would pass [`CHAIN`].
+    /// [`crate::corner::faces_round`]); `None` where `w` has no such walk or a face would be
+    /// met twice.
     fn round_far(&self, chain: &Chain, i: usize, w: VertexId) -> Option<Chain> {
         let x = *chain.edges().get(i)?;
         let (f, g) = (*chain.faces().get(i)?, *chain.faces().get(i + 1)?);
@@ -4103,7 +4097,7 @@ impl Ctx<'_> {
                 EndAt::Cuts(vertex, chain) => {
                     let general = GeomError::RibNeedsGeneral {
                         edge: e,
-                        face: chain.faces[0],
+                        face: chain.head.0,
                     };
                     let (net, re) = exact_net(&surface).ok_or(general)?;
                     let (cuts, chain) =
@@ -4922,19 +4916,25 @@ mod tests {
         let v = body.vertices().next().unwrap().id();
         let ends = [EndAt::Cut(v, f), EndAt::Cut(v, g)];
         let (both, no) = ([true; 2], [false; 2]);
-        assert_eq!(runs_on(f, ends, both, no), [true, false]);
-        assert_eq!(runs_on(g, ends, both, no), [false, true]);
+        assert_eq!(runs_on(f, &ends, both, no), [true, false]);
+        assert_eq!(runs_on(g, &ends, both, no), [false, true]);
         // the net over the first end's run names the other end, then neither again
-        assert_eq!(runs_on(g, ends, both, [true, false]), [false, true]);
-        assert_eq!(runs_on(f, ends, both, [true, false]), no);
-        assert_eq!(runs_on(f, ends, both, both), no);
-        assert_eq!(runs_on(g, ends, both, both), no);
+        assert_eq!(runs_on(g, &ends, both, [true, false]), [false, true]);
+        assert_eq!(runs_on(f, &ends, both, [true, false]), no);
+        assert_eq!(runs_on(f, &ends, both, both), no);
+        assert_eq!(runs_on(g, &ends, both, both), no);
         // a face at neither end, an end that may not run on, an end no face cuts
-        assert_eq!(runs_on(other, ends, both, no), no);
-        assert_eq!(runs_on(g, ends, [true, false], no), no);
-        assert_eq!(runs_on(f, [EndAt::Corner(v); 2], both, no), no);
+        assert_eq!(runs_on(other, &ends, both, no), no);
+        assert_eq!(runs_on(g, &ends, [true, false], no), no);
+        assert_eq!(
+            runs_on(f, &[EndAt::Corner(v), EndAt::Corner(v)], both, no),
+            no
+        );
         // one face cuts both ends: both at once, for one net
-        assert_eq!(runs_on(f, [EndAt::Cut(v, f); 2], both, no), both);
+        assert_eq!(
+            runs_on(f, &[EndAt::Cut(v, f), EndAt::Cut(v, f)], both, no),
+            both
+        );
     }
 
     fn cylinder() -> Surface {
