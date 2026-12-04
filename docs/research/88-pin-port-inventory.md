@@ -16461,7 +16461,7 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 - A ledge round from about 7.21385 on a wall 4.5 wide on a base 7.5 wide: solidcore builds it (10223.163781246292 at 7.2139, 10/24/16); scx refuses it (`Corner`). There the section's corner reaches past the wall's round, so the proof does not hold. Solidcore makes other faces there (its made faces change at the same size), and what it does was not traced.
 - A leaning wall (its top moved 1 towards -x), rounded 5 and 5: solidcore builds 9442.00884370366, 10/24/16; scx refuses it (`Corner`), since the wall's faces are not square to the ledge's top.
 - **The answer depends on how the part is placed.** At a ledge round of 7 the ledge's rail lies exactly on the wall's inner edge, x = 16. Upright, the plan reads the rail as running out, the proof holds, and scx builds solidcore's 9190.921694020253 with 9/21/14. Turned or mirrored, the plan reads the same rail as off its face, and the pair is refused as before (`Interacts`). `a_ledge_round_whose_rail_is_on_the_walls_edge` holds both outcomes.
-- PF978: a wall round of 1 with a ledge round of 5. Solidcore builds it with an underside (9457.336263712055, 11/26/17); scx refuses it (`PastFace`), away from the crease path.
+- PF978: a wall round of 1 with a ledge round of 5. Solidcore builds it with an underside (9457.336263712055, 11/26/17); scx refused it (`PastFace`), away from the crease path. Built since: see "PF978 as built".
 
 Sampled: none. Solidcore bugs: none new.
 
@@ -16967,3 +16967,50 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 **Cost** (`instructions:u`, pf963 47fe45b4e against this branch, built the same way, new and changed tests skipped): scx-blend's tests 12373.60e9 to 12373.73e9 (+0.001%), its unit tests 9.941e9 to 9.952e9 (+0.1%); the fillets corpus 2183.172e9 to 2183.141e9 (unchanged); blend replay 644.575e9 to 644.614e9 (+0.006%). On the three-edge end the added work is one length test.
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF978 as built (2026-12-04): two rounds that run out on one face from either side
+
+**The case.** 12342, the part of PF899b: a wall 4 wide (x from 16 to 20) on a base 7 wide, the ledge's top at z = -40. The wall's upright edge at (20, 20) is rounded 1 and the ledge's at (23, 20) is rounded 5. Both rounds run out on the ledge's top (`EndKind::RunsOut`), the wall's at its end vertex (20, 20, -40) and the ledge's at (23, 20, -40), from either side of the end face. Neither ends on the other's end face, so PF899b's `covered` proof has no partner, and the insert refused the pair (`PastFace`, edge 11, face 2).
+
+**What solidcore does.** `blend_on_body`'s first pass stops on the overflow, so `overflow_first` classifies each edge alone. The lead pass (`pass_or_refuse`) takes the ledge's round, which overflows alone: its sheet is trimmed at the creases (`trim_at_creases::trim_sheet_into`) and capped by `fillet_geom::p1::join_verts_by_capping`, through `cap_gap`. The second pass takes the wall's round, handed the ledge's faces, through `cap_gap` and the crease trim again. So the pin takes the body less each round's region, the ledge's first. The wall's round alone is the plain pass (9510.986722862692, 9/21/14); the ledge's alone is the capped one (9466.349540849362, 10/23/15).
+
+**What scx does** (`crease.rs`, `meet`, called by `blend_placed` before the routed insert). The path is decided once, up front, not by catching a refusal:
+
+- The test (`met_ends`): the plan has no overflow of its own, and two chains end `RunsOut` at two vertices of three edges each, whose end face is one plane.
+- The check (`prepare` on the `Meet` entry): each round is capped on that plane, as the pin caps a rail that runs out alone (`plane_cap`), and only where the other chain's round runs out on it from the other side, back to back. Every two regions must be proved apart (`all_apart`); `apart` takes two caps back to back on the plane where one of them was proved so here. Rounds are taken in edge order, so the order of the asks does not matter.
+- If the check fails, the insert runs as before, unchanged. If it passes, the Booleans take each region away (`take`), as the crease path does.
+- A Boolean that does not finish there is the pair's refusal, as before, now naming the Boolean's cause (`RollWhy::Boolean`, Unsupported). This is on the `meet` path only.
+
+**Volumes.** The closed form is `9520 - 42 taken(1, 4) - 10 taken(l, 7)`: each region's section area times its length, the two lying on either side of z = -40 (`over_ledge.rs`, `rounded`). Every size is tested upright, turned and mirrored, in both orders, with the full check and the contract.
+
+| Wall, ledge | Closed form | Solidcore | scx | Counts (both) |
+|---|---|---|---|---|
+| 1, 3 | 9491.672557568463 | 9491.672557568465 | 9491.672557568463 | 10/24/16 |
+| 1, 5 (the row) | 9457.336263712055 | 9457.336263712055 | 9457.336263712055 | 11/26/17 |
+| 1, 6 | 9433.730061685776 | 9433.730061685776 | 9433.730061685776 | 11/26/17 |
+| 1, 6.5 | 9420.317446898116 | 9420.317446898116 | 9420.317446898116 | 11/26/17 |
+| 1, 2 (insert, unchanged) | 9502.402649398591 | | 9502.402649398591 | 10/24/16 |
+
+**Builds where the pin refuses** (ruled 2026-12-04, kept). From a ledge round just above 3 to about 4.97447, solidcore refuses the pair: `BlendFailed` just above 3 to about 3.01, `NoRoom` from 3.05 to 4.95, and `TooLarge` at exactly 4, where the two end arcs touch at (19, 20). scx builds these sizes at the closed form with the full check clean, for example 3.5 at 9484.69799787888 (10/24/16) and 4.5 at 9467.529850950677 (11/26/17) (`two_rounds_that_run_out_where_the_pin_finds_no_room`). My reading of the pin's upper boundary: at 4.97447 the ledge's rib crosses the wall's end arc at 45.007 degrees, the arc's middle, and the pin's capping finds room from there on. Nothing in the body changes there.
+
+**Refusals near the two degenerate sizes** (row `PF983`). Just past 3, where the ledge round's foot reaches the wall's face (3.00004 to 3.001), and just past 4, where the arcs touch (4.001 to 4.005), the Boolean taking a region away does not finish. scx refuses those sizes Unsupported with the Boolean's cause (`RollWhy::Boolean`), in both orders and every placement (`where_the_boolean_does_not_finish_the_pair_is_refused`, at 3.0001 and 4.003). Solidcore refuses them too (`BlendFailed` near 3, `NoRoom` near 4), and scx refused them before this row (`PastFace`).
+
+**Cost.** User instructions of one blend call, release, one core. Solidcore's is its first call.
+
+| Wall, ledge | Before | After | Solidcore |
+|---|---|---|---|
+| 1, 5 | 0.75M (refused) | 38.5M | 447M |
+| 1, 6 | 0.76M (refused) | 38.5M | 449M |
+| 1, 3 | 51.7M (refused) | 86.7M | 263M |
+| 1, 2 (insert) | 2.783M | 2.783M (+110) | 129M |
+
+The fillet and blend-replay corpora cost the same before and after, within noise (2187.44G and 2187.42G; 648.98G and 648.88G).
+
+**Corpora.** No row moves.
+
+**Open, as parity.**
+
+- A ledge round of 7 with the wall's 1: solidcore builds 9405.831822927443, 11/25/16. scx refuses it, `Blocked` upright and `Corner` turned or mirrored (the old path). 7.01 and 7.5 are refused `Corner`, where solidcore answers 7.01 and refuses 7.5 (`NoRoom`).
+- `PF984`: cap a `RunsOut` end on its plane in general, as the pin does (the PF899b near miss at 7.2139 is one such case).
+
+Sampled: none. Solidcore bugs: none new.
