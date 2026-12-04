@@ -22015,3 +22015,36 @@ Tests added, in scx-sheetmetal `tests/corner_tail.rs`, from the pin's unit tests
 None removed. Cost: the plain edits now build the parent list too, one small vector per
 segment of the panel's outer loop (a handful of segments); nothing else on built routes.
 Sampled: none. Solidcore bugs: none.
+
+## local-make port slice 13 as built
+
+A flange on a hole's edge (PF78's #24071 half, with #11903): the pin's `flat/layout.rs`
+`walk_region` and `straight_start`, in `scx_sheetmetal::relief`.
+
+- `walk_region`: an end that follows the outlines walks the loop the end lies on, the panel's
+  outer loop or one of its holes. Before this slice scx walked the outer loop only, so a bend
+  on a hole's edge (a flange between slits) found no side: its band's end ran square across the
+  whole panel, and its zone's end stayed straight. `carried` and `side_reach` now take the
+  panel's `Outline`.
+- `side_reach` returns where the side bounds the band on each of its two lines. A side whose
+  first segment, a line, runs straight across the band (out through its far line, or ending on
+  it) bounds it where it crosses each line, so the trim follows a slanted slit. Any other side
+  bounds it square across at its reach, as before. `develop` builds the trim's corners from the
+  pair, as the pin's `at_end` does.
+- `straight_start`: lines the walk starts with that run on in line, within `EDGE_TOL`, are one
+  side, so a side split at vertices bounds the band as the whole side does.
+
+Mapping (`develop::layout::` prefix): `walk_region` -> `scx_sheetmetal::relief::walk_region`
+(whole); `straight_start` -> `scx_sheetmetal::relief::straight_start` (whole); `side_reach`
+-> `relief::side_reach` (whole; it was ported without the pair and the straight-across case).
+
+Test added, in scx-sheetmetal `tests/develop.rs`:
+`a_straight_side_split_at_a_vertex_bounds_the_band_as_one_side`, from the pin's test of that
+name. Its sheet is the pin's `slit_bracket`. The plate's flange stands on a hole's top edge,
+and the slit runs from the hole's corner up across the band, whole and split at a vertex. The
+band's end follows the slit from (−3, 4) to (1.5, −2), and both cut the same band. Without
+this slice the band ran from about x −247 to 344.
+
+None removed. Cost: on built routes, an end that follows the outlines now walks a panel's hole
+loops only when its point is on no earlier loop (the outer loop first, as before); the
+straight-start merge reads the walk's first lines. Sampled: none. Solidcore bugs: none.
