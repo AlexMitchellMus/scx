@@ -49,6 +49,7 @@ mod eval_over;
 mod extend;
 pub mod fit;
 mod knots;
+pub mod length;
 mod point;
 pub mod proportion;
 mod removal;
