@@ -24,8 +24,9 @@
 //!   ([`crate::closure`]), and each such use its strip.
 //! - Each face is integrated about its own reference ([`reference`]), so its subdivision and
 //!   rounding depend on the face alone; the caller shifts the result.
-//! - Not ported: the pin's banding of a long trim into twelve strips (`MIN_BANDS`). It only
-//!   changes how the work is split; the step control here bisects where it is needed.
+//! - A face crossing twelve or more of its surface's `v` breaks is taken in bands between them
+//!   ([`crate::bands`]): `base` is then the floor of the piece's own band, and each band's full
+//!   height under the trims is integrated once along `u`, not at every sample above it.
 
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -38,6 +39,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Definition, Surface, SurfaceJets};
 use std::sync::Arc;
 
+use crate::bands::Bands;
 use crate::breaks::{Dir, Extent, SHORT, base_v, crossings, curve_breaks, surface_breaks};
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
@@ -138,6 +140,19 @@ impl Piece<'_> {
             Path::Curve { sign, .. } if sign < 0.0 => self.point(self.lo),
             _ => self.point(self.hi),
         }
+    }
+
+    /// Tells `bands` that the piece passes from one band to another at `t`, as `t` rises.
+    fn pass(&self, bands: &mut Bands, (from, to): (usize, usize), t: f64) {
+        if from == to {
+            return;
+        }
+        let q = self.point(t);
+        let off = point_rounding(q, self.build());
+        // The loop runs a reversed use the other way, so it leaves a band where `t` enters it.
+        let reversed = matches!(self.path, Path::Curve { sign, .. } if sign < 0.0);
+        let (from, to) = if reversed { (to, from) } else { (from, to) };
+        bands.pass(from, to, q.x, off);
     }
 
     /// Its own breaks inside `(lo, hi)`.
@@ -521,7 +536,6 @@ struct Inner<'n> {
     reference: Vec3,
     /// What its points and derivatives are summed from.
     terms: Terms,
-    base: f64,
     /// The widest span taken by the 3-point rule.
     short: f64,
     accuracy: f64,
@@ -598,6 +612,17 @@ const DERIVATIVE_ROUNDINGS: u32 = 8;
 /// The roundings a pcurve's point and derivative are taken to carry, of their size: a line
 /// or a circle's centre and radius terms, or a cubic's de Boor steps.
 const PCURVE_ROUNDINGS: u32 = 8;
+
+/// A bound of the rounding of a pcurve's point `q`, summed from terms of the size `build`
+/// ([`conic_size`]).
+fn point_rounding(q: Point2, build: f64) -> f64 {
+    gamma(PCURVE_ROUNDINGS) * q.x.abs().max(q.y.abs()).max(build)
+}
+
+/// The share of the asked accuracy a band's cells are held to: they are few beside the trims'
+/// samples, so holding them closer costs little and keeps their estimates out of the sum.
+const CELL: f64 = 0.1;
+
 /// The roundings of a component's own evaluation from the point and normal: the powers,
 /// the products, the normal's length.
 pub(crate) const EVAL_ROUNDINGS: u32 = 10;
@@ -966,23 +991,23 @@ impl Inner<'_> {
             .rounding((p, n), (dp, dn), su, gamma(EVAL_ROUNDINGS), error, along);
     }
 
-    /// `G(u, v)` into `g` and its error into `ge`, and into `peak` the largest of the
-    /// integrand (`f`) and of its change along `u` through the point (`du`) at the nodes:
-    /// what an error in `v` or in `u` moves `G` by, per unit.
+    /// `G(u, v) = ∫_base^v F(u, s) ds` into `g` and its error into `ge`, and into `peak` the
+    /// largest of the integrand (`f`) and of its change along `u` through the point (`du`) at
+    /// the nodes: what an error in `v` or in `u` moves `G` by, per unit.
     fn at(
         &self,
         u: f64,
-        v: f64,
+        (base, v): (f64, f64),
         jets: &mut SurfaceJets<'_, 1>,
         g: &mut [f64],
         ge: &mut [f64],
         peak: &mut Peaks,
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail> {
-        let (lo, hi, sign) = if v >= self.base {
-            (self.base, v, 1.0)
+        let (lo, hi, sign) = if v >= base {
+            (base, v, 1.0)
         } else {
-            (v, self.base, -1.0)
+            (v, base, -1.0)
         };
         // NaN ends integrate nothing, as an empty interval.
         if lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
@@ -999,9 +1024,11 @@ impl Inner<'_> {
             }
             None => self.terms,
         };
-        let mut ends = Vec::with_capacity(self.v_breaks.len() + 2);
+        let mut ends = Vec::new();
         ends.push(lo);
-        ends.extend(self.v_breaks.iter().copied().filter(|&b| lo < b && b < hi));
+        let first = self.v_breaks.partition_point(|&b| b <= lo);
+        let above = self.v_breaks.iter().skip(first);
+        ends.extend(above.copied().take_while(|&b| b < hi));
         ends.push(hi);
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
@@ -1263,7 +1290,6 @@ fn attempt(
         counted: local.is_some() || in_place.is_some(),
         polygon: in_place.and_then(|n| Some((n, Polygon::of(n)?))),
         plane: PlaneAxes::of(evaluated),
-        base,
         short: SHORT * (v_hi - v_lo),
         accuracy: held,
         density,
@@ -1273,6 +1299,7 @@ fn attempt(
     // breaks: a NURBS surface's bases are computed once per parameter.
     let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
+    let mut bands = Bands::new(base, &inner.v_breaks);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
     for (p, (pts, len)) in pieces.iter().zip(&sampled) {
@@ -1286,8 +1313,13 @@ fn attempt(
         ends.dedup();
         let width = p.hi - p.lo;
         let build = p.build();
+        let mut band = 0;
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
+            let within = bands.of(p.point(0.5 * (a + b)).y);
+            p.pass(&mut bands, (band, within), a);
+            band = within;
+            let base = bands.floor(band);
             let share = len / total * (b - a) / width;
             let mut floor = [0.0; MAX_COMPONENTS];
             for (f, s) in floor.iter_mut().zip(&scale) {
@@ -1320,14 +1352,22 @@ fn attempt(
                     let mut g = [0.0; MAX_COMPONENTS];
                     let mut ge = [0.0; MAX_COMPONENTS];
                     let mut peak = Peaks::ZERO;
-                    inner.at(q.x, q.y, &mut jets, &mut g, &mut ge, &mut peak, meter)?;
+                    inner.at(
+                        q.x,
+                        (base, q.y),
+                        &mut jets,
+                        &mut g,
+                        &mut ge,
+                        &mut peak,
+                        meter,
+                    )?;
                     // The pcurve's rounding (72 §14.31): a point off by `dq` in `v` moves
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
                     // derivative off by its own rounding; the product's.
-                    let dq = gamma(PCURVE_ROUNDINGS) * q.x.abs().max(q.y.abs()).max(build);
+                    let dq = point_rounding(q, build);
                     let dd = gamma(PCURVE_ROUNDINGS) * d.x.abs().max(d.y.abs());
-                    let span = (q.y - inner.base).abs();
+                    let span = (q.y - base).abs();
                     let dx = d.x.abs();
                     let reads = g.iter().zip(&ge).zip(peak.f.iter().zip(&peak.du));
                     for ((v, e), ((gv, gerr), (pf, pu))) in
@@ -1358,6 +1398,7 @@ fn attempt(
             )
             .map_err(|f| fail(at, f))?;
         }
+        p.pass(&mut bands, (band, 0), p.hi);
         let shift = reference - Point3::new(0.0, 0.0, 0.0);
         if let Some(strip) = p.strip.filter(|_| set != Set::Area) {
             let sign = match p.path {
@@ -1421,6 +1462,81 @@ fn attempt(
                 size,
                 &mut error,
             );
+        }
+    }
+    for band in bands.full(&u_lines) {
+        let (lo, hi) = band.v;
+        let mut widest = Peaks::ZERO;
+        for cell in &band.cells {
+            let (a, b) = cell.u;
+            let mut floor = [0.0; MAX_COMPONENTS];
+            for (f, d) in floor.iter_mut().zip(&density) {
+                *f = d * (b - a) * (hi - lo);
+            }
+            let tol = Tol {
+                accuracy: held * CELL,
+                floor: floor.get(..n).unwrap_or_default(),
+                within_rounding: true,
+            };
+            // Two trims that meet on a floor leave a cell of a few roundings between them.
+            let rule = if b - a <= SHORT * (u_hi - u_lo) {
+                &K3
+            } else {
+                &K7
+            };
+            let count = f64::from(cell.count);
+            kronrod::integrate(
+                rule,
+                (a, b),
+                tol,
+                value.get_mut(..n).unwrap_or_default(),
+                error.get_mut(..n).unwrap_or_default(),
+                meter,
+                |u, out, meter| {
+                    inner.at(
+                        u,
+                        (lo, hi),
+                        &mut jets,
+                        out.value,
+                        out.error,
+                        &mut widest,
+                        meter,
+                    )?;
+                    for (v, e) in out.value.iter_mut().zip(out.error.iter_mut()) {
+                        *v *= count;
+                        *e = *e * count.abs() + gamma(1) * v.abs();
+                    }
+                    // (read as the trim's samples' is, above)
+                    if inner.counted || inner_error == InnerError::Noise {
+                        for (r, e) in out.rounding.iter_mut().zip(out.error.iter()) {
+                            *r += e;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|f| fail(at, f))?;
+        }
+        if band.cells.is_empty() {
+            // Its ends cancel: only their rounding is left, and no cell has read `G` there.
+            let mut g = [0.0; MAX_COMPONENTS];
+            let mut ge = [0.0; MAX_COMPONENTS];
+            inner
+                .at(
+                    band.end,
+                    (lo, hi),
+                    &mut jets,
+                    &mut g,
+                    &mut ge,
+                    &mut widest,
+                    meter,
+                )
+                .map_err(|f| fail(at, f))?;
+        }
+        // The ends' `u` rounds: each moves the band by `G` there times that, `G` at most the
+        // largest integrand read times the height.
+        for (e, f) in error.iter_mut().zip(&widest.f).take(n) {
+            *e += f * (hi - lo) * band.off;
         }
     }
     for Corner { from, to } in corners {
