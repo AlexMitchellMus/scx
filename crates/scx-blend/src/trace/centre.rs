@@ -1,0 +1,139 @@
+// Written for solidcorex. Apache-2.0.
+
+//! The ball's centre conic as a run's spine (row `PF901` group 11).
+//!
+//! Where a plane and a cylinder meet in an ellipse, the centre of a ball held at constant
+//! offsets off both runs along an ellipse too: the offset plane's section of the offset
+//! cylinder, the edge's own ellipse drawn in by the ratio of the two radii about where the
+//! axis meets the offset plane. A round nearly as tight as its ball has a centre ellipse so
+//! small that a plane square to the edge need not meet it at all: no ball's centre lies on that
+//! station, and the trace on the edge's own spine is refused. The planes square to the centre's
+//! ellipse each hold their centre, so the run is traced on it instead.
+//!
+//! Both ellipses are read at one parameter, the angle about the axis: the ball whose centre is
+//! at `t` touches the cylinder on the ruling through the edge's point at `t`. So a run's ends
+//! stay at its edge's, and where two cylinders run on into each other along a ruling, the two
+//! runs' balls at the join are the one ball that touches that ruling.
+//!
+//! The pin builds such rounds along this conic always
+//! (`fillet_exact::rational::plane_section`). Here it is the second trace of a chain whose
+//! first one failed, so a chain that traces on its edges keeps its net.
+
+use scx_brep::{Brep, EdgeId};
+use scx_curve::{Curve, Ellipse};
+use scx_num::budget::Budget;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_surface::Surface;
+use scx_surface::blend::{Size, Support};
+
+use super::{ABOVE, Run, TraceEnd};
+use crate::TraceError;
+use crate::chain::{Chain, curve_of};
+
+/// Whether `e` is an ellipse between a plane and a cylinder.
+pub(super) fn may_hold(body: &Brep, e: EdgeId) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let (mut planes, mut cylinders) = (0, 0);
+    for s in edge.fins().filter_map(|f| body.face(f.face)) {
+        match s.surface() {
+            Surface::Plane(_) => planes += 1,
+            Surface::Cylinder(_) => cylinders += 1,
+            _ => {}
+        }
+    }
+    (planes, cylinders) == (1, 1)
+        && matches!(curve_of(body, e), Ok((c, _)) if matches!(c, Curve::Ellipse(_)))
+}
+
+/// The centre's ellipse (the module docs) of the ball of `size` at `offsets` off `supports`,
+/// which meet in `edge`. `None` where the supports are not a plane and a cylinder meeting in an
+/// ellipse, the offsets do not hold along the edge, or the offset cylinder has no radius left.
+pub(super) fn conic(
+    edge: &Curve,
+    supports: &[Support; 2],
+    size: Size,
+    offsets: [f64; 2],
+) -> Option<Curve> {
+    let (Curve::Ellipse(edge), Size::Constant(_) | Size::Offsets(_)) = (edge, size) else {
+        return None;
+    };
+    let [s0, s1] = supports;
+    let [o0, o1] = [(s0, offsets[0]), (s1, offsets[1])].map(|(s, o)| o * s.side().sign());
+    let (plane, off, cylinder, out) = match (s0.surface(), s1.surface()) {
+        (p @ Surface::Plane(_), Surface::Cylinder(c)) => (p, o0, c, o1),
+        (Surface::Cylinder(c), p @ Surface::Plane(_)) => (p, o1, c, o0),
+        _ => return None,
+    };
+    let n = plane.normal(Point2::ORIGIN, ABOVE)?.as_vec();
+    let q = plane.point(Point2::ORIGIN) + n * off;
+    let (at, axis) = (cylinder.frame().origin(), cylinder.frame().z().as_vec());
+    let facing = cylinder.normal(Point2::ORIGIN).as_vec();
+    let outward = facing.dot(cylinder.point(Point2::ORIGIN) - at).signum();
+    let drawn = 1.0 + out * outward / cylinder.radius().mm();
+    let centre = at + axis * ((q - at).dot(n) / axis.dot(n));
+    if !(drawn > 0.0 && centre.is_finite()) {
+        return None;
+    }
+    let f = edge.frame();
+    let frame = Frame::new(centre, f.z().as_vec(), f.x().as_vec())?;
+    let semi = [edge.semi_x(), edge.semi_y()].map(|s| Length::from_mm(s.mm() * drawn));
+    Ellipse::new(frame, semi[0], semi[1], edge.sense())
+        .ok()
+        .map(Curve::Ellipse)
+}
+
+/// Whether the runs of `chain` meet at each join both of whose runs reach it in one ball, its
+/// centres within `tol` and the stations' bounds: runs on their own spines need not.
+pub(super) fn joined(
+    body: &Brep,
+    chain: &Chain,
+    runs: &[Run],
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    // the run's ball at its end `i`, where both its rails reach the join there
+    let ball = |run: &Run, i: usize, budget: &mut Budget| -> Result<_, TraceError> {
+        let [a, b] = run.ends().map(|e| e.get(i).copied());
+        if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
+            return Ok(None);
+        }
+        let (_, ts) = curve_of(body, run.edge())?;
+        let t = if i == 0 { ts[0] } else { ts[1] };
+        let blend = run.blend();
+        budget.charge(1)?;
+        blend
+            .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
+            .map(|s| Some((s.centre(), s.bound())))
+            .map_err(|cause| TraceError::Station {
+                edge: run.edge(),
+                cause,
+            })
+    };
+    let ahead = |k: usize| {
+        chain
+            .links()
+            .get(k)
+            .map_or(1, |l| usize::from(l.is_forward()))
+    };
+    let pairs = runs.len() - usize::from(!chain.is_closed());
+    for k in 0..pairs {
+        let next = (k + 1) % runs.len();
+        let (Some(a), Some(b)) = (runs.get(k), runs.get(next)) else {
+            continue;
+        };
+        let (Some((p, ep)), Some((q, eq))) = (
+            ball(a, ahead(k), budget)?,
+            ball(b, 1 - ahead(next), budget)?,
+        ) else {
+            continue;
+        };
+        if !((p - q).length() <= tol + ep + eq) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
