@@ -710,8 +710,8 @@ fn line_on_line(
     };
     of.face
         .loops()
-        .flat_map(|l| l.uses())
-        .map(|u| u.edge())
+        .flat_map(scx_brep::Loop::uses)
+        .map(Use::edge)
         .find(|e| {
             matches!(
                 e.shape(),

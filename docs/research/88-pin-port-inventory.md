@@ -17471,10 +17471,33 @@ The pin has no op to compare: it refuses all the 12342 sizes inside the blend. T
 
 **Open.**
 
-- `PF990`: the as-wide basin chamfer exactly 1e-5 past the rim. The front edge lies 1.0000000000065e-5 off the crease, a hair past coincidence, so it is not judged along it, yet the merge puts both edges' ends on the same two points. Face 5 then has two coincident straight edges between one pair of vertices, a 2-gon `next` cannot trace (`Defect(Trace)`, as on main). The pin builds 12/28/18 there. Pinned by both tests above.
+- `PF990`: the as-wide basin chamfer exactly 1e-5 past the rim. The front edge lies 1.0000000000065e-5 off the crease, a hair past coincidence, so it is not judged along it, yet the merge puts both edges' ends on the same two points. Face 5 then has two coincident straight edges between one pair of vertices, a 2-gon `next` cannot trace (`Defect(Trace)`, as on main). The pin builds 12/28/18 there. Pinned by both tests above. (Since built: see "PF990 as built".)
 - `PF991`: the mirrored 3.0001 and 3.001 pairs (above).
 
 Sampled: none. Solidcore bugs: none new.
+## PF990 as built (2026-12-04): a straight piece held on a straight edge at both ends runs along it
+
+**Cause.** PF838b's as-wide basin chamfer exactly one zone (1e-5) past the rim. The slab's front edge and the chamfer's crease are both straight. The merge puts both ends of each on the same two points (gaps up to 4.3e-6). Their middles stand 1.0000000000065e-5 apart, 6.5e-17 past coincidence, so `judge`'s samples were not within coincidence of the crease, and the piece was kept as a cut. b's face 5 then had a boundary edge and a cut between one pair of vertices, two coincident straight edges. `next` ties between them, and the 2-gon cannot be traced (`Defect(Trace)`). The pin builds 12/28/18 there.
+
+**Change.** `faceface.rs` `judge` first asks `line_on_line`: a Line piece judged against one face, with both ends at merged points held on one Line boundary edge `e` of that face (`held_on`), runs along `e`, with no sampling. This is exact, not a wider test. The distance from a point moving along one segment to the line of another is the absolute value of an affine function of its parameter, so it is convex and greatest at an end; so is the distance between the two segments' points at the same fraction. At both ends the merge has already made them one point, so the two are one segment at the merge's own resolution. Line against Line only: a curve may bow away between its ends, and its samples decide. One face only: against a pair of faces the piece must also lie inside the other, which the samples decide. No new constant. scx's own route; the pin keeps the old front edge within its 2e-5 tolerance.
+
+**Result.** The basin at exactly one zone builds 12/28/18, as the pin does, at the exact chamfer's volume within 1e-9 (144511.670522), every placement and scaled by 0.31 (`basin_walls.rs`, `a_rail_resting_on_another_edge_ends_there`). The Boolean alone: `pf983.rs`, `a_basin_end_face_pinched_on_the_crease_is_split_there`.
+
+**Tests.** No pin PR (the pin builds it in the blend; no Boolean test of its own). The 1-zone row of `a_rail_resting_on_another_edge_ends_there` asserted the `Crease` `Defect(Trace)` refusal; it now asserts 12/28/18 and the volume, as the 1.5- and 2-zone rows do. The `basin1e-5` pair in `pf983.rs` asserted `Defect(Trace)`; it now asserts the build. Both changes are on purpose.
+
+**Cost.** The Boolean alone, user instructions, one core, best of 3, op only:
+
+| Case | Main | pf990 |
+|---|---|---|
+| basin 1 zone | 6.87M (Defect) | 8.89M (built) |
+| basin 1.5 zones | 9.48M | 9.31M |
+| ledge 3.0001 upright | 15.30M | 15.01M |
+| ledge 4.003 upright | 22.97M | 22.46M |
+
+The built cases are a little cheaper: a straight piece held on a straight edge skips its samples. The 1-zone build costs less than the 1.5-zone one. `case-cost.sh` main 69d45848 against 88b92aec, 980 cases: 6803.7 against 6803.6 Ginstr, no case over threshold.
+
+**Sampled.** None. **Solidcore bugs.** None new.
+
 ## PF943 as built (2026-12-04): an oblique cut stops at the span's end
 
 **Cause.** `near-steinmetz-e1b24bcd75f17656` (brep-conformance) takes two equal cylinders of radius 3.663962852026617, one along x and one along y, with the second's axis raised 1.243810145078653e-5. Their section is one closed curve, which is traced as two. Each cylinder's seam crosses it: a's at (r, r, 0) and b's at (r, r, eps), a little over one zone apart. In `faceface::sections`, the merged point at a's crossing found no foot on the curve that ends at b's crossing, so it went to `oblique_cut`. There, the curve's nearest point over the span is the span's end, at b's crossing. The oblique bound (distance within `d / s`, where `s` is the sine of half the angle between the walls) is about a foot, and it accepted that end. That curve was cut at its end for both crossings. The section on b's wall then missed b's seam vertex, the wall stayed one face round the cut, and `classify` seeded its two sides in and out (`BooleanDefect::Seeds`). All seven results were refused.

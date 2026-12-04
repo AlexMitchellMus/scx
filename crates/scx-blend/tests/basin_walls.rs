@@ -18,9 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{
-    BlendAsk, Blended, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend,
-};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
