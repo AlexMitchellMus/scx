@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -25,48 +25,66 @@ pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
         return None;
     };
     let fr = pl.frame();
-    let (o, x, y, z) = (
-        fr.origin(),
-        fr.x().as_vec(),
-        fr.y().as_vec(),
-        fr.z().as_vec(),
-    );
-    let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
     let mut loops: Vec<Vec<Segment>> = Vec::new();
     for lp in face.loops() {
         let mut segs = Vec::new();
         for u in lp.uses() {
-            let edge = u.edge();
-            let (s, e) = (u.start().point(), u.end().point());
-            let seg = match edge.shape() {
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                } => Segment::line(at(s), at(e)),
-                EdgeShape::Curve {
-                    curve: Curve::Circle(c),
-                    ..
-                } => {
-                    let turn = c.frame().z().as_vec().dot(z) * c.sense().sign() * u.sense().sign();
-                    let sense = if turn > 0.0 {
-                        Sense::Forward
-                    } else {
-                        Sense::Reversed
-                    };
-                    let centre = at(c.frame().origin());
-                    if u.start().id() == u.end().id() {
-                        Segment::circle(centre, c.radius().mm(), sense)
-                    } else {
-                        Segment::arc(centre, at(s), at(e), sense)
-                    }
-                }
-                _ => return None,
+            let ends = (u.start(), u.end());
+            let closed = ends.0.id() == ends.1.id();
+            let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+                return None;
             };
+            let seg = use_segment(
+                curve,
+                u.sense(),
+                [ends.0.point(), ends.1.point()],
+                closed,
+                fr,
+            )?;
             segs.push(seg);
         }
         loops.push(segs);
     }
     Some(loops)
+}
+
+/// One use of an edge lying in a plane as a plane segment, in the coordinates
+/// `((p - o).x, (p - o).y)` of the plane's frame `fr` (origin `o`, axes `x`, `y`): the line,
+/// or the circle's arc from `ends[0]` to `ends[1]` (the whole circle where the use is
+/// `closed`), turning about the frame's `z` by the use's `sense`. `None` for another curve.
+pub(crate) fn use_segment(
+    curve: &Curve,
+    sense: Sense,
+    [s, e]: [Point3; 2],
+    closed: bool,
+    fr: &Frame,
+) -> Option<Segment> {
+    let at = |p: Point3| plane_point(fr, p);
+    match curve {
+        Curve::Line(_) => Some(Segment::line(at(s), at(e))),
+        Curve::Circle(c) => {
+            let turn =
+                c.frame().z().as_vec().dot(fr.z().as_vec()) * c.sense().sign() * sense.sign();
+            let sense = if turn > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let centre = at(c.frame().origin());
+            Some(if closed {
+                Segment::circle(centre, c.radius().mm(), sense)
+            } else {
+                Segment::arc(centre, at(s), at(e), sense)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `p` in the coordinates `((p - o).x, (p - o).y)` of the plane frame `fr`.
+pub(crate) fn plane_point(fr: &Frame, p: Point3) -> Point2 {
+    let d = p - fr.origin();
+    Point2::new(d.dot(fr.x().as_vec()), d.dot(fr.y().as_vec()))
 }
 
 /// A plane face's loops where they pass a vertex more than once, as where two walls standing

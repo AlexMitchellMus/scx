@@ -22,6 +22,7 @@ mod face_uv;
 mod flush_contact;
 mod interiors;
 mod joint;
+mod measure;
 mod normal_angle;
 mod nurbs_cast;
 mod nurbs_pick;
