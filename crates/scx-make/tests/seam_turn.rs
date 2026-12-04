@@ -333,8 +333,11 @@ fn notched_frustum(at: &[f64]) -> (Brep, Vec<scx_brep::FaceId>) {
 /// #24728: a seam that ends on the dip where a notch's wall and a frustum's side meet moves
 /// off it, onto the arc of the rim at its new place: the notch wall's seam (the notch at 0
 /// and at 30 degrees) and the frustum's own (the notch at 0). The seam's faces stay valid
-/// with the same measures and their seams clear; the turn back keeps the turned seam.
-/// [`Region::Loops`] still refuses such a face.
+/// with the same measures and their seams clear. The turn back carries the end back to the
+/// vertex it left and joins the rim's arc where it landed, as the pin's `seams_back` turns
+/// the seam back to its input ruling (row PF994): the body has the input's faces, edges and
+/// vertices again, valid with the same measures. [`Region::Loops`] still refuses such a
+/// face.
 #[test]
 fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
     for (at, lifts) in [(0.0, 2), (30.0, 1)] {
@@ -349,9 +352,10 @@ fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
             let mut d = b.edit();
             let t =
                 turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
-            if !(t.slid() && t.carried_whole()) {
+            if !t.lifted() {
                 continue;
             }
+            assert!(t.slid() && !t.carried_whole(), "{what}");
             lifted += 1;
             assert!(
                 matches!(
@@ -375,13 +379,22 @@ fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
                 "{what}"
             );
             let mut d = turned.edit();
+            assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap(), vec![face], "{what}");
+            let back = d
+                .finish_checking_all(&doc())
+                .unwrap_or_else(|u| panic!("{what}: {}", u.cause))
+                .0;
+            valid(&back).unwrap_or_else(|e| panic!("{what}: {e}"));
+            agree(&before, &measure(&back).unwrap(), 0.0, false)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let counts = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
+            assert_eq!(counts(&back), counts(&b), "{what}");
             assert!(
-                turn_back(&mut d, &[t], &doc()).unwrap().is_empty(),
-                "{what}"
-            );
-            assert!(
-                d.finish_checking_all(&doc()).unwrap().1.is_empty(),
-                "{what}"
+                matches!(
+                    seam_room(&back, face, &Region::Loops),
+                    Err(SeamError::SeamShape { .. })
+                ),
+                "{what}: the seam is back on the dip"
             );
         }
         assert_eq!(lifted, lifts, "notch at {at}");
