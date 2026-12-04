@@ -208,8 +208,8 @@ pub(crate) fn asked(asks: &[BlendAsk], opts: &BlendOptions) -> Option<(Kind, Vec
 
 /// The wedge of `e` (the pin's `straight_wedge`), or `None` where the construction does not
 /// apply: an edge that is not a straight line between two vertices, a face of it that is not
-/// a plane holding the edge's line, faces that meet (almost) tangentially, or another
-/// concave edge at either end.
+/// a plane holding the edge's line, or faces that meet (almost) tangentially. Another concave
+/// edge at an end, which the pin's wedge also refuses, is [`ends_convex`]'s to read.
 fn wedge(
     body: &Brep,
     e: EdgeId,
@@ -278,16 +278,6 @@ fn wedge(
     let (Some(i0), Some(i1)) = (into_of(n0, n1), into_of(n1, n0)) else {
         return Ok(None);
     };
-    for v in [s, t] {
-        let Some(vertex) = body.vertex(v) else {
-            return Ok(None);
-        };
-        for other in vertex.edges() {
-            if other.id() != e && concave_edge(body, other.id(), size, budget, cx)? != Some(false) {
-                return Ok(None);
-            }
-        }
-    }
     Ok(Some(Wedge {
         edge: e,
         start,
@@ -337,15 +327,6 @@ pub(crate) fn plan(
     if each.is_empty() {
         return Ok(None);
     }
-    let Some(bounds) = body.bounding_box() else {
-        return Ok(None);
-    };
-    let size = bounds.size().length();
-    if !(size > 0.0 && size.is_finite()) {
-        return Ok(None);
-    }
-    // the pin's tolerance the plan's points are found within: a billionth of the part's size
-    let tolerance = (size * 1e-9).max(1e-9);
     let mut wedges = Vec::with_capacity(each.len());
     for &(e, d) in each {
         match wedge(body, e, d, budget, cx)? {
@@ -355,13 +336,27 @@ pub(crate) fn plan(
     }
     let mut plans = Vec::with_capacity(each.len());
     for (w, &(_, d)) in wedges.iter().zip(each) {
-        let Some(p) = one(w, kind, d, size) else {
+        let Some(p) = one(w, kind, d) else {
             return Ok(None);
         };
         if !fits(body, w, p.reach, budget, cx)? {
             return Ok(None);
         }
         plans.push(p);
+    }
+    // the part's size, read only now: its box is the dearest read before the wedges fit
+    let Some(bounds) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let size = bounds.size().length();
+    if !(size > 0.0 && size.is_finite()) {
+        return Ok(None);
+    }
+    // the pin's tolerance the plan's points are found within: a billionth of the part's size
+    let tolerance = (size * 1e-9).max(1e-9);
+    // each prism runs on past its edge's ends by the part's size more
+    for p in &mut plans {
+        p.span = [p.span[0] - size, p.span[1] + size];
     }
     for (i, ((a, pa), &(_, da))) in wedges.iter().zip(&plans).zip(each).enumerate() {
         for ((c, pc), &(_, dc)) in wedges.iter().zip(&plans).zip(each).skip(i + 1) {
@@ -373,7 +368,37 @@ pub(crate) fn plan(
             }
         }
     }
+    // the bends of the edges at each end, the dearest reads, last
+    for (w, &(_, d)) in wedges.iter().zip(each) {
+        if !ends_convex(body, w, d, budget, cx)? {
+            return Ok(None);
+        }
+    }
     Ok(Some(plans))
+}
+
+/// Whether every other edge at `w`'s ends is convex or smooth (the pin's `straight_wedge`
+/// refuses another concave edge there), its bend read at the size `size`.
+fn ends_convex(
+    body: &Brep,
+    w: &Wedge,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    for v in w.vertices {
+        let Some(vertex) = body.vertex(v) else {
+            return Ok(false);
+        };
+        for other in vertex.edges() {
+            if other.id() != w.edge
+                && concave_edge(body, other.id(), size, budget, cx)? != Some(false)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether two wedges blended `d` carry one prism (the pin's `one_prism`): their edges lie on
@@ -388,9 +413,10 @@ fn one_prism([a, c]: [&Wedge; 2], d: [f64; 2], apart: f64, tolerance: f64) -> bo
         && ((same(m[0], n[0]) && same(m[1], n[1])) || (same(m[0], n[1]) && same(m[1], n[0])))
 }
 
-/// [`plan`] for one wedge `w` (the pin's `run_out::one`), `d` the distance or radius, `size`
-/// the part's.
-fn one(w: &Wedge, kind: Kind, d: f64, size: f64) -> Option<RunOut> {
+/// [`plan`] for one wedge `w` (the pin's `run_out::one`), `d` the distance or radius: its
+/// span past the edge's ends by the edge's length and the reach, which [`plan`] runs on by
+/// the part's size.
+fn one(w: &Wedge, kind: Kind, d: f64) -> Option<RunOut> {
     if !(d > 0.0 && d.is_finite()) {
         return None;
     }
@@ -459,7 +485,7 @@ fn one(w: &Wedge, kind: Kind, d: f64, size: f64) -> Option<RunOut> {
         return None;
     }
     let length = (w.end - w.start).length();
-    let past = size + length + reach;
+    let past = length + reach;
     let mid = w.start + (w.end - w.start) * 0.5;
     Some(RunOut {
         edge: w.edge,
@@ -528,7 +554,9 @@ fn fits(
     let length = (w.end - w.start).length();
     let inset = reach.min(length * 0.5);
     for (&face, &into) in w.faces.iter().zip(&w.into) {
-        for i in 0..=SAMPLES {
+        // from the ends inwards, where a narrowing face leaves the band first
+        for k in 0..=SAMPLES {
+            let i = if k % 2 == 0 { k / 2 } else { SAMPLES - k / 2 };
             let at = inset + (length - 2.0 * inset) * (f64::from(i) / f64::from(SAMPLES));
             let p = w.start + w.along * at + into * reach;
             match face_contains(body, face, p, budget, cx.stop) {
