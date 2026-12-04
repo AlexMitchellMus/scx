@@ -19,6 +19,7 @@ mod outcome;
 mod project_trim;
 mod remove;
 mod replace;
+mod round_on_curved;
 mod round_walls;
 mod seam_step;
 mod src_c_local;

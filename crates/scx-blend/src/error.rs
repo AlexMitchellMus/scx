@@ -95,6 +95,21 @@ pub enum TraceError {
         /// The largest offset the face takes there (`1 / k`), millimetres.
         fits: f64,
     },
+    /// A ball as wide as face `face` (a cylinder or torus of the ball's radius, the ball inside
+    /// it) stands still along the edge, and at an end of the edge that no other asked edge
+    /// runs on from its zone is open: the plane square to the edge there misses the ball's
+    /// centre, or the edge ends on a side face that holds the ball's one touch on the other
+    /// face, so no round ends there (the pin's `ball_zone_open_at_an_end`, row `PF952`).
+    /// Refused before the march; `fits` is the face's radius less the fit margin, below which
+    /// the ball rolls.
+    OffsetCollapses {
+        /// The edge.
+        edge: EdgeId,
+        /// The face as wide as the ball.
+        face: FaceId,
+        /// The largest radius that fits, millimetres.
+        fits: f64,
+    },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
     /// toward a point it never reaches), so the trace stops with this instead of spinning.
@@ -287,6 +302,7 @@ impl TraceError {
             | Self::Smooth { .. }
             | Self::StartsOutside { .. }
             | Self::TooTight { .. }
+            | Self::OffsetCollapses { .. }
             | Self::Size { .. }
             | Self::ContinuesTangentially { .. } => ErrorKind::Refused,
             Self::Blend { cause } => cause.kind(),
@@ -330,6 +346,7 @@ impl TraceError {
             Self::NoFoot { .. } => "trace_no_foot",
             Self::StartsOutside { .. } => "trace_starts_outside",
             Self::TooTight { .. } => "trace_too_tight",
+            Self::OffsetCollapses { .. } => "trace_offset_collapses",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
             Self::AtSeam { .. } => "trace_at_seam",
@@ -384,6 +401,11 @@ impl fmt::Display for TraceError {
                 f,
                 "the face curves tighter than the offset {offset} off it at the edge: \
                  an offset below {fits} fits"
+            ),
+            Self::OffsetCollapses { fits, .. } => write!(
+                f,
+                "the ball is as wide as a face it rolls on: its centre does not move along \
+                 the edge, and at an end of the edge no round ends: a radius below {fits} fits"
             ),
             Self::Stalled { t, step, .. } => write!(
                 f,
