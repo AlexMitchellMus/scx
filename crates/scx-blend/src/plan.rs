@@ -237,7 +237,7 @@ pub enum Overflow {
     /// The leaves of the chain's run `run` could not be certified: a rail meets its face's
     /// boundary without a clean crossing ([`TraceError::NoCrossing`] or
     /// [`TraceError::Grazing`]), as where a rail runs across a smooth edge onto a tangent
-    /// face. The run's leaves are left empty; settling it is the overflow rows' work.
+    /// face. The run's other ends keep their leaves; settling it is the overflow rows' work.
     Unsettled {
         /// The chain's index in [`Plan::chains`].
         chain: usize,
@@ -889,23 +889,16 @@ fn plan_body(
                 for (k, run) in t.runs().iter().enumerate() {
                     let ev = ends(body, run.edge())?;
                     let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)));
-                    let mut ls =
-                        match crate::leave::leaves_in(body, run, neighbours, bridged, budget, stop)
-                        {
-                            Ok(ls) => ls,
-                            Err(
-                                cause
-                                @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. }),
-                            ) => {
-                                overflows.push(Overflow::Unsettled {
-                                    chain: index,
-                                    run: k,
-                                    cause,
-                                });
-                                Vec::new()
-                            }
-                            Err(cause) => return Err(PlanError::trace(ask, cause)),
-                        };
+                    let (mut ls, unsettled) =
+                        crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)
+                            .map_err(|cause| PlanError::trace(ask, cause))?;
+                    if let Some(cause) = unsettled {
+                        overflows.push(Overflow::Unsettled {
+                            chain: index,
+                            run: k,
+                            cause,
+                        });
+                    }
                     // row BL23: a rail that leaves only past its end face's plane, the end
                     // face cutting it first, runs out there (row BL35's end) on the retry
                     ls.retain(|l| {

@@ -72,6 +72,7 @@ use crate::pin_cache::{self, Dec, Pins};
 
 mod deviation;
 mod forward;
+mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNT: &str = include_str!("fillets_count.txt");
@@ -109,12 +110,26 @@ const KNOWN: [(&str, &str); 1] = [(
 /// the column between the ramp and the ball's canal over each point of the canal, its centre on
 /// the two offsets (9 from the notch's axis, 4 under the ramp), cut at the wall. 12 by 16, 20
 /// by 30 and 30 by 50 Gauss points agree to 1e-9.
-const TRUTHS: [(&str, usize, f64, f64); 1] = [(
-    "4143-fillet-notch-rim-on-bspline-ramp",
-    3,
-    27517.057014499,
-    ACCURACY,
-)];
+///
+/// The winged plate: the body with the convex rounds alone by its level slices' areas,
+/// 121943.728741256, and what the concave ball leaves of the groove it rolls in, 37.094246809,
+/// over its centre's path: on the circle over the top, then on the curve both 2 off the cone and
+/// 4 from the line's round's axis, the rays from the centre cut at the cone, the round and the
+/// top. The rule on one, two and four pieces agrees to 6e-6.
+const TRUTHS: [(&str, usize, f64, f64); 2] = [
+    (
+        "4143-fillet-notch-rim-on-bspline-ramp",
+        3,
+        27517.057014499,
+        ACCURACY,
+    ),
+    (
+        "22151-fillet-wing-cusps-tangent-chain-r2",
+        5,
+        121980.822988,
+        ACCURACY,
+    ),
+];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",

@@ -7,18 +7,18 @@
 //! that does not bound how far the surface is from the true one. So every built body with
 //! such a face is checked forward here, against the exact rolling-ball envelope.
 //!
-//! **The truth.** For two cylinder supports of radii `a1`, `a2` and a ball of radius `r`,
-//! the ball's centre runs on the intersection of the offset cylinders `a1 ± r`, `a2 ± r` (the
-//! spine), solved in closed form: one angle on the first offset cylinder, then a quadratic
-//! along its axis. A point `p` of the round is off the envelope by `|dist(p, spine) - r|`.
-//! Each closing face takes the offset signs its middle agrees with. A rail point (the grid's
-//! `v` ends) must also lie on one of the cylinders.
+//! **The truth.** For two supports, each a cylinder or a cone, and a ball of radius `r`, the
+//! ball's centre runs on the intersection of the supports offset by `± r` (the spine), solved
+//! in closed form: one angle on the first offset surface, then a quadratic along its ruling.
+//! A point `p` of the round is off the envelope by `|dist(p, spine) - r|`. Each closing face
+//! takes the pair of the faces around it, and the offset signs, its middle agrees with. A rail
+//! point (the grid's `v` ends) must also lie on one of the two supports.
 //!
 //! **The grid.** `U` rows graded cubically toward both `u` ends, where the tangent end is,
-//! by `V` columns. A body with a closing face on supports other than two cylinders has no
-//! truth here, and fails.
+//! by `V` columns. A closing face with no two such supports has no truth here,
+//! and fails.
 
-use scx_brep::Brep;
+use scx_brep::{Brep, FaceId};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector2d::Point2;
@@ -32,8 +32,35 @@ const V: usize = 8;
 /// Spine samples on each root before the refinement.
 const SPINE: usize = 720;
 
-/// A cylinder: a point of its axis, the unit axis, the radius.
-type Cyl = (Point3, Vec3, f64);
+/// A cylinder or a cone.
+#[derive(Clone, Copy)]
+struct Ruled {
+    /// A point of the axis.
+    o: Point3,
+    /// The unit axis.
+    z: Vec3,
+    /// The radius at `o`.
+    r: f64,
+    /// The radius gained for each unit along the axis: 0 for a cylinder.
+    k: f64,
+}
+
+impl Ruled {
+    /// The surface `d` outside this one.
+    fn offset(self, d: f64) -> Self {
+        Self {
+            r: self.r + d * (1.0 + self.k * self.k).sqrt(),
+            ..self
+        }
+    }
+
+    /// How far `p` is from it.
+    fn off(&self, p: Point3) -> f64 {
+        let d = p - self.o;
+        let h = d.dot(self.z);
+        ((d - self.z * h).length() - self.r - self.k * h).abs() / (1.0 + self.k * self.k).sqrt()
+    }
+}
 
 /// Checks every closing face of `body`, a round of radius `r`, within `zone` of the exact
 /// envelope.
@@ -55,11 +82,8 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
         return Ok(());
     }
     let r = r.ok_or("forward: a closing round of more than one size has no truth here")?;
-    let cyls = cylinders(body);
-    let [c1, c2] = cyls.as_slice() else {
-        return Err("forward: a closing round off two cylinders has no truth here".into());
-    };
     for f in closing {
+        let around = around(body, f.id());
         let dom = f.surface().domain();
         let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
             return Err(format!("forward: face {:?} is unbounded", f.id()));
@@ -84,28 +108,35 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
             f.surface().point(uv)
         };
         // the offsets the face's middle agrees with
-        let mut spine = None;
+        let mut best: Option<(Spine, [Ruled; 2])> = None;
         let mut fit = f64::INFINITY;
-        for s1 in [-1.0, 1.0] {
-            for s2 in [-1.0, 1.0] {
-                let Some(s) = Spine::new(c1, c2, c1.2 + s1 * r, c2.2 + s2 * r) else {
-                    continue;
-                };
-                let e = (0..=V).map(|j| s.off(at(U / 2, j), r)).fold(0.0, f64::max);
-                if e < fit {
-                    fit = e;
-                    spine = Some(s);
+        for (i, c1) in around.iter().enumerate() {
+            for c2 in around.iter().skip(i + 1) {
+                for (s1, s2) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    let Some(s) = Spine::new(c1.offset(s1 * r), c2.offset(s2 * r)) else {
+                        continue;
+                    };
+                    let e = (0..=V).map(|j| s.off(at(U / 2, j), r)).fold(0.0, f64::max);
+                    if e < fit {
+                        fit = e;
+                        best = Some((s, [*c1, *c2]));
+                    }
                 }
             }
         }
-        let spine = spine.ok_or_else(|| format!("forward: face {:?} has no spine", f.id()))?;
+        let (spine, [c1, c2]) = best.ok_or_else(|| {
+            format!(
+                "forward: face {:?} has no two cylinders or cones around it, so no truth here",
+                f.id()
+            )
+        })?;
         let (mut off, mut rail) = (0.0f64, 0.0f64);
         for i in 0..=U {
             for j in 0..=V {
                 let p = at(i, j);
                 off = off.max(spine.off(p, r));
                 if j == 0 || j == V {
-                    rail = rail.max(on_cylinder(p, c1).min(on_cylinder(p, c2)));
+                    rail = rail.max(c1.off(p).min(c2.off(p)));
                 }
             }
         }
@@ -120,62 +151,81 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
     Ok(())
 }
 
-/// The body's cylinders, one for each axis line.
-fn cylinders(body: &Brep) -> Vec<Cyl> {
-    let mut out: Vec<Cyl> = Vec::new();
-    for f in body.faces() {
-        let Surface::Cylinder(c) = f.surface() else {
-            continue;
+/// The cylinders and cones of the faces across `face`'s edges and at its vertices, one for
+/// each surface.
+fn around(body: &Brep, face: FaceId) -> Vec<Ruled> {
+    let mut out: Vec<Ruled> = Vec::new();
+    let Some(f) = body.face(face) else {
+        return out;
+    };
+    let at_ends = f
+        .loops()
+        .flat_map(|l| l.uses())
+        .flat_map(|u| u.edge().ends())
+        .filter_map(|v| body.vertex(v))
+        .flat_map(|v| {
+            v.edges()
+                .flat_map(|e| e.fins().map(|x| x.face))
+                .collect::<Vec<_>>()
+        });
+    for id in at_ends {
+        let ruled = match body.face(id).map(scx_brep::Face::surface) {
+            Some(Surface::Cylinder(c)) => Ruled {
+                o: c.frame().origin(),
+                z: Vec3::from(c.frame().z()),
+                r: c.radius().mm(),
+                k: 0.0,
+            },
+            Some(Surface::Cone(c)) => Ruled {
+                o: c.frame().origin(),
+                z: Vec3::from(c.frame().z()),
+                r: c.radius().mm(),
+                k: c.slope(),
+            },
+            _ => continue,
         };
-        let c = (
-            c.frame().origin(),
-            Vec3::from(c.frame().z()),
-            c.radius().mm(),
-        );
-        let same = out
-            .iter()
-            .any(|d| d.1.cross(c.1).length() < 1e-9 && (c.0 - d.0).cross(d.1).length() < 1e-9);
+        let same = out.iter().any(|d| {
+            d.z.cross(ruled.z).length() < 1e-9
+                && (ruled.o - d.o).cross(d.z).length() < 1e-9
+                && d.off(ruled.o + ruled.z * 1.0 + perp(ruled.z) * (ruled.r + ruled.k)) < 1e-9
+                && d.off(ruled.o + perp(ruled.z) * ruled.r) < 1e-9
+        });
         if !same {
-            out.push(c);
+            out.push(ruled);
         }
     }
     out
 }
 
-/// How far `p` is from cylinder `c`.
-fn on_cylinder(p: Point3, c: &Cyl) -> f64 {
-    let d = p - c.0;
-    ((d - c.1 * d.dot(c.1)).length() - c.2).abs()
+/// A unit vector square to the unit `z`.
+fn perp(z: Vec3) -> Vec3 {
+    let t = if z.cross(Vec3::new(1.0, 0.0, 0.0)).length() > 0.1 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let x = t - z * t.dot(z);
+    x * (1.0 / x.length())
 }
 
-/// The intersection of two offset cylinders: the rolling ball's centre.
-struct Spine<'a> {
-    c1: &'a Cyl,
-    c2: &'a Cyl,
-    r1: f64,
-    r2: f64,
+/// The intersection of two offset supports: the rolling ball's centre.
+struct Spine {
+    c1: Ruled,
+    c2: Ruled,
     e: [Vec3; 2],
     coarse: Vec<(f64, Point3)>,
 }
 
-impl<'a> Spine<'a> {
-    fn new(c1: &'a Cyl, c2: &'a Cyl, r1: f64, r2: f64) -> Option<Self> {
-        if r1 <= 0.0 || r2 <= 0.0 {
+impl Spine {
+    fn new(c1: Ruled, c2: Ruled) -> Option<Self> {
+        if c1.r <= 0.0 || c2.r <= 0.0 {
             return None;
         }
-        let t = if c1.1.cross(Vec3::new(1.0, 0.0, 0.0)).length() > 0.1 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        };
-        let x = t - c1.1 * t.dot(c1.1);
-        let e1 = x * (1.0 / x.length());
+        let e1 = perp(c1.z);
         let mut s = Self {
             c1,
             c2,
-            r1,
-            r2,
-            e: [e1, c1.1.cross(e1)],
+            e: [e1, c1.z.cross(e1)],
             coarse: Vec::new(),
         };
         let h = core::f64::consts::TAU / SPINE as f64;
@@ -190,20 +240,27 @@ impl<'a> Spine<'a> {
         (!s.coarse.is_empty()).then_some(s)
     }
 
-    /// The centre at angle `th` on the first offset cylinder, on `root`'s side.
+    /// The centre on the first offset surface's ruling at angle `th`, on `root`'s side.
     fn at(&self, th: f64, root: f64) -> Option<Point3> {
         let [e1, e2] = self.e;
-        let q = self.c1.0 + (e1 * cos(th) + e2 * sin(th)) * self.r1;
-        let (o2, z2) = (self.c2.0, self.c2.1);
-        let w = q - o2;
-        let a = self.c1.1 - z2 * self.c1.1.dot(z2);
-        let b = w - z2 * w.dot(z2);
-        let (qa, qb, qc) = (a.dot(a), 2.0 * a.dot(b), b.dot(b) - self.r2 * self.r2);
+        let out = e1 * cos(th) + e2 * sin(th);
+        let q = self.c1.o + out * self.c1.r;
+        let d = self.c1.z + out * self.c1.k;
+        let c2 = &self.c2;
+        let w = q - c2.o;
+        let (h, dh) = (w.dot(c2.z), d.dot(c2.z));
+        let (a, b) = (d - c2.z * dh, w - c2.z * h);
+        // `|b + a t| = R + S t`, the second offset surface's radius along the ruling
+        let (rr, ss) = (c2.r + c2.k * h, c2.k * dh);
+        let qa = a.dot(a) - ss * ss;
+        let (qb, qc) = (2.0 * (a.dot(b) - rr * ss), b.dot(b) - rr * rr);
         let disc = qb * qb - 4.0 * qa * qc;
-        if qa < 1e-12 || disc < 0.0 {
+        if qa.abs() < 1e-12 || disc < 0.0 {
             return None;
         }
-        Some(q + self.c1.1 * ((-qb + root * disc.sqrt()) / (2.0 * qa)))
+        let t = (-qb + root * disc.sqrt()) / (2.0 * qa);
+        // on the nappe of each cone that holds its support
+        (self.c1.r + self.c1.k * t > 0.0 && rr + ss * t > 0.0).then_some(q + d * t)
     }
 
     /// `|dist(p, spine) - r|`: the nearest coarse sample, refined.

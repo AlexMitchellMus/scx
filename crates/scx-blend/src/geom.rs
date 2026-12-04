@@ -1429,10 +1429,13 @@ fn ready(
                 },
                 None => EndAt::Corner(v),
             },
-            // the run's leaves were not certified (an overflow the plan left unsettled): at an
+            // a leave of the end was not certified (an overflow the plan left unsettled): at an
             // end face both rails meet, the face is the one the corner's other edges share,
             // unless a rail runs past it onto a face beside it (row BL7n-b)
-            (None, None, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. }) if on_end => {
+            (None, _, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. })
+            | (_, None, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. })
+                if on_end =>
+            {
                 match (end_face(body, plan, v, run.faces()), two()) {
                     (Some(f), _) => {
                         let reach = 4.0 * tol + run.bound();
