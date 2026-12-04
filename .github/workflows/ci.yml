@@ -5,7 +5,7 @@
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
 # are most of the work, so each has a 32 vCPU Blacksmith runner, and so has `bench-compile` (main only);
 # the small jobs stay on GitHub's. `tests` and `difftest` keep their target/ on a sticky disk that only main
-# writes (docs/02-testing.md 8.10); `bench-compile` keeps none.
+# writes (docs/02-testing.md 8.10), and so does `bench-compile` (the bench crate and the recorder, with the pin).
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 # A push to main skips lint, xplat and the test runs when an earlier successful push run of this
 # workflow in this repository (the gate branch's) has the same tree and really ran them: see `gate`.
@@ -207,12 +207,33 @@ jobs:
   bench-compile:
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }} # both kernels optimised: 19 minutes on 4 vCPU
+    env:
+      # the bench crate, the recorder and xtask build into the one target/ on the disk below
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v7
       - id: has
         run: test -d crates/scx-bench && echo "yes=true" >> "$GITHUB_OUTPUT" || echo "yes=false" >> "$GITHUB_OUTPUT"
       - if: steps.has.outputs.yes == 'true'
         uses: ./.github/actions/pin # the bench crate and the recorder link the pin, their own workspaces (80 QK14)
+      # target/ from main's last build, as for `tests` and `difftest` (docs/02-testing.md 8.10): a sticky disk
+      # that only a push to main commits. The key holds the toolchain, the pin's checkout script (it names
+      # the mirror commit) and the two crates' profiles. The pin's files carry a fixed time (pin.sh).
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-bench-$(cat rust-toolchain.toml .github/scripts/pin.sh | sha256sum | cut -c1-12)-$(for f in crates/scx-bench/Cargo.toml crates/scx-pin-record/Cargo.toml; do sed -n '/^\[profile/,$p' $f; done | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: ${{ github.ref == 'refs/heads/main' && 'on-change' || 'false' }}
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-bench/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
@@ -221,3 +242,6 @@ jobs:
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
         run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-08ddd4cd09 --check # the copied test inputs still match the pin
+      - name: Seal the build directory
+        if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
+        run: cargo xtask warm-target seal --target target

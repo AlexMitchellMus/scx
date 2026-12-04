@@ -141,10 +141,11 @@ fn rim(b: &Brep, r: f64, axis: usize) -> Vec<(EdgeId, f64)> {
 }
 
 /// #22743: each edge of the rim rounded alone builds a sound solid, adding (nub) or taking
-/// off (socket) its share of the ring. The shares cover the whole rim. Open: scx's blend
-/// refuses a round ending where its edge runs on smoothly (`Corner::End(AtSmooth)`).
+/// off (socket) its share of the ring. The shares cover the whole rim. Open (row `PF974`): the
+/// rim's vertices are the sphere's poles, so a collapsed edge ends there on the sphere beside
+/// the rim, and the cap at a smooth vertex wants one other edge on each support.
 #[test]
-#[ignore = "Open: a round ending at a smooth continuation (End AtSmooth), research 80 PM1-2c"]
+#[ignore = "Open: PF974, a cap at a vertex that is a sphere's pole"]
 fn one_edge_of_a_rim_through_a_spheres_poles_rounds_alone() {
     let (r, f) = (0.975, 0.3);
     let whole = ring(r, f);

@@ -12,9 +12,7 @@
 //! every face, the regular case.
 //!
 //! The tilted runs are judged like the others (75 §13.72: they were held to building only
-//! while their `OnChart` sections had no uv box). Open (75 §13.52): the face-centre ball
-//! past the half-width with its axis along x has its seam on the top face's section: the
-//! union's outer piece wraps (`FaceWraps`), left out below.
+//! while their `OnChart` sections had no uv box).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -128,21 +126,17 @@ struct Inside {
     faces: f64,
 }
 
-/// Checks the three Booleans of the box and the ball against `t`, for each of [`AXES`]
-/// but the (axis, op) pairs in `open`: intersection `V` and `S + F`, union `8 + Vb - V`
-/// and `(24 - F) + (Sb - S)`, subtraction `8 - V` and `(24 - F) + S`.
+/// Checks the three Booleans of the box and the ball against `t`, for each of [`AXES`]:
+/// intersection `V` and `S + F`, union `8 + Vb - V` and `(24 - F) + (Sb - S)`, subtraction `8 - V` and `(24 - F) + S`.
 #[track_caller]
-fn judge(o: [f64; 3], r: f64, t: &Inside, open: &[(usize, BooleanOp)]) {
+fn judge(o: [f64; 3], r: f64, t: &Inside) {
     let doc = Document::default();
     let a = cube(doc);
     let (vb, sb) = (4.0 / 3.0 * PI * r * r * r, 4.0 * PI * r * r);
     let mut failed = Vec::new();
-    for (k, axes) in AXES.into_iter().enumerate() {
+    for axes in AXES {
         let b = ball(o, r, axes, doc);
         for op in OPS {
-            if open.contains(&(k, op)) {
-                continue;
-            }
             let what = format!("{o:?} r {r} axes {axes:?} {op:?}");
             let body = match try_run(&a, &b, op, doc) {
                 Ok(body) => body,
@@ -187,7 +181,6 @@ fn a_ball_on_the_box_s_corner() {
             sphere: PI * r * r / 2.0,
             faces: 3.0 * PI * r * r / 4.0,
         },
-        &[],
     );
 }
 
@@ -204,7 +197,6 @@ fn a_ball_on_an_edge_s_middle() {
             sphere: PI * r * r,
             faces: PI * r * r,
         },
-        &[],
     );
 }
 
@@ -225,7 +217,6 @@ fn a_ball_on_an_edge_s_middle_past_the_half_width() {
             sphere: PI * r * r - ca / 2.0,
             faces: 2.0 * (PI * r * r / 2.0 - seg) + PI * (r * r - 1.0) / 2.0,
         },
-        &[],
     );
 }
 
@@ -242,7 +233,6 @@ fn a_ball_on_a_face_s_centre_inside_the_half_width() {
             sphere: 2.0 * PI * r * r,
             faces: PI * r * r,
         },
-        &[],
     );
 }
 
@@ -263,7 +253,6 @@ fn a_ball_on_a_face_s_centre_past_the_half_width() {
             sphere: 2.0 * PI * r * r - 2.0 * ca,
             faces: PI * r * r - 4.0 * seg + 2.0 * PI * (r * r - 1.0),
         },
-        &[(1, BooleanOp::Union)],
     );
 }
 
