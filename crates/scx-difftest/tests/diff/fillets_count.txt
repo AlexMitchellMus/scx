@@ -121,7 +121,7 @@
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
 25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built sampled pin=built owed=TraceAtSeam
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
-2708-fillet-curvature-continuous-angled-ends#3 built sampled pin=built owed=RibTrace
+2708-fillet-curvature-continuous-angled-ends#3 built truth pin=built -
 2719-chamfer-as-wide-as-corner-round#3 built truth pin=built -
 2752-fillet-rim-of-flat-cut-on-sphere#3 built truth pin=built -
 2797-chamfer-two-distances-circular-rim#3 built truth pin=built -

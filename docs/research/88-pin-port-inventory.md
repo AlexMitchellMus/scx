@@ -18855,6 +18855,54 @@ Rounds of 1 (pin, scx): 4: 8.784388745056, ...100; -4: 4.780936023537, ...547; 0
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## PF1008 as built (2026-12-04): the trace run on past every cut end before the net
+
+**Was.** BL7n-a's reach retry (`geom::on_net_past`): a net round's face was built over the rails' span first; where the end face's cut needed more of the round than that net reached, `round_cut` refused `RibNeedsGeneral`, and `on_net_past` caught that refusal, ran the trace on past the end whose face it named (`trace::past_end`), and built the net again, up to twice. A net-again-after-refusal. PF953 B decided the chain-end case up front (`Ready::ahead`) but left this one, because whether the rib bulges past the rails' leaves is known only once the net is cut.
+
+**What solidcore does.** `FilletSolver::set_extension_flags_with_lookup` (fillet_solver/p1.rs) sets `extend_before`/`extend_after` at every end whose corner is neither a blending corner nor a degenerate one, from the corner's type alone, before any trace. Every such end is traced past its faces by `surface_extension_factor` (0.5) of the trace's span, and the rib is cut on that wider surface. There is no retry: the decision does not look at the cut.
+
+**The two options.**
+- (a) Run on past every End cut by one end face (`EndAt::Cut`) or on its plane (`EndAt::OnPlane`) before the one net, as the pin does.
+- (b) Bound the end face's crossing of the round in the plan. Rejected: it cannot be derived exactly there. The rib is the end face's surface met with the round, and how far past the rails' leaves it runs depends on the round's sections beyond the last traced span, which only the trace past the end gives. A bound read from the plan's leaves alone would be a guess with a margin, and a new constant.
+
+For (a): it is the pin's rule, one route, decided from the ends' kinds before anything is built. Against: every such end now pays a march past it and a longer net, also where the cut lies within the rails' span; three corpus cases cost much more (below). Adversarial check: does running on change a body that built before? The face is trimmed by its rails and ribs, so the net past them is not kept; only where a rib needed the run-on does the body change, and there it now builds as the pin does. The corpus census agrees (rows below).
+
+**Built** (scx-blend `geom.rs`, `trace/past_end.rs`; scx-surface `blend/net.rs`).
+- `Ready::past` is folded into `Ready::ahead`: an End with a `Cut` or `OnPlane` end is run on past, as is PF953's chain end. `build` runs the trace on past each such end, then builds the one net. `on_net_past`, `runs_on` and the retry are removed.
+- `on_net` takes the net's span (`wide`) and the run's own (`along`) apart. A plane end face that holds the section takes it at the run's end, not at the end of the net run on past it (with the two the same, as the retry had it, the section was taken at the wrong place: `a_conic_round_is_the_certified_net_with_its_rails_on_the_faces` and `a_round_on_a_nurbs_cylinder_takes_the_arc_corner` failed).
+- The net's bound is taken over the part of it the face keeps (`kept_bound`, with `BlendNet::bound_over`): the rails over the run's own span, and where an end face's cut runs on past it, over the cut's span too (`cut_span`, the cut's pcurve's box on the net, grown by the accuracy its extremes are found to). Where a kept span is not certified, the face's rails get no bound, as for any net not certified where a face keeps it, and insert refuses `blend_unbounded` as before. Without this, `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` went from built to `blend_unbounded`: the run on past its end reaches spans whose certificate stops at the bisection floor (1886 of 5673 spans, all in the run-on part) that its rails and cut never touch. With no run-on, the bound is the whole net's, bit for bit as before.
+- `BlendNet::bound` and `bound_open` share one fold (`certified`) with `bound_over`.
+
+Pin map: `solidcore::blend::fillet_solver::p1::FilletSolver::set_extension_flags_with_lookup -> scx_blend::geom::ready (Ready::ahead) (whole for single-face cut ends; partial: the pin extends at every non-blending, non-degenerate corner, scx at Cut, OnPlane and PF953's chain ends with a leave beyond, the ends a net's cut reaches)`. Ledger row updated.
+
+**Rows** (count files blessed unfiltered; blend replay and defeature replay unchanged):
+
+| Row | Main | Now | Pin |
+|---|---|---|---|
+| fillets 2708-fillet-curvature-continuous-angled-ends#3 | built sampled (RibTrace) | built truth | built |
+| fillets report-drafted-peg-front-and-concave-rounds-together-r2#5 | unsupported blend_mixed_rounds | unsupported blend_rails_cross | built |
+
+The 2708 row's volume is checked against its truth by the suite. No row moves to a worse status.
+
+**Cost** (`case-cost.sh`, main 9f0b69e2 against 79a9097f, 980 cases): total 5069.2 to 5227.6 Ginstr (1.031). Pin figures from `pin-cost.sh` (op alone).
+
+| Case | Pin | Main | Now | Now / pin |
+|---|---|---|---|---|
+| 1207-fillet-bar-top-edge-after-boss-arc-round#3 | 7.82G | 20.97G | 131.2G | 16.8 |
+| 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 | 5.98G | 7.27G | 29.35G | 4.9 |
+| every-block-cylinder-crease-top-edge-after-arc-round-r1#3 | 7.35G | 62.31G | 185.8G | 25.3 |
+| 23831-round-boss-meets-1-deg-drafted-pocket-wall | no pin row | 0.478G | 0.834G | |
+| 4143-fillet-notch-rim-on-bspline-ramp#3 | 17.58G | 157.5G | 100.7G | 5.7 (main 9.0) |
+| 2708-fillet-curvature-continuous-angled-ends#3 | 19.06G | 77.98G | 34.97G | 1.8 (main 4.1) |
+
+Two 15505 chamfer end caps rise 1.12x and 1.16x, two `cov-` cases 1.04x; eleven cases fall (to 0.45x-0.96x: where the retry built a first net and threw it away, that net is gone). No refused case changes cost. The three over the bar are in docs/13 ("Nets run on past every cut end"), with the short try made; the rest is post-parity row PF1026.
+
+**Tests.** Removed on purpose: `geom::tests::the_trace_runs_on_past_the_end_a_refusal_names_once` (unit test). It proved the retry's choice of ends: only the end whose face the refusal names, each end once, a face at neither end none. With no refusal to read, the ends are the plan's; nothing is left for it to test. Added: `blend_tp::a_net_between_a_plane_and_a_cylinder_is_a_ball_radius_from_its_centres` now also checks `BlendNet::bound_over` (each span's own bound over its span, its touching neighbours left out; the whole net's over its run). The run-on cases are held by the corpus rows (4143, 2708, the three above) and the existing scx-blend tests (all 734 pass, including PF953's). The pin has no test of its own for the extension flags beyond `extension_distance_only_for_an_extended_arc` and `traced` (fillet_solver/p4.rs), which test its trace's setup, not ported (scx's march has no extension distance state).
+
+**Open.** The pin extends at every non-blending, non-degenerate corner, so also at chain ends (`EndAt::Cuts`) where no rail leaves beyond the faces round the vertex; scx runs on only where PF953 reads a leave beyond. No corpus case was found where that matters. PF1026 (post-parity): bound the run-on by how far the end face's cut can reach.
+
+Sampled: none. Solidcore bugs: none.
+
 ## surface port slice 1 as built (12-04)
 
 Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 1: one pin file ported and two files whose ports were built earlier (PT35, PT44, PT44b) but left `not-ported` or `partial` in the ledger brought up to date.
