@@ -310,6 +310,8 @@ struct Root {
 /// foot on the edge.
 struct Best {
     k: usize,
+    onto: FaceId,
+    vertex: Option<VertexId>,
     root: Root,
     point: Point3,
     bound: f64,
@@ -319,6 +321,9 @@ struct Best {
 }
 
 struct Leaver<'a> {
+    body: &'a Brep,
+    /// The run's end vertex at the end read, as [`through_vertex`] reads it.
+    end_vertex: Option<VertexId>,
     run: &'a Run,
     j: usize,
     face: FaceId,
@@ -351,7 +356,12 @@ fn leave(
         return Err(TraceError::Procedural { face: face_id });
     }
     let candidates = candidates(body, e, face_id)?;
+    let end_vertex = body
+        .edge(e)
+        .and_then(|x| [x.start().id(), x.end().id()].get(end).copied());
     let lv = Leaver {
+        body,
+        end_vertex,
         run,
         j,
         face: face_id,
@@ -468,6 +478,8 @@ fn leave(
     }
     let Some(Best {
         k,
+        onto: _,
+        vertex: _,
         root,
         point,
         bound,
@@ -485,11 +497,7 @@ fn leave(
         edge: e,
         face: face_id,
     })?;
-    let vertex = c
-        .ends
-        .iter()
-        .find(|(_, p)| up((*p - point).length()) <= bound + c.accuracy)
-        .map(|(v, _)| *v);
+    let vertex = near_vertex(c, point, bound + c.accuracy);
     Ok(Leave {
         rail: j,
         end,
@@ -565,6 +573,38 @@ pub(crate) fn candidates_of(
         }
     }
     Ok(out)
+}
+
+/// The order of two crossings of one rail at end `end` of its run, onto faces `a` and `b`
+/// (candidates `ka` and `kb` of the face's list), whose windows overlap, both at one vertex of
+/// the rail's face (row `PF1007`): the rail passes through that vertex, and the bounds do not
+/// decide which edge it crosses first. Read by parameter, rounding decided it, so the answer
+/// depended on where the part was placed. The crossing onto a face that does not hold the
+/// run's end vertex `v` comes first: there the section reaches past the end face's corner,
+/// which the plan takes as an overflow. One onto a face that holds `v` would read as the end
+/// face's own end, its rail's end on the end face's corner. Where both or neither hold `v`,
+/// the candidate listed first, by the face's own order. `Less` where `a` comes first.
+pub(crate) fn through_vertex(
+    body: &Brep,
+    v: Option<VertexId>,
+    (a, ka): (FaceId, usize),
+    (b, kb): (FaceId, usize),
+) -> std::cmp::Ordering {
+    let holds = |f: FaceId| {
+        v.is_some_and(|v| {
+            body.face(f)
+                .is_some_and(|f| f.uses().any(|u| u.start().id() == v))
+        })
+    };
+    holds(a).cmp(&holds(b)).then(ka.cmp(&kb))
+}
+
+/// The vertex of candidate `c` within `reach` of `point`, the first listed.
+pub(crate) fn near_vertex(c: &Candidate<'_>, point: Point3, reach: f64) -> Option<VertexId> {
+    c.ends
+        .iter()
+        .find(|(_, p)| up((*p - point).length()) <= reach)
+        .map(|(v, _)| *v)
 }
 
 impl Leaver<'_> {
@@ -666,8 +706,13 @@ impl Leaver<'_> {
         if !on {
             return Ok(false);
         }
+        let vertex = near_vertex(c, point, bound + c.accuracy);
         let first = best.as_ref().is_none_or(|b| {
-            if end == 1 {
+            let overlap = root.t.lo <= b.root.t.hi && b.root.t.lo <= root.t.hi;
+            if overlap && vertex.is_some() && vertex == b.vertex {
+                // through a vertex: which edge comes first is not decided by the bounds
+                through_vertex(self.body, self.end_vertex, (c.onto, k), (b.onto, b.k)).is_lt()
+            } else if end == 1 {
                 root.t.lo < b.root.t.lo
             } else {
                 root.t.hi > b.root.t.hi
@@ -676,6 +721,8 @@ impl Leaver<'_> {
         if first {
             *best = Some(Best {
                 k,
+                onto: c.onto,
+                vertex,
                 root,
                 point,
                 bound,
