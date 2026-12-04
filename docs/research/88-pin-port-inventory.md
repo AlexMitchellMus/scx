@@ -19863,6 +19863,40 @@ Slice 4 is ledger work only; it changes no code.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
 
+## curve port slice 3 as built (12-04): the pin's length bracket
+
+Area port, curve. 31 ledger rows (1218 pin lines): 17 `ported` (819), 4 `replaced` (87), 10 `duplicate` (312). The ten `length_bound` rows that slice 2 set back to `partial` are now ported (coordinator 12-04).
+
+- **`NurbsCurve::length_bracket(range, width) -> LengthBracket`** (`scx_nurbs::length`, new): the pin's `spline_bound`. The range is cut at its knots. Each knot span is blossomed in difference form (`Span`), with the pin's rounding: `gamma(9p + 3)` for a point and `gamma(9p)` for a weight. Pieces are halved widest first, by their narrowable part `c / cos phi - c`, until one of three things happens:
+  - the width asked is met;
+  - the pieces reach `MAX_PIECES = 1 << 16`, the pin's constant;
+  - the widest piece is mostly rounding.
+
+  A bracket wider than asked is returned with `short: Some(Floor | Cap)`, where the pin returned it beside a refusal (`Reached`). `length_at_most(range, limit, most)` is the pin's `spline_at_most` and `settles`.
+- **Two bounds the pin did not have**, each sound on its own (truth over pin). A piece takes the smaller upper end:
+  - **The speed bound**: the hodograph numerator's mean coefficient over `w_min^2`. It gives an upper end where the cone has none: a chord within its rounding, or a cone reaching a quarter turn.
+  - **A cone coefficient within its rounding of zero** no longer opens the piece. Its share of the tangent is bounded by its size `M`, and `L <= (c + M) / cos phi + M`. The pin left a curve with a stationary end (`x = u^3` at 0) open at every halving, so it had no upper end at all.
+- **`Curve::length_bracket(range, width)`**, `Curve::length_at_most`, `Curve::proved_within` and `Curve::ends_with_rounding` (`scx_curve::nurbs_form`) are the pin's `length_reached`, `proved_length_at_most`, `proved_within` and `ends_with_rounding`.
+  - A line's and a circle's length is speed times span. The circle is on its angle parameter, so the pin's chord form `arc_bound` is not needed.
+  - Every other kind uses its NURBS form.
+  - `proved_within` uses a short bracket's certified upper end, where the pin refused it.
+- **One length bracket.** `crv_proportion`'s own enclosure (Bezier pieces by knot insertion, polygon, derivative and speed bounds) duplicated it and is removed. `extend_keeping_proportion` now uses `length_bracket`, so an unclamped curve is no longer refused (`ProportionError::Unclamped` is gone). `NurbsCurve::length_enclosure(_over)` is gone too; its callers were tests and `arc_length`.
+- **`parameter_at_length`** takes its brackets as they stand, as the pin's `length_reached` does. A bound past the accuracy is refused as `ArcLengthError::BelowFloor { accuracy, floor }` (the pin's `LengthBelowFloor`).
+  - The rational arc now reaches 1e-8; slice 1 reached 1e-4 to 1e-5.
+  - A bisection that reaches the parameter resolution is judged after its bound, the pin's order: a bound past the accuracy is `BelowFloor`, else `NotResolved`.
+  - `scx_curve::datum` takes the same brackets as they stand and refuses with `LengthBelowFloor { asked, floor }` only where the bound passes the tolerance, as the pin. `LengthNotEnclosed` is left for an enclosure that fails outright. The rational quarter circle at a third, asked 1e-6, is now solved (it refused before), and its test requires it. `geom::datum::curve::along_by_arc_length` moves from `partial` to `ported`.
+- **Cost** (instructions:u on one core; no production caller of these paths yet):
+  - `proportion_truth`, the same tests: 192.5M to 209.8M (+9%). Its `a_quarter_circle_grows_by_the_distance` goes from 81.1M to 93.6M.
+  - `arc_length`'s cubic test, the same calls: 0.43G to 10.4G. Each bisection step brackets to `accuracy / 8`, down to the floor, as the pin does, and the 1e-12 refusal case bisects to the floor.
+  - Follow-up: bracket once over the whole span and bisect on its pieces' prefix sums.
+- **Tests:**
+  - `scx-nurbs/tests/length.rs`: 11 tests. They port the pin's `solidcore/tests/curve_length_bound.rs`: arcs (one 1e5 from the origin), the collinear cubic, the parabola and its elevated cubic, the floor, the piece cap on the zigzag, the cone frustum arc's floor law, and limits settled.
+  - The pin's degenerate four-times point is now proved at most 1e-6, not left unsettled.
+  - Also added: `arc_length`'s rational-arc test at 1e-8, `nurbs_form`'s all-kinds bracket test, and the `proved_within` and `length_at_most` test.
+  - The `nurbs_form` all-kinds arc-length accuracy goes from 1e-4 to 1e-6.
+  - Removed on purpose:
+    - `arc_length::a_part_of_the_domain_has_its_own_length_enclosed`. It tested `length_enclosure_over`, which is gone; its cases are in `length.rs`.
+    - The `proportion_truth::refusals` assertion that the enclosure refuses an unclamped curve. That curve is now bracketed, and the test checks it holds the length 1.
 ## ops port slice 1 as built (2026-12-04): a refused chamfer or round carried on past its ends
 
 **What.** The pin builds an equal chamfer or a constant round its kernel refuses or fails to build, on straight edges between two planes that end on curved faces, by carrying the blend's section on along the edge's line until it leaves the part (solidcraft#12316, #22821; the pin's ops `blend_running_out` over the kernel's `run_out` and `straight_wedge`). scx refused these. New `scx-blend/src/carry_on.rs` ports the route: the plan (`plan`, `one`, `fits`, `one_prism`, `wedge`, the pin's constants named in comments), and the ops steps: on a convex edge the part's piece within the section's prism that holds the plan's point is cut away (`cut`, `piece_holding`); on a concave edge the air's piece within it is added, backed by a slab behind the face where that slab is a uniform prism (`backing_slab`, `slab_is_prism`, `slab_fill`), else by each edge face moved out by the reach (`moved_faces_fill`, through `scx_local::move_faces`). The made faces are those holding the middle of each blend's face, their origin the edge; the rest of the changes are the Booleans' composed.
@@ -19931,6 +19965,34 @@ This is the chain's work, which the pin does as well: about 22 Krawczyk tests an
 
 **Sampled.** None new. `Owed::FootNet` keeps its site and kind: its net is still sampled. **Solidcore bugs.** None. The pin's chain stops near 0.42 R on a sphere: this is a limit of its method, not a wrong answer.
 
+## brep port slice 3 as built (2026-12-04): the seam turn back decided up front (PF1024)
+
+Area builder `brep`, branch `area-brep-3`.
+
+**Built.** `scx-brep` `seam::turn_back` now decides each face from the draft before it writes anything. It returns `TurnedBack { back, kept }`, where each kept face carries a typed `Kept` cause:
+- `CarriedWhole`: the face's split seam was carried whole.
+- `Replaced`: the face is gone, or no longer holds the turned surface.
+- `Moved`: a moved edge or vertex has changed since the turn.
+- `Wraps`: a face that did not wrap now has a seam edge.
+- `Crossing { edge }`: the input seam would cross that edge.
+- `OnAxis`: the input seam would not clear the pieces on the axis.
+- `Lift(LiftGone)`: for a seam end that the turn moved off a feature. `LiftGone` is one of `SeamMoved`, `LeftGone`, `LandedShared` or `LoopChanged`.
+
+For a lifted seam end, the carry back is planned in full first (`lift::plan_back`, `plan_move`): the seam loop's new uses and the seam's end are read from the draft alone. Before this, the move was written, tried, and the draft put back with the face skipped when the move or the rim join failed.
+
+Once a face is decided, a refusal is an error and is not skipped:
+- the exact writer's refusal is `SeamError::Pcurves`, as before;
+- the rim arc's join refusing is the new `SeamError::Join { face, cause: Refusal }`, of class Unsupported.
+
+The refused face is left unchanged. The pin's `seams_back` turns every seam on the turned surface back and propagates its errors. Here a face that the decision keeps stays turned, with its cause. The callers (scx-blend `seams_back`, and the scx-offset and scx-local seam backs) read `back`.
+
+**Tests.**
+- `scx-brep` `seam`: the clear room is in neither list, and the face that a second turn replaced is kept as `Kept::Replaced`.
+- `scx-make` `seam_turn` (#24728's lifted seams): an operation that cut a moved edge leaves the turned seam as `Kept::Moved`, with nothing written. The other turn-back assertions now read `.back`.
+
+**Cost.** The decision reads the same records as before. A lifted face plans its loop walk once and no longer clones the draft for the move.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-feet port slice 8 as built (2026-12-04): the strip from the root to each toe proved on its face (#15130)
 
 **What.** On a joint between faces (two parts, or two faces of one part that share no edge), the pin checks more than the toes at the check stations. It also proves that each toe's strip, from the root to the toe, lies on its face over the whole joint (`FootBlend::toes_on_bodies`, `strip_off_face`, `strip_cover`, `StripCover`). Until now scx read the toes at the stations only. A hole or a pocket under the strip between two stations went unseen.

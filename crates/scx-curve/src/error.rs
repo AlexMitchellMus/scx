@@ -38,6 +38,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsError;
 use scx_nurbs::arc_length::ArcLengthError;
+use scx_nurbs::length::LengthError;
 
 use crate::offset::OffsetError;
 
@@ -69,6 +70,8 @@ pub enum CurveError {
     ///
     /// [`Curve::parameter_at_length`]: crate::Curve::parameter_at_length
     ArcLength(ArcLengthError),
+    /// A length bracket's cause ([`Curve::length_bracket`](crate::Curve::length_bracket)).
+    Length(LengthError),
     /// A curve has no offset in a plane ([`Curve::planar_offset`]).
     ///
     /// [`Curve::planar_offset`]: crate::Curve::planar_offset
@@ -174,6 +177,7 @@ impl CurveError {
             Self::Exhausted(e) => e.kind(),
             Self::Stopped => Stopped.kind(),
             Self::ArcLength(e) => e.kind(),
+            Self::Length(e) => e.kind(),
             Self::Offset(e) => e.kind(),
         }
     }
@@ -202,6 +206,7 @@ impl CurveError {
             Self::Exhausted(e) => e.name(),
             Self::Stopped => Stopped.name(),
             Self::ArcLength(e) => e.name(),
+            Self::Length(e) => e.name(),
             Self::Offset(e) => e.name(),
         }
     }
@@ -279,6 +284,7 @@ impl fmt::Display for CurveError {
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped => Stopped.fmt(f),
             Self::ArcLength(e) => e.fmt(f),
+            Self::Length(e) => e.fmt(f),
             Self::Offset(e) => e.fmt(f),
         }
     }
@@ -301,6 +307,12 @@ impl From<Stopped> for CurveError {
 impl From<OffsetError> for CurveError {
     fn from(e: OffsetError) -> Self {
         Self::Offset(e)
+    }
+}
+
+impl From<LengthError> for CurveError {
+    fn from(e: LengthError) -> Self {
+        Self::Length(e)
     }
 }
 
