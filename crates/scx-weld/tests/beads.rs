@@ -1220,3 +1220,300 @@ fn a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits() {
 fn a_pocket_at_the_first_leg_tried_names_the_leg_that_fits() {
     pocket_names_the_leg_that_fits(12.99);
 }
+
+// ---- one entry picks the build per bead (PF86, #25102) ----------------------------------
+
+/// The plate with a rod (radius 15 about (50, 50)) and a 20 block (from (10, 10)) standing
+/// on it, one part: the rod's foot a circle, the block's feet straight between planes.
+fn rod_and_block_on_plate() -> Brep {
+    let d = doc();
+    let axis = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let rod = scx_make::cylinder(&axis, mm(15.0), mm(40.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let part = union(&slab([0.0; 3], [100.0, 100.0, 10.0]), &rod);
+    union(&part, &slab([10.0, 10.0, 10.0], [20.0, 20.0, 20.0]))
+}
+
+/// The rod's foot on the plate: the circle edge at z = 10.
+fn rod_foot(body: &Brep) -> EdgeId {
+    body.edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && (e.start().point().z - 10.0).abs() < 1e-9
+        })
+        .unwrap()
+        .id()
+}
+
+/// The build is chosen per bead: in one call a straight joint between two planes (the
+/// block's foot) is the closed form's bead while the rod's foot is built by the toes, each
+/// the same body as when built alone, flat, legs 6: the block's foot a plane crown and the
+/// triangle along its 20, the rod's the section turned about its axis. The pin's
+/// `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`.
+#[test]
+fn a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone() {
+    let part = rod_and_block_on_plate();
+    let round = rod_foot(&part);
+    let straight = edge_at(&part, [20.0, 10.0, 10.0]);
+    let l = 6.0;
+    let both = run(
+        &part,
+        &[joint(straight, l, l), joint(round, l, l)],
+        Crown::Flat,
+    )
+    .unwrap();
+    for (bead, edge) in both.iter().zip([straight, round]) {
+        let alone = run(&part, &[joint(edge, l, l)], Crown::Flat).unwrap();
+        assert_eq!(bytes(bead), bytes(&alone[0]), "{edge:?} not as alone");
+    }
+    assert_eq!(both[0].faces.crowns.len(), 1);
+    assert!(matches!(
+        both[0]
+            .done
+            .body
+            .face(both[0].faces.crowns[0])
+            .unwrap()
+            .surface(),
+        Surface::Plane(_)
+    ));
+    close(volume(&both[0].done.body), l * l / 2.0 * 20.0);
+    let ring = l * l / 2.0 * 2.0 * core::f64::consts::PI * (15.0 + l / 3.0);
+    let got = volume(&both[1].done.body);
+    assert!((got - ring).abs() < 1e-3 * ring, "{got} {ring}");
+}
+
+/// A span over the whole edge, square at both ends, is the whole run: the same bead as no
+/// span, the closed form's where the joint is straight between planes. On a face narrower
+/// than the leg both name the room exactly. The pin (#25102) builds a named whole-edge span
+/// by its foot blend instead, refused there with no toe at the leg; the closed form is the
+/// exact bead, so scx keeps it (the pin's
+/// `a_face_narrower_than_the_body_s_resolution_leaves_no_room`, its #25102 part).
+#[test]
+fn a_span_over_the_whole_edge_is_the_whole_bead() {
+    let (part, e, top) = narrow_top(0.05);
+    let whole = BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    assert!(whole.is_whole());
+    let named = alone(run_welds_on(
+        &part,
+        &[along_top(e, top, 1.0)],
+        Crown::Flat,
+        &whole,
+    ));
+    for r in [run(&part, &[along_top(e, top, 1.0)], Crown::Flat), named] {
+        let BeadRefusal::LegPastFace { room, .. } = leg_room(r) else {
+            panic!("not the closed form's room")
+        };
+        close(room.mm(), 0.05);
+    }
+}
+
+/// A crown too large for both a planar and a curved bead in one call names the smallest
+/// fit over both: legs 4, a sagitta of 3, the straight bead's bound the planar section's
+/// and the rod's its overhang bound, `(c / 2) tan(22.5°)` (1.1716), which is the smaller.
+/// Built at that fit, both beads are made. The pin's #25102 follow-up (the planar group's
+/// fit named over the foot blend's joints too).
+#[test]
+fn a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit() {
+    let part = rod_and_block_on_plate();
+    let js = [
+        joint(edge_at(&part, [20.0, 10.0, 10.0]), 4.0, 4.0),
+        joint(rod_foot(&part), 4.0, 4.0),
+    ];
+    let err = run(&part, &js, Crown::Convex(mm(3.0))).unwrap_err();
+    let fit = err.largest_sagitta(mm(1e-5)).unwrap().mm();
+    let bound = 0.5 * f64::sqrt(32.0) * fmath::tan(core::f64::consts::FRAC_PI_8);
+    assert!(fit <= bound && fit >= bound - 2e-4, "{fit} {bound}");
+    let ok = run(&part, &js, Crown::Convex(mm(fit))).unwrap();
+    assert_eq!(ok.len(), 2);
+}
+
+// ---- a branch tube on a main tube (#23874) ------------------------------------------------
+
+/// A main tube of diameter 40 along z from z = -60 to 60, and a branch of diameter 20 from its
+/// axis along x, 60 long, united: the joint line is the edges lying on both cylinders, in
+/// order along it. The pin's `tubes(branch_on_main(10, x))`, where the joint is one edge;
+/// here the union cuts it at the tubes' seams into three edges that run on.
+fn branch_on_main() -> (Brep, Vec<EdgeId>) {
+    let d = doc();
+    let main = Frame::new(Point3::new(0.0, 0.0, -60.0), Vec3::Z, Vec3::X).unwrap();
+    let main = scx_make::cylinder(&main, mm(20.0), mm(120.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let branch = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let branch = scx_make::cylinder(&branch, mm(10.0), mm(60.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let part = union(&main, &branch);
+    let joints: Vec<EdgeId> = part
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let p = curve.point(interval.mid());
+            (fmath::hypot(p.x, p.y) - 20.0).abs() < 1e-5
+                && (fmath::hypot(p.y, p.z) - 10.0).abs() < 1e-5
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(joints.len(), 3, "{joints:?}");
+    (part, joints)
+}
+
+/// The joint's face on the main tube (`main`) or on the branch.
+fn tube_face(part: &Brep, e: EdgeId, main: bool) -> FaceId {
+    part.edge(e)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(|f| {
+            matches!(f.surface(), Surface::Cylinder(c)
+                if ((c.radius().mm() - 20.0).abs() < 1e-9) == main)
+        })
+        .map(scx_brep::Face::id)
+        .unwrap()
+}
+
+/// Every joint of the tee, legs `leg` along the main tube's face (`main`) or the branch's,
+/// and 4 along the other.
+fn tee_joints(part: &Brep, es: &[EdgeId], main: bool, leg: f64) -> Vec<Joint> {
+    es.iter()
+        .map(|&e| Joint {
+            edge: e,
+            legs: legs(leg, 4.0),
+            along: Some(tube_face(part, e, main)),
+        })
+        .collect()
+}
+
+/// Round the tee the flat bead with 4 mm legs is one weld of the joint's three edges, of
+/// 526.83 mm3: the pin's `a_bead_body_runs_round_a_tube_joint` (526.83, against 526.847 by
+/// independent slices of its true section times the step of its centroid along the joint).
+#[test]
+fn a_bead_body_runs_round_a_tube_joint() {
+    let (part, es) = branch_on_main();
+    let js: Vec<Joint> = es.iter().map(|&e| joint(e, 4.0, 4.0)).collect();
+    let welds = run_welds(&part, &js, Crown::Flat).unwrap();
+    let [weld] = &welds[..] else {
+        panic!("{} welds", welds.len())
+    };
+    assert_eq!(weld.joints().as_ref(), &[0, 1, 2]);
+    let got = volume(weld.body());
+    assert!((got - 526.83).abs() <= 0.05, "{got}");
+}
+
+/// A leg is named only where that side's feet are proved at it, and "no toe at the leg"
+/// only where the face's section is proved not to reach the leg (#23874). Along the main
+/// tube no point of its face in some station's plane is 45 from the root (its section across
+/// the joint's side is a circle whose far side is 40 from it), so a leg of 45 is refused as
+/// `NoToe` on every edge of the joint, naming the main tube's face and a leg below 45, and
+/// each edge's bead at the leg named builds. Along the branch the toe at 45 lies past its
+/// end, 40 from the root on top: scx refuses that as `ToeOffFace` with a room of 40 (the
+/// pin's foot solve does not reach a toe on the face there and names `NoToeAtLeg`). The
+/// pin's `a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`.
+#[test]
+fn a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved() {
+    let (part, es) = branch_on_main();
+    let Err(BeadsError::Joints(all)) =
+        run_welds(&part, &tee_joints(&part, &es, true, 45.0), Crown::Flat)
+    else {
+        panic!("a leg of 45 along the main tube is not refused per joint")
+    };
+    assert_eq!(all.len(), 3, "{all:?}");
+    for f in &all {
+        let e = es[f.joint];
+        let BeadError::Refused(BeadRefusal::NoToe {
+            face,
+            fit: Some(fit),
+            ..
+        }) = f.error
+        else {
+            panic!("{f:?}")
+        };
+        assert_eq!(face, tube_face(&part, e, true), "{f:?}");
+        let fit = fit.mm();
+        assert!(fit > 0.0 && fit < 45.0, "{fit}");
+        let at_fit = Joint {
+            edge: e,
+            legs: legs(fit, 4.0),
+            along: Some(face),
+        };
+        if let Err(r) = run(&part, &[at_fit], Crown::Flat) {
+            panic!("the bead at the leg named, {fit}: {r:?}");
+        }
+    }
+    let Err(BeadsError::Joints(all)) =
+        run_welds(&part, &tee_joints(&part, &es, false, 45.0), Crown::Flat)
+    else {
+        panic!("a leg of 45 along the branch is not refused per joint")
+    };
+    assert_eq!(all.len(), 3, "{all:?}");
+    for f in &all {
+        let BeadError::Refused(BeadRefusal::ToeOffFace { face, room, .. }) = f.error else {
+            panic!("{f:?}")
+        };
+        assert_eq!(face, tube_face(&part, es[f.joint], false), "{f:?}");
+        assert!(room.mm() > 40.0 - 1e-4 && room.mm() <= 40.0, "{room:?}");
+    }
+}
+
+/// A leg the face reaches is never refused for having no toe (#23874): round the tee every
+/// station's section of each face reaches at least 40 from the root, so a leg of 22 has a
+/// toe on both faces all along the joint. Whatever refuses it, it is not `NoToe`. The pin's
+/// `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`.
+#[test]
+fn a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe() {
+    let (part, es) = branch_on_main();
+    for main in [true, false] {
+        if let Err(e) = run_welds(&part, &tee_joints(&part, &es, main, 22.0), Crown::Flat) {
+            assert!(!format!("{e:?}").contains("NoToe"), "main {main}: {e:?}");
+        }
+    }
+}
+
+/// A refusal's size is searched over the whole weld, not the failed piece's alone: round the
+/// tee the concave bound changes along the joint, and a stitch of three short spans that is
+/// too deep names the least depth any of its spans names alone, to the bit, and at exactly
+/// that depth the stitch builds. Both ways along the joint's middle edge (where scx cuts the
+/// pin's one edge in three), so that in one the first span is not the tightest. The pin's
+/// `a_stitch_too_deep_names_the_least_depth_of_its_spans`, on that edge's fractions.
+#[test]
+fn a_stitch_too_deep_names_the_least_depth_of_its_spans() {
+    let (part, es) = branch_on_main();
+    let j = [joint(es[1], 4.0, 4.0)];
+    let bead = |spans: &[(f64, f64)], h: f64| {
+        let along = BeadRun::new(spans, [BeadEnd::Square; 2]).unwrap();
+        run_welds_on(&part, &j, Crown::Concave(mm(h)), &along)
+    };
+    for (stitch, tightest) in [
+        ([(0.05, 0.15), (0.2, 0.3), (0.35, 0.45)], 2),
+        ([(0.55, 0.65), (0.7, 0.8), (0.85, 0.95)], 0),
+    ] {
+        // a depth of 1.3 is too deep for every span here: each call is refused with a depth
+        let depth = |spans: &[(f64, f64)]| {
+            let Err(e) = bead(spans, 1.3) else {
+                panic!("{spans:?} was built at a depth of 1.3")
+            };
+            e.largest_sagitta(mm(zone())).map_or_else(
+                || panic!("{spans:?} refused without a depth: {e:?}"),
+                Length::mm,
+            )
+        };
+        let alone: Vec<f64> = stitch.iter().map(|&s| depth(&[s])).collect();
+        let least = alone.iter().copied().fold(f64::INFINITY, f64::min);
+        assert_eq!(alone[tightest].to_bits(), least.to_bits(), "{alone:?}");
+        let together = depth(&stitch);
+        assert_eq!(
+            together.to_bits(),
+            least.to_bits(),
+            "{together} against {alone:?}"
+        );
+        assert!(bead(&stitch, together).is_ok(), "{together}");
+    }
+}
