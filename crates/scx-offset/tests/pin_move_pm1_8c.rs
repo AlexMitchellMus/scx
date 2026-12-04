@@ -189,7 +189,7 @@ fn closed_shell(case: &str, body: &Brep, t: f64, want: f64, within: f64, fails: 
 fn a_stepped_boss_inset_by_half_its_width_stays_solid() {
     let mut fails = Vec::new();
     for (high, low) in [(2.0, 1.6), (2.000_03, 2.0)] {
-        stepped_boss(high, low, 1e-9, &mut fails);
+        stepped_boss(high, low, 1e-9, 0.0, &mut fails);
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
@@ -199,7 +199,7 @@ fn a_stepped_boss_inset_by_half_its_width_stays_solid() {
 #[test]
 fn a_boss_stepped_by_two_zones_keeps_both_its_cavitys_tops() {
     let mut fails = Vec::new();
-    stepped_boss(2.000_02, 2.0, 1e-12, &mut fails);
+    stepped_boss(2.000_02, 2.0, 1e-12, 0.0, &mut fails);
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
@@ -284,16 +284,22 @@ fn turned(b: &Brep) -> Brep {
 }
 
 /// The pin's own second step, exactly the resolution high.
+///
+/// The pin keeps two tops here and its volumes are exact; its own test allows 1e-8 of them.
+/// Ours joins the tops, as it joins any two within the zone, and is off by up to 4e-5 mm^3,
+/// 1e-8 of the solid and 2 to 3e-8 of its shells. So the bound is not the pin's but the one
+/// of `a_stepped_boss_shells_to_its_step_at_every_wall`: the step over the area that moves.
 #[test]
-#[ignore = "Open PF740: the union of bosses whose tops stand exactly the zone apart is neither one top nor two"]
 fn a_boss_stepped_by_the_zone_stays_solid() {
     let mut fails = Vec::new();
-    stepped_boss(2.000_01, 2.0, 1e-8, &mut fails);
+    stepped_boss(2.000_01, 2.0, 1e-12, 2.000_01 - 2.0, &mut fails);
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
-/// The bosses `high` and `low` tall, shelled at every wall of #25159's test.
-fn stepped_boss(high: f64, low: f64, within: f64, fails: &mut Vec<String>) {
+/// The bosses `high` and `low` tall, shelled at every wall of #25159's test. The volumes are
+/// right to `within` of them, and `moved` over the area that moves where the tops join: the
+/// low half's 4 of the solid, and `2 w` of a cavity `w` wide in the boss.
+fn stepped_boss(high: f64, low: f64, within: f64, moved: f64, fails: &mut Vec<String>) {
     let body = op(
         &block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]),
         &block([-1.0, -2.0, 10.0], [2.0, 2.0, high]),
@@ -310,24 +316,21 @@ fn stepped_boss(high: f64, low: f64, within: f64, fails: &mut Vec<String>) {
     let solid = 4000.0 + 4.0 * (high + low);
     let got = vol(&body);
     assert!(
-        rel(got, solid) < 1e-12,
+        (got - solid).abs() < 1e-12 * solid + 4.0 * moved,
         "pads {high}/{low}: {got} vs {solid}"
     );
     for t in [1.0, 1.2, 1.5] {
         let cavity = (20.0 - 2.0 * t) * (20.0 - 2.0 * t) * (10.0 - 2.0 * t);
         let case = format!("pads {high}/{low}, wall {t}");
-        closed_shell(&case, &body, t, solid - cavity, within, fails);
+        let want = solid - cavity;
+        let within = within + 4.0 * moved / want;
+        closed_shell(&case, &body, t, want, within, fails);
     }
     let boss = 0.2 * (2.2 * low + 0.2 * (high - low));
     let case = format!("pads {high}/{low}, wall 0.9");
-    closed_shell(
-        &case,
-        &body,
-        0.9,
-        solid - (18.2 * 18.2 * 8.2 + boss),
-        within,
-        fails,
-    );
+    let want = solid - (18.2 * 18.2 * 8.2 + boss);
+    let within = within + (4.0 + 2.0 * 0.2) * moved / want;
+    closed_shell(&case, &body, 0.9, want, within, fails);
 }
 
 // ------------------------------------------------------------------- #25230

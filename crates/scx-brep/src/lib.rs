@@ -62,7 +62,7 @@ pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, U
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PcurveWriteError, Projected, Written,
-    between_samples, chart_gap, undecided,
+    between_samples, chart_gap, turns_past_check, undecided,
 };
 pub use proof::{Contacts, ContractProof};
 pub use record::{

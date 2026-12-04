@@ -352,6 +352,8 @@ impl Centre {
 struct Crossing {
     t: f64,
     k: usize,
+    /// The candidate's vertex the crossing is at, within its window's reach.
+    vertex: Option<VertexId>,
     at: f64,
     on_edge: Point3,
     gap: f64,
@@ -497,12 +499,28 @@ pub(crate) fn run(
             // the rail crosses an edge where it starts: which way it leaves is not decided
             return Ok(None);
         }
+        let edge_ends = ask
+            .body
+            .edge(ask.edge)
+            .map(|x| [x.start().id(), x.end().id()]);
         for end in 0..2 {
             let dir = if end == 0 { -1.0 } else { 1.0 };
+            let v = edge_ends.and_then(|e| e.get(end).copied());
+            let onto = |h: &Crossing| cands.get(h.k).map(|c| c.onto);
             let first = hits
                 .iter()
                 .filter(|h| dir * (h.t - ask.tm) > 0.0)
-                .min_by(|a, b| (dir * a.t).total_cmp(&(dir * b.t)));
+                .min_by(|a, b| match (onto(a), onto(b)) {
+                    // through a vertex: which edge comes first is not decided by the bounds
+                    (Some(fa), Some(fb))
+                        if a.vertex.is_some()
+                            && a.vertex == b.vertex
+                            && (a.t - b.t).abs() <= a.delta + b.delta =>
+                    {
+                        leave::through_vertex(ask.body, v, (fa, a.k), (fb, b.k))
+                    }
+                    _ => (dir * a.t).total_cmp(&(dir * b.t)),
+                });
             let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
             let (t_end, how) = match first {
                 Some(h) => {
@@ -523,11 +541,7 @@ pub(crate) fn run(
                     let point = rail.point(h.t);
                     let speed = rail.jet::<1>(h.t, Approach::Above).d[0].length();
                     let lb = up(bound + speed * h.delta);
-                    let vertex = c
-                        .ends
-                        .iter()
-                        .find(|(_, p)| up((*p - point).length()) <= lb + c.accuracy)
-                        .map(|(v, _)| *v);
+                    let vertex = leave::near_vertex(c, point, lb + c.accuracy);
                     leaves.push(Leave {
                         rail: j,
                         end,
@@ -1242,10 +1256,8 @@ fn crossings(
             };
             let foot = *inv.foot();
             let gap = up(foot.distance);
-            let near_end = c
-                .ends
-                .iter()
-                .any(|(_, p)| up((*p - point).length()) <= lb + c.accuracy);
+            let vertex = leave::near_vertex(c, point, lb + c.accuracy);
+            let near_end = vertex.is_some();
             let on = match inv {
                 Inversion::Inside(_) => gap <= lb + c.accuracy,
                 Inversion::Outside(_) => near_end,
@@ -1254,6 +1266,7 @@ fn crossings(
                 out.push(Crossing {
                     t,
                     k,
+                    vertex,
                     at: foot.at,
                     on_edge: foot.point,
                     gap,

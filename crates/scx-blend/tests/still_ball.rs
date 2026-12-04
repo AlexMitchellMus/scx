@@ -218,12 +218,18 @@ fn round(body: &Brep, at: &[Point3], r: f64) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    // the contract is the input's to keep: a crowned wall's NURBS round, its image over a box
+    // a rounding (3e-14) past the quarter, has a sliver span on which the volume's sign is
+    // not decided before the round (row PF995)
+    let proved = scx_check::contract(body, &mut cx, Contacts::Refused).is_ok();
     let body = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?
         .done
         .body;
     let report = scx_check::check(&body, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
+    if proved {
+        scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
+    }
     Ok(body)
 }
 
@@ -433,10 +439,7 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
 /// part's approximation tolerance (`5e-9` at the default): each alone, and the two together.
 #[test]
 fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
-    // a NURBS front round on a curved wall is refused `Undecided` before the still ball is
-    // read (row PF995)
-    let curved_front = |w: &Wall, f: &First| !matches!(w, Wall::Slant(_)) && *f == First::Front;
-    for (wall, first) in corners().filter(|(w, f)| *f != First::Upright && !curved_front(w, f)) {
+    for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
         let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
         let go = |lift: f64, d: f64| {
             round(

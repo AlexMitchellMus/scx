@@ -951,10 +951,9 @@ fn blend_clean(
     }
     let before = cx.scratch.charged();
     let first = blend_placed(body, asks, opts, cx);
-    // a free end with no crossing where its support's split ends, or a contact past the split:
-    // blended once more with the split out, on what the first blend left of the budget, and the
-    // split put back where it was not passed; if that is refused too the first refusal stands
-    // (rows `PF937`, `PF899`)
+    // a contact past its support's split: blended once more with the split out, on what the
+    // first blend left of the budget; if that is refused too the first refusal stands (row
+    // `PF899`, to be decided up front by row `PF996`)
     if let Err(refused) = &first
         && let Some(on) = crate::split_support::merged(body, asks, opts, refused, cx)
     {
@@ -2183,6 +2182,14 @@ fn blend_metered(
     // the corner Roll-over at a cusp (row PF22, pin #23442) or a ledge (row PF901, pin #10876):
     // a convex and a concave round the routed path refuses at their corner, built in two
     // passes, the convex round first; where it does not build, the refusal stands
+    // a cusp with an edge beyond, its end face split along a line through it: the splits of
+    // one surface taken out first and the asks blended on that body, as the pin's roll-over
+    // does (#23441); its answer stands
+    if let Some((edited, first)) =
+        crate::rollover::cusp::splits_out(body, &plan, asks, &routes, cx, budget)?
+    {
+        return on_edited(&edited, first, asks, opts, cx, budget);
+    }
     let mut corners =
         crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
     corners.extend(crate::rollover::ledge::ledges(
@@ -3106,9 +3113,11 @@ fn once_routed(
         collapsed: Vec::new(),
         rings: Vec::new(),
         handed: Vec::new(),
+        free_pieces: Vec::new(),
         past: Vec::new(),
         crowded,
         open,
+        continued: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -3128,6 +3137,13 @@ fn once_routed(
         &mut made,
         &mut filled,
     )?;
+    // a side edge and its continuation become one edge where nothing else ends at the corner
+    // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
+    // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
+    // its vertex, as the pin's does
+    for v in core::mem::take(&mut ins.continued) {
+        let _kept = draft.join_curves_at(v, cx.doc);
+    }
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -3601,8 +3617,7 @@ fn refuse_ends(
                     let cliff = plan.corner(*vertex).map(crate::Corner::kind)
                         == Some(CornerKind::Join(JoinKind::Cliff));
                     let crowd = crowded.iter().any(|c| c.vertex == *vertex);
-                    if !cliff && !crowd && plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2
-                    {
+                    if !cliff && !crowd && plan.end_others(*vertex).map_or(0, |c| c.len()) != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
@@ -3614,7 +3629,8 @@ fn refuse_ends(
                     spoke,
                     ..
                 } => {
-                    let others = plan.corner(*vertex).map_or(&[][..], crate::Corner::others);
+                    let others = plan.end_others(*vertex).unwrap_or_default();
+                    let others = &others[..];
                     // or the end face's two, the shared edge at the far end of one of them
                     // (row BL7n-b, checked as it is built): the supports' two edges and
                     // each shared edge at the vertex (others away beside an end face
@@ -3748,6 +3764,10 @@ struct Insert<'a> {
     /// Each rail piece past a same-surface edge at a plain join, with the face across it
     /// (row `BL9o`).
     handed: Vec<(FaceId, (EdgeId, Curve2, Extent1d))>,
+    /// Each rail of a roll-on piece to a free end (row `PF953`), put in its support's loop
+    /// once the corner's edges there are trimmed (the gap it fills is the one they leave):
+    /// the support, the rail's uses, its end vertices and the old vertex.
+    free_pieces: Vec<(FaceId, Vec<EdgeUse>, [VertexId; 2], VertexId)>,
     /// Each end face whose rib was cut past the face, on its continued surface (row
     /// `PT10c`).
     past: Vec<FaceId>,
@@ -3755,6 +3775,9 @@ struct Insert<'a> {
     crowded: Vec<Crowded>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
+    /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
+    /// once the insert is done (row `PF994`).
+    continued: Vec<VertexId>,
     stop: &'a Stop,
 }
 
@@ -4136,6 +4159,9 @@ impl Insert<'_> {
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
         }
+        for (face, news, ends, join) in core::mem::take(&mut self.free_pieces) {
+            self.splice_piece(face, &news, ends, join)?;
+        }
         let mut spoke_faces = Vec::new();
         let mut spoke_edges = Vec::new();
         for s in &spokes {
@@ -4396,11 +4422,13 @@ impl Insert<'_> {
             self.draft.remove_edge(b.edge);
         }
         for v in corners {
-            // a continued side edge keeps its corner, between it and its continuation
+            // a continued side edge keeps its corner, between it and its continuation, till
+            // the two are joined (row PF994)
             if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
                 self.draft.remove_vertex(v);
             }
         }
+        self.continued.extend(extended.iter().map(|x| x.vertex));
         self.rolls.sweep(self.draft);
         Ok(())
     }
@@ -4577,6 +4605,15 @@ impl Insert<'_> {
                     self.rings.push(r.face());
                 }
                 if is_piece {
+                    // a piece to a free end (row PF953): its support's gap is the one the
+                    // corner's edges leave once trimmed, and the split it crossed is one of them
+                    let free =
+                        |e: &FaceEnd| matches!(e, FaceEnd::Cut { .. } | FaceEnd::Cuts { .. });
+                    if f.ends().iter().any(free) {
+                        self.free_pieces
+                            .push((r.face(), news, [first, last], ends[0]));
+                        continue;
+                    }
                     // a piece to its run's own end (row PF1002): the seam it rolled on over
                     // now ends where the rails cross it, the part past them taken
                     if let Some((seam, v)) = self.end_seam(f.edge())
