@@ -2104,11 +2104,9 @@ pub(crate) fn cap_by(
 ) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     let next_rule = next;
-    let run = planned_of(plan, e)?
-        .trace()?
-        .runs()
-        .iter()
-        .find(|r| r.edge() == e)?;
+    // a piece rolled on over a seam to this end (row PF1002) is capped, not the run, and the
+    // seam it crossed bounds the round, not the cap
+    let (run, seam) = planned_of(plan, e)?.run_ending(e, v)?;
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -2130,7 +2128,7 @@ pub(crate) fn cap_by(
         .vertex(v)?
         .edges()
         .map(scx_brep::Edge::id)
-        .filter(|&x| x != e)
+        .filter(|&x| x != e && Some(x) != seam)
         .collect();
     let mut spokes = Vec::with_capacity(2);
     for (s, face) in run.blend().supports().iter().zip(run.faces()) {

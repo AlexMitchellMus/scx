@@ -45,7 +45,8 @@ mod roll_on;
 mod sections;
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
-    Crossing, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
+    Crossing, Toward, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
+    to_end as roll_on_to_end,
 };
 pub(crate) use sections::{Chord, chords_at, span as station_span};
 

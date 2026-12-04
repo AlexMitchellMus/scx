@@ -64,7 +64,7 @@ use scx_surface::Surface;
 
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::trace::{
-    Crossing, Kept, roll_on_chained, roll_on_next, trace_kept, trace_tried, traced_past,
+    Crossing, Kept, Toward, roll_on_chained, roll_on_next, trace_kept, trace_tried, traced_past,
 };
 use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError, sides};
 
@@ -302,13 +302,14 @@ pub struct Planned {
 
 /// Where a run rolls on across a smooth seam (row `BL47b`): run `run` ends at the crossing
 /// `at`, and the piece (face `piece`, after the chain's runs) goes on from there to the join
-/// on run `next`'s supports. The two share the section at the crossing. The piece is traced
+/// on run `next`'s supports, or (no `next`, [`Toward::End`], row `PF1002`) to the run's own
+/// end past the vertex, where the chain ends. The two share the section at the crossing. The piece is traced
 /// with the chain's faces ([`crate::faces`]), after the runs', so a chain refused at one of
 /// its own faces never traces it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Seam {
     pub(crate) run: usize,
-    pub(crate) next: usize,
+    pub(crate) next: Option<usize>,
     pub(crate) piece: usize,
     pub(crate) at: Crossing,
     pub(crate) boundary: EdgeId,
@@ -371,6 +372,23 @@ impl Planned {
         &self.seams
     }
 
+    /// The run of `e` that ends at `v`, and the seam it rolled on over to get there: a
+    /// roll-on's piece to the run's own end there ([`Toward::End`], row `PF1002`), else the
+    /// chain's run of `e`, with none.
+    pub(crate) fn run_ending(&self, e: EdgeId, v: VertexId) -> Option<(&Run, Option<EdgeId>)> {
+        for s in &self.seams {
+            if s.next.is_none()
+                && s.at.vertex == v
+                && let Some(r) = s.traced.and_then(|i| self.rolled.get(i))
+                && r.edge() == e
+            {
+                return Some((r, Some(s.boundary)));
+            }
+        }
+        let run = self.trace()?.runs().iter().find(|r| r.edge() == e)?;
+        Some((run, None))
+    }
+
     /// The pieces of chained roll-ons (row `BL16u`), traced with the plan.
     pub(crate) fn rolled(&self) -> &[Run] {
         &self.rolled
@@ -400,8 +418,8 @@ fn unasked_run_on(
     Ok(None)
 }
 
-/// The roll-on past the smooth leave `l` of run `k` of `t` (row `BL47b`): its seam, its
-/// piece to be face `piece`, else [`TraceError::RollOn`] by name where no link of the chain
+/// The roll-on past the smooth leave `l` of run `k` of `t` (row `BL47b`) toward `to`: its
+/// seam, its piece to be face `piece`, else [`TraceError::RollOn`] by name where no link of the chain
 /// runs on from the join on the face across the seam. Where none does but the piece rolls
 /// on again across the next smooth seam of its face (row `BL16u`, [`crate::trace`]'s
 /// chained roll-on), one seam for each piece, the pieces traced into `rolled`.
@@ -415,6 +433,7 @@ fn roll_on(
     scale: f64,
     tol: f64,
     chain_on: bool,
+    to: Toward,
     tried: &mut bool,
     rolled: &mut Vec<Run>,
     budget: &mut Budget,
@@ -439,11 +458,29 @@ fn roll_on(
         vertex,
         onto: l.onto(),
         rail: l.rail(),
+        to,
     };
+    // a piece to the run's own end is traced with the plan, its cap being cut on it
+    if to == Toward::End {
+        let run = t.runs().get(k).ok_or(TraceError::EmptyChain)?;
+        let traced =
+            crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)?
+                .ok_or_else(|| refused(edge))?;
+        rolled.push(traced);
+        return Ok(vec![Seam {
+            run: k,
+            next: None,
+            piece,
+            at,
+            boundary: l.edge(),
+            scale,
+            traced: Some(rolled.len() - 1),
+        }]);
+    }
     if let Some(next) = roll_on_next(body, t.runs(), k, at) {
         return Ok(vec![Seam {
             run: k,
-            next,
+            next: Some(next),
             piece,
             at,
             boundary: l.edge(),
@@ -474,7 +511,7 @@ fn roll_on(
     for (i, (at, boundary, run)) in pieces.into_iter().enumerate() {
         seams.push(Seam {
             run: from,
-            next,
+            next: Some(next),
             piece: piece + i,
             at,
             boundary,
@@ -485,6 +522,105 @@ fn roll_on(
         from = piece + i;
     }
     Ok(seams)
+}
+
+/// The crossings of smooth seams read at the ends of run `k` of `t` that are in `open`, where
+/// every such end meets no other link (row `PF1002`): the chain ends there, and the rail with
+/// no crossing left its face across a seam it rolls on over before the end's cap (the pin's
+/// `ProcessRollOver` past a tangent edge, traced again to the End). One smooth crossing for
+/// each rail with none, else nothing; the others' ends are not read.
+#[allow(clippy::too_many_arguments)]
+fn onto_ends(
+    body: &Brep,
+    ask: usize,
+    t: &Trace,
+    k: usize,
+    bridged: [bool; 2],
+    open: [bool; 2],
+    read: &[Leave],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Leave>, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(Vec::new());
+    };
+    let vertices = ends(body, run.edge())?;
+    for (v, open) in vertices.into_iter().zip(open) {
+        if !open {
+            continue;
+        }
+        for (j, other) in t.runs().iter().enumerate() {
+            if j != k && ends(body, other.edge())?.contains(&v) {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    let skip = [0, 1].map(|end| {
+        bridged.get(end).copied().unwrap_or(false) || !open.get(end).copied().unwrap_or(false)
+    });
+    let ls = match crate::leave::leaves_in(body, run, true, skip, budget, stop) {
+        Ok(ls) => ls,
+        Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut more = Vec::new();
+    for l in ls {
+        let fresh = l.smooth()
+            && open.get(l.end()) == Some(&true)
+            && !read
+                .iter()
+                .any(|r| r.rail() == l.rail() && r.end() == l.end());
+        if fresh
+            && let Some(&v) = vertices.get(l.end())
+            && before_cap(body, run.edge(), v, &l).map_err(|cause| PlanError::trace(ask, cause))?
+        {
+            more.push(l);
+        }
+    }
+    // each rail that left its face at an open end crossed: read before or here
+    let crossed = |end: usize, rail: usize| {
+        read.iter()
+            .chain(&more)
+            .any(|l| l.end() == end && l.rail() == rail)
+    };
+    let left = |end: usize, rail: usize| {
+        run.ends()
+            .get(rail)
+            .and_then(|e| e.get(end))
+            .is_some_and(|e| matches!(e, TraceEnd::Boundary { .. }))
+    };
+    let whole = !more.is_empty()
+        && (0..2).all(|end| {
+            open.get(end) != Some(&true) || (0..2).all(|r| !left(end, r) || crossed(end, r))
+        });
+    Ok(if whole { more } else { Vec::new() })
+}
+
+/// Whether the smooth crossing `l` of a rail of the round of `e` is the pin's rollover before
+/// an End at the smooth vertex `v` (`end_past_tangent_edge`, `end_awaits_rollover`): `e`
+/// runs on smoothly at `v` into another edge, the seam crossed is an edge at `v`, and the
+/// crossing lies short of the End's plane through `v` square to `e`, so the rail leaves its
+/// face before the cap would cut it.
+fn before_cap(body: &Brep, e: EdgeId, v: VertexId, l: &Leave) -> Result<bool, TraceError> {
+    let at_v = |x: EdgeId| body.edge(x).is_some_and(|g| g.ends().contains(&v));
+    if !at_v(l.edge()) {
+        return Ok(false);
+    }
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let mut smooth = false;
+    for g in vertex.edges().map(scx_brep::Edge::id).filter(|&g| g != e) {
+        smooth |= runs_on(body, e, g, v)?;
+    }
+    let Some(into) = crate::runout::leaving(body, e, v) else {
+        return Ok(false);
+    };
+    // the edge leaving `v` points back along the run: a crossing ahead along it, past the
+    // approximation tolerance, is short of the plane
+    let ahead = (l.point() - vertex.point()).dot(into);
+    Ok(smooth && ahead > body.resolution().approx().mm())
 }
 
 /// The leaves of run `k` of `t` with the crossings of smooth seams onto analytic faces read
@@ -536,6 +672,7 @@ fn onto_links(
                 vertex,
                 onto: l.onto(),
                 rail: l.rail(),
+                to: Toward::Join,
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -604,6 +741,7 @@ fn joins_read(
                     vertex,
                     onto: l.onto(),
                     rail: l.rail(),
+                    to: Toward::Join,
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
@@ -1108,6 +1246,7 @@ fn plan_body(
                 let mut left = Vec::with_capacity(t.runs().len());
                 let mut rolls = Vec::new();
                 let mut ran_out = Vec::new();
+                let mut ends_to: Vec<(usize, Leave)> = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
                     let ev = ends(body, run.edge())?;
                     let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)));
@@ -1122,6 +1261,21 @@ fn plan_body(
                     {
                         onto_links(body, &t, k, bridged, open, budget, stop)?
                     } else {
+                        None
+                    };
+                    // row PF1002: a run whose open ends are the chain's, each rail rolling on
+                    // over a smooth seam before it, settles there with those crossings
+                    let to_ends = match (&rolled, &unsettled) {
+                        (None, Some(TraceError::NoCrossing { .. })) if !neighbours => {
+                            onto_ends(body, ask, &t, k, bridged, open, &ls, budget, stop)?
+                        }
+                        _ => Vec::new(),
+                    };
+                    let unsettled = if to_ends.is_empty() {
+                        unsettled
+                    } else {
+                        ends_to.extend(to_ends.iter().map(|l| (k, *l)));
+                        ls.extend(to_ends);
                         None
                     };
                     if let Some(on) = rolled {
@@ -1202,6 +1356,11 @@ fn plan_body(
                 let scale = a.size.scale().mm();
                 for (k, l) in rolls {
                     let piece = t.runs().len() + seams.len();
+                    let to = if ends_to.contains(&(k, l)) {
+                        Toward::End
+                    } else {
+                        Toward::Join
+                    };
                     seams.extend(
                         roll_on(
                             body,
@@ -1212,6 +1371,7 @@ fn plan_body(
                             scale,
                             tolerance.mm(),
                             neighbours,
+                            to,
                             tried,
                             &mut rolled,
                             budget,

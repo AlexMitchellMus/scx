@@ -455,17 +455,14 @@ fn a_cap_past_the_rails_smooth_crossing_is_refused() {
     for lean in [-4.0, -0.1] {
         for which in [[1, 2], [2, 1]] {
             let body = leaning(lean);
-            let refused = inserted(&body, &front(&body, &which)).unwrap_err();
+            let ask = front(&body, &which);
+            // row PF1002: the plan settles the round's rail rolling on over the top's seam
+            // before the cap, with no overflow left; the build is not there yet
             assert!(
-                matches!(
-                    refused,
-                    InsertError::Corner {
-                        kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
-                        ..
-                    }
-                ),
-                "{lean} {which:?}: {refused:?}"
+                planned(&body, &ask).overflows().is_empty(),
+                "{lean} {which:?}"
             );
+            assert!(inserted(&body, &ask).is_err(), "{lean} {which:?}");
         }
     }
 }
