@@ -21902,3 +21902,30 @@ This slice ports the pin's distance solve in `surface/extend.rs` for the Tangent
 - In `crates/scx-local/tests/extend.rs`, `a_nurbs_sheet_not_grown_natural_is_unsupported` is removed on purpose, because the continuation is built. It is replaced by `a_nurbs_sheet_grows_tangent_or_curvature_continuous`.
 
 Sampled: none. Solidcore bugs: none.
+
+## surface port slice 10 as built (12-05)
+
+This slice is small: the cover of a region across a sweep's seam, the volume map's pseudo box, and three rows judged.
+
+**Cover across a sweep's turns** (the pin's #23441: `sweeps_in_closed_form`, `sweep_turn_window`, `cover_step_inversion_in`). The pin's cover drops onto the surface over its maximum analytic domain, one turn. Its fix searches a cone, or a torus or revolution with a planar generator, over every turn holding the surface's angles, and picks the turn nearest the guess. Here `Surface::covers` drops onto the whole surface (`Surface::invert` with no domain), every turn. So a region below a cone's seam, or a torus quarter across it, is covered as any region is, and the three rows are not needed. Test `a_region_across_or_below_the_seam_of_a_sweep_is_covered` (in `crates/scx-surface/src/cover/tests.rs`) holds it: the half of a cone at -pi to 0, a region across a cone's seam, and a torus region across its seam.
+
+**The volume's pseudo box** (`evaluate_bounding_box_simple`). The axis box was `BSplineVolume::bound`. The pin's pseudo box is now `BSplineVolume::pseudo_bound`, the hull of the lattice on a basis made from the corner control points at `w = 0`:
+- the first axis is `(P_000 - P_m00) + (P_0n0 - P_mn0)`;
+- the second is toward `(P_000 - P_0n0) + (P_m00 - P_mn0)` (`make_unit_ortho_vectors`);
+- the coordinate axes are used where the first is within `EFF_ZERO` of nothing.
+
+Test `pseudo_bound_lies_on_the_lattice_directions`: a lattice turned 30 degrees has the turned unit cube as its box, of volume 1, while its axis box is larger. A lattice flat in U is boxed on the axes, and a box past the domain gets none.
+
+**Rows.** 7 ledger rows:
+- `evaluate_bounding_box_simple`: ported.
+- `fixup_knots`: replaced by `KnotVector` validation in `BSplineVolume::new`, as the nurbs area mapped `fixup_knot_vector`.
+- `evaluate_iso_parametric_curve_simple`: not needed. The pin's always refuses because its volume evaluator is built off.
+- `grid_pts_normals`: not needed. The grid's points are `eval_grid`. Its only pin callers, the offset's sample grids, are replaced by `scx_offset::net::certified_offset_net`, which fits without sampled normals.
+- The three cover rows: not needed, as above.
+
+**Left, with reasons.**
+- `offset_extended`: an offset's extension refits its net (`Offset::new` takes an aim, a budget and a stop), which `extend_by_distance` does not carry. `Procedural::extended` refuses offsets (`NotExtendable`).
+- `math::det::asinh` and `acosh`: correctly rounded `fmath` functions are scx-num's work. `scx_curve::open_conic` has few-ulp crate-private ones.
+- `Sphere::seam_start_axes`: its caller is the sphere-cone intersection (ssi).
+
+Tests: the two above were added; none were removed. Sampled: none. Solidcore bugs: none.
