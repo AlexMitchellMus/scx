@@ -21152,6 +21152,46 @@ Mapping:
 **Sampled.** None new; the reseated face is seamed through `seam_face`, which tags `SeamWinding` as before. **Solidcore bugs.** None: the pin completes these faces.
 
 **Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 902 tests, removed before the commit). `sphere_outside` ran 19 times: only on sphere faces with one loop that winds round nothing. 6 had no settling neighbour and stopped after one scan of the faces. 13 were lifted a second time on the reseated sphere: 5 wound `-1` and were completed (all five from the new tests), 7 wound `+1` (caps, left as read) and 1 wound `0`. No other test's result changed.
+
+## io port slice 11 as built
+
+The pin's torus outside completion (#17930, #20550): `complete_outsides` for a torus, `widest_free` and `torus_seams` in `assembly/seams.rs`.
+
+**The refusal it fixes.** A ring written as two faces on one torus sharing one loop (a patch, and the rest round it with the loop run back) was read with the rest as the patch turned over. Both faces then lay on the patch, and the solid was refused because its volume enclosure held zero (`sign_undecided`).
+
+**As built** (`scx_step::assemble::seam`):
+- `seam_face`: in the no-winding arm, after `sphere_outside`, a face on a ring torus tries `torus_outside`. When that gives a point, the face gets the torus's two seams through it as its outer bound (`torus_box`), reversed for a face against its natural normal. Its own loops stay as holes.
+- `Assembler::torus_outside` needs every loop clockwise and a face beside it that settles the way round.
+  - Clockwise: each loop's exact pcurves, alone, must not bound a region (`FaceRecord::is_bounded_region` is `Some(false)`). This is the judgement the reader makes of every face. The pin integrates 16 samples a use instead.
+  - Settling: `patch_beside` with any torus (#20550: another ring of a union), or a settled plane.
+  - Seam point: the middle of the widest stretch of `u` and of `v` that the loops leave free.
+- `widest_free` reads the stretches from each use's exact uv extent (`Curve2::extent_over`, within the allowance in turns), not from samples. It keeps the pin's margin: four times the allowance at the smallest radius that angle is measured at (`R - r` for `u`, `r` for `v`).
+- `Assembler::torus_box` is the pin's `torus_seams` at any `(u, v)`. `whole_torus` (#22997) now calls it at the origin.
+
+Unlike the pin, scx does not turn the torus to start at the seams: scx tori have no tube start, and the loops' exact pcurves place the box wherever the seams lie. A patch at `u0 = 3, v0 = 1.5` and one at `5.5, 4.0` (seams across `u = 0` and `v = 0`) build the same ring as one at the origin.
+
+The ledger rows `complete_sphere_outside` and `plane_settled` set to `whole` in slice 10 (not a ledger state) are now `ported` and `replaced`.
+
+Tests added:
+- `scx-step` `tp_step`:
+  - `a_ring_as_a_patch_and_the_rest_round_it_is_the_whole_ring`: three patch placements, each with the volume `2 pi^2 R r^2` and the area `4 pi^2 R r`.
+  - `a_ring_rest_with_no_patch_is_left_as_read`: the rest alone is a sheet, the patch, as in the pin.
+- `scx-step` `assemble::seam::tests`:
+  - `the_widest_free_stretch_is_found_round_the_turn`: inner gaps, the gap round the turn's end, overlapping spans, full cover, and the margin.
+
+Removed: none.
+
+Not tested: two rings joined (#20550), whose shared loop is a quartic intersection curve; no hand-written STEP case builds one.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::complete_outsides` -> `scx_step::assemble::seam::Assembler::torus_outside` (and `sphere_outside`, slice 10) (ported).
+- `seams::widest_free` -> `seam::widest_free` (replaced: exact extents instead of samples).
+- `Assembly::torus_seams` -> `Assembler::torus_box` (ported).
+- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: the natural flag gives the side, not the shell's sides map).
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 905 tests, removed before the commit). `torus_outside` ran 7 times, only on torus faces whose loops wind round nothing. 4 had every loop clockwise, which took one `exact_loops` per loop. 3 of those had a settling neighbour and were completed, all from the new tests; each read the extents of its 4 uses. No other test's result changed.
 ### blend-feet port slice 14 as built
 
 Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
