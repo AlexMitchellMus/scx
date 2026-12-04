@@ -928,8 +928,8 @@ fn a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut() {
     ]);
 }
 
-/// The whole sweep, 120 cases (minutes). Run it with `cargo nextest run -p scx-boolean --test
-/// ops_cases --run-ignored only every_case_of_a_ball_with_its_poles_near_a_rolls_face`.
+/// The whole sweep, 120 cases (minutes). Run it with `cargo nextest run -p scx-boolean
+/// --run-ignored only ops_cases::every_case_of_a_ball_with_its_poles_near_a_rolls_face`.
 #[test]
 #[ignore = "the full 120-case sweep takes minutes; the gate runs the sample above"]
 fn every_case_of_a_ball_with_its_poles_near_a_rolls_face_is_cut() {

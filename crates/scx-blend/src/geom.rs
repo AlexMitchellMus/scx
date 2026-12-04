@@ -1562,8 +1562,7 @@ fn build(
 /// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
 /// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
 /// wider net does not answer by itself: on the corpus that retry built no case and cost
-/// one refused case (`4143-fillet-notch-rim-on-bspline-ramp#3`) a second, larger net,
-/// several times the pin's whole run.
+/// one refused case a second, larger net, several times the pin's whole run.
 #[allow(clippy::too_many_arguments)]
 fn on_net_past(
     ctx: &Ctx<'_>,

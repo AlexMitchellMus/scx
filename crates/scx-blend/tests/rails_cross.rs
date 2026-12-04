@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Blends of both convexities whose rails cross before their corner (research 80
-//! "`BL35j` as built"): rounds rolled over at the cusp (row `PF22`), chamfers built as the
-//! pin's Mixed corner (research 80 "`BL65` as built").
+//! "`BL35j` as built"): rounds rolled over at the cusp (row `PF22`), chamfers built in turns
+//! (rows `PF36`, `PF889`).
 //!
 //! The tangent peg: a bar 40 × 16 × 10 joined with a cylinder `R = 8` about `(40, 8)`,
 //! 20 high, so the bar's front face `y = 0` runs tangent into the cylinder along `x = 40`.
@@ -9,10 +9,8 @@
 //! both leave `V = (40, 0, 10)` along `-x`: the top closes to a cusp at `V`, and blends of
 //! size `d` on the two edges have rails on the top, `y = d` and the circle of radius `8 + d`,
 //! that cross at `X = (40 - sqrt(32 d), d, 10)`, before `V`. For rounds the cusp rolls over
-//! (row `PF22`, the pin's #23442) in two passes. For chamfers by two distances it is built
-//! (row `BL65`): two Coons faces on the corner's closed-form vertices, Sampled
-//! (`Owed::MixedCorner`). One equal chamfer of both is built in turns (pin #24186), the
-//! convex edge first.
+//! (row `PF22`, the pin's #23442) in two passes. Chamfers are built in turns, the convex edge
+//! first, whether of one distance (pin #24186) or by sides (pin #24756).
 
 #![allow(
     clippy::unwrap_used,
@@ -152,77 +150,6 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-fn has_vertex(b: &Brep, q: Point3) -> bool {
-    b.vertices().any(|x| (x.point() - q).length() < 1e-9)
-}
-
-/// The chamfered corner (row `BL65`; until it, refused as crossing rails like the rounds),
-/// asked as two equal distances along the top (so not as one equal chamfer, which is built
-/// in turns: the next test): built twice to the same bytes, a solid that passes the contract, with the corner's six
-/// vertices at their closed forms (research 80 "`BL35j` as built") and its new edges
-/// Sampled, owed the Mixed corner's proof.
-///
-/// The volume is bounded independently: away from the box `[X_x - d, 40] x [-d, d] x
-/// [10 - d, 10 + d]` the body is the peg less the front chamfer's prism (`d²/2` a unit of
-/// length) and with the concave chamfer's half turn (Pappus: area `d²/2` about a centroid
-/// `8 + d/3` from the axis), each in closed form (outside the box the two sweeps are
-/// disjoint and untrimmed, and the corner's faces lie inside it), so the volume is that
-/// within the box's volume.
-#[test]
-fn the_peg_s_front_edge_and_concave_arc_chamfered_by_distances_are_built_as_a_mixed_corner() {
-    let body = peg();
-    let top = top_face(&body);
-    for d in [2.0_f64, 5.0] {
-        let distances = Chamfer::Distances {
-            first: mm(d),
-            second: mm(d),
-            along: top,
-        };
-        let asks = asks_of(&body, &Size::Chamfer(distances), Section::Chord);
-        let a = run(&body, &asks).unwrap().done.body;
-        let b = run(&body, &asks).unwrap().done.body;
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let report = scx_check::check(&a, &mut cx, Scope::Import).unwrap();
-        assert_eq!(report.class, Class::Solid, "d = {d}: {report:?}");
-        scx_check::contract(&a, &mut cx, Contacts::Refused).unwrap();
-        assert_eq!(
-            scx_record::encode(&a).unwrap(),
-            scx_record::encode(&b).unwrap()
-        );
-        let x = 40.0 - (32.0 * d).sqrt();
-        for p in [
-            Point3::new(x, d, 10.0),
-            Point3::new(40.0 - (16.0 * d + d * d).sqrt(), 0.0, 10.0 - d),
-            Point3::new(40.0, 0.0, 10.0 - d),
-            Point3::new(40.0, 0.0, 10.0),
-            Point3::new(40.0, 0.0, 10.0 + d),
-            Point3::new(40.0 - (16.0 * d - d * d).sqrt(), d, 10.0 + d),
-        ] {
-            assert!(has_vertex(&a, p), "d = {d}: no vertex at {p:?}");
-        }
-        let owed: Vec<_> = sampled_warnings(&a).into_iter().map(|w| w.kind).collect();
-        assert!(!owed.is_empty());
-        assert!(
-            owed.iter().all(|k| *k
-                == WarningKind::Sampled {
-                    owed: Owed::MixedCorner
-                }),
-            "{owed:?}"
-        );
-        let pi = core::f64::consts::PI;
-        let peg = 40.0 * 16.0 * 10.0 + 960.0 * pi;
-        let swept = peg - 40.0 * d * d / 2.0 + pi * (8.0 + d / 3.0) * d * d / 2.0;
-        let boxed = (40.0 - (x - d)) * (2.0 * d) * (2.0 * d);
-        let got = vol(&a);
-        assert!(
-            (got - swept).abs() <= boxed,
-            "d = {d}: volume {got}, {swept} within {boxed}"
-        );
-    }
-}
-
 /// The bar's top: the face both asked edges bound.
 fn top_face(body: &Brep) -> FaceId {
     let faces =
@@ -232,7 +159,8 @@ fn top_face(body: &Brep) -> FaceId {
     *front.iter().find(|f| arc.contains(f)).unwrap()
 }
 
-/// One equal chamfer of the front edge and the concave arc (pin #24186): the convex edge
+/// One chamfer of the front edge and the concave arc, of one distance (pin #24186), two equal
+/// ones or one at 45 degrees (pin #24756), which are the same in a right angle: the convex edge
 /// turns over into the concave one at `V`, so they are built in two turns, the front edge
 /// first and the arc on what it leaves. The body is the two edges chamfered one at a time,
 /// to the same bytes, with nothing Sampled (no Mixed corner), a solid under the contract.
@@ -241,8 +169,27 @@ fn top_face(body: &Brep) -> FaceId {
 #[test]
 fn the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time() {
     let body = peg();
-    for d in [2.0_f64, 5.0] {
-        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    let along = top_face(&body);
+    let sizes = |d: f64| {
+        [
+            Chamfer::Equal(mm(d)),
+            Chamfer::Distances {
+                first: mm(d),
+                second: mm(d),
+                along,
+            },
+            Chamfer::DistanceAngle {
+                distance: mm(d),
+                angle: core::f64::consts::FRAC_PI_4,
+                along,
+            },
+        ]
+    };
+    for (d, size) in [2.0_f64, 5.0]
+        .into_iter()
+        .flat_map(|d| sizes(d).map(|s| (d, s)))
+    {
+        let size = Size::Chamfer(size);
         let [both] = asks_of(&body, &size, Section::Chord);
         let together = run(&body, std::slice::from_ref(&both)).unwrap();
         let a = together.done.body;
@@ -337,4 +284,27 @@ fn the_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
             assert_eq!(there, Ok(()), "r{r} {}", map.name);
         }
     }
+}
+
+/// Where the Roll-over is tried and refused, the corner's refusal names why: at `r = 10` the
+/// second pass's round runs off its face as a concave chain, which no overflow is built for.
+#[test]
+fn a_refused_cusp_says_why_its_roll_over_was() {
+    let body = peg();
+    let asks = asks_of(&body, &Size::Radius(mm(10.0)), Section::Circle);
+    let refused = run(&body, &asks).unwrap_err();
+    let InsertError::RailsCross {
+        rolled: Some(why), ..
+    } = &refused
+    else {
+        panic!("{refused:?}")
+    };
+    assert!(matches!(**why, InsertError::Unrolled { .. }), "{why:?}");
+    let (said, why) = (refused.to_string(), why.to_string());
+    assert!(
+        said.ends_with(&format!(
+            "rolling one round over the other was tried first: {why}"
+        )),
+        "{said}"
+    );
 }

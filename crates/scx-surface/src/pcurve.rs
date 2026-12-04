@@ -371,7 +371,7 @@ pub fn pcurve_of(
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
-        let pc = nurbs_iso(c, s, points[0], over, tol).ok_or(no_form)?;
+        let pc = iso_line(c, s, points[0], over, tol).ok_or(no_form)?;
         for (&t, &p) in ts.iter().zip(&points) {
             let miss = (surface.point(pc.point(t)) - p).length();
             if miss.is_nan() || miss > tol {
@@ -397,7 +397,7 @@ pub fn pcurve_of(
     // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
     // curve through the definition; otherwise no closed form, as before.
     if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface) {
-        let pc = procedural_iso(c, s.net(), points[0], over, tol);
+        let pc = iso_line(c, s.net(), points[0], over, tol);
         if let Some(pc) = pc.filter(|pc| {
             ts.iter().zip(&points).all(|(&t, &p)| {
                 let miss = (surface.point(pc.point(t)) - p).length();
@@ -643,13 +643,15 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
 /// the surface point at `(f, t)`. The pin takes the curve for the iso curve when they are
 /// equal knot for knot; here, when the certified bound of their distance at every parameter
 /// of `over` ([`scx_nurbs::deviation::distance_within`], which reads curves of other knots or
-/// degrees exactly) is within `tol`, on the same domain: so a side row of other knots (a
-/// straight row of a linear neighbour) is the line too. Only `over` is read, the part the
+/// degrees exactly) is within `tol`: so a side row of other knots (a straight row of a linear
+/// neighbour) is the line too, and so is a curve on a part of the iso's domain (one arc of a
+/// loft's section, row `N1c`; the pin trims the iso curve to the interval it compares). Only
+/// `over` is read, which both domains must hold: the part the
 /// pcurve serves (PF34: an edge on a piece of a long curve read the whole curve, each of a
 /// thread's edges the whole helix). A side is tried first; then the
 /// `f` of the surface point nearest the curve's start (an iso inside the domain, a
 /// trimmed sheet's edge), where the pin's drop takes the start's point inversion too. The
-/// inversion is on `surface` itself: for a procedural surface's net ([`procedural_iso`]) that
+/// inversion is on `surface` itself: for a procedural surface's net that
 /// is the net, whose row the curve is, not the definition, which stands off the row by up to
 /// the net's bound and so would move `f` off it (row `PF104`).
 fn nurbs_iso(
@@ -666,13 +668,15 @@ fn nurbs_iso(
         };
         Line2::new(origin, dir).ok().map(Curve2::Line)
     };
-    // The axes along which the curve runs on an iso curve's domain (the other direction's),
-    // its interval inside it.
+    // The axes whose iso curve is defined over the whole interval (the other direction's
+    // domain holds it), as the curve is.
     let axes: Vec<ParamAxis> = [ParamAxis::U, ParamAxis::V]
         .into_iter()
         .filter(|&axis| {
             let d = surface.knot_vector(other(axis)).domain();
-            curve.domain() == d && d.min() <= over.min() && over.max() <= d.max()
+            [d, curve.domain()]
+                .iter()
+                .all(|d| d.min() <= over.min() && over.max() <= d.max())
         })
         .collect();
     let on = |axis: ParamAxis, f: f64| {
@@ -684,8 +688,10 @@ fn nurbs_iso(
     for &axis in &axes {
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
-            // On both sides: a seam of a closed surface, whose use's side the face's loop
-            // decides, not the curve; left to the fit, as before.
+            // On both sides: the cut of a closed surface. With its period the two are copies of
+            // one line, as a cylinder's, and the loop's writer moves a use by whole periods.
+            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
+            // Without one, the face's loop decides the side, not the curve: left to the fit.
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
             (None, None) => {}
@@ -774,7 +780,8 @@ fn conic_iso(
     };
     for &axis in &axes {
         match (on(axis, false), on(axis, true)) {
-            // A seam: the use's side decides, not the curve (as `nurbs_iso`).
+            // A seam, as in `nurbs_iso`.
+            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
             (None, None) => {}
@@ -886,27 +893,28 @@ const fn other(axis: ParamAxis) -> ParamAxis {
 /// The work [`nurbs_iso`] may spend on finding an inner iso's parameter.
 const ISO_BUDGET: u64 = 1_000_000;
 
-/// [`nurbs_iso`] on a procedural surface's net, for the curve as it runs or reversed (its
-/// domain the negation of the net's: a closed form turned to run along `n_a x n_b`), the
-/// reversed curve's line run backwards.
-fn procedural_iso(
+/// [`nurbs_iso`] for the curve as it runs or reversed ([`NurbsCurve::reversed`], on the
+/// negated parameter: an edge run against the row, a closed form turned to run along
+/// `n_a x n_b`), the reversed curve's line run backwards.
+fn iso_line(
     curve: &NurbsCurve<3>,
-    net: &NurbsSurface<3>,
+    surface: &NurbsSurface<3>,
     start: Point3,
     over: Extent1d,
     tol: f64,
 ) -> Option<Curve2> {
-    let d = curve.domain();
-    let flipped = Extent1d::new(-d.max(), -d.min())?;
-    let along = [ParamAxis::U, ParamAxis::V].map(|a| net.knot_vector(a).domain());
-    if along.contains(&d) {
-        return nurbs_iso(curve, net, start, over, tol);
+    if let Some(pc) = nurbs_iso(curve, surface, start, over, tol) {
+        return Some(pc);
     }
-    if !along.contains(&flipped) {
+    let back = Extent1d::new(-over.max(), -over.min())?;
+    let held = [ParamAxis::U, ParamAxis::V].iter().any(|&a| {
+        let d = surface.knot_vector(a).domain();
+        d.min() <= back.min() && back.max() <= d.max()
+    });
+    if !held {
         return None;
     }
-    let over = Extent1d::new(-over.max(), -over.min())?;
-    match nurbs_iso(&curve.reversed(), net, start, over, tol)? {
+    match nurbs_iso(&curve.reversed(), surface, start, back, tol)? {
         Curve2::Line(l) => {
             let v = l.direction();
             Line2::new(l.origin(), Vec2::new(-v.x, -v.y))

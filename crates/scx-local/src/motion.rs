@@ -280,13 +280,23 @@ fn nurbs_offset(
     use scx_num::domain::ParamDomain;
     use scx_surface::{Definition, OffsetProof, extend};
     let dom = s.domain();
-    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
+    // A net closed in a direction runs over one period of it, from its cut.
+    let whole = |d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => Some(e),
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+        _ => None,
+    };
+    let (Some(u), Some(v)) = (whole(dom.u), whole(dom.v)) else {
         return Err(MoveUnsupported::NurbsOffset { face }.into());
     };
     // The surface continued by a margin first (LO1, where it continues), and the offset made over
     // that box: the traced sections of the new surface and its neighbours then lie inside one
     // smooth piece, not along the knot lines a later continuation would put on the old edges.
-    let (w, h) = (MARGIN * u.length(), MARGIN * v.length());
+    let margin = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Periodic { .. } => 0.0,
+        _ => MARGIN * e.length(),
+    };
+    let (w, h) = (margin(dom.u, u), margin(dom.v, v));
     let to = Extent2d::from_bounds(u.min() - w, v.min() - h, u.max() + w, v.max() + h);
     let (base, over) = match to.and_then(|to| extend(s, to).ok().map(|x| (x.surface, to))) {
         Some(x) => x,

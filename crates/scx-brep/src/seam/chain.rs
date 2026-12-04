@@ -260,13 +260,13 @@ pub(super) fn carry(draft: &mut Draft, face: FaceId, chain: &Chain, loops: Vec<L
     }
 }
 
-/// Joins the edges at each of `chain`'s inner vertices where they run on, writing the
+/// Joins the edges at each of the vertices `inner` where they run on, writing the
 /// pcurves of their faces again exactly (the turn wrote them apart), and drops an inner
 /// vertex no edge ends on any more. A join the draft leaves, or whose pcurves the exact
 /// writer refuses, is skipped and the draft put back as it was before it.
-pub(super) fn join_inner(draft: &mut Draft, chain: &Chain, doc: Document) -> Vec<EdgeJoin> {
+pub(super) fn join_inner(draft: &mut Draft, inner: &[VertexId], doc: Document) -> Vec<EdgeJoin> {
     let mut joins = Vec::new();
-    for &v in &chain.inner {
+    for &v in inner {
         if !draft.edges().any(|e| e.ends().contains(&v)) {
             draft.remove_vertex(v);
             continue;

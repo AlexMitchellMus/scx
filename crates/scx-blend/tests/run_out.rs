@@ -23,15 +23,17 @@
 use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, Blended, CornerEvent, CornerKind, CornerRoute, EndKind, InsertError, Size, blend,
-    classify, plan,
+    BlendAsk, Blended, CornerEvent, CornerKind, CornerRoute, EndKind, GeomError, InsertError, Size,
+    blend, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -179,6 +181,8 @@ fn a_round_on_a_boss_s_bottom_half_circle_runs_out_onto_the_box_side() {
         }];
         routes_built(&body, &asks);
         let out = twice(&body, &asks);
+        // each half of the rail has one place on the end face, proved
+        assert!(out.vertices().all(|v| v.accuracy().is_none()), "r {r}");
         let area = (1.0 - FRAC_PI_4) * r * r;
         let inset = r * (5.0 / 6.0 - FRAC_PI_4) / (1.0 - FRAC_PI_4);
         let removed = area * PI * (12.0 - inset);
@@ -243,4 +247,112 @@ fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face(
             );
         }
     }
+}
+
+/// A wall 200 x 20 x 8 with a bar on its side, the bar's end face slanted: it meets the wall
+/// along the line from `(40 - 10 k, 0)` to `(40, 10)`. The round of radius 2 in the edge the
+/// bar's top makes with the wall has its wall rail 2 above the bar, so it passes the vertex
+/// `(40, 10)` and ends on that line run on, at `x = 40 + 2 k`.
+fn slant(k: f64) -> (Brep, Result<Blended, InsertError>) {
+    let wall = [(-100.0, 0.0), (100.0, 0.0), (100.0, 20.0), (-100.0, 20.0)];
+    let wall = extrude(poly(&wall), 8.0, 16.0);
+    let bar = [
+        (-60.0, 0.0),
+        (40.0 - 10.0 * k, 0.0),
+        (40.0, 10.0),
+        (-60.0, 10.0),
+    ];
+    let body = unite(&wall, &extrude(poly(&bar), 0.0, 8.0));
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(-10.0, 10.0, 8.0))],
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let got = run(&body, &[ask]);
+    (body, got)
+}
+
+/// Row `PF853`: a rail that ends on its side edge's line run on past the vertex is proved to
+/// meet it once, as far as the rail was traced (12.2 mm past the vertex at `k = 6`). A rail that
+/// would end further on is refused, and so is one the slant takes back past the trace's
+/// other end.
+#[test]
+fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() {
+    let area = 4.0 * (1.0 - FRAC_PI_4);
+    for k in [-2.0, -1.0, 0.0, 1.0, 3.5, 5.0, 6.0] {
+        let (body, got) = slant(k);
+        let out = got.unwrap().done.body;
+        let owed = scx_brep::op::sampled_warnings(&out);
+        assert!(owed.is_empty(), "k {k}: {owed:?}");
+        let want = 100.0 * area + k * 8.0 * (5.0 / 6.0 - FRAC_PI_4);
+        let got = vol(&out) - vol(&body);
+        assert!((got - want).abs() <= 1e-9 * want, "k {k}: {got} vs {want}");
+    }
+    for k in [-3.1, 7.0, 8.0] {
+        let (_, got) = slant(k);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Geom {
+                    cause: GeomError::RunOut { .. },
+                    ..
+                })
+            ),
+            "k {k}: {:?}",
+            got.err()
+        );
+    }
+}
+
+/// The same past the vertex of a circle (the pin's `556` fillet): the round of radius 0.5 in
+/// the box's edge `x = 40, z = 0` ends on the boss. Its rail on the bottom, `x = 39.5`, passes
+/// the vertex `(40, 8)` and ends on the boss's circle run on, half a millimetre past it.
+#[test]
+fn a_rail_s_end_past_its_side_circle_s_vertex_is_proved() {
+    let body = boss();
+    let r = 0.5;
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(40.0, 4.0, 0.0))],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let out = run(&body, &[ask]).unwrap().done.body;
+    // the cut on the boss is a fitted curve, which owes its own proof; the rail's end owes none
+    let owed = scx_brep::op::sampled_warnings(&out);
+    assert!(
+        owed.iter().all(|w| !matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::RailEnd | Owed::RailMeetings
+            }
+        )),
+        "{owed:?}"
+    );
+    let end = p(39.5, 20.0 - (144.0_f64 - 0.25).sqrt(), 0.0);
+    let v = out
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .min_by(|a, b| (*a - end).length().total_cmp(&(*b - end).length()))
+        .unwrap();
+    assert!((v - end).length() <= 1e-9);
+    // the section's height at `r (1 - sin a)` from the edge is `r (1 - cos a)`, and the length
+    // there ends on the circle of radius 12
+    let g = |a: f64| {
+        let u = r * (1.0 - fmath::sin(a));
+        (20.0 - (144.0 - u * u).sqrt()) * r * (1.0 - fmath::cos(a)) * r * fmath::cos(a)
+    };
+    let n = 400;
+    let h = 0.5 * PI / f64::from(n);
+    let want: f64 = (0..=n)
+        .map(|i| {
+            let w = if i == 0 || i == n {
+                1.0
+            } else {
+                f64::from(2 + 2 * (i % 2))
+            };
+            w * g(h * f64::from(i)) * h / 3.0
+        })
+        .sum();
+    let got = vol(&body) - vol(&out);
+    assert!((got - want).abs() <= 1e-9 * vol(&body), "{got} vs {want}");
 }
