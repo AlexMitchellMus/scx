@@ -14776,7 +14776,7 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 2. Where both end at both ends and the two lie whole periods apart in uv, in one loop, the face goes round its surface between them: a wall that touches itself, no entry. 307's bores are this: edge 39 at u 12.5997 and edge 45 at -18.8162, the period 31.4159; 41 and 43 against 47 and 49 the same way.
 3. Otherwise they coincide in uv too, where a contact and a lens of no width have the same records: undecided, `Contact`.
 
-**What the corpora hold.** Four rows as first measured. PF819 and PF820 are fixed since (PF819c), and PF832 (PF835), and the suites say nothing on them now; the helper names PF833's two; every other body is clean.
+**What the corpora hold.** Four rows as first measured. PF819 and PF820 are fixed since (PF819c), and PF832 (PF835), and the suites say nothing on them now; the helper named PF833's two until they were fixed ("PF833 as built"); every other body is clean.
 
 | Body | Says | Row |
 |---|---|---|
@@ -14798,7 +14798,7 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 
 **PF906.** `1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim` #3, as the branch `pf835` first built it, has a strip of no width: this check says one `EdgesOverlap` on it (face 0, (20, 0, 30) to (80, 0, 30), 60 mm, gap at most 6e-14), and not `LoopsCross`. Run with the overlap still asked within the sum; the gap is far inside either.
 
-**Tests.** `scx-check/tests/loops_cross.rs` (16), `src/loops/tests.rs` (3). `scx-blend` `touching_rails.rs` `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` checks its bodies at `Full` and now expects PF833's overlap of 50 mm on each of the eight: the same two rails. Changed: `faces_cross.rs` `one_surface_pairs_are_settled_in_uv` asks `faces_cross` alone and expects under twice the Import scope's work, where it asked `Full` and expected under three times.
+**Tests.** `scx-check/tests/loops_cross.rs` (16), `src/loops/tests.rs` (3). `scx-blend` `touching_rails.rs` `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` checks its bodies at `Full` and expected PF833's overlap of 50 mm on each of the eight until PF833 was built: the same two rails. Changed: `faces_cross.rs` `one_surface_pairs_are_settled_in_uv` asks `faces_cross` alone and expects under twice the Import scope's work, where it asked `Full` and expected under three times.
 
 | Pin test | Here |
 |---|---|
@@ -15751,3 +15751,29 @@ The fillet's closed form as the case gives it is 1.7e-6 mm3 (1.2e-11 of it) abov
 
 - The corpora, one run each, main to here: fillets 2274.15 to 2274.28, blend_replay 659.23 to 659.19, offset 21.217 to 21.218, cadir 7.0333 to 7.0328.
 - scx-blend's tests, debug, one run: 5860.8 (612 tests) to 5876.5 (617), the five new ones 15.6.
+
+## PF833 as built (2026-12-04)
+
+`a_full_round_whose_rails_meet_along_part_of_one_of_them` with one plate at r 0.5 (both pick orders) had the right volume and a wrong boundary: one face whose loop ran out along a rail and back along another for 50 mm. The boundary is now the pin's, and the two names are off the boundary check's `EXPECTED`.
+
+**Cause.** A wall 1 thick stands on a plate. Both long edges of its end are rounded 0.5, so their rails lie on each other along z = 9.5. The lower round ends on the plate, at x = 0; the upper runs on over it to x = -1. Its rail was one edge from -1 to 50, with the lower round's end vertex lying on it. The search for meetings dropped two straight rails of one line, and `Insert::consume` (BL33) takes out only a face that is nothing but two edges with the same ends.
+
+**The pin** (tangency-labs/solidcraft#19502): `mapping_split_rail` (`fillet_executive/p2.rs`) splits a rail at the ends of the stitched fillet B-rep's edges, where `fillet_brep_pieces_along` (`fillet_geom/p1.rs:2379`) proves that two or more of them cover it end to end.
+
+**Built.**
+
+1. **The split** (`touch.rs` `runs_along`). Two straight rails of one line, or two arcs of one circle: an end of one inside the other, further than the reach from both its ends, splits the other there, at that end's vertex. From such an end the rail runs on along the other whichever way it goes, so the two cover each other there. It is a closed form and proved, and two whole circles stay a ring's (BL57).
+2. **The fold** (`insert.rs` `unfold`). In the support's loop, two neighbouring edges that turn back at a vertex where an edge collapsed, with the same ends and certified to lie on one curve, leave the loop and become one edge. The fold may go on from their other vertex, where a rail is in several pieces.
+3. **The refusal** (`lies_on_itself`, `InsertError::Strip`). A support that still has two such edges, where rails run together, is refused. The check would not find it: after the split both edges end at both ends of the run, which it leaves undecided (`Contact`).
+
+**Not built.** The wall bent round, with a plate at each end: the rails run together in the middle of the front, which is two faces without the stretch. main built it with the overlap, and it is refused now. Rails along one B-spline, or along a conic other than a circle, are not split (PF959).
+
+**The straight wall between two plates** never had the fault. The upper round's rail leaves the front over the plate, and `crease` takes that: each blend's region is taken away by a Boolean, and the second one splits the first one's rail as any Boolean splits an edge. So that route cannot write two rails along each other, and needs no fix. With one plate `crease` refuses (`Cap`), and the insert builds the round as one that runs out (BL23).
+
+**Corpora.** Of the 1029 bodies the fillets, booleans, blend replay and offset replay suites build, the two above are the only ones whose records differ from main's, and the only ones that gain a split. No pair of arcs occurs in them.
+
+@COST@
+
+**Tests.** `scx-blend/tests/rails_along.rs`: the wall on one plate, straight and bent round, rounded and chamfered, in both pick orders, to the closed-form volume, with a full check that finds and leaves nothing, nothing sampled, and the shared edge's and the own edge's lengths. The straight one also turned and mirrored. The wall between two plates: straight to its volume, bent refused. `touch.rs`: `an_end_inside_a_rail_it_runs_along_splits_it` and its arc twin, 0.9 and 1.1 of the reach about the other's end. `touching_rails.rs` `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` is back to an empty list under `Scope::Full` on its 8 bodies. None removed.
+
+**Sampled.** No site. Solidcore bugs: none.

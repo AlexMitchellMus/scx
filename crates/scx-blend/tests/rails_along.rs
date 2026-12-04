@@ -229,37 +229,26 @@ fn the_longer_of_two_arcs_is_split_where_the_shorter_ends() {
 }
 
 /// A plate at each end: the rails run together in the middle of the front, which is two faces
-/// without the stretch. Never a body that lies on itself there.
+/// without the stretch. On the straight wall each blend's region is taken away by a Boolean,
+/// which splits the first one's rail. The bent wall's rounds are written as they are, where a face
+/// is not parted: a refusal, not a body whose front lies on itself.
 #[test]
-fn rails_that_run_together_in_the_middle_build_right_or_not_at_all() {
+fn rails_that_run_together_in_the_middle_of_a_face() {
+    let straight = joined(
+        slab(0.0, 50.0, 9.0, 10.0),
+        vec![slab(-1.0, 0.0, 0.0, 10.0), slab(50.0, 51.0, 0.0, 10.0)],
+    );
+    let bent = joined(
+        sector(0.0, 1.2, 9.0, 10.0),
+        vec![sector(-0.1, 0.0, 0.0, 10.0), sector(1.2, 1.3, 0.0, 10.0)],
+    );
     for section in [Section::Circle, Section::Chord] {
-        let body = joined(
-            slab(0.0, 50.0, 9.0, 10.0),
-            vec![slab(-1.0, 0.0, 0.0, 10.0), slab(50.0, 51.0, 0.0, 10.0)],
-        );
-        let edges = picks(&body, |p| p.y.abs() < 1e-9);
-        let got = blended(&body, &[ask(&edges, 0.5, section)]);
-        println!(
-            "straight {section:?}: {:?}",
-            got.as_ref().map(|b| (b.faces().count(), along(b)))
-        );
-        if let Ok(b) = got {
-            sound("straight", &b, 1400.0 - corner(section, 0.5).0 * 102.0);
-        }
-        let body = joined(
-            sector(0.0, 1.2, 9.0, 10.0),
-            vec![sector(-0.1, 0.0, 0.0, 10.0), sector(1.2, 1.3, 0.0, 10.0)],
-        );
-        let edges = picks(&body, |p| (fmath::hypot(p.x, p.y) - OUTER).abs() < 1e-9);
-        let got = blended(&body, &[ask(&edges, 0.5, section)]);
-        println!(
-            "arcs {section:?}: {:?}",
-            got.as_ref().map(|b| (b.faces().count(), along(b)))
-        );
-        if let Ok(b) = got {
-            let (a, m) = corner(section, 0.5);
-            let flat = 0.5 * (OUTER * OUTER - INNER * INNER);
-            sound("arcs", &b, flat * 3.2 - (a * OUTER - m) * 2.6);
-        }
+        let edges = picks(&straight, |p| p.y.abs() < 1e-9);
+        let b = blended(&straight, &[ask(&edges, 0.5, section)]).unwrap();
+        let want = 1400.0 - corner(section, 0.5).0 * 102.0;
+        sound("straight", &b, want);
+        let edges = picks(&bent, |p| (fmath::hypot(p.x, p.y) - OUTER).abs() < 1e-9);
+        let e = blended(&bent, &[ask(&edges, 0.5, section)]).unwrap_err();
+        assert!(e.starts_with("Strip"), "{e}");
     }
 }
