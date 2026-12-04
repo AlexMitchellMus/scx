@@ -20866,6 +20866,77 @@ Removed: none.
 - None removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 9 as built (2026-12-04): a vertex chamfered by a plane (PF85), the unchecked rows decided
+
+**What.**
+
+- The pin's kernel `vertex_chamfer` (#24866) with ops `vertex_chamfer::plan` and `describe` is now in `scx_blend`. At a corner of three straight edges, `corner_cuts` finds:
+  - the point at each distance along its edge;
+  - the plane through those points, facing the vertex;
+  - the corner tetrahedron's volume and the chamfer triangle's area, in closed form;
+  - a tool for the caller to cut from the body with a Boolean. Its base is twice the triangle, on the plane, and its apex lies past the vertex.
+
+  The distances go to the edge most along X, then to the one of the other two most along Y, then to the last. Ties within the pin's `AXIS_TIE` are broken by the edges' other components and their far ends, never by listing order. `vertex_corner` reads a body vertex's edges and their far ends, and `vertex_chamfers` reads and plans in one call. As in the pin, the Boolean belongs to the caller.
+- The pin's unchecked-geometry rows are marked not needed, per the 12-04 ruling: scx certifies on every make, and there is no unchecked switch. They are `blend_definition::adopt_unchecked`, `is_unchecked`, `Body::unchecked_faces` and `Body::prove_unchecked`; `body::Body::from_record_unchecked`; and `session::certifying` (with its `Restore`), `set_thread_certify` and `certifies`.
+- `prism::bridge_walls` stays not ported. It forwards to the kernel's `prism::bridge`, which belongs to the planar area.
+
+**Differences from the pin.**
+
+- *The pick.* The pin's corner carried the point the vertex was picked at, and refused a pick farther than a reach from its vertex. An scx corner names its `VertexId`. A vertex the body does not have, or a vertex point that is not finite, is `NoVertex`.
+- *The refusal.* It is the typed `VertexChamferRefusal`, and its `Display` gives the ops `describe` sentences. The pin's ops gave only the sentence.
+- *The constants.* The pin's `AXIS_TIE` (1e-9) and its flatness factor (1e-9 of the distances' product) are kept, with comments naming them.
+
+**Tests.**
+
+- In `crates/scx-blend/tests/vertex_chamfer.rs`, the pin's seven `vertex_chamfer_plan` tests on the same corners:
+  - a box corner with one distance;
+  - X, then Y, then Z;
+  - a corner that is not square;
+  - two corners on one edge;
+  - the refusals;
+  - edges an ulp apart, in any order;
+  - small unequal distances.
+- Also there: a block's corner read from the body, with a missing vertex and an overlap.
+- None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 10 as built (2026-12-04): a fit spline's bounds, the rest of the ops rows mapped to their areas
+
+**What.**
+
+- `curve_fit::fit_spline_bounds` is now `scx_nurbs::fit::fit_spline_bounds`. The application's sketch import reads it. A clamped cubic spline is given as Bezier pieces, with every interior break three times. It is compared with the degree 1 polygon through its fit points on the same breaks:
+  - the bulge is the certified distance of the two at the same parameter (`deviation::distance`);
+  - the deviation is the certified distance from the spline at a fit point to each point merged into it (`deviation::interpolation_bound`).
+- `curve_fit::rebuild` and `as_itself` are not needed. Their one caller is `edge_as_curve`, which is dead code with no application caller.
+- `gap_wedge::v` and `a` are record-array conversions, replaced by typed points.
+- Every other partial or not-ported ops row now names the area its missing piece waits on:
+  - `prism` region Booleans: ellipse arcs and splines in `scx_planar::boolean` (planar area);
+  - `spline_projection`: `scx_bodyq::project`;
+  - `sweep`, `trim` and `surface_cvs`: local-make;
+  - `blend` and `gap_wedge`: the blend areas;
+  - `offset`: offset;
+  - `stitch`: `scx_repair::sew`;
+  - `section_corners`: the kernel's reach rows (bodyq area);
+  - `face_surface`: the kernel's `eval::planar_tensor` (surface area);
+  - `file`: PT302;
+  - `spline::degree_reduced`: PT902.
+- The `rational_rim` rows stay with the Forms area.
+
+**Differences from the pin.**
+
+- *Errors.* The pin refused every bad input with `Error::Argument`. scx gives `FitSplineError` with one cause each: `NoPieces`, `Apart { piece }`, `NotFinite`, `NearIndex`, and the curve's or the bound's own error.
+- *Limits.* The pin's `CURVE_MAX_POINTS` and the record's coordinate bound have no counterpart, because no record holds the spline.
+
+**Tests.**
+
+- In `crates/scx-nurbs/src/fit/spline_bounds.rs`, the pin's two `curve_fit` tests:
+  - `a_fit_spline_is_bounded_against_its_polygon_and_its_merged_points`;
+  - `bad_fit_spline_pieces_are_refused`, now checking each refusal's cause.
+- None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## Forms port slice 4 as built (12-04): fills, linkage, regularity, quad caps and recharts
 
 Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the fill family: the Coons fill of four directed rows, the guided fit's tensor basis, G^n linkage jets, the outward-rounded regularity proof of a rational cap, quad caps from four exact rim sides, and the recharts (Duffy triangles and the source charts of a guided fit, with its guide loop).
