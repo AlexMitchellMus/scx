@@ -917,24 +917,18 @@ pub(crate) fn chain_faces(
         budget.charge(1)?;
         let piece = roll_on_run(body, runs, planned.rolled(), s, tol, budget, stop)?;
         let seams = planned.seam_ends(s.piece);
+        // a piece to a free end is cut there as the run would have been (row PF953)
+        let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
         out.push(face(
-            body,
-            plan,
-            &piece,
-            &[],
-            seams,
-            tol,
-            fit,
-            res,
-            budget,
-            stop,
+            body, plan, &piece, leaves, seams, tol, fit, res, budget, stop,
         )?);
         blends.push(piece.blend().clone());
     }
     Ok((out, blends))
 }
 
-/// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports.
+/// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports, or on
+/// to the run's own end (row `PF1002`).
 fn roll_on_run(
     body: &Brep,
     runs: &[Run],
@@ -955,18 +949,28 @@ fn roll_on_run(
             .cloned()
             .ok_or(GeomError::Empty { edge: s.boundary });
     }
-    let (Some(run), Some(next)) = (runs.get(s.run), runs.get(s.next)) else {
+    let Some(run) = runs.get(s.run) else {
         return Err(GeomError::Empty { edge: s.boundary });
     };
-    crate::trace::roll_on_piece(body, run, next, s.at, tol, s.scale, budget, stop)
-        .map_err(typed)?
-        .ok_or_else(|| {
-            typed(crate::TraceError::RollOn {
-                edge: run.edge(),
-                boundary: s.boundary,
-                face: s.at.onto,
-            })
+    let piece = match s.next {
+        Some(next) => {
+            let Some(next) = runs.get(next) else {
+                return Err(GeomError::Empty { edge: s.boundary });
+            };
+            crate::trace::roll_on_piece(body, run, next, s.at, tol, s.scale, budget, stop)
+        }
+        // row PF1002: on to the run's own end, on the support across the seam
+        None => {
+            crate::trace::roll_on_to_end(body, run, s.at, s.boundary, tol, s.scale, budget, stop)
+        }
+    };
+    piece.map_err(typed)?.ok_or_else(|| {
+        typed(crate::TraceError::RollOn {
+            edge: run.edge(),
+            boundary: s.boundary,
+            face: s.at.onto,
         })
+    })
 }
 
 /// Each rail of a run whose end is a roll-on's seam (row `BL47b`) ends at the crossing.
@@ -1212,6 +1216,11 @@ struct Ready {
     /// face's cut at a corner that is no blend of several rounds (the pin's
     /// `extend_before`/`extend_after`).
     past: [bool; 2],
+    /// Which ends the trace is run on past before the net is built (row `PF953`): an End
+    /// cut by a chain of end faces that holds a face a rail ran past its end face onto. The
+    /// chain's cut crosses the edge between them past where the rails leave, beyond the net
+    /// over the rails alone; the pin runs every such end on past its faces.
+    ahead: [bool; 2],
 }
 
 /// A run's face (the module docs), made ready and built.
@@ -1301,10 +1310,10 @@ fn ready(
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
     // BL16-cove): the end faces' cut crosses that face too, no free cap
     let chained = |v: VertexId, end: usize| {
-        let (Some(a), Some(b), Some(c)) = (leave(0, end), leave(1, end), plan.corner(v)) else {
+        let (Some(a), Some(b), Some(c)) = (leave(0, end), leave(1, end), plan.end_others(v)) else {
             return false;
         };
-        crate::corner::end_chain(body, c.others(), run.faces(), [a.onto(), b.onto()]).is_some()
+        crate::corner::end_chain(body, &c, run.faces(), [a.onto(), b.onto()]).is_some()
     };
     // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     let mut capped = [false; 2];
@@ -1353,7 +1362,13 @@ fn ready(
                 }
             }
             // two rounds ending apart (row BL38b)
-            Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v).is_some(),
+            // the later round's cap is built into its wall (row PF993)
+            Some(CornerKind::Turn) => {
+                crate::free_cap::two_caps(body, plan, v).is_some_and(|caps| {
+                    *wall = caps.iter().find(|c| c.edge == e).and_then(|c| c.wall);
+                    true
+                })
+            }
             _ => false,
         };
     }
@@ -1584,8 +1599,8 @@ fn ready(
         // two end faces meeting along an edge (row BL14h): each rail's own, by the corner's
         // edges
         let two = || {
-            plan.corner(v)
-                .and_then(|c| crate::corner::two_end_faces(body, c.others(), run.faces()))
+            plan.end_others(v)
+                .and_then(|c| crate::corner::two_end_faces(body, &c, run.faces()))
         };
         Ok(match (leave(0, end), leave(1, end), a, b) {
             (Some(a), Some(b), ..) if on_end && a.onto() == b.onto() => EndAt::Cut(v, a.onto()),
@@ -1593,8 +1608,8 @@ fn ready(
                 Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
                 // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):
                 // the cut crosses that face too
-                _ => match plan.corner(v).and_then(|c| {
-                    crate::corner::end_chain(body, c.others(), run.faces(), [a.onto(), b.onto()])
+                _ => match plan.end_others(v).and_then(|c| {
+                    crate::corner::end_chain(body, &c, run.faces(), [a.onto(), b.onto()])
                 }) {
                     Some((faces, edges)) => {
                         Chain::of(&faces, &edges).map_or(EndAt::Corner(v), |c| EndAt::Cuts(v, c))
@@ -1682,6 +1697,20 @@ fn ready(
         matches!(kind, Some(CornerKind::End(_)))
             && matches!(ends.get(end), Some(EndAt::Cut(..) | EndAt::OnPlane(..)))
     });
+    // a rail's leave onto a face beyond the faces round the vertex, at a chain's cut
+    let ahead = [0, 1].map(|end| {
+        let kind = kinds.get(end).copied().flatten();
+        let Some(&EndAt::Cuts(v, _)) = ends.get(end) else {
+            return false;
+        };
+        let round = plan
+            .end_others(v)
+            .and_then(|c| crate::corner::faces_round(body, &c, run.faces()));
+        matches!(kind, Some(CornerKind::End(_)))
+            && round.is_some_and(|(round, _)| {
+                (0..2).any(|j| leave(j, end).is_some_and(|l| !round.contains(&l.onto())))
+            })
+    });
     Ok(Ready {
         ends,
         caps,
@@ -1690,6 +1719,7 @@ fn ready(
         overs: [o0, o1],
         exact,
         past,
+        ahead,
     })
 }
 
@@ -1725,6 +1755,7 @@ fn build(
         overs,
         exact,
         past,
+        ahead,
         ..
     } = r;
     let ctx = Ctx {
@@ -1744,11 +1775,27 @@ fn build(
     if let Some((round, curves)) = exact {
         return ctx.on_round(round, &curves, overs, ends, caps, budget);
     }
-    let refused = match ctx.on_net(along, overs, ends.clone(), budget, stop) {
+    // the ends decided to run on past before any net (row PF953)
+    let mut grown = (run.clone(), along, [false; 2]);
+    for (end, on) in ahead.into_iter().enumerate() {
+        if on && let Some((r, over)) = run_on(&ctx, &grown.0, grown.1, end, budget, stop)? {
+            grown.0 = r;
+            grown.1 = over;
+            if let Some(g) = grown.2.get_mut(end) {
+                *g = true;
+            }
+        }
+    }
+    let on = Ctx {
+        run: &grown.0,
+        blend: grown.0.blend(),
+        ..ctx
+    };
+    let refused = match on.on_net(grown.1, overs, ends.clone(), budget, stop) {
         Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
         built => return built,
     };
-    on_net_past(&ctx, along, overs, &ends, past, refused, budget, stop)
+    on_net_past(&ctx, grown, overs, &ends, past, refused, budget, stop)
 }
 
 /// The net whose cut at an end face the rails' net does not hold (`refused`, its face's
@@ -1764,10 +1811,13 @@ fn build(
 /// the trace runs on past that end too, for one more net over both (PF766's third step):
 /// the pin runs on past every open end at once. A [`GeomError::RibTrace`] is the cut's trace
 /// left unresolved inside the net, which a wider net does not answer by itself.
+///
+/// `grown` is the run, the net's span and the ends already run on past before the first
+/// net ([`Ready`]'s `ahead`, row `PF953`); each end is run on past once at most.
 #[allow(clippy::too_many_arguments)]
 fn on_net_past(
     ctx: &Ctx<'_>,
-    along: Extent1d,
+    (mut run, mut wide, mut grown): (Run, Extent1d, [bool; 2]),
     overs: [Extent1d; 2],
     ends: &[EndAt; 2],
     past: [bool; 2],
@@ -1775,9 +1825,6 @@ fn on_net_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let mut run = ctx.run.clone();
-    let mut wide = along;
-    let mut grown = [false; 2];
     let mut reach = match refused {
         GeomError::RibNeedsGeneral { face, .. } => Some(face),
         _ => None,
@@ -3815,7 +3862,12 @@ impl Ctx<'_> {
     ) -> Result<Vec<CutPiece>, GeomError> {
         let e = self.edge();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
-        match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], self.res) {
+        // the closed forms read at the approximation tolerance the pieces are certified to: a
+        // plane within the zone of square to a cylinder's axis cuts it in an ellipse, not the
+        // circle the zone would read, which lies off the plane by more (row `PF1006`); half a
+        // resolution is always one, so `self.res` is never taken
+        let fine = Resolution::new(self.res.approx()).unwrap_or(self.res);
+        match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], fine) {
             // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut: a
             // rib records no distance from the section.
             Closed::Solved(Intersection::Pieces { curves, .. })
