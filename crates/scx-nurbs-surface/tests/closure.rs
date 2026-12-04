@@ -501,7 +501,8 @@ fn the_copies_of_a_periodic_net_are_the_surface_past_its_cut() {
         (round.swapped(), ParamAxis::V, ParamAxis::U),
     ] {
         for (from, to) in [(0, 0), (0, 1), (-1, 0), (1, 1), (-1, 1)] {
-            let (long, gap) = s.repeated(axis, from..=to).unwrap();
+            let r = s.repeated(axis, from..=to).unwrap();
+            let (long, gap) = (r.surface, r.gap);
             assert!(gap <= 1e-14, "{gap}");
             assert_eq!(long.period(axis), None);
             let d = long.knot_vector(axis).domain();
@@ -521,5 +522,84 @@ fn the_copies_of_a_periodic_net_are_the_surface_past_its_cut() {
         #[allow(clippy::reversed_empty_ranges)]
         let none = s.repeated(axis, 1..=0);
         assert!(none.is_none());
+    }
+}
+
+/// A net whose end rows are apart by what a stated period allows, its first span short: the
+/// copies past its cut are within the stated bounds of it, in the points, the first partials and
+/// the mixed one, with weights and without, and the bounds are of the size that is reached.
+#[test]
+fn the_copies_bounds_hold_where_the_ends_are_apart() {
+    use scx_nurbs::Approach::Above;
+    // Round and back, the last point a little off the first, in two directions.
+    let off = 5.0e-8;
+    let ring = [
+        [3.0, 0.0],
+        [3.0, 0.02],
+        [2.0, 3.0],
+        [-3.0, 2.0],
+        [-2.0, -3.0],
+        [3.0, -1.0],
+        [3.0, 0.0],
+    ];
+    let heights = [(1.0, 0.0), (1.5, 1.0), (1.2, 2.0), (0.8, 4.0)];
+    let pts: Vec<P> = ring
+        .iter()
+        .enumerate()
+        .flat_map(|(i, [x, y])| {
+            heights.iter().enumerate().map(move |(j, (w, z))| {
+                let d = if i == 6 { off } else { 0.0 };
+                // Opposite ways at neighbours: the most the partial across can move.
+                let d = if j % 2 == 0 { d } else { -d };
+                [w * x + d, w * y, *z]
+            })
+        })
+        .collect();
+    let weights: Vec<f64> = (0..28)
+        .map(|k| [1.0, 1.6, 0.7, 1.2][k % 4] * [1.0, 0.8, 1.3][(k / 4) % 3])
+        .collect();
+    for w in [None, Some(weights)] {
+        let s = NurbsSurface::new(
+            kv(2, &[0.0, 0.0, 0.0, 0.01, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0]),
+            kv(2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]),
+            Net::new(7, 4, pts.clone()).unwrap(),
+            w.map(|w| Net::new(7, 4, w).unwrap()),
+        )
+        .unwrap();
+        assert!(s.clone().with_period(ParamAxis::U).is_err());
+        let s = s.with_stated_period(ParamAxis::U).unwrap();
+        for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+            let r = s.repeated(axis, 0..=1).unwrap();
+            let mut most = [0.0_f64; 4];
+            for i in 0..=200 {
+                // Most of them in the first span past the cut.
+                let t = if i <= 100 {
+                    4.0 + 0.01 * f64::from(i) / 100.0
+                } else {
+                    4.01 + 3.9 * f64::from(i - 100) / 100.0
+                };
+                for j in 0..=20 {
+                    let c = f64::from(j) / 20.0;
+                    let uv = match axis {
+                        ParamAxis::U => [t, c],
+                        ParamAxis::V => [c, t],
+                    };
+                    let a = r.surface.jet::<2>(uv, [Above; 2]).unwrap();
+                    let b = s.jet::<2>(uv, [Above; 2]).unwrap();
+                    for (m, (x, y)) in most.iter_mut().zip([(0, 0), (1, 0), (0, 1), (1, 1)]) {
+                        let d = Vec3::from_array(a.get(x, y).unwrap())
+                            - Vec3::from_array(b.get(x, y).unwrap());
+                        *m = m.max(d.length());
+                    }
+                }
+            }
+            let bounds = [r.gap, r.slopes[0], r.slopes[1], r.twist];
+            for (m, b) in most.iter().zip(bounds) {
+                assert!(
+                    *m <= b * (1.0 + 1e-3) && b <= 30.0 * m,
+                    "{most:?} {bounds:?}"
+                );
+            }
+        }
     }
 }

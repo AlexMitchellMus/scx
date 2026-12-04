@@ -1602,8 +1602,8 @@ pub fn pcurve_edge_gap(
         let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
         return distance(search(&field, &cuts, aim, budget, stop));
     }
-    // A first pass for a pcurve that is the edge's curve through the surface's own plane or
-    // cylinder chart: a Bernstein bound per span, no search (74 §109).
+    // A first pass for a pcurve that is the edge's curve through the surface's own chart:
+    // a Bernstein bound per span, no search (74 §109).
     if budget.remaining() >= chart::spans_in(curve, (lo, hi))
         && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
     {

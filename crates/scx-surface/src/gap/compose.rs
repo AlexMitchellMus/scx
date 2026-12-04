@@ -86,7 +86,7 @@ fn one() -> Ivl {
 /// and a sum of one degree the plain sum, so no binomial or division is taken but at the
 /// ends, and at the last only as a ratio of two coefficients of one degree, where it cancels.
 #[derive(Clone, Copy)]
-struct Scaled {
+pub(super) struct Scaled {
     c: [Ivl; MOST + 1],
     len: usize,
 }
@@ -101,7 +101,7 @@ impl Scaled {
     }
 
     /// From Bernstein coefficients (each binomial an exact double).
-    fn of(bern: &[Ivl]) -> Option<Self> {
+    pub(super) fn of(bern: &[Ivl]) -> Option<Self> {
         let n = bern.len().checked_sub(1)?;
         let mut out = Self::zero(n + 1)?;
         for (k, (o, &x)) in out.c.iter_mut().zip(bern).enumerate() {
@@ -110,12 +110,12 @@ impl Scaled {
         Some(out)
     }
 
-    fn coeffs(&self) -> &[Ivl] {
+    pub(super) fn coeffs(&self) -> &[Ivl] {
         self.c.get(..self.len).unwrap_or_default()
     }
 
     /// The product.
-    fn times(&self, b: &Self) -> Option<Self> {
+    pub(super) fn times(&self, b: &Self) -> Option<Self> {
         let mut out = Self::zero(self.len + b.len - 1)?;
         for (i, &x) in self.coeffs().iter().enumerate() {
             for (o, &y) in out.c.get_mut(i..)?.iter_mut().zip(b.coeffs()) {
@@ -126,7 +126,7 @@ impl Scaled {
     }
 
     /// `self + x b`, both of one degree.
-    fn add_times(&mut self, b: &Self, x: Ivl) -> Option<()> {
+    pub(super) fn add_times(&mut self, b: &Self, x: Ivl) -> Option<()> {
         if self.len != b.len {
             return None;
         }

@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-mod along_common;
+use crate::along_common;
 
 use along_common::{doc, nurbs_meets_plane};
 use scx_bodyq::{BodyqError, BodyqRefusal, face_surface};

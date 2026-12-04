@@ -1330,6 +1330,122 @@ mod self_chart {
         assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
     }
 
+    /// The sampled gap of a curve's own chart pcurve: a lower bound on the true supremum.
+    fn own_gap(s: &Surface, p: &Curve2, c: &Curve, o: Extent1d) -> f64 {
+        (0..=4000)
+            .map(|i| {
+                let t = o.min() + o.length() * f64::from(i) / 4000.0;
+                (s.point(p.point(t)) - c.point(t)).length()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// PF800: a traced cubic on a cone (a tapered thread's crest) is bounded by its own chart
+    /// in a few units, where the search took thousands. Both senses of the surface, and both
+    /// signs of the half-angle: the cone's height runs along the sense's axis.
+    #[test]
+    fn a_cubic_on_a_cone_is_bounded_from_above_and_closely() {
+        let f = tilted();
+        let o = over(0.0, 2.0);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for half in [0.3, -0.3_f64] {
+                let s = Surface::Cone(Cone::new(f, mm(2.0), half, sense).unwrap());
+                let k = fmath::tan(half) * sense.sign();
+                let c = cubic(
+                    &f,
+                    &[0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64].map(|a| {
+                        let (z, r) = (0.5 * a, 2.0 + k * 0.5 * a);
+                        (r * fmath::cos(a), r * fmath::sin(a), z)
+                    }),
+                );
+                let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+                let truth = own_gap(&s, &p, &c, o);
+                let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+                assert!(truth > 1e-6, "{truth}");
+                assert!(
+                    g.upper >= truth && g.upper <= 1.5 * truth,
+                    "{} vs {truth}",
+                    g.upper
+                );
+            }
+        }
+    }
+
+    /// The same on a sphere, with a polynomial cubic and with an exact rational parallel.
+    #[test]
+    fn a_curve_on_a_sphere_is_bounded_from_above_and_closely() {
+        let f = tilted();
+        let s = sphere(f, 2.0);
+        let (h, r) = (0.5_f64, 3.75_f64.sqrt());
+        let o = over(0.0, 2.0);
+        let c = cubic(
+            &f,
+            &[0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64].map(|a| (r * fmath::cos(a), r * fmath::sin(a), h)),
+        );
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        let truth = own_gap(&s, &p, &c, o);
+        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+        assert!(truth > 1e-6, "{truth}");
+        assert!(
+            g.upper >= truth && g.upper <= 1.5 * truth,
+            "{} vs {truth}",
+            g.upper
+        );
+        let (c, o) = (quarter(&f, r, h, 0.0), over(0.0, 1.0));
+        let p = pcurve_of(&c, &s, o, res()).unwrap();
+        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
+        assert!(g.upper <= 1e-12, "{}", g.upper);
+    }
+
+    /// The same on a torus (a fillet's tube), outside, on top and inside of it.
+    #[test]
+    fn a_cubic_on_a_torus_is_bounded_from_above_and_closely() {
+        let f = tilted();
+        let (major, minor) = (5.0, 1.5);
+        let s = Surface::Torus(Torus::new(f, mm(major), mm(minor), Sense::Forward).unwrap());
+        let o = over(0.0, 2.0);
+        for tube in [0.0, 1.2, PI - 0.3] {
+            let c = cubic(
+                &f,
+                &[0.0, 0.05, 0.1, 0.15, 0.2, 0.25_f64].map(|a| {
+                    let v = tube + 2.0 * a;
+                    let r = major + minor * fmath::cos(v);
+                    (r * fmath::cos(a), r * fmath::sin(a), minor * fmath::sin(v))
+                }),
+            );
+            let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+            let truth = own_gap(&s, &p, &c, o);
+            let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+            assert!(truth > 1e-6, "{truth}");
+            assert!(
+                g.upper >= truth && g.upper <= 1.5 * truth,
+                "{} vs {truth}",
+                g.upper
+            );
+        }
+        // An exact parallel: the rounding alone.
+        let (c, o) = (quarter(&f, major, minor, 0.0), over(0.0, 1.0));
+        let p = pcurve_of(&c, &s, o, res()).unwrap();
+        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
+        assert!(g.upper <= 1e-11, "{}", g.upper);
+    }
+
+    /// A cone's bound needs the span off the apex; one through it is left to the search.
+    #[test]
+    fn a_spline_through_the_apex_is_left_to_the_search() {
+        let f = tilted();
+        let s = Surface::Cone(Cone::new(f, mm(1.0), 0.25 * PI, Sense::Forward).unwrap());
+        let c = cubic(
+            &f,
+            &[-1.5, -1.2, -0.9, -0.6, -0.3, 0.0].map(|z: f64| (1.0 + z, 0.0, z)),
+        );
+        let o = over(0.0, 2.0);
+        let ends = [Point2::new(0.0, -1.5), Point2::new(0.0, 0.0)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        assert!(chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).is_none());
+    }
+
     #[test]
     fn another_curve_or_surface_is_left_to_the_search() {
         let f = tilted();
@@ -1685,13 +1801,104 @@ fn a_curve_made_on_a_nurbs_sheet_is_bounded_in_closed_form_at_once() {
         &Stop::new(),
     )
     .unwrap();
-    // The interpolation's own rounding, and no subdivision: the first cuts' points alone.
+    // The interpolation's own rounding, and no subdivision: one piece.
     assert!(b.upper() < 1e-12, "{b:?}");
+    assert_eq!(budget.used(), 1);
+}
+
+/// PF800: a pcurve fitted along a creased knot line lies a rounding on both sides of it, so
+/// no piece of it is inside one cell and the search took thousands of points. It is bounded
+/// on the cells of both sides at once.
+#[test]
+fn a_pcurve_along_a_creased_knot_line_is_bounded_in_closed_form() {
+    let creased = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+    for w in [
+        None,
+        Some(vec![1.0, 1.3, 0.7, 1.1, 1.2, 0.9, 1.0, 1.4, 0.8, 1.1]),
+    ] {
+        let s = sheet(w, creased.clone());
+        for off in [0.0, 1e-13, 1e-12] {
+            let p = cubic2([[0.5 - off, 0.1], [0.5 + off, 0.9]], 0.0);
+            let c = made_on(&s, &cubic2([[0.5, 0.1], [0.5, 0.9]], 0.0));
+            // A rational sheet's line is not the interpolated cubic: its gap is real.
+            let truth = sampled_gap(&s, &p, &c);
+            let mut budget = Budget::new(1_000_000);
+            let b = pcurve_edge_gap(
+                &s,
+                &p,
+                &c,
+                &over(0.0, 1.0),
+                Aim::Against(1e-2_f64.min(1e-10 + 100.0 * truth)),
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(truth <= b.upper(), "{off}: {truth} above {b:?}");
+            assert!(b.upper() <= 1e-10 + 100.0 * truth, "{off}: {b:?}");
+            assert_eq!(budget.used(), 1, "{off}");
+        }
+    }
+}
+
+/// The sides of a crease the pcurve crosses are both read: the far side's gap is found, and
+/// the piece across it needs no search of its own.
+#[test]
+fn a_pcurve_across_a_crease_is_cut_there() {
+    let s = sheet(None, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+    let p = cubic2([[0.05, 0.1], [0.95, 0.8]], 0.0);
+    // A cubic through the crease misses both sides; the bracket holds the samples.
+    let c = made_on(&s, &p);
+    let truth = sampled_gap(&s, &p, &c);
+    let mut budget = Budget::new(100_000);
+    let b = pcurve_edge_gap(
+        &s,
+        &p,
+        &c,
+        &over(0.0, 1.0),
+        Aim::Width(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(
-        budget.used() <= FIRST as u64 + 1,
-        "{} points",
-        budget.used()
+        truth <= b.upper() && b.upper() <= truth + 1e-6,
+        "{truth} {b:?}"
     );
+    assert!(budget.used() < 64, "{} points", budget.used());
+}
+
+/// A smooth sheet of many knots costs no more units than it has cells, at a loose aim and at a
+/// tight one: a piece is cut until it meets few cells, and then bounded on each of them.
+#[test]
+fn a_smooth_sheet_of_many_knots_costs_a_unit_a_cell_at_most() {
+    let Surface::Nurbs(mut n) = sheet(None, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]) else {
+        panic!("a NURBS sheet");
+    };
+    let p = cubic2([[0.0, 0.2], [1.0, 0.7]], 0.0);
+    let c = made_on(&Surface::Nurbs(n.clone()), &p);
+    for i in 1..64 {
+        let t = f64::from(i) / 64.0;
+        n = Arc::new(
+            n.insert_knot(scx_nurbs_surface::ParamAxis::U, t, 1)
+                .unwrap(),
+        );
+    }
+    let s = Surface::Nurbs(n);
+    for aim in [1e-3, 1e-7] {
+        let mut budget = Budget::new(100_000);
+        let b = pcurve_edge_gap(
+            &s,
+            &p,
+            &c,
+            &over(0.0, 1.0),
+            Aim::Against(aim),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(b.upper() <= aim, "{aim}: {b:?}");
+        assert!(budget.used() <= 64, "{aim}: {} points", budget.used());
+    }
 }
 
 #[test]
