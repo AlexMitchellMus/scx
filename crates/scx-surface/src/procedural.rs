@@ -338,7 +338,7 @@ impl fmt::Display for ProceduralError {
             Self::PastBase { axis } => {
                 write!(
                     f,
-                    "the offset's net runs past its base's domain along {axis:?}"
+                    "the offset's net runs past its base's domain along {axis}"
                 )
             }
             Self::SelfIntersecting { at, radius } => write!(
