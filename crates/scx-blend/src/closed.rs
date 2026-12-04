@@ -83,6 +83,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
     Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
+    pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
@@ -553,10 +554,20 @@ pub(crate) fn run(
                     return Ok(None);
                 };
                 budget.charge(1)?;
-                let Ok(pc) = pcurve_of(rail, s.surface(), over, res) else {
-                    return Ok(None);
-                };
-                pc
+                match pcurve_of(rail, s.surface(), over, res) {
+                    Ok(pc) => pc,
+                    // a still ball's circle inside a NURBS round's domain
+                    Err(_) if matches!(s.surface(), Surface::Nurbs(_)) => {
+                        let mid = rail.point(over.mid());
+                        let Some(pc) = foot_on(s.surface(), mid, None, budget, stop)?
+                            .and_then(|(uv, _)| pcurve_through(rail, s.surface(), uv, over, res))
+                        else {
+                            return Ok(None);
+                        };
+                        pc
+                    }
+                    Err(_) => return Ok(None),
+                }
             }
             Rail3::Point => {
                 let Some(pc) = pole.and_then(|p| constant2(p.uv)) else {

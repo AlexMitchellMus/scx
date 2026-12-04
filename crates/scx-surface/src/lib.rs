@@ -184,7 +184,7 @@ pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, Standing, SurfaceKind, near_form, pcurve_of,
-    pcurve_of_projection, pcurve_standing, standing_of,
+    pcurve_of_projection, pcurve_standing, pcurve_through, standing_of,
 };
 pub use plane::Plane;
 pub use procedural::{
