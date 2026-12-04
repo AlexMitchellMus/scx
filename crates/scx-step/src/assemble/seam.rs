@@ -20,8 +20,9 @@
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
 
+use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
-use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_curve::{ChartKind, Circle, Curve, Curve2, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -29,7 +30,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{PcurveError, Pole, Surface, pcurve_of};
@@ -117,6 +118,19 @@ impl Use {
 
     fn at(&self, t: f64) -> Point2 {
         self.pc.point(t) + self.shift
+    }
+
+    /// Whether its crossings of an iso line in each periodic direction of `pers` are read
+    /// from the closed form ([`turns_of`]), not from its samples.
+    fn closed(&self, pers: [Option<f64>; 2]) -> bool {
+        let (Some(&first), Some(&last)) = (self.ts.first(), self.ts.last()) else {
+            return false;
+        };
+        let (lo, hi) = (first.min(last), first.max(last));
+        self.exact
+            && (0..2).all(|k| {
+                pers.get(k).copied().flatten().is_none() || turns_of(&self.pc, k, lo, hi).is_some()
+            })
     }
 }
 
@@ -579,20 +593,24 @@ impl Assembler<'_> {
         let Some(pk) = pk else { return true };
         let band = pk / 64.0;
         let margin = span / 32.0;
-        lifted
-            .iter()
-            .flat_map(|l| &l.uses)
-            .flat_map(|u| &u.pts)
-            .any(|&p| {
+        let inside = |p: Point2| {
+            let mut t = (co(p, 1 - k) - s0) * side;
+            if let Some(ps) = ps {
+                t = t.rem_euclid(ps);
+            }
+            t > margin && t < span - margin
+        };
+        let uses = || lifted.iter().flat_map(|l| &l.uses);
+        // A closed-form use's every crossing of the line, exactly: one inside the span blocks.
+        let crossed = uses().any(|u| {
+            exact_crossings(u, k, c, pk, true).is_some_and(|ts| ts.iter().any(|&t| inside(u.at(t))))
+        });
+        // Any use's sample near the line inside the span blocks too: on a closed-form use this
+        // only refuses more, on another it is the read ([`Owed::SeamWinding`]).
+        crossed
+            || uses().flat_map(|u| &u.pts).any(|&p| {
                 let d = (co(p, k) - c).rem_euclid(pk);
-                if d.min(pk - d) >= band {
-                    return false;
-                }
-                let mut t = (co(p, 1 - k) - s0) * side;
-                if let Some(ps) = ps {
-                    t = t.rem_euclid(ps);
-                }
-                t > margin && t < span - margin
+                d.min(pk - d) < band && inside(p)
             })
     }
 
@@ -700,9 +718,11 @@ impl Assembler<'_> {
         if !points.is_empty() {
             return wait(Waits::VertexLoop);
         }
-        // Placed from the polylines of sampled feet (the pin's 16 samples): which loops wind,
-        // the seam's line and the rims' crossings of it are read between samples unproved.
-        let sampled = lifted.iter().flat_map(|l| &l.uses).any(|u| !u.exact);
+        // Placed from samples where a use has no closed form to read its crossings from (the
+        // pin's 16 samples): on the polyline of a NURBS face's feet, which loops wind, the
+        // seam's line and the rims' crossings of it; on a closed form that is not monotone
+        // between known turns, the crossings. Read between samples unproved.
+        let sampled = lifted.iter().flat_map(|l| &l.uses).any(|u| !u.closed(pers));
         let seam = Seam {
             owed: sampled.then_some(Owed::SeamWinding),
             ..seam
@@ -1334,6 +1354,9 @@ impl Assembler<'_> {
 /// The curve parameter in `u`'s range where its lifted coordinate `k` is `c` modulo `pk`, by
 /// bisection between the samples that bracket it.
 fn crossing(u: &Use, k: usize, c: f64, pk: f64) -> Option<f64> {
+    if let Some(ts) = exact_crossings(u, k, c, pk, true) {
+        return ts.first().copied();
+    }
     let pairs = u.ts.iter().zip(&u.pts).zip(u.ts.iter().zip(&u.pts).skip(1));
     for ((&t0, &p0), (&t1, &p1)) in pairs {
         let (g0, g1) = (co(p0, k), co(p1, k));
@@ -1377,6 +1400,9 @@ fn c_of(p: Point2, k: usize, pk: f64, first: Option<Point2>) -> f64 {
 /// by bisection between the samples that bracket it: each crossing once, a sample on the line
 /// counted with the pair it enters.
 fn crossings(u: &Use, k: usize, c: f64, pk: f64) -> Vec<f64> {
+    if let Some(ts) = exact_crossings(u, k, c, pk, false) {
+        return ts;
+    }
     let off = |g: f64| (g - c + 0.5 * pk).rem_euclid(pk) - 0.5 * pk;
     let mut out = Vec::new();
     let pairs = u.ts.iter().zip(&u.pts).zip(u.ts.iter().zip(&u.pts).skip(1));
@@ -1408,4 +1434,237 @@ fn crossings(u: &Use, k: usize, c: f64, pk: f64) -> Vec<f64> {
         out.push(if fa == 0.0 { a } else { 0.5 * (a + b) });
     }
     out
+}
+
+/// The parameters strictly inside `(lo, hi)` where the coordinate `k` of the closed-form
+/// pcurve `pc` turns, so that between them it is monotone; `None` for a kind with no such form
+/// here. A uv line is linear in `t`. An angle line's angle coordinate is the arc parameter of
+/// an angle linear in `t`, which grows with the angle ([`scx_curve::arcs::Arcs::parameter`]:
+/// `tan` of half the angle on each arc, continuous across arcs), and its other coordinate is
+/// linear; an angle wave's `u` is the same. A circle's or an ellipse's coordinates, and an
+/// angle wave's `v`, are harmonic in `t` ([`harmonic`]), turning where the derivative is zero.
+/// A 3-D curve through a chart ([`chart_turns`]) turns where its chart coordinate does.
+fn turns_of(pc: &Curve2, k: usize, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let harmonic_k = match pc {
+        Curve2::Line(_) | Curve2::AngleLine(_) => false,
+        Curve2::AngleWave(_) => k == 1,
+        Curve2::Circle(_) | Curve2::Ellipse(_) => true,
+        Curve2::OnChart(o) => return chart_turns(o, k, lo, hi),
+        _ => return None,
+    };
+    if !harmonic_k {
+        return Some(Vec::new());
+    }
+    let (_, a, b) = harmonic(|t| co(pc.point(t), k));
+    // The derivative is `b cos t - a sin t`.
+    harmonic_zeros((0.0, b, -a), lo, hi)
+}
+
+/// `(m, a, b)` of a function known to be `m + a cos t + b sin t`, from its values at `t` = 0,
+/// `pi` and `pi / 2`.
+fn harmonic(f: impl Fn(f64) -> f64) -> (f64, f64, f64) {
+    let (f0, f1) = (f(0.0), f(PI));
+    let m = 0.5 * (f0 + f1);
+    (m, 0.5 * (f0 - f1), f(FRAC_PI_2) - m)
+}
+
+/// The zeros strictly inside `(lo, hi)` of `m + a cos t + b sin t`, which is
+/// `m + r cos(t - phi)` with `r = |(a, b)|` and `phi = atan2(b, a)`: `phi ± acos(-m / r)` and
+/// every turn from them. None listed for `r` zero: no zero, or zero everywhere, where the
+/// function whose derivative it is stays constant, monotone too. `None` for an infinite
+/// range.
+fn harmonic_zeros((m, a, b): (f64, f64, f64), lo: f64, hi: f64) -> Option<Vec<f64>> {
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let r = fmath::hypot(a, b);
+    if r == 0.0 || m.abs() > r {
+        return Some(Vec::new());
+    }
+    let phi = fmath::atan2(b, a);
+    let w = fmath::acos((-m / r).clamp(-1.0, 1.0));
+    let turn = 2.0 * PI;
+    let mut out = Vec::new();
+    for base in [phi - w, phi + w] {
+        let mut t = base + ((lo - base) / turn).floor() * turn;
+        while t < hi {
+            if t > lo {
+                out.push(t);
+            }
+            t += turn;
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    Some(out)
+}
+
+/// [`turns_of`] for a 3-D line, circle or ellipse through a cylinder's, a cone's or a
+/// sphere's chart, or a torus's `u` (the chart's table, `scx_curve::chart`). Its `u` is the
+/// turn at the local `(x, y)`, monotone in their angle, whose derivative has the sign of
+/// `x y' - y x'`: for a line a constant, and for a conic, with `x` and `y` harmonic, again
+/// harmonic, `(a1 b2 - a2 b1) + (a0 b2 - b0 a2) cos t + (b0 a1 - a0 b1) sin t` for
+/// `x = a0 + a1 cos t + a2 sin t` and `y = b0 + b1 cos t + b2 sin t`. Its `v` on a cylinder
+/// or a cone is `z`, and on a sphere the half turn at `(rho, z)`, monotone in `z` there:
+/// linear on a line, harmonic on a conic. The roots, on the 3-D curve's parameter, are moved
+/// onto the pcurve's by its shift, which is increasing.
+fn chart_turns(o: &OnChart, k: usize, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let chart = o.chart();
+    let frame = chart.frame();
+    let local = |axis: Vec3| {
+        let curve = o.curve().clone();
+        let origin = frame.origin();
+        move |t: f64| (curve.point(t) - origin).dot(axis)
+    };
+    let conic = match o.curve() {
+        Curve::Line(_) => false,
+        Curve::Circle(_) | Curve::Ellipse(_) => true,
+        _ => return None,
+    };
+    let shift = o.shift();
+    let (tlo, thi) = (shift.unapply(lo), shift.unapply(hi));
+    let round = matches!(
+        chart.kind(),
+        ChartKind::Cylinder { .. } | ChartKind::Cone | ChartKind::Sphere
+    );
+    let zeros = match k {
+        0 if round || matches!(chart.kind(), ChartKind::Torus { .. }) => {
+            if !conic {
+                return Some(Vec::new());
+            }
+            let (a0, a1, a2) = harmonic(local(*frame.x()));
+            let (b0, b1, b2) = harmonic(local(*frame.y()));
+            let w = (a1 * b2 - a2 * b1, a0 * b2 - b0 * a2, b0 * a1 - a0 * b1);
+            harmonic_zeros(w, tlo, thi)?
+        }
+        1 if round => {
+            if !conic {
+                return Some(Vec::new());
+            }
+            let (_, a, b) = harmonic(local(*frame.z() * chart.sense().sign()));
+            harmonic_zeros((0.0, b, -a), tlo, thi)?
+        }
+        _ => return None,
+    };
+    Some(
+        zeros
+            .into_iter()
+            .map(|t| shift.apply(t))
+            .filter(|&s| lo < s && s < hi)
+            .collect(),
+    )
+}
+
+/// Every parameter of a closed-form use (its pcurve exact, with [`turns_of`]) where its lifted coordinate `k` is
+/// `c` modulo `pk`, in the use's direction, each point of it on the line once; with `end`
+/// false the use's last point is left to the use after it. Between the turns of [`turns_of`]
+/// the coordinate is monotone, so each whole-period level between a piece's end values is met
+/// there once, and bisection finds it to rounding: no crossing is missed or doubled between
+/// samples. `None` for a use without a closed form, whose crossings are read from samples.
+fn exact_crossings(u: &Use, k: usize, c: f64, pk: f64, end: bool) -> Option<Vec<f64>> {
+    if !u.exact || pk.is_nan() || pk <= 0.0 {
+        return None;
+    }
+    let (&first, &last) = (u.ts.first()?, u.ts.last()?);
+    let (lo, hi) = (first.min(last), first.max(last));
+    let mut cuts = vec![lo];
+    cuts.extend(turns_of(&u.pc, k, lo, hi)?);
+    cuts.push(hi);
+    let g = |t: f64| co(u.at(t), k);
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let [p, q] = *w else { continue };
+        let (gp, gq) = (g(p), g(q));
+        let rising = gq > gp;
+        let mut level = c + ((gp.min(gq) - c) / pk).ceil() * pk;
+        while level <= gp.max(gq) {
+            let t = if gp == level {
+                p
+            } else if gq == level {
+                q
+            } else {
+                let (mut a, mut b) = (p, q);
+                for _ in 0..60 {
+                    let mid = 0.5 * (a + b);
+                    if (g(mid) < level) == rising {
+                        a = mid;
+                    } else {
+                        b = mid;
+                    }
+                }
+                0.5 * (a + b)
+            };
+            out.push(t);
+            level += pk;
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    if first > last {
+        out.reverse();
+    }
+    if !end {
+        out.retain(|&t| t != last);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Circle2;
+    use scx_num::frame::Frame2;
+
+    /// A unit circle in uv whose three samples (at 0, pi and 2 pi) all lie on `v = 0`: the
+    /// samples see no crossing of `v = 1/2`, the closed form both, at `pi/6` and `5 pi/6`.
+    #[test]
+    fn a_circle_crossing_twice_between_samples_is_crossed_twice() {
+        let frame = Frame2::new(Point2 { x: 0.0, y: 0.0 }, Vec2 { x: 1.0, y: 0.0 }).unwrap();
+        let circle = Circle2::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let pc = Curve2::Circle(circle);
+        let ts = vec![0.0, PI, 2.0 * PI];
+        let pts = ts.iter().map(|&t| pc.point(t)).collect();
+        let mut u = Use {
+            edge: EdgeId::from_raw(0),
+            start: VertexId::from_raw(0),
+            pc,
+            exact: true,
+            shift: Vec2::default(),
+            ts,
+            pts,
+        };
+        let ts = exact_crossings(&u, 1, 0.5, 100.0, false).unwrap();
+        assert_eq!(ts.len(), 2, "{ts:?}");
+        assert!((ts[0] - PI / 6.0).abs() < 1e-12, "{ts:?}");
+        assert!((ts[1] - 5.0 * PI / 6.0).abs() < 1e-12, "{ts:?}");
+        assert_eq!(crossing(&u, 1, 0.5, 100.0), Some(ts[0]));
+        // Without the closed form the samples are the read, and they miss both.
+        u.exact = false;
+        assert!(exact_crossings(&u, 1, 0.5, 100.0, false).is_none());
+        assert!(crossings(&u, 1, 0.5, 100.0).is_empty());
+    }
+
+    /// `1/2 + cos t` is zero at `2 pi/3` and `4 pi/3` in each turn; `2 + cos t` nowhere; a
+    /// zero function lists none.
+    #[test]
+    fn a_harmonic_has_its_closed_form_zeros() {
+        let z = harmonic_zeros((0.5, 1.0, 0.0), 0.0, 4.0 * PI).unwrap();
+        let want = [2.0, 4.0, 8.0, 10.0].map(|x| x * PI / 3.0);
+        assert_eq!(z.len(), 4, "{z:?}");
+        for (g, w) in z.iter().zip(want) {
+            assert!((g - w).abs() < 1e-12, "{z:?}");
+        }
+        assert!(
+            harmonic_zeros((2.0, 1.0, 0.0), 0.0, 4.0 * PI)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            harmonic_zeros((0.0, 0.0, 0.0), 0.0, 1.0)
+                .unwrap()
+                .is_empty()
+        );
+        let (m, a, b) = harmonic(|t| 3.0 + 2.0 * fmath::cos(t) - 5.0 * fmath::sin(t));
+        assert!((m - 3.0).abs() < 1e-12 && (a - 2.0).abs() < 1e-12 && (b + 5.0).abs() < 1e-12);
+    }
 }

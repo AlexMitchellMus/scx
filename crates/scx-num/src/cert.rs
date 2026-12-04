@@ -577,22 +577,31 @@ pub enum Owed {
     /// proved at that degree (a deeper subdivision or an exact sign of its fundamentals), or
     /// the setbacks grown to the least that certifies (the pin's open question, #13775).
     ConvexFill,
-    /// A seam the STEP reader adds to a closed NURBS face whose loops have no closed-form
-    /// pcurve (row `PF121`, the pin's `assembly::seams` `spline_axis_in` and its `winding`,
-    /// `SAMPLES` = 16; `scx_step`'s seam pass): each use is lifted as the polyline through
-    /// the feet of 16 samples, each foot moved by whole periods next to the last, and from
-    /// that polyline the reader decides which loops wind, which iso line the seam takes and
-    /// where a rim crosses it (the crossing itself bisected on the feet). Between two samples
-    /// a pcurve could travel half a period or cross the line twice unseen. Recorded on the
-    /// seam edge. Owed: an enclosure of each use's pcurve between samples (its travel per
-    /// step under half a period, and each bracketed crossing the only one there), as the
-    /// closed-form pcurves have.
+    /// A seam the STEP reader adds to a closed face where a loop's use has no pcurve whose
+    /// crossings of an iso line have a closed form (row `PF121`, the pin's `assembly::seams`
+    /// `spline_axis_in` and its `winding`, `SAMPLES` = 16; `scx_step`'s seam pass). On a NURBS
+    /// face a use with no closed-form pcurve is lifted as the polyline through the feet of 16
+    /// samples, each foot moved by whole periods next to the last, and from that polyline the
+    /// reader decides which loops wind, which iso line the seam takes and where a rim crosses
+    /// it (the crossing itself bisected on the feet); a closed-form pcurve that is not a line
+    /// or a conic in uv (a NURBS or chart pcurve on an analytic face) has its crossings read
+    /// at 16 samples too. Between two samples a pcurve could travel half a period or cross the
+    /// line twice unseen. Recorded on the seam edge. Owed: an enclosure of each such use's
+    /// pcurve between samples (its travel per step under half a period, and each bracketed
+    /// crossing the only one there), as the lines and conics have from their turns.
     SeamWinding,
+    /// A Forms fill fitted to its source charts with guide points (row `PF858`, the pin's ops
+    /// `form_fill::rechart::Source::fit`, `scx_forms::fill::rechart::Source::fit`): the
+    /// candidate is taken once its two-way distance from the source, read at a grid of
+    /// stations on each chart and their nearest points, is within the tolerance. Owed: the
+    /// two-way distance between the candidate and the source enclosed over the whole trim,
+    /// not at stations.
+    GuidedFit,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -643,6 +652,7 @@ impl Owed {
         Self::VanishingNet,
         Self::ConvexFill,
         Self::SeamWinding,
+        Self::GuidedFit,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -699,6 +709,7 @@ impl Owed {
             Self::VanishingNet => "VanishingNet",
             Self::ConvexFill => "ConvexFill",
             Self::SeamWinding => "SeamWinding",
+            Self::GuidedFit => "GuidedFit",
         }
     }
 
@@ -797,6 +808,7 @@ impl Owed {
             Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
             Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
+            Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
         }
     }
 }

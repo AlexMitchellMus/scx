@@ -23,6 +23,7 @@ use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_nurbs::arc_length::ArcLengthError;
 use scx_nurbs_surface::{CollapseCause, NurbsSurfaceError, ParamAxis};
 
 use crate::procedural::ProceduralError;
@@ -148,6 +149,24 @@ pub enum SurfaceError {
     Exhausted(Exhausted),
     /// The caller stopped an iterating call.
     Stopped,
+    /// The length across a side, measured for an extension by a distance
+    /// ([`extend_by_distance`](crate::extend_by_distance)), could not be enclosed to its stop
+    /// (the pin's `ExtendRefusal::NotExact`): the arc length's cause.
+    Across(ArcLengthError),
+    /// An extension by a distance did not reach it: the length across stayed short of
+    /// `distance` after the pin's 60 doublings of the extension (its `NotConverged`), or
+    /// the iso curve across has no length past the side.
+    NotReached {
+        /// The distance asked.
+        distance: f64,
+    },
+    /// An extension by a distance asked to continue as `how`, which is not built yet: only
+    /// [`ContinueAs::Natural`](crate::ContinueAs::Natural) is (the pin's Tangent, Curvature and
+    /// Ruled mirror constructions are owed).
+    ContinuationNotBuilt {
+        /// The continuation asked.
+        how: crate::ContinueAs,
+    },
     /// A NURBS surface's inversion went wrong inside: a bug, not the input's fault.
     Defect {
         /// What went wrong.
@@ -171,16 +190,19 @@ impl SurfaceError {
             Self::SelfIntersecting { .. }
             | Self::NotSimilar
             | Self::NotExtendable { .. }
+            | Self::ContinuationNotBuilt { .. }
             | Self::NurbsIntersection
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::EmptyExtent { .. }
             | Self::OutsideDomain { .. }
             | Self::OffRail { .. }
             | Self::MapNotFinite
-            | Self::MapFlattens => ErrorKind::Refused,
+            | Self::MapFlattens
+            | Self::NotReached { .. } => ErrorKind::Refused,
             Self::Nurbs(e) => e.kind(),
             Self::Collapse(c) => c.kind(),
             Self::Procedural(e) => e.kind(),
+            Self::Across(e) => e.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Defect { .. } => ErrorKind::Defect,
@@ -202,11 +224,14 @@ impl SurfaceError {
             Self::MapFlattens => "map_flattens",
             Self::NotSimilar => "map_not_similar",
             Self::NotExtendable { .. } => "extension_unbuilt",
+            Self::ContinuationNotBuilt { .. } => "continuation_unbuilt",
             Self::Nurbs(_) => "nurbs_failed",
             Self::Collapse(_) => "pole_test_refused",
             Self::Procedural(_) => "procedural_failed",
             Self::NurbsIntersection => "nurbs_intersection_unbuilt",
             Self::Undecided { .. } => "intersection_undecided",
+            Self::Across(e) => e.name(),
+            Self::NotReached { .. } => "extension_not_reached",
             Self::Exhausted(e) => e.name(),
             Self::Stopped => Stopped.name(),
             Self::Defect { .. } => "inversion_defect",
@@ -264,6 +289,19 @@ impl fmt::Display for SurfaceError {
                 f,
                 "the curve-surface intersection could not be decided near t = {t}"
             ),
+            Self::Across(e) => write!(f, "the length across the side is not enclosed: {e}"),
+            Self::NotReached { distance } => {
+                write!(f, "the extension does not reach {distance} across the side")
+            }
+            Self::ContinuationNotBuilt { how } => {
+                let how = match how {
+                    crate::ContinueAs::Natural => "natural",
+                    crate::ContinueAs::Tangent => "tangent",
+                    crate::ContinueAs::Curvature => "curvature-continuous",
+                    crate::ContinueAs::Ruled => "ruled",
+                };
+                write!(f, "a {how} continuation by a distance is not built yet")
+            }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "{Stopped}"),
             Self::Defect { reason } => write!(f, "the inversion failed inside: {reason}"),
@@ -276,6 +314,7 @@ impl std::error::Error for SurfaceError {
         match self {
             Self::Nurbs(e) => Some(e),
             Self::Procedural(e) => Some(e),
+            Self::Across(e) => Some(e),
             _ => None,
         }
     }

@@ -11,6 +11,8 @@
 //!   inside the outer loop and apart; the outer loop is made counter-clockwise and the
 //!   holes clockwise;
 //! - [`Loop`]: a closed loop of a region, with its signed area;
+//! - [`eroded`]: regions with their parts narrower than a width worn away, as the common part
+//!   of nine moved copies ([`eroding_copies`]);
 //! - [`Region::classify`]: a point inside, outside or on the boundary, by winding number;
 //! - [`PlanarError`]: the one cause a profile is refused for;
 //! - [`polyline_crossings`], [`polyline_closest`], [`tangent_segment_circle`] and
@@ -55,6 +57,7 @@ mod contact;
 pub mod control_spline;
 mod cross;
 mod ellipse_arc;
+mod erode;
 pub mod error;
 pub mod fill;
 mod fit;
@@ -92,6 +95,7 @@ pub use bounds::{
 };
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
+pub use erode::{ErodeError, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::{Clearance, smooth_joint, walls_apart};
@@ -123,7 +127,7 @@ pub use sketch_projection::{
     SketchProjectionError, circle_plane, classify_control, classify_control_at_plane,
     classify_pieces, coalesce_linear, line_or_point, one_arc_chain, plane_relation, project_arcs,
     project_beziers, project_control, project_ellipse, project_fit, project_points,
-    projection_scale,
+    projection_scale, split_spline_at,
 };
 pub use stack::{Directed, Stack, StackCorner, StackSource};
 pub use transform::{

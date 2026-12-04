@@ -209,6 +209,7 @@ tags! {
         ConvexFill = 107, "convex_fill";
         SeamWinding = 108, "seam_winding";
         CoonsFold = 109, "coons_fold";
+        GuidedFit = 110, "guided_fit";
     }
 }
 
@@ -418,6 +419,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::VanishingNet => OwedKind::VanishingNet,
                 Owed::ConvexFill => OwedKind::ConvexFill,
                 Owed::SeamWinding => OwedKind::SeamWinding,
+                Owed::GuidedFit => OwedKind::GuidedFit,
             });
         }
     }
@@ -687,6 +689,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::VanishingNet => Owed::VanishingNet,
                 OwedKind::ConvexFill => Owed::ConvexFill,
                 OwedKind::SeamWinding => Owed::SeamWinding,
+                OwedKind::GuidedFit => Owed::GuidedFit,
             },
         },
     };

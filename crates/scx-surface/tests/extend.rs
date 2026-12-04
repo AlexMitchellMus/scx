@@ -25,10 +25,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus, extend,
-    extend_by_margin,
+    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus,
+    extend, extend_by_distance, extend_by_margin,
 };
 
 fn frame() -> Frame {
@@ -349,4 +350,88 @@ fn a_closed_net_is_continued_past_its_rims_only() {
     let (_, to) = extend_by_margin(&s, boxed(0.0, 0.0, 1.0, 1.0), 1.0);
     assert_eq!(to.x_interval(), n.domain().x_interval());
     assert!(to.y_interval().min() < 0.0 && 1.0 < to.y_interval().max());
+}
+
+/// The parabola `y = x^2`, `x` in `[0, 1]` along u, extruded along z over `[0, 1]` in v (the
+/// pin's `parabola`).
+fn parabola() -> Surface {
+    let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The parabola's arc length from `x = 0` to `x`.
+fn parabola_arc(x: f64) -> f64 {
+    let t = 2.0 * x;
+    0.5 * x * (1.0 + t * t).sqrt() + 0.25 * fmath::ln(t + (t * t + 1.0).sqrt())
+}
+
+/// The extension's points along u at the middle v, from the old side to the new one.
+fn past(s: &Surface, from: f64, to: f64) -> Vec<Point3> {
+    (0..=8)
+        .map(|i| s.point(Point2::new(from + (to - from) * f64::from(i) / 8.0, 0.5)))
+        .collect()
+}
+
+/// Ported from the pin (`natural_continues_the_parabola_on_itself_at_both_ends`): Natural by
+/// 0.75 past either end of the parabola stays on it, and the arc from the old end to the new
+/// one is 0.75 in closed form.
+#[test]
+fn natural_by_a_distance_continues_the_parabola_on_itself_at_both_ends() {
+    let s = parabola();
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let d = 0.75;
+    let e = extend_by_distance(&s, dom, Boundary::UMax, d, ContinueAs::Natural).unwrap();
+    assert!(e.bound <= 1e-9 * d, "{}", e.bound);
+    let pts = past(&e.extended.surface, 1.0, e.to.x_interval().max());
+    for p in &pts {
+        assert!((p.y - p.x * p.x).abs() < 1e-12, "{p:?}");
+    }
+    let end = pts.last().unwrap().x;
+    assert!(
+        (parabola_arc(end) - parabola_arc(1.0) - d).abs() < 1e-7,
+        "{end}"
+    );
+    let e = extend_by_distance(&s, dom, Boundary::UMin, d, ContinueAs::Natural).unwrap();
+    let pts = past(&e.extended.surface, 0.0, e.to.x_interval().min());
+    for p in &pts {
+        assert!((p.y - p.x * p.x).abs() < 1e-12, "{p:?}");
+    }
+    assert!((parabola_arc(-pts.last().unwrap().x) - d).abs() < 1e-7);
+    // The other box sides are where they were.
+    assert_eq!(e.to.y_interval(), dom.y_interval());
+}
+
+/// Ported from the pin (`bad_asks_are_refused`, the parts that reach a NURBS surface): a
+/// distance not finite and positive is refused, and so, until built, is a continuation other
+/// than Natural; an analytic kind is not grown by a distance here.
+#[test]
+fn bad_asks_by_a_distance_are_refused() {
+    let s = parabola();
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    for x in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let err = extend_by_distance(&s, dom, Boundary::UMax, x, ContinueAs::Natural).unwrap_err();
+        assert!(matches!(err, SurfaceError::NotReached { .. }), "{err:?}");
+    }
+    for how in [
+        ContinueAs::Tangent,
+        ContinueAs::Curvature,
+        ContinueAs::Ruled,
+    ] {
+        let err = extend_by_distance(&s, dom, Boundary::UMax, 0.5, how).unwrap_err();
+        assert_eq!(err, SurfaceError::ContinuationNotBuilt { how });
+    }
+    let plane = Surface::Plane(Plane::new(frame()));
+    let err =
+        extend_by_distance(&plane, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap_err();
+    assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
 }
