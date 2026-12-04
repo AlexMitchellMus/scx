@@ -20078,3 +20078,25 @@ The sheet route costs one foot drop per sheet face, at the joint's middle.
 **docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## boolean port slice 2 as built (12-04): a face a hair past the seam read through its net; a curve ending at a pole
+
+Builder area-boolean, branch `area-boolean-2`. The crowned weld wrap (`scx-weld` `corners::beads_wrap_round_outside_corners_at_any_angle`, a union the pin joins) refused `Unsupported::Nurbs` for four causes in turn; this slice takes the first three.
+
+**1. A procedural face a few ulps past its seam** (`scx-surface` `read.rs` `read_as`, `past_the_seam`). A partial revolution starting on the seam has a rounded-out uv box from about -3.47e-16, past the net's first knot, so `net_over` declined and the face was not read through its net (the edge-face contact refused `NurbsIntersection`). Where a periodic direction's box spans less than the period, pokes past one end, and the net covers the period whole, the box is cut back to the period and the strip cut off is held in the gap: its width rounded up times `|S_u|` (or `|S_v|`) enclosed over the period's other end on the net (`partials_over`), where the same points lie. No constant, no ulp slack. Fixing the rounding at its source was not done: `Ivl` rounds an exact 0 outward to about 2e-300, and the seam's -3.47e-16 comes from the pcurve enclosures through it; changing that is outside this slice (coordinator, 12-04: accepted).
+
+**2. A line ending at a pole** (`scx-surface` `nurbs_hits.rs` `Search::at_pole`). A line out of the wrap's spindle apex, square to its axis, was `Undecided` there: the polar normal turns across the line's tangent over the box, so crossing and touching are not told apart. A point of the curve within `tol` of the sheet still has `|t - s| |B x C'| <= (d + tol) |B|`, so the curve is near the sheet only about the pole parameter; where that stretch holds the curve's end, the meeting is at that end and is one crossing there (certified: the bound is enclosed, and an end meeting is a crossing whichever it is); elsewhere it stays undecided. The pin answers such a line on the surface's NURB (`surface::surface::p8` `Surface::base_global_line_intersect_from`).
+
+**3. The faceface window** (`scx-boolean` `faceface.rs`). Each window handed to the general intersector is cut to one period (`one_period`), as `read_as` reads it, which removed a bogus `Unresolved` against the plane.
+
+**Left (slice 3).** The bead's crown cylinder and the wrap's crown meet tangentially along their shared arc (a side of the bead's patch), and that branch is refused `Uncertified` (`SsiPair`). Ruled 12-04: take the side branch exactly, then trace the rest, as the pin's `add_boundary_curve` does. The weld test stays ignored, naming it.
+
+**Mapping.**
+- `solidcore::surface::surface::p8::Surface::base_global_line_intersect_from` (a line ending at a pole) -> `scx-surface nurbs_hits::Search::at_pole` (whole for this case; the ledger row is already `ported`).
+- read past the seam: no pin function (the pin reads its NURB over any box); scx design, `scx-surface read::past_the_seam`.
+
+**Corpus.** No count row of booleans, fillets, blend_replay, offset_replay, step_replay or cadir_replay moves. Case-cost over every count case (main 0e2f69e0 against this tip, one host): 5210.9 -> 5210.4 Ginstr, ratio 1.000, no case over threshold.
+
+**Tests.** `scx-surface` `nurbs_hits::a_line_out_of_a_cones_apex_square_to_its_axis_crosses_at_its_end`: an exact NURBS cone (two leans, two centres), a line out of the apex square to the axis, over a range ending or starting there: one crossing at the apex (`Undecided` before). `eval_tp::a_revolution_box_a_hair_past_the_seam_is_read_through_its_net`: a revolved quarter circle with its box 3.47e-16 and 1e-12 past `u = 0` is read through its net with a positive strip bound below `2 delta 2 pi r`; 0.01 past is not. `scx-weld` `corners::beads_wrap_round_outside_corners_at_any_angle` stays ignored with its reason updated. None removed.
+
+**Sampled.** None new. **Solidcore bugs.** None.
