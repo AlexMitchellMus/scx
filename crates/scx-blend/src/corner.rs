@@ -15,7 +15,8 @@
 //! axis, row `BL13`; or four or more equal plane rounds of one convexity at a vertex of no
 //! other edge whose supports one ball touches, row `BL29b`, the shrunk solid's corner a
 //! point, where without one ball the corner splits and is [`CornerRoute::Unsupported`] with
-//! `BL29c`), and a corner where rounds of both convexities meet, built in two
+//! `BL29c`; or three equal rounds beside faces of which one or more is a cylinder, a cone or
+//! a sphere, on the ball that touches all three, row `PF898`), and a corner where rounds of both convexities meet, built in two
 //! passes, the concave rounds first and the convex ones on that body (row `BL11`: each
 //! pass's corners are of one convexity, and the convex round ends on the fillet's tangent
 //! line, an end or a smooth end the passes build in closed form). A corner the vertex blend
@@ -54,6 +55,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod quadric_ball;
 mod swept;
 
 use core::fmt;
@@ -420,8 +422,11 @@ pub fn classify(
     // mitre, marched, its side rails leaving at one point or a cylinder cut by the other's
     // plane side face ([`crate::turn::exact_turn`])
     let lines = || all_lines(body, blended);
+    // a ball of three rounds beside planes, cylinders, cones and spheres (row PF898): the
+    // pin's `classify_ball` ([`quadric_ball`])
     let planar = |event: CornerEvent, sharp: usize| {
         blended.iter().all(|&e| plane_round(body, e))
+            || (event == CornerEvent::Ball && quadric_ball::takes(body, plan, asks, corner))
             || (matches!(event, CornerEvent::Turn(_))
                 && sharp == 1
                 && (crate::turn::plane_turn(body, plan, corner)
@@ -3091,6 +3096,9 @@ pub enum CornerError {
     },
     /// The faces at the corner are not the ones its route names.
     Faces,
+    /// No ball of the rounds' radius touches the corner's three faces: their offsets do not
+    /// meet by the vertex, or where they do is not proved (row `PF898`).
+    NoBall,
     /// The rounds' axes do not meet within the reach: their gap.
     AxesApart {
         /// The gap, in mm.
@@ -3159,6 +3167,7 @@ impl fmt::Display for CornerError {
             Self::NotCylinder { .. } => write!(f, "the round of the edge is not a cylinder"),
             Self::NotPlane { .. } => write!(f, "the chamfer of the edge is not a plane"),
             Self::Faces => write!(f, "the faces at the corner are not its route's"),
+            Self::NoBall => f.write_str("no ball touches the corner's three faces"),
             Self::AxesApart { gap } => write!(f, "the rounds' axes pass {gap} mm apart"),
             Self::Trim { .. } => write!(f, "a rail of the edge does not cross the corner"),
             Self::NearStraight { sine, drift } => write!(
@@ -4305,14 +4314,23 @@ pub(crate) fn apex(
 /// `BL29b`). Where three radii differ (a suitcase corner [`classify`] routed here, row
 /// `BL13`), the torus instead ([`suitcase_ball`]); where four supports' inner planes meet
 /// on one ridge, two spheres and the round along it ([`ridge_ball`], row `BL29c`): one
-/// builder for all, read from the radii and the supports.
+/// builder for all, read from the radii and the supports. Three rounds beside curved faces are
+/// [`quadric_ball`]'s.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ball(
     body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     reach: f64,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<CornerFace>, CornerError> {
+    if let Some(face) = quadric_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
+        return Ok(vec![face]);
+    }
     let at = ends_at(all, v);
     let n = at.len();
     if n < 3 {

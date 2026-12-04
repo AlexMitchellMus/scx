@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `PF899`, the pin's #12342 (`12342-round-wall-and-ledge-edges-r5-refused`): a wall 4 wide
 //! stands on a base 3 wider, and the wall's upright edge and the ledge's are both rounded, the
-//! wall's round wider than the wall and the ledge's wide enough to pass under it. The volumes are
-//! in closed form, from the sections.
+//! wall's round wider than the wall and the ledge's wide enough to pass under it. Row `PF978`: the
+//! wall's round of 1 and the ledge's both run out on the ledge's top. The volumes are in closed
+//! form, from the sections.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +12,8 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, CreaseError, InsertError, RollWhy, Size, blend};
+use scx_boolean::{BooleanError, BooleanUnsupported};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -283,4 +285,116 @@ fn a_ledge_round_whose_rail_is_on_the_walls_edge() {
             }
         }
     }
+}
+
+/// Row `PF978`: the wall's round of 1 and the ledge's round both run out on the ledge's top, from
+/// above and from below. The body less each round's region, as the pin takes them one after the
+/// other: the pin's volumes and counts, which are the closed form's.
+#[test]
+fn two_rounds_that_run_out_on_the_ledge_from_either_side() {
+    let cases = [
+        (3.0, 9_491.672_557_568_465, [10, 24, 16]),
+        (5.0, 9_457.336_263_712_055, [11, 26, 17]),
+        (6.0, 9_433.730_061_685_776, [11, 26, 17]),
+        (6.5, 9_420.317_446_898_116, [11, 26, 17]),
+    ];
+    for (ledge, pin, counted) in cases {
+        let want = rounded([WALL, BASE], [1.0, ledge]);
+        assert!((want - pin).abs() <= 1e-12 * want, "{want} {pin}");
+        for map in [Map::IDENTITY, turned(), mirrored()] {
+            let out = both([WALL, BASE, 0.0], [1.0, ledge], &map).unwrap();
+            sound(&out);
+            let shown = format!("{ledge} {}", map.name);
+            assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+            assert_eq!(counts(&out), counted, "{shown}");
+        }
+    }
+}
+
+/// Between a ledge round of 3 and one of about 4.97447, where the ledge's rib crosses the wall's
+/// round's end arc short of its middle, the pin refuses the pair (`NoRoom`; `TooLarge` at 4, where
+/// the two arcs touch). The same two regions are taken away: the closed form.
+#[test]
+fn two_rounds_that_run_out_where_the_pin_finds_no_room() {
+    for (ledge, counted) in [(3.5, [10, 24, 16]), (4.5, [11, 26, 17])] {
+        let want = rounded([WALL, BASE], [1.0, ledge]);
+        let out = both([WALL, BASE, 0.0], [1.0, ledge], &Map::IDENTITY).unwrap();
+        sound(&out);
+        assert!((vol(&out) - want).abs() <= 1e-11 * want, "{ledge}");
+        assert_eq!(counts(&out), counted, "{ledge}");
+    }
+}
+
+/// Just past the two sizes where the case degenerates (the ledge's foot within 1e-3 of the
+/// wall's face at 3, the two arcs crossing by up to 4e-6 at 4) the pair is built (row
+/// `PF983`), in either order and placed every way, at the closed form; the pin refuses these
+/// sizes inside the blend, so this builds beyond it. Mirrored at 3.0001 and 3.001, the first
+/// Boolean leaves a 2-gon a few 1e-9 wide on the cap plane, beside the wall's corner, that
+/// the second cannot class: refused with the Boolean's cause, as before (row `PF991`). At
+/// 3.00004 mirrored the 2-gon's turn is not certified: refused by type (`LoopSense`).
+#[test]
+fn just_past_where_the_case_degenerates_the_pair_is_built() {
+    for ledge in [3.00004, 3.0001, 3.001, 4.001, 4.003, 4.005] {
+        let want = rounded([WALL, BASE], [1.0, ledge]);
+        for map in [Map::IDENTITY, turned(), mirrored()] {
+            let got = both([WALL, BASE, 0.0], [1.0, ledge], &map);
+            if map.name == "mirrored" && ledge < 4.0 {
+                let refused = got.unwrap_err();
+                let named = if ledge == 3.00004 {
+                    matches!(
+                        &refused,
+                        InsertError::Crease {
+                            cause: CreaseError::Boolean(BooleanError::Unsupported(
+                                BooleanUnsupported::LoopSense { .. }
+                            )),
+                            ..
+                        }
+                    )
+                } else {
+                    matches!(
+                        &refused,
+                        InsertError::Unrolled {
+                            why: RollWhy::Boolean { .. },
+                            ..
+                        }
+                    )
+                };
+                assert!(named, "{ledge} {refused:?}");
+                assert_eq!(refused.kind(), ErrorKind::Unsupported);
+                continue;
+            }
+            let out = got.unwrap_or_else(|e| panic!("{ledge} {}: {e:?}", map.name));
+            sound(&out);
+            assert_eq!(counts(&out), [11, 26, 17], "{ledge} {}", map.name);
+            assert!(
+                (vol(&out) - want).abs() <= 1e-11 * want,
+                "{ledge} {}",
+                map.name
+            );
+        }
+    }
+}
+
+/// Either side of the case: a ledge round of 2 ends on the ledge's top and is built by the insert
+/// as before; one of 7.5 is wider than the base and refused as before, as the pin refuses it. The
+/// wall's round alone is unchanged.
+#[test]
+fn either_side_of_two_rounds_that_run_out() {
+    let want = rounded([WALL, BASE], [1.0, 2.0]);
+    let out = both([WALL, BASE, 0.0], [1.0, 2.0], &Map::IDENTITY).unwrap();
+    sound(&out);
+    assert!((vol(&out) - want).abs() <= 1e-11 * want);
+    assert!((vol(&out) - 9_502.402_649_398_591).abs() <= 1e-9);
+    assert_eq!(counts(&out), [10, 24, 16]);
+    let refused = both([WALL, BASE, 0.0], [1.0, 7.5], &Map::IDENTITY).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
+    let given = part(WALL, BASE, 0.0);
+    let w = edge_at(&given, middles(0.0)[0]);
+    let out = with_cx(|cx| blend(&given, &rounds(&[(w, 1.0)]), cx))
+        .unwrap()
+        .done
+        .body;
+    sound(&out);
+    assert!((vol(&out) - 9_510.986_722_862_694).abs() <= 1e-9);
+    assert_eq!(counts(&out), [9, 21, 14]);
 }
