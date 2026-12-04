@@ -19103,6 +19103,35 @@ Tests:
 - Removed: none.
 
 **Cost.** One map lookup per written face. The map is empty unless names are given. **Sampled.** None. **Solidcore bugs.** None.
+
+## io port slice 5 as built (2026-12-04): a body's lumps on scx_brep::Brep
+
+This ports the pin's `solidcore-record` `brep/part.rs`. The pin's kernel `Body::lumps`, `Body::parts`, `Body::region_contacts` and `ops::join_pieces` stand on it. scx had none of them.
+
+- `Brep::material_regions` -> `scx_brep::Brep::lumps` (whole): the bounded solid regions, in id order.
+- `Brep::region_contacts` -> `scx_brep::Brep::region_contacts` (whole). It gives pairs of lumps by `RegionId`, each with the most they share (`Contact::{Vertex, Edge, Face}`), sorted. As in the pin, it includes the copies a producer writes when it keeps each solid closed on its own: edges of the same shape between vertices at the same points, and vertices at the same point.
+- `Brep::part` -> `scx_brep::Brep::part` (whole). The part is an edit of the body, so ids are kept and its `Changes` name what was removed. The kept lumps keep their voids. Faces with kept material on neither side are removed. The space sides that are left are joined across their edges into the shells of the outside and of the kept voids. A shell keeps its id where it bounds the same faces as before. Edges and vertices that nothing uses are removed.
+  - Nesting comes from the topology alone: each region's depth in faces from the outside. A solid's container is its nearest space neighbour, and a void's is its nearest solid neighbour. The pin reads nesting from its record's order instead.
+  - A lump nested under a removed lump lands in the nearest kept space around it. The pin puts it in the outside: `bug:part-island-under-removed-lump-placed-outside` (suspected).
+  - A removed lump with no space around it is refused with `PartError::Uncontained`. That is material that fills another lump's cavity face to face, and the pin refuses it too.
+- `compound` -> `scx_brep::compound` (whole). Bodies apart from each other become one body. The first body keeps its ids; each later body is appended and returns its `IdMap`. Fins keep their radial order.
+- `Renumber::{visit, get}` -> replaced: ids are kept, and `Changes` and `IdMap` say where things went. `part_uses` -> replaced by `Draft::remove_face`, which keeps the other fins in radial order.
+- `Brep::canonical`: not needed. scx ids are table slots kept across edits (01 §2.2), so there is no canonical record order to restore. A dense renumbering is `Brep::compact`.
+
+The corpus tests of `scx-pin-record` (`tree`, `open_corpus`) and its `open_count` and `heal_count` examples, plus `scx-bench`'s `step7_work`, read the corpus from the current pin (`08ddd4cd09`) instead of the 11-26 one.
+
+Tests added (`scx-boolean` `lumps`, on bodies the Boolean builds; closed-form volumes, point tests and the contract check):
+- `a_nested_island_and_its_shell_are_parts_each_with_its_own_cavity`
+- `blocks_sharing_an_edge_meet_at_it_and_part_into_blocks`
+- `blocks_sharing_a_corner_meet_at_a_vertex_and_part_into_blocks`
+- `bodies_apart_join_into_one_and_part_back`
+- `blocks_built_apart_that_touch_at_a_corner_meet_at_their_copies_of_it`
+- `a_part_is_of_lumps_only`
+- `a_lump_under_a_removed_one_stays_in_the_cavity_around_it`
+
+Removed: none.
+
+**Cost.** New calls only; no existing path does added work. `part` is linear in the body's entities, plus one union-find over the space sides. **Sampled.** None: the operations are topological. **Solidcore bugs.** `part-island-under-removed-lump-placed-outside` (suspected, by reading).
 ## local-make port slice 1 as built (12-04): collinear path lines joined, upright on a square path
 
 Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin sweep routes scx-make's own `sweep` reaches today with a different answer.
@@ -19126,6 +19155,74 @@ Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin swe
 **Tests.** New `scx-make/tests/sweep_collinear_upright.rs`: `collinear_lines_sweep_one_wall_each`, `a_short_piece_inside_a_run_of_lines_builds`, `a_run_before_a_corner_is_joined_and_the_corner_kept`, `kept_upright_along_a_flat_path_is_the_perpendicular_sweep`, `kept_upright_off_a_square_path_is_not_the_perpendicular_sweep`, `an_upright_least_sine_out_of_range_is_refused_on_a_square_path`. All are closed forms (tube volume and area, Pappus on the arc). Ported from the pin's unit tests (`a_path_s_collinear_lines_join_into_one_line`, `a_path_s_lines_that_are_not_one_line_stay_apart`): `two_lines_in_a_row_join_and_the_arc_after_them_is_kept`, `a_joint_off_the_line_is_a_corner_kept_and_mitred` (the deviation above). Not ported: the pin's short leg off the line's direction (a leg a quarter of the zone long is refused by `Path::new` before any join) and its non-finite tolerance (scx takes the document's zone). On main, four of the new tests fail (`NeedsKind`, `ShortPiece`, face counts). Changed: `closed_form` `sweep_circle_straight` (two lines end to end) now counts 3 faces, 3 edges, 2 vertices, one cylinder wall as the pin's `sweep_placed` builds it (its linear sweep), where it counted the two walls 4/5/3; the volume is unchanged. None removed.
 
 **Cost.** User-mode instructions, best of 3 on one core, main 399f0f81 against the branch: `sweep::polyline_tube_out_of_plane` 310.70M / 310.71M, `sweep::bent_rod_is_line_arc_line` 590.58M / 590.53M, `sweep::square_l_mitre` 11.589M / 11.588M; the refused off-square upright case 1.746M / 1.752M (+0.35%, the join check). Against the pin (its `sweep_placed`, release, the same shapes): the flat bend kept upright is its curve sweep, 3.04G for the one sweep (14 faces), where scx's whole test (the plain sweep, both upright sweeps and three mass integrals at 1e-12) is 0.154G; the three collinear lines are the pin's linear sweep, 46.4M, against 3.0M for scx's test with its mass integral.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+
+## surface port slice 2 as built (12-04)
+
+Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 2: surface knot removal, the removal of every removable knot, and the join of two surfaces (the pin's `nurbs::srf_tool` p2, p3, p4; PT1302's `join`).
+
+**Built.** In scx-nurbs-surface `removal.rs`:
+- `NurbsSurface::remove_knot(axis, u, times, tolerance)` removes up to `times` copies of `u`. Each copy is taken from every line along `axis` by the curve's removal equations (`CompatibleCurves::without_knot`, A5.8 through the plan `Removal::of` that `NurbsCurve::remove_knot` now shares), and kept only while the surface stays within `tolerance`, certified.
+- `NurbsSurface::remove_knots(axes, keep, tolerance)` removes every interior knot of `axes` but the listed ones, one copy per pass, always the one with the smallest bound that fits (the pin's order).
+- `NurbsSurface::joined(other, axis, tolerance)` joins two surfaces with one knot vector across. The lower degree along `axis` is raised and a mixed pair is made rational. The boundary lines are averaged, and the joint knot is then removed within what the tolerance leaves.
+- `NurbsSurface::distance_along(other, axis)` is the certificate: two surfaces whose lines along `axis` pair up differ by a convex combination of their lines' differences, each bounded by `scx_nurbs::deviation`.
+  - A rational pair is bounded through the homogeneous forms, `(dP + R dw) / wmin`.
+  - Removals add their bounds over the knot cells they change (`U[r-p]..U[r+p]`), and a removal is kept only while every touched cell stays within the tolerance.
+  - The result is a `SurfaceRemoval { surface, removed, bound }`.
+- New refusals: `Tolerance`, `LinesUnpaired`, and `Deviation { axis, cause }`. `ParamAxis::opposite` is new.
+
+**Differences from the pin, by design.**
+- The pin's one-step error estimate (`cut`, `cut1`, scaled by `wmin / (1 + pmax)`) is replaced by the certified bound.
+- A parameter that is not a knot is the knot vector's `Edit` refusal. The pin returns 0 removed; scx's curve removal also refuses.
+- `join` requires one knot vector across. The pin checks only the net sizes and degrees there, and reads the first surface's knots for both.
+- `join` reports the averaging's bound and gives the removal only the remaining tolerance. The pin gives the removal the whole tolerance and reports no bound.
+
+Mapping:
+- `nurbs::srf_tool::p2::remove_knot_conditional`, `remove_knot_conditional_with_status -> scx_nurbs_surface::removal::NurbsSurface::remove_knot` (whole)
+- `nurbs::srf_tool::p2::remove_conditional_rows`, `remove_one_knot -> scx_nurbs::curves::CompatibleCurves::without_knot` (whole)
+- `nurbs::srf_tool::p2::cut`, `cut1 ->` replaced by the certified lines bound (removal module docs)
+- `nurbs::srf_tool::p3::span_maxima -> ` replaced by the per-cell bounds (`Cells`)
+- `nurbs::srf_tool::p3::remove_all_knots`, `remove_knots_kept`, `RemoveAll::step`, `p4::remove_knots_constrained -> NurbsSurface::remove_knots` (whole)
+- `nurbs::srf_tool::p3::join -> NurbsSurface::joined` (whole)
+- `nurbs::srf_deviation::certified_distance`: left `partial`. `NurbsSurface::distance_along` covers surfaces with paired lines. The general common refinement in both directions, with its rounding count, is not built; its only pin caller is the ops `surface_cvs` rebuild.
+
+**Rows.** 12 ledger rows from `not-ported`: 9 to `ported`, 3 to `replaced` (p2 `cut`, `cut1`, p3 `span_maxima`).
+
+**Tests.** scx-nurbs-surface `knot_removal`, the pin's p2, p3 and p4 tests ported on its sample surface, each result checked against its certified bound:
+- `an_inserted_knot_is_removed_again`
+- `a_genuine_knot_stays_at_a_tight_tolerance`
+- `remove_all_undoes_insertion`
+- `kept_knots_survive`
+- `split_then_join_round_trips`
+- `rational_and_polynomial_halves_join_as_rational`
+- `the_lines_distance_bounds_a_moved_surface`
+
+None removed.
+
+**Cost.** New entry points only. `NurbsCurve::remove_knot` now plans through the shared `Removal::of`, with the same arithmetic.
+
+**Sampled.** No new site. **Solidcore bugs.** None new. The pin's `join` reading the first surface's knots across, when two same-sized surfaces' knots differ, is refused here. It has no pin caller and is not a catalogued bug.
+## local-make port slice 2 as built (12-04): SM_API sweep wrappers decided, the least distance between two loops
+
+Area port local-make, slice 2: rows scx's design already covers or does not need, and one small port.
+
+**Mapping.**
+
+- `prism::placement::Loop2::nearest -> scx_planar::placement::loop_nearest (whole)`: the least distance between two loops of lines and arcs, zero where they cross within `tol`. `placement` now asks it (one implementation of the piece distances and checks); refusals typed (`PlacementError`) where the pin returns `None`.
+- `p2::taper_walls::Sections::refuse_apart -> scx_taper::extrude::extrude (whole)`: the offset event `EventKind::Apart`, refused as `TaperRefusal::CornerParts` (#24053).
+- `p3::construct::join_collinear_lines -> not needed`: the pin joins a profile's collinear lines (T-2272) so its composite NURBS profile does not crease in its own UV at hidden knots; scx sweeps each profile segment to its own exact wall, with no composite profile.
+- `p3::construct::straight_segment -> not needed`: the profile join's line test; scx segments say their kind.
+- `p1::primitives::create_rectangle`, `create_circle -> replaced by scx_make::sheet` of a rectangle or circle `Region`; `circle_curve -> replaced by scx_planar::Segment::circle` (exact); `circle_error -> not needed` (SMLib status mapping).
+- `sweep::api_brep::create_linear_sweep -> replaced by scx_make::extrude`; `rotational_sweep`, `create_rotational_sweep_at_scale -> replaced by scx_make::revolve` (an arc piece of a path is an exact partial revolve inside `sweep`'s walls); `create_taper_extrude`, `create_taper_extrude_with_corner -> replaced by scx_taper::extrude`.
+- `sweep::api_brep::copy_curves_for_consuming_sweep`, `repeated`, `check_region_brep`, `selection_is_owned_by` (and `owned`), `build`, `curve_sweep`, `curve_sweep_with`, `sweep_curves -> not needed`: SM_API copies, option builders, handle and pointer checks and face-list wrappers; scx borrows its inputs, looks ids up on its one body and returns typed faces.
+
+Left in `api_brep` for later slices: the pipe's bend check on a free-form path (`create_pipe_sweep`, `bend_found_within`), the curve sweeps (PF921), and the sweep of a body's selected faces and edges with its refusals (`face_swept_into_body`, `edge_swept_onto_body`, `face_turned_in_its_plane`, `outward_plane_normal`, `non_manifold_sweep_with`; PF881).
+
+**Tests.** scx-planar `placement.rs`: `the_least_distance_between_two_loops` (closed forms: squares 3 apart, a circle beside a side and beside a corner, half circles whose nearest point is inside the arc and at its end, crossing and touching loops, nested circles), `the_least_distance_refuses_as_the_placement`. The pin has no direct test of `nearest`. None removed.
+
+**Cost.** `placement` does the same work as before (the loop moved into `least`); nothing else touches a corpus.
 
 **Sampled.** None. **Solidcore bugs.** None.
 

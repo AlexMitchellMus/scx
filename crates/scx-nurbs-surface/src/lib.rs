@@ -40,7 +40,11 @@
 //! - [`sweeps`]: the swung surface, the translational sweep and the derivative strip of a
 //!   vector field, exact nets of curves (R10K5);
 //! - [`NurbsSurface::certify_no_fold`]: a continued surface proved not to fold past its
-//!   natural domain (PT66).
+//!   natural domain (PT66);
+//! - [`NurbsSurface::remove_knot`], [`NurbsSurface::remove_knots`], [`NurbsSurface::joined`]:
+//!   knots removed within a certified bound ([`SurfaceRemoval`]), two surfaces joined along a
+//!   side, and [`NurbsSurface::distance_along`], a certified bound on how far apart two
+//!   surfaces with paired lines are.
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
@@ -70,6 +74,7 @@ pub mod matching;
 mod net;
 pub mod net_edit;
 pub mod patch_tree;
+mod removal;
 mod seconds;
 pub mod skin;
 #[cfg(test)]
@@ -91,6 +96,7 @@ pub use error::{
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
 pub use net::Net;
+pub use removal::SurfaceRemoval;
 pub use surface::{Boundary, NurbsSurface, ParamAxis};
 pub use toward::PoleParam;
 
