@@ -16738,3 +16738,32 @@ No other row of fillets, blend_replay, offset or cadir moves. None of the three 
 The m8 rise is the moved common being built rather than refused.
 
 Sampled: none. Solidcore bugs: none.
+
+## PF838b as built (2026-12-04): a chamfer just past the rim's edge
+
+The as-wide chamfer, `1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim`, with its leg 1 + extra. The zone is 1e-5; the record's body tolerance is 2e-5. Docs only: no code changes.
+
+**The sweep**, the pin and scx main (e6d3b32f2), faces/edges/vertices and volume:
+
+| extra | pin | scx |
+|---|---|---|
+| 0 | 12/28/18, valid, 144511.6709543553 | 12/28/18, the pin's volume |
+| 5e-6 | 12/28/18, valid | 12/28/18 |
+| 1e-5 | 12/28/18, valid | refused, the crease Boolean's `Defect(Trace)` |
+| 1.5e-5, 2e-5 | 12/28/18, valid | refused, the crease Boolean's `Defect(Build)` |
+| 3e-5 | 12/28/18, valid, 144511.6696572213 | 12/30/20, valid, 144511.66965723294 |
+| 4e-5 | 12/28/18, valid, 144511.66922483477 | 12/30/20, valid, 144511.66922485537 |
+| 4.05e-5 to 4.9e-5 | 12/28/18, valid | not run |
+| 5e-5 | 16/37/23, 144511.66879247103, its check fails | 12/30/20, valid, 144511.66879247606 |
+| 1e-4 | refused, NoRoom | 12/30/20, valid, 144511.6666305538 |
+| 1e-3 | 12/30/20, valid, 144511.6277085936 | 12/30/20, valid, 144511.6277085936 |
+
+Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and gives the pin's body.
+
+**From 3 zones up: differs from the pin, exact.** The chamfer runs past the front edge, so the edge is cut and scx builds a notch at each end of the chamfer (x = 20 and x = 80, y = 0), about 0.48 × extra long (1.44e-5 at 3e-5, 2.4e-5 at 5e-5). The pin keeps the old front edge within its 2e-5 body tolerance up to 4.9e-5, where the edge lies 0.394 × extra (1.93e-5) from the chamfer's plane; at 5e-5 (1.97e-5) it switches and its body is invalid (`bug:as-wide-rim-chamfer-just-past-edge-invalid`). The volumes agree to 3e-8 where both build. No accuracy beyond the zone is recorded and no tolerance is raised to match the pin's counts: scx's exact body is the truth.
+
+**From 1 to 2 zones: refused**, under PF983 (the crease Boolean's narrow strips). PF983's fix should build the exact body there.
+
+**Sampled.** No site. Solidcore bugs: `as-wide-rim-chamfer-just-past-edge-invalid`.
+
+**Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
