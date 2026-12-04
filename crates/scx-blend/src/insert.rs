@@ -7403,7 +7403,8 @@ impl Insert<'_> {
                 }
                 [Some(o), Some(h)] if o != h && bridge.in_loop == 0 => {
                     let (outer, hole) = if o { (a, b) } else { (b, a) };
-                    loops[0] = outer;
+                    let first = loops.first_mut().ok_or_else(|| bad.clone())?;
+                    *first = outer;
                     loops.push(hole);
                 }
                 _ => return Ok(()),
