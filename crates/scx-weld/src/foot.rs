@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, EntityKind, FaceId, FaceSide, UvSide};
+use scx_brep::{Brep, Changes, EdgeId, Entity, EntityKind, FaceId, FaceSide, UvSide};
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, SplinePcurve, spline_body};
 use scx_num::budget::{Budget, Exhausted};
@@ -317,6 +317,7 @@ pub(crate) struct EndReading {
 pub(crate) fn end_of_edge(
     body: &Brep,
     asked: Asked,
+    chain: &[EdgeId],
     crown: Crown,
     at_start: bool,
     cx: &Cx<'_>,
@@ -328,7 +329,12 @@ pub(crate) fn end_of_edge(
         }));
     };
     let sagitta = legs_and_sagitta(legs, crown, cx.doc.resolution().zone())?;
-    Joint::of_edge(body, asked, &mut budget, cx)?.end_reading(at_start, sagitta, &mut budget, cx)
+    Joint::of_edge(body, asked, chain, &mut budget, cx)?.end_reading(
+        at_start,
+        sagitta,
+        &mut budget,
+        cx,
+    )
 }
 
 /// The end of the bead between two faces ([`bead_between`]) at its start or end.
@@ -361,6 +367,7 @@ pub(crate) fn end_of_faces(
 pub(crate) fn bead_along(
     body: &Brep,
     asked: Asked,
+    chain: &[EdgeId],
     crown: Crown,
     run: &BeadRun,
     planar: Planar,
@@ -376,7 +383,7 @@ pub(crate) fn bead_along(
         }));
     };
     let sagitta = legs_and_sagitta(legs, crown, zone)?;
-    let mut joint = Joint::of_edge(body, asked, &mut budget, cx)?;
+    let mut joint = Joint::of_edge(body, asked, chain, &mut budget, cx)?;
     joint.cuts = cuts.to_vec();
     let plan = joint.plan(run);
     joint.within.clone_from(&plan.within);
@@ -395,11 +402,13 @@ pub(crate) fn bead_along(
 }
 
 impl<'a> Joint<'a> {
-    /// The joint along `asked.edge` of `body`, its legs two distances (else
+    /// The joint along `asked.edge` of `body` over `chain` ([`crate::bead::reach`], its
+    /// first edge `asked.edge`), its legs two distances (else
     /// [`BeadUnsupported::CurvedJoint`]), the first along `asked.along`.
     fn of_edge(
         body: &'a Brep,
         asked: Asked,
+        chain: &[EdgeId],
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Self, BeadError> {
@@ -408,7 +417,7 @@ impl<'a> Joint<'a> {
         let edge = body
             .edge(id)
             .ok_or_else(|| refused(BeadRefusal::NoEdge { edge: id }))?;
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        let Some((curve, interval, closed)) = crate::bead::reach(body, chain) else {
             return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
         };
         let Legs::Distances(legs) = asked.legs else {
@@ -470,7 +479,7 @@ impl<'a> Joint<'a> {
             curve,
             lo,
             hi,
-            closed: edge.start().id() == edge.end().id(),
+            closed,
             supports: [first, second],
             breaks: breaks(curve, lo, hi),
             within: vec![[lo, hi]],

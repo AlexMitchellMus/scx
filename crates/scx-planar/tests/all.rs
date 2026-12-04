@@ -9,6 +9,7 @@ mod circles;
 mod control_spline;
 mod crossings;
 mod ellipse_arc;
+mod erode;
 mod fill;
 mod find_profiles;
 mod fit;
