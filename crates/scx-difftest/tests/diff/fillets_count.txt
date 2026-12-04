@@ -235,7 +235,7 @@ cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 refused truth pin=refuse
 cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth pin=built -
 cov-junction-boss-tilt-00-root-round#3 built - pin=built -
 cov-junction-boss-tilt-20-root-round#3 unsupported - pin=refused geom_run_out
-cov-junction-boss-tilt-40-root-round#3 unsupported - pin=built geom_past_face
+cov-junction-boss-tilt-40-root-round#3 built truth pin=built -
 cov-junction-tee-equal-round#3 built - pin=built -
 cov-junction-tee-oblique-round#3 built - pin=built -
 cov-junction-tee-oblique-unequal-round#3 built - pin=built -
@@ -320,7 +320,7 @@ report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built sampled 
 report-fillet-concave-arc-bar-top-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 setback - pin=built NotPlanar
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
 report-peg-concave-chamfer-d2#3 built truth pin=built -
 report-peg-concave-round-r3-then-front-round-r1-5#3 unsupported - pin=built plan_trace trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 report-peg-concave-round-then-front-round-r2#3 unsupported - pin=built plan_trace trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
@@ -330,8 +330,8 @@ report-peg-front-and-concave-rounds-together-r5#5 built - pin=built -
 report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported - pin=built geom_run_out
 report-peg-front-chamfer-d2#3 built truth pin=built -
 report-peg-front-curvature-round-r2#3 built sampled pin=built owed=RibTangentEnd
-report-peg-front-round-r1-5-then-concave-round-r3#3 setback - pin=built NotPlanar
-report-peg-front-round-then-concave-round-r2#3 setback - pin=built NotPlanar
+report-peg-front-round-r1-5-then-concave-round-r3#3 built sampled pin=built owed=RibTangentEnd
+report-peg-front-round-then-concave-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-peg-step-front-and-concave-rounds-together-r2#5 built - pin=built -
 report-peg-step-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -

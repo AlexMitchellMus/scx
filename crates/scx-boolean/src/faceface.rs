@@ -634,9 +634,15 @@ fn judge(
     // common, the first sample's first.
     match (near, along) {
         (None, Some((side, held, first))) => {
+            // A held edge the merge holds both ends on comes first: a piece runs along an
+            // edge only with both ends on it (the pin's `curve_piece_runs_along_edge`). A piece
+            // no longer than the coincidence near a corner is within it of the edge across
+            // the corner too, and may be nearer that one (`PF983`: an arc 1e-3 long beside a
+            // line's end and the arc it meets there).
+            let both = |e: EdgeId| matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e));
             let nearest = held
                 .iter()
-                .min_by(|p, q| p.1.total_cmp(&q.1))
+                .min_by(|p, q| both(q.0).cmp(&both(p.0)).then(p.1.total_cmp(&q.1)))
                 .map_or(first, |&(e, _)| e);
             // The samples stop short of the piece's ends: a piece from a point beyond
             // coincidence of the edge to one on it (a stub the merge kept apart from the
@@ -988,6 +994,21 @@ impl<'a> Cuts<'a> {
         }
     }
 
+    /// How far `p` stands past the span's end at `t` along the curve's outward tangent there;
+    /// zero at a parameter inside the span, or where the curve has no direction.
+    fn past_end(&self, t: f64, p: Point3) -> f64 {
+        let (c, span) = (self.curve, self.span);
+        let (side, way) = if t <= span.min() {
+            (Approach::Above, -1.0)
+        } else if t >= span.max() {
+            (Approach::Below, 1.0)
+        } else {
+            return 0.0;
+        };
+        c.tangent_dir(t, side)
+            .map_or(0.0, |u| (way * (p - c.point(t)).dot(u.as_vec())).max(0.0))
+    }
+
     /// The parameter on the curve over the span of a point within `reach` of `p`, or
     /// `None`: the inversion's foot inside the span, or an end of the span the point is at.
     fn at(&self, p: Point3, reach: f64) -> Option<f64> {
@@ -1017,6 +1038,13 @@ const OBLIQUE: f64 = 16.0;
 /// within `d / s` of their curve, `s` the sine of half the narrower angle between them
 /// (`sqrt((1 - |cos|) / 2)`, the normals read at the curve's nearest point). `None` past
 /// that, past [`OBLIQUE`] times `d`, or where a surface has no normal there.
+///
+/// The bound is about the curve's nearest point, a foot. An end of the span that `p` lies
+/// beyond along the curve's way on is not one: the intersection runs on past it (another
+/// traced curve of the pair, or a piece the span leaves), so an end stands for `p` only
+/// when `p` is no further past it than `d` along the tangent, as [`Cuts::at`] takes an end
+/// within `d` (PF943: a seam's crossing 1.24e-5 past a curve's end, given that end, left
+/// the other seam's crossing there without its section).
 fn oblique_cut(
     of: &[Of<'_>; 2],
     cuts: &Cuts<'_>,
@@ -1029,6 +1057,9 @@ fn oblique_cut(
         return Ok(None);
     };
     let q = cuts.curve.point(t);
+    if cuts.past_end(t, p) > d {
+        return Ok(None);
+    }
     let mut normals = [Vec3::ZERO; 2];
     for (n, o) in normals.iter_mut().zip(of) {
         let foot = face_foot(o.face, o.side, q, budget, stop)?;
@@ -2767,10 +2798,15 @@ fn sections(
         // From a merged point back to it and never past its reach: the point itself, not a
         // curve (`PF770`; the edge's spans drop theirs in `lying`, `PF854`). Where a curve of
         // the pair touches a rim the intersector cuts it twice there, and the scrap between
-        // the cuts has every sample on the rim or beside it.
-        if let ([Some(i), Some(j)], [Some(p), _]) = (ends, at)
-            && i == j
-            && curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
+        // the cuts has every sample on the rim or beside it. So is a piece between two
+        // merged points that never leaves one end's reach: both points cut the curve within
+        // that reach of the one, and the piece is that point (`PF983`: a point a zone off a
+        // wall cuts a section across it where the point beside it does).
+        if let [Some(_), Some(_)] = ends
+            && at
+                .into_iter()
+                .flatten()
+                .any(|p| curve.stays_within(t.min(), t.max(), p.at, reach + p.gap))
         {
             continue;
         }
@@ -3456,4 +3492,31 @@ fn lying(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod past_end_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::Cuts;
+
+    /// A point past a span's end along the curve's way on stands that far past it; one
+    /// beside the end, or beside the span inside it, stands nowhere past (PF943).
+    #[test]
+    fn a_point_past_a_span_end_is_measured_along_the_curve() {
+        let curve = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        let cuts = Cuts::new(&curve, &span);
+        let past = cuts.past_end(1.0, Point3::new(1.0 + 1.2e-5, 1e-6, 0.0));
+        assert!((past - 1.2e-5).abs() < 1e-15, "{past}");
+        let before = cuts.past_end(0.0, Point3::new(-3e-5, 0.0, 0.0));
+        assert!((before - 3e-5).abs() < 1e-15, "{before}");
+        assert_eq!(cuts.past_end(1.0, Point3::new(1.0, 2e-5, 0.0)), 0.0);
+        assert_eq!(cuts.past_end(1.0, Point3::new(1.0 - 1e-3, 2e-5, 0.0)), 0.0);
+        assert_eq!(cuts.past_end(0.5, Point3::new(5.0, 0.0, 0.0)), 0.0);
+    }
 }
