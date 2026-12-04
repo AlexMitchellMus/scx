@@ -56,8 +56,9 @@ const CELL_DEPTH: u32 = 3;
 enum Closing {
     /// Certified, with the end's spine parameter.
     Closed(f64, TangentClose),
-    /// Certified, but a rail open toward the end is not proved on its face along it.
-    OffFace,
+    /// Certified, but a rail open toward the end is not proved on its face along it: the
+    /// end's spine parameter and the piece.
+    OffFace(f64, TangentClose),
     /// No piece: the end does not vanish, a support does not take the vertex's foot, or the
     /// piece is not certified ([`Blend::tangent_close`]).
     Unproved,
@@ -66,6 +67,11 @@ enum Closing {
 /// How many times a closing piece's run in a face's parameters is cut in half to prove it on
 /// the face up to the end's tolerance ball ([`Tracer::closing_on_faces`]).
 const CLOSE_DEPTH: u32 = 24;
+
+/// How many times a piece off that end is cut in the proof of the closing piece that stands
+/// for one shorter than the resolution ([`Tracer::close_from_back`]): deeper than
+/// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest.
+const BACK_DEPTH: u32 = 10;
 
 /// How far below zero `1 - r k` may read before a face is taken as curving tighter than the
 /// offset `r` ([`TraceError::TooTight`]): the pin's focal margin, so a face exactly as wide as
@@ -209,10 +215,10 @@ impl Run {
 
     /// The proof a run traced by the pin's sampled trace owes: [`Owed::TraceAtSeam`] where a
     /// rail runs across its face's own seam, its support unrolled there (research 80
-    /// `SE1h`, `SE1j`), [`Owed::TraceContraction`] where the certified march's steps are
-    /// held far under the rails' own by its box test (row `BB1b`). Such a run's net is
-    /// built by the pin's sampled fit and recorded as owing this. `None` for a certified
-    /// trace.
+    /// `SE1h`, `SE1j`) or a net with its period (research 88 `PF717`),
+    /// [`Owed::TraceContraction`] where the certified march's steps are held far under the
+    /// rails' own by its box test (row `BB1b`). Such a run's net is built by the pin's
+    /// sampled fit and recorded as owing this. `None` for a certified trace.
     #[must_use]
     pub const fn sampled(&self) -> Option<Owed> {
         self.sampled
@@ -877,6 +883,16 @@ struct Leg {
     close: Option<TangentClose>,
 }
 
+/// A leg at a station its march went on from, and a closing piece certified from there
+/// ([`Closing::OffFace`]).
+struct Back {
+    t_end: f64,
+    close: TangentClose,
+    spans: usize,
+    joints: usize,
+    exits: [Option<[f64; 2]>; 2],
+}
+
 struct Tracer<'a> {
     body: &'a Brep,
     edge: EdgeId,
@@ -1086,10 +1102,11 @@ fn run(
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
         zeros: [None, None],
-        sampled: unrolled
-            .iter()
-            .any(Option::is_some)
-            .then_some(Owed::TraceAtSeam),
+        // a net with its period needs no unrolling, but its certified rails and net cost tens
+        // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
+        sampled: (unrolled.iter().any(Option::is_some)
+            || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
+        .then_some(Owed::TraceAtSeam),
         kept: kept.map(|k| k.contains(&e)),
     };
 
@@ -1893,16 +1910,22 @@ pub(crate) fn seam_of_edge(body: &Brep, e: EdgeId) -> Option<(FaceId, EdgeId)> {
 /// closes on itself in space: it meets the cut. Topology and the surface's kind only, so a
 /// rail that would stop at the seam is refused before its march.
 fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
-    let edge = body.edge(e)?;
-    if edge.start().id() != edge.end().id() {
-        return None;
-    }
     faces.into_iter().find(|&f| {
-        body.face(f).is_some_and(|face| {
-            let d = face.surface().domain();
+        laps_cut(body, e, f)
+            && body.face(f).is_some_and(|face| {
+                let d = face.surface().domain();
+                d.u.period().is_none() && d.v.period().is_none()
+            })
+    })
+}
+
+/// Whether the closed edge `e` runs once round the NURBS face `f` across its own cut (an edge
+/// its loop holds twice), as [`seam_crossed`] reads it, whether or not the net has its period.
+fn laps_cut(body: &Brep, e: EdgeId, f: FaceId) -> bool {
+    body.edge(e)
+        .is_some_and(|edge| edge.start().id() == edge.end().id())
+        && body.face(f).is_some_and(|face| {
             matches!(face.surface(), Surface::Nurbs(_))
-                && d.u.period().is_none()
-                && d.v.period().is_none()
                 && face.loops().any(|lp| {
                     let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
                     lp.uses().any(|u| u.record().edge == e)
@@ -1911,7 +1934,6 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
                             .any(|u| u.record().edge != e && twice(u.record().edge))
                 })
         })
-    })
 }
 
 /// `cell`, which crosses the end of `domain` along `axis` (length `l`), as its two halves
@@ -2317,24 +2339,137 @@ impl<'a> Tracer<'a> {
     /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
     /// `err`, the leg closed: a straight piece from `cur` to the vertex's feet, certified
     /// backward ([`Blend::tangent_close`]). `err` where that end does not vanish or the piece
-    /// is not certified.
+    /// is not certified. A piece shorter than the resolution is not kept: the leg closes from
+    /// a station further back ([`Tracer::close_from_back`]).
+    #[allow(clippy::too_many_arguments)]
     fn close(
         &self,
         cur: &RailKnot,
         dir: f64,
         mut leg: Leg,
+        back: Option<&Back>,
         err: TraceError,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
         match self.closing(cur, dir, None, budget, stop)? {
+            Closing::Closed(_, c) if self.short(c.from(), c.to()) => {
+                self.close_from_back(dir, leg, (back, c.to()), err, budget, stop)
+            }
             Closing::Closed(t_end, c) => {
                 leg.reached = t_end;
                 leg.close = Some(c);
                 Ok(leg)
             }
-            Closing::OffFace | Closing::Unproved => Err(err),
+            Closing::OffFace(..) | Closing::Unproved => Err(err),
         }
+    }
+
+    /// Whether either rail of a closing piece from the feet `from` to the end's `to` is
+    /// shorter in space than the resolution.
+    fn short(&self, from: [Point2; 2], to: [Point2; 2]) -> bool {
+        let least = self.body.resolution().zone().mm();
+        self.blend
+            .supports()
+            .iter()
+            .zip(from.into_iter().zip(to))
+            .any(|(s, (a, b))| {
+                let s = s.surface();
+                !(s.point(a).distance(s.point(b)) >= least)
+            })
+    }
+
+    /// The leg whose march ran on to within the resolution of the vanishing end, closed from a
+    /// station before that (row PF892), its spans past the station dropped, as the pin drops a
+    /// traced point within the tolerance of the last (`FilletSolver::c2_clean_ends`). The
+    /// station is `back`'s, where a closing piece was certified and only its rails' faces left
+    /// to the march, else the last one whose piece is as long as the resolution. The piece is
+    /// certified and every rail still open proved on its face along it, its cells cut to
+    /// [`BACK_DEPTH`]. `err` where neither is, where a rail left its face past the station, or
+    /// where no span of the leg is left.
+    fn close_from_back(
+        &self,
+        dir: f64,
+        mut leg: Leg,
+        (back, to): (Option<&Back>, [Point2; 2]),
+        err: TraceError,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
+        let open = leg.exits.map(|x| x.is_none());
+        let held = match back {
+            Some(b)
+                if b.exits == leg.exits
+                    && !self.short(b.close.from(), to)
+                    && self.closing_on_faces(&b.close, open, BACK_DEPTH, budget)? =>
+            {
+                Some((b.t_end, b.close, b.spans, b.joints))
+            }
+            _ => None,
+        };
+        let found = match held {
+            Some(h) => Some(h),
+            None => self.last_long(dir, &leg, to, open, budget, stop)?,
+        };
+        let Some((t_end, close, spans, joints)) = found else {
+            return Err(err);
+        };
+        leg.spans.truncate(spans);
+        leg.joints.truncate(joints);
+        leg.reached = t_end;
+        leg.close = Some(close);
+        Ok(leg)
+    }
+
+    /// The closing piece from the last station of `leg` whose piece is no shorter than the
+    /// resolution, with the end's parameter and the leg's spans and joints before it. `None`
+    /// where a joint or an exit lies past that station, or its piece is not certified on the
+    /// faces.
+    fn last_long(
+        &self,
+        dir: f64,
+        leg: &Leg,
+        to: [Point2; 2],
+        open: [bool; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, TangentClose, usize, usize)>, TraceError> {
+        for (n, span) in leg.spans.iter().enumerate().skip(1).rev() {
+            stop.check()?;
+            let [a, b] = span.t();
+            let t = if dir > 0.0 { a } else { b };
+            let past = |x: f64| (x - t) * dir >= 0.0;
+            if leg.exits.iter().flatten().any(|x| past(x[1]))
+                || leg.joints.iter().any(|j| past(j.t()))
+            {
+                return Ok(None);
+            }
+            let ends = span
+                .controls()
+                .map(|[c0, _, _, c3]| if dir > 0.0 { c0 } else { c3 });
+            budget.charge(1)?;
+            if self.short(ends, to) {
+                continue;
+            }
+            budget.charge(2)?;
+            let Ok(knot) = self
+                .blend
+                .station_from(t, ends)
+                .map_err(drop)
+                .and_then(|s| self.rail_knot(&s, arriving(-dir)).map_err(drop))
+            else {
+                return Ok(None);
+            };
+            return Ok(match self.closing(&knot, dir, None, budget, stop)? {
+                Closing::Closed(t_end, c)
+                    if self.closing_on_faces(&c, open, BACK_DEPTH, budget)? =>
+                {
+                    Some((t_end, c, n, leg.joints.len()))
+                }
+                _ => None,
+            });
+        }
+        Ok(None)
     }
 
     /// The parameter of the vanishing end along `dir` ([`TraceEnd::Vanishes`]), if that end
@@ -2375,37 +2510,31 @@ impl<'a> Tracer<'a> {
                 Err(_) => return Ok(Closing::Unproved),
             }
         }
-        let from = [0, 1].map(|k| {
-            Point2::new(
-                x.get(2 * k).copied().unwrap_or(f64::NAN),
-                x.get(2 * k + 1).copied().unwrap_or(f64::NAN),
-            )
-        });
         let Ok(c) = self.blend.tangent_close(cur, t_end, end, self.tol) else {
             return Ok(Closing::Unproved);
         };
         if let Some(open) = on_faces
-            && !self.closing_on_faces(from, end, open, budget)?
+            && !self.closing_on_faces(&c, open, CELL_DEPTH, budget)?
         {
-            return Ok(Closing::OffFace);
+            return Ok(Closing::OffFace(t_end, c));
         }
         Ok(Closing::Closed(t_end, c))
     }
 
-    /// Whether each open rail of the closing piece from the feet `from` to the end's `to`
+    /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
     /// stays on its face up to the end's tolerance ball (row PF22-e): its straight run in
     /// the face's parameters is cut in halves while a piece reads near the boundary, each
     /// piece proved inside, but for the last, at the end, once within the tolerance of the
     /// end's foot. A piece outside, or one still near after its cuts ([`CLOSE_DEPTH`] at the
-    /// end, [`CELL_DEPTH`] off it), is not proved: the march goes on and its exit tests
-    /// decide.
+    /// end, `off` off it), is not proved: the march goes on and its exit tests decide.
     fn closing_on_faces(
         &self,
-        from: [Point2; 2],
-        to: [Point2; 2],
+        c: &TangentClose,
         open: [bool; 2],
+        off: u32,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
+        let (from, to) = (c.from(), c.to());
         for (j, s) in self.blend.supports().iter().enumerate() {
             if !open.get(j).copied().unwrap_or(false) {
                 continue;
@@ -2432,10 +2561,10 @@ impl<'a> Tracer<'a> {
                     UvSide::Near if depth == 0 => return Ok(false),
                     UvSide::Near => {
                         // only the piece at the end is cut deep; one off it is cut as an
-                        // exit's span is ([`CELL_DEPTH`])
+                        // exit's span is (`off`)
                         let m = 0.5 * (s0 + s1);
                         pieces.push((m, s1, depth - 1));
-                        pieces.push((s0, m, (depth - 1).min(CELL_DEPTH)));
+                        pieces.push((s0, m, (depth - 1).min(off)));
                     }
                 }
             }
@@ -2474,6 +2603,7 @@ impl<'a> Tracer<'a> {
         // row PF22-e: toward a vanishing end, how far off it the closing piece was last tried
         let ahead = |t: f64| self.vanishes(dir).map(|t_end| (t_end - t).abs());
         let mut tried = ahead(k0.t());
+        let mut back: Option<Back> = None;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
             // past a knot of the spine the next piece's derivatives
@@ -2593,7 +2723,9 @@ impl<'a> Tracer<'a> {
                     leg.out = true;
                     break;
                 }
-                Err(err) => return self.close(&cur, dir, leg, err, budget, stop),
+                Err(err) => {
+                    return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
+                }
             };
             shorter = None;
             // toward a vanishing end the system turns singular: a span whose certified
@@ -2612,6 +2744,15 @@ impl<'a> Tracer<'a> {
             let over = worst(&span) > here.tol;
             if halved || over {
                 match self.closing(&cur, dir, (!over).then_some(open), budget, stop)? {
+                    Closing::Closed(_, c) if self.short(c.from(), c.to()) => {
+                        let refused = TraceError::Stalled {
+                            edge: here.edge,
+                            t: cur.t(),
+                            step: h,
+                        };
+                        let from = (back.as_ref(), c.to());
+                        return self.close_from_back(dir, leg, from, refused, budget, stop);
+                    }
                     Closing::Closed(t_end, c) => {
                         leg.reached = t_end;
                         leg.close = Some(c);
@@ -2619,7 +2760,16 @@ impl<'a> Tracer<'a> {
                     }
                     // a rail near its face's boundary toward the end stays there: the
                     // march's exit tests decide the rest of this leg, as before
-                    Closing::OffFace => tried = None,
+                    Closing::OffFace(t_end, close) => {
+                        tried = None;
+                        back = Some(Back {
+                            t_end,
+                            close,
+                            spans: leg.spans.len(),
+                            joints: leg.joints.len(),
+                            exits: leg.exits,
+                        });
+                    }
                     Closing::Unproved => {}
                 }
             }
@@ -3478,6 +3628,207 @@ mod tests {
             assert!(steps < 500, "no end by {}", cur.t());
         }
         assert!(cur.t() > 1.0, "{} after {steps}", cur.t());
+    }
+
+    /// Two equal pipes `R = 8` joined in a tee, the main about `z` and the branch about `x`,
+    /// and one of the half ellipses they meet in: its ends are where the pipes touch.
+    fn tee() -> (Brep, EdgeId) {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::frame::Frame;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        // each pipe's seam is off the edge taken and its ends
+        let pipe = |from: Point3, axis: Vec3, seam: Vec3, h: f64| {
+            let f = Frame::new(from, axis, seam).unwrap();
+            scx_testkit::bodies::made::cylinder(&f, mm(8.0), mm(h), &doc)
+                .unwrap()
+                .body
+        };
+        let main = pipe(Point3::new(0.0, 0.0, -20.0), z, -x, 40.0);
+        let branch = pipe(Point3::ORIGIN, x, z, 20.0);
+        let (stop, settings) = (Stop::new(), Settings::default());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(&main, &branch, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let mut budget = Budget::unlimited();
+        let edge = body
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|&e| {
+                curve_of(&body, e).is_ok_and(|(_, [a, b])| {
+                    [a, b]
+                        .into_iter()
+                        .all(|t| tangent_end(&body, e, t, &mut budget, &stop).unwrap())
+                })
+            })
+            .unwrap();
+        (body, edge)
+    }
+
+    /// The body with its resolution `r`.
+    fn at_resolution(body: &Brep, r: f64) -> Brep {
+        let doc = scx_brep::Document::with_resolution(
+            scx_num::units::Resolution::new(Length::from_mm(r)).unwrap(),
+        );
+        body.clone()
+            .into_draft()
+            .finish(&doc)
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// The shorter rail of a closing piece, in space.
+    fn length(blend: &Blend, c: &TangentClose) -> f64 {
+        let at = |k: usize, p: Point2| blend.supports()[k].surface().point(p);
+        (0..2)
+            .map(|k| at(k, c.from()[k]).distance(at(k, c.to()[k])))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// A round of two equal pipes closes where they touch (row PF892). From a leg of the
+    /// march, a closing piece as long as the resolution is kept to the bit; one a hair
+    /// shorter gives way to the piece from the station held, or where none is, from the last
+    /// station far enough off, with the spans past it dropped and the rails of the new piece
+    /// proved on their faces. A leg with no such station is refused.
+    #[test]
+    fn a_round_closes_with_no_piece_shorter_than_the_resolution() {
+        let (body, e) = tee();
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let chain = Chain::new(&body, &[e]).unwrap();
+        let traced = trace(
+            &body,
+            &chain,
+            &Size::Radius(Length::from_mm(1.0)),
+            Section::Circle,
+            Length::from_mm(5e-6),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let run = &traced.runs()[0];
+        let least = body.resolution().zone().mm();
+        for c in run.closes().iter().flatten() {
+            assert!(length(run.blend(), c) >= least);
+        }
+        let (_, edge_t) = curve_of(&body, e).unwrap();
+        let t = Tracer {
+            body: &body,
+            edge: e,
+            faces: run.faces(),
+            blend: run.blend().clone(),
+            edge_t,
+            tol: 5e-6,
+            scale: 1.0,
+            entry: None,
+            vanish: vanishing(&body, e, edge_t, [None; 2], &mut Budget::unlimited(), &stop)
+                .unwrap(),
+            past: [false; 2],
+            unrolled: [None; 2],
+            zeros: [None; 2],
+            sampled: None,
+            kept: None,
+        };
+        // the run's leg up the edge, and on past its closing piece until what is left is under
+        // the resolution
+        let natural = run.closes()[1].unwrap();
+        let long = run.spans().len();
+        let mut spans = run.spans().to_vec();
+        let ends = spans[long - 1].controls().map(|[.., q]| q);
+        let at = t.blend.station_from(spans[long - 1].t()[1], ends).unwrap();
+        let mut cur = t.rail_knot(&at, Approach::Below).unwrap();
+        let mut knots = vec![cur];
+        let mut left = f64::INFINITY;
+        while left >= least {
+            let (next, span) = t
+                .knot_at(&cur, 0.5 * (cur.t() + edge_t[1]), &mut budget)
+                .unwrap();
+            spans.push(span);
+            knots.push(next);
+            cur = next;
+            let Closing::Closed(_, c) = t.closing(&cur, 1.0, None, &mut budget, &stop).unwrap()
+            else {
+                panic!("{}", cur.t());
+            };
+            left = length(&t.blend, &c);
+        }
+        let leg = |n: usize| Leg {
+            spans: spans[..n].to_vec(),
+            exits: [None; 2],
+            reached: 0.0,
+            out: false,
+            joints: Vec::new(),
+            close: None,
+        };
+        let refused = || TraceError::Stalled {
+            edge: e,
+            t: 0.0,
+            step: 0.0,
+        };
+        // the leg's closing from its last station, at the resolution `r`
+        let mut close = |r: f64, leg: Leg, back: Option<&Back>| {
+            let at = leg.spans.last().unwrap().t()[1];
+            let body = at_resolution(&body, r);
+            let from = knots.iter().find(|k| k.t() == at).unwrap();
+            let t = Tracer {
+                body: &body,
+                blend: t.blend.clone(),
+                ..t
+            };
+            t.close(from, 1.0, leg, back, refused(), &mut budget, &stop)
+        };
+        let n = long + 2;
+        let last = close(least, leg(n), None).unwrap().close.unwrap();
+        let before = close(least, leg(n - 1), None).unwrap().close.unwrap();
+        let size = length(&t.blend, &last);
+        assert!(size > least && length(&t.blend, &before) > size);
+
+        // under, at and over the resolution: the remainder stands where it is as long
+        for r in [size.next_down(), size] {
+            let kept = close(r, leg(n), None).unwrap();
+            assert_eq!((kept.spans.len(), kept.close), (n, Some(last)));
+        }
+        let back = Back {
+            t_end: edge_t[1],
+            close: natural,
+            spans: long,
+            joints: 0,
+            exits: [None; 2],
+        };
+        let over = size.next_up();
+        let long_back = close(over, leg(n), None).unwrap();
+        assert_eq!(long_back.spans, spans[..n - 1]);
+        assert_eq!(long_back.reached, edge_t[1]);
+        let c = long_back.close.unwrap();
+        assert!(length(&t.blend, &c) >= over);
+        assert!((c.t()[0] - before.t()[0]).abs() == 0.0 && c.gap() <= 5e-6);
+        // the station held is taken before it, and not where a rail has left its face since
+        let held = close(over, leg(n), Some(&back)).unwrap();
+        assert_eq!((held.spans.len(), held.close), (long, Some(natural)));
+        let gone = Back {
+            exits: [Some([0.0; 2]), None],
+            ..back
+        };
+        let passed = close(over, leg(n), Some(&gone)).unwrap();
+        assert_eq!(passed.spans.len(), n - 1);
+
+        // the whole march's remainder, under the body's own resolution
+        let whole = close(least, leg(spans.len()), None).unwrap();
+        assert!(length(&t.blend, &whole.close.unwrap()) >= least);
+        assert!(whole.spans.len() < spans.len());
+
+        // no station to go back to: one span, and one past which a rail left its face
+        let mut short = leg(n);
+        short.spans.drain(..n - 1);
+        assert_eq!(close(over, short, None).err(), Some(refused()));
+        let mut left = leg(n);
+        left.exits[0] = Some([cur.t(); 2]);
+        assert_eq!(close(over, left, None).err(), Some(refused()));
     }
 
     /// Two section normals at the feet, the second turned by `turn` (an enclosure) about the

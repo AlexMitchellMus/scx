@@ -131,7 +131,7 @@ fn a_chain_of_real_edits_round_trips_in_both_encodings() {
     let h = history_from(&bodies[0], &changes);
     let bytes = round_trips(&h);
     assert_eq!(&bytes[..4], b"SCXH");
-    assert_eq!(&bytes[4..6], &[3, 0]);
+    assert_eq!(&bytes[4..6], &[4, 0]);
     // Every prefix of every history of the chain too (the start alone, then each step).
     for n in 0..=changes.len() {
         round_trips(&history_from(&bodies[0], &changes[..n]));
@@ -197,9 +197,9 @@ fn the_start_keeps_ids_not_positions() {
 fn the_empty_history_is_the_header_and_empty_tables() {
     let h = History::default();
     let bytes = round_trips(&h);
-    // SCXH, version 3, three empty tables, no steps.
+    // SCXH, version 4, three empty tables, no steps.
     let mut want = b"SCXH".to_vec();
-    want.extend_from_slice(&[3, 0]);
+    want.extend_from_slice(&[4, 0]);
     want.extend_from_slice(&[0; 16]);
     assert_eq!(bytes, want);
 }
@@ -366,13 +366,13 @@ fn a_wrong_magic_a_newer_version_and_version_zero_are_refused() {
         ReadCause::BadMagic
     );
     let mut newer = bytes.clone();
-    newer[4] = 4;
+    newer[4] = 5;
     let err = History::from_bytes(&newer, limits()).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Unsupported);
-    assert_eq!(read_cause(err), ReadCause::BadVersion { found: 4 });
-    // A history written before the sweep kind (version 1) or before the stored blend nets
-    // (version 2) still loads, as the same history.
-    for version in [1, 2] {
+    assert_eq!(read_cause(err), ReadCause::BadVersion { found: 5 });
+    // A history written before the sweep kind (version 1), the stored blend nets
+    // (version 2) or a net's period (version 3) still loads, as the same history.
+    for version in [1, 2, 3] {
         let mut old = bytes.clone();
         old[4] = version;
         let h = History::from_bytes(&old, limits()).unwrap();
@@ -431,7 +431,7 @@ fn text_and_binary_are_the_same_record() {
     let (_, _, bytes) = bytes_of_chain();
     let h = History::from_bytes(&bytes, limits()).unwrap();
     let text = h.to_text().unwrap();
-    assert!(text.starts_with("SCXH 3"), "{}", &text[..20]);
+    assert!(text.starts_with("SCXH 4"), "{}", &text[..20]);
     assert_eq!(
         History::from_text(&text, limits())
             .unwrap()

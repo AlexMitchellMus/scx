@@ -26,13 +26,15 @@
 //! changed whether a surface was closed); and in [`periodic`] a partial with no direction on
 //! one side of the seam is not periodic (the pin answered `true` when `Unitize` failed).
 
+use std::sync::Arc;
+
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
 
-use crate::{NurbsSurface, ParamAxis};
+use crate::{Net, NurbsSurface, ParamAxis};
 
 /// The basis of every answer here: read at samples.
 pub const BASIS: Basis = Basis::Sampled {
@@ -56,6 +58,16 @@ const MAX_KNOT_SAMPLES: usize = 5;
 /// Where [`knot_joins`] reads when the other direction has more breakpoints than that, as
 /// fractions of its domain.
 const KNOT_SAMPLE_AT: [f64; MAX_KNOT_SAMPLES] = [0.0, 0.345, 0.5, 0.845, 1.0];
+
+/// The most the partial across a cut may turn there, as a part of its length, on a net that
+/// takes its period where it is made ([`NurbsSurface::with_smooth_periods`]): the angle in
+/// radians up to which the offset takes an edge as smooth.
+const SMOOTH_CUT: f64 = 1e-4;
+
+/// How far apart, as a part of `1 + |p|max`, the ends of a net may be whose period is read
+/// from a stored copy ([`NurbsSurface::with_stated_period`]): rounding at `1e8` times the
+/// net's own size, a net moved that far off and back.
+const STATED_CLOSURE: f64 = 1e-8;
 
 /// An order of smoothness, lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -359,12 +371,15 @@ pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
 /// The rounding scale [`NurbsSurface::with_period`] proves a closure to: `1000 EFF_ZERO (1 +
 /// |p|max)` over the net's points (the pin's default closure tolerance, [`Tol::Scaled`]).
 fn rounding_scale(s: &NurbsSurface<3>) -> f64 {
-    let m = s
-        .points()
+    1000.0 * EFF_ZERO * (1.0 + largest(s))
+}
+
+/// The largest coordinate of the net's points, as a size.
+fn largest(s: &NurbsSurface<3>) -> f64 {
+    s.points()
         .points()
         .iter()
-        .fold(0.0_f64, |m, p| m.max(max_abs(Vec3::from_array(*p))));
-    1000.0 * EFF_ZERO * (1.0 + m)
+        .fold(0.0_f64, |m, p| m.max(max_abs(Vec3::from_array(*p))))
 }
 
 impl NurbsSurface<3> {
@@ -392,6 +407,24 @@ impl NurbsSurface<3> {
         Ok(self)
     }
 
+    /// The surface with the period along `axis` a stored copy of it states (a record's flag).
+    /// [`NurbsSurface::with_period`]'s proof was made on the net the period was first recorded
+    /// on; an image of that net keeps the period and not the proof: moved far off and back, its
+    /// ends are apart by the rounding made there. So the same conditions are shown here to
+    /// [`STATED_CLOSURE`] in place of the rounding scale.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::NotClosed`](crate::NurbsSurfaceError::NotClosed) where the ends are
+    /// further apart than that, or any other of the conditions fails.
+    pub fn with_stated_period(mut self, axis: ParamAxis) -> crate::Result<Self> {
+        let l = self
+            .closed_to(axis, STATED_CLOSURE * (1.0 + largest(&self)))
+            .ok_or(crate::NurbsSurfaceError::NotClosed { axis })?;
+        self.set_period(axis, l);
+        Ok(self)
+    }
+
     /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
     /// one in, and in no other: a surface closed in neither is returned as it was.
     #[must_use]
@@ -404,18 +437,244 @@ impl NurbsSurface<3> {
         self
     }
 
+    /// The shared surface with its period in each direction [`NurbsSurface::with_period`]
+    /// proves one in and the surface has no crease at the cut
+    /// ([`NurbsSurface::smooth_at_cut`]). A face that ends at a cut reads the normal there
+    /// from its own side on a net without a period, and from the other side on one with it:
+    /// the same normal only where the two sides are one smooth surface. An open surface is
+    /// neither copied nor unshared.
+    #[must_use]
+    pub fn with_smooth_periods(self: Arc<Self>) -> Arc<Self> {
+        let new = [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let l = match self.period(axis) {
+                None => self.closed_length(axis),
+                Some(_) => None,
+            };
+            (axis, l.filter(|_| self.smooth_at_cut(axis)))
+        });
+        if new.iter().all(|(_, l)| l.is_none()) {
+            return self;
+        }
+        let mut s = Arc::unwrap_or_clone(self);
+        for (axis, l) in new {
+            if let Some(l) = l {
+                s.set_period(axis, l);
+            }
+        }
+        Arc::new(s)
+    }
+
+    /// The surface over its domain's copies `copies.start() ..= copies.end()` along `axis`, the
+    /// domain itself being copy 0, as one net with no period there, and a bound on how far it is
+    /// from this surface: what a caller that reads the knot spans of a box past the cut reads.
+    /// `None` where `axis` has no period or the range is empty.
+    ///
+    /// Each copy's first row is left out for the last row of the one before, the same curve to
+    /// within the bound (the largest distance between their points: the weights are equal), so
+    /// each cut is a knot of multiplicity equal to the degree. The partials by `axis` near a cut
+    /// differ by the degree over the span times that.
+    #[must_use]
+    pub fn repeated(
+        &self,
+        axis: ParamAxis,
+        copies: core::ops::RangeInclusive<i32>,
+    ) -> Option<(Self, f64)> {
+        let period = self.period(axis)?;
+        let (from, to) = (*copies.start(), *copies.end());
+        if from > to {
+            return None;
+        }
+        let kv = self.knot_vector(axis);
+        let p = kv.degree();
+        // A clamped vector's knots are `p + 1` at each end and the rest between.
+        let inner = kv
+            .knots()
+            .get(p + 1..kv.knots().len().checked_sub(p + 1)?)?;
+        let (a, b) = kv.ends();
+        let start = |k: i32| a + f64::from(k) * period;
+        let mut knots = vec![start(from); p + 1];
+        for k in from..=to {
+            let shift = f64::from(k) * period;
+            knots.extend(inner.iter().map(|t| t + shift));
+            knots.extend(core::iter::repeat_n(b + shift, p));
+        }
+        knots.push(b + f64::from(to) * period);
+        let long = KnotVector::new(p, knots).ok()?;
+        let (u, v) = match axis {
+            ParamAxis::U => (long, self.knot_vector(ParamAxis::V).clone()),
+            ParamAxis::V => (self.knot_vector(ParamAxis::U).clone(), long),
+        };
+        let points = repeat(self.points(), axis, from..=to)?;
+        let weights = match self.weights() {
+            Some(w) => Some(repeat(w, axis, from..=to)?),
+            None => None,
+        };
+        let mut s = Self::new(u, v, points, weights).ok()?;
+        let [pu, pv] = self.periods();
+        s = s.with_periods_of(match axis {
+            ParamAxis::U => [None, pv],
+            ParamAxis::V => [pu, None],
+        });
+        let gap = if from == to {
+            0.0
+        } else {
+            self.ends_apart(axis)
+        };
+        Some((s, gap * f64::from(to - from)))
+    }
+
+    /// The largest distance between the points of the first and last rows across `axis`.
+    fn ends_apart(&self, axis: ParamAxis) -> f64 {
+        let net = self.points();
+        let (rows, cols) = (net.nrows(), net.ncols());
+        let apart = |a: Option<&[f64; 3]>, b: Option<&[f64; 3]>| match (a, b) {
+            (Some(a), Some(b)) => (Vec3::from_array(*a) - Vec3::from_array(*b)).length(),
+            _ => f64::INFINITY,
+        };
+        match axis {
+            ParamAxis::U => (0..cols)
+                .map(|j| apart(net.get(0, j), net.get(rows - 1, j)))
+                .fold(0.0, f64::max),
+            ParamAxis::V => (0..rows)
+                .map(|i| apart(net.get(i, 0), net.get(i, cols - 1)))
+                .fold(0.0, f64::max),
+        }
+    }
+
+    /// Whether the partial along `axis` at the domain's end is that at its start, up to one
+    /// positive factor and an angle of [`SMOOTH_CUT`], at every parameter of the cut: shown from
+    /// the control points, for a net whose end rows are one curve.
+    ///
+    /// With `P`, `w` the first row and `Q`, `x` the second, the partial at the start is `(p /
+    /// span) sum B_j x_j (Q_j - C) / w(v)`, `C` the point. Its sum is `sum B_j (E_j + m_j w_j
+    /// (P_j - C))` with the legs `E_j = x_j (Q_j - P_j)` and `m_j = x_j / w_j`, and the `m`
+    /// part is zero where `m` is one number for all `j`. So the two partials are in proportion
+    /// where every end leg is `k` times its start leg to [`SMOOTH_CUT`] of its length, and the
+    /// end's `m` less `k` times the start's is one number to rounding. A column with no leg at
+    /// either end (a pole of the net) asks nothing.
+    fn smooth_at_cut(&self, axis: ParamAxis) -> bool {
+        let Some([start, end]) = self.cut_legs(axis) else {
+            return false;
+        };
+        let scale = rounding_scale(self);
+        let longest = start
+            .iter()
+            .zip(&end)
+            .max_by(|a, b| a.0.0.length_squared().total_cmp(&b.0.0.length_squared()));
+        let Some((&(a, _), &(b, _))) = longest else {
+            return false;
+        };
+        let k = a.dot(b) / a.length_squared();
+        if !(k.is_finite() && k > 0.0) {
+            return false;
+        }
+        let m0 = start.first().zip(end.first()).map(|(a, b)| b.1 - k * a.1);
+        start.iter().zip(&end).all(|(&(a, m), &(b, n))| {
+            let apart = (b - a * k).length();
+            let turned = apart <= SMOOTH_CUT * (k * a.length()).min(b.length());
+            let turn = m0.map_or(f64::NAN, |m0| ((n - k * m) - m0).abs());
+            (turned || apart <= scale * (1.0 + k))
+                && turn <= 1000.0 * EFF_ZERO * (n.abs() + k * m.abs())
+        })
+    }
+
+    /// Per column of the cut across `axis`, the leg and the weight ratio
+    /// [`NurbsSurface::smooth_at_cut`] reads, at the start and at the end (its leg forwards).
+    #[allow(clippy::type_complexity)]
+    fn cut_legs(&self, axis: ParamAxis) -> Option<[Vec<(Vec3, f64)>; 2]> {
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        let (along, across) = match axis {
+            ParamAxis::U => (rows, cols),
+            ParamAxis::V => (cols, rows),
+        };
+        let at = |i: usize, j: usize| {
+            let (i, j) = match axis {
+                ParamAxis::U => (i, j),
+                ParamAxis::V => (j, i),
+            };
+            let w = match self.weights() {
+                Some(w) => *w.get(i, j)?,
+                None => 1.0,
+            };
+            Some((Vec3::from_array(*self.points().get(i, j)?), w))
+        };
+        let legs = |row: usize, next: usize, sign: f64| {
+            (0..across)
+                .map(|j| {
+                    let ((p, w), (q, x)) = (at(row, j)?, at(next, j)?);
+                    Some(((q - p) * (sign * x), sign * x / w))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        Some([
+            legs(0, 1, 1.0)?,
+            legs(along.checked_sub(1)?, along.checked_sub(2)?, -1.0)?,
+        ])
+    }
+
     /// The domain's length along `axis` where [`NurbsSurface::with_period`]'s proof holds.
     fn closed_length(&self, axis: ParamAxis) -> Option<f64> {
+        self.closed_to(axis, rounding_scale(self))
+    }
+
+    /// The domain's length along `axis` where the knots are clamped, that length is exact and
+    /// the two end iso curves are one to `scale`.
+    fn closed_to(&self, axis: ParamAxis, scale: f64) -> Option<f64> {
         let kv = self.knot_vector(axis);
         let (a, b) = kv.ends();
         let (l, err) = scx_num::eft::two_sum(b, -a);
-        (kv.is_clamped()
-            && err == 0.0
-            && l.is_finite()
-            && l > 0.0
-            && ends_within(self, axis, rounding_scale(self)))
-        .then_some(l)
+        if !(kv.is_clamped() && err == 0.0 && l.is_finite() && l > 0.0) {
+            return None;
+        }
+        // The first pair of the end rows, before the end curves are taken: an open surface's
+        // are apart by far more than the rounding between a stored point and a curve's own.
+        let points = self.points();
+        let (rows, cols) = (points.nrows(), points.ncols());
+        let last = match axis {
+            ParamAxis::U => points.get(rows - 1, 0),
+            ParamAxis::V => points.get(0, cols - 1),
+        };
+        let apart = Vec3::from_array(*points.get(0, 0)?) - Vec3::from_array(*last?);
+        if apart.length_squared() > 4.0 * scale * scale {
+            return None;
+        }
+        ends_within(self, axis, scale).then_some(l)
     }
+}
+
+/// `net` once for each of `copies` along `axis`, each copy's first row left out for the last of
+/// the one before.
+fn repeat<P: Copy>(
+    net: &Net<P>,
+    axis: ParamAxis,
+    copies: core::ops::RangeInclusive<i32>,
+) -> Option<Net<P>> {
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let along = match axis {
+        ParamAxis::U => rows,
+        ParamAxis::V => cols,
+    };
+    let mut line: Vec<usize> = vec![0];
+    for _ in copies {
+        line.extend(1..along);
+    }
+    let pts = match axis {
+        ParamAxis::U => line
+            .iter()
+            .filter_map(|&i| net.row(i))
+            .flatten()
+            .copied()
+            .collect(),
+        ParamAxis::V => net
+            .rows()
+            .flat_map(|r| line.iter().filter_map(|&j| r.get(j).copied()))
+            .collect(),
+    };
+    match axis {
+        ParamAxis::U => Net::new(line.len(), cols, pts),
+        ParamAxis::V => Net::new(rows, line.len(), pts),
+    }
+    .ok()
 }
 
 /// Whether `s` is periodic across the ends of `axis` (the pin's `is_periodic`).
