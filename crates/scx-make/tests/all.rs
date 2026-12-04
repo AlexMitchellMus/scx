@@ -38,6 +38,7 @@ mod pf48_rounded_cone_notch;
 mod pin_move_2b;
 mod pin_move_pm1_2c;
 mod pin_move_pm1_5;
+mod pipe_seam;
 mod prism;
 mod radial;
 mod record;
