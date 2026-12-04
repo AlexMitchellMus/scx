@@ -472,7 +472,7 @@ place leaves that table in the change that does.
 
 - Proof owed: an enclosure of each such use's pcurve between samples (its travel per step under half a period, and each bracketed crossing the only one there), as the lines and conics have from their turns.
 - Pin method: `solidcore_step::assembly::seams::spline_axis_in` (`solidcore-step/src/assembly/seams.rs:281`)
-- Sites: 1: `scx-step/src/assemble/seam.rs:727 (seam_face)`
+- Sites: 1: `scx-step/src/assemble/seam.rs:737 (seam_face)`
 - Cases: none
 
 ### `GuidedFit`
