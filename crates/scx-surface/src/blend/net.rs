@@ -1362,6 +1362,20 @@ fn net_row(c: &[Vec<Hom<f64>>; 4], s: f64) -> Vec<Hom<f64>> {
         .collect()
 }
 
+/// The largest certified bound of `spans` when each is certified, or with `open` closing
+/// (whose bound is backward only, [`BlendNet::backward`]); `None` where one is not.
+fn certified<'a>(spans: impl Iterator<Item = &'a SpanBound>, open: bool) -> Option<f64> {
+    let mut most = 0.0_f64;
+    for s in spans {
+        match s.proof {
+            SpanProof::Certified { bound } => most = most.max(bound),
+            SpanProof::Closing { .. } if open => {}
+            SpanProof::Unproven { .. } | SpanProof::Closing { .. } => return None,
+        }
+    }
+    Some(most)
+}
+
 /// The largest distance between the net and the blend at the span's sample points.
 fn sampled(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, memo: &mut SectionMemo) -> f64 {
     let c = coefs(a, b);
@@ -2766,21 +2780,24 @@ impl BlendNet {
     /// a closing piece's included ([`BlendNet::backward`] bounds that only backward).
     #[must_use]
     pub fn bound(&self) -> Option<f64> {
-        self.spans.iter().try_fold(0.0_f64, |m, s| match s.proof {
-            SpanProof::Certified { bound } => Some(m.max(bound)),
-            SpanProof::Unproven { .. } | SpanProof::Closing { .. } => None,
-        })
+        certified(self.spans.iter(), false)
     }
 
     /// The largest certified bound over the spans before the closing pieces: `Some` where
     /// every span is certified or closing.
     #[must_use]
     pub fn bound_open(&self) -> Option<f64> {
-        self.spans.iter().try_fold(0.0_f64, |m, s| match s.proof {
-            SpanProof::Certified { bound } => Some(m.max(bound)),
-            SpanProof::Closing { .. } => Some(m),
-            SpanProof::Unproven { .. } => None,
-        })
+        certified(self.spans.iter(), true)
+    }
+
+    /// [`Self::bound`] (with `open`, [`Self::bound_open`]) over the spans that meet `over`
+    /// alone: the part of the net a face keeps where the net runs on past the face's ends,
+    /// only so the face's cut there lies on it (row `PF1008`). A span that only touches
+    /// `over` at an end is left out.
+    #[must_use]
+    pub fn bound_over(&self, over: Extent1d, open: bool) -> Option<f64> {
+        let meets = |s: &&SpanBound| s.along.min() < over.max() && s.along.max() > over.min();
+        certified(self.spans.iter().filter(meets), open)
     }
 
     /// Over the closing pieces ([`SpanProof::Closing`]), the largest backward bound: how far
