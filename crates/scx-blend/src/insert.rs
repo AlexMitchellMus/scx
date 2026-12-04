@@ -1587,11 +1587,11 @@ fn blend_turned(
                 ),
             }
         }
-        // the pin's fit of rounds whose bands cross (`bands_meet_at`); the trial builds only
-        // where it names none
+        // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
+        // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
             Ok(Some(refused)) => refused,
-            Ok(None) => refit(body, asks, opts, cx, &choice.clone().given(), e),
+            Ok(None) => e,
             Err(stopped) => stopped,
         }),
         done => done,
@@ -2041,6 +2041,12 @@ fn chamfer_bands_fit(
 /// [`InsertError::TooSmall`], each naming the fit; where no scale builds, or a size is not a
 /// scalable one (a law), `first` is answered as it was. A stop or a spent budget in a trial
 /// is answered as it is. Runs on a failure only, never on a blend that builds.
+///
+/// The pin has no such search: it names its fits from the geometry (`fit_size`,
+/// `planar_bands`). It is kept only for a `Trim`, `Rib` or `Finish` failure the pin's fits
+/// leave unnamed: a draft that is not a body at a sliver narrower than the reach, and a rib
+/// that ends at no rail's end (named too small). Each is a row to fix, and this goes with
+/// the last of them; a band crossing no longer comes here (coordinator 12-04).
 fn refit(
     body: &Brep,
     asks: &[BlendAsk],
@@ -3423,6 +3429,15 @@ fn once_routed(
                     corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop);
                 extra.extend(made.map_err(solve)?);
             }
+            // a rolling ball's law corner (row PT200): the pieces' touch circles, the corner
+            // ball's zone at a dip, the pieces' crossing at a peak
+            CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)) => {
+                if let Some(ends) = crate::law_corner::ends(&all, *v) {
+                    budget.charge(1)?;
+                    let made = crate::law_corner::solve(body, &mut all, *v, ends, reach, res);
+                    extra.extend(made.map_err(solve)?);
+                }
+            }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
                 extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
@@ -4019,7 +4034,9 @@ fn refuse_ends(
                                 | CornerEvent::Apex
                                 | CornerEvent::Bridge
                                 // a vanishing end has no rib to set back (research 80 `BL52d`)
-                                | CornerEvent::End(EndKind::Vanishes),
+                                | CornerEvent::End(EndKind::Vanishes)
+                                // a rolling ball's law corner (row PT200, crate::law_corner)
+                                | CornerEvent::Join(JoinKind::Plain),
                             ),
                         ) => {}
                         Some(CornerRoute::ViaSetback { .. })
