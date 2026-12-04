@@ -484,8 +484,10 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
 /// own edges. Same normals: two segments of the rod. Opposite: the second body stands outside
 /// the rod and its hollow wall lies against the first. Walls of more than half the way round
 /// that face each other share two regions. Every operation against the closed forms, the
-/// contract and the full check; one case turned and one mirrored. The two unions of the hollow
-/// body within the height stop at the contract: the full check takes about ten seconds on each.
+/// contract and the full check; one case turned and one mirrored. The walls of more than half a
+/// turn, which are not read as the rod's cylinder, owe the shared region. The two unions of the
+/// hollow body within the height stop at the contract: the full check takes about ten seconds
+/// on each.
 #[test]
 fn curved_walls_that_coincide_over_part_of_each() {
     let doc = Document::default();
@@ -599,7 +601,9 @@ fn curved_walls_that_coincide_over_part_of_each() {
                         let region = WarningKind::Sampled {
                             owed: Owed::CoincidentPatches,
                         };
-                        if !owed.iter().any(|w| w.kind == region) {
+                        // A wall of less than half a turn is read as the rod's cylinder
+                        // (`reading`, PF907b): only the others reach the shared region.
+                        if name == "two regions" && !owed.iter().any(|w| w.kind == region) {
                             return Err(format!("owes {owed:?}"));
                         }
                         scx_check::contract(&x, &mut cx, Contacts::Refused)
