@@ -18087,8 +18087,10 @@ The three outward leans were refused on main too (`Loop`). ±1e-5 are unchanged:
 | 1e-4 | 2.159G, refused | 2.590G | 2.795G (0.93x) |
 | 3e-5 | the round refused | 2.184G | 0.396G (5.5x) |
 | -3e-4, -1e-4, -3e-5 | 2.14G, refused | 2.59G | |
-| 1e-3 | 2.2719G | 2.2783G (+0.3%, the crossing read) | |
+| 1e-3 | 2.2719G | 2.2720G | |
 | 0 | 58.96M | 58.96M | |
+
+The certified crossing is read only where the rail's points at its bracket's ends are within the reach of the other rail's, give or take the chord between them. Without that check, 1e-3 cost 0.3% more, and four refused `18823-chain-and-wall-window-*-bands-overlap-refused` fillets cases cost 2.2% more.
 
 Most of the work at every lean is the net's certified products (`blend::net::ser`, `patch::Jet2`), which main runs too. At 3e-5 the pin does far less (its volume is 7.5e-6 off the formula); why is not yet read. Cutting that work is left for a perf row: it is the leaning route as a whole, not this change.
 

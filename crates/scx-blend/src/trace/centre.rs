@@ -160,6 +160,15 @@ pub(super) fn crossing_ball(
         return Ok(None);
     };
     let theirs_at = n.surface().point(n.rail().point(at));
+    // the crossing is between the bracket's ends: one farther than `reach` by more than the
+    // chord between them is too far, read before the certified crossing is (its cost)
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(None);
+    };
+    let [p, q] = bracket.map(|t| s.surface().point(s.rail().point(t)));
+    if p.distance(theirs_at).min(q.distance(theirs_at)) - p.distance(q) > reach {
+        return Ok(None);
+    }
     let l = match crate::leave::leave(body, run, k, i, bracket, true, budget, stop) {
         Ok(l) => l,
         // no crossing read there: the leaves read it as their own ([`crate::leave::leaves_read`])
