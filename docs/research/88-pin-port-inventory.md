@@ -9920,7 +9920,7 @@ Still refused, notches grown into each other: +0.15% to +0.22% over main in six 
 
 The touched crates' own tests, without the new ones, summed over 135 test binaries: scx-brep +0.000%, scx-local +0.001%, scx-make -0.007%, scx-offset +0.014%; the replay group `t_offset_replay` +0.002% (best of 3). A binary was counted once, and again pinned (best of 3, all but `offset_round_curved`, once) where the first counts differed by over 0.2%. The largest single rise is `offset_apex`, +0.10%, from one count each.
 
-**Open.** The notched frustum (#24728, row PF87) still refuses at some angles, for other causes (read on this branch before `SeamPassed`, when the retry ran on any `Winds`; not read again): `TopologyChanges` (seam 0.6131, notch at 10 and 45) and `Section { Unresolved }` (seam 0, notch at 110 and 250). With the notch centred on the seam (0.6131, 35) its shell had not finished after 7 minutes on main.
+**Open.** The notched frustum (#24728) still refused at some angles here (all 20 tried build since "PF87 as built, part 1"), for other causes (read on this branch before `SeamPassed`, when the retry ran on any `Winds`; not read again): `TopologyChanges` (seam 0.6131, notch at 10 and 45) and `Section { Unresolved }` (seam 0, notch at 110 and 250). With the notch centred on the seam (0.6131, 35) its shell had not finished after 7 minutes on main.
 
 **Checks.** fmt; clippy on scx-brep, scx-local, scx-offset, scx-make and scx-difftest with all targets; nextest on the first four (1219 passed); `t_offset_replay`; xtask lint and pin-ledger.
 ## FIX-500 as built (12-03)
@@ -9988,7 +9988,7 @@ Builder PF756, branch `pf756`, on main a5e6474d2. Shelling the notched frustum o
 | 0, 10 (fast before) | 14.25 | 14.28 | 7.95 | 39.2 / 36.5 | 0.20 / 0.22 |
 | 0.6131, 135 (fast before) | 12.60 | 12.62 | 7.18 | 34.9 / 31.1 | 0.21 / 0.23 |
 
-The other 15 angles tried are refused as before, 11 with `TopologyChanges` and 4 with `Section { Unresolved }` (row PF87), at +0.004% to +0.073% over main. This cause explains neither refusal.
+The other 15 angles tried are refused as before, 11 with `TopologyChanges` and 4 with `Section { Unresolved }` (built since, "PF87 as built, part 1"), at +0.004% to +0.073% over main. This cause explains neither refusal.
 
 Building the span tree costs 11.4M instructions for 33,413 spans and 0.86M for 2,400, once a curve (a cubic, release).
 
@@ -10001,7 +10001,7 @@ Test binaries, main to PF756, without the new tests, best of 3: scx-offset -0.51
 
 `scx-offset/tests/pin_fix_pf756.rs` ports three angles of the pin's `a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis` (0.6131 at 35 and 180, 0 at 0; the last is not one of the pin's), with volume, area and the body check. It bounds no work.
 
-**Open.** The many spans on one traced edge are a cost of their own (PF743). At 0.6131 and 180 the profile's top is now the surface marching in `scx-ssi`, not this search. The pin's other angles wait for PF87.
+**Open.** The many spans on one traced edge are a cost of their own (PF743). At 0.6131 and 180 the profile's top is now the surface marching in `scx-ssi`, not this search. The pin's other angles are in "PF87 as built, part 1".
 
 **Checks.** fmt; clippy on scx-surface and scx-offset with all targets; nextest on scx-surface, scx-offset, scx-check, scx-stitch and scx-bodyq (1657 passed); `t_offset_replay`; xtask lint. Afterwards only the shell test's integration accuracy changed (1e-12 to 1e-10), and that test was run again.
 
@@ -12531,3 +12531,96 @@ The two refusals pay for looking for a common point of the edges. In their other
 **Tests.** `tests/mend.rs`, seven: the four bodies; a vertex at 0, 0.5 and 0.95 of the resolution is put in, at 1.05 and 10 times it is refused; near misses in closed form; orders of faces and edges; a notch's corner close inside an arc is mended where the gap is 1.1 and 2 times the resolution, and refused on the body's first cap where it is 0.99 and 0.5 times, with the outline begun at each of its 7 sides; the three wrong bodies stay refused, at two chords, flat and with the angle bound. `boundary.rs` has one on the limit of rounds and one that tells a crossing of edges from one of chords, each pair in both orders (a true crossing is refused at once); `scx-curve` one on `proved_apart`. `tests/boundary.rs` `a_round_that_folds_back_across_its_edges_is_meshed_again` closes PF725's gap: with the mend across an edge turned off by hand it fails with two folds. In `tests/plan.rs`, the thin wall that a plan used to leave out now meshes, so that test asks for its whole mesh and `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` uses PF819's wrong body.
 
 **Sampled.** None: every distance is proved. Solidcore bugs: none.
+
+### PF87 as built, part 1: #24728 (2026-12-04)
+
+**What was wrong.** The pin shells a frustum (radii 25 and 10, 50 high) with a notch cut into its top rim, open at the top, at every angle of the notch. PF756 left 15 of the 20 angles tried refused. They have two causes.
+
+- *A seam that ends on the notch's dip* (11 angles, all with the bodies' seams at 0.6131; `TopologyChanges`, from faces that no longer close). The notch's wall and the frustum meet in a dip below the rim. Where the seam of either ends on or beside that dip, its vertex splits the dip in two, and the offset of the two pieces need not have a vertex there. The seam step could slide a seam's end along an arc of the rim, but not off a feature. At 290 the seam ends between two arcs of the rim, and running PF756's retry for this refusal was enough.
+- *The cone's other nappe* (seam 0, notch at 30, 110, 250 and 335; `Section { Unresolved }` of size 0). The field tracer works on the cone's implicit form, which is also zero on the mirror nappe. A point there has its foot at the apex, and the cone's extent may end at the apex, so it read as inside.
+
+**What changed.**
+
+- `scx-brep` `seam/lift.rs` (new), used by `seam_room` and `turn_seam`. A cylinder's or cone's one ruling seam that ends on a feature is turned to an angle no feature covers. It ends there on the rim's arc, which is split, and the feature's edges run on past the vertex it left. All or nothing, as the other turns.
+- `scx-offset` `shell`. The retry with `Region::Features` (PF756) also runs for `TopologyChanges` and `Section`, where a wrapping face is named or bounds the edge, and only if the step moved an end of such a face's seam. The first refusal stands if the second try is refused.
+- `scx-local` `replace.rs`. Edges between the same two faces share one traced section. A vertex of two such edges with no third face goes to its foot on the section, as the pin takes a smooth vertex's image.
+- `scx-ssi` `general/field.rs` `past_apex`. A point on the other nappe is not on the cone.
+
+**Against the pin** (`shell_seams.rs`). The pin tries the seams clear of the holes, then of the features, then of the torus rims, and scx does the first two. The pin also joins split seams before the second; none of the 20 angles needs it, and it is not ported. The pin turns the seams of the kept faces back afterwards. scx keeps the turned seam on a kept face whose seam left a feature (`Turned::carried_whole`), since turning it back would split the dip again.
+
+**The crossing check**, three commits that touch only `scx-check` `cross.rs` and its tests, on PF805's functions. With PF805 alone, seven of the 20 angles cost more than the pin's op, by up to 6.7 times.
+
+- (a) *One period.* The box of a face that goes once round is an outward enclosure, about 1e-14 longer than the period, so `to_nurbs` refused it, and the pair was searched the dear way or left `Unresolved`. `inner` cuts the box to one period.
+- (b) *An early exit.* `sd` no longer asks an edge's distance where the answer can't settle the piece (`settles`): the piece is halved anyway. The exit is limited to pieces that a cut settles. Without that limit the suites' `shell_seam` rose 594% and `move_faces` 58%, with every test green.
+- (c) *A closed shared edge.* PF805's `followed` and `unshared` took the least and greatest feet on the edge. Where the branch runs over a closed edge's start, those are the whole edge, or the wrong part of it. The feet are unwrapped by the edge's turn now, and only the followed part is cut away. The old cut could skip a real crossing there.
+
+No allowance and no budget was raised.
+
+**Verdicts that moved.** Every `faces_cross` call of the 427 release test binaries, main's `cross.rs` against the branch's on the same bodies: 63,404 pairs, 135 moved. The difftest groups were not recorded.
+
+| pairs | main | branch | where |
+|---|---|---|---|
+| 102 | `Unresolved` | clear | `pin_fix_pf756` (its shells), `shell_cut_ball` 10, `shell_seam` 8, `move_faces` 4, `pin_move_pm1_5c` 2 |
+| 31 | `Unresolved` | `Unresolved` at another point or size | scx-blend `touching_rails`, `bands_cross` |
+| 2 | crossing | same witness, same lower bound 0.3096, upper bound 1.0908 now 1.3721 | scx-blend `hollow` |
+
+No crossing was lost and none is new. The check's work units fell from 71.24M to 6.35M. They rose in five binaries, by 44 to 121,952 units, in pairs main gave up on early that are now proved clear.
+
+**A seam that does not end on a dip.** The lift is reached only with `Region::Features`, after the turn has refused the seam's shape, so a seam that turned before takes the same path as before. The callers of `seam.rs` in the library: scx-offset `seams.rs` (`Loops`, and `Features` for the retry alone), scx-local `seams.rs` (`Loops`), scx-blend `seam_pieces.rs` (`Loops`). scx-brep's `seam` tests read -0.02%, scx-make's `seam_turn` -0.03%, scx-blend's `seam_band` 0.000% and `seam_neighbour` +0.08%, all with the same answers. In the whole scx-offset suite the retry ran 18 times, each for the refusal main retries too.
+
+**Tests.** `pin_fix_pf756.rs`: all 20 angles against the closed forms of the volume and the area (7414.491782593225 and 14887.546342901438), three angles to 1e-9 relative and the others to 1e-6. An ignored test holds all 20 to 1e-9 (about 4 minutes) and passes. `seam_turn.rs`: a seam on a dip moves off it, and is not moved onto another notch. `cross.rs`: a whole turn is asked over one period, a curve inside a shared edge follows it, a curve over a closed edge's start follows it, only a point near an edge names it. `tube.rs`: the edge tube never ends exhausted under `Scope::Full`.
+
+**Cost of the 20 angles.** User instructions of the op alone, in 1e9, one pinned core, best of 3, release. "PF805 alone" is main's `cross.rs` with the rest of this branch.
+
+| seam, notch | pin | PF805 alone | branch | branch, s |
+|---|---|---|---|---|
+| 0.6131, 2 | 47.93 | 40.89 | 14.59 | 2.54 |
+| 0.6131, 5 | 46.21 | 41.05 | 15.03 | 1.62 |
+| 0.6131, 10 | 46.70 | 25.59 | 9.08 | 1.64 |
+| 0.6131, 20 | 45.81 | 22.73 | 7.62 | 1.20 |
+| 0.6131, 30 | 37.84 | 102.30 | 6.64 | 0.62 |
+| 0.6131, 35 | 33.63 | 7.34 | 3.29 | 0.27 |
+| 0.6131, 45 | 36.40 | 51.77 | 6.14 | 0.59 |
+| 0.6131, 60 | 42.14 | 105.85 | 8.97 | 1.04 |
+| 0.6131, 80 | 17.77 | 117.48 | 12.67 | 1.81 |
+| 0.6131, 90 | 19.10 | 127.50 | 14.59 | 2.66 |
+| 0.6131, 135 | 34.89 | 6.89 | 6.89 | 1.12 |
+| 0.6131, 180 | 19.56 | 22.65 | 6.59 | 1.16 |
+| 0.6131, 270 | 19.76 | 21.81 | 6.61 | 0.79 |
+| 0.6131, 290 | 37.08 | 22.83 | 7.92 | 0.71 |
+| 0.6131, 355 | 45.67 | 40.51 | 14.94 | 2.24 |
+| 0, 10 | 39.16 | 7.03 | 7.02 | 1.16 |
+| 0, 30 | 44.38 | 18.60 | 18.59 | 3.10 |
+| 0, 110 | 32.51 | 8.58 | 8.58 | 1.41 |
+| 0, 250 | 30.34 | 8.47 | 8.47 | 1.36 |
+| 0, 335 | 43.42 | 16.00 | 16.00 | 2.59 |
+
+**The other shells of PF87** (13 cases of #25032, #25120, #24967, #24797 and #24407, most of them refused): the same answers and refusals as main, at -0.6% to +0.03%, and #25120 at -8%.
+
+**Cost of the suites.** User instructions in 1e9, main 7ca2e8fb2 against the branch before its last merge, over the tests both have.
+
+| crate | binaries | main | branch | change |
+|---|---|---|---|---|
+| scx-brep | 17 | 18.112 | 18.102 | -0.054% |
+| scx-check | 18 | 94.589 | 94.360 | -0.242% |
+| scx-local | 19 | 1500.426 | 1493.134 | -0.486% |
+| scx-make | 67 | 1505.112 | 1495.713 | -0.625% |
+| scx-offset | 39 | 4438.758 | 4348.701 | -2.029% |
+| scx-prismatic | 6 | 6.318 | 6.317 | -0.008% |
+| scx-repair | 12 | 71.306 | 71.304 | -0.002% |
+| scx-ssi | 13 | 1363.818 | 1364.156 | +0.025% |
+| scx-stitch | 8 | 86.170 | 86.154 | -0.019% |
+| scx-taper | 2 | 442.562 | 442.569 | +0.002% |
+| scx-deform | 4 | 109.177 | 109.177 | -0.000% |
+| scx-fabrication | 2 | 2.339 | 2.338 | -0.056% |
+| scx-paths | 4 | 336.229 | 333.743 | -0.739% |
+| scx-plastic | 3 | 20.646 | 20.646 | -0.001% |
+| scx-blend | 78 | 4908.808 | 4904.126 | -0.095% |
+
+`pin_move_pm1_5c` is the only binary that rose by more than 0.5% (+2.33%, 50.20 to 51.37): two pairs main leaves `Unresolved` after 5 units are proved clear in about 17,000. Eight other single readings were up by 0.3% to 5% and level when read again. The largest falls: `offset_reshaped` -67%, `offset_half_cone` -44%, `pin_move_pm1_8c` -33%, `faces_cross_shared` -26%, `draft` and `touching_rails` -17%.
+
+**Open.** The rest of PF87 follows in its own parts: #25032, #24967, #24797, #24407 and #25120. The pin's `join_seam_splits` and its third clearance (`TorusRims`) are not ported.
+
+**Checks.** The shared full run over the merged tip (lint, the tests of the changed crates and of their users, the difftests) and `pin-ledger --check`.
+
+Sampled: none added. Solidcore bugs: none.
