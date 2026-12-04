@@ -19580,6 +19580,34 @@ A face not proved flat keeps scx's route to the toes' build. The pin refuses tha
 
 **Sampled.** None: the flat and straight proofs are hull bounds. **Solidcore bugs.** None.
 
+## brep port slice 2 as built (2026-12-04): a face's inner loops lie inside its outer loop and apart (the pin's face test 37)
+
+Area builder `brep`, branch `area-brep-2`.
+
+**Built.** `scx-check` `nest_loops.rs` ports the pin's `AssertValid` face test 37 (`topology/face/p4.rs` `assert_test_face37`, with `loop_sample_uv_point`). It reports as the new `Finding::LoopNotNested { face, inner, within }` in every scope, as the pin runs it at every validity level that has geometry.
+- *The sample point.* Each loop's sample is the middle of its first use that has a pcurve (`loop_sample_uv_point`). A loop of points alone has no sample and passes.
+- *Inside a loop.* Each loop is asked as a face record of that one loop (`FaceRecord::contains_uv`). The answer is certified, and `UvSide::Near` is returned where the enclosures cannot part the point from the loop. For a clockwise loop (a hole) the record's region is the rest of the domain, so inside the loop is `Outside` there.
+- *The outer loop.* It is the first loop when that loop turns counter-clockwise. A face of holes alone (a sphere or torus face) has no outer loop, and its loops are only asked to lie apart.
+- *What fails.*
+  - An inner loop whose sample is outside the outer loop, or `Near` it, as the pin fails `OnBoundary`. This gives `within: None`.
+  - An inner loop whose sample is inside another inner loop. This gives `within: Some(j)`.
+- *What passes.* A containment the enclosures leave open passes, as unknown containment passes in the pin.
+- *Not ported.* The pin's winding hulls only prune which loops are asked. Here each one-loop record's boundary tree prunes by its boxes, so they have no port.
+- *Outer loop not first.* scx's `Draft::finish` already refuses such a face (`GeometryCause::LoopOrientation`), so the check never sees one.
+
+**Tests.** `scx-check` `tests/nest_loops.rs`. Each case checks that all three scopes agree.
+- Holes inside the outline and apart from each other are nested.
+- A hole beyond the outline fails with `within: None`.
+- A hole inside another hole fails with `within: Some(1)`.
+- A plate with a 3 by 3 grid of holes is nested. This is the pin's `plates_with_holes_check_the_same_with_and_without_the_winding_hulls`, without the hulls.
+- A face of holes alone is asked only that they lie apart.
+- A face whose outline is not first is refused at finish. This is the pin's `face37_fails_when_the_outer_loop_is_not_first`.
+
+**Ledger.** `face::p4::assert_test_face37` and `face::p4::loop_sample_uv_point` are now ported.
+
+**Cost.** One containment query per inner loop against each of the face's other loops, on faces with two or more loops only.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## local-make port slice 3 as built (12-04): the loft along a centreline (PF91, #24503)
 
 Area port local-make, slice 3: the pin's `loft_rails::centerline`, a loft whose sections are carried along a path of lines and arcs by its rotation-minimising frame.
@@ -19676,6 +19704,83 @@ One new test: `a_spline_doubling_back_on_its_line_is_not_straight`. Removed: non
 
 **Left in `geom/spline_space.rs`.** `Interpolant::complete`, `embed`, `tensor_fit`, `contract` and `Monotone::with_end_factors` are still open. They extend `scx_make::patch` (`across::fit_across`, `gordon::monotone`), so they will be ported with the patch code.
 
+## offset port slice 1 as built (12-04): crossing loops on replace_faces' result
+
+Ruling A' (coordinator, 12-04): the pin's `offset_executive::crossing_loops` is ported onto `replace_faces`' result (scx's form of the pin's offset temporary); the pin's merge is already `scx_boolean::merge`. The temporary-building keys stay `replaced`.
+
+**Built.** `crates/scx-local/src/crossing.rs` (new), `resolve_crossing_loops(body, faces, cx)`: for each plane face of `faces` whose loops are proved to cross (`Region::new` gives a crossing between two loops), on the main path after the faces are built and before the checks:
+
+1. the crossings (closed-form meets of the loops' line and circle carriers in the plane's frame), each edge split there and the two vertices merged into one;
+2. each stretch's winding just left of it (the other loops' winding at its middle plus its own loop's): 1 bounds the face, 0 is a lens, anything else is not built;
+3. each lens by its walls (`lens_kind`, the pin's `walls_part_at_crossings`): walls leaving the face on opposite sides keep the lens as a reversed plane face (#18374, the boss's underside past the drafted side); walls on one side are cut along their surfaces' meet (`Work::section`), its pieces chained from crossing to crossing on both walls' regions, an edge hanging into the lens from a stretch's inner vertex (a seam) cut at a junction of the meet (the pin's `edge_through`, `vertex_on`), and each wall's runs through the lens rerouted along the meet (`rerouted`, the pin's `cut_wall`); the lens's edges go (#18301).
+
+Callers: `scx_offset::join::extended` (the moved plane faces of more than one loop) and `scx_local::draft_faces` (the touched faces). In the draft, a vertex on a face the resolution rebuilt lies on the band's cap, so `in_band` passes it over (the cube's corners over the drafted rim in #18374). A face of a kind not built is left as it was, for the existing checks to refuse: no catch-and-retry, no new Defect. `loops.rs` gives `use_segment` and `plane_point` to both.
+
+**Cases.** #18301 (`pin_move_pm1_4c::a_cones_top_moved_up_past_a_holes_reach_opens_the_hole_through_the_side`, was ignored): builds, solid, volume to 1e-9 of the closed form, and the pin's four point classes. #18374 (`crossing_loops::a_cylinder_with_a_boss_near_its_rim_drafts_under_the_boss`): builds, solid, volume to 1e-9, 9 faces as the pin. Left open: the #18301 rim-touching input (scx-boolean, Defect NearWithoutBoundary, boolean area); S8075 (each hole wall's meet with the drafted side runs on through the hole's floor, the pin's `cut_passing_walls` across a third face; the draft then refuses NoClosedForm as before); solidcore#1442 at 2 refuses `TopologyChanges` where the pin names `WallsTouch`.
+
+**Not built (ledger `partial`):** one-loop faces (`classify_one_loop`), touches (`walls_touch`, `loop_touches_at`), lenses of more than two stretches, a face coming apart, `floor_is_cavity` / `under_an_opening`, `extend_walls_across`, `wall_strip`.
+
+Mapping (ledger keys updated, rule `PI-offset`):
+
+- `crossing_loops::OffsetExecutive::resolve_crossing_loops -> scx_local::crossing::resolve_crossing_loops (whole)`
+- `crossing_loops::OffsetExecutive::resolve_crossing_loops_of_face -> scx_local::crossing::resolve_face (partial: the kinds above)`
+- `crossing_loops::cut_at_crossings_refusing_touch -> scx_local::crossing::resolve_face (partial: the touch refusal)`
+- `crossing_loops::OffsetExecutive::walls_part_at_crossings -> scx_local::crossing::lens_kind (whole)`
+- `crossing_loops::OffsetExecutive::split_walls_at_crossings -> replaced by resolve_face's split and merged crossing vertex`
+- `crossing_loops::OffsetExecutive::walls_across -> replaced by lens_kind's fin across each lens use`
+- `crossing_loops::OffsetExecutive::wall_through -> replaced by lens_kind (one wall per stretch)`
+- `crossing_loops::OffsetExecutive::cut_passing_walls -> scx_local::crossing::resolve_face Lens::Cut (partial: a meet through a third face)`
+- `crossing_loops::OffsetExecutive::cut_wall -> scx_local::crossing::rerouted (partial: meets past other wall edges)`
+- `crossing_loops::edge_through -> scx_local::crossing::resolve_face (whole)`
+- `crossing_loops::vertex_on -> scx_local::crossing::merge_into (partial: an existing vertex at the point)`
+- `crossing_loops::face_vertices -> replaced by scx_brep::Vertex::edges`
+- `crossing_loops::OffsetExecutive::share_face_places -> replaced by Draft::derive and Changes`
+- `crossing_loops::OffsetExecutive::on_input_face -> not needed: error context only, scx refusals name the face`
+
+sampled: none (closed-form carrier meets; the cut's meet is `Work::section`'s existing route). solidcore bugs: none new.
+## io port slice 7 as built (2026-12-04): seams of bands on closed B-spline faces (PF121, `spline_axis_in`)
+
+A face on a B-spline surface closed round one parameter can come bounded by two rims and no seam edge. The pin's `seams::spline_axis_in` (`Kind::Iso`) gives it a seam along the surface's iso line. scx used to wait (`Waits::Seamless`), for two reasons. Its seam pass lifted loops only through closed-form pcurves, which a NURBS face has none of. And its seam curve was a circle through three points, which is not on a general spline.
+
+- `seam::nurbs_seam`: the seam on a NURBS surface is `NurbsSurface::iso` at the shared parameter, brought into the knots' domain by whole periods. It is exact up to the rounding of a knot insertion. It runs from one end to the other over the other parameter, reversed where it runs down, and it must stay inside that parameter's domain. The pin takes the line at the closed parameter's first knot, where the control points are the curve's. The knot insertion gives the line through any vertex, so the seam joins the loops at their own vertices, or splits a rim where the line crosses it. That is the same rule the analytic bands follow.
+- `seam::feet`: on a NURBS face, a use with no closed-form pcurve is lifted through the feet (`Surface::invert`, each started from the last) of its 16 samples. Each foot is moved by whole periods next to the one before, and the polyline through them is the use's pcurve for the seam pass only. The face's real pcurves are still written by the writer (the certified uv line, or the fitter).
+- `Assembler::foot_crossing`: where a band's seam meets the second rim between its vertices, the crossing on the polyline is refined by bisection on the feet themselves. So the split vertex and the seam's end are one point of the edge.
+- `seams` takes the build's budget and stop, which the inversions are charged to. The gaps' budget is now made before the seam pass rather than after it.
+
+Mapping:
+- `solidcore_step::assembly::seams::spline_axis_in` -> `scx_step::assemble::seam::nurbs_seam` (partial: a seam to a pole of a closed spline, the pin's pole detection over 8 samples, still waits).
+- `solidcore_step::assembly::seams::spline_axis` -> `scx_step::assemble::seam::nurbs_seam` (partial, as above).
+
+Tests added:
+- `scx-step` `tests/analytic.rs` `a_closed_spline_band_with_no_seam_edge_gets_its_iso_line_as_seam`: an elliptic tube (semi-axes 7.5 and 5, height 10) whose side is the exact rational B-spline of the elliptic cylinder, which is no quadric, so nothing recognises it. It is bounded by its two rim ellipses with no seam edge, and the top rim's vertex is either on the bottom's line or opposite it (the rim is then split). Checks: no recognition, no raise, one NURBS seam edge, two or three edges, and volume `pi a b h` (375 pi).
+
+Removed: none.
+
+**Cost.** Added work: on a face on a closed NURBS surface with no edge used twice (one the file left without a seam), each loop is now lifted through 17 inversions per use, each warm-started from the last. That is plus about 60 bisection inversions per crossing where a rim is split. Faces with a written seam (an edge used twice) return before any lifting, as before. Analytic faces are unchanged. Before this slice those faces either waited or, where their loops did not wind, were left as they were after no work. The second group now pays the 17 inversions per use and then finds no winding loop. **Sampled.** None new: the seam is the surface's exact iso curve, and the feet only place it (where a split vertex lands is a bisection on the edge's own points). **Solidcore bugs.** None.
+
+
+## io port slice 8 as built (2026-12-04): seams to the pole of a closed B-spline dome (PF121, `spline_axis_in`)
+
+The pin's `spline_axis_in` also gives each closed spline its poles: an end of the other parameter where the surface's points across the closed one are one point, tested over 8 samples at `1e-9` relative. A loop winding once round such a surface gets a seam up to that pole. scx's seam pass knew the poles of the sphere, the cone and the torus only.
+
+- `seam::nurbs_poles`: on a NURBS surface closed round `u` (and not round `v`), each end in `v` whose side `Surface::collapsed_side` proves to be one point, from its control points to rounding, is a `Pole`. Those control points decide where the pin used samples, which is the same rule `boundary_collapsed` already gives the pin's `GetSingularities`. A surface closed round `v` only has its poles at ends in `u`, which `Pole` (a `v`) cannot name, so it still waits.
+- `seam_to_pole` now takes NURBS faces as well. The seam is `nurbs_seam`'s iso line from a loop vertex to the pole. Where no vertex sees the pole, the crossing that splits the edge is refined on the feet (`foot_crossing`), as for bands.
+
+Mapping: `solidcore_step::assembly::seams::spline_axis_in` and `spline_axis` -> `scx_step::assemble::seam::{nurbs_seam, nurbs_poles}` (partial: poles at the ends of `u` on a spline closed round `v`).
+
+Tests added:
+- `scx-step` `tests/analytic.rs` `a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole`: the upper half of an ellipsoid (7.5, 5, 5), its dome the exact rational B-spline of the stretched half sphere, bounded by its rim ellipse alone with no seam and no `VERTEX_LOOP`. Checks: no recognition, no raise, one NURBS seam, and volume `2/3 pi a b c`.
+- The rational B-spline writer of the band test moved into a helper, `stretched_rational`, shared by both tests.
+
+Removed: none.
+
+**Cost.** `poles` on a NURBS surface closed round `u` is a check of two sides' control points. It runs once per such face in the seam pass, and again in `lift` per loop. Lifting costs as in slice 7. **Solidcore bugs.** None.
+
+**Sampled (slices 7 and 8, coordinator's question 12-04).** Where a use has no closed-form pcurve, the seam pass decides from the polyline through 16 feet which loops wind, which iso line the seam takes, and where a rim crosses that line. The crossing point itself is bisected on the feet. Nothing bounds the pcurve between two samples. It could travel half a period there, which would change the winding count, or cross the line twice unseen. So the decision is a sampled read, as in the pin, whose `winding` and lifting sample each edge at its `SAMPLES` = 16. scx's `STEPS` = 16 is that number, and its comment now names it.
+- New kind `Owed::SeamWinding` (cert.rs, recorded tag 108, `Owed::ALL` 49). Pin method: `solidcore_step::assembly::seams::spline_axis_in`.
+- `seam_face` gives it to a seam placed from any use that is not exact. `EdgeIn::owed` carries it into the gaps, which record the edge's certified gap with `Basis::Sampled { owed }`, or with `Accuracy::ZERO` where the gap is within the zone.
+- Both closed-spline tests now check that the seam owes `SeamWinding`.
+- Seams on analytic faces, whose pcurves are exact, keep no tag. Their winding is exact, from the ends of the chained closed-form pcurves. Their crossing search (`crossing`, `blocked`) still reads 16 samples of the exact pcurve; this predates slices 7 and 8 and is raised with the coordinator.
 ## num port slice 3 as built (12-04): the Forms' number helpers
 
 Area port (ledger area `num`), slice 3. These are the pin's dense helpers under the Forms (#8877). None of them needs a cage or a subdivision body, so they live in scx-num.
