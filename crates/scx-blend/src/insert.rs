@@ -1587,11 +1587,11 @@ fn blend_turned(
                 ),
             }
         }
-        // the pin's fit of rounds whose bands cross (`bands_meet_at`); the trial builds only
-        // where it names none
+        // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
+        // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
             Ok(Some(refused)) => refused,
-            Ok(None) => refit(body, asks, opts, cx, &choice.clone().given(), e),
+            Ok(None) => e,
             Err(stopped) => stopped,
         }),
         done => done,
@@ -2041,6 +2041,12 @@ fn chamfer_bands_fit(
 /// [`InsertError::TooSmall`], each naming the fit; where no scale builds, or a size is not a
 /// scalable one (a law), `first` is answered as it was. A stop or a spent budget in a trial
 /// is answered as it is. Runs on a failure only, never on a blend that builds.
+///
+/// The pin has no such search: it names its fits from the geometry (`fit_size`,
+/// `planar_bands`). It is kept only for a `Trim`, `Rib` or `Finish` failure the pin's fits
+/// leave unnamed: a draft that is not a body at a sliver narrower than the reach, and a rib
+/// that ends at no rail's end (named too small). Each is a row to fix, and this goes with
+/// the last of them; a band crossing no longer comes here (coordinator 12-04).
 fn refit(
     body: &Brep,
     asks: &[BlendAsk],
@@ -3346,8 +3352,9 @@ fn once_routed(
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
-        let (got, blends) = match rolls.roll(chain) {
-            Some(roll) => (vec![roll.face().clone()], vec![roll.blend().clone()]),
+        let closed = rolls.roll(chain).and_then(|r| r.face().zip(r.blend()));
+        let (got, blends) = match closed {
+            Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
                 body, plan, chain, tolerance, opts.fit, &mitred, budget, cx.stop,
             )

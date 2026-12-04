@@ -465,3 +465,77 @@ fn a_contact_where_the_surfaces_do_not_meet_is_no_crossing_node() {
     let e = tr.solve_free([0.01, -0.02, 0.03, 0.01]).unwrap();
     assert_eq!(tr.meets(&e.x), Some(true));
 }
+
+/// The strip `z = -xy/100` over `x` in `[-50, 50]` and `y` in `[-1, 1]`, turned `turn`
+/// degrees about `z`.
+fn twisted_strip(f: &Frame, turn: f64) -> Patch {
+    let (s, c) = (fmath::sin(turn.to_radians()), fmath::cos(turn.to_radians()));
+    let k = [-1.0, 0.0, 1.0];
+    patch(f, [-50.0, 50.0], [-1.0, 1.0], |i, j| {
+        let (x, y) = (50.0 * k[i], k[j]);
+        [c * x - s * y, s * x + c * y, -x * y / 100.0]
+    })
+}
+
+/// The pin's branch point split (#19957, #24307, rows PF72 and PF90, `singular_splits`): two
+/// twisted strips, the ends of a thickened ruled loft and of its copy turned -60 degrees (the
+/// pin's case; and at other angles), touch at the origin with the normal `z` and cross along
+/// the lines at `45 + turn / 2` and `135 + turn / 2` degrees through it (15 and 105).
+/// The pin traced the line at 15 degrees passing the origin a little off it and then split it
+/// where the normals' sine is least, moving both pieces' ends to the point. Here the march
+/// stalls there and the tangent pass's crossing mode solves the point: four branches, each
+/// ending at the one crossing node at the origin, along the two lines, their pcurves inside
+/// both strips' extents (#24416: the pin's move onto the point keeps them there; here nothing
+/// moves).
+#[test]
+fn twisted_strips_cross_at_a_branch_point_their_curves_end_at() {
+    for (f, turn) in frames()
+        .into_iter()
+        .flat_map(|f| [-60.0, -20.0, -90.0, -150.0].map(|t| (f, t)))
+    {
+        let (a, b) = (twisted_strip(&f, 0.0), twisted_strip(&f, turn));
+        for pair in [[&a, &b], [&b, &a]] {
+            let (_, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
+            let (traced, owed) = sampled.unwrap();
+            assert_eq!(owed, Some(Owed::TangentTrace));
+            let [node] = traced.nodes.as_slice() else {
+                panic!("{:?}", traced.nodes);
+            };
+            assert_eq!(node.kind, NodeKind::Crossing);
+            assert!(
+                near(node.point, place(&f, [0.0; 3]), TOL),
+                "{:?}",
+                node.point
+            );
+            assert_eq!(traced.branches.len(), 4, "{:?}", traced.branches);
+            let mut angles = Vec::new();
+            for b in &traced.branches {
+                let Ends::Open { start, end } = b.ends else {
+                    panic!("{:?}", b.ends);
+                };
+                let (at_node, tip) = match (start, end) {
+                    (End::Node(0), End::Rim(_)) => (at(b, 0.0), at(b, 1.0)),
+                    (End::Rim(_), End::Node(0)) => (at(b, 1.0), at(b, 0.0)),
+                    e => panic!("{e:?}"),
+                };
+                assert_eq!(at_node, node.point);
+                let (lo, hi) = b.curve.knot_vector().ends();
+                let over = Extent1d::new(lo, hi).unwrap();
+                for k in 0..2 {
+                    for i in 0..=64 {
+                        let uv = b.pcurves[k].point(over.evaluate(f64::from(i) / 64.0));
+                        assert!(pair[k].1.contains_point(uv, 0.0), "{turn} {uv:?}");
+                    }
+                }
+                let [x, y, _] = local(&f, tip);
+                angles.push(fmath::atan2(y, x).to_degrees().rem_euclid(360.0));
+            }
+            angles.sort_by(f64::total_cmp);
+            let mut want = [45.0, 135.0, 225.0, 315.0].map(|a| (a + turn / 2.0).rem_euclid(360.0));
+            want.sort_by(f64::total_cmp);
+            for (got, want) in angles.iter().zip(want) {
+                assert!((got - want).abs() < 1e-3, "{turn} {angles:?}");
+            }
+        }
+    }
+}
