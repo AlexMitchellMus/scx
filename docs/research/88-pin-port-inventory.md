@@ -21151,6 +21151,19 @@ Removed: none.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
 
+## boolean port slice 4 as built (12-04): a window cut back at a cone's apex (PF1032)
+
+Builder area-boolean, branch `area-boolean-4`. Row PF1032: a weld corner's wrap cone (apex `(8, 0, 5)` on the bead's cylinder r 8, its axis along a ruling of that cylinder, the face a quarter turn running to the apex) against the bead's cylinder was refused `SsiPair [Cylinder, Cone] Unresolved` at the apex, size 0 (found by blend-feet slice 9, `corners::two_edges_sharing_both_vertices_take_each_corner_from_its_vertex`).
+
+**Cause.** The cone face's uv box is a rounded-out enclosure and ends at `v = 5.000000000000002`, past the apex's `v`. `one_period` cut periodic and bounded directions back to the domain, but not a direction bounded at one end (`AtLeast`, `AtMost`: a cone's `v` ends at its apex), so the general intersector's field trace asked the cone's NURBS image over the window, which refused (`OutsideDomain`, `field::branch`), and that surfaced as `Unresolved`. The row first named `Found::closed` and then `field::runs`; neither is involved (the closed forms decline this pair).
+
+**Fix** (`scx-surface` `read.rs` `one_period`). A half-bounded direction is cut back at its end, as a bounded one is: the cone has no points past its apex, so nothing is lost and no gap is added. The pair is then one touch at `(8, 0, 5)`, which is the truth (inside the quarter patch the faces meet only at the apex; the real curve leaves along the patch's `u = 0` side, just outside it), and the weld corner builds.
+
+**Mapping.** No pin function: the pin's cone has no domain end to round past (scx design, `one_period`).
+
+**Tests.** `scx-boolean` `apex_on_wall::a_cone_box_past_its_apex_is_cut_back_to_it`: the cone of the row with a box a few ulps past its apex is cut back to the apex and its NURBS image is then read; a box short of the apex is kept (fails on main). `apex_on_wall::a_cone_touching_a_cylinders_wall_with_its_apex_is_cut`: a cone whose apex touches a cylinder's wall from outside, three leans: union, intersection and both differences build solids with the closed-form volumes (passes on main too; it guards the apex touch). The row's own case is covered by the blend-feet test once that branch lands. None removed.
+
+**Corpus.** No count row moves. **Sampled.** None new. **Solidcore bugs.** None.
 ## io port slice 10 as built
 
 The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
