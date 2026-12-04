@@ -2,11 +2,15 @@
 //! Adaptive Gauss-Kronrod quadrature, the pin's rules and step control (`mass/integrator/
 //! properties.rs`, `kronrod_integrate_with`), with an error estimate kept beside each value.
 //!
-//! - Three rules: the 7-point Kronrod rule with its embedded 3-point Gauss rule (exact to
-//!   degree 10 and 5), the 15-point rule with its embedded 7-point Gauss rule (22 and 13),
-//!   and, for short pieces, the 3-point Gauss rule with its midpoint ([`K3`], 5 and 1, not
-//!   among the pin's). The first two's nodes and weights are the hard-coded literals of the
-//!   pin (72 §9's Gauss-Kronrod row), not re-derived.
+//! - The pin's two rules: the 7-point Kronrod rule with its embedded 3-point Gauss rule (exact
+//!   to degree 10 and 5) and the 15-point rule with its embedded 7-point Gauss rule (22 and
+//!   13), their nodes and weights the pin's literals (72 §9's Gauss-Kronrod row), not
+//!   re-derived. And two of ours for short pieces: the 3-point Gauss rule with its midpoint
+//!   ([`K3`], 5 and 1) and the 5-point Kronrod rule with its 2-point Gauss rule ([`K5`], 7
+//!   and 3).
+//! - A caller names the rules from the cheapest: each but the last is tried once, on the whole
+//!   range, and where its estimate is not accepted the next starts over. The last is the one
+//!   that halves.
 //! - A piece's error estimate is `|K - G|`, the error of the Gauss value; the Kronrod value
 //!   kept is far more accurate on a smooth integrand, so the estimate bounds it with room.
 //! - Each rule is summed about its centre value `c` as `half (2 c + sum w (f - c))`, so a
@@ -65,6 +69,21 @@ pub(crate) const K3: Rule = Rule {
     kronrod: &[8.0 / 9.0, 5.0 / 9.0],
     gauss: &[2.0, 0.0],
     sparse: false,
+};
+
+/// The 5-point Gauss-Kronrod rule on `[-1, 1]`: the nodes `0`, `±1/sqrt(3)` (the 2-point Gauss
+/// rule's) and `±sqrt(6/7)`. For a piece most likely smooth enough for it, before a larger
+/// rule: the 2-point value that its estimate is judged by is exact to degree 3 only, so a piece
+/// it passes is all but a cubic.
+pub(crate) const K5: Rule = Rule {
+    nodes: &[
+        0.0,
+        0.577_350_269_189_625_764_509_148_780_501_957,
+        0.925_820_099_772_551_461_566_566_776_583_999,
+    ],
+    kronrod: &[28.0 / 45.0, 27.0 / 55.0, 98.0 / 495.0],
+    gauss: &[0.0, 1.0, 0.0],
+    sparse: true,
 };
 
 /// The 7-point Gauss-Kronrod rule on `[-1, 1]`: the nodes `0, ±x1, ±x2, ±x3`
@@ -197,8 +216,8 @@ impl<'a> Meter<'a> {
 /// error (an inner integral's estimate), integrated beside the values but not judged; and,
 /// where `rounds` is set, a bound of their rounding.
 ///
-/// The rounding is read at every node of [`K7`] and at the centre and the two outermost
-/// nodes of [`K15`] (whose integrand is the costly inner one), and a piece's is its width
+/// The rounding is read at every node of [`K3`] and [`K7`] and at the centre and the two
+/// outermost nodes of [`K5`] and [`K15`] (whose integrand is the costly inner one), and a piece's is its width
 /// times the largest read: the rounding bound is a smooth size (the terms' absolute
 /// values), not a value to resolve, and so is held by its largest over the piece's reach
 /// (72 §14.31).
@@ -224,9 +243,10 @@ pub(crate) struct Tol<'f> {
 }
 
 /// Adds `∫_a^b f` to `value` and its error estimate to `error`, per component (the first
-/// `value.len()`), by `rule`.
+/// `value.len()`), by the first of `rules` that is accepted on the whole range, or the last,
+/// halving.
 pub(crate) fn integrate<F>(
-    rule: &Rule,
+    rules: &[&Rule],
     range: (f64, f64),
     tol: Tol<'_>,
     value: &mut [f64],
@@ -241,15 +261,15 @@ where
     // The component loops run over a length known when compiled, so they are straight
     // line; the components past `n` are zero throughout and never written out.
     match n {
-        0 | 1 => integrate_n::<1, F>(rule, range, tol, (value, error), n, meter, f),
-        2 => integrate_n::<2, F>(rule, range, tol, (value, error), n, meter, f),
-        _ => integrate_n::<MAX_COMPONENTS, F>(rule, range, tol, (value, error), n, meter, f),
+        0 | 1 => integrate_n::<1, F>(rules, range, tol, (value, error), n, meter, f),
+        2 => integrate_n::<2, F>(rules, range, tol, (value, error), n, meter, f),
+        _ => integrate_n::<MAX_COMPONENTS, F>(rules, range, tol, (value, error), n, meter, f),
     }
 }
 
 /// [`integrate`] over `N >= n` components.
 fn integrate_n<const N: usize, F>(
-    rule: &Rule,
+    rules: &[&Rule],
     (a, b): (f64, f64),
     tol: Tol<'_>,
     (value, error): (&mut [f64], &mut [f64]),
@@ -268,6 +288,9 @@ where
     for (f, t) in floor.iter_mut().zip(tol.floor.iter().take(n)) {
         *f = *t;
     }
+    let Some((mut rule, mut rest)) = rules.split_first() else {
+        return Err(Fail::Step);
+    };
     let mut stack = vec![(a, b, 0_u32)];
     let mut pieces = 0_u32;
     let mut sums = Sums::<N>::ZERO;
@@ -277,13 +300,13 @@ where
     let mut at = [0.0; N];
     let mut at_err = [0.0; N];
     let mut at_round = [0.0; N];
-    let w0 = rule.kronrod.first().copied().unwrap_or(0.0);
     while let Some((lo, hi, depth)) = stack.pop() {
         pieces += 1;
         if pieces > MAX_PIECES {
             return Err(Fail::Step);
         }
         meter.charge(rule.evaluations())?;
+        let w0 = rule.kronrod.first().copied().unwrap_or(0.0);
         let mid = 0.5 * (lo + hi);
         let half = 0.5 * (hi - lo);
         let mut kron = [0.0; N];
@@ -409,6 +432,12 @@ where
             }
             continue;
         }
+        if let Some((next, after)) = rest.split_first() {
+            (rule, rest) = (next, after);
+            pieces = 0;
+            stack.push((lo, hi, depth));
+            continue;
+        }
         if depth >= MAX_DEPTH {
             return Err(Fail::Step);
         }
@@ -476,12 +505,20 @@ mod tests {
             floor: &[0.0],
             within_rounding: false,
         };
-        integrate(rule, (a, b), tol, &mut v, &mut e, &mut meter, |x, s, _| {
-            if let Some(y) = s.value.first_mut() {
-                *y = f(x);
-            }
-            Ok(())
-        })
+        integrate(
+            &[rule],
+            (a, b),
+            tol,
+            &mut v,
+            &mut e,
+            &mut meter,
+            |x, s, _| {
+                if let Some(y) = s.value.first_mut() {
+                    *y = f(x);
+                }
+                Ok(())
+            },
+        )
         .map_or((f64::NAN, f64::NAN, 0), |()| (v[0], e[0], budget.used()))
     }
 
@@ -489,7 +526,7 @@ mod tests {
     /// `kronrod_rules_are_exact_to_their_degrees`).
     #[test]
     fn rules_are_exact_to_their_degrees() {
-        for (rule, degree) in [(&K3, 5_i32), (&K7, 10), (&K15, 22)] {
+        for (rule, degree) in [(&K3, 5_i32), (&K5, 7), (&K7, 10), (&K15, 22)] {
             for p in 0..=degree {
                 let exact = 2.0 / f64::from(p + 1) * f64::from(i32::from(p % 2 == 0));
                 let (v, _, work) = run(rule, (-1.0, 1.0), 1.0, |x| fmath::powi(x, p));
@@ -507,7 +544,7 @@ mod tests {
     /// difference cannot see (research 72 §14.31): no longer zero, on purpose.
     #[test]
     fn a_constant_is_exact() {
-        for rule in [&K3, &K7, &K15] {
+        for rule in [&K3, &K5, &K7, &K15] {
             let (v, e, _) = run(rule, (0.0, 100.0), 1e-12, |_| 200.0);
             assert_eq!(v, 20000.0);
             assert!(e > 0.0 && e <= 8.0 * f64::EPSILON * v, "{e}");
@@ -553,7 +590,7 @@ mod tests {
                 within_rounding,
             };
             let r = integrate(
-                &K7,
+                &[&K7],
                 (0.0, 1.0),
                 tol,
                 &mut v,
@@ -588,7 +625,7 @@ mod tests {
             within_rounding: false,
         };
         let r = integrate(
-            &K7,
+            &[&K7],
             (0.0, 1.0),
             tol,
             &mut v,
@@ -619,10 +656,18 @@ mod tests {
             within_rounding: false,
         };
         let (a, b) = (16.0, 16.0_f64.next_up());
-        let r = integrate(&K15, (a, b), tol, &mut v, &mut e, &mut meter, |x, s, _| {
-            s.value.fill(if x < 16.0 { 1e6 } else { 1.0 });
-            Ok(())
-        });
+        let r = integrate(
+            &[&K15],
+            (a, b),
+            tol,
+            &mut v,
+            &mut e,
+            &mut meter,
+            |x, s, _| {
+                s.value.fill(if x < 16.0 { 1e6 } else { 1.0 });
+                Ok(())
+            },
+        );
         assert_eq!(r, Ok(()));
         let truth = b - a;
         assert!(
@@ -648,7 +693,7 @@ mod tests {
         let mut meter = Meter::new(&mut budget, &stop);
         let (mut v, mut e) = ([0.0], [0.0]);
         let r = integrate(
-            &K7,
+            &[&K7],
             (0.0, 1.0),
             tol,
             &mut v,
@@ -661,7 +706,7 @@ mod tests {
         let mut budget = Budget::new(10);
         let mut meter = Meter::new(&mut budget, &stop);
         let r = integrate(
-            &K15,
+            &[&K15],
             (0.0, 1.0),
             tol,
             &mut v,
@@ -670,5 +715,38 @@ mod tests {
             |_, _, _| Ok(()),
         );
         assert_eq!(r, Err(Fail::Exhausted(10)));
+    }
+
+    /// A rule before the last is tried once, on the whole range: accepted, only its nodes are
+    /// taken; refused, what it read is left out and the result is the last rule's, bit for bit.
+    #[test]
+    fn a_smaller_rule_is_tried_once() {
+        let of = |rules: &[&Rule], f: &dyn Fn(f64) -> f64| {
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let mut meter = Meter::new(&mut budget, &stop);
+            let (mut v, mut e) = ([0.0], [0.0]);
+            let tol = Tol {
+                accuracy: 1e-9,
+                floor: &[0.0],
+                within_rounding: false,
+            };
+            let range = (0.0, 2.0);
+            integrate(rules, range, tol, &mut v, &mut e, &mut meter, |x, s, _| {
+                if let Some(y) = s.value.first_mut() {
+                    *y = f(x);
+                }
+                Ok(())
+            })
+            .unwrap();
+            (v, e, budget.used())
+        };
+        let cubic = |x: f64| x * x * x;
+        let (v, e, work) = of(&[&K5, &K7], &cubic);
+        assert!((v[0] - 4.0).abs() <= e[0] && e[0] <= 1e-13, "{v:?} {e:?}");
+        assert_eq!(work, 5);
+        let (v, e, work) = of(&[&K5, &K7], &fmath::exp);
+        let (v7, e7, work7) = of(&[&K7], &fmath::exp);
+        assert_eq!((v, e, work), (v7, e7, work7 + 5));
     }
 }
