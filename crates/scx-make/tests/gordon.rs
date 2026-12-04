@@ -326,3 +326,99 @@ fn the_stop_and_the_budget_are_honoured() {
     let got = gordon(&us, &vs, &mut PlainCx::with_budget(5).cx(&doc()));
     assert!(matches!(got, Err(PatchError::Exhausted(_))));
 }
+
+/// A side collapsed to the point `c` (the pin's `PointCurve`).
+fn apex(c: Point3) -> PatchSide {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(k, vec![c.to_array(), c.to_array()], None).unwrap();
+    PatchSide::new(Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// The area of `s` by the midpoint rule on an `n` by `n` grid, the derivatives by central
+/// differences.
+fn area(s: &NurbsSurface<3>, n: u32) -> f64 {
+    let h = 1.0 / f64::from(n);
+    let mut a = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = (h * (f64::from(i) + 0.5), h * (f64::from(j) + 0.5));
+            let su = (at(s, x + h / 4.0, y) - at(s, x - h / 4.0, y)) * (2.0 / h);
+            let sv = (at(s, x, y + h / 4.0) - at(s, x, y - h / 4.0)) * (2.0 / h);
+            a += su.cross(sv).length() * h * h;
+        }
+    }
+    a
+}
+
+/// The pin's `three_sides_collapse_one_to_a_point`: a triangle of lines and a quarter disc (two
+/// radii and the arc, the apex at the centre), one side a point, are filled flat, the whole
+/// patch on their plane, the collapsed side at the apex, with the triangle's and the quarter
+/// disc's areas; the point given as a v-curve makes the same patch.
+#[test]
+fn three_sides_collapse_one_to_a_point() {
+    let (a, b, c) = (p(0.0, 0.0, 2.0), p(10.0, 0.0, 2.0), p(4.0, 8.0, 2.0));
+    let (s, f) = made(&[line(a, b), apex(c)], &[line(a, c), line(c, b)]);
+    all_within(&f);
+    for (u, v) in grid() {
+        let q = at(&s, u, v);
+        assert!((q.z - 2.0).abs() < 1e-9, "{q:?} off the plane");
+    }
+    let corners = [
+        at(&s, 0.0, 0.0),
+        at(&s, 1.0, 0.0),
+        at(&s, 0.0, 1.0),
+        at(&s, 1.0, 1.0),
+    ];
+    assert_eq!(
+        corners.iter().filter(|q| q.distance(c) < 1e-12).count(),
+        2,
+        "two corners at the apex: {corners:?}"
+    );
+    let tri = area(&s, 200);
+    assert!((tri - 40.0).abs() < 1e-3, "triangle area {tri}");
+    // The quarter disc of radius 10 about the origin.
+    let r = 10.0;
+    let o = p(0.0, 0.0, 0.0);
+    let (s, f) = made(
+        &[arc(0.0, r, 0.0, FRAC_PI_2), apex(o)],
+        &[line(o, p(r, 0.0, 0.0)), line(p(0.0, r, 0.0), o)],
+    );
+    all_within(&f);
+    for (u, v) in grid() {
+        let q = at(&s, u, v);
+        let len = q.to_vec().length();
+        assert!(
+            q.z.abs() < 1e-9 && len <= r + 1e-4,
+            "{q:?} off the quarter disc"
+        );
+    }
+    let quarter = area(&s, 200);
+    let want = core::f64::consts::PI * r * r / 4.0;
+    assert!(
+        (quarter - want).abs() < 2e-3 * want,
+        "quarter disc area {quarter} vs {want}"
+    );
+    let (s2, _) = made(
+        &[line(o, p(r, 0.0, 0.0)), line(p(0.0, r, 0.0), o)],
+        &[arc(0.0, r, 0.0, FRAC_PI_2), apex(o)],
+    );
+    assert!((area(&s2, 200) - quarter).abs() < 1e-6);
+}
+
+/// The pin's `misplaced_points_are_refused` for a network: two points, a point in each
+/// family, and a point between two curves of its family are refused.
+#[test]
+fn misplaced_points_are_refused() {
+    let (a, b, c) = (p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0), p(4.0, 8.0, 0.0));
+    assert_eq!(
+        refusal(&[line(a, b), apex(c)], &[apex(a), line(c, b)]),
+        PatchRefusal::PointMisplaced
+    );
+    assert_eq!(
+        refusal(&[apex(a), apex(c)], &[line(a, c), line(c, b)]),
+        PatchRefusal::PointMisplaced
+    );
+    let (us, vs) = square(3);
+    let mid = [us[0].clone(), apex(p(0.5, 0.5, 0.0)), us[2].clone()];
+    assert_eq!(refusal(&mid, &vs), PatchRefusal::PointInside(1));
+}

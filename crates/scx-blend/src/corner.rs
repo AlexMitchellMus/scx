@@ -59,6 +59,7 @@ mod quadric_ball;
 mod support_ball;
 mod swept;
 
+use core::f64::consts::FRAC_PI_2;
 use core::fmt;
 use std::sync::Arc;
 
@@ -89,7 +90,7 @@ use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
 };
-use crate::{TraceEnd, TraceError};
+use crate::{Run, TraceEnd, TraceError};
 
 /// How a turn of two rounds is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,7 +503,7 @@ pub fn classify(
             // the edge run on into shares a face with the round's (the plan's, row PF982):
             // the cap at the vertex
             match blended {
-                [e] if cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
+                [e] if smooth_cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
                     && join_read(body, plan, v, *e) =>
                 {
                     CornerRoute::Built(event)
@@ -1928,8 +1929,8 @@ pub(crate) struct Cap {
     pub(crate) point: Point3,
     /// The spokes, in the run's support order.
     pub(crate) spokes: [Spoke; 2],
-    /// The plane through the vertex square to the edge, or that of the end face `on`, its
-    /// normal out of the solid.
+    /// The plane through the vertex square to the edge, one holding a support's crease there
+    /// ([`smooth_cap`]), or that of the end face `on`, its normal out of the solid.
     pub(crate) plane: Surface,
     /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
     /// edge.
@@ -1948,7 +1949,26 @@ pub(crate) struct Cap {
 /// it: a held cap, research 80 `BL10` Open), or runs through the foot but is no line or ends
 /// short of it.
 pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
-    cap_by(body, plan, v, e, Next::One, None)
+    cap_by(body, plan, v, e, Next::One, CapOn::Square)
+}
+
+/// The cap of an End at the smooth vertex `v` (row `BL10`, the pin's `make_end_at_smooth_vertex`):
+/// [`cap`], on the plane that holds a support's crease leaning over the round where one ends
+/// there ([`held`], the pin's `end_cap`).
+pub(crate) fn smooth_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    cap_by(body, plan, v, e, Next::One, CapOn::Held)
+}
+
+/// The plane a cap lies on ([`cap_by`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CapOn {
+    /// Square to the edge.
+    Square,
+    /// Square to the edge, or holding a support's crease at the vertex ([`held`]): a smooth
+    /// End's.
+    Held,
+    /// An end face's plane (row `PF922`).
+    End(EndPlane),
 }
 
 /// The largest sine between a cap's normal and a flush face's ([`runout_cap`]), or the axis
@@ -2070,6 +2090,108 @@ pub(crate) struct EndPlane {
     pub(crate) out: Vec3,
 }
 
+/// The normal, along `out` (the edge `e`'s direction out through its end `v`), of the plane
+/// a smooth vertex's cap lies on where a support ends at `v` in a crease that leans over the
+/// round (the pin's `end_smooth::end_cap`, tangency-labs/solidcraft#15437): the round ends where
+/// its first rail reaches the end of its face. An edge at `v` on a support, other than `e`, is
+/// such an end where its faces meet at more than the tolerance over the round's radius (the
+/// pin's `is_crease_at`; a tangent end is rolled over), it leaves `v` off `e`'s line by more
+/// than the pin's tangency, and leans over the round by more than the tolerance at the rail's
+/// distance from `e`; the cap holds the point where the rail meets it. One such end: the plane
+/// through it otherwise square to `e`; two: the plane through both. `None` where none, the cap
+/// square to `e`.
+fn held(body: &Brep, run: &Run, e: EdgeId, v: VertexId, out: Vec3, tol: f64) -> Option<Vec3> {
+    let point = body.vertex(v)?.point();
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return None;
+    };
+    let t = if edge.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let [s0, s1] = run.blend().supports();
+    let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
+    // the round's radius at the vertex, and the angle past which a face's end is a crease;
+    // the pin's tangency where the section has none
+    let crease_sin = match run
+        .blend()
+        .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
+    {
+        Ok(st) if st.radius() > 0.0 => fmath::sin((tol / st.radius()).min(FRAC_PI_2)),
+        _ => PIN_TANGENCY_SIN,
+    };
+    let cos = (1.0 - PIN_TANGENCY_SIN * PIN_TANGENCY_SIN).sqrt();
+    let onto = -out;
+    let mut held: Vec<Vec3> = Vec::new();
+    for (k, &face) in run.faces().iter().enumerate() {
+        // the rail's distance from the edge at the vertex
+        let reach = (*feet.get(k)? - point).length();
+        for x in body.vertex(v)?.edges() {
+            if x.id() == e || !x.fins().any(|f| f.face == face) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = x.shape() else {
+                continue;
+            };
+            let at = if x.start().id() == v {
+                interval.min()
+            } else {
+                interval.max()
+            };
+            let crease = match crate::chain::read(body, x.id(), at, budget, stop) {
+                Ok(r) => {
+                    let [n0, n1] = r.n;
+                    n0.cross(n1).length() > crease_sin * n0.length() * n1.length()
+                }
+                Err(_) => false,
+            };
+            if !crease {
+                continue;
+            }
+            let Some(d) = crate::runout::leaving(body, x.id(), v) else {
+                continue;
+            };
+            let lean = d.dot(onto);
+            // tangent to the edge's line: the edge the round runs on into, or a face's end
+            // closing to a cusp, which no rail reaches
+            if lean.abs() >= cos {
+                continue;
+            }
+            // the square plane's trace stays on the face, or the plane holding the end meets
+            // it at the rail's distance within the tolerance of the square one
+            let side = (1.0 - lean * lean).sqrt();
+            if lean <= 0.0 || reach * lean <= tol * side {
+                continue;
+            }
+            // where the rail meets the face's end: the end at the rail's distance from the edge
+            let near = point + d * (reach / side);
+            let met = curve.invert(near, Some(interval)).ok()?.foot().point;
+            let dir = (met - point).normalized().map_or(d, |u| *u);
+            if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
+                held.push(dir);
+            }
+        }
+    }
+    let tangent = out;
+    let through = match held.as_slice() {
+        [] => return None,
+        [d] => tangent - *d * tangent.dot(*d),
+        [d0, d1, ..] => {
+            let both = d0.cross(*d1);
+            if both.length() <= 1e-12 {
+                tangent - *d0 * tangent.dot(*d0)
+            } else {
+                both
+            }
+        }
+    };
+    let n = *through.normalized()?;
+    Some(if n.dot(out) < 0.0 { -n } else { n })
+}
+
 /// The spine parameter where `rail` crosses the plane through `at` with normal `m`, from the
 /// vertex's `t0`, the spine straight and run at `d` ([`straight_rate`]): the parameter moved by the point's distance
 /// from the plane along the spine until it comes no nearer (one move for a rail parallel to
@@ -2120,7 +2242,7 @@ pub(crate) fn cap_by(
     v: VertexId,
     e: EdgeId,
     next: Next,
-    on: Option<EndPlane>,
+    on: CapOn,
 ) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     let next_rule = next;
@@ -2141,8 +2263,11 @@ pub(crate) fn cap_by(
     let out = Vec3::from(curve.tangent_dir(t, side)?) * sign;
     let point = body.vertex(v)?.point();
     let along = match &on {
-        None => None,
-        Some(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
+        CapOn::Square => None,
+        // a crease of a support at the vertex that leans over the round is held by the cap
+        // (the pin's `end_cap`), the rails crossing that plane as on a slanted one (PF973)
+        CapOn::Held => held(body, run, e, v, out, tol).map(|m| (m, curve.jet::<1>(t, side).d[0])),
+        CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
     };
     // a collapsed edge at the vertex (a sphere's pole, row PF974) has no direction the cap
     // could cut: no spoke runs along it, and it is passed over as the pin's cap edges, the
@@ -2245,7 +2370,10 @@ pub(crate) fn cap_by(
         point,
         spokes,
         plane: Surface::Plane(Plane::new(frame)),
-        on: on.map(|p| p.face),
+        on: match on {
+            CapOn::End(p) => Some(p.face),
+            CapOn::Square | CapOn::Held => None,
+        },
         wall: None,
         sides,
     })
