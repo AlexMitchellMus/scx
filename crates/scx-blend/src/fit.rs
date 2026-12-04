@@ -223,6 +223,70 @@ pub(crate) fn ball_through(
     Ok(None)
 }
 
+/// How far the other face's surface lies beyond the ball of radius `rho` that touches face
+/// `k`'s surface at `q` (its parameters there `at`, where known), along that surface's normal at its foot: `(c - f) . n' - rho` for
+/// the centre `c` and its foot `f` on the other surface, as [`ball_through`]'s `h` reads it;
+/// at most 0 where a ball through `q` no larger than `rho` touches both, which is where
+/// [`ball_through`]'s radius is at most `rho`. `None` where it names none: `q` not on the
+/// ball's side of the other surface, a drop that finds no foot, or the centre square to the
+/// blended edge past one of its ends.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+pub(crate) fn ball_gap(
+    ball: &Ball<'_>,
+    k: usize,
+    q: Point3,
+    at: Option<Point2>,
+    rho: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let j = 1 - k.min(1);
+    let (Some(&sk), Some(&sj)) = (ball.surfaces.get(k), ball.surfaces.get(j)) else {
+        return Ok(None);
+    };
+    let (Some(&side_k), Some(&side_j)) = (ball.sides.get(k), ball.sides.get(j)) else {
+        return Ok(None);
+    };
+    let uv = match at {
+        Some(uv) => uv,
+        None => match foot(sk, q, None, budget, stop)? {
+            Some(uv) => uv,
+            None => return Ok(None),
+        },
+    };
+    let Some((_, n)) = toward(sk, side_k, uv) else {
+        return Ok(None);
+    };
+    // q on the ball's side of the other surface, as the search starts
+    let Some(at_q) = foot(sj, q, None, budget, stop)? else {
+        return Ok(None);
+    };
+    match toward(sj, side_j, at_q) {
+        Some((f, nj)) if (q - f).dot(nj) > 0.0 => {}
+        _ => return Ok(None),
+    }
+    let c = q + n * rho;
+    let Some(uv) = foot(sj, c, Some(at_q), budget, stop)? else {
+        return Ok(None);
+    };
+    let Some((f, nj)) = toward(sj, side_j, uv) else {
+        return Ok(None);
+    };
+    // the ball's centre square to the blended edge within it, not past an end
+    let (curve, interval, closed) = ball.spine;
+    budget.charge(1)?;
+    let t = match curve.invert_within(c, Some(&interval), budget, stop) {
+        Ok(found) => found.foot().at,
+        Err(e) => return curve_stop(e).map_or(Ok(None), Err),
+    };
+    let ends = AT_END * (1.0 + (interval.max() - interval.min()));
+    let inside = closed || (t > interval.min() + ends && t < interval.max() - ends);
+    Ok(inside.then_some((c - f).dot(nj) - rho))
+}
+
 /// The pin's `largest_size_on_its_faces` (`SmFilletSolver::LargestSizeOnItsFaces`): the
 /// least size of the blend's ball, or of its two offsets scaled together, that touches one
 /// face at a point of that face's boundary (an edge neither the blended one nor at its ends)
@@ -361,6 +425,8 @@ pub(crate) struct Rolling<'a> {
     pub(crate) ball: Ball<'a>,
     /// Its faces' surfaces, in the ball's order.
     pub(crate) supports: [std::sync::Arc<Surface>; 2],
+    /// Its edge's accuracy.
+    pub(crate) accuracy: f64,
 }
 
 /// The pin's `bands_meet_at` (`SmFilletExecutive::BandsMeetAt`): the radius below which the
@@ -374,13 +440,15 @@ pub(crate) struct Rolling<'a> {
 /// [`MEET_STEPS`] times.
 ///
 /// Deviations: each section is solved from the edge's point dropped on each surface, else
-/// from the station before (the pin's guess); a section the solve does not prove is no
-/// station, as one the pin's solve does not find. The other's ball is searched to twice the
-/// blends' radius (as [`largest_size_on_its_faces`] searches), not to the trial radius: the
-/// pin's search to the trial radius has no value at a station where the bands clear, so
-/// where they meet only between stations every station reads clear and the radius it names
-/// is too large (`bug:bands-meet-between-stations`: two hole rims 9.5 apart, rounds of 2,
-/// meet at 1.75 and the pin's search names 1.773).
+/// from the station before (the pin's guess), unproved (the pin's solve is not proved
+/// either), and one that does not settle is no station, as one the pin's solve does not find. At a station the pin searches the other's
+/// radius through the foot ([`ball_through`]) and reads it less the trial radius; scx reads
+/// the other's ball of the trial radius itself ([`ball_gap`]): the same sign, so the same
+/// meeting, with two drops in place of the search's ninety, and a value at every station.
+/// The pin's search, bounded by the trial radius, has no value at a station where the
+/// bands clear, so where they meet only between stations every station reads clear and the
+/// radius it names is too large (`bug:bands-meet-between-stations`: two hole rims 9.5
+/// apart, rounds of 2, meet at 1.75 and the pin's search names 1.773).
 ///
 /// # Errors
 ///
@@ -434,19 +502,19 @@ pub(crate) fn bands_meet_at(
                 }
             }
             budget.charge(1)?;
-            let Ok(station) = blend.station_from(t, seed) else {
+            // the section unproved, as the trace's own sampling reads it: settled to a share
+            // of the edge's accuracy, or no station
+            let section = match blend.feet_from(t, seed) {
+                Ok(n) if n.residual <= crate::trace::SETTLED * this.accuracy => n,
+                _ => return Ok(BIG_DOUBLE),
+            };
+            near = Some(section.uv);
+            let Some(&q) = section.feet.get(mine) else {
                 return Ok(BIG_DOUBLE);
             };
-            near = Some(station.uv());
-            let Some(&q) = station.feet().get(mine) else {
-                return Ok(BIG_DOUBLE);
-            };
-            Ok(
-                match ball_through(other, theirs, q, 2.0 * own, [1.0, 1.0], budget, stop)? {
-                    Some(through) => through.rho - rho,
-                    None => BIG_DOUBLE,
-                },
-            )
+            // the foot's parameters are the shared face's own
+            let at = section.uv.get(mine).copied();
+            Ok(ball_gap(other, theirs, q, at, rho, budget, stop)?.unwrap_or(BIG_DOUBLE))
         };
         #[allow(clippy::cast_precision_loss)] // STEPS is small
         let steps = STEPS as f64;

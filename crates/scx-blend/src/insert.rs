@@ -1786,7 +1786,17 @@ fn bands_fit(
                 continue;
             };
             let ends = [edge.start().id(), edge.end().id()];
-            rolls.push((e, ends, own, crate::fit::Rolling { ball, supports }));
+            let accuracy = crate::chain::accuracy(body, edge);
+            rolls.push((
+                e,
+                ends,
+                own,
+                crate::fit::Rolling {
+                    ball,
+                    supports,
+                    accuracy,
+                },
+            ));
         }
     }
     let mut least: Option<(f64, EdgeId)> = None;
