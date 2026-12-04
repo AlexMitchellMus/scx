@@ -12,7 +12,8 @@
 //!
 //! The image's breaks ([`CurveInVolume::breaks`]) are the base curve's knots and the
 //! points where it crosses an interior knot plane of the lattice, each with how smoothly
-//! the image runs across it.
+//! the image runs across it by the knots; [`CurveInVolume::joins`] grades each from the
+//! image's derivatives on its two sides, as the pin's `CalculateContinuities` does.
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use scx_num::jet::CurveJet;
 use scx_num::math::{Affine, EFF_ZERO};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::closure::{End, JOIN_ANGLE_DEG, Join, join};
 
 use super::taylor::Series;
 use super::{BSplineVolume, CurveImage, CurveParam, KnotJoin, VolumeAxis, VolumeError, VolumeMap};
@@ -479,6 +481,42 @@ impl CurveInVolume {
         mid.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.extend(mid);
         out.push((self.over.max(), KnotJoin::Broken));
+        Ok(out)
+    }
+}
+
+impl CurveInVolume {
+    /// How the image joins at each of its [`breaks`](Self::breaks), graded geometrically
+    /// and parametrically from the image's own one-sided derivatives (the pin's
+    /// `CalculateContinuities`, its `evaluate_continuity` at each interior break with the
+    /// angle tolerance [`JOIN_ANGLE_DEG`]): [`join`] of the jets from below and from above.
+    /// The ends are `None` (the pin's discontinuous ends), and so is a break whose two sides
+    /// are apart. A break the knots call `C1` may join more smoothly here (a lattice knot the
+    /// map is smooth across), and one they call smooth may join less (a base curve whose
+    /// derivative vanishes there).
+    ///
+    /// # Errors
+    ///
+    /// As [`CurveInVolume::breaks`] and [`CurveInVolume::jet`].
+    pub fn joins(&self) -> Result<Vec<(f64, Option<Join>)>, InVolumeError> {
+        let breaks = self.breaks()?;
+        let last = breaks.len().saturating_sub(1);
+        let end = |j: CurveJet<3>| End {
+            point: j.point - Point3::ORIGIN,
+            d1: j.d[0],
+            d2: j.d[1],
+        };
+        let mut out = Vec::with_capacity(breaks.len());
+        for (i, &(t, _)) in breaks.iter().enumerate() {
+            let graded = if i == 0 || i == last {
+                None
+            } else {
+                let below = end(self.jet(t, Approach::Below)?);
+                let above = end(self.jet(t, Approach::Above)?);
+                join(&below, &above, JOIN_ANGLE_DEG)
+            };
+            out.push((t, graded));
+        }
         Ok(out)
     }
 }
