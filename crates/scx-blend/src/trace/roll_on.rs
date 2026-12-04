@@ -151,8 +151,15 @@ fn march_piece(
         Toward::End if matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
             pick(&run.rails(), keep).get(at.end).copied()
         }
+        // a free end (row PF953): the run's rail on the kept face left it; the piece runs on
+        // to the run's own limit there, until both rails leave their faces as the run's did,
+        // for the end faces round the vertex to cut
+        Toward::End if matches!(kept_end, Some(TraceEnd::Boundary { .. })) => {
+            run.lims.get(at.end).copied()
+        }
         _ => None,
     };
+    let free = at.to == Toward::End && matches!(kept_end, Some(TraceEnd::Boundary { .. }));
     let Some(limit) = limit else {
         return Ok(None);
     };
@@ -270,7 +277,10 @@ fn march_piece(
     // the kept rail reaches the join (or the run's reach) on its face; the rolled-on rail
     // does too (a whole piece), or leaves its face first (a piece that rolls on again, row
     // BL16u)
-    if leg.out || leg.reached != limit || pick(&leg.exits, keep).is_some() {
+    // at a free end both rails leave their faces before the limit instead
+    let left = leg.exits.iter().all(Option::is_some);
+    let reached = leg.reached == limit && pick(&leg.exits, keep).is_none();
+    if leg.out || (if free { !left } else { !reached }) {
         return Ok(None);
     }
     let exit = *pick(&leg.exits, swap);
@@ -291,15 +301,19 @@ fn march_piece(
     let mut ends = [[TraceEnd::RunsOut { t: at.t }; 2]; 2];
     for (j, end) in ends.iter_mut().enumerate() {
         if let Some(slot) = end.get_mut(at.end) {
-            *slot = match (exit, at.to) {
-                (Some(bracket), _) if j == swap => TraceEnd::Boundary { bracket },
+            *slot = match (leg.exits.get(j).copied().flatten(), at.to) {
+                (Some(bracket), _) if j == swap || free => TraceEnd::Boundary { bracket },
                 (_, Toward::Join) => TraceEnd::Join { vertex: at.vertex },
                 (_, Toward::End) => TraceEnd::RunsOut { t: limit },
             };
         }
     }
-    if let (Some(bracket), Some(r)) = (exit, rails.get_mut(swap)) {
-        *r = lo_hi(bracket[1]);
+    for (j, r) in rails.iter_mut().enumerate() {
+        if let Some(bracket) = leg.exits.get(j).copied().flatten()
+            && (j == swap || free)
+        {
+            *r = lo_hi(bracket[1]);
+        }
     }
     let mut curves = Vec::with_capacity(2);
     for (j, seed) in seeds.iter().enumerate() {
@@ -341,7 +355,7 @@ fn march_piece(
             tol,
             swapped: [None; 2],
         },
-        whole: exit.is_none(),
+        whole: free || exit.is_none(),
     }))
 }
 

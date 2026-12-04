@@ -18,7 +18,7 @@
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Origin, Origins};
+use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -249,11 +249,14 @@ fn on_cove(body: &Brep, f: FaceId) -> bool {
 }
 
 /// Row `PF937`: the slope's edge and the one above it alone end at the step, where the cove is
-/// split in two. The blend's rail on the cove runs on over the split, and the split is put
-/// back up to the rail. Volumes: the pin's, and an integral computed apart from both kernels
-/// (for a chamfer of the removed sections, for a round of the region under the ball's
-/// envelope). Faces, edges and vertices: the pin's 16, 38 and 24, and one face, three edges
-/// and two vertices more for the roll-on piece at the other join (88, "PF528 as built").
+/// split in two. The blend's rail on the cove runs on over the split to the free end, a
+/// roll-on piece on the cove's lower face (row `PF953` B), and the split is trimmed back to
+/// the rail. Volumes: the pin's, and an integral computed apart from both kernels (for a
+/// chamfer of the removed sections, for a round of the region under the ball's envelope).
+/// Faces, edges and vertices: the pin's 16, 38 and 24; one face, three edges and two vertices
+/// more for the roll-on piece at the other join (88, "PF528 as built"); and one face, two
+/// edges and a vertex more for the piece past the split (its rib, and the knot on the other rail
+/// there).
 #[test]
 fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
     // the size, then for the chamfer and for the round the pin's volume and the integral
@@ -303,7 +306,7 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.edges().count(),
                     out.vertices().count(),
                 ];
-                assert_eq!(counts, [16 + 1, 38 + 3, 24 + 2], "{shown}");
+                assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
                 let v = vol(&out);
                 for truth in truths {
                     assert!((v - truth).abs() <= off, "{shown}: {v} against {truth}");
@@ -313,29 +316,34 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
     }
 }
 
-/// Row `PF937`: what is left of the split is on the old edge's own curve, with the old edge's
-/// far end, and its two faces and the edge itself are told as the old ones. The step's other
-/// edges keep their curves.
+/// Rows `PF937`, `PF953` (B): the split is trimmed back to where the rail crosses it, as any
+/// edge at a blend's end is: the same edge on its own curve, with its far end, and its two
+/// faces keep their ids, each only changed at its boundary. Nothing is merged, split or put
+/// back. The step's other edges keep their curves and faces.
 #[test]
-fn the_split_is_put_back_on_its_own_line_and_told_as_itself() {
+fn the_split_is_trimmed_back_to_the_rail_and_keeps_its_id() {
     let part = part();
     let old = cove_split(&part);
     let EdgeShape::Curve { curve, interval } = old.shape() else {
         panic!("{old:?}");
     };
-    let [kept, gone] = {
-        let mut fs: Vec<FaceId> = old.fins().map(|f| f.face).collect();
+    let faces = |e: &Edge<'_>| -> Vec<FaceId> {
+        let mut fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
         fs.sort();
-        [fs[0], fs[1]]
+        fs
     };
     let turn = part
         .vertices()
         .find(|v| (v.point() - TURN).length() <= 1e-9)
         .unwrap();
+    let far = old.ends().into_iter().find(|v| *v != turn.id()).unwrap();
     for size in [chamfer(0.5), round(0.5)] {
         let asks = end_ask(&part, size);
         let Done { body, changes, .. } = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done;
         let new = cove_split(&body);
+        assert_eq!(new.id(), old.id());
+        assert_eq!(faces(&new), faces(&old));
+        assert!(new.ends().contains(&far));
         let EdgeShape::Curve {
             curve: c,
             interval: t,
@@ -347,47 +355,14 @@ fn the_split_is_put_back_on_its_own_line_and_told_as_itself() {
         assert!(t.min() >= interval.min() && t.max() <= interval.max());
         let cut = interval.length() - t.length();
         assert!((0.1..1.0).contains(&cut), "{cut}");
-        // the rail is cut there, both pieces on its curve with the distance it had recorded
-        let end = |t: f64| curve.point(t);
-        let cut_at = [end(t.min()), end(t.max())]
-            .into_iter()
-            .min_by(|a, b| (*a - TURN).length().total_cmp(&(*b - TURN).length()))
-            .unwrap();
-        let at = body
-            .vertices()
-            .find(|v| (v.point() - cut_at).length() <= 1e-9)
-            .unwrap();
-        let rail: Vec<_> = at
-            .edges()
-            .filter(|e| e.id() != new.id())
-            .map(|e| match e.shape() {
-                EdgeShape::Curve { curve, .. } => (curve.clone(), e.accuracy().copied()),
-                EdgeShape::Collapsed => panic!("{e:?}"),
-            })
-            .collect();
-        assert_eq!(rail.len(), 2);
-        assert_eq!(rail[0], rail[1]);
-        let far = |t: f64| (curve.point(t) - TURN).length();
-        let fars = [interval, t].map(|t| far(t.min()).max(far(t.max())));
-        assert!((fars[0] - fars[1]).abs() <= 1e-9, "{fars:?}");
 
-        // the edge comes from the old one, the new face from the one it was
-        assert!(changes.edges.removed.contains(&old.id()));
-        let from = |id: EdgeId| changes.edges.created.iter().find(|(e, _)| *e == id);
-        assert_eq!(
-            from(new.id()).unwrap().1,
-            Origins::new(vec![Origin::Edge(old.id())])
-        );
-        let other = new.fins().map(|f| f.face).find(|f| *f != kept).unwrap();
-        let from = changes.faces.created.iter().find(|(f, _)| *f == other);
-        assert_eq!(from.unwrap().1, Origins::new(vec![Origin::Face(gone)]));
-        assert!(changes.faces.removed.contains(&gone));
-        assert!(changes.faces.merged.is_empty() && changes.faces.split.is_empty());
-        // and each is on its own side of the line
-        for (was, is) in [(kept, kept), (gone, other)] {
-            let sense = |e: &Edge<'_>, f| e.fins().find(|x| x.face == f).unwrap().sense;
-            assert_eq!(sense(&old, was), sense(&new, is));
+        assert!(!changes.edges.removed.contains(&old.id()));
+        assert!(changes.edges.created.iter().all(|(e, _)| *e != old.id()));
+        for f in faces(&old) {
+            assert!(changes.faces.replaced.contains(&(f, Touch::Boundary)), "{f:?}");
+            assert!(!changes.faces.removed.contains(&f));
         }
+        assert!(changes.faces.merged.is_empty() && changes.faces.split.is_empty());
 
         let asked = &asks[0].edges;
         for e in turn
@@ -400,7 +375,6 @@ fn the_split_is_put_back_on_its_own_line_and_told_as_itself() {
                 panic!("{e:?}");
             };
             assert_eq!(a, b);
-            let faces = |e: &Edge<'_>| -> Vec<FaceId> { e.fins().map(|f| f.face).collect() };
             assert_eq!(faces(&e), faces(&body.edge(e.id()).unwrap()));
         }
     }
@@ -417,24 +391,46 @@ fn refused_at_the_step(part: &Brep, size: Size) -> InsertError {
     refused
 }
 
-/// Row `PF953`: from about 0.85 on the rail leaves the cove's lower face too, over its edge
-/// with the slanted front, and the first refusal stands. The pin builds these: chamfers of 1
-/// and 1.2 leave 33229.355110949524 and 33228.30222194662, rounds 33230.79814978499 and
-/// 33230.33453545566.
+/// Row `PF953` (B): from about 0.85 on the rail that rolled on over the split leaves the
+/// cove's lower face too, over its smooth edge with the slanted front. The round is planned
+/// on over the split to the free end, and the end is cut by the chain round the vertex less
+/// the cove: the top and the front. Volumes: the pin's, and for the chamfer of 1 an integral
+/// computed apart from both kernels. Faces, edges and vertices: those of the smaller sizes
+/// above, and the piece past the split, its rib and the rail's knot there.
 #[test]
-fn a_blend_that_runs_past_its_whole_cylinder_is_refused_as_before() {
+fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
+    // the size, whether a round, and the volumes it is checked against
+    let rows: [(f64, bool, &[f64]); 4] = [
+        (1.0, false, &[33_229.355_110_949_524, 33_229.355_111_091_5]),
+        (1.2, false, &[33_228.302_221_946_62]),
+        (1.0, true, &[33_230.798_149_784_99]),
+        (1.2, true, &[33_230.334_535_455_66]),
+    ];
     let part = part();
-    let (slope, cove) = (edge_at(&part, SLOPE), edge_at(&part, COVE));
-    for size in [
-        chamfer(0.9),
-        chamfer(1.0),
-        chamfer(1.2),
-        round(1.0),
-        round(1.2),
-    ] {
-        let shown = format!("{:?}", refused_at_the_step(&part, size));
-        let crossing = format!("Crossing {{ edge: {slope:?}, other: {cove:?} }}");
-        assert!(shown.contains(&crossing), "{shown}");
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let body = moved(&part, &map).unwrap();
+        for (d, rounded, truths) in rows {
+            let size = if rounded { round(d) } else { chamfer(d) };
+            let asks = end_ask(&part, size);
+            let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
+            if map == Map::IDENTITY || d == 1.2 {
+                sound(&out);
+            }
+            let shown = format!("{} {:?}", map.name, asks[0].size);
+            let counts = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
+            // the chamfer's net within the approximation tolerance of its ruled faces, the
+            // round's nearer by far
+            let off = if rounded { 3e-7 } else { 3e-5 };
+            let v = vol(&out);
+            for truth in truths {
+                assert!((v - truth).abs() <= off, "{shown}: {v} against {truth}");
+            }
+        }
     }
 }
 
@@ -659,3 +655,34 @@ fn a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both() {
         }
     }
 }
+
+#[test]
+fn zz_probe953b() {
+    let near = |b: &Brep, at: Point3| {
+        let v = b.vertices().min_by(|x, y| (x.point() - at).length().total_cmp(&(y.point() - at).length())).unwrap();
+        eprintln!("VERT {:?} {:?}", v.id(), v.point());
+        for e in v.edges() {
+            let fs: Vec<_> = e.fins().map(|f| f.face).collect();
+            let (a, z) = (e.start().point(), e.end().point());
+            let k = match e.shape() { EdgeShape::Curve { curve, .. } => format!("{curve:?}").split('(').next().unwrap().to_string(), _ => "-".into() };
+            eprintln!("  E {:?} {k} {:?} -> {:?} faces {:?}", e.id(), a, z, fs);
+        }
+        for f in b.faces() { eprintln!("  F {:?} {}", f.id(), format!("{:?}", f.surface()).chars().take(110).collect::<String>()); }
+        eprintln!("  asked {:?}", end_ask(b, chamfer(1.0))[0].edges);
+    };
+    let b = part();
+    near(&b, TURN);
+    let sizes: Vec<f64> = std::env::var("ZZD").map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![0.5, 1.0]);
+    for d in sizes {
+        for (k, size) in [("chamfer", chamfer(d)), ("round", round(d))] {
+            let asks = end_ask(&b, size);
+            let p = scx_blend::plan(&b, &asks, Document::default().resolution().approx(), &mut Budget::unlimited(), &Stop::new());
+            if std::env::var("ZZP").is_ok() { eprintln!("PLAN {k} {d}: {p:#?}"); }
+            match with_cx(|cx| blend(&b, &asks, cx)) {
+                Ok(o) => eprintln!("B {k} {d} built {} {} {} {}", vol(&o.done.body), o.done.body.faces().count(), o.done.body.edges().count(), o.done.body.vertices().count()),
+                Err(e) => eprintln!("B {k} {d}: {e:?}"),
+            }
+        }
+    }
+}
+
