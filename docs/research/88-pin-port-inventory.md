@@ -22954,3 +22954,20 @@ After main's delete_faces change, four extrusion cases of `issue_3093_extrusion_
 **Tests.** Ported from the pin's `prism_fill.rs`: `blended_toes_on_sides_at_two_levels_are_tangent_to_each_side`, `a_two_level_fit_the_blends_cannot_take_is_not_offered`, and `a_two_level_blend_keeps_its_radius_under_a_large_crest_arc` as a unit test of `close_beside` (not through `fill`: that section, blends leaving their sides by 1e-7 under arcs of radius 5e8, is refused by the certified region check, `Section(Touching)` at the default zone and `EndOffCircle` or `Touching` at finer ones; the pin's near-miss check let it build). The radii match the 60-digit values to 1e-9. This is a difference to record: a face at the limit of f64 is a typed refusal here.
 
 **Sampled.** None new. **Solidcore bugs:** none found.
+
+## record-small port slice 8 as built (12-04): mesh crossed (a block cut through along several axes)
+
+`mesh_reconstruction::crossed` (#23546, 9 ledger keys) is `scx_mesh::crossed::{crossed, Crossed, NotCrossed}`, one form of `reconstruct` after shoulder parts and before the solid of revolution (the pin's order has no revolution form: extrusion, parts, crossed, faceted).
+
+**Mapping.**
+- `crossed::reconstruct` / `candidate` -> `scx_mesh::crossed::crossed_on` (whole).
+- `crossed::refusal` -> `scx_mesh::crossed::NotCrossed` (replaced: the `Failed` split is not needed; a Boolean that refuses declines as `NotCrossed::Join`, a stop or the budget is an error).
+- `crossed::{inside, circle, convex, clear_of_holes, distance_to_triangle, bounds}` and `curves::certified` -> private functions of `scx_mesh::crossed` (whole).
+- `prism(.., Sides::Any)` (a mesh at most the extrusion of its matching caps) -> `extrusion::along` with a `Sides` argument (`cap_prism`): non-cap triangles are walls without the straight-wall predicate, `off_profile` is skipped, and the upper cap's outline must match the lower's within the zone, collinear nodes aside (`NotExtrusion::CapsDiffer`).
+- `MAX_WALL_WORK`, `MAX_FACES`: not ported, the work is charged to the budget.
+
+**Route and a recorded difference.** The pin accepts by its certificates and the volume (the volumes agree within the fit times the source's area plus the rounding of the section). scx accepts every other form by `prove_fit`, but the body here has edges where the bores meet (cylinder-cylinder curves) that `prove_fit` has no closed form for (`MeshCause::EdgeKind`), so the pin's volume route is used, decided up front: `scx_mass::volume` measured to half the allowance. The result's proof is `Proof::Unproven { why: Short::Certified }` (new variant). `scx-mass` becomes a normal dependency of `scx-mesh` (no cycle). The accepted gap rides on `Crossed::volume_gap`. A distance proof of such bodies (an enclosure of the bore-meeting curves) is the way to certify later.
+
+**Tests.** The pin's tests (`bored_block`, tangency-labs/solidcore#3405) build the mesh from explicit f32 triangles, crossing and apart; those are not ported here (gap noted in `coord/test-gaps.md`). Added: `tests/crossed.rs`: a block `60 x 40 x 30` bored on X and Y by equal bores (volume `60*40*30 - pi*36*100 + 16*216/3`, in a plain and a tilted frame, `Form::Crossed` with three axes, bit-for-bit repeat), a block bored on one axis (one prism first), a bore blind at one end (declined by name, `OffBoundary`).
+
+**Sampled.** None. **Solidcore bugs:** none found.

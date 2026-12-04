@@ -44,6 +44,7 @@
 //! `scx_num::predicates::orient3d`; a faceted body's volume is `scx_mass::faceted_volume`.
 
 mod closed;
+mod crossed;
 mod distance;
 mod error;
 mod extrusion;
@@ -61,6 +62,7 @@ mod sources;
 pub mod stl;
 mod weld;
 
+pub use crossed::{Crossed, NotCrossed, crossed};
 pub use distance::{
     Aim, CLIP_TRIANGLES, Distance, Fit, MAX_PIECES, Proof, Short, face_to_mesh, mesh_hausdorff,
     mesh_to_body, mesh_to_mesh, prove_fit, vertex_distances,
