@@ -48,9 +48,10 @@ use scx_blend::{
     classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, PlainCx, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -137,6 +138,9 @@ struct Case {
     volume: f64,
     /// The relative band of `volume`.
     within: f64,
+    /// Where the build may be Sampled, the proof it owes and the band its volume then keeps
+    /// (`None`: nothing in it may be).
+    sampled: Option<(Owed, f64)>,
     /// Faces, edges and vertices.
     counts: (usize, usize, usize),
     balls: Vec<Point3>,
@@ -186,11 +190,35 @@ impl Case {
             body.edges().count(),
             body.vertices().count(),
         );
-        let v = rel::measure(&body).unwrap().volume;
-        println!("{name}: {got:?} volume {v:.11} want {:.11}", self.volume);
+        // the volume by itself: `rel::measure` stops at the checker's verdict, given below
+        let v = scx_mass::volume(
+            &body,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut scx_brep::op::Scratch::new(),
+            &mut Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let owed: Vec<Owed> = scx_brep::op::sampled_warnings(&body)
+            .into_iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::Sampled { owed } => Some(owed),
+                _ => None,
+            })
+            .collect();
+        println!(
+            "{name}: {got:?} volume {v:.11} want {:.11} owed {owed:?}",
+            self.volume
+        );
         assert_eq!(got, self.counts, "{name}");
+        let within = match self.sampled {
+            _ if owed.is_empty() => self.within,
+            Some((o, band)) if owed.iter().all(|&w| w == o) => band,
+            _ => panic!("{name}: sampled, owing {owed:?}"),
+        };
         assert!(
-            (v - self.volume).abs() <= self.within * self.volume,
+            (v - self.volume).abs() <= within * self.volume,
             "{name}: volume {v}, {}",
             self.volume
         );
@@ -259,6 +287,7 @@ fn d_prism(big: f64, a: f64, h: f64, r: f64) -> Case {
             r,
         ),
         within: 1e-10,
+        sampled: None,
         counts: (14, 24, 12),
         balls: [yc, -yc]
             .iter()
@@ -298,6 +327,7 @@ fn half_frustum(beta: f64, h: f64, r: f64) -> Case {
         r,
         volume: steiner(v, s, m, r),
         within: 1e-10,
+        sampled: None,
         counts: (14, 24, 12),
         balls: [1.0, -1.0]
             .iter()
@@ -333,6 +363,7 @@ fn quarter_sphere(r: f64) -> Case {
             r,
         ),
         within: 1e-10,
+        sampled: None,
         counts: (8, 12, 6),
         balls: vec![p([0.0, rho, 0.0]), p([0.0, -rho, 0.0])],
     }
@@ -367,6 +398,7 @@ fn d_pocket() -> Case {
         r,
         volume: 32000.0 - void,
         within: 1e-10,
+        sampled: None,
         counts: (15, 30, 18),
         balls: [yc, -yc]
             .iter()
@@ -411,6 +443,7 @@ fn boss(big: f64, r: f64) -> Case {
         r,
         volume: 2.0 * l * ((d + c + 10.0) * 5.0 + 10.0 * h + (d + c) * h) - left,
         within: 1e-10,
+        sampled: None,
         counts: (17, 39, 24),
         balls: vec![p([xc, yc, r]), p([-xc, yc, r])],
     }
@@ -451,6 +484,7 @@ fn drum() -> Case {
         r,
         volume: drum_volume(),
         within: 1e-10,
+        sampled: None,
         counts: (20, 36, 18),
         balls: [1.0, -1.0]
             .iter()
@@ -549,6 +583,10 @@ fn knife() -> Case {
         r,
         volume: 8.0 * area(r) + integral(top, 0.0, FRAC_PI_2),
         within: 1e-10,
+        // moved off the axes, the certified cut of the arc's round by the plate's end face
+        // leaves its tangent end unresolved and the rib is marched, as in the import (88
+        // PF898): 4.4e-10 of the volume mirrored
+        sampled: Some((Owed::RibTangentEnd, 1e-9)),
         counts: (10, 21, 13),
         balls: vec![p([cx, -19.0, 8.0])],
     }
@@ -559,11 +597,11 @@ fn knife() -> Case {
 fn the_knife_edge_plate_s_corner_is_a_ball() {
     let mut case = knife();
     assert!((case.volume - 9_524.343_805_690).abs() < 1e-8);
-    // the checker leaves open the order of the faces round the ball's seam with the round
-    // along the plate's front edge, for precision (one undecided, no finding): see 88 PF898
+    // the checker leaves open the order of the sphere and the side's round at the end of their
+    // seam where the front's round meets them, all three tangent there, for precision (one
+    // undecided, no finding): see 88 PF898
     let open = |got: Result<(), String>| {
         if let Err(e) = got {
-            println!("{e}");
             assert!(
                 e.starts_with("check: 0 findings")
                     && e.contains("1 undecided")

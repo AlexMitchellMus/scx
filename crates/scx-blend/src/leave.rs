@@ -75,12 +75,6 @@ const HALVINGS: u32 = 24;
 /// a few ulps, so this is far past what any root takes.
 const NEWTON: u32 = 40;
 
-/// The sine of the angle between two faces' normals at a crossing under which their edge is
-/// asked whether it is a smooth seam. A gap `d` between them, read as a crossing, splits the
-/// seam's double root by about `sqrt(2 d / r)` of angle, 2e-3 for the 2e-5 mm an import records
-/// against a radius of 10.
-const SKIM: f64 = 1e-2;
-
 /// Where one rail of a run leaves its face.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Leave {
@@ -375,24 +369,9 @@ fn leave(
             owned.push((k, form));
         }
     }
-    let mut forms: Vec<(usize, &Implicit)> = owned.iter().map(|(k, f)| (*k, f)).collect();
+    let forms: Vec<(usize, &Implicit)> = owned.iter().map(|(k, f)| (*k, f)).collect();
     if !forms.is_empty() {
         lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop)?;
-        // the two faces of a smooth seam, each read as it is written, cross where they are one
-        // to rounding: the rail's double root there, split in two (row PF898). It is no crossing
-        // of the seam, which is read below across its fence.
-        while let Some(b) = &best
-            && let Some(i) = forms.iter().position(|(k, _)| *k == b.k)
-            && let (Some(&(_, form)), Some(c)) = (forms.get(i), candidates.get(b.k))
-            && lv.skims(form, &b.root)
-            && seam(&lv, body, c, bracket, budget, stop)?
-        {
-            best = None;
-            forms.remove(i);
-            if !forms.is_empty() {
-                lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop)?;
-            }
-        }
     }
 
     // the NURBS faces across, each by its own certified system
@@ -453,8 +432,12 @@ fn leave(
                 continue;
             };
             stop.check()?;
-            if !seam(&lv, body, c, bracket, budget, stop)? {
-                continue;
+            let scale = lv.station(bracket[0], budget)?.offsets();
+            let scale = scale[0].abs().max(scale[1].abs());
+            match crate::chain::tangent(body, c.edge, scale, budget, stop) {
+                Ok(true) => {}
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                _ => continue,
             }
             fenced.push(k);
             match lv.by_forms(
@@ -523,23 +506,6 @@ fn leave(
     })
 }
 
-/// Whether candidate `c`'s faces meet tangentially at its edge ([`crate::chain::tangent`]).
-fn seam(
-    lv: &Leaver<'_>,
-    body: &Brep,
-    c: &Candidate<'_>,
-    bracket: [f64; 2],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, TraceError> {
-    let scale = lv.station(bracket[0], budget)?.offsets();
-    let scale = scale[0].abs().max(scale[1].abs());
-    match crate::chain::tangent(body, c.edge, scale, budget, stop) {
-        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
-        got => Ok(matches!(got, Ok(true))),
-    }
-}
-
 /// The boundary edges of face `face` other than `own`, with the surface across each.
 pub(crate) fn candidates(
     body: &Brep,
@@ -602,27 +568,6 @@ pub(crate) fn candidates_of(
 }
 
 impl Leaver<'_> {
-    /// Whether the rail's face and the surface of `form` are all but tangent at `root`: their
-    /// normals within [`SKIM`].
-    fn skims(&self, form: &Implicit, root: &Root) -> bool {
-        let (Some((u, v)), Some(p)) = (
-            self.proved(&root.station),
-            root.station.feet().get(self.j).copied(),
-        ) else {
-            return false;
-        };
-        let j = self
-            .surface
-            .jet::<1>(Point2::new(u.mid(), v.mid()), [Approach::Above; 2]);
-        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
-            return false;
-        };
-        let n = su.cross(sv);
-        let g = form.grad(Vec3::new(p.x.into(), p.y.into(), p.z.into()));
-        let g = Vec3::new(g.x.mid(), g.y.mid(), g.z.mid());
-        n.cross(g).length() <= SKIM * n.length() * g.length()
-    }
-
     fn blend(&self) -> &Blend {
         self.run.blend()
     }
