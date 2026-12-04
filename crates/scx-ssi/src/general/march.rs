@@ -1542,8 +1542,15 @@ impl March<'_, '_> {
                     let ok = travel >= 0.25 * h
                         && travel <= 2.0 * h
                         && (nfr.t * sign).dot(dir) >= COS_TURN;
-                    // A point that lands on an edge exactly is where the curve leaves.
-                    return ok.then(|| (q, self.on_bound(&q.uv)));
+                    if !ok {
+                        return None;
+                    }
+                    // A point that lands on an edge, exactly or short of it by rounding, is
+                    // where the curve leaves. Short of it there is no room for a next step.
+                    if let Some(e) = self.on_bound(&q.uv) {
+                        return Some((q, Some(e)));
+                    }
+                    return Some(self.short_of(&q, &nfr, sign).unwrap_or((q, None)));
                 }
                 Corr::Left { k, axis, at, uv } => Some((k, axis, at, uv)),
                 Corr::Failed => None,
@@ -1572,6 +1579,34 @@ impl March<'_, '_> {
                 let x = coord(uv, k, axis);
                 x == sd.lo(axis) || x == sd.hi(axis)
             })
+    }
+
+    /// Where the curve leaves, when `q` is within rounding of an extent edge its tangent `sign`
+    /// times `fr`'s points out of: the point on that edge, and the edge.
+    fn short_of(
+        &self,
+        q: &State,
+        fr: &Frame,
+        sign: f64,
+    ) -> Option<(State, Option<(usize, usize)>)> {
+        let [va, vb] = fr.vel;
+        for (k, v) in [(0, va), (1, vb)] {
+            for axis in 0..2 {
+                let (sd, x) = (self.side(k), coord(&q.uv, k, axis));
+                let out = sign * if axis == 0 { v.x } else { v.y };
+                let at = if out > 0.0 { sd.hi(axis) } else { sd.lo(axis) };
+                if out == 0.0 || (x - at).abs() > 16.0 * f64::EPSILON * (1.0 + at.abs()) {
+                    continue;
+                }
+                if let Corr::Done(e) = self.correct(q.uv, Fix::Edge { k, axis, at })
+                    && (e.p - q.p).length() <= self.tol
+                    && self.inside(&e.uv)
+                {
+                    return Some((*e, Some((k, axis))));
+                }
+            }
+        }
+        None
     }
 
     /// Whether `uv` is within both extents.
