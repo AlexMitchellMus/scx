@@ -31,6 +31,7 @@
 
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
+use scx_num::budget::Stop;
 
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -135,6 +136,18 @@ pub fn loft_sheet(
     leaves: [Leave; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
+    let (chains, leaves) = chains(sections, degree, leaves, cx)?;
+    let (rows, round) = rows(chains, cx.doc.resolution().zone().mm())?;
+    sheet(&rows, round, degree, leaves, cx)
+}
+
+/// [`loft_sheet`]'s sections checked and read as chains, and its leaves.
+fn chains(
+    sections: &[Vec<PatchSide>],
+    degree: usize,
+    leaves: [Leave; 2],
+    cx: &Cx<'_>,
+) -> Result<(Vec<Chain>, Option<[Leave; 2]>), MakeError> {
     let refused = |r| MakeError::from(LoftError::Refused(r));
     if sections.len() < 2 {
         return Err(refused(LoftRefusal::TooFewSections {
@@ -170,6 +183,12 @@ pub fn loft_sheet(
         cx.stop.check()?;
         chains.push(Chain::new(section, s, zone)?);
     }
+    Ok((chains, leaves))
+}
+
+/// The chains as the rows of a skin, and whether they close round.
+fn rows(mut chains: Vec<Chain>, zone: f64) -> Result<(Vec<Row>, bool), MakeError> {
+    let refused = |r| MakeError::from(LoftError::Refused(r));
     // A section that is a point is closed or open as the others are.
     let mut round = None;
     for (section, c) in chains.iter().enumerate() {
@@ -186,7 +205,7 @@ pub fn loft_sheet(
         .into_iter()
         .map(|c| c.row(round, zone))
         .collect::<Result<Vec<_>, _>>()?;
-    sheet(&rows, round, degree, leaves, cx)
+    Ok((rows, round))
 }
 
 /// The sheet through open sections in planes, in order, each a chain of segments in its
@@ -338,6 +357,16 @@ impl Open {
             .map(|to| [core::mem::replace(&mut from, to), to])
             .collect()
     }
+}
+
+/// The curves of [`loft_open`]'s rows: section by section, its piece or run `j` on `[j, j + 1]`.
+pub(super) fn open_curves(
+    sections: &[Section],
+    connectors: &[Vec<SectionPoint>],
+    cx: &Cx<'_>,
+) -> Result<Vec<NurbsCurve<3>>, MakeError> {
+    let (rows, _) = open_rows(sections, connectors, cx)?;
+    Ok(rows.into_iter().map(|r| r.curve).collect())
 }
 
 /// The open `sections` as the rows of a skin, with as many columns as each other, and the connector
@@ -739,40 +768,13 @@ fn sheet(
     leaves: Option<[Leave; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let refused = |r| MakeError::from(LoftError::Refused(r));
     let zone = cx.doc.resolution().zone().mm();
-    let mut curves = wires(rows, zone)?;
-    if round {
-        same_seam(&curves)?;
-    }
-    let mut wires = CompatibleCurves::from_curves(&curves).map_err(LoftError::from)?;
-    // A sheet whose last section is its first closes across them.
-    let across = rows.len() > 2 && returns(&wires, zone);
-    if across {
-        if let [first, .., last] = curves.as_mut_slice() {
-            last.clone_from(first);
-        }
-        wires = CompatibleCurves::from_curves(&curves).map_err(LoftError::from)?;
-    }
-    let columns = wires.knot_vector().point_count();
-    let net = Net::new(wires.count(), columns, wires.points().to_vec()).map_err(LoftError::from)?;
-    for (section, (a, b)) in net.rows().zip(net.rows().skip(1)).enumerate() {
-        if together(a, b, zone) {
-            return Err(refused(LoftRefusal::SectionsTogether {
-                section: section + 1,
-            }));
-        }
-    }
-    let open = Skin::Open {
-        start: Edge::Point,
-        end: Edge::Point,
-    };
-    cx.stop.check()?;
-    let degree = degree.min(rows.len() - 1);
-    let planes = planes(rows, round);
-    let (v, mut made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
-        Ok(skin(&wires, v, degree, &open)?)
-    })?;
+    let FreeSheet {
+        wires,
+        v,
+        mut made,
+        across,
+    } = free_sheet(rows, round, degree, zone, cx.stop)?;
     if let Some(leaves) = leaves {
         cx.stop.check()?;
         made = left(&wires, &v, &made.surface, leaves)?;
@@ -826,6 +828,101 @@ fn sheet(
                 raised: Vec::new(),
             },
         },
+    })
+}
+
+/// The sheet through the matched `rows` with no end condition, as [`sheet`] conditions it.
+pub(super) struct FreeSheet {
+    /// The rows as compatible curves.
+    pub(super) wires: CompatibleCurves<3>,
+    /// Their parameters across the sheet.
+    pub(super) v: Vec<f64>,
+    /// The skin.
+    pub(super) made: Skinned<3>,
+    /// Whether the last row is the first, the sheet closing across them.
+    across: bool,
+}
+
+/// The free sheet [`loft_sheet`] through `sections` at `degree` conditions with leaves, and the
+/// points `at` in space, each a section's index and a point of it (a curve and the fraction of
+/// its parameter interval).
+///
+/// # Errors
+///
+/// As [`loft_sheet`] with no leaves; [`LoftRefusal::PointOffSection`] for a point whose curve is
+/// not there or whose fraction is not in `[0, 1]`.
+pub(super) fn free_sheet_of(
+    sections: &[Vec<PatchSide>],
+    degree: usize,
+    at: [(usize, SectionPoint); 2],
+    cx: &Cx<'_>,
+) -> Result<(FreeSheet, [Point3; 2]), MakeError> {
+    let (chains, _) = chains(sections, degree, [Leave::default(); 2], cx)?;
+    let foot = |(section, p): (usize, SectionPoint)| -> Result<Point3, LoftError> {
+        let off = || LoftError::Refused(LoftRefusal::PointOffSection { section });
+        let (curve, _) = chains
+            .get(section)
+            .and_then(|c| c.pieces.get(p.segment))
+            .ok_or_else(off)?;
+        if !(0.0..=1.0).contains(&p.fraction) {
+            return Err(off());
+        }
+        Ok(Point3::from_array(
+            curve.point(p.fraction, Approach::Above)?,
+        ))
+    };
+    let feet = [foot(at[0])?, foot(at[1])?];
+    let zone = cx.doc.resolution().zone().mm();
+    let (rows, round) = rows(chains, zone)?;
+    Ok((free_sheet(&rows, round, degree, zone, cx.stop)?, feet))
+}
+
+/// [`FreeSheet`] through `rows` of degree `degree` across them (or one less than their count).
+fn free_sheet(
+    rows: &[Row],
+    round: bool,
+    degree: usize,
+    zone: f64,
+    stop: &Stop,
+) -> Result<FreeSheet, MakeError> {
+    let refused = |r| MakeError::from(LoftError::Refused(r));
+    let mut curves = wires(rows, zone)?;
+    if round {
+        same_seam(&curves)?;
+    }
+    let mut wires = CompatibleCurves::from_curves(&curves).map_err(LoftError::from)?;
+    // A sheet whose last section is its first closes across them.
+    let across = rows.len() > 2 && returns(&wires, zone);
+    if across {
+        if let [first, .., last] = curves.as_mut_slice() {
+            last.clone_from(first);
+        }
+        wires = CompatibleCurves::from_curves(&curves).map_err(LoftError::from)?;
+    }
+    let columns = wires.knot_vector().point_count();
+    let net = Net::new(wires.count(), columns, wires.points().to_vec()).map_err(LoftError::from)?;
+    for (section, (a, b)) in net.rows().zip(net.rows().skip(1)).enumerate() {
+        if together(a, b, zone) {
+            return Err(refused(LoftRefusal::SectionsTogether {
+                section: section + 1,
+            }));
+        }
+    }
+    let open = Skin::Open {
+        start: Edge::Point,
+        end: Edge::Point,
+    };
+    stop.check()?;
+    let degree = degree.min(rows.len() - 1);
+    let planes = planes(rows, round);
+    let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
+        Ok(skin(&wires, v, degree, &open)?)
+    })?;
+    Ok(FreeSheet {
+        wires,
+        v,
+        made,
+        across,
     })
 }
 

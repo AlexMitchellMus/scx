@@ -16470,6 +16470,59 @@ A leave costs a second skin and the regularity proof, 1.9 to 5 times the free lo
 **Open.** PF980 (the crease). Starts on turned planes and polar patches (coord test-gaps).
 
 Sampled: none new. Solidcore bugs: one new, `loft-leave-creases-circles`.
+## PF123 slice 5 as built (12-04): the handle readers
+
+**What a caller has now** (`scx_make::loft`), the readers an application draws and drags a loft's handles with:
+
+- `loft_end_frames(sections, how, at, cx)` and `loft_sheet_end_frames(sections, degree, at, cx)`: at a point of each end section, what the loft with no end condition does there (`EndFrame`: the foot, the unit direction it leaves in, its speed over the whole range across the sections, the section's tangent, the plane's normal towards the loft and the outward normal, the last two `None` where an angle is refused). The point is a `SectionPoint` (the pin's `EndAt`).
+- `loft_paired_points(sections, how, rails, section, point, cx)`: the points the skin pairs with a point of one section, one on every section as given.
+- `loft_section_point(section, index, point)`: a point in space as a point of a section, and its distance.
+- `profile_point(segments, fraction)` and `profile_fraction(segments, point, hint)`: a curve drawn as segments of equal share, read at a fraction and back.
+- `outline_lengths`, `outline_place`, `end_arrows` (`EndArrowsGiven`, `EndArrows`) and `arrow_angle`: the outline polyline and the arrows' directions.
+
+**How.** One reading of each thing:
+
+- The frames read the skin a leave conditions (slice 4), built by the same `Plan` with free ends, or the sheet's free skin (`sheet::free_sheet_of`, split out of `loft_sheet` with no change to it). The point is found on the end section's curve, which is the skin's end row, by the pin's search (nine points a knot span, then 80 golden sections; `points::nearest_on_curve`), and must lie within `ON_END` (the pin's `MODEL_TOL`, 1e-7, or 1e-9 of its size). The partials are the skin's exact jet there. The plane and the winding are the leave's own: `AngleFrame::of_end`, which `turned_field` now calls too, so a frame and a leave cannot read an end two ways.
+- The pairing reads the skin's own section curves: piece or run `j` of every section on `[j, j + 1]` (`nurbs::walled`, which `Plan::build` now calls), so the skin pairs what those curves hold at one parameter. The point's parameter is found on its own section's curve (the same search) and read on every other, then put back on that section as given. Closed sections are matched as `loft_connectors` matches them (with the connectors and the rails), open ones as `open_connectors` does. The pin rebuilds its runs as curves for this (`section_curve`); scx has them already.
+- A point on a section is the loft's own nearest point (`section::nearest`: exact on lines and arcs, chords and Newton on ellipse arcs and cubics) where the pin samples 64 points and golden-sections a curve.
+
+**Refusals.** `PointOffSection { section }` (new) for a segment or curve not there, a fraction outside 0 to 1 or not a number, or an end point not on the loft's end within `ON_END`; `EndNoDerivative { end }` (new) where the skin has no derivative along or across there; `NotFinite` for a point that is not. The pin answers `None` for some of these (a section or piece not there in `paired_points`) and refuses others; scx refuses them all, by name. `None` is kept where the pin keeps it: a point farther than `MIN_EDGE` (relative to its size) from its section's curve.
+
+**Against the pin**, its ops calls through the same sections. Every figure agrees to 1e-9 or better:
+
+| Reader | Case | scx and the pin |
+|---|---|---|
+| `loft_end_frames` | square 100 at z 0 to four arcs of r 30 at z 80, middle of a side | the pin's test: foot (50, 0, 0), leaving along the chord, speed chord × (1 + cos 45°)/2, normals ±Z, outward +X |
+| | circles r 5 and r 3, 10 apart, at the pin's foot | foot, leaving, speed 10.19803902718557, tangent, normal, outward |
+| | circles r 20, 10, 20 at z 0, 5, 40 | the same six, speeds 53.81765901914296 and 85.55039019101157 |
+| `loft_sheet_end_frames` | three open polylines, degree 2, a middle and a quarter | feet (2.5, 0.5, 0), (6.25, 0.75, 10), speeds 10.77032961426901, 11.6619037896906 |
+| `loft_paired_points` | the square to a circle, a side's middle | the circle's cardinal point (the pin's test) |
+| | the same, 0.3 along the next side | the circle at 0.19773548890673207 of its sweep, and back |
+| | two open sections | a quarter of the first lines on both |
+| `loft_section_point` | (50, 10, 3) by the square, (0, 40, 80) by the circle | 0.6 of side 0 at 3; 0.25 of the circle at 10 |
+
+**Where it differs from the pin.** A point on an arc is the fraction of its sweep, as every scx section point is (connectors, pairs). The pin's `loft_end_frames` takes the fraction of its curve's own parameter, which on an arc is its NURBS form's and not the angle: at 0.3 of a circle the pin's foot is at 107.08° where 0.3 of the sweep is 108°. scx reads the end at the section's own fraction; the rings above are read at the pin's foot. Not a solidcore bug: the pin's parameter is a legitimate one, only a different one from its own section points'.
+
+**Costs**, instructions in user space per call (the difference of 25 and 5 calls, over 20), one core:
+
+| Reader | Case | scx | Pin |
+|---|---|---|---|
+| `loft_sheet_end_frames` | the sheet above | 0.20M | 7.5M |
+| `loft_end_frames` | the rings | 0.43M | 78.3M |
+| | the three circles | 0.50M | 153.3M |
+| `loft_paired_points` | square to circle | 0.13M | 0.94M |
+| | open sections | 0.08M | 0.28M |
+| `loft_section_point` | two points | 4.0K | 1.7K (docs/13) |
+
+The lofts the refactors touch are unchanged: `two-a` 13.93M, `two-default` 3.86M, `sheet-a` 1.05M, as on pf123d.
+
+**Tests.** `scx-make/tests/loft_handles.rs`: the pin's `loft_end_frames_read_the_free_skin_at_its_ends` and `the_skin_pairs_a_sides_middle_with_the_circles_cardinal_point`, the frames and pairs above against the pin, the points and profiles, and both sides of every refusal. In `loft/handles.rs`: the pin's `a_square_outline_is_measured_and_a_point_placed_on_it` and `arrows_without_a_frame_stand_on_the_section_and_turn_outward`. The pin has no tests of `profile_point`, `profile_fraction`, `loft_section_point`, open pairs or sheet frames (coord test-gaps).
+
+**Also.** `leave.rs`'s 1e-9 for pieces that turn back on each other is the pin's literal (`skin_ends.rs:864`), now `TURNED_BACK`, asserted below `smooth`'s `EFF_ZERO_RAD` so the two cannot read one corner two ways.
+
+With this slice PF123's ledger rows (the loft part) are all ported or replaced: docs/14's loft line is gone.
+
+Sampled: none new (the searches are the pin's and each answer is held to a distance). Solidcore bugs: none new.
 ## PF965 as built (2026-12-04): walls that leave a straight edge together
 
 **The case.** The full check of a loft of rounded rectangles (`lofts-equal-sections` of the conformance suite, first 6b173964a691320b: three equal sections, each turned on by one segment) did not finish: `FacesCross` `Exhausted` for the pairs of neighbouring walls, a flat one and a quarter-round one that meet tangentially along a straight edge, at budgets 1e4, 1e5 and 1e6 (8 pairs undecided at each, up to 13 s), and unlimited not done in 8 minutes.
