@@ -50,6 +50,16 @@
 //! feature there: a face it cuts that is not the edge's, one across a face the round is off,
 //! one a rail leaves onto, or one at the edge's ends is refused ([`RollWhy::Blocked`]).
 //!
+//! **An end section off its end face** ([`Overflow::End`], row `PF819`). A lip, a boss or a
+//! notch of the end face stands in the corner the blend cuts off ([`crate::end_fits`]). The
+//! region is the same, cut at the end face's plane, so what stands on the corner stays over
+//! it, its foot a face of its own where it hung over the part cut off. Refused where the
+//! round would share an edge with a face that is not its own or at its ends (a pocket it
+//! opens, [`RollWhy::Blocked`]).
+//!
+//! **Pieces.** A region that leaves more separate solids than the body had (a boss that
+//! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
+//!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
 //! round's torus or cone) for a circular round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
 //! A NURBS line or plane is read only under a proof: the convex hull of its control points,
@@ -68,7 +78,7 @@
 //! overflow in the plan or another chain rounding an edge of the face a round is off
 //! ([`RollWhy::Interacts`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
@@ -151,7 +161,7 @@ pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
     all.iter().copied().find(|o| match o {
         Overflow::Leaves { chain, run, leave } => !past_cap(body, plan, *chain, *run, leave),
         Overflow::Off { .. } => true,
-        Overflow::Unsettled { .. } => false,
+        Overflow::Unsettled { .. } | Overflow::End { .. } => false,
     })
 }
 
@@ -486,6 +496,10 @@ pub(crate) fn crease(
         ) {
             return Err(refuse(RollWhy::Blocked { face }));
         }
+        // what stood only on the part taken away is not left loose (row PF819)
+        if solids(&done.body) > solids(&at) {
+            return Err(refuse(RollWhy::Loose { edge: r.edge }));
+        }
         let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
         let renumber = |o: Operand| {
             if o.raw() == 1 {
@@ -532,7 +546,51 @@ pub(crate) fn crease(
             });
         }
     }
+    if matches!(overflow, Overflow::End { .. })
+        && let Some(face) = opened(body, &at, &rounds, &changes, &made)
+    {
+        return Err(refuse(RollWhy::Blocked { face }));
+    }
     Ok((at, changes, made, Vec::new()))
+}
+
+/// A face of `body` that a made face of `out` shares an edge with and that is not one of a
+/// round's faces or at one of its ends: the round opened a pocket or a cavity there (row
+/// `PF819`), which the room check ([`crate::room`]) refuses of a round trimmed on its own
+/// faces.
+fn opened(
+    body: &Brep,
+    out: &Brep,
+    rounds: &[Round],
+    changes: &Changes,
+    made: &[MadeFace],
+) -> Option<FaceId> {
+    let ends = rounds
+        .iter()
+        .flat_map(|r| r.ends)
+        .filter_map(|v| body.vertex(v))
+        .flat_map(scx_brep::Vertex::edges)
+        .flat_map(|e| e.fins().map(|f| f.face));
+    let own: BTreeSet<FaceId> = rounds.iter().flat_map(|r| r.faces).chain(ends).collect();
+    made.iter()
+        .filter_map(|m| out.face(m.face))
+        .flat_map(|f| f.uses().flat_map(|u| u.edge().fins().map(|x| x.face)))
+        .flat_map(|g| match changes.faces.origins(g) {
+            Some(from) => from
+                .iter()
+                .filter_map(|o| match o {
+                    Origin::Face(f) => Some(*f),
+                    _ => None,
+                })
+                .collect(),
+            None => vec![g],
+        })
+        .find(|f| !own.contains(f))
+}
+
+/// The body's separate solids.
+fn solids(body: &Brep) -> usize {
+    body.regions().filter(|r| r.is_solid()).count()
 }
 
 /// The round's definition of `edge` alone, its supports the edge's faces as the round
