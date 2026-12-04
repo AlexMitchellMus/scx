@@ -22877,3 +22877,33 @@ Branch `area-nurbs-13`, on slice 12. Scope: row PT900, the pin's `crv_common` co
   - `the_pins_goldens` covers 140 inline `nlib.crv_common` cases (SMLib's answers recorded at the pin): statuses, counts, homogeneous points and knots, all to 1e-9 relative, with block sums for the larger forms.
 - Ledger: 17 keys. 14 are ported. `invalid`, `slot` and `get` are not-needed. `crv_basic::conic_data` and its body had been mapped to `NurbsCurve` and are now ported.
 - Sampled: none. Solidcore bugs: none.
+
+## nurbs port slice 14 as built
+
+Branch `area-nurbs-14`, on slice 13. Scope: row PT901, the pin's `crv_fit` fits that were not ported.
+
+- `scx-nurbs` `fit/conditions.rs`:
+  - `interpolate_near_knots` (`NearKnots`) is the pin's `interp_knots_and_tangents` with a knot vector:
+    - Each interior knot comes from the given vector where one lies strictly inside the window `((1 - w) a[i] + w b[i - 1], (1 - w) a[i] + w b[i])`. Here `a` and `b` are `averaging`'s knots of the degree and of the degree below. The knot closest to `a[i]` wins, else `a[i]` is used.
+    - The ideal knots it adds are merged into the given vector, which is returned (the pin rewrites it in place).
+    - Without a knot vector the op is `interpolate`.
+  - `parameters_on` gives the pin's chord-length parameters mapped onto a given domain.
+  - `polygon_length` and `scaled_tangent` are the pin's tangent magnitudes (`N_DistPolygon`, then normalise by the reciprocal and scale), for `interp_first_derivs` and `interp_knots_and_tangents`. The pin scales the caller's vectors in place; here the scaled vector is returned.
+  - `interpolate_closed` is `approx_closed_conditions`:
+    - It takes the end derivatives as given, or else takes them off the interpolant through the points around the start (the pin's window and parameter steps), at the start.
+    - It then interpolates with them at both ends.
+  - New `FitError` causes: `NearDegree` (the window needs the degree below, so degree at least 2) and `Window`. A given vector that is not clamped is `Unclamped`, matching the pin's `validate`.
+- Replaced: `calc_matrix` and `cpts_with_matrix` keep one LU for many right-hand sides. Here each solve is `interpolate_on`, the same answer; keeping a banded factor between solves is a speed technique, left until after parity.
+- Finding: for two or more derivatives at an end, the pin's knots (`knots_high_end_derivs`) average a window clipped at the ends. `averaging` repeats the end parameter instead. These are different knot vectors, and both curves interpolate every condition. This difference was already in `interpolate` (the pin's `interp_high_derivs`); the closed goldens compare knots at order 1 or less and check the conditions for the rest.
+- Finding: the pin's degree-2 rows in `interp_first_derivs` take two basis terms. That is exact, because each interior parameter is a single knot of `knots_derivs`, so there is no difference.
+- Tests (`scx-nurbs` `tests/fit_conditions.rs`):
+  - New: `knots_are_taken_near_the_ideal_ones`, `bad_requests_are_refused`, `parameters_map_onto_the_domain`, `closed_data_close_with_matching_derivatives`.
+  - `the_pins_goldens` covers 138 `nlib.crv_fit_p3` cases (`knots_and_tangents` 77, `closed_conditions` 43, `first_derivs` 18), with these checks:
+    - status;
+    - the tangents and knot vector after the call;
+    - the curve's counts and knots, to 1e-9;
+    - the fit's own conditions met.
+  - The control points are recorded only as block sums that the pin's polynomial weight marker overflows, so they are checked through the conditions instead.
+  - Cases naming `FitCrvPoints.pts` carry the 12 points that the pin's inline cases carry (its ideal knots confirm them). The 5 cases naming `Points.pts` are left out.
+- Ledger: 6 keys. 4 are ported (`interp_first_derivs` from partial, `interp_knots_and_tangents`, `approx_closed_conditions`, `fit_high_derivs`) and 2 are replaced (`calc_matrix`, `cpts_with_matrix`).
+- Sampled: none. Solidcore bugs: none.
