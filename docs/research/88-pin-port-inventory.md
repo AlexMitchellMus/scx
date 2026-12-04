@@ -20572,6 +20572,77 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+
+## local-make port slice 5 as built (12-04): a one-face NURBS sheet grown by a distance
+
+The pin's `extend_sheet` on a sheet of one B-spline face (`one_face` -> `surface_grown`) now
+has an scx route. scx-surface gains `extend_by_distance`, the solve of the pin's
+`Surface::extended_by_distance` for Natural. It takes the iso curve across the side's middle,
+continues it as its end piece's polynomial, and finds the parameter where its arc length
+from the side is the distance. The bracket doubles up to the pin's `BRACKET_TRIES` (60); the
+parameter is the certified `NurbsCurve::parameter_at_length` to the pin's `STOP` (`1e-9 d`).
+The surface is then `extend`ed to that box. The continued iso is the continued surface's
+iso, so the length is the surface's own. Natural is `NurbsSurface::extended`'s end-piece
+continuation, the pin's route, ruled 12-04 with the coordinator.
+
+The mode is a parameter, `ContinueAs` {Natural, Tangent, Curvature, Ruled}, as the pin's
+`Continuity`. The three mirrors refuse `ContinuationNotBuilt` until the surface area ports
+them into `scx_surface::extend`.
+
+scx-local `Grow::nurbs` takes one picked edge on a face that is its surface's whole box. It
+reads the box sides exactly from the uses' straight pcurve ends (`box_side`), where the pin
+samples nine points within ten tolerances (`SAMPLES`, `near`), so no sampled site is
+added. It extends the surface by the distance, moves the picked edge to the new side's iso,
+and runs the two side edges on along their isos. The face's surface is replaced in the
+draft (`Plan.surfaces`).
+
+Mapping:
+
+- `surface::extend::Surface::extended_by_distance`, `extended_by_distance_at`, `solve` ->
+  `scx_surface::extend::extend_by_distance` (partial: Natural on a NURBS surface; the mirror
+  steps, the least-step rule and offset surfaces are left with the mirrors)
+- `surface::extend::exact`, `says`, `reaches` -> replaced by
+  `scx_nurbs::NurbsCurve::parameter_at_length` (`AtLength::Reached` / `PastEnd`, certified)
+- `surface::extend::not_exact` -> replaced by `SurfaceError::Across`, which scx-local maps to
+  `ExtendUnsupported::NotExact`
+- `surface::extend::workable` -> not ported (naming a distance that works on a refusal)
+- `surface::extend::below_resolution`, `below_least_step` -> partial: `extend_sheet` refuses
+  a distance within the resolution zone up front (`BelowResolution`)
+- ops `extend::one_face` -> `scx_local::extend::extend_sheet` (partial: holed and several-edge
+  NURBS faces, and curved analytic faces grown as surfaces, are left)
+- ops `extend::surface_grown` -> `scx_local::extend::Grow::nurbs` (partial, as above)
+- ops `extend::grown_side`, `collapsed`, `on_edges` -> replaced by
+  `scx_local::extend::box_side` (exact)
+- ops `extend::near` -> not needed: no sampled tolerance
+- ops `extend::pieces_extended`, `merged_extended`, `side_extended` -> not ported:
+  several-face sheets, and `side_extend` on a B-spline face, are next
+
+These rows were marked `ported` to `scx_surface::extend::extend` / `extend_sheet` before.
+They are corrected here.
+
+Merging slice 4 with main: `plane_loops` keeps one segment per use (Lobes and the crossing
+walk index uses). A NURBS edge's Bezier spans are read only by the region check, through
+`plane_region_loops`.
+
+Tests added:
+
+- scx-surface `tests/extend.rs`:
+  - `natural_by_a_distance_continues_the_parabola_on_itself_at_both_ends`, from the pin:
+    the arc to the new side is `d` in closed form, on the parabola.
+  - `bad_asks_by_a_distance_are_refused`: from the pin's `bad_asks_are_refused`, plus the
+    three unbuilt modes and an analytic kind.
+- scx-local `tests/extend.rs`:
+  - `a_nurbs_sheet_grows_on_its_own_surface_by_the_length_across`: the parabola sheet past
+    `x = 1` (closed-form arc) and past `z = 1` (exactly `+0.75`).
+  - `a_nurbs_sheet_not_grown_natural_is_unsupported`.
+
+None removed. The pin's rational Natural case (`a_circle_continues_on_itself_...`) is not
+ported. scx's `length_enclosure_over` cannot enclose a rational iso to `1e-9 d` (it returns
+`None` below about `1e-6`), so it refuses `NotExact`. It is listed in coord test-gaps as an
+scx-nurbs arc-length gap.
+
+Cost: none on existing routes. Plane faces take the old path. Sampled: none. Solidcore bugs:
+none.
 ## Forms port slice 6 as built (12-04): display guides held as triangle sides
 
 Area port (Forms, PF858, research 92), slice 6. It ports the pin's `mesher/guided.rs` into scx-tess. The result is a display mesh of a body of spline rectangles whose triangle sides run along given paths, for a profile drawn on a Forms skin. The route was ruled 12-04 (coordinator).
