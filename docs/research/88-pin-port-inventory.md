@@ -18754,3 +18754,29 @@ Ledger only: 190 io/record rows of `solidcore-record` and `solidcore-convert` ar
   - `convert::brep::to_kernel_unchecked`: the "Certify geometry off" marking, which is owed together with `adopt`.
 
 **Tests.** None added or removed. **Cost.** None. **Sampled.** None. **Solidcore bugs.** None.
+
+## io port slice 3 as built (2026-12-04): STEP seams for an unbounded ring torus and for a band whose windows cover every angle
+
+**scx-step, `assemble::seam`.**
+- **An unbounded ring torus (PF11, pin #22997).** A face on a ring torus with no bounds at all is the whole torus. The pin handles this in `whole_surface` with `torus_seams`; scx now does the same in `Assembler::whole_torus`. Before, scx left the face with no loop, and the build refused it (`face_without_loop`). The face now gets the circle round the axis at `v = 0` and the circle round the tube at `u = 0`, both through one new vertex, as a single loop: round the axis, round the tube, then back along each, counter-clockwise about the natural normal. Horn and spindle tori and a torus with a vertex loop still wait or are refused, as in the pin (`only_a_ring_torus_with_no_bounds_is_read_whole`).
+- **A band whose windows together reach every angle (PF121, pin #25089, `seam_through_loops`).** Here no ruling from rim to rim misses the windows, so scx answered `Waits::Seamless`. It now runs the seam along one ruling through the windows it crosses (`Assembler::band_through`), for cylinders and cones as in the pin:
+  - The rulings tried are the middles of the ranges between the loops' vertex angles, widest first, at most the pin's 100.
+  - A ruling is taken only where its crossings, from the first rim up, are: one of the first rim; two of each window it meets, one after the other, each window at most once; and one of the other rim. Each crossing must be further than the zone from the next.
+  - Each crossing is at a vertex of its edge, or else it splits the edge there. An edge met twice is split at the higher parameter first.
+  - Each stretch inside the face becomes a seam edge that joins the loops at its ends (`add_seam`).
+  - Crossings are found by bisection between the lifted samples (`seam::crossings`), with each crossing counted once.
+  - One difference from the pin: the pin tries rulings between the padded ends of each loop's pieces about the axis, where scx uses the loops' vertex angles. The acceptance test is the same.
+
+**Not ported, still open.** #23038, the closed spline coil spring. In scx it waits for the pcurve fit, while the pin's fix (`seat_seam_trims`) works on SMLib trims. Also the rest of `seams.rs` (torus outsides, slits, wound bands). These rows stay partial.
+
+**Tests.**
+- Un-ignored in `tp_step.rs`: `a_ring_torus_with_no_bounds_is_its_closed_form` and `an_unbounded_inward_ring_torus_is_a_void` (closed-form volume and area).
+- New, with truth = the wall's area less its windows':
+  - `a_band_whose_windows_together_cover_every_angle_gets_its_seam_through_one`, with the pin's edge and vertex counts;
+  - `a_band_seam_never_crosses_one_window_twice`;
+  - `a_band_seam_runs_through_two_windows_from_one_to_the_next`, with the pin's counts.
+- Removed: none.
+
+**Cost.** Both paths run only where scx used to wait or refuse: a torus face with no loops, and a band whose seam was blocked. No other face does any added work.
+
+**Sampled.** None. The crossings are bisected on the exact pcurves, as `band` already did. **Solidcore bugs.** None.
