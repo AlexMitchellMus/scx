@@ -75,8 +75,8 @@
 //! not mirror at their turn ([`RollWhy::NotMirror`]), an edge too short for its two end
 //! planes ([`RollWhy::Short`]), a face the round is off running on smoothly into the next
 //! ([`RollWhy::Rollover`], the pin's tangent rollover, a different definition), and another
-//! overflow in the plan or another chain rounding an edge of the face a round is off
-//! ([`RollWhy::Interacts`]).
+//! overflow in the plan or another chain rounding an edge of the face a round is off, unless
+//! every two regions are proved apart (`apart`, row `PF836`: [`RollWhy::Interacts`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -95,6 +95,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -331,8 +332,10 @@ pub(crate) fn crease(
             return Err(refuse(RollWhy::Rollover { edge: x }));
         }
     }
-    // a face a round is off whose other edge another chain rounds: the two rounds meet over
-    // the face (a narrow flat both swallow), which their two cut regions do not build
+    // a face a round is off whose other edge another chain rounds: the two rounds may meet
+    // over the face (a narrow flat both swallow), which their two cut regions do not build,
+    // so the regions are proved apart below
+    let mut near = None;
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = o else {
             continue;
@@ -352,16 +355,12 @@ pub(crate) fn crease(
                 .iter()
                 .any(|l| l.edge() != *edge && bounds.contains(&l.edge()))
             {
-                return Err(refuse(RollWhy::Interacts { chain: c }));
+                near = near.or(Some(c));
             }
         }
     }
-    // each round's region, cut at both ends
-    let mut regions = Vec::with_capacity(rounds.len());
-    // the end faces each region runs on through, by round
-    let mut cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
-    // the faces each region runs off across a cliff, by round (row BL16-rest)
-    let mut cliffs_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
+    // each round's end cuts
+    let mut ends_of: Vec<[Option<Cut>; 2]> = Vec::with_capacity(rounds.len());
     for r in &rounds {
         let mut cuts = [None; 2];
         // a whole circle's region is its section turned a whole turn: no ends to cut
@@ -396,6 +395,20 @@ pub(crate) fn crease(
                 *slot = Some(cut);
             }
         }
+        ends_of.push(cuts);
+    }
+    if let Some(chain) = near
+        && !all_apart(&rounds, &ends_of, cx.doc.resolution().zone().mm(), budget)?
+    {
+        return Err(refuse(RollWhy::Interacts { chain }));
+    }
+    // each round's region, cut at both ends
+    let mut regions = Vec::with_capacity(rounds.len());
+    // the end faces each region runs on through, by round
+    let mut cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
+    // the faces each region runs off across a cliff, by round (row BL16-rest)
+    let mut cliffs_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
+    for (r, cuts) in rounds.iter().zip(ends_of) {
         budget.charge(1)?;
         let made = if let Some(t) = r.turned {
             turned_region(r, &t, cuts, budget, cx)
@@ -1628,6 +1641,92 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
     })
 }
 
+/// Whether every two rounds' regions are proved apart ([`apart`]), their end cuts `ends`:
+/// the Booleans then take each away on its own, in any order.
+fn all_apart(
+    rounds: &[Round],
+    ends: &[[Option<Cut>; 2]],
+    gap: f64,
+    budget: &mut Budget,
+) -> Result<bool, InsertError> {
+    let mut seen: Vec<(&Round, [Cut; 2])> = Vec::with_capacity(rounds.len());
+    for (r, cuts) in rounds.iter().zip(ends) {
+        let [Some(c0), Some(c1)] = *cuts else {
+            return Ok(false);
+        };
+        for (o, theirs) in &seen {
+            budget.charge(1)?;
+            if !apart((r, &[c0, c1]), (o, theirs), gap) {
+                return Ok(false);
+            }
+        }
+        seen.push((r, [c0, c1]));
+    }
+    Ok(true)
+}
+
+/// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
+/// - the two are cut by one plane, each kept on its own side (the mitre where they meet), so
+///   they share a face there and nothing else; or
+/// - a plane lies between them, with more than `gap` left. A region lies in the prism on its
+///   section's triangle (the edge and its two feet, the round bulging towards the edge) cut
+///   at both ends, run-ons past the body among them, so in the hull of that prism's six
+///   corners ([`region`] refuses cuts that cross inside it). The normals of both prisms'
+///   sides and ends are tried, the corners' heights bounded by intervals.
+///
+/// A turned round is not read: its region may pass a plane through its axis again.
+fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -> bool {
+    if r.turned.is_some() || o.turned.is_some() {
+        return false;
+    }
+    if rc
+        .iter()
+        .any(|a| oc.iter().any(|b| a.at == b.at && a.normal == -b.normal))
+    {
+        return true;
+    }
+    let sides = |x: &Round, c: &[Cut; 2]| {
+        let [a, b] = x.feet;
+        [
+            c[0].normal,
+            c[1].normal,
+            x.dir.cross(a),
+            x.dir.cross(b),
+            x.dir.cross(b - a),
+        ]
+    };
+    sides(r, rc).into_iter().chain(sides(o, oc)).any(|n| {
+        let Some(n) = unit(n) else {
+            return false;
+        };
+        let (Some((r0, r1)), Some((o0, o1))) = (heights(r, rc, n), heights(o, oc, n)) else {
+            return false;
+        };
+        r0 - o1 > gap || o0 - r1 > gap
+    })
+}
+
+/// Bounds on the heights along `n` of the prism on `r`'s section triangle between `cuts`.
+fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let (start, dir, up) = (iv(r.start.to_vec()), iv(r.dir), iv(n));
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for foot in [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]] {
+        let q = start + iv(foot);
+        for c in cuts {
+            // on along the edge from the ridge's point to the cut
+            let m = iv(c.normal);
+            let t = (iv(c.at.to_vec()) - q).dot(m) / dir.dot(m);
+            let h = q.dot(up) + t * dir.dot(up);
+            if !h.is_finite() {
+                return None;
+            }
+            (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
+        }
+    }
+    Some((lo, hi))
+}
+
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
 fn region(
     r: &Round,
@@ -1969,4 +2068,68 @@ pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> Changes {
     c.edges.coincident.clear();
     c.vertices.coincident.clear();
     c
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // test
+
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+
+    use super::*;
+
+    /// A chamfer of leg 1 under the edge from `x0` to `x0 + 10` along x at `y`, its feet
+    /// towards `side` in y and down, cut square at both ends.
+    fn chamfer(body: &Brep, x0: f64, y: f64, side: f64) -> (Round, [Cut; 2]) {
+        let at = |x: f64| Point3::new(x, y, 0.0);
+        let (edge, face) = (body.edges().next().unwrap(), body.faces().next().unwrap());
+        let cut = |x: f64, n: f64| Cut {
+            at: at(x),
+            normal: Vec3::new(n, 0.0, 0.0),
+            past: None,
+            cliff: None,
+        };
+        let r = Round {
+            chain: 0,
+            edge: edge.id(),
+            ask: 0,
+            start: at(x0),
+            dir: Vec3::new(1.0, 0.0, 0.0),
+            feet: [Vec3::new(0.0, side, 0.0), Vec3::new(0.0, 0.0, -1.0)],
+            circle: None,
+            ends: [edge.start().id(), edge.end().id()],
+            faces: [face.id(); 2],
+            blend: None,
+            turned: None,
+        };
+        (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
+    }
+
+    #[test]
+    fn regions_that_touch_are_not_apart() {
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_make::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &mut cx)
+            .unwrap()
+            .body;
+        let gap = doc.resolution().zone().mm();
+        let one = chamfer(&body, 0.0, 0.0, 1.0);
+        let is = |x0: f64, y: f64| {
+            let two = chamfer(&body, x0, y, -1.0);
+            let got = apart((&one.0, &one.1), (&two.0, &two.1), gap);
+            assert_eq!(got, apart((&two.0, &two.1), (&one.0, &one.1), gap));
+            got
+        };
+        // across from each other, their feet 0.5 over, on one line, and past it
+        assert!(!is(0.0, 1.5));
+        assert!(!is(0.0, 2.0));
+        assert!(!is(0.0, 2.0 + 0.5 * gap));
+        assert!(is(0.0, 2.0 + 2.0 * gap));
+        // end to end
+        assert!(!is(10.0, 1.5));
+        assert!(is(10.0 + 2.0 * gap, 1.5));
+    }
 }
