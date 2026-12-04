@@ -103,6 +103,7 @@ mod open_corners;
 mod overflow;
 mod own_splits;
 mod plan;
+mod planar_bands;
 mod planar_fill;
 mod query;
 mod rib_march;
@@ -129,6 +130,7 @@ pub use corner::{
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
