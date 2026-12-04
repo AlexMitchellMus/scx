@@ -353,16 +353,16 @@ fn a_second_split_stays_or_refuses() {
     assert_eq!(refused.kind(), ErrorKind::Unsupported);
 }
 
-/// Row `PF975`, open: the plate 8 high and the cylinder 11, whose wall is one closed face with
-/// its own seam where the split was. The pin builds it at 1817.4003720048652 and its check
-/// passes; here the size is refused, and `fits` is the radius whose contact is on the seam.
-/// With the seam on the far side the round is built.
+/// Row `PF975`: the plate 8 high and the cylinder 11, whose wall is one closed face with its
+/// own seam where the split was. The pin builds it at 1817.4003720048652 and its check passes.
+/// A single open round turns the seam into the gap its edge leaves first (row `PF897`, pin
+/// #24782), so it is built with the seam there as with the seam on the far side.
 #[test]
-fn a_contact_past_the_cylinders_own_seam_is_refused() {
+fn a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned() {
     let want = 8.0 * (area() + added(2.5, true)) + 3.0 * core::f64::consts::PI * R * R;
     assert!((want - 1_817.400_372_004_865_2).abs() <= 1e-12 * want);
     let doc = Document::default();
-    for (seam, built) in [(-FRAC_PI_2, true), (SPLIT, false)] {
+    for seam in [-FRAC_PI_2, SPLIT] {
         let q = on(seam);
         let frame = Frame::new(
             Point3::new(0.0, 0.0, 0.0),
@@ -374,15 +374,8 @@ fn a_contact_past_the_cylinders_own_seam_is_refused() {
         let whole = with_cx(|cx| boolean(&plate(8.0), &round, BooleanOp::Union, cx));
         let base = whole.unwrap().body;
         let made = blended(&base, line_at(&base, on(corner())), radius(2.5));
-        if built {
-            let out = made.unwrap().done.body;
-            sound(&out);
-            assert!((vol(&out) - want).abs() <= 1e-11 * want);
-            continue;
-        }
-        let Err(InsertError::TooLarge { fits, .. }) = made else {
-            panic!("{made:?}");
-        };
-        assert!((contact(fits) - SPLIT).abs() <= 1e-3, "{fits}");
+        let out = made.unwrap_or_else(|e| panic!("{seam}: {e:?}")).done.body;
+        sound(&out);
+        assert!((vol(&out) - want).abs() <= 1e-11 * want, "{seam}");
     }
 }

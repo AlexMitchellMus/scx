@@ -16981,6 +16981,8 @@ On this case the End takes part of the rim the seam slid along, so the seam stay
 | fillets `every-block-cylinder-crease-concave-arc-r2#3` | yes | the same body |
 | blend_replay `tangent_rollover.rs::a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds` | yes | the same body |
 
+**Row PF975 built too.** `past_split.rs`: the plate 8 high and the cylinder 11, with the wall's seam where the split was, was refused as too large. It is now built, sound, at the pin's 1817.4003720048652 to 1e-11. Its test `a_contact_past_the_cylinders_own_seam_is_refused` is renamed `a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned` and asserts the build at both seams.
+
 `16654...#4` does not take the turn. The pin was not run again on these: none changed volume or row.
 
 **Tests.** New `scx-blend/tests/open_round_seam.rs`:
