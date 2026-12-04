@@ -23058,6 +23058,37 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 
 **Sampled.** None new. **Solidcore bugs.** None.
 
+## bodyq port slice 5 as built (2026-12-05): drafted walls (#23826)
+
+**Mapping.**
+- `surface::face_pair::drafted_planes` -> `scx_bodyq::face_pair::drafted_planes`. It returns `Facing<DraftedPlanes>`: the bisector as an `OutwardPlane`, the draft in radians, and the unit axes `x` (along the line the planes meet in) and `y`. The pin's half-degree parallel test becomes coincidence over the reach, as `facing_planes` reads it: such planes are `Apart::Parallel` (new variant), and normals that do not point apart are `Apart::SameWay`. The bisector point is read from the first plane's point, as the pin reads it.
+- `surface::face_pair::{drafted_thickness, drafted_thickness_gradient, drafted_contact_offset}` -> `DraftedPlanes::{thickness, gradient, contact_offset}`. They are methods on the pair, so the planes are not re-checked on every call. `thickness` takes one point, with no `MAX_POINTS` cap. `contact_offset` refuses a negative thickness.
+- `surface::face_pair::inset` -> `OutwardPlane::inset`.
+- `surface::face_pair::{check_planes, unit_normal}` -> replaced by `reach::{finite_point, unit3}`.
+- `surface::mid_sheet::Wall::Drafted` -> `scx_bodyq::Wall::Drafted`. `wall_holds` reads it as the pin does: a point is inside when it is no farther than the slack in front of either face.
+- `surface::mid_sheet::eroding_copies` -> `scx_planar::erode::eroding_copies`, which ops port slice 8 built while this slice was open. This branch had its own `eroded` in scx-bodyq and dropped it, keeping one implementation.
+- `flush`'s private `shifted` -> `scx_planar::Segment::translated` (also from main). One implementation now. The old one left ellipse arcs and cubics unmoved. flush draws only lines, arcs and circles, so no answer changes.
+- The ops rows `solidcore_ops::face_pair::drafted_*` and `inset` (area ops, PF855, "waits on the kernel") can now forward to these.
+
+**Tests.**
+- scx-bodyq `tests/wall.rs`, ported from the pin's face_pair and mid_sheet tests:
+  - `a_wedges_bisector_halves_the_draft_and_reads_the_thickness_between_the_planes`: checked against the bisector's normal line cut by both planes;
+  - `past_the_line_the_planes_meet_in_the_thickness_is_negative`;
+  - `parallel_or_same_way_planes_are_not_drafted`: coincidence over the reach in place of the half degree;
+  - `a_plane_moves_behind_itself_by_the_inset`;
+  - `planes_far_from_the_origin_give_the_same_wall`;
+  - `a_normal_of_any_finite_length_gives_one_wall`;
+  - `a_drafted_walls_thickness_grows_along_its_gradient`;
+  - `the_contact_offset_is_the_thickest_times_half_the_draft`;
+  - `drafted_hostile_input_is_refused`;
+  - `a_drafted_wall_holds_the_wedge_behind_both_faces`.
+- None removed.
+
+**Cost.** instructions:u on one pinned core, slice 4's tip -> this slice:
+- scx-bodyq `flush_contact::` (the one existing path touched): 672.287M -> 672.287M.
+- The new functions add no work to existing callers.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## nurbs port slice 11 as built
 
 Branch `area-nurbs-11`, on slice 10. Scope: what shape a space curve is (row PT902 in part): the pin's `crv_basic` predicates `is_degen_tol`, `is_line` and `is_planar`, and `crv_nurb`'s `get_type` and `linear_segs`.
