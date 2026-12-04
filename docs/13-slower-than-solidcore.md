@@ -605,6 +605,27 @@ its ends, where the bar's is refused as its end is cut (`RunOut`). No profile wa
 **Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
 this table, and is built since PF947.
 
+### Proofs of field runs that refuse partway (PF968, 2026-12-04)
+
+Case-cost of the whole case, main 2c2e66a6 against branch `pf968` 5208a23a, and `coord/pin-cost.sh` (scx at main) for solidcore's op.
+
+| Case | Branch / main | solidcore op | scx run at main (op + contract check + volume) | Ratio at main (upper bound) |
+|---|---|---|---|---|
+| fillets `1207-fillet-straight-edge-ending-on-boss#3` | 1.55 | 0.416G | 0.520G | 1.25 |
+| fillets `18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3` | 1.57 | 1.186G | 17.086G | 14.41 |
+| booleans `2552-thread-groove-cut-by-a-square-coil-in-a-bore#6` | 2.20 | not measured | | |
+| booleans `396-loft-join-standing-on-a-box-face#6` | 1.76 | not measured | | |
+| booleans `3936-loft-join-circle-to-rectangle-on-a-cylinder#6` | 1.68 | not measured | | |
+| fillets `every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3` | 1.61 | not measured | | |
+
+Over the corpora the branch costs 0.755 of main. The scx column is the whole run (the op, the contract check and the volume), so the ratios are upper bounds, not op against op. For 18823 the op alone is the 4.72G in the PF830 table above; the 14.4 here is not a growth of the op on main.
+
+**Where the time goes.** A field run's proof (`march::through`) is tried before the cubic is written. Where it refuses partway (`Uncertified`, about a third of the way along each run in 2552), the work is spent and the cubic is written as before. No profile by stage was taken.
+
+**Ideas left** (estimates): make those runs prove (row PF968b), or stop at the first refused span sooner.
+
+**Follow-up:** PF968b. The measurements are in research 88, "PF968 as built".
+
 ### A join read before a refusal (PF973, 2026-12-04)
 
 Instructions of the whole case, main 0083992c2 against branch `pf973`.

@@ -100,23 +100,18 @@ const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
-///
-/// `cov-fillet-g2-oblique-three-edge-corner#3` (row `BL7n-a`): a Sampled build with no
-/// truth, judged against a pin volume the case itself records as wrong. Its engine error
-/// says the pin gives every edge the first edge's equal-area weight, and its edges meet at
-/// 105 and 93.8 deg, while scx proves the weight per section. scx encloses 4725.954, the pin
-/// 4731.954. It stays here until the case has a truth or a ruling on the pin's volume.
-const KNOWN: [(&str, &str); 1] = [(
-    "cov-fillet-g2-oblique-three-edge-corner#3",
-    "pin volume off by its own record (first edge's weight for every edge); no truth yet",
-)];
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 5] = [
+const DIFFERS: [(&str, &str); 6] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
+    (
+        "cov-fillet-g2-oblique-three-edge-corner#3",
+        "bug:oblique-g2-corner-weight",
+    ),
     (
         "every-pocket-floor-and-rim-edges-r2#3",
         "bug:mitred-round-turn",

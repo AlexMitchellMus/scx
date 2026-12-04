@@ -225,12 +225,20 @@ pub(crate) fn edge_distance(body: &Brep, e: EdgeId, p: Point3) -> f64 {
     d((lo + hi) / 2.0)
 }
 
-/// The edge through `p`, as the pin's `edge_at`.
+/// The edge through `p`, as the pin's `edge_at`: the nearest edge that passes within its own
+/// stated accuracy of `p` (its recorded one, or the body's resolution where none is recorded).
+/// A proved curve may stand off the exact point it stands for by that much.
 fn edge_at(body: &Brep, p: [f64; 3]) -> Result<EdgeId, Out> {
     let q = Point3::new(p[0], p[1], p[2]);
+    let zone = body.resolution().zone().mm();
     body.edges()
-        .map(|e| e.id())
-        .find(|e| edge_distance(body, *e, q) < 1e-9)
+        .filter_map(|e| {
+            let d = edge_distance(body, e.id(), q);
+            let acc = e.accuracy().map_or(zone, |r| r.acc.length().mm());
+            (d <= acc).then_some((d, e.id()))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, e)| e)
         .ok_or_else(|| Out::Unsupported(format!("no edge at {p:?}")))
 }
 
