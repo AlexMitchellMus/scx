@@ -1693,3 +1693,82 @@ fn a_shallow_loop_cut_by_the_seams_is_one_touch() {
         }
     }
 }
+
+// --- cuts at the field side's rim --------------------------------------------------------
+
+/// A round of radius 30 on a 100 block's edge, from its crest (`y` 30, `z` 100) down to the
+/// side `y` 0, over `x` in `along`, and the radius 25 hole down through it with its axis at
+/// `x` 50, `y`.
+fn round_and_hole(y: f64, along: [f64; 2]) -> [(Surface, Extent2d); 2] {
+    let round = Cylinder::new(
+        frame([0.0, 30.0, 70.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        mm(30.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let hole = Cylinder::new(
+        frame([50.0, y, -5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        mm(25.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let [x0, x1] = along;
+    [
+        (
+            Surface::Cylinder(round),
+            rect(30.0 * FRAC_PI_2, x0, 60.0 * FRAC_PI_2, x1),
+        ),
+        (Surface::Cylinder(hole), rect(0.0, 0.0, TAU * 25.0, 110.0)),
+    ]
+}
+
+/// The one branch of [`round_and_hole`] runs between the crest's points `half` either side of
+/// `x` 50. Its ends lie on both surfaces and on the crest, and at every knot its tangent is
+/// the surfaces' own: no span is bent by an end off the curve.
+fn cut_on_the_crest(y: f64, half: f64, along: [f64; 2]) {
+    let pair = round_and_hole(y, along);
+    let t = trace(&pair, &mut Budget::unlimited()).unwrap();
+    assert_eq!(t.branches.len(), 1, "y {y}");
+    let b = &t.branches[0];
+    let d = b.curve.domain();
+    let mut ends = [d.min(), d.max()].map(|s| p3(b.curve.point(s, Approach::Above).unwrap()));
+    ends.sort_by(|p, q| p.x.total_cmp(&q.x));
+    for (p, x) in ends.into_iter().zip([50.0 - half, 50.0 + half]) {
+        assert!(dist(p, p3([x, 30.0, 100.0])) < 1e-10, "y {y}: {p:?}");
+        assert!((p.z - 100.0).abs() < 1e-13, "y {y}: {p:?}");
+        let off = fmath::hypot(p.x - 50.0, p.y - y) - 25.0;
+        assert!(off.abs() < 1e-13, "y {y}: {off:e}");
+    }
+    for &s in b.curve.knots().iter() {
+        let [p, c] = b.curve.derivs::<2>(s, Approach::Above).unwrap();
+        let (p, [cx, cy, cz]) = (p3(p), c);
+        let on_round = Vec3::new(0.0, p.y - 30.0, p.z - 70.0);
+        let on_hole = Vec3::new(p.x - 50.0, p.y - y, 0.0);
+        let way = on_round.cross(on_hole);
+        let c = Vec3::new(cx, cy, cz);
+        let turn = c.cross(way).length() / (c.length() * way.length());
+        assert!(turn < 1e-6, "y {y} at {s}: {turn:e}");
+    }
+}
+
+/// A branch cut at the field side's rim ends on the intersection, not on the chord that
+/// crosses the rim (#24797). At `y` 45 the cut falls just past a vertex, and an end off the
+/// round turns the tangent there.
+#[test]
+fn a_cut_at_the_rim_ends_on_both_surfaces() {
+    cut_on_the_crest(45.0, 20.0, [0.0, 100.0]);
+    cut_on_the_crest(40.0, 525_f64.sqrt(), [0.0, 100.0]);
+}
+
+/// The branch meets the rim at 1.6 degrees.
+#[test]
+fn a_cut_at_a_shallow_angle_to_the_rim_ends_on_both_surfaces() {
+    cut_on_the_crest(54.99, 0.4999_f64.sqrt(), [0.0, 100.0]);
+}
+
+/// The branch leaves the field side's extent at its corners.
+#[test]
+fn a_cut_at_the_rims_corners_ends_on_both_surfaces() {
+    cut_on_the_crest(45.0, 20.0, [30.0, 70.0]);
+    cut_on_the_crest(45.0, 20.0, [30.0, 100.0]);
+}
