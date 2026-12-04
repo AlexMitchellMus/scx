@@ -21,12 +21,23 @@
 //! NURBS lines between NURBS planes ([`corner_flats`]) is not curved: the blend puts those
 //! faces on their planes first ([`flatten`], the same [`scx_local::replace_faces`] and the
 //! same vertex-move bound) and blends the body so made, whose corner the closed forms take.
+//!
+//! **The walls at an edge's ends (row `PF835`).** With the faces of the blended edges go the
+//! NURBS planes at those edges' ends ([`Flats::at_ends`]), each proved as above, and no face
+//! farther off. Beside a wall left a net, a line edge still on both stays as it is
+//! ([`kept_lines`]); any other edge of a replaced face is met again, between two planes as
+//! their line. A round that runs
+//! out at a NURBS end face ([`crate::GeomError::RunOut`]), or whose cut by its net is not
+//! traced ([`crate::GeomError::RibTrace`]), is blended again on the body so flattened
+//! ([`run_out_flats`]): the pin continues the end face past its edge there, which a plane
+//! does with no net. Every vertex and edge of a flattened face stays within the body's
+//! resolution of where it was ([`flatten`]), and the result's [`Changes`] name each.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Line};
 use scx_num::budget::Budget;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -66,6 +77,9 @@ pub(crate) fn line_of(curve: &Curve, interval: Extent1d, tol: f64) -> Option<(Po
         _ => None,
     }
 }
+
+/// Faces to put on planes, each with its plane.
+type OnPlanes = Vec<(FaceId, Surface)>;
 
 /// The planes the crease trim stands on, by face: a plane face's own, and a NURBS face's
 /// where one is proved ([`Flats::plane`]). Each NURBS face is read once.
@@ -135,6 +149,34 @@ impl Flats {
         Ok(p)
     }
 
+    /// Adds to `with` the NURBS planes at the ends of `edges`, each with its plane. A face
+    /// not proved a plane is left as it is.
+    fn at_ends(
+        &mut self,
+        body: &Brep,
+        edges: &BTreeSet<EdgeId>,
+        with: &mut BTreeMap<FaceId, Plane>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), InsertError> {
+        let beside: BTreeSet<FaceId> = edges
+            .iter()
+            .filter_map(|e| body.edge(*e))
+            .flat_map(|e| [e.start(), e.end()])
+            .flat_map(|v| v.edges().collect::<Vec<_>>())
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        for face in beside {
+            budget.charge(1)?;
+            if let Some(p) = self.plane(body, face, 0, budget, cx)?
+                && self.tried(face)
+            {
+                with.insert(face, p);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `face` has been read, as a NURBS face.
     pub(crate) fn tried(&self, face: FaceId) -> bool {
         self.read.contains_key(&face)
@@ -182,7 +224,8 @@ pub(crate) fn flattens(route: &CornerRoute) -> bool {
 /// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
-/// reason). Sorted by face, each once.
+/// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]).
+/// Sorted by face, each once.
 ///
 /// # Errors
 ///
@@ -197,6 +240,7 @@ pub(crate) fn corner_flats<R>(
     let tol = cx.doc.resolution().approx().mm();
     let mut flats = Flats::default();
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
+    let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
         if !flattens(route) {
             continue;
@@ -230,17 +274,69 @@ pub(crate) fn corner_flats<R>(
         }
         if all {
             with.extend(found);
+            edges.extend(corner.blended());
         }
     }
-    Ok(with
+    if !with.is_empty() {
+        flats.at_ends(body, &edges, &mut with, budget, cx)?;
+    }
+    Ok(surfaces(with))
+}
+
+/// The NURBS faces, each with its plane, to put on their planes where the round of `edge`
+/// has no end on `face` ([`crate::GeomError::RunOut`], [`crate::GeomError::RibTrace`], row
+/// `PF835`): the edge's own and those at its ends ([`Flats::at_ends`]), the end face among
+/// them; and the edge's end on `face`.
+/// `None` where `face` is no NURBS plane, or the edge is not a line between planes: the
+/// refusal stands.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+pub(crate) fn run_out_flats(
+    body: &Brep,
+    edge: EdgeId,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(VertexId, OnPlanes)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let net = body
+        .face(face)
+        .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+    let Some(e) = body.edge(edge).filter(|_| net) else {
+        return Ok(None);
+    };
+    let straight = matches!(e.shape(), EdgeShape::Curve { curve, interval }
+        if line_of(curve, *interval, tol).is_some());
+    let end = [e.start(), e.end()]
         .into_iter()
+        .find(|v| v.edges().any(|x| x.fins().any(|f| f.face == face)));
+    let Some(end) = end.filter(|_| straight) else {
+        return Ok(None);
+    };
+    let mut flats = Flats::default();
+    for f in std::iter::once(face).chain(e.fins().map(|f| f.face)) {
+        budget.charge(1)?;
+        if flats.plane(body, f, 0, budget, cx)?.is_none() {
+            return Ok(None);
+        }
+    }
+    let mut with = BTreeMap::new();
+    flats.at_ends(body, &[edge].into(), &mut with, budget, cx)?;
+    Ok(Some((end.id(), surfaces(with))))
+}
+
+fn surfaces(with: BTreeMap<FaceId, Plane>) -> OnPlanes {
+    with.into_iter()
         .map(|(f, p)| (f, Surface::Plane(p)))
-        .collect())
+        .collect()
 }
 
 /// `body` with each face of `with` (from [`corner_flats`]) put on its plane, and the edit's
 /// changes; `None` where a vertex of such a face would move past `tol` (two near-parallel
-/// planes), so the corner keeps its refusal.
+/// planes), or an edge of it past twice that (the resolution: [`edge_stays`]), so the corner
+/// keeps its refusal.
 ///
 /// # Errors
 ///
@@ -251,17 +347,202 @@ pub(crate) fn flatten(
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, scx_local::LocalError> {
-    let done = scx_local::replace_faces(body, with, cx)?;
-    if with
-        .iter()
-        .any(|(face, _)| crate::crease::moved(body, &done.body, *face, tol))
-    {
+    let given = kept_lines(body, with, tol);
+    let done = scx_local::replace_faces_given(body, with, given, cx)?;
+    if with.iter().any(|(face, _)| {
+        crate::crease::moved(body, &done.body, *face, tol)
+            || body.face(*face).is_none_or(|f| {
+                f.uses()
+                    .any(|u| !edge_stays(body, &done.body, u.record().edge, tol))
+            })
+    }) {
         return Ok(None);
     }
     Ok(Some((done.body, done.changes)))
 }
 
+/// The lines of the edges between a face of `with` and a face left a net, where the line is
+/// still on both: taken as they are instead of traced again ([`flatten`]). A trace of such a
+/// line has thousands of control points, and every later step reads them all.
+///
+/// Every distance is proved over the whole edge, none is read at samples. The curve is in the
+/// hull of its control points, which are all within `tol / 2` of the line through its ends
+/// ([`line_of`]); a line's own curve is kept. Both the line's ends are within `tol / 2` of the
+/// plane, so all of it between them is. The edge records no accuracy, so its old curve was
+/// within the body's resolution of the net, and the pcurve writer bounds the line's own
+/// distance to the net when it fits it there, as for any edge.
+fn kept_lines(body: &Brep, with: &[(FaceId, Surface)], tol: f64) -> BTreeMap<EdgeId, Curve> {
+    let on: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
+    let mut given = BTreeMap::new();
+    for (&face, s) in &on {
+        let (Some(f), Surface::Plane(p)) = (body.face(face), s) else {
+            continue;
+        };
+        for u in f.uses() {
+            let id = u.record().edge;
+            let Some(e) = body.edge(id).filter(|e| e.accuracy().is_none()) else {
+                continue;
+            };
+            let beside_net = e.fins().any(|x| {
+                !on.contains_key(&x.face)
+                    && body
+                        .face(x.face)
+                        .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_)))
+            });
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            if !beside_net {
+                continue;
+            }
+            let Some((a, dir)) = line_of(curve, *interval, 0.5 * tol) else {
+                continue;
+            };
+            let z: Vec3 = p.frame().z().into();
+            let near = |q: Point3| (q - p.frame().origin()).dot(z).abs() <= 0.5 * tol;
+            if !near(a) || !near(curve.point(interval.max())) {
+                continue;
+            }
+            let line = match curve {
+                Curve::Line(l) => Some(*l),
+                _ => Line::new(a, dir).ok(),
+            };
+            if let Some(l) = line {
+                given.insert(id, Curve::Line(l));
+            }
+        }
+    }
+    given
+}
+
+/// Whether `edge`, its ends within `tol` of where they were, is within `2 tol` of its old
+/// curve all along: the same curve, or both proved within `tol / 2` of the lines through
+/// their ends ([`line_of`]), which are within `tol` of each other as their ends are.
+fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
+    let shape = |b: &Brep| b.edge(edge).map(|e| e.shape().clone());
+    let line = |s: &EdgeShape| {
+        matches!(s, EdgeShape::Curve { curve, interval }
+            if line_of(curve, *interval, 0.5 * tol).is_some())
+    };
+    match (shape(before), shape(after)) {
+        (Some(a), Some(b)) => a == b || (line(&a) && line(&b)),
+        _ => false,
+    }
+}
+
 fn unit(v: Vec3) -> Option<Vec3> {
     let l = v.length();
     (l > 0.0 && l.is_finite()).then(|| v / l)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    const TOL: f64 = 5e-6;
+
+    /// A block of 10, its front (y = 0) a bilinear net, and the edge of its top and front,
+    /// a quadratic whose middle control point is `lift` off the chord and which records
+    /// `accuracy`: what [`kept_lines`] keeps of it, its top put on the plane through
+    /// z = 10 + `drop[0]` at x = 0 and z = 10 + `drop[1]` at x = 10.
+    fn kept(lift: Option<f64>, accuracy: Option<f64>, drop: [f64; 2]) -> Option<Curve> {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap();
+        let (top, front) = (made.faces.top, made.faces.sides[0]);
+        let edge = made
+            .body
+            .edges()
+            .find(|e| e.fins().all(|f| f.face == top || f.face == front))
+            .unwrap()
+            .id();
+        let mut d = made.body.into_draft();
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.0, 10.0],
+        ];
+        let net = NurbsSurface::new(knots(), knots(), Net::new(2, 2, net).unwrap(), None).unwrap();
+        d.face_mut(front).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let g = d.edge_mut(edge).unwrap();
+        if let Some(lift) = lift {
+            let EdgeShape::Curve { curve, interval } = &g.shape else {
+                panic!("the block's edge has a curve");
+            };
+            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            let pts = vec![[a.x, a.y, a.z], [5.0, 0.0, 10.0 + lift], [b.x, b.y, b.z]];
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            g.shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap())),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+        }
+        g.accuracy = accuracy.map(|a| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(a)).unwrap(),
+                basis: Basis::Measured,
+            })
+        });
+        for f in [top, front] {
+            d.write_pcurves_fitting(f, &doc, &mut Budget::unlimited(), &stop)
+                .unwrap();
+        }
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let x = Vec3::new(10.0, 0.0, drop[1] - drop[0]);
+        let z = x.cross(Vec3::new(0.0, 1.0, 0.0));
+        let frame = Frame::new(Point3::new(0.0, 0.0, 10.0 + drop[0]), z, x).unwrap();
+        let mut given = kept_lines(&body, &[(top, Surface::Plane(Plane::new(frame)))], TOL);
+        let got = given.remove(&edge);
+        assert!(given.is_empty(), "only the edge beside the net is given");
+        got
+    }
+
+    const IN: f64 = 0.5 * TOL * 0.999;
+    const OUT: f64 = 0.5 * TOL * 1.001;
+
+    #[test]
+    fn a_line_beside_a_net_is_kept_to_half_the_tolerance_of_its_old_curve() {
+        for lift in [None, Some(0.0), Some(IN), Some(-IN)] {
+            assert!(matches!(kept(lift, None, [0.0; 2]), Some(Curve::Line(_))));
+        }
+        for lift in [OUT, -OUT] {
+            assert!(kept(Some(lift), None, [0.0; 2]).is_none());
+        }
+    }
+
+    /// Either end alone decides: the plane tilts about the other.
+    #[test]
+    fn a_line_beside_a_net_is_kept_to_half_the_tolerance_of_the_new_plane() {
+        for lift in [None, Some(0.0)] {
+            for s in [1.0, -1.0] {
+                for drop in [[IN, IN], [IN, 0.0], [0.0, IN], [IN, -IN]] {
+                    assert!(kept(lift, None, drop.map(|d| s * d)).is_some(), "{drop:?}");
+                }
+                for drop in [[OUT, OUT], [OUT, 0.0], [0.0, OUT], [IN, -OUT]] {
+                    assert!(kept(lift, None, drop.map(|d| s * d)).is_none(), "{drop:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_edge_that_records_an_accuracy_is_met_again() {
+        for lift in [None, Some(0.0)] {
+            assert!(kept(lift, None, [0.0; 2]).is_some());
+            assert!(kept(lift, Some(1e-5), [0.0; 2]).is_none());
+        }
+    }
 }

@@ -179,6 +179,31 @@ certified. None has been tried.
 
 **Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
 
+### A round on the larger end of a circle loft (PF717, 2026-12-04)
+
+Instructions of the operation alone, user mode, release, one pinned core, main 365ed9321 against branch `pf717`.
+solidcore is 08ddd4cd09. To measure again: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=15858`, counting round the call of `scx_blend::blend_with`; for solidcore, the same round the
+call in the recorder's `pin_run` (`record --all fillets`).
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `15858-round-circle-loft-larger-end-rim#3` | 659M | 980M | 997M | 1.49 / 1.51 |
+
+It was just under the limit, and is now just over it.
+
+**Where the time goes.** The rim laps the cut of the loft's closed net, so the round is solidcore's sampled trace
+(`Owed::TraceAtSeam`). The time was not split by stage. The change is that the net now has its period, and the
+round runs on the net itself, where it ran on an unrolled copy.
+
+**What was tried.** The certified trace and net, which the period makes possible. They hold, but cost 41.2G, 63
+times solidcore.
+
+**Ideas left.** None for the sampled trace: a profile of it comes first.
+
+**Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
+"PF717 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -267,6 +292,45 @@ seam (`AtSeam`).
 
 **Follow-up:** PF809, which would build the first two. The measurements are in research 88, "PF677 as built".
 
+### Shells that try a bridge (PF87, 2026-12-04)
+
+Instructions of the whole case, part 1 of PF87 against part 2. Two readings of one case differ by up to 1.5M
+at start-up, so the change is given as the shell's own.
+
+| Case | Before | Now | The shell's own rise |
+|---|---|---|---|
+| a box with a rounded top edge r 3, open at its top, 5.5 mm thick | 3.6M | 4.9M | 1.3M |
+| the same with a hole down through the round, 5.5 mm thick | 9.7M | 10.5M | about 1M |
+| the same with the hole, 3.5 mm thick | 9.7M | 10.6M | about 1M |
+
+**Where the time goes.** The open face is bridged by shelling the body with that face closed, then cutting the
+opening through (research 88, "PF87 as built, part 2"). Here the closed shell is refused as well. It runs only
+after the shell as asked was refused, and only beside a round whose crest is on the open face.
+
+**Ideas left.** An exact early test that the closed shell can't build. None is known that is cheaper than trying.
+
+### The end section asked of its end face (PF819, 2026-12-04)
+
+Instructions of the one blend call on one core, main 365ed9321 against branch `pf819c`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `blend_hollow.rs::a_round_past_an_inside_round_is_refused_as_breaking_through#r30` | 9.741M | 10.063M | +3.3% |
+| `blend.rs::a_round_larger_than_its_faces_is_refused_with_the_size_that_fits` | 31.417M | 31.664M | +0.8% |
+
+Five refusals of about 20k instructions also take 150 to 350 more.
+
+**Where the time goes.** Before an end face is trimmed on the blend's end section, the section is asked to lie on
+the face. Without that, a chamfer beside a shelled box's lip was built wrong. The second case asks it in each of
+the 19 sizes tried for the one that fits.
+
+**Bounded.** Once for each end of a blend, by the edges of the one end face. Only edges whose box is near the
+section cost more than a box test.
+
+**Ideas left.** Ask only at the size that is kept: a wrong trial size could then be reported as one that fits.
+
+**Follow-up:** none. The measurements are in research 88, "PF819 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -285,3 +349,10 @@ so later work may have changed them. The benchmarks will show where they stand.
 
 For `every-block-cylinder-crease-top-edge-after-arc-round-r1#3`, about half the time left was in proving the blend's surface to
 its tolerance, where solidcore samples it. PF755 step 2 is a cheaper proof.
+
+Found on 2026-12-04 while measuring PF820. Instructions of the one blend call on one core. It was 163.8M (3.04) on
+main 365ed9321, before the cheaper bracket of a rail's exit (research 88, PF819). The rest has not been profiled.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `report-chamfer-slanted-side-into-upright-corner#5` | 53.86M | 112.5M | 2.09 | PF903 |

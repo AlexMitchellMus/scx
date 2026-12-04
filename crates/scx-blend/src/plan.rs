@@ -31,7 +31,8 @@
 //!   else [`EndKind::RunsOut`] where a rail runs out there, else [`EndKind::OnEndFace`].
 //! - `n = 2`: linked, a [`CornerKind::Join`]; of opposite convexity, [`CornerKind::Mixed`]; of
 //!   one convexity running on into each other but asked with different sizes or sections,
-//!   [`JoinKind::Unequal`]; else a [`CornerKind::Turn`].
+//!   [`JoinKind::Unequal`]; else a [`CornerKind::Turn`]. Edges running on into each other are
+//!   neither linked nor unequal, but turn, where the one other edge there is sharp.
 //! - `n >= 3`: a [`CornerKind::Meet`], with the convexity they share if they do.
 //!
 //! A join is [`JoinKind::Plain`] where every edge not asked there is smooth (its faces
@@ -246,6 +247,20 @@ pub enum Overflow {
         /// Why the leaves were not certified.
         cause: TraceError,
     },
+    /// The section the chain ends on at `vertex` does not lie on its end face: the face's
+    /// boundary meets it, or stands in the corner it cuts off (row `PF819`). Not in a
+    /// [`Plan`]: found once the ends are solved.
+    End {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The vertex.
+        vertex: VertexId,
+        /// The end face.
+        face: FaceId,
+        /// The edge of the end face the section meets; `None` where a whole loop of the face
+        /// stands in the corner cut off.
+        met: Option<EdgeId>,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -259,6 +274,9 @@ impl fmt::Display for Overflow {
             ),
             Self::Unsettled { cause, .. } => {
                 write!(f, "the leaves of a run are not certified: {cause}")
+            }
+            Self::End { .. } => {
+                f.write_str("the section a blend ends on does not lie on its end face")
             }
         }
     }
@@ -746,7 +764,8 @@ fn plan_body(
     }
 
     // Links: two asked edges, the only ones at the vertex, open, of one convexity and one
-    // ask's size and section, running on into each other.
+    // ask's size and section, running on into each other with no sharp side edge between
+    // them ([`turns_at_side_edge`]).
     let same_ask = |a: EdgeId, b: EdgeId| {
         let (Some(&i), Some(&j)) = (ask_of.get(&a), ask_of.get(&b)) else {
             return false;
@@ -768,7 +787,12 @@ fn plan_body(
             && same_ask(a, b)
             && runs_on(body, a, b, v).map_err(|cause| PlanError::Read { edge: a, cause })?
         {
-            links.insert(v, [a, b]);
+            let size = ask_of.get(&a).and_then(|&i| asks.get(i));
+            let size = size.map_or(0.0, |a| a.size.scale().mm());
+            let others = others_at(body, v, &[a, b])?;
+            if !turns_at_side_edge(body, &others, size, budget, stop)? {
+                links.insert(v, [a, b]);
+            }
         }
     }
     // Row PF102: an asked arc of a corner cylinder tighter than its round, linked to both
@@ -1115,14 +1139,7 @@ fn corner_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Corner, PlanError> {
-    let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
-    let mut others = Vec::new();
-    for e in vertex.edges() {
-        let id = e.id();
-        if !blended.contains(&id) && !others.contains(&id) {
-            others.push(id);
-        }
-    }
+    let others = others_at(body, v, &blended)?;
     let size = blended
         .first()
         .and_then(|e| ctx.ask_of.get(e))
@@ -1149,6 +1166,7 @@ fn corner_at(
                 CornerKind::Mixed
             } else if runs_on(body, *a, *b, v)
                 .map_err(|cause| PlanError::Read { edge: *a, cause })?
+                && !turns_at_side_edge(body, &others, size, budget, stop)?
             {
                 CornerKind::Join(JoinKind::Unequal)
             } else {
@@ -1169,6 +1187,41 @@ fn corner_at(
         blended,
         others,
     })
+}
+
+/// The edges at `v` besides the `blended` ones, each once.
+fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>, PlanError> {
+    let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
+    let mut others = Vec::new();
+    for e in vertex.edges() {
+        let id = e.id();
+        if !blended.contains(&id) && !others.contains(&id) {
+            others.push(id);
+        }
+    }
+    Ok(others)
+}
+
+/// Whether two rounds whose edges run on into each other turn there all the same (the pin's
+/// `blend_corner::classify`, `side_edges_tangent`): the one other edge at the vertex (in
+/// `others`) is sharp. It stands between the rounds' side faces, and their balls where the
+/// rails cross it stand a radius off each, so they are one only where those faces are tangent
+/// along it. The rounds are mitred on their crossing, even where the side faces are tangent at
+/// the vertex itself (a ruled loft's side edge at its circular rim).
+///
+/// With two or more other edges a face stands between the side faces, or none is shared: the
+/// shared section ends on a cliff ([`JoinKind::Cliff`]), which the pin builds by its overflow.
+fn turns_at_side_edge(
+    body: &Brep,
+    others: &[EdgeId],
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    match others {
+        &[o] => Ok(character(body, o, size, budget, stop)? != Character::Smooth),
+        _ => Ok(false),
+    }
 }
 
 /// Whether every run of the `blended` edges at `v` vanishes there, both rails
