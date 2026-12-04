@@ -22953,6 +22953,23 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 **Tests.** New in scx-blend `remove_nurbs`: an upright cylinder with its top rim rounded and its top face converted to its exact NURBS image; the round is identified as a closed ring and comes off to the sharp cylinder (volume to 1e-9, faces, `Class::Solid`). Removed: none. Not covered: the same with the wall as NURBS. The closed NURBS wall's own seam lies at the rail's ends and the tangency proof stays undecided (`Precision`), so identify reports `TangencyUndecided`; recorded as a test gap.
 
 **Sampled.** None new. **Solidcore bugs.** None.
+## blend-corners port slice 3 as built (2026-12-04)
+
+Area builder blend-corners, branch `area-blend-corners-3`. The pin's End refusal that names the radius whose rail still reaches the side edge.
+
+**The refusal** (`scx-blend` `runout/past_side.rs`, `runout::past_side_fit`; the pin's `end::radius_reaching_side_edge_end`, `ball_touching_at`/`_with`/`_on`, `max_ball_over_side_edge`, `end_refusal_past_side_edge`). At a run-out vertex a rail that crosses no point of its support's edge on the end face (no crossing, a crossing past the edge's far end, or a crest that cannot be capped) refused as `geom_run_out` (unsupported). As the pin, where that rail runs past the side edge's far end `P` it now refuses as `GeomError::PastSideEdge` (refused) naming `fits`: the ball touching the rail's support at `P` and the other support continued as itself (bisection on `(0, r]`, the pin's 100 steps), or, where `P` lies on the other support, the largest such ball along the side edge (48 samples, golden section to 200 steps, the pin's counts) less the fit margin. Where the rail does not run past `P`, or the edge or the section cannot be read, the End refuses as before.
+
+**The margin.** 1000 of the blended edge's tolerances, as the pin; scx's tolerance is the edge's recorded accuracy at least the zone (`chain::accuracy`, as `plan::into_the_part`), where the pin's record carries a 1e-8 edge tolerance. So scx names 0.01 less on the junction case: fits 0.2525242, pin 0.2625142, truth 0.2625242. Both are below the truth; scx's is the more cautious bound.
+
+**Corpus.** Fillets: `cov-junction-boss-tilt-20-root-round#3` unsupported geom_run_out -> refused [truth] geom_past_side_edge (the pin refuses it, too large). Blend replay: no row moves.
+
+**Cost** (`coord` case-cost, instructions:u per case, 59e3f0c8 to e3b06af1): corpus total 5278.6 to 5278.8 G, no case over threshold. The junction case 1.330 G unsupported to 1.332 G refused.
+
+**Ledger.** `end::ball_touching_at`, `ball_touching_with`, `ball_touching_on`, `max_ball_over_side_edge`, `radius_reaching_side_edge_end`, `end_refusal_past_side_edge` ported; `refuse_end_past_side_edge` partial (where both rails miss, the pin names the smaller fit of the two; scx refuses at the first rail). Fourteen `mixed.rs` error constructors, indexing helpers and the scratch-surface clean-up not needed (`of2`, `of2m`, `of8`, `bad_input`, `bad_input_status`, `edge_without_curve`, `edge_use_without_edge`, `corner_unbuildable`, `not_bspline`, `rail_not_bspline`, `blend_edgeuse`, `natural_interval`, `natural_uv_domain`, `delete_surfaces`).
+
+**Tests.** `runout::past_side::tests`: the largest ball over an edge is its peak; a probe reaching the radius finds none. The fillets test names a `PastSideEdge` refusal's fit. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## Fix mass StepControl at a net's end as built (12-04): the line's end span is read
 
