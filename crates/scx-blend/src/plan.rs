@@ -1292,7 +1292,7 @@ fn plan_body(
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
     // every face's edges, listed once for all the chains (`closed` module docs)
-    let rims = crate::closed::Rims::new(body);
+    let rims = crate::closed::Rims::new(body).asked(&order);
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -1999,7 +1999,7 @@ fn end_at(
 
 /// How many of the edges' tolerances, on the ball, a blend run on into the part keeps
 /// short of its bound ([`into_the_part`]), as the pin's fit margin (#24528).
-const FIT_MARGIN: f64 = 1000.0;
+pub(crate) const FIT_MARGIN: f64 = 1000.0;
 
 /// The pin's run on into the part (#24528), at the end `v` of convex asked edge `e`, a
 /// line between planes: a face `F` of `e` whose side runs on smoothly from `e` at `v`

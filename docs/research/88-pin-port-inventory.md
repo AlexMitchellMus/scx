@@ -20646,3 +20646,69 @@ round seam 121.126G / 121.148G, seam neighbour 347.2M / 347.2M, closing on a sea
 rule's look at the faces round each end costs nothing measurable.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+### blend-feet port slice 15 as built (12-04): a still ball's zone open at an end (PF952)
+
+The pin decides, before any trace, whether a constant ball as wide as one of its faces (a
+cylinder or torus of the ball's radius, the ball inside it, so its offset collapses onto the
+axis or core circle and the centre stands still) has a zone open at an end of an open edge
+(`ball_zone_open_at_an_end`, `refuse_collapsed_offsets`). An end is open where the plane
+square to the edge there misses the fixed centre, or (#18190) where the edge ends on side
+faces it crosses that all hold the ball's one touch on the other face. An end at a vertex
+another blended edge leaves runs on and is not judged. An open zone is refused as
+`NoRoom(OffsetCollapses)`, naming the face's radius less the fit margin (a thousand of the
+edge's tolerances).
+
+scx built the closed zone (both ends joined, PF896) as the ball's piece. The open zone went to
+the march, which failed at its first station (`Station Undecided`) and named no size. Now
+`scx_blend::closed::still::open_zone` makes the pin's judgement where the still ball's piece
+is not built, and `closed::run` refuses before the march with the new
+`TraceError::OffsetCollapses { edge, face, fits }`. `fits` is the face's radius, less its gap
+from the ball and less `plan::FIT_MARGIN` of the edge's accuracy. The plan's asked edges ride
+on `closed::Rims` (`Rims::asked`, `runs_on`), so an end that another asked edge leaves runs
+on, as the pin's `end_runs_on` reads it.
+
+Not read here (the ledger row stays partial):
+- a sphere's point offset (scx's `Still` takes cylinders and tori);
+- a B-spline face's focal curve (#2652), which goes through scx's own NURBS read only where
+  the piece's ends are held;
+- the pin's lower size where the ball has no section between the ends (#14846,
+  `ball_past_an_end`, its own worklist row).
+
+| pin | scx | mapping |
+|---|---|---|
+| `blend::fillet_exact::ball_zone_open_at_an_end` | `scx_blend::closed::still::open_zone` | partial |
+| `blend::fillet_exact::side_faces_crossed` | `scx_blend::closed::still::open_zone` | whole (inline) |
+| `blend::fillet_exact::faces_hold` | `scx_blend::closed::still::open_zone` | whole (inline) |
+| `blend::fillet_exact::end_runs_on` | `scx_blend::closed::Rims::runs_on` | whole |
+
+**Tests.**
+- New: `scx-blend/tests/notch_ball_zone.rs`, the pin's #18190 test. An r 1.85 rod is notched
+  by an r 0.5 disc, and the notch's floor and roof arcs are rounded at 0.5. It is refused as
+  `OffsetCollapses` naming 0.49, in the pin's [0.49, 0.5), and 0.49 builds a solid that is
+  larger than before.
+- Changed: `still_ball::an_open_end_at_the_still_ball_is_refused`. The lone middle link, and
+  the chain whose open end is the first link's, are now refused before the march, naming
+  1.99 for r 2. This matches the pin, which names a size here too (1.96 in the 851 case).
+  The chain joined at that end and open only where the plane holds the centre still fails in
+  the march, as before.
+- Removed: none.
+
+A probe of a U trough's end, rounded at the trough's radius (a closed point ball, both ends
+closed by the plane rule), is refused by the pin as `NotSolid`. scx refuses it in the march.
+It is not added as a test.
+
+Costs (instructions:u, slice 14's tip against this):
+
+| test | slice 14 | this slice |
+|---|---|---|
+| still-ball corner | 8.93169G | 8.93177G |
+| plate's twelve edges | 7.19225G | 7.19234G |
+| hole rim | 59.738M | 59.742M |
+| octahedron corners | 3.16866G | 3.16882G |
+| wall rounded apart | 78.674M | 78.678M |
+| pole rim dome | 155.18M | 155.19M |
+
+Every change is under 0.01%: one `Blend::still` read per closed-form attempt.
+
+**Sampled.** None. **Solidcore bugs.** None.
