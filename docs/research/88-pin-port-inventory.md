@@ -17677,6 +17677,45 @@ Sampled: none. Solidcore bugs: none new.
 
 **Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
 
+## PF693 as built, the 1140 rows (2026-12-04): a sliver of a patch, and a crossing at a corner
+
+Branch `pf1140`, after "PF693 as built, the step" (above). Both 1140 rows now build.
+
+**On the branch before this** (commits of the earlier builder, kept):
+
+- `rim_point`: a corner that two patches meet in only is a touch. Its sides are shared within `EFF_ZERO_RAD`, the same zero angle the function uses to read the normals as parallel.
+- `rims.rs` `foot`: on the part of a closed net that starts at its seam, the foot came back at the net's far end. It now stays on the patch: the nearest point over the four sides.
+- `contact.rs` `own_edge`: an edge that bounds a face lies on it (from N1c).
+- Tests: `rim_point` `a_corner_alone_is_a_touch`, `rim_curves` `pieces_of_one_bowl_that_meet_in_a_corner_touch`.
+
+**A patch piece thinner than the knot's rounding** (`scx-surface`, `nurbs_hits.rs`, `merge_slivers`). `booleans/1140` stopped `Undecided` at t = 219.0808, at edge 3 of B against face 30 of A. That face's uv box is v 0..0.2500000000000012. It passes the surface's knot at v = 0.25 by 1.2e-15, the rounding of the trim curves it is made from. The search therefore had a patch piece 1.2e-15 wide. No box on it could be halved, and Krawczyk neither proved nor excluded the root at the corner (u = 1, v = 0.25), which the curve's end is 6e-6 from. Ruled 12-04: such a piece belongs to its neighbour. When the jobs are made, a job whose clip is no wider than the rounding at the knot it lies against is merged into the job across that knot. The cutoff is `KNOT_RANGE_SLACK` (64 units in the last place, the existing bound for a trim range passing the knots by rounding) times max(|knot|, 1). It has no new literal, and the derivation is in the function's comment. The neighbour's clip grows to cover the sliver: its own polynomial continued past the knot by a rounding. Its box stays its own, because over the sliver it moves only by rounding, inside the `tol` the box is grown by. The sliver's box is the whole next patch's hull. Only a thin job looks for a neighbour. A first version scanned all jobs for each job, and that made one fillet case (`report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback`) 1.79 times dearer in case-cost with no merge in it. Merging is done u first, then v, so a corner sliver ends in one job. A zero-width piece (an extent ending exactly on a knot meets the next patch's rectangle in a line) is merged the same way. Not a retry: `Undecided` is not caught anywhere.
+
+**A crossing at a corner is no overlap** (`nurbs_hits.rs`, `Search::only_a_crossing`). With the merge, `sweeps/1140` went from built to `failed undecided_span`. Nine of its 89 curve/patch calls changed, all on a curve that starts on a face's edge at v = 0.25 or 0.75 and crosses the surface there. Each had been a Crossing at t = 0 and became an Overlap 1e-5 long. The stretch within `tol` about the crossing reaches the curve's end on one side and the extent's edge on the other, and the reading took that as an overlap. Before, the foot's leaving went unmarked, because the neighbour's clip stopped at the knot 1e-15 inside the extent. The Crossing came from that gap, and an extent ending exactly on the knot gave the Overlap too. Ruled 12-04: a run with no turning piece, and with exactly one root that Krawczyk proved (one found again on a neighbouring patch counts once, within `tol`), is that crossing, even where its two ends are the curve's end and the extent's edge. A run that lies along the surface has a turning piece and stays an overlap. The pin's intersector works by tolerance and gives one point there.
+
+**PF954 is not this shape.** Its patch is one span, so it has no sliver. Its repro (knots u 0,10, v -4,0, a curve leaving the corner (10,0,0) in the patch's plane) is answered on this branch with or without the merge, as Overlap [0, 9.5e-7] at zone 1e-6: the pf693 commits answered it.
+
+**Tests.** `scx-surface` `tests/nurbs_curve_hits.rs`, `a_patch_piece_thinner_than_the_knots_rounding_belongs_to_its_neighbour`: a biquadratic bowl with an inner knot at v = 0.25, and a curve leaving its corner (1, 0.25) five ways: outward, up, along the knot, across both sides, and back over the patch. Each is run with the extent ending on the knot and 1.2e-15 past it. All ten are one Crossing at the curve's end. Without the merge, all ten are `Undecided`. Before the crossing rule, the (1, 1, 0) direction was an Overlap of 8e-6 mm. This is not a pin port (the pin has no pieces), so there are no pin tests to port.
+
+**Rows** (booleans census, 393 calls; no other row moves):
+
+| Row | Was | Now | scx V | pin V |
+|---|---|---|---|---|
+| booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 | unsupported nurbs | built sampled (NurbsEdgeFoot) | 8157562.325651382 | 8157562.325651352 |
+| sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 | unsupported ssi_pair | built sampled (NurbsEdgeFoot) | 142126.538955573 | 142126.538955573 (truth) |
+
+Areas: 1411871.215059591 against the pin's 1411871.215090517, and 29266.851725258 against 29266.851725263. No independent volume for booleans/1140.
+
+**Sampled.** `Owed::NurbsEdgeFoot` at `scx-boolean` `imprint.rs` (the edge-on-face contact read by the pin's `Curve::drop_point`). It is owed the certificate that the contact's topology is what imprint builds. Both rows land on it. No new site. Solidcore bugs: none.
+
+**Costs.** Op only, instructions:u on one pinned core (`pin-cost.sh`, tip a646971b2, pin 08ddd4cd09):
+
+| Case | pin op | scx op | Ratio | main (case-cost) |
+|---|---|---|---|---|
+| booleans/1140 | 41.0G | 97.6G | 2.38 (docs/13) | refused after 135.6G |
+| sweeps/1140 | 29.9G | 34.1G | 1.14 | refused after 67.0G |
+
+Case-cost over the corpora (980 cases, main 6ee724238 against a646971b2): no case over the limits, and a total of 6560.5 against 6491.0 Ginstr, ratio 0.989. Neither rule touches a case it was not meant for. Measured by switching each change off: the crossing rule costs nothing anywhere, and the merge costs nothing where no job is thin. No refused case is touched.
+
 ## PF979 as built (2026-12-04): a blended chain runs on at the pin's tangency tolerance
 
 **Cause.** When scx rounds the front edge of a hollow or crowned wall first, the round ends in a fitted NURBS rib. That rib's end tangents are 1.3e-4 and 7.6e-4 rad off the next edge's. `chain.rs` `Turns` let a joint run on only within the two edges' recorded accuracies (PF898). So the next chain, the round over the corner, was refused (`Station`, `Undecided`) on scx's own body. The pin builds it.
