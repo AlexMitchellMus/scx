@@ -933,6 +933,12 @@ pub struct Plan {
     neighbours: bool,
     /// Row `PF102`: the arcs bridged, each out of the chains.
     bridges: Vec<crate::tight::Bridge>,
+    /// Row `PF80`: the asked edges' sides that roll over onto the face beyond, traced there
+    /// ([`crate::tangent_roll`]).
+    rolled_over: Vec<crate::tangent_roll::RolledOver>,
+    /// Row `PF80`: the sides whose ball is off its face past a smooth far edge onto a face
+    /// beyond that does not carry it ([`crate::tangent_roll::Decided::folded`]).
+    folded: Vec<crate::tangent_roll::RolledOver>,
 }
 
 impl Plan {
@@ -946,6 +952,20 @@ impl Plan {
     /// Row `PF102`: the arcs bridged.
     pub(crate) fn bridges(&self) -> &[crate::tight::Bridge] {
         &self.bridges
+    }
+
+    /// Row `PF80`: the sides rolled over onto the face beyond.
+    pub(crate) fn rolled_over(&self) -> &[crate::tangent_roll::RolledOver] {
+        &self.rolled_over
+    }
+
+    /// Row `PF80`: the face beyond a smooth far edge of `off` that does not carry the ball of
+    /// asked edge `edge` (its offset by the ball folds), where the ball is off `off` there.
+    pub(crate) fn folded_onto(&self, edge: EdgeId, off: FaceId) -> Option<FaceId> {
+        self.folded
+            .iter()
+            .find(|r| r.edge == edge && r.off == off)
+            .map(|r| r.onto)
     }
 
     /// The chains, in the order of their first asked edge.
@@ -1292,7 +1312,21 @@ fn plan_body(
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
     // every face's edges, listed once for all the chains (`closed` module docs)
-    let rims = crate::closed::Rims::new(body).asked(&order);
+    // Row PF80: the sides of the asked edges that roll over a smooth far edge onto the face
+    // beyond (the `tangent_roll` module docs); the trace puts their supports there.
+    let (mut rolled_over, mut folded) = (Vec::new(), Vec::new());
+    for &e in &order {
+        let Some(a) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
+            continue;
+        };
+        let decided =
+            crate::tangent_roll::decide(body, e, &a.size, a.section, tolerance, budget, stop)?;
+        rolled_over.extend(decided.rolled);
+        folded.extend(decided.folded);
+    }
+    let rims = crate::closed::Rims::new(body)
+        .asked(&order)
+        .rolled(rolled_over.clone());
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -1684,6 +1718,8 @@ fn plan_body(
         beyond,
         neighbours: *tried,
         bridges,
+        rolled_over,
+        folded,
     })
 }
 
