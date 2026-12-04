@@ -137,6 +137,12 @@ pub enum BridgeError {
         /// The curve.
         curve: usize,
     },
+    /// A curve not held G1 or G2 has a tangent strength other than 1 (the pin's "a tangent
+    /// strength applies only to a curve with G1 or G2").
+    StrengthUnheld {
+        /// The curve.
+        curve: usize,
+    },
     /// The input is valid and this build does not make it; names the pin's case.
     Unsupported(BridgeUnsupported),
     /// The frames of an edge chain were refused.
@@ -244,6 +250,9 @@ impl fmt::Display for BridgeError {
             ),
             Self::InnerHeld { .. } => {
                 f.write_str("a curve held for continuity lies inside the network or the loft")
+            }
+            Self::StrengthUnheld { .. } => {
+                f.write_str("a tangent strength applies only to a curve held G1 or G2")
             }
             Self::Unsupported(u) => write!(f, "not built: {u}"),
             Self::Frames(e) => write!(f, "the chain's frames: {e}"),
@@ -772,6 +781,10 @@ pub struct BoundaryCurve {
     pub source: CurveSource,
     /// The continuity with the face beside it, for an edge.
     pub order: EndOrder,
+    /// The tangent strength across it, for a curve held G1 or G2 (1 otherwise): a factor on
+    /// the length of the surface's tangent across the curve
+    /// ([`scx_make::AcrossFace::strength`]).
+    pub strength: f64,
 }
 
 /// Most points a curve through points follows; a longer list is resampled (the pin's
@@ -865,6 +878,7 @@ fn side_of(k: usize, c: &BoundaryCurve, doc: Document) -> Result<PatchSide, Brid
                                 edge: *e,
                             },
                             order: EndOrder::G0,
+                            strength: 1.0,
                         },
                         doc,
                     )
@@ -929,6 +943,7 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// [`BridgeError::Curves`] for fewer than two curves in a direction (or `u` empty);
 /// [`BridgeError::NoFace`] for a held curve that is not an edge or a chain;
 /// [`BridgeError::InnerHeld`] for a held curve that is neither first nor last;
+/// [`BridgeError::StrengthUnheld`] for a strength other than 1 on a curve not held;
 /// the patch's refusals ([`BridgeError::Patch`]).
 pub fn boundary_surface(
     u: &[BoundaryCurve],
@@ -937,6 +952,13 @@ pub fn boundary_surface(
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     let doc = cx.doc;
     let plain = |face: FaceId| BoundaryFace { face, basis: None };
+    if let Some(curve) = u
+        .iter()
+        .chain(v)
+        .position(|c| c.strength != 1.0 && c.order == EndOrder::G0)
+    {
+        return Err(BridgeError::StrengthUnheld { curve });
+    }
     if v.is_empty() && u.len() >= 2 {
         // Curves in one direction: the skin through them (the pin's `network_surface` with no
         // cross curves, `S = P_u`), its first and last curve held against their faces.
@@ -957,21 +979,22 @@ pub fn boundary_surface(
             return Err(BridgeError::InnerHeld { curve: k + 1 });
         }
         let held = [
-            (across_of(0, first)?, first.order),
-            (across_of(u.len() - 1, end)?, end.order),
+            (across_of(0, first)?, first.order, first.strength),
+            (across_of(u.len() - 1, end)?, end.order, end.strength),
         ];
-        if held.iter().all(|(h, _)| h.is_none()) {
+        if held.iter().all(|(h, ..)| h.is_none()) {
             let m = scx_make::loft_curves(&sides, cx).map_err(BridgeError::Patch)?;
             return Ok(Made {
                 body: m.body,
                 faces: plain(m.faces.face),
             });
         }
-        let across = held.each_ref().map(|(h, order)| {
+        let across = held.each_ref().map(|(h, order, strength)| {
             h.as_ref().map(|(body, edges)| AcrossFace {
                 body,
                 edges,
                 order: *order,
+                strength: *strength,
             })
         });
         let m = scx_make::loft_curves_across(&sides, across, cx).map_err(BridgeError::Patch)?;
@@ -1046,6 +1069,10 @@ fn held_network(
         let c = if e == 0 { cs.first() } else { cs.last() };
         c.map_or(EndOrder::G0, |c| c.order)
     };
+    let strength = |cs: &[BoundaryCurve], e: usize| {
+        let c = if e == 0 { cs.first() } else { cs.last() };
+        c.map_or(1.0, |c| c.strength)
+    };
     let mut across: [[Option<AcrossFace<'_>>; 2]; 2] = [[None, None], [None, None]];
     for ((f, cs), slots) in faces.iter().zip([hu, hv]).zip(&mut across) {
         for (e, (h, slot)) in f.iter().zip(slots.iter_mut()).enumerate() {
@@ -1053,6 +1080,7 @@ fn held_network(
                 body,
                 edges,
                 order: order(cs, e),
+                strength: strength(cs, e),
             });
         }
     }

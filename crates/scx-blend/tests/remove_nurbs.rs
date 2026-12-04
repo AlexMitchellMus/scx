@@ -17,9 +17,10 @@ use scx_blend::{BlendAsk, Blended, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::blend::{Recognised, identify, remove};
+use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind, identify, remove};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -106,7 +107,20 @@ fn face_on(body: &Brep, q: Point3) -> FaceId {
 /// The body with face `f`'s surface replaced by its NURBS image over the face's box.
 fn as_nurbs(body: &Brep, f: FaceId) -> Brep {
     let face = body.face(f).unwrap();
-    let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    // A whole turn's box may pass its period by rounding: held to one turn.
+    let b = face.uv_box().unwrap();
+    let d = face.surface().domain();
+    let held = |dom: &scx_num::domain::ParamDomain, e: scx_num::extent1d::Extent1d| match *dom {
+        scx_num::domain::ParamDomain::Periodic { period, .. } if e.length() > period => {
+            scx_num::extent1d::Extent1d::new(e.min(), e.min() + period).unwrap()
+        }
+        _ => e,
+    };
+    let over = scx_num::extent2d::Extent2d::from_intervals(
+        held(&d.u, b.x_interval()),
+        held(&d.v, b.y_interval()),
+    );
+    let image = face.surface().to_nurbs(&over).unwrap();
     let mut draft = body.clone().into_draft();
     draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
     draft
@@ -186,4 +200,80 @@ fn a_round_on_a_nurbs_cylinder_comes_off_to_the_sharp_upright() {
         .id();
     let b = as_nurbs(&b, wall);
     round_trip(&b, edge_at(&b, p(15.0, 5.0, 2.0)), 1.0);
+}
+
+/// The round of `edge` of `body` at `r`, its face put as its NURBS image: read by the pin's
+/// sampled test (`identify_fillet`) and taken off, back to `body`.
+fn nurbs_round_comes_off(body: &Brep, edge: EdgeId, r: f64) -> scx_local::blend::FilletChain {
+    let got = rounded(body, edge, r);
+    let f = got.made[0].face();
+    let out = as_nurbs(&got.done.body, f);
+    let chain = match with_cx(|cx| identify(&out, f, cx)).unwrap() {
+        Recognised::Found(c) => c,
+        Recognised::NotRecognised { why } => panic!("{why:?}"),
+    };
+    assert_eq!(chain.faces(), &[f]);
+    assert_eq!(chain.kinds(), &[RoundKind::Nurbs]);
+    assert_eq!(chain.how(), Identified::Sampled);
+    assert_eq!(chain.owed(), Some(Owed::FilletRibs));
+    let done = with_cx(|cx| remove(&out, std::slice::from_ref(&chain), cx)).unwrap();
+    let want = vol(body);
+    let v = vol(&done.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    assert_eq!(done.body.faces().len(), body.faces().len());
+    let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Import)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    chain
+}
+
+#[test]
+fn a_nurbs_round_on_a_block_is_read_and_comes_off() {
+    let b = block();
+    nurbs_round_comes_off(&b, edge_at(&b, p(5.0, 0.0, 10.0)), 2.0);
+}
+
+#[test]
+fn a_nurbs_round_on_a_cylinder_s_rim_is_read_and_comes_off() {
+    let b = line_and_arc(4.0);
+    nurbs_round_comes_off(&b, edge_at(&b, p(15.0, 5.0, 2.0)), 1.0);
+}
+
+/// A NURBS face whose edges meet its neighbours at an angle has no rails: not a round.
+#[test]
+fn a_nurbs_top_is_no_round() {
+    let b = block();
+    let top = face_on(&b, p(5.0, 5.0, 10.0));
+    let b = as_nurbs(&b, top);
+    match with_cx(|cx| identify(&b, top, cx)).unwrap() {
+        Recognised::NotRecognised { why } => assert_eq!(why, NotAFillet::NoRails),
+        Recognised::Found(c) => panic!("{c:?}"),
+    }
+}
+
+/// An upright cylinder, radius 5 and 4 high, its top rim rounded at 1 (a torus ring), then
+/// the face on `q` put as its NURBS image: the ring comes off to the sharp cylinder.
+fn ring_with_nurbs_side(q: Point3) {
+    let body = made::cylinder(&Frame::WORLD, mm(5.0), mm(4.0), &Document::default())
+        .unwrap()
+        .body;
+    let got = rounded(&body, edge_at(&body, p(-5.0, 0.0, 4.0)), 1.0);
+    let ring = got.made[0].face();
+    let out = as_nurbs(&got.done.body, face_on(&got.done.body, q));
+    let chain = match with_cx(|cx| identify(&out, ring, cx)).unwrap() {
+        Recognised::Found(c) => c,
+        Recognised::NotRecognised { why } => panic!("{why:?}"),
+    };
+    assert!(chain.closed());
+    let done = with_cx(|cx| remove(&out, std::slice::from_ref(&chain), cx)).unwrap();
+    let want = core::f64::consts::PI * 25.0 * 4.0;
+    let v = vol(&done.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    assert_eq!(done.body.faces().len(), body.faces().len());
+    let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Import)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+}
+
+#[test]
+fn a_ring_on_a_nurbs_top_comes_off_to_the_sharp_cylinder() {
+    ring_with_nurbs_side(p(0.0, 0.0, 4.0));
 }
