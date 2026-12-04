@@ -478,7 +478,8 @@ pub(crate) fn derivatives<const D: usize, const K: usize>(
                         * w
                 }))
             })?;
-            let mut w_boxes = hodograph_boxes(curve, x, y, |i| Some([Ivl::from(ws.get(i)? * norm)]))?;
+            let mut w_boxes =
+                hodograph_boxes(curve, x, y, |i| Some([Ivl::from(ws.get(i)? * norm)]))?;
             continued(&mut a_boxes, over)?;
             continued(&mut w_boxes, over)?;
             let w = w_boxes.first()?[0];
@@ -522,10 +523,7 @@ pub(crate) fn derivatives<const D: usize, const K: usize>(
             }
         }
     }
-    out.iter()
-        .flatten()
-        .all(|v| v.is_finite())
-        .then_some(out)
+    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
 }
 
 /// `boxes` (orders `k..`, one apart) continued past an end of the domain by `over`: from the
