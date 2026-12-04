@@ -172,14 +172,14 @@ fn the_overhanging_block_has_its_closed_form_volume() {
 /// extended, at the other. Its volume is so less by `tan(θ)` times the section's first moment
 /// about the edge's level: 121397.023878 at 2 for a long edge, against 121397.037385 here
 /// (`bug:blend-end-on-squarer-wall`). It has 11 faces, 25 edges and 16
-/// vertices; here the two caps stay faces of their own on the box's ends (row PF934).
+/// vertices, and so has scx: each cap on a box's end is part of that end (row PF934).
 #[test]
 fn one_concave_edge_under_an_overhanging_tapered_block_rounds() {
     let e = [0.0, -25.0, 10.0];
     for r in [2.0, 1.0] {
         let b = round(&box_under_overhang(), &[e], r);
         assert_eq!(class(&b), Class::Solid, "r {r}");
-        assert_eq!(counts(&b), [16, 27, 13], "r {r}");
+        assert_eq!(counts(&b), [16, 25, 11], "r {r}");
         let (got, w) = (vol(&b), want(r, &[100.0]));
         assert!(rel(got, w) < 1e-10, "r {r}: {got} against {w}");
     }
@@ -191,10 +191,10 @@ fn the_long_pair_and_the_short_edge_round() {
     let long = [[0.0, -25.0, 10.0], [0.0, 25.0, 10.0]];
     let b = round(&box_under_overhang(), &long, 2.0);
     assert_eq!(class(&b), Class::Solid);
-    assert_eq!(counts(&b), [20, 34, 16]);
+    assert_eq!(counts(&b), [20, 30, 12]);
     assert!(rel(vol(&b), want(2.0, &[100.0, 100.0])) < 1e-10);
     let b = round(&box_under_overhang(), &[[50.0, 0.0, 10.0]], 2.0);
     assert_eq!(class(&b), Class::Solid);
-    assert_eq!(counts(&b), [16, 27, 13]);
+    assert_eq!(counts(&b), [16, 25, 11]);
     assert!(rel(vol(&b), want(2.0, &[50.0])) < 1e-10);
 }

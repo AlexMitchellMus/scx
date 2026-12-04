@@ -27,8 +27,8 @@
 //!
 //! - `n = 1`, the edge closed: the chain closes on itself, a [`CornerKind::Join`].
 //! - `n = 1`, open: an [`CornerKind::End`]: [`EndKind::AtSmooth`] where the edge runs on
-//!   without turning into an edge not asked of its convexity, along a face of both where only
-//!   a fitted edge's faces say it runs on (a fact of the body, so first),
+//!   without turning into an edge not asked of its convexity, along a face of both (a fact of
+//!   the body, so first),
 //!   else [`EndKind::RunsOut`] where a rail runs out there, else [`EndKind::OnEndFace`].
 //! - `n = 2`: linked, a [`CornerKind::Join`]; of opposite convexity, [`CornerKind::Mixed`]; of
 //!   one convexity running on into each other but asked with different sizes or sections,
@@ -100,8 +100,7 @@ pub enum EndKind {
     /// A rail runs out of its reach there (WR-609; the pin's degenerate corner).
     RunsOut,
     /// The edge runs on without turning into `edge`, not asked, of its convexity, along a face
-    /// of both where only a fitted edge's faces say it runs on (the pin's
-    /// `end_at_smooth_vertex`).
+    /// of both (the pin's `end_at_smooth_vertex`).
     AtSmooth {
         /// The edge run on into.
         edge: EdgeId,
@@ -187,6 +186,10 @@ pub struct Corner {
     kind: CornerKind,
     blended: Vec<EdgeId>,
     others: Vec<EdgeId>,
+    /// At an [`EndKind::OnEndFace`] end of one round between two end faces (row `BL14h`'s
+    /// corner): each support, with whether its side edge at the vertex is the same
+    /// ([`same_sides`]).
+    sides: Option<[(FaceId, bool); 2]>,
 }
 
 impl Corner {
@@ -212,6 +215,21 @@ impl Corner {
     #[must_use]
     pub fn others(&self) -> &[EdgeId] {
         &self.others
+    }
+
+    /// Whether the side edge of `support` at an end between two end faces bends as the
+    /// round's edge does, a smooth one counting as if it did ([`same_sides`]); `None` at any
+    /// other corner, or where that was not read.
+    pub(crate) fn same_side(&self, support: FaceId) -> Option<bool> {
+        self.sides?
+            .iter()
+            .find_map(|&(f, same)| (f == support).then_some(same))
+    }
+
+    /// Whether both supports' side edges are the same ([`Corner::same_side`]): the round ends
+    /// on the cut of both end faces, as the pin's (row `PF982`).
+    pub(crate) fn both_sides_same(&self) -> bool {
+        self.sides.is_some_and(|s| s.iter().all(|&(_, same)| same))
     }
 }
 
@@ -1409,12 +1427,16 @@ fn plan_body(
                         }
                     }
                     for l in &ls {
-                        let v = ev.get(l.end()).copied();
                         // row BL16-cove: a rail run past its end face onto the face beyond
                         // ends on that face, the end faces' cut crossing it too
-                        if !v.is_some_and(|v| {
-                            face_holds(body, l.onto(), v) || past_end_faces(body, run, &ls, l, v)
-                        }) {
+                        let ends_there = match ev.get(l.end()).copied() {
+                            Some(v) => {
+                                face_holds(body, l.onto(), v)
+                                    || past_end_faces(body, run, &ls, l, v, budget, stop)?
+                            }
+                            None => false,
+                        };
+                        if !ends_there {
                             overflows.push(Overflow::Leaves {
                                 chain: index,
                                 run: k,
@@ -1501,6 +1523,7 @@ fn plan_body(
                         kind: CornerKind::Bridge,
                         blended,
                         others,
+                        sides: None,
                     });
                     continue;
                 }
@@ -1633,12 +1656,71 @@ fn corner_at(
             }
         }
     };
+    let sides = match (kind, blended.as_slice()) {
+        (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
+            Some(mine) => same_sides(body, v, *e, &others, mine, size, budget, stop)?,
+            None => None,
+        },
+        _ => None,
+    };
     Ok(Corner {
         vertex: v,
         kind,
         blended,
         others,
+        sides,
     })
+}
+
+/// At the end `v` of the round of `e` (of bend `mine`) between two end faces (row `BL14h`'s
+/// corner, [`crate::corner::two_end_faces`]): each support, with whether its side edge at `v`
+/// bends as `e` does, a side edge whose faces meet tangentially there counting as if it did
+/// (the pin's same sides in `make_nx1_corner_topology`, WR-600). With both the same the pin
+/// cuts the round by both end faces (row `PF982`); with one cliff it closes the round on the
+/// cliff's end face (row `PF923`). `None` at any other end, or where a side edge is not read.
+#[allow(clippy::too_many_arguments)]
+fn same_sides(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    mine: Bend,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[(FaceId, bool); 2]>, PlanError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let Ok(supports) = <[FaceId; 2]>::try_from(faces) else {
+        return Ok(None);
+    };
+    if crate::corner::two_end_faces(body, others, supports).is_none() {
+        return Ok(None);
+    }
+    let mut sides = supports.map(|f| (f, false));
+    for (face, same) in &mut sides {
+        // the support's one side edge at `v` (`two_end_faces` holds it to one)
+        let Some(&side) = others.iter().find(|&&o| {
+            body.edge(o)
+                .is_some_and(|x| x.fins().any(|fin| fin.face == *face))
+        }) else {
+            return Ok(None);
+        };
+        *same = match crate::corner::tangent_at(body, side, v, budget, stop) {
+            Ok(true) => true,
+            Ok(false) => match character(body, side, size, budget, stop) {
+                Ok(c) => c == Character::Sharp(mine),
+                Err(x @ (PlanError::Exhausted(_) | PlanError::Stopped)) => return Err(x),
+                Err(_) => return Ok(None),
+            },
+            Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(None),
+        };
+    }
+    Ok(Some(sides))
 }
 
 /// The edges at `v` besides the `blended` ones, each once.
@@ -1717,10 +1799,10 @@ fn end_at(
     }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
-    // past the open end), and the round meeting a tangent edge is what the end is. An edge
-    // that runs on between two other faces only as a fitted edge's faces say is not one (row
-    // PF840): both supports end at `v`, so the round ends on the faces there as it does where
-    // the curves part.
+    // past the open end), and the round meeting a tangent edge is what the end is. Only an
+    // edge along a face of `e` is one (the pin's `continuing_edges`, `along_its_face`): where
+    // it runs on between two other faces both supports end at `v`, and the round ends on the
+    // faces there as at any other vertex (row `PF982`).
     if let Some(o) = at_smooth(body, v, e, others, size, ctx.bend_of, budget, stop)? {
         return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
     }
@@ -1920,16 +2002,9 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
     Ok([edge.start().id(), edge.end().id()])
 }
 
-/// Whether `o` runs on from `e` at `v` only as a fitted edge's faces say
-/// ([`crate::chain::runs_on_by_fit`]).
-fn by_fit(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId) -> Result<bool, PlanError> {
-    crate::chain::runs_on_by_fit(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })
-}
-
 /// The edge of `others` at `v` that `e` runs on into there as an [`EndKind::AtSmooth`] end
-/// ([`end_at`]'s rule): not asked, tangent, sharp in `e`'s bend, sharing a face with `e` or
-/// running on not only by a fitted edge's faces (row PF840), and not running out of the part
-/// ([`run_on_leaves`]).
+/// ([`end_at`]'s rule): not asked, along a face of `e` (row `PF982`), tangent, sharp in `e`'s
+/// bend, and not running out of the part ([`run_on_leaves`]).
 #[allow(clippy::too_many_arguments)]
 fn at_smooth(
     body: &Brep,
@@ -1945,8 +2020,8 @@ fn at_smooth(
         return Ok(None);
     };
     for &o in others {
-        if bend_runs_on(body, v, e, o, mine, size, budget, stop)?
-            && (shares_face(body, e, o) || !by_fit(body, e, o, v)?)
+        if shares_face(body, e, o)
+            && bend_runs_on(body, v, e, o, mine, size, budget, stop)?
             && !run_on_leaves(body, v, e, o, budget, stop)?
         {
             return Ok(Some(o));
@@ -2280,41 +2355,80 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
     mid.abs() > tol && out.abs() > l.bound() + tol && (mid > 0.0) != (out > 0.0)
 }
 
-/// Row `BL16-cove`: whether leave `l`, at end vertex `v` of two end faces that meet along
-/// an edge ([`crate::corner::two_end_faces`]), is its rail's run past its end face onto the
-/// face beyond, the other rail's leave (of `ls`) onto its own end face
-/// ([`crate::corner::end_chain`]). Topology only.
-fn past_end_faces(body: &Brep, run: &Run, ls: &[Leave], l: &Leave, v: VertexId) -> bool {
+/// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
+/// its end face onto the face beyond, the other rail's leave (of `ls`) onto its own end face
+/// ([`crate::corner::end_chain`], the end faces one or more). With two end faces (three
+/// other edges, row `BL16-cove`) topology only. Otherwise the face beyond must also continue
+/// its end face smoothly across the edge they share, to the pin's tangency (its walk past
+/// tangent edges round the vertex, `make_nx1_corner_topology`): the end face's surface runs on
+/// into it and still cuts the round there. Across a crease the rail leaves its face before the
+/// end, an overflow. A face beyond on the end face's own surface is a split of it (row
+/// `PF953` B's roll-on), not this end.
+fn past_end_faces(
+    body: &Brep,
+    run: &Run,
+    ls: &[Leave],
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     let Some(other) = ls
         .iter()
         .find(|o| o.end() == l.end() && o.rail() != l.rail())
     else {
-        return false;
+        return Ok(false);
     };
     let Some(vertex) = body.vertex(v) else {
-        return false;
+        return Ok(false);
     };
-    // the end faces' shape has three edges at the vertex besides the run's
-    let mut others = [run.edge(); 3];
-    let mut n = 0;
-    for x in vertex.edges().map(scx_brep::Edge::id) {
-        if x == run.edge() {
-            continue;
-        }
-        let Some(slot) = others.get_mut(n) else {
-            return false;
-        };
-        *slot = x;
-        n += 1;
-    }
-    if n != 3 {
-        return false;
-    }
+    let others: Vec<EdgeId> = vertex
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != run.edge())
+        .collect();
     let mut onto = [l.onto(); 2];
     if let Some(slot) = onto.get_mut(other.rail()) {
         *slot = other.onto();
     }
-    crate::corner::end_chain(body, &others, run.faces(), onto).is_some()
+    let Some((faces, edges)) = crate::corner::end_chain(body, &others, run.faces(), onto) else {
+        return Ok(false);
+    };
+    if others.len() == 3 {
+        return Ok(true);
+    }
+    // the edge between the face beyond and its end face: the chain's first or last
+    let across = if faces.first() == Some(&l.onto()) {
+        edges.first()
+    } else {
+        edges.last()
+    };
+    let Some(&x) = across else {
+        return Ok(false);
+    };
+    // a face beyond on the end face's own surface is a split of it, not a face that cuts
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let near = if faces.first() == Some(&l.onto()) {
+        faces.get(1)
+    } else {
+        faces.iter().rev().nth(1)
+    };
+    if near.is_none_or(|&f| surface(f) == surface(l.onto())) {
+        return Ok(false);
+    }
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    match read(body, x, interval.mid(), budget, stop) {
+        Ok(r) => {
+            let ([n0, n1], [b0, b1]) = (r.n, r.into);
+            let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
+            Ok(n0.cross(n1).length() <= sin && b0.dot(b1) <= 0.0)
+        }
+        Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether a loop of `face` passes through `v`.

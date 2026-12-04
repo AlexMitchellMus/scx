@@ -878,6 +878,50 @@ fn trace_links(
             }
         }
     }
+    // a joint that turns within the pin's tangency tolerance (row `PF979`): the sections square
+    // to each link's own edge at the vertex hold two balls `size` times the turn apart, so one
+    // link runs on or back to the section of its spine that holds the other's ball there, one
+    // section both reach (the pin's Join). The next link moves where its spine has that
+    // section, else the one before
+    let pairs = n - usize::from(!chain.is_closed());
+    for k in 0..pairs {
+        let next = (k + 1) % n;
+        let (Some(a), Some(b), Some(la), Some(lb)) =
+            (runs.get(k), runs.get(next), links.get(k), links.get(next))
+        else {
+            continue;
+        };
+        let still = |r: &Run| r.closed().is_some_and(|c| c.still.is_some());
+        let edge = body
+            .edge(la.edge())
+            .ok_or_else(|| TraceError::NoEdge { edge: la.edge() })?;
+        let v = if la.is_forward() {
+            edge.end().id()
+        } else {
+            edge.start().id()
+        };
+        if still(a) || still(b) || !chain.turns_at(v) {
+            continue;
+        }
+        let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
+        let mut moved = None;
+        for (from, fe, to, te, j) in [(a, ea, b, eb, next), (b, eb, a, ea, k)] {
+            let Some((c, _)) = centre::end_ball(body, from, fe, budget)? else {
+                continue;
+            };
+            if let Some(t) = closed::still::section(body, to, te, c)? {
+                moved = Some((j, te, t));
+                break;
+            }
+        }
+        if let Some((j, end, t)) = moved
+            && let Some((_, _, _, _, on)) = asked.get(j)
+            && let Some(slot) = again.get_mut(j)
+            && let Some(to) = slot.get_or_insert(*on).get_mut(end)
+        {
+            *to = Some(t);
+        }
+    }
     for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
         if let Some(on) = on {
             *r = go(r.edge(), m, first, joins, beside, on, budget)?;

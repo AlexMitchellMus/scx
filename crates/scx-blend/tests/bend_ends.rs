@@ -364,31 +364,141 @@ fn a_rim_that_runs_on_into_a_concave_edge_ends_as_it_did() {
     }
 }
 
-/// No face shared: past the vertex the bar's top bends down, tangent there, so the rim and the
-/// edge that continues it have neither top nor side in common. The blend is capped at the
-/// vertex, as it was: its section over its edge comes off.
+/// No face shared: past the vertex the bar's top bends down, tangent there, by an arc of 30 (a
+/// fitted edge past the vertex) or 10 (an ellipse), so the rim and the edge that continues it
+/// have neither top nor side in common. Both side edges at the vertex are smooth, so the blend
+/// is not capped there: it runs on and is cut by the round end and the bent top, as the pin's
+/// End on both end faces (row `PF982`; main capped it, taking off only its section over the
+/// edge). What comes off is that section over the rim's 50 and the piece run on past the vertex
+/// ([`run_on`]); the pin's volumes agree.
 #[test]
-fn a_rim_that_runs_on_between_other_faces_ends_as_it_did() {
-    let q = Point2::new;
-    let doc = Document::default();
-    // the bar's outline from the front, its top an arc of radius 30 past `x = -25`
-    let end = q(-25.0 - 500f64.sqrt(), 0.0);
-    let front = vec![
-        Segment::line(end, q(25.0, 0.0)),
-        Segment::line(q(25.0, 0.0), q(25.0, R)),
-        Segment::line(q(25.0, R), q(-25.0, R)),
-        Segment::arc(q(-25.0, -20.0), q(-25.0, R), end, Sense::Forward),
-    ];
-    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
-    let frame = Frame::new(Point3::new(0.0, 20.0, 0.0), -y, x).unwrap();
-    let region = Region::new(front, vec![], doc.resolution()).unwrap();
-    let front = made::extrude(&region, &frame, Span::new(mm(0.0), mm(40.0)), &doc).unwrap();
-    let body = joined(&bar(50.0), &front.body, BooleanOp::Intersect);
-    assert_eq!(counts(&body), (7, 13, 8));
-    for k in KINDS {
-        let off = 50.0 * area(k, 1.0);
-        judge("bent", &body, (RIMS[0], k, 1.0), (9, 18, 11), off, 0);
+fn a_rim_that_runs_on_between_other_faces_is_cut_past_the_vertex() {
+    for (bend, body_counts, expected, pins) in [
+        (
+            30.0,
+            (7, 13, 8),
+            (8, 17, 11),
+            [6.432_000_183, 26.026_261_426, 240.786_172_704],
+        ),
+        (
+            R,
+            (8, 15, 9),
+            (9, 19, 12),
+            [6.398_671_205, 25.838_740_691, 237.931_822_005],
+        ),
+    ] {
+        let part = bent(&bar(50.0), bend);
+        assert_eq!(counts(&part), body_counts);
+        for k in KINDS {
+            let pins = match k {
+                Section::Circle if bend == R => [2.729_083_882, 10.993_086_385, 100.645_826_761],
+                Section::Circle => [2.740_461_062, 11.057_280_865, 101.635_669_553],
+                _ => pins,
+            };
+            for (d, pin) in [0.5, 1.0, 3.0].into_iter().zip(pins) {
+                let off = 50.0 * area(k, d) + run_on(k, d, bend);
+                assert!(
+                    (off - pin).abs() < 1e-5 * pin,
+                    "{bend} {k:?} {d}: {off}, {pin}"
+                );
+                for m in places() {
+                    let body = rel::moved(&part, &m).unwrap();
+                    let name = format!("bar {bend} {}", m.name);
+                    let at = m.point(RIMS[0]);
+                    judge_pin(&name, &body, (at, k, d), expected, pin);
+                }
+            }
+        }
     }
+}
+
+/// `plan` (10 high) with its top bent down past `x = -25` by an arc of radius `bend`, tangent
+/// there.
+fn bent(plan: &Brep, bend: f64) -> Brep {
+    let q = Point2::new;
+    let m = q(-25.0, R);
+    let low = R - bend;
+    let foot = q(-25.0 - (bend * bend - low * low).sqrt(), 0.0);
+    let front = vec![
+        Segment::line(foot, q(25.0, 0.0)),
+        Segment::line(q(25.0, 0.0), q(25.0, R)),
+        Segment::line(q(25.0, R), m),
+        Segment::arc(q(-25.0, low), m, foot, Sense::Forward),
+    ];
+    let doc = Document::default();
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let frame = Frame::new(Point3::new(0.0, 50.0, 0.0), -y, x).unwrap();
+    let region = Region::new(front, vec![], doc.resolution()).unwrap();
+    let front = made::extrude(&region, &frame, Span::new(mm(0.0), mm(100.0)), &doc).unwrap();
+    joined(plan, &front.body, BooleanOp::Intersect)
+}
+
+/// What a blend of `section` and size `d` on the rim `y = z = R` takes off past `x = -25`, where
+/// the side turns into the round of radius `R` about `(-25, 0)` and the top bends down by an arc
+/// of `bend`: the blend run on, cut by both. In columns: over the plan point `(x, y)` inside the
+/// part, `s = R - y` into it from the side's plane, the blend stands `depth(s)` under the top's
+/// plane and the part reaches `top(x)`, so the column is the part above the blend. Simpson's
+/// rule in `x` and in `y = side(x) - w t^2` (which smooths the column's root at the side). The
+/// rule's error is under 1e-7 here; a column's kink where the blend leaves the bent top keeps it
+/// from doing better.
+fn run_on(section: Section, d: f64, bend: f64) -> f64 {
+    let depth = |s: f64| match section {
+        Section::Circle => d - (d * d - (d - s) * (d - s)).max(0.0).sqrt(),
+        _ => d - s,
+    };
+    let top = |x: f64| R - bend + (bend * bend - (x + 25.0) * (x + 25.0)).max(0.0).sqrt();
+    let side = |x: f64| (R * R - (x + 25.0) * (x + 25.0)).max(0.0).sqrt();
+    let column = |x: f64| {
+        let w = side(x) - (R - d);
+        if w <= 0.0 {
+            return 0.0;
+        }
+        simpson(
+            |t| {
+                let y = side(x) - w * t * t;
+                (top(x) - R + depth(R - y)).max(0.0) * 2.0 * w * t
+            },
+            0.0,
+            1.0,
+        )
+    };
+    let reach = (R * R - (R - d) * (R - d)).sqrt();
+    simpson(column, -25.0 - reach, -25.0)
+}
+
+/// [`judge_out`]'s checks of the blend of `at`, against the pin's `pin` taken off, to 1e-9 of
+/// the part's volume: where the round's two tangent end ribs are sampled (the part moved off the
+/// axes) it is off by up to 6e-10 of it.
+fn judge_pin(
+    name: &str,
+    body: &Brep,
+    (at, section, d): (Point3, Section, f64),
+    expected: (usize, usize, usize),
+    pin: f64,
+) {
+    let out = blend(body, at, section, d).unwrap().done.body;
+    let name = format!("{name} {section:?} {d}");
+    within(|cx| {
+        let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+        scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+    });
+    // moved, a round's two end ribs at the run-on's tangent ends are sampled (the pin's)
+    let tangent = WarningKind::Sampled {
+        owed: Owed::RibTangentEnd,
+    };
+    let owed: Vec<_> = sampled_warnings(&out).into_iter().map(|w| w.kind).collect();
+    assert!(
+        owed.len() <= 2 && owed.iter().all(|w| *w == tangent),
+        "{name}: {owed:?}"
+    );
+    assert_eq!(counts(&out), expected, "{name}");
+    let (v, got) = (mass(body), mass(&out));
+    assert!(
+        (v - got - pin).abs() < 1e-9 * v,
+        "{name}: {}, {pin}",
+        v - got
+    );
 }
 
 /// What comes off a square rim that is an arc of `radius` (its centre inside the part: `outer`)
@@ -666,20 +776,7 @@ fn curved(outer: bool, next: f64, bend: f64) -> (Brep, Point3) {
         ],
         R,
     );
-    let low = R - bend;
-    let foot = q(-25.0 - (bend * bend - low * low).sqrt(), 0.0);
-    let front = vec![
-        Segment::line(foot, q(25.0, 0.0)),
-        Segment::line(q(25.0, 0.0), q(25.0, R)),
-        Segment::line(q(25.0, R), m),
-        Segment::arc(q(-25.0, low), m, foot, Sense::Forward),
-    ];
-    let doc = Document::default();
-    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
-    let frame = Frame::new(Point3::new(0.0, 50.0, 0.0), -y, x).unwrap();
-    let region = Region::new(front, vec![], doc.resolution()).unwrap();
-    let front = made::extrude(&region, &frame, Span::new(mm(0.0), mm(100.0)), &doc).unwrap();
-    let body = joined(&plan, &front.body, BooleanOp::Intersect);
+    let body = bent(&plan, bend);
     // the rim's middle by its angle
     let half = 0.5 * fmath::asin(0.4);
     let mid = q(
@@ -712,23 +809,164 @@ fn an_arc_rim_between_other_faces_is_cut_past_the_vertex() {
     }
 }
 
-/// The same where the edge past the vertex is an ellipse, so it is read as running on smoothly:
-/// still between two other faces, so it takes no cap, and is refused at the smooth vertex. A
-/// cap square to the rim would take off less than the blend run on does.
+/// The same where the edge past the vertex is an ellipse, read as running on smoothly: still
+/// between two other faces, so it is no smooth vertex's end and takes no cap (the pin's
+/// `continuing_edges`, row `PF982`). With the rim's centre outside the part the blend run on is
+/// cut past the vertex, the pin's volumes to 6e-6 (`PF840`'s quadrature in columns gives 22.380
+/// for the chamfer). With it inside, the chamfer's cut on the side past the vertex reaches the
+/// end `x = -33` from a size of about 0.75 (row `PF1003`): what comes off is a quadrature in
+/// columns written apart from both kernels (over a plan point `s` into the part from the arc's
+/// circle, the part above the chamfer's cone run on), to 2e-5. The pin refuses every size
+/// (`TrimLeaks`; research 88, "PF1003 as built"). The round is refused, as the
+/// pin refuses it: its torus has no continuation outside the arc's circle, where the side runs
+/// on.
 #[test]
 fn a_smooth_end_between_other_faces_takes_no_cap() {
-    for outer in [true, false] {
-        let (body, at) = curved(outer, 0.0, 30.0);
-        for k in KINDS {
-            let err = blend(&body, at, k, 1.0).unwrap_err();
-            let smooth = matches!(
-                err,
-                InsertError::Corner {
-                    kind: CornerKind::End(EndKind::AtSmooth { .. }),
-                    ..
-                }
+    let (body, at) = curved(true, 0.0, 30.0);
+    for (d, truth) in [
+        (0.5, 5.579_422_824),
+        (1.0, 23.021_671_061),
+        (2.0, 94.764_732_974),
+        (3.0, 215.719_903_556),
+    ] {
+        let out = blend(&body, at, Section::Chord, d).unwrap().done.body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d}: {report:?}");
+        assert_eq!(counts(&out), (9, 21, 14), "{d}");
+        let got = mass(&body) - mass(&out);
+        assert!((got - truth).abs() < 2e-5, "{d}: {got}, {truth}");
+    }
+    let err = blend(&body, at, Section::Circle, 1.0).unwrap_err();
+    assert!(matches!(err, InsertError::EndFaces { .. }), "{err:?}");
+    let (body, at) = curved(false, 0.0, 30.0);
+    for (k, d, pin) in [
+        (Section::Chord, 1.0, 22.380_211_179),
+        (Section::Circle, 1.0, 9.407_009_377),
+        (Section::Circle, 2.0, 38.576_333_461),
+    ] {
+        let out = blend(&body, at, k, d).unwrap().done.body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{k:?} {d}: {report:?}");
+        assert_eq!(counts(&out), (9, 21, 14), "{k:?} {d}");
+        let got = mass(&body) - mass(&out);
+        assert!((got - pin).abs() < 2e-5, "{k:?} {d}: {got}, {pin}");
+    }
+}
+
+/// The arc rim inside the part above, past a chamfer of 1.406 or a round of about 2.24: the
+/// cuts by the line side and by the bent top meet past `x = -33`, the far end of the edge
+/// between them. That edge lies inside the blend and goes with its far vertex, and the cut
+/// crosses the end `x = -33` between the two (row `PF1003`; the pin's insertion cuts the blend
+/// by every face it crosses). Main refused these sizes: the end's overflow was refused as
+/// crowded, and without it the cut ran past the side. The volumes are the pin's, and a
+/// quadrature in columns written apart from both kernels gives them to 1e-9 (over a plan point
+/// `s` into the part from the arc's circle, the part above the blend). The cut on the bent top
+/// is a fitted curve, so what comes off is within 3e-7 of them, as at the smaller sizes.
+#[test]
+fn an_arc_rim_s_cut_crosses_the_end_past_the_edge_it_meets_beyond() {
+    let (part, at) = curved(false, 0.0, 30.0);
+    for (k, d, pin) in [
+        (Section::Chord, 1.6, 58.503_970_978),
+        (Section::Chord, 2.0, 92.389_288_311),
+        (Section::Chord, 2.5, 145.795_914_764),
+        (Section::Chord, 3.0, 211.477_579_800),
+        (Section::Circle, 2.5, 60.869_019_085),
+        (Section::Circle, 3.0, 88.386_100_850),
+    ] {
+        for m in places() {
+            let body = rel::moved(&part, &m).unwrap();
+            let name = format!("{k:?} {d} {}", m.name);
+            let out = blend(&body, m.point(at), k, d).unwrap().done.body;
+            within(|cx| {
+                let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+                assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+                scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+            });
+            // a round's two end ribs at the run-on's tangent ends are sampled, as the pin's
+            let tangent = WarningKind::Sampled {
+                owed: Owed::RibTangentEnd,
+            };
+            let owed: Vec<_> = sampled_warnings(&out).into_iter().map(|w| w.kind).collect();
+            assert!(
+                owed.len() <= 2 && owed.iter().all(|w| *w == tangent),
+                "{name}: {owed:?}"
             );
-            assert!(smooth, "{outer} {k:?}: {err:?}");
+            // the edge between the side and the bent top is gone; the blend meets the end
+            assert_eq!(counts(&out), (9, 21, 14), "{name}");
+            let got = mass(&body) - mass(&out);
+            assert!((got - pin).abs() < 3e-7 * pin, "{name}: {got}, {pin}");
+        }
+    }
+}
+
+/// `straight(bend)`: [`curved`]'s part with a straight side, `y = R`, up to `x = -25`, then the
+/// round of radius `R` about `(-25, 0)` turning in, its top bent down by `bend`; and a point on
+/// the rim.
+fn straight(bend: f64) -> (Brep, Point3) {
+    let q = Point2::new;
+    let (m, end) = (q(-25.0, R), q(-33.0, 6.0));
+    let plan = extrude(
+        vec![
+            Segment::line(q(-33.0, -30.0), q(15.0, -30.0)),
+            Segment::line(q(15.0, -30.0), q(15.0, R)),
+            Segment::line(q(15.0, R), m),
+            Segment::arc(q(-25.0, 0.0), m, end, Sense::Forward),
+            Segment::line(end, q(-33.0, -30.0)),
+        ],
+        R,
+    );
+    (bent(&plan, bend), Point3::new(-5.0, R, R))
+}
+
+/// A line rim between two other faces (row `PF982`): the line analogue of the arc rims above.
+/// The side turns into a round of `R` and the top bends down by 30 (a fitted edge past the
+/// vertex) or 10 (an ellipse). Both side edges at the vertex are smooth, so the blend runs on
+/// past it and is cut by the round and the bent top: the rim's 40 of section and [`run_on`]
+/// come off, the pin's volumes. Main capped it (20 and 8.584 at size 1), and refused the
+/// chamfer under the ellipse.
+#[test]
+fn a_line_rim_between_other_faces_is_cut_past_the_vertex() {
+    for (bend, pins) in [
+        (
+            30.0,
+            [
+                [
+                    5.182_000_183,
+                    21.026_261_426,
+                    85.767_510_575,
+                    195.786_172_704,
+                ],
+                [2.203_956_470, 8.911_262_499, 36.180_761_000, 82.321_504_259],
+            ],
+        ),
+        (
+            R,
+            [
+                [
+                    5.148_671_205,
+                    20.838_740_691,
+                    84.718_807_523,
+                    192.931_822_005,
+                ],
+                [2.192_579_291, 8.847_068_019, 35.819_546_889, 81.331_661_467],
+            ],
+        ),
+    ] {
+        let (part, at) = straight(bend);
+        assert_eq!(counts(&part), (8, 17, 11));
+        for (k, pins) in KINDS.into_iter().zip(pins) {
+            for (d, pin) in [0.5, 1.0, 2.0, 3.0].into_iter().zip(pins) {
+                let off = 40.0 * area(k, d) + run_on(k, d, bend);
+                assert!(
+                    (off - pin).abs() < 1e-5 * pin,
+                    "{bend} {k:?} {d}: {off}, {pin}"
+                );
+                for m in places() {
+                    let body = rel::moved(&part, &m).unwrap();
+                    let name = format!("line {bend} {}", m.name);
+                    judge_pin(&name, &body, (m.point(at), k, d), (9, 21, 14), pin);
+                }
+            }
         }
     }
 }

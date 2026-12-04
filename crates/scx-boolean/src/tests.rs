@@ -32,6 +32,7 @@ mod imprint;
 mod joins;
 mod nary;
 mod nonmanifold;
+mod own_edge;
 mod sampled_span;
 mod stage6;
 mod support;

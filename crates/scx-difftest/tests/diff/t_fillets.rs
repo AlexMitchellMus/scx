@@ -1285,12 +1285,12 @@ fn scaled(c: &Call, s: f64) -> Call {
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
         case: "1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 far",
-        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        cause: "the far copy is refused `NotPlanar` by the setback route at its turn, as main refused it in place; where the crease trim takes such a corner far out, the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to and answers its own error (88 PF837 and PF985 as built)",
         row: "PF839",
     },
     relations::Known {
         case: "1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 far",
-        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        cause: "the far copy is refused `NotPlanar` by the setback route at its turn, as main refused it in place; where the crease trim takes such a corner far out, the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to and answers its own error (88 PF837 and PF985 as built)",
         row: "PF839",
     },
     relations::Known {
@@ -1520,10 +1520,11 @@ fn wide_fillets_corpus_transformed() {
     assert!(sweep.clean(), "{report}");
 }
 
-/// The peg's front top edge and its concave arc rounded one after the other, on the
-/// recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint (row
-/// PF840). The volumes are an independent quadrature's: the peg with its front rounded, and
-/// the ball's fill beside the boss integrated in columns, outside scx.
+/// The peg's front top edge and its concave arc rounded one after the other, either first,
+/// on the recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint
+/// (row PF840). The volumes are an independent quadrature's: the peg with its first round,
+/// and the second round's fill or cut integrated in columns, outside scx. Rounded concave
+/// arc first, the front's net is the pin's sampled fit next to its vanishing end.
 #[test]
 fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     let cs = calls();
@@ -1539,6 +1540,14 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
         (
             "report-peg-front-round-r1-5-then-concave-round-r3",
             9_432.862_229_5,
+        ),
+        (
+            "report-peg-concave-round-then-front-round-r2",
+            9_404.789_811_5,
+        ),
+        (
+            "report-peg-concave-round-r3-then-front-round-r1-5",
+            9_440.033_708_5,
         ),
     ] {
         let c = cs.iter().find(|c| c.case == case && c.index == 3).unwrap();
