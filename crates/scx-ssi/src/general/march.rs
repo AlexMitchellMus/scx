@@ -82,7 +82,10 @@
 //! A branch is a C1 cubic B-spline, and each pcurve is one on the same knot vector: per span
 //! the cubic Hermite of its ends' points with their tangents (the 3D curve's the unit `T`,
 //! each pcurve's the uv velocity of `T`), on a parameter of the span's length estimated
-//! from its chord and turn (`span_length`), every inner knot twice. Where a pcurve's span
+//! from its chord and turn (`span_length`), every inner knot twice. On a knot line across
+//! which a NURBS surface is only continuous (the knot's multiplicity is its degree) the
+//! curve may turn: a vertex there takes each span's tangent from the piece that span lies
+//! on, and keeps a triple knot where they differ (C0). Where a pcurve's span
 //! would leave its extent, or cross a knot line its ends do not straddle where the surface
 //! is less than three times differentiable, its ends' velocity components on that axis are
 //! cut by Fritsch-Carlson's rule, so it is monotone between them there. A closed branch
@@ -212,7 +215,13 @@ impl<'a> Side<'a> {
 
     /// The second-order jet at `uv`, from the span inside the extent at its upper ends.
     fn eval(&self, uv: Point2) -> Option<Eval> {
-        let side = [
+        self.eval_from(uv, self.sides_at(uv))
+    }
+
+    /// The pieces [`Self::eval`] reads at `uv`: the one above on each axis, inside the
+    /// extent at its upper ends.
+    fn sides_at(&self, uv: Point2) -> [Approach; 2] {
+        [
             if uv.x >= self.e.x_max() {
                 Approach::Below
             } else {
@@ -223,7 +232,11 @@ impl<'a> Side<'a> {
             } else {
                 Approach::Above
             },
-        ];
+        ]
+    }
+
+    /// The second-order jet at `uv`, from the pieces `side` names on each axis.
+    fn eval_from(&self, uv: Point2, side: [Approach; 2]) -> Option<Eval> {
         let j = self.s.jet::<2>(uv, side);
         let e = Eval {
             p: j.point().to_point(),
@@ -440,16 +453,45 @@ struct Vert {
     vel: [Vec2; 2],
     /// At a crossing node: the node's distance to the intersection (`NodeRec::err`).
     node: Option<f64>,
+    /// On a knot line across which a surface's first partials may jump (its knot's
+    /// multiplicity is the degree): the unit tangent and uv velocities the curve arrives
+    /// with, from the side the span before lies on, where they differ from `t` and `vel`
+    /// (the side the span after lies on). The output keeps the vertex, a triple knot.
+    arrive: Option<(Vec3, [Vec2; 2])>,
+    /// Whether `t`, `vel` and `arrive` were taken from the sides of the spans either side
+    /// (`certify`'s `sided`); cleared where the vertex moves.
+    sided: bool,
 }
 
 impl Vert {
     /// The vertex for the march the other way.
     fn reversed(self) -> Self {
         let [a, b] = self.vel;
-        Self {
-            t: -self.t,
-            vel: [-a, -b],
-            ..self
+        match self.arrive {
+            Some((t, [c, d])) => Self {
+                t: -t,
+                vel: [-c, -d],
+                arrive: Some((-self.t, [-a, -b])),
+                ..self
+            },
+            None => Self {
+                t: -self.t,
+                vel: [-a, -b],
+                ..self
+            },
+        }
+    }
+
+    /// The vertex as the span ending at it reads it: with the tangent it arrives with.
+    fn arriving(self) -> Self {
+        match self.arrive {
+            Some((t, vel)) => Self {
+                t,
+                vel,
+                arrive: None,
+                ..self
+            },
+            None => self,
         }
     }
 }
@@ -581,6 +623,35 @@ struct March<'a, 'b> {
     ends: std::collections::BTreeMap<[u64; 12], (f64, f64)>,
 }
 
+impl<'a, 'b> March<'a, 'b> {
+    fn new(
+        surfaces: [&'a Surface; 2],
+        extents: [&Extent2d; 2],
+        tol: f64,
+        res: f64,
+        budget: &'b mut Budget,
+        stop: &'b Stop,
+    ) -> Self {
+        let [sa, sb] = surfaces;
+        let [ea, eb] = extents;
+        let sides = [Side::new(sa, ea, tol), Side::new(sb, eb, tol)];
+        March {
+            hmax: longest(&sides),
+            sides,
+            tol,
+            res,
+            seeds: Vec::new(),
+            by_x: Vec::new(),
+            nodes: Vec::new(),
+            seams: Vec::new(),
+            budget,
+            stop,
+            tries: 0,
+            ends: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
 fn stalled(at: Point3, h: f64) -> SsiError {
     SsiError::Stalled {
         at,
@@ -605,21 +676,7 @@ pub(crate) fn march(
 ) -> Result<Marched, SsiError> {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let sides = [Side::new(sa, ea, tol), Side::new(sb, eb, tol)];
-    let mut m = March {
-        hmax: longest(&sides),
-        sides,
-        tol,
-        res,
-        seeds: Vec::new(),
-        by_x: Vec::new(),
-        nodes: Vec::new(),
-        seams: Vec::new(),
-        budget,
-        stop,
-        tries: 0,
-        ends: std::collections::BTreeMap::new(),
-    };
+    let mut m = March::new([sa, sb], [ea, eb], tol, res, budget, stop);
     for s in seeds {
         let st = m.state(s.uv).ok_or_else(|| stalled(s.point, 0.0))?;
         let rim = m.rim_of(&st);
@@ -1100,6 +1157,8 @@ impl March<'_, '_> {
             t: fr.t * sign,
             vel: [va * sign, vb * sign],
             node: None,
+            arrive: None,
+            sided: false,
         }
     }
 
@@ -1115,6 +1174,8 @@ impl March<'_, '_> {
             t: d,
             vel: [ja.velocity(d)?, jb.velocity(d)?],
             node: Some(node.err),
+            arrive: None,
+            sided: false,
         })
     }
 
@@ -1687,7 +1748,9 @@ impl March<'_, '_> {
         let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
         let (vs, certificate) = self.certify(vs, closed)?;
         // One knot vector for the three curves: each span's parameter length, every inner
-        // knot twice (C1), the ends four times.
+        // knot twice (C1), three times at a vertex where the curve turns (`Vert::arrive`),
+        // the ends four times. A vertex with a double knot is implied by its neighbours and
+        // is not a control point.
         let mut knots = vec![0.0; 4];
         let mut t = 0.0_f64;
         let mut p3: Vec<[f64; 3]> = Vec::with_capacity(2 * vs.len());
@@ -1700,28 +1763,34 @@ impl March<'_, '_> {
                 }
             }
         }
-        for w in vs.windows(2) {
+        let last = vs.len().saturating_sub(2);
+        for (i, w) in vs.windows(2).enumerate() {
             let [a, b] = w else { continue };
-            let d = span_length(a.p, a.t, b.p, b.t);
+            let b_in = b.arriving();
+            let d = span_length(a.p, a.t, b.p, b_in.t);
             t += d;
-            knots.extend([t, t]);
+            let keep = i == last || b.arrive.is_some();
+            if i < last {
+                knots.extend(core::iter::repeat_n(t, if keep { 3 } else { 2 }));
+            }
             let h = d / 3.0;
-            p3.extend([(a.p + a.t * h).to_array(), (b.p - b.t * h).to_array()]);
-            p3.push(b.p.to_array());
+            p3.extend([(a.p + a.t * h).to_array(), (b.p - b_in.t * h).to_array()]);
+            if keep {
+                p3.push(b.p.to_array());
+            }
             for (k, c) in pc.iter_mut().enumerate() {
                 if let (Some(&ua), Some(&va), Some(&ub), Some(&vb)) =
-                    (a.uv.get(k), a.vel.get(k), b.uv.get(k), b.vel.get(k))
+                    (a.uv.get(k), a.vel.get(k), b.uv.get(k), b_in.vel.get(k))
                 {
                     c.extend([(ua + va * h).to_array(), (ub - vb * h).to_array()]);
-                    c.push(ub.to_array());
+                    if keep {
+                        c.push(ub.to_array());
+                    }
                 }
             }
         }
-        // The inner vertices are implied by their neighbours (C1): drop them.
-        let mut p3 = inner(p3);
-        let [pa, pb] = pc;
-        let (mut pa, mut pb) = (inner(pa), inner(pb));
-        knots.extend([t, t]);
+        let (mut p3, [mut pa, mut pb]) = (p3, pc);
+        knots.extend([t; 4]);
         if swap {
             p3.reverse();
             pa.reverse();
@@ -1764,14 +1833,4 @@ impl March<'_, '_> {
             certificate,
         }))
     }
-}
-
-/// `v` without its inner vertices, every third point but the ends.
-fn inner<T>(v: Vec<T>) -> Vec<T> {
-    let n = v.len();
-    v.into_iter()
-        .enumerate()
-        .filter(|&(i, _)| i == 0 || i + 1 == n || i % 3 != 0)
-        .map(|(_, x)| x)
-        .collect()
 }
