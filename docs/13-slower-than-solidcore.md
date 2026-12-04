@@ -545,6 +545,25 @@ graph was taken, so the split between the cap's cut and the rails is not known.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
 
+### A NURBS side lying in a plane (PF907 group 2, 2026-12-04)
+
+Instructions of the operation alone (`coord/pin-cost.sh booleans <case>`), branch `pf907g2` ff86ce5cb. scx refused it before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6` | 3.814G | 11.88G (whole case), refused | 17.394G, built | 4.56 |
+
+**Where the time goes.** Most of the cost comes before this row's step: main already spends 11.88G on the whole case to
+refuse it (3.33 times the pin, in the PF800 table below). The rim step on the plane's image adds about 5.6G. A flat profile
+puts most of it in interval enclosures of the rational 3 x 7 patch (`Ivl` products, `piece_in`, `ders_basis`). No call graph
+was taken, so the split between the survey that refuses first, the stretches' `pcurve_edge_gap` and the search of the rest
+is not known.
+
+**Ideas left (estimates):** skip the survey of a pair whose NURBS side the rim step takes whole; a cheaper enclosure of
+high-degree rational pieces (shared with PF755).
+
+**Follow-up:** none yet. The measurements are in research 88, "PF907 group 2 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here

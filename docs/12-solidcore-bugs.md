@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
+- [`boxes-a-hair-apart-difference-empty`](#boxes-a-hair-apart-difference-empty): the difference of two boxes whose faces lie up to 1e-5 apart comes back empty, losing a slab as thick as the resolution.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
@@ -277,6 +278,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: all seven results have the right volume to 2.5e-10, and the areas are within 4e-6. The union is valid both ways. The intersection both ways, the moved intersection and both differences fail its check: `SmFace::Test` #36, "Face Near missing Seam".
 - scx: builds all seven with the right volume to 1.7e-10, and the areas are within 6.1e-6. Its check finds nothing wrong. Two radial-order pieces at the near-tangent places are left undecided because the piece limit runs out.
 - Evidence: `crates/scx-boolean/tests/crossed_cylinders.rs`, `equal_cylinders_whose_axes_just_miss`; research 88, "PF943 as built".
+- Seen: current pin.
+
+### `boxes-a-hair-apart-difference-empty`
+
+**The difference of two boxes whose faces lie up to 1e-5 apart comes back empty, losing a slab as thick as the resolution.**
+
+- Input: two axis-aligned boxes. In `near-coincident-boxes-c9bc03df1c67d591` (brep-conformance), a is at the origin with size (2.0683647993048684, 6.27166055122219, 5.314753654122437), and b is at (1e-7, 1e-7, 2e-7) with size (2.0683746993048686, 6.27166040122219, 5.314753454222437). In `-dbdf7af7224bb68e`, a has size (1.9031915264055976, 9.951704303429239, 3.3088075536634225), and b is at (-1e-10, 2e-7, -1e-9) with size (1.9031815265055976, 9.951704053429237, 3.3088073546634225).
+- Truth: the boxes' overlap, from their intervals. For c9bc, a - b is 7.6e-6 mm³ and b - a is 3.333e-4 mm³, a slab 1e-5 thick on b's far x face. For dbdf, a - b is 3.346e-4 mm³, a slab 1e-5 thick, and b - a is 2.2e-8 mm³.
+- solidcore: both differences, in both cases, come back empty with no error, so the slab is lost. Its union and its common each return the first operand, the same body for both operations (c9bc: 68.943419771742 with a first, 68.943745519751 with b first). These are within the resolution times the area (1.1e-3), so they are right to the stated accuracy.
+- scx: the union and the common in either order build one box within 7.6e-6 of the truth, with a clean check. The differences are refused, `ThinnerThanResolution`: a solid thinner than the resolution would be lost (research 74 §106 `MR1q`, research 88 `BB1`).
+- Evidence: `crates/scx-boolean/tests/boxes_a_hair_apart.rs`, `blocks_a_hair_apart_unite_and_meet_within_the_resolution`; research 88, "PF941 slice 1 as built".
 - Seen: current pin.
 
 ### `thin-lens-intersection-empty`

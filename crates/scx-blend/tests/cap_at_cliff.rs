@@ -118,14 +118,14 @@ fn a_round_beside_a_top_that_runs_on_is_capped_at_the_wall() {
     let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
-    // ten faces, the round and its two caps: a cap is a face of its own on its wall's plane
-    // (the pin, which ends the round on the wall itself, has 11 faces and 25 edges)
+    // ten faces and the round: each cap on its wall's plane is part of the wall, as the pin's
+    // is (row PF934)
     assert_eq!(
         [
             out.faces().count(),
             out.edges().count(),
             out.vertices().count()
         ],
-        [13, 27, 16]
+        [11, 25, 16]
     );
 }
