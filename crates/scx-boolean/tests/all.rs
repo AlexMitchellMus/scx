@@ -6,6 +6,7 @@ mod algebra;
 mod api_cases;
 mod bo29_operands;
 mod bore_wall;
+mod cavity_pieces;
 mod cone_line_contact;
 mod corner_ball;
 mod crossed_cylinders;

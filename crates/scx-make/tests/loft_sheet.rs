@@ -732,7 +732,7 @@ fn opened(sections: &[Section]) -> Made<LoftSheet> {
 
 #[track_caller]
 fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
-    let m = loft_open(sections, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let m = loft_open(sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
     clean(&m.body, scope);
     m
 }
@@ -740,6 +740,7 @@ fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
 fn open_refused(sections: &[Section]) -> LoftRefusal {
     refusal(loft_open(
         sections,
+        &[],
         &mut PlainCx::new().cx(&Document::default()),
     ))
 }
