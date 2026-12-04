@@ -17365,7 +17365,7 @@ Both bodies are the same solid. The pin merges the top's chamfer and its run pas
 
 The cap's vertices are the pin's (lean 4: (16.7689, 0.69878, 9.98875)). Neither is sampled. The first approach, a cap on the plane through the vertex and the section's two feet, was dropped: it took off 4.859651639 and 5.577647376 as a second cap rule.
 
-**Still refused: [1, 2] at lean −4 and −0.1** (pin 11/25/16). The round's rail crosses the top's smooth edge before the square plane. The pin runs the chamfer on over the top to that plane. scx would need that rail's crossing read at the cap end and the run continued onto the top to the station, which neither (b) nor (a) does. Proposed as its own row.
+**Still refused: [1, 2] at lean −4 and −0.1** (pin 11/25/16). The round's rail crosses the top's smooth edge before the square plane. The pin runs the chamfer on over the top to that plane. scx would need that rail's crossing read at the cap end and the run continued onto the top to the station, which neither (b) nor (a) does. Proposed as its own row. Built by PF1002 (below).
 
 **Corpora.** The fillets corpus is unchanged in outcome and volume in all 342 rows, against main c870b6d1f. Only the 11 `18823-c…` rows of (b) differ, in work. The blend replay corpus is unchanged in its totals (295: 261 built, 5 differs, 23 refused, 6 unsupported).
 
@@ -17383,6 +17383,53 @@ A flat profile of lean 0.1 puts about 60% of the time in interval series product
 **Case cost** (`case-cost.sh`, main 0083992c2): total 6777.3G against 6777.2G. Four `18823-chain-and-wall-window-…-bands-overlap-refused` sizes are refused on both sides and cost +2.1% to +2.3%, from (b)'s read of the linked end, which nothing keeps. Reading both ends had cost +4.4%. See docs/13.
 
 **Not found:** the pin's rule for which end a chain is walked from (PF987). Nothing in plan.rs speaks to it.
+
+Sampled: none. Solidcore bugs: none.
+
+## PF1002 as built (2026-12-04): a chamfer rolled on over the top to the End's plane
+
+**The case.** The leaning block (chamfer 1, the top's edge and the round's, edges [1, 2], lean −4 and −0.1, both orders). The run on the round's edge ends at the top's smooth vertex, an End at a smooth vertex (`AtSmooth`), with no other link there. Its rail on the round crosses the smooth edge onto the top before the End's plane, square to the edge at the vertex. The run is unsettled (`NoCrossing`) and was refused as `AtSmooth` after PF973.
+
+**The pin's route** (all #2406, not the fork's): the trace runs on past the End (`c2_end_past_tangent_edge`, fillet_solver/p4.rs). `end_past_tangent_edge`, `end_can_await_rollover` and `end_awaits_rollover` (blend_corner/end.rs) hold when the corner is `AtSmooth`, and a face F of the blended edge has one other edge at the vertex, tangent to the face beyond (`ends_in_tangent_edge`). `place_rolled_rail_end` leaves the rail's traced end for now. `ProcessRollOver` (p5/recovery.rs) then finds the side edge, splits the rail, swaps the support for the face beyond, retraces, and ends both rails on the End's plane (`end_vertex`). The adjusted corner pass builds the End's edges on the face beyond.
+
+**Built.** One march with two targets, named in one place: `trace::roll_on::Toward { Join, End }`, carried by `Crossing.to`. `Join` is BL47b's piece, unchanged. `End` marches the same piece from the crossing to the edge's end at the vertex, the station of the End's plane, with both rails on their faces and no join vertex. Its ends are `RunsOut` there, for the End's cap to cut (`cap_by` reads the piece through `Planned::run_ending`). PF953 B reuses `End` for a free end.
+
+The plan decides it from the body, before any piece is traced (`plan::before_cap`):
+- the seam the rail crosses is an edge at the end's vertex;
+- the rail's face and the face beyond do not carry one surface (a seam of one surface is no rollover);
+- the crossing is short of the End's plane by more than the approximation tolerance;
+- the end is an End at a smooth vertex by the corner's own rule (`at_smooth_end`: `at_smooth`, now shared with `end_at`, with no other asked edge there). Only such open ends are read with seams.
+
+`onto_ends` takes these crossings only where every open end of the run has no other link, and only if every rail that left its face at an open end crossed. It then traces each piece once (`roll_on_to_end`). A piece the march does not build is refused by name (`TraceError::RollOn`); nothing falls back. The plan keeps the piece (`Seam { next: None, traced: Some(i) }`), and geom and insert use that piece (`roll_on_run` returns `rolled[i]`); it is not traced again. Insert re-ends the crossed seam at the vertex before it splices the piece.
+
+| lean | scx off (both orders) | pin off | scx F/E/V | pin F/E/V |
+|---|---|---|---|---|
+| −4 | 6.437879876 | 6.437879876 | 11/25/16 | 11/25/16 |
+| −0.1 | 5.610321814 | 5.610321814 | 11/25/16 | 11/25/16 |
+
+Within 5e-9, no plan overflows, nothing sampled.
+
+**The End's plane, not the run's reach.** The piece was first marched as far as the kept rail ran on (its `RunsOut` reach). On `box_diff_cyl_all_edges` (blend replay, six sizes) the gate holds: the rail on the cylinder's flat end crosses onto the rim's earlier round 0.064 short of the vertex. The march past the vertex stalled at 0.958 past it, so those six would have been refused. The pin's rollover ends both rails on the End's plane. Marched to it, all six build as on main (five truth, one sampled `MixedCorner`), and the leaning block's volumes are unchanged.
+
+**Corpora**, against main 8daa684aa. Fillets: all 342 rows keep their outcome and volume; work moves in one row only (`1207-fillet-box-end-edge-into-unblended-round-partial-chain#3`, 266 to 270). Blend replay: unchanged (295: 261 built, 5 differ, 23 refused, 6 unsupported).
+
+**Cost of the operation alone** (instructions: ten calls less none, over ten):
+
+| ask | pin | scx before | scx now | over pin |
+|---|---|---|---|---|
+| lean −4, [1, 2] | 2050.8M | 900.0M, refused | 3291.9M | 1.61 |
+| lean −0.1, [1, 2] | 2166.9M | 554.7M, refused | 2176.2M | 1.00 |
+
+Asks with no End piece:
+
+| ask | before | now | change |
+|---|---|---|---|
+| lean 4, [1, 2] | 1398.3M | 1412.1M | +1.0% |
+| lean −4, [0, 1] | 2005.4M | 2005.4M | 0.0% |
+| lean 4, [0, 1] | 2370.2M | 2383.3M | +0.6% |
+| lean −0.1, [0, 1] | 2213.2M | 2212.6M | 0.0% |
+
+At lean 4 the run's open end is an End at a smooth vertex, so its seams are read (`leaves_in` with seams), and no crossing there passes the gate. Elsewhere the read is skipped: only an open end that is an End at a smooth vertex is read. A first build read every open end, and cost 38 to 92 work units more on 29 fillet rows that build (up to 18%).
 
 Sampled: none. Solidcore bugs: none.
 ## PF694 as built, second part (2026-12-04): patches that share a region, and a vertex on any NURBS edge
