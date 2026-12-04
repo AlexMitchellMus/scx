@@ -1038,14 +1038,26 @@ fn standing_off(
     zone: f64,
     re: f64,
 ) -> Result<Length, PcurveWriteError> {
-    /// Points evaluated at most. Over the corpora the median search takes 29 and the longest
-    /// 1028, a spline's as well: its spans are bounded in closed form. A search that runs out
-    /// is refused below, not recorded.
+    /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
+    /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
+    /// search that runs out is refused below, not recorded.
     const WORK: u64 = 4096;
+    /// And as many for each knot of the edge and its pcurve: a search reads every span (four
+    /// points, or one closed bound) before it can bound anything, and a traced edge may have
+    /// tens of thousands.
+    const PER_KNOT: u64 = 8;
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    } + match pc {
+        Curve2::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    };
+    let work = WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64));
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let search = |aim| {
-        let (mut budget, stop) = (Budget::new(WORK), Stop::new());
+        let (mut budget, stop) = (Budget::new(work), Stop::new());
         match fitted_pcurve_gap(surface, pc, curve, &interval, aim, &mut budget, &stop) {
             Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Ok(gap),
             Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),

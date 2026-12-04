@@ -35,6 +35,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, pcurve_of};
 use scx_testkit::bodies::{Kind, generate};
@@ -873,6 +874,51 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
     assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
     assert!(
         got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0,
+        "{got}"
+    );
+}
+
+/// The search's work goes with the edge's spans: a traced edge of thousands of them, a hair
+/// off its plane, records its distance as a short one does.
+#[test]
+fn an_edge_of_many_spans_records_its_distance() {
+    const SPANS: usize = 3000;
+    const OFF: f64 = 1e-7;
+    let at = |i: usize| fmath::sin_cos(TAU * (i % SPANS) as f64 / SPANS as f64);
+    let mut knots = vec![0.0];
+    knots.extend((0..=SPANS).map(|i| i as f64));
+    knots.push(SPANS as f64);
+    let knots = KnotVector::new(1, knots).unwrap();
+    let ring = (0..=SPANS).map(|i| [at(i).1, at(i).0, OFF]).collect();
+    let flat = (0..=SPANS).map(|i| [at(i).1, at(i).0]).collect();
+    let ring = Curve::Nurbs(NurbsCurve::new(knots.clone(), ring, None).unwrap().into());
+    let pcurve = Curve2::Nurbs(NurbsCurve::new(knots, flat, None).unwrap().into());
+    let (mut d, _) = solid();
+    let v = vertex(&mut d, ring.point(0.0));
+    let over = span(0.0, SPANS as f64);
+    let e = edge(&mut d, ring, over, [v, v]);
+    let given = Given {
+        edge: e,
+        sense: FWD,
+        pcurve,
+        interval: over,
+        bound: None,
+    };
+    let (recs, _) = d
+        .fitted_loops(
+            &Surface::Plane(Plane::new(Frame::WORLD)),
+            &[vec![(e, FWD)]],
+            &[given],
+            &doc(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let r = recs[0].uses[0].bound.clone().unwrap();
+    let got = r.acc.length().mm();
+    assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+    assert!(
+        got >= OFF * (1.0 - 1e-6) && got <= doc().resolution().zone().mm(),
         "{got}"
     );
 }
