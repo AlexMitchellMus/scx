@@ -23861,6 +23861,48 @@ New: `bad_stretch_asks_are_refused`. No tests were removed.
   - Conic round (scx-blend): rails G1, G2 refuted.
 - **Removed test.** `tangent_edge::continuity_still_waits_for_a_nurbs_face` proved continuity refused a NURBS face; it no longer does.
 - **Ledger.** 10 worklist keys moved. Slice 11's targets were renamed: `normal_at`/`normal_over` became `read_at`/`read_over` + `normal`.
+
+## nurbs port slice 15 as built
+
+Knot removal of a whole curve (pin `crv_tool::p2::Curve::remove_knots`,
+`remove_knots_constrained`; `crv_adv::p2::Curve::remove_knots_deriv_constraints`), in the
+scx-nurbs `removal` module.
+
+- `NurbsCurve::remove_knots(tolerance, kept: [usize; 2]) -> KnotRemoval` removes copies one
+  at a time, always the one whose removal moves the curve least (the pin's order, the first in
+  parameter order among equals). A copy refused once (past the tolerance, a weight that is not
+  positive, a bound that cannot be taken, or a kept end) is not tried again, as the pin's
+  `NOT_REMOVABLE`; after a removal the copies whose equations read the moved points or knots
+  are bounded again.
+- Each removal's bound is certified: `deviation::distance_within` over `U[r - p]..U[r + p]`
+  about the last copy `r` (outside it the curve is unchanged bit for bit), added to those spans
+  of the original curve; a removal is kept only while every span it touches stays within the
+  tolerance. The pin sums estimates there (basis maxima found numerically, a rational
+  tolerance scaled by `w_min / (1 + |P|_max)`), so a removal its estimate passed beyond the
+  tolerance is refused here and one it overestimated is kept. Rational curves are removed on
+  their homogeneous points.
+- Derivative constraints: `kept = [der, der]` for both ends, `[der, 0]` or `[0, der]` for one,
+  `[0, 0]` for none (`ConstrainedEnds`, `der`). The pin's index test is kept: a copy is not
+  removed while its last copy's index `r <= p + kept[0]` or `r > n - kept[1]`, which leaves
+  the end points and knots the derivatives are made of bit for bit.
+- No cancel token (`remove_knots_deriv_constraints_cancellable`): each removal is one bounded
+  step. No `REMOVAL_PARAM_TOL` or weight limits.
+- Tests (scx-nurbs `remove_knots`): pin ports `remove_knots_undoes_refinement`,
+  `remove_knots_keeps_needed_knot`, `remove_knots_deriv_constraints_keeps_ends`; new
+  `kept_derivatives_keep_the_end_points_and_knots`,
+  `the_bound_covers_the_move_and_stays_within_the_tolerance` (sampled distance never above
+  the bound), `a_rational_curve_comes_back`, `copies_go_one_at_a_time_and_a_corner_stays`,
+  `bad_tolerances_are_refused`. The pin's `huge_degree_is_an_error` has no counterpart (a
+  `KnotVector` caps the degree). `the_pins_goldens`: the pin's 106 `remove_knots_deriv`
+  cases of `nlib.crv_adv_p2` on the inline curves of its edge cases, inline under
+  `tests/data`; all succeed within the tolerance and leave the knots the pin left, all 106
+  (so on these the certificate and the estimate agree). The 36 cases on upstream `.smc`
+  curves are not taken.
+- Ledger: 8 keys. `remove_knots_constrained` ported (from partial); the deriv constraint
+  wrappers and the estimate helpers (`remove_knot_max_err`, `remove_knot_max_err_of`,
+  `span_maxima`, `min_max_or_default`, `combine_bounds`) retargeted to `remove_knots`.
+- Sampled: none. Solidcore bugs: none.
+
 ### blend-feet port slice 16 as built (12-04): the whole-length tangent roll-over, traced (PF80)
 
 The pin rolls a round over a smooth far edge of the face beside it before the trace
