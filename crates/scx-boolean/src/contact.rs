@@ -527,43 +527,6 @@ fn meet(ops: Operands<'_>, side: Side, mine: VertexId, theirs: VertexId) -> bool
     vv(ops, va, vb).is_some()
 }
 
-/// Whether an edge is a conic arc held as one rational quadratic span (three control points
-/// and weights), whose foot is the conic's own closest-point problem.
-fn is_conic_arc(shape: &EdgeShape) -> bool {
-    matches!(
-        shape,
-        EdgeShape::Curve { curve: Curve::Nurbs(n), .. }
-            if n.degree() == 2 && n.points().len() == 3 && n.weights().is_some()
-    )
-}
-
-/// Whether the curved NURBS edge `shape` lies in the plane of a planar face of `body` at the
-/// vertex `v`, within `reach`: every control point is that near the plane, the weights positive,
-/// so the curve in their hull is too. The vertex then meets the edge in that plane, as two
-/// coplanar profiles meet.
-fn in_plane_at(body: &Brep, v: Vertex<'_>, shape: &EdgeShape, reach: f64) -> bool {
-    let EdgeShape::Curve {
-        curve: Curve::Nurbs(n),
-        ..
-    } = shape
-    else {
-        return false;
-    };
-    n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
-        && v.edges()
-            .flat_map(scx_brep::Edge::fins)
-            .filter_map(|fin| body.face(fin.face))
-            .any(|f| {
-                let Surface::Plane(p) = f.surface() else {
-                    return false;
-                };
-                let (o, z) = (p.frame().origin(), *p.frame().z());
-                n.points()
-                    .iter()
-                    .all(|&q| (Point3::from(q) - o).dot(z).abs() <= reach)
-            })
-}
-
 /// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
 fn ve(
     ops: Operands<'_>,
@@ -584,29 +547,14 @@ fn ve(
     {
         return Ok(None);
     }
-    // A vertex on an edge that is a conic arc held as one rational quadratic span is placed
-    // through the edge's foot, as the pin's `drop_point` does, and owes `NurbsEdgeFoot` for
-    // it. So is one on a curved NURBS edge that lies in the plane of a face at the vertex
-    // (88 `N1a`). A vertex on any other is refused at the edge as before: lifting it let four
-    // rows run on to the floor box that refuses them, at up to 700 times the work (80 `BO23m`
-    // as built).
+    // On a curved NURBS edge the vertex is placed through the edge's foot, as the pin's
+    // `drop_point` does, and the contact owes `NurbsEdgeFoot` for it.
     let Some(EdgeFoot {
         t,
         point: foot,
         distance: d,
         owed,
     }) = edge_foot(ed, side.other(), p, reach, budget, stop)?
-        .map(|f| {
-            if f.owed.is_none()
-                || is_conic_arc(ed.shape())
-                || in_plane_at(ops.of(side), vx, ed.shape(), reach)
-            {
-                Ok(f)
-            } else {
-                f.certified(e, side.other())
-            }
-        })
-        .transpose()?
     else {
         return Ok(None);
     };
