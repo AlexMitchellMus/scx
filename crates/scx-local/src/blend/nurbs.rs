@@ -37,6 +37,9 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -516,9 +519,11 @@ fn hermite(a: &[[f64; 3]; 4], b: &[[f64; 3]; 4], degree: u8) -> Result<NurbsCurv
 
 /// Whether the faces across `e` are proved tangent along it within the pin's 5 degrees
 /// ([`RAIL_TANGENCY`]), by the certified largest angle of their normals
-/// (`scx_surface::seam_angle`) over their exact NURBS images (an analytic face's over
-/// its box). Not proved (undecided within the budget, or no bound to be had) is not tangent,
-/// as the pin skips an edge its test rejects.
+/// (`scx_surface::seam_angle`) over their exact NURBS images. An analytic face's image is
+/// taken over its box; where the kind is closed (a turned face), the edge is read in two
+/// halves, each over an image a turn wide centred on the half, so no image's own seam lies
+/// on the piece it is read along. Not proved (undecided within the budget, or no bound to be
+/// had) is not tangent, as the pin skips an edge its test rejects.
 ///
 /// # Errors
 ///
@@ -540,32 +545,109 @@ pub(super) fn tangent(
     let mut sides = Vec::with_capacity(2);
     for f in [a, b] {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        let s = match face.surface() {
-            Surface::Nurbs(n) => (**n).clone(),
-            other => {
-                let Some(over) = face.uv_box() else {
-                    return Ok(false);
-                };
-                other.to_nurbs(&over)?
-            }
+        let Some(over) = face.uv_box() else {
+            return Ok(false);
         };
-        sides.push(s);
+        sides.push((face.surface(), one_turn(face.surface(), over)));
     }
-    let [sa, sb] = &sides[..] else {
-        return Ok(false);
+    let closed = sides
+        .iter()
+        .any(|(s, _)| !matches!(s, Surface::Nurbs(_)) && periodic(s));
+    let pieces = if closed {
+        let mid = interval.mid();
+        vec![
+            Extent1d::new(interval.min(), mid),
+            Extent1d::new(mid, interval.max()),
+        ]
+    } else {
+        vec![Some(*interval)]
     };
-    match seam_angle(
-        curve,
-        interval,
-        [sa, sb],
-        Aim::Against(RAIL_TANGENCY),
-        budget,
-        stop,
-    ) {
-        Ok(angle) => Ok(angle.exceeds(RAIL_TANGENCY) == Some(false)),
-        Err(_) if stop.check().is_err() => Err(LocalError::Stopped),
-        Err(_) => Ok(false),
+    for piece in pieces {
+        let Some(piece) = piece else {
+            return Ok(false);
+        };
+        let at = curve.point(piece.mid());
+        let mut images = Vec::with_capacity(2);
+        for (s, over) in &sides {
+            let image = match s {
+                Surface::Nurbs(n) => (**n).clone(),
+                other => {
+                    let Some(window) = centred(other, *over, at, budget, stop)? else {
+                        return Ok(false);
+                    };
+                    other.to_nurbs(&window)?
+                }
+            };
+            images.push(image);
+        }
+        let [sa, sb] = &images[..] else {
+            return Ok(false);
+        };
+        match seam_angle(
+            curve,
+            &piece,
+            [sa, sb],
+            Aim::Against(RAIL_TANGENCY),
+            budget,
+            stop,
+        ) {
+            Ok(angle) if angle.exceeds(RAIL_TANGENCY) == Some(false) => {}
+            Err(_) if stop.check().is_err() => return Err(LocalError::Stopped),
+            Ok(_) | Err(_) => return Ok(false),
+        }
     }
+    Ok(true)
+}
+
+/// Whether either direction of `s` is closed.
+fn periodic(s: &Surface) -> bool {
+    let d = s.domain();
+    matches!(d.u, ParamDomain::Periodic { .. }) || matches!(d.v, ParamDomain::Periodic { .. })
+}
+
+/// `over` with each periodic direction of `s` put as the turn centred on the foot of `at`
+/// (the face's box is at most a turn there); `None` where the foot cannot be had.
+fn centred(
+    s: &Surface,
+    over: Extent2d,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, LocalError> {
+    if !periodic(s) {
+        return Ok(Some(over));
+    }
+    let Ok(inv) = s.invert(at, None, None, budget, stop) else {
+        if stop.check().is_err() {
+            return Err(LocalError::Stopped);
+        }
+        return Ok(None);
+    };
+    let uv = inv.foot().at;
+    let d = s.domain();
+    let turn = |dom: &ParamDomain, e: Extent1d, c: f64| match *dom {
+        ParamDomain::Periodic { period, .. } => {
+            Extent1d::new(c - 0.5 * period, c + 0.5 * period).unwrap_or(e)
+        }
+        _ => e,
+    };
+    Ok(Some(Extent2d::from_intervals(
+        turn(&d.u, over.x_interval(), uv.x),
+        turn(&d.v, over.y_interval(), uv.y),
+    )))
+}
+
+/// `over` with each periodic direction held to one turn: a face's box passes a whole turn
+/// only by the rounding of its ends, which the kind's `to_nurbs` refuses.
+fn one_turn(s: &Surface, over: Extent2d) -> Extent2d {
+    let d = s.domain();
+    let held = |dom: &ParamDomain, e: Extent1d| match *dom {
+        ParamDomain::Periodic { period, .. } if e.length() > period => {
+            Extent1d::new(e.min(), e.min() + period).unwrap_or(e)
+        }
+        _ => e,
+    };
+    Extent2d::from_intervals(held(&d.u, over.x_interval()), held(&d.v, over.y_interval()))
 }
 
 /// The faces across `rails` from `f`.
