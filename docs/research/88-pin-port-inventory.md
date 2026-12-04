@@ -12621,13 +12621,13 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). Nineteen had a row already: nine basin rims (PF835 to PF837) and ten peg and concave-arc cases (PF840). This section covers the other 26: what refuses each one, the solidcore function that builds it, and the groups they fall into.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901).
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
 | Group | Cases | scx refusal | Solidcore function | Nearest scx code | Size | Row |
 |---|---|---|---|---|---|---|
-| 1. Cone ring ends | 20531 10 degrees #3, 30 degrees #3 | `RibTrace`, e10 on f4: a region of size 0 at (-3.999, 103.982, 1.921), on the cylinder of radius 104 | `fillet_geom/p3.rs:610`, its FilletXSideFace arm (inf) | geom.rs `cut_pieces` | S to M | PF894 |
+| 1. Cone ring ends | 20531 10 degrees #3, 30 degrees #3 | `RibTrace`, e10 on f4: a region of size 0 at (-3.999, 103.982, 1.921), on the cylinder of radius 104 | `fillet_geom/p3.rs:610`, its FilletXSideFace arm (inf) | geom.rs `cut_pieces` | S to M | PF894, built 12-04 ("PF894 as built"): the cause was in `end_box`, not in the intersection |
 | 2. A torus sheet touching a plane | 851 arc top edge 9-5 #3, full wall height #3 | `Crease`, the Boolean's torus and plane: `Unresolved`, size 0.029, at (62.162, 0, 0.507) and (62.162, 0, 0.007) | `session/trim_at_creases.rs:2212 trim_sheet_into`; `fillet_overflow.rs:147, 207` | scx-ssi `analytic/section.rs` and `general` | M | PF895 |
 | 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896 |
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
@@ -13912,3 +13912,42 @@ scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 
 **Cost.** The operation on the case is 6.30G instructions against the pin's 58.01G, 0.11 times.
 
 **Sampled.** None. The row is proved. Solidcore bugs: none.
+
+## PF894 as built (12-04)
+
+Group 1 of "The fillet cases solidcore builds and scx refuses": `20531-round-cone-end-meets-start-plane-of-10-degree-ring#3` and the 30 degree one, which solidcore builds and scx refused with `RibTrace`, e10 on f4.
+
+**Cause.** The edge between the ring's cone end and its start plane is rounded by 2. One rail ends on the cylinder of radius 104, about 2 mm past the start plane. The cut of the round by that cylinder is traced over the face's box grown to the rail ends' feet (`geom.rs` `end_box`). Each foot was inverted on the bare surface, which answers in the surface's own period, and the start plane lies at the cylinder's seam: the foot read 651 mm instead of -2 mm. The union with the face's box ran from -187 to 819 mm, 1.54 turns of the cylinder. The trace was refused over it, and the point that the refusal named, a region of size 0 at (-3.999, 103.982, 1.921), is neither a tangency nor a fault of `general::intersect`.
+
+**Fix.** Each foot is moved by whole periods to the turn nearest the middle of the face's own box (`nearest_turn`). A face of less than a turn and a foot close to it have one such turn.
+
+**Solidcore's function.** `calc_fillet_int_side_face_with_context_and_error_info` (`fillet_geom/p5.rs:1740`), reached from the FilletXSideFace arm at `fillet_geom/p3.rs:610`, intersects the round with the face's surface, extended where needed. It was read, not traced: scx has the same step, and only the box was wrong.
+
+**Volumes.** The case's own figures are Pappus less the round's integral over its spine, to 1e-5.
+
+| Case | Case's figure | Solidcore | scx |
+|---|---|---|---|
+| 10 degrees | 2986.973989285 | 2986.97398939 | 2986.973989390 |
+| 30 degrees | 8970.428086256 | 8970.42808636 | 8970.428086360 |
+
+**Other rows.** `22821-round-concave-edge-ends-on-split-cove#2` and `report-round-inside-corner-ending-on-coves#13` were built sampled, owed `RibTrace`. With the fix they are built to truth with nothing owed, so their certified trace lands; their boxes were not printed. No other row of `fillets_count.txt` or `blend_replay_count.txt` changes.
+
+**Costs** (release, `instructions:u`, one pinned core, best of 3; 1e9 instructions). Each figure
+is the case's run less an empty run and less reading the case, and less the harness's own
+contract proof and volume, which are not the op's. Those two were counted by sampling, which
+misses some, so scx's figures are upper bounds.
+
+| Row | pin | before | now | now / pin |
+|---|---|---|---|---|
+| `20531-...-10-degree-ring#3` | 3.93 | 19.64 (refused) | at most 2.88 | 0.73 |
+| `20531-...-30-degree-ring#3` | 4.00 | 19.69 (refused) | at most 2.19 | 0.55 |
+| `22821-round-concave-edge-ends-on-split-cove#2` | 1.73 | 0.36 | at most 0.26 | 0.15 |
+| `report-round-inside-corner-ending-on-coves#13` | 5.63 | 15.57 | at most 1.05 | 0.19 |
+
+Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`,
+`1207-fillet-straight-edge-ending-on-boss#3`) cost what they did, to 1 part in 10,000.
+
+**Test.** `scx-blend/tests/ring_end.rs`: the ring with its rounded cap on the seam, within the rail end's overhang of it on either side, and clear of it, and the ring on either side of the cap. Each is a solid with the case's volume. The first version also ran the 30 degree ring and ten positions of both; all passed, with volumes equal to 2e-11 mm³, and it was cut for its time.
+
+**Sampled.** None new, two fewer. Solidcore bugs: none.
+
