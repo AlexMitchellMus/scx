@@ -5,8 +5,8 @@ solidcore, and that were merged anyway because the answer was worth more than th
 here so that it can be made faster later. An entry is removed when its cases are back under 1.5
 times.
 
-This is not a list of every slow case. A case that is over the limit and has no entry here was
-not accepted, and is a fault to report.
+This is not a list of every slow case. Older cases found by a survey are at the end, under "Known,
+not accepted". Any other case over the limit was not accepted, and is a fault to report.
 
 Each entry gives:
 
@@ -89,3 +89,117 @@ The first two leave the ten at about 4x. Reaching 1.5x needs the Boolean and the
 something much cheaper, as in solidcore, which trims at the creases without a Boolean.
 
 **Follow-up:** PF851, for the ten rows and the slot.
+
+### The first read of two blend bodies (PF729, 2026-12-03)
+
+Reading a record proves each certified span of a blend face's net again. Instructions of the read, best
+of three, against solidcore 08ddd4cd09's first read of the same body:
+
+| Body | Ratio | Note |
+|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 7.7 | 26.1G; 35.6G before PF729 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 1.9 | writing plus reading is no dearer than before PF729 |
+
+Over the 29 bodies where solidcore has a surface to prove, the first reads together cost 0.32 times
+its own. Solidcore also remembers its proofs within a session, so its repeat reads cost 2M to 42M;
+scx proves them again each time. How to measure again is in research 88, "PF729 as built".
+
+**Where the time goes.** In proving the spans. It has not been split by stage.
+
+**Ideas left** (estimates, not measured): remember a proof by the record's bytes; the cheaper enclosure
+planned as PF755 step 2.
+
+**Follow-up:** PF890.
+
+### The meshes of seven blend bodies (PF725 part 2, PF728 step B, 2026-12-03)
+
+The meshes of fourteen blend bodies cost 5.8 to 1,134 times solidcore's. Seven are now within 1.5
+times. These seven are not. One mesh at a chord of 0.005 of the box diagonal, instructions in user
+code, best of 3, one thread, branch `pf728b` (main 365ed9321 merged) against solidcore 08ddd4cd09 at
+the same chord. "Before" is main 7456151aa.
+
+| Body | solidcore | Before | Now | Over solidcore, before / now | Triangles, before / now / solidcore |
+|---|---|---|---|---|---|
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 62.5M | 3,042M | 255.2M | 48.7 / 4.1 | 10,734 / 3,194 / 370 |
+| `14755-round-between-cone-and-plane-chamfers#0` | 12.9M | 14,743M | 41.5M | 1,134 / 3.2 | 6,182 / 326 / 162 |
+| `3779-fillet-all-spline-spans#3` | 53.0M | 6,822M | 150.7M | 128.6 / 2.8 | 37,506 / 2,628 / 518 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 18.6M | 15,538M | 43.0M | 842 / 2.3 | 28,250 / 462 / 266 |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 12.0M | 10,169M | 22.7M | 846 / 1.9 | 35,518 / 166 / 150 |
+| `3779-chamfer-all-spline-spans#3` | 31.1M | 1,001M | 58.5M | 32.2 / 1.9 | 10,868 / 876 / 240 |
+| `report-drafted-peg-front-round-r2#3` | 13.5M | 635M | 25.4M | 47 / 1.9 | 3,452 / 572 / 210 |
+
+**Where the time goes.** On the long thin strips (`cov-fillet`, both `3779`, the peg), in triangles:
+the lattice has one side length in both directions, set by the worse one. On the other three,
+merging the spans (the search and the proof together) is 43% of `14755-...#0` and 54% each of
+`every-fillet-after-...` and `...-top-edge-after-arc-round-r1` (about 110 to 210 samples each).
+
+**Ideas left** (estimates, not measured): a lattice with a side for each direction (PF728 step C, on
+hold); meshing only the triangles round a fold again (PF852), which would help mostly `14755-...#0` and
+the peg.
+
+**Follow-up:** PF728 step C, PF852. The measurements are in research 88, "PF728 as built, step B".
+
+## Refused cases that cost more than before
+
+scx refuses these before and after the change named, and the refusal now takes longer. They are here
+whatever their ratio to solidcore, because a refusal should not get dearer. Each change was accepted for
+what it corrects elsewhere.
+
+### Marched ribs whose pcurves follow them (PF841, 2026-12-04)
+
+Instructions of the whole case, main 365ed9321 against branch `pf841` (fb5e323a7).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` | 1.010G | 1.052G | +4.2% |
+| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5` | 1.944G | 1.983G | +2.0% |
+| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5` | 3.242G | 3.300G | +1.8% |
+| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` | 3.558G | 3.603G | +1.3% |
+
+**Where the time goes.** Their ribs are marched, each step now with its pcurves read against the curve,
+before the blend is refused.
+
+**Ideas left.** Refuse before the march: PF791 reports that its branch refuses the last three sooner.
+
+**Follow-up:** PF791, PF840. The measurements are in research 88, "PF841 as built".
+
+### Faces whose edges cross (PF560, 2026-12-04)
+
+Instructions of one flat mesh of the recorded body at a chord of 0.5% of its box diagonal, main f91acf12a
+against branch `pf560`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 0.419M | 0.438M | +4.5% |
+| `report-chamfer-slanted-side-into-upright-corner#17` | 0.529M | 0.550M | +3.9% |
+
+Their plans cost 4.8% and 5.0% more. Both bodies are wrong, and rightly refused. Four right bodies that were
+refused as these are now mesh.
+
+**Where the time goes.** Before a face whose chords cross is refused, a common point of the two edges is
+looked for, to tell edges that cross from edges whose chords do. The share falls as the outline grows: on made
+prisms with a crossing face it is at most 21% at 8 sides, and 4% to 7% at 2048.
+
+**Ideas left.** None that keep the repair: the wireframe is already reused, and one refused face is looked at.
+
+**Follow-up:** PF819 and PF820, which build the two bodies right, so that they mesh and these refusals are not
+reached. The measurements are in research 88, "PF560 as built".
+
+## Known, not accepted
+
+Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
+fixed the same day (`4505-join-coil-through-cylinder-wall#6` and
+`17167-cylinder-touching-a-torus-seam-r2-5#8`). These five were improved or looked at, and are still over it. The
+ratios are the last ones recorded, for the operation alone. They have not been measured again since,
+so later work may have changed them. The benchmarks will show where they stand.
+
+| Case | Ratio in the survey | Last recorded | Research 88 |
+|---|---|---|---|
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 66 | 42 | SD1b |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 220 | 29 | SD1b |
+| `cov-fillet-exact-oblique-plane-cone-rim-r1-5#3` | 24 | 19 | SD1b |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | 25 | 9.6 | SD1b |
+| `cone-side-broken-by-a-hole-shell-in-2-open-bottom` (offset) | 3.4 | 2.9 | SD3 |
+
+For `every-block-cylinder-crease-top-edge-after-arc-round-r1#3`, about half the time left was in proving the blend's surface to
+its tolerance, where solidcore samples it. PF755 step 2 is a cheaper proof.

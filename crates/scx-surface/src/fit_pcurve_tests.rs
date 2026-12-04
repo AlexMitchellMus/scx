@@ -326,6 +326,53 @@ fn refusals_are_typed() {
     assert_eq!(e, PcurveFitError::Aim { within: -1.0 });
 }
 
+/// PF740: a line off a cylinder by the aim, to a few units either side of it, is refused before
+/// the search, as one past it is; nearer by a part of the aim, down to 1e-5, it is fitted. A turned
+/// cylinder, so that the distance has rounding of its own along the line.
+#[test]
+fn a_line_off_a_cylinder_by_the_aim_is_not_searched_to_the_cap() {
+    let stop = Stop::new();
+    let frame = Frame::new(
+        Point3::new(3.0, -2.0, 7.0),
+        Vec3::new(0.36, 0.48, 0.8),
+        Vec3::new(0.8, -0.6, 0.0),
+    )
+    .unwrap();
+    let (r, aim) = (2.0, 5e-6);
+    let wall = Surface::Cylinder(Cylinder::new(frame, mm(r), Sense::Forward).unwrap());
+    let out = (Vec3::new(0.8, -0.6, 0.0) + Vec3::new(0.48, 0.64, -0.6)) * 0.5_f64.sqrt();
+    let fit = |off: f64| {
+        let line =
+            Curve::Line(Line::new(frame.origin() + out * (r + off), frame.z().as_vec()).unwrap());
+        let mut budget = Budget::unlimited();
+        spline_pcurve(
+            &line,
+            &wall,
+            span(-3.0, 5.0),
+            PcurveAim::within(aim),
+            res(1e-9),
+            &mut budget,
+            &stop,
+        )
+    };
+    for side in [1.0, -1.0] {
+        for off in [1.0 - 1e-9, 1.0 - 1e-12, 1.0, 1.0 + 1e-12, 1.0 + 1e-9, 1.1] {
+            let e = fit(side * off * aim).unwrap_err();
+            let PcurveFitError::OffSurface { bracket } = e else {
+                panic!("{off}: {e:?}");
+            };
+            assert!(
+                (bracket.upper() - off * aim).abs() < 1e-11,
+                "{off}: {bracket:?}"
+            );
+        }
+        for room in [0.1, 1e-3, 1e-5] {
+            let fit = fit(side * (1.0 - room) * aim).unwrap();
+            assert!(fit.bound <= aim && fit.spans.len() <= 2, "{room}: {fit:?}");
+        }
+    }
+}
+
 /// 77 §8 FT5: a circle on a cylinder written as NURBS (its `to_nurbs`, in the analytic uv:
 /// `u` arc length, `v` height). The face has no chart, so the uv is its certified nearest
 /// point; the fit is within each aim, its image within the aim of the circle's closed form,

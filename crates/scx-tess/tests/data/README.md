@@ -1,10 +1,28 @@
 # Bodies the mesher's boundary tests read
 
 Bodies in `scx-record`'s text form, each made by scx from a case of solidcore's public fillet
-corpus (`kernel_cases/fillets`, Apache-2.0). `tests/boundary.rs` says what is in each.
+corpus (`kernel_cases/fillets`, Apache-2.0). `tests/boundary.rs` and `tests/mend.rs` say what is in each.
 
 | File | Case |
 |---|---|
 | `break_beside_end_vertex.txt` | 12060-chamfer-closed-shoulder-at-tangent-seam |
 | `corner_cut_by_both_faces.txt` | chamfer-slot-back-wall-across-a-rounded-groove-0-4 |
+| `full_round_rails_share_a_run.txt` | `a_full_round_whose_rails_meet_along_part_of_one_of_them`, p1_rev0_r0.5 (solidcore's own test, not the corpus) |
+| `rail_touches_a_straight_edge.txt` | 23835-cylinder-boss-round-touches-floor-round, as built before rails were split where they touch |
+| `rails_run_along_each_other.txt` | 1080-fillet-notched-block-top-outline-r7 |
 | `rails_touch_at_a_seam.txt` | 23835-two-boss-rounds-touch-at-a-seam |
+| `round_folds_across_its_edge.txt` | `the_upright_round_runs_on_until_it_leaves_the_material`, r0.55 (solidcore's own test, not the corpus) |
+| `rounds_nearer_than_their_chords.txt` | `a_round_past_an_inside_round_is_refused_as_breaking_through`, r25 (solidcore's own test, not the corpus) |
+| `strips_rounds_leave_between.txt` | 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit |
+| `wrong_loop_crosses_itself.txt` | report-chamfer-slanted-side-into-upright-corner, a wrong body scx built |
+| `wrong_rail_crosses_an_upright.txt` | 851-fillet-arc-and-upright, the wrong body scx built before PF821 |
+| `wrong_loops_cross.txt` | cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip, a wrong body scx built |
+
+`rounds_close_to_a_corner.txt` (`tests/poles.rs`) is the two rounds of scx's own
+`rounds_that_all_run_to_zero_at_a_vertex_meet_there`, radius 0 to 2 from the
+corner. `round_closed_at_its_last_row.txt` and `round_closed_at_both_ends.txt` (the same file)
+are one round of the same 10 mm block's top front edge, radius 1 to 0 and the quadratic 0, 1, 0.
+
+`strip_at_a_near_straight_corner.txt` is the concave round of scx's own
+`blends_join_at_a_near_straight_corner_only_within_the_vertex_check`, its corner 0.005 degrees
+off straight.

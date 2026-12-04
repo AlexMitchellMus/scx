@@ -155,8 +155,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: the closed shell of a stepped boss (the body of #25159), with a step `s` between its two tops.
 - Truth: the closed-form volume.
 - solidcore: for `s` up to 2e-5 the cavity is too big by 0.5 `s` at wall 0.5 and by 0.18 `s` at wall 0.9. It is exact at walls 1.0 and 1.2, and from 2.1e-5 up.
-- scx: has a similar fault, fix in progress (PF744). For `s` up to 2e-5 it is out by 2 `s` at wall 0.5 and 0.4 `s` at wall 0.9.
-- Evidence: scx test `a_boss_stepped_by_two_zones_joins_its_cavitys_tops` (PF744).
+- scx: right for every `s` over its coincidence distance of 1e-5 (PF744). Up to that it may read the two tops as one, and is then out by at most `s` times the area that moves.
+- Evidence: `crates/scx-offset/tests/pin_move_pm1_8c.rs`, `a_stepped_boss_shells_to_its_step_at_every_wall`; research 88, "PF744 as built".
 - Seen: current pin.
 
 ### `distance-angle-chamfer-foot-on-tangent-plane`
@@ -886,4 +886,5 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `12342-round-wall-and-ledge-edges-r5-refused`: solidcore's 9242.426134804868 is right. The case's closed form and a separate integration both agree. scx refuses it (`Interacts`), which is a gap in scx.
 - `3850-hole-through-wall-after-cross-cut`: solidcore's 32502.304465986 is right. The truth recorded with the case, 32502.3067, was 2.2e-3 too high.
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
+- `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.

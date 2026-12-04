@@ -38,6 +38,7 @@
 
 mod basis;
 pub mod bezier;
+mod coarse;
 mod compatible;
 mod curve;
 mod curves;
@@ -57,6 +58,7 @@ pub mod step;
 mod trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
+pub use coarse::Coarse;
 pub use curve::NurbsCurve;
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
@@ -86,6 +88,7 @@ const _: () = {
     ok::<BasisJet<2>>();
     ok::<NurbsCurve<3>>();
     ok::<CompatibleCurves<3>>();
+    ok::<Coarse<NurbsCurve<3>>>();
     ok::<Homogeneous<3>>();
     ok::<NurbsError>();
     ok::<KnotRemoval<3>>();

@@ -23,6 +23,12 @@
 //! by signed area, and the faces of all planes join at shared vertices into shells, a solid
 //! region for each shell of positive volume.
 //!
+//! **One distance joins.** Offset planes and computed corners are one within the zone, the
+//! distance within which two places are one (row `PF744`). The raw offset's corners are
+//! meets of three planes, good to rounding, so they need no more; two planes further apart
+//! than the zone are two faces, and joining them would make the wall over one of them
+//! thinner by the distance between them.
+//!
 //! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
 //! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
 //! Grinspun, Zorin and Jacobson, *Mesh Arrangements for Solid Geometry* (SIGGRAPH 2016),
@@ -140,7 +146,7 @@ pub(crate) fn planar_offset(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Planar>, OffsetError> {
-    let tol = body.resolution().xsect().mm();
+    let tol = body.resolution().zone().mm();
     let Some(ins) = inputs(body, asks) else {
         return Ok(None);
     };
@@ -158,6 +164,19 @@ pub(crate) fn planar_offset(
     let slabs = Slabs::of(body, &ins, asks);
     assemble(body, &outs, tol, asks, slabs.as_ref(), cx).map(Some)
 }
+
+/// How far a point stands from a slab's bounds, in zones, to count as inside it. It must
+/// exceed how far a plane of the result may stand from the bound it is meant to lie on: one
+/// zone where [`Soup::groups`] joined its plane to another's, one where [`Builder::plane`]
+/// did, one where a body's neighbouring faces were read as one plane, and rounding. Ten is
+/// three times that.
+const SLAB_PAD: f64 = 10.0;
+
+/// How far into a result face's material its slabs are asked, in zones. A face on a slab's
+/// far bound must be told by its side of it: the point must clear [`SLAB_PAD`] and the three
+/// zones that pad allows for, so more than 13. At 100 a slab is read from 110 zones deep; a
+/// thinner wall has no slab that holds a point, so no shell is dropped for it.
+const SLAB_PROBE: f64 = 100.0;
 
 /// The inward faces' removal slabs, for an offset with no outward distance: the points over
 /// a face, within its distance of it on the material's side. No point of the offset lies
@@ -224,13 +243,13 @@ impl Slabs {
         }
         Some(Self {
             faces,
-            tol: body.resolution().xsect().mm(),
+            tol: body.resolution().zone().mm(),
         })
     }
 
     /// Whether `q` lies inside some face's removal slab, clear of its bounds.
     fn holds(&self, q: Vec3) -> bool {
-        let pad = 10.0 * self.tol;
+        let pad = SLAB_PAD * self.tol;
         self.faces.iter().any(|f| {
             let depth = f.h - f.n.dot(q);
             if depth <= pad || depth >= f.depth - pad {
@@ -1327,7 +1346,7 @@ fn assemble(
     // A shell whose faces' inner sides all lie in removal slabs is a cell turned inside out
     // twice: dropped. One with some faces so and some not is refused.
     if let Some(slabs) = slabs {
-        let eps = 100.0 * tol;
+        let eps = SLAB_PROBE * tol;
         let mut drop = vec![false; outs.len()];
         for &s in &shells {
             let inner: Vec<bool> = outs
