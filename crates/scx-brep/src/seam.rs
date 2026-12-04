@@ -557,6 +557,15 @@ impl Hull {
         self.axis_reach
     }
 
+    /// Adds what `other`, on the same frame, holds. Its widening is in its arcs already: a
+    /// margin, not a tolerance a gap is measured by.
+    fn join(&mut self, other: &Self) {
+        self.arcs.extend_from_slice(&other.arcs);
+        self.whole |= other.whole;
+        self.on_axis |= other.on_axis;
+        self.axis_reach = self.axis_reach.max(other.axis_reach);
+    }
+
     fn push(&mut self, (w, axis): (Wedge, Option<f64>)) -> bool {
         if let Some(r) = axis {
             self.on_axis = true;
@@ -1216,6 +1225,26 @@ fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
 /// [`Region::Features`], a face whose seam the turn cannot carry (`SeamShape`), refused
 /// before its hull is built.
 pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom, SeamError> {
+    room_beside(body, face, region, &Hull::new())
+}
+
+/// [`seam_room`] of [`Region::Features`], clear as well of `band`, a hull built on the face's
+/// [`seam_frame`]. The gap is the widest that is clear of both.
+///
+/// # Errors
+///
+/// As [`seam_room`].
+pub fn seam_room_beside(body: &Brep, face: FaceId, band: &Hull) -> Result<SeamRoom, SeamError> {
+    room_beside(body, face, &Region::Features, band)
+}
+
+/// [`seam_room`]; `band` ([`seam_room_beside`]) is read for a region of the face's own only.
+fn room_beside(
+    body: &Brep,
+    face: FaceId,
+    region: &Region,
+    band: &Hull,
+) -> Result<SeamRoom, SeamError> {
     let read = read_body(body, face)?;
     let frame = seam_frame(&read.surface, face)?;
     let zone = body.resolution().zone().mm();
@@ -1245,7 +1274,8 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
                     return Err(e);
                 }
             }
-            let hull = hull_of(&read, &frame, &lay.rest, 0.0);
+            let mut hull = hull_of(&read, &frame, &lay.rest, 0.0);
+            hull.join(band);
             let room = place(&hull, face)?;
             let at = match room {
                 SeamRoom::Clear { .. } => 0.0,
