@@ -292,10 +292,9 @@ fn on_cove(body: &Brep, f: FaceId) -> bool {
 /// roll-on piece on the cove's lower face (row `PF953` B), and the split is trimmed back to
 /// the rail. Volumes: the pin's, and an integral computed apart from both kernels (for a
 /// chamfer of the removed sections, for a round of the region under the ball's envelope).
-/// Faces, edges and vertices: the pin's 16, 38 and 24; one face, three edges and two vertices
-/// more for the roll-on piece at the other join (88, "PF528 as built"); and one face, two
-/// edges and a vertex more for the piece past the split (its rib, and the knot on the other rail
-/// there).
+/// Faces, edges and vertices: the pin's 16, 38 and 24 at the other join, where the links meet
+/// at the crossing's section as the pin's (88, "PF1017 as built"); and one face, two edges and
+/// a vertex more for the piece past the split (its rib, and the knot on the other rail there).
 #[test]
 fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
     // the size, then for the chamfer and for the round the pin's volume and the integral
@@ -345,7 +344,7 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.edges().count(),
                     out.vertices().count(),
                 ];
-                assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
+                assert_eq!(counts, [16 + 1, 38 + 2, 24 + 1], "{shown}");
                 // the round within 3e-7 as before; the chamfer within what the kernel claims
                 let (v, off) = if is_round {
                     (vol(&out), 3e-7)
@@ -472,7 +471,7 @@ fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
+            assert_eq!(counts, [16 + 1, 38 + 2, 24 + 1], "{shown}");
             // the round within what its faces claim (the resolution times the area the blend
             // made: row PF968's marched curves moved the round of 1 by 4.5e-7 from the pin's,
             // row PF1009); the chamfer within what the kernel claims of its faces and edges
@@ -519,8 +518,8 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
 /// net, share the cove, and their side rails reach the sharp edge apart. The two rails cross
 /// on the cove once; both end there, the net on the seam alone, and the cone runs on, cut by
 /// the slope. Volumes: the pin's, and an integral of the removed sections computed apart from
-/// both. Faces, edges and vertices: the pin's 17, 41 and 26, and the roll-on piece at the
-/// other join (88, "PF528 as built").
+/// both. Faces, edges and vertices: the pin's 17, 41 and 26; at the other join the links meet
+/// at the crossing's section as the pin's (88, "PF1017 as built").
 #[test]
 fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cut() {
     // the size, the pin's volume and the integral
@@ -548,7 +547,7 @@ fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cu
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            assert_eq!(counts, [17 + 1, 41 + 3, 26 + 2], "{shown}");
+            assert_eq!(counts, [17, 41, 26], "{shown}");
             let v = vol(&out);
             for truth in truths {
                 assert!((v - truth).abs() <= 1e-7, "{shown}: {v} against {truth}");
