@@ -399,6 +399,35 @@ section cost more than a box test.
 
 **Follow-up:** none. The measurements are in research 88, "PF819 as built".
 
+### Bodies whose pcurves come with no bound (PF800, 2026-12-04)
+
+Instructions of the whole case, main 1a6b1c8b4 against branch `pf800` (cc52f47dc).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | 3.661G | 12.182G | 3.33 times |
+| `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` | 0.158G | 0.428G | 2.72 times |
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.219G | 0.526G | 2.40 times |
+| `every-fillet-after-fillet-curvature-front-then-side-r3` | 0.449G | 0.991G | 2.20 times |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 2.798G | 5.658G | 2.02 times |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain` | 0.132G | 0.150G | +13% |
+| `3604-cut-with-g2-swept-tool-along-projected-edge` | 18.442G | 19.733G | +7.0% |
+| `report-peg-concave-round-r3-then-front-round-r1-5` | 0.535G | 0.564G | +5.5% |
+| `report-peg-concave-round-then-front-round-r2` | 0.617G | 0.646G | +4.7% |
+
+solidcore's cost was not measured for these.
+
+**Where the time goes.** In opening the body, not in the operation. A file's pcurves come with no bound, and
+each spline one is now measured against its edge and the distance recorded. Before, it was taken for exact,
+and volumes were wrong by up to 2.5e-5 mm³. It is paid once for each body opened.
+
+**What was tried.** Closed bounds for an edge's own curve on a cone, sphere or torus, and for pieces that
+overhang a knot line. The points searched over the corpora fell from 1,992,195 to 195,285.
+
+**Ideas left.** Keep the bounds in the file, so that a body scx wrote is not measured again.
+
+**Follow-up:** PF804. The measurements, and the built cases that cost more, are in research 88, "PF800 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

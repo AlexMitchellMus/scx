@@ -51,6 +51,7 @@ use scx_brep::{
 use scx_curve::{Curve, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
@@ -290,7 +291,6 @@ struct Build<'a> {
 impl Build<'_> {
     /// The draft vertex of each merged point, and a copy of each other vertex of `b`.
     fn vertices(&mut self, found: &Interference) -> Result<(), BooleanError> {
-        let zone = self.doc.resolution().zone().mm();
         let one = Side::B.operand();
         for p in &found.points {
             let [on_a, on_b] = &p.on;
@@ -318,7 +318,9 @@ impl Build<'_> {
                 }
                 None => {
                     let mut rec = VertexRecord::new(p.at);
-                    if p.gap > zone {
+                    // Inside the zone too (01 §2.1), but not for the meeting points' rounding.
+                    let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
+                    if p.gap > gamma(64) * size {
                         rec.accuracy = measured(p.gap);
                     }
                     self.draft.add_vertex(rec).map_err(draft_defect)?
