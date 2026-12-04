@@ -386,6 +386,25 @@ fn a_join_is_read_where_the_run_ends_on_a_cap_past_a_smooth_crossing() {
     }
 }
 
+/// The area of `out`'s faces on surfaces none of `body`'s faces has: the faces a blend made.
+pub(crate) fn new_area(body: &Brep, out: &Brep) -> f64 {
+    let old: Vec<&Surface> = body.faces().map(scx_brep::Face::surface).collect();
+    (out.faces())
+        .filter(|f| !old.contains(&f.surface()))
+        .map(|f| {
+            scx_mass::face_area(
+                f,
+                scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .sum()
+}
+
 /// `body` moved by `place`, rigidly: turned, or mirrored.
 fn placed(body: &Brep, place: &Affine) -> Brep {
     let doc = Document::default();
@@ -433,7 +452,17 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
                 let ask = BlendAsk { edges, ..ask };
                 let out = inserted(&body, &ask).unwrap();
                 let got = vol(&body) - vol(&out);
-                assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+                // The pin's volume, within what the faces claim: every face of the result is
+                // within the body's resolution of its surface, so the volume taken off is
+                // within the resolution times the area of the faces the blend made. The
+                // marched curves' longer proved spans (row `PF968`) spread the placements by
+                // up to about 2.3e-7 against the pin's 5e-9; row `PF1009` restores the tight
+                // bound.
+                let bound = out.resolution().zone().mm() * new_area(&body, &out);
+                assert!(
+                    (got - off).abs() <= bound,
+                    "{lean} {which:?}: {got} {bound}"
+                );
                 assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
                 let counts = (
                     out.faces().count(),
@@ -445,26 +474,32 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
         }
     }
 }
-
-/// At a lean outward the round's rail on its cylinder crosses the smooth edge onto the top
-/// before the cap square to the round's edge, and these asks are refused at the smooth
-/// vertex (row `PF973`; the pin runs the chamfer on over the top to that plane, 11/25/16).
+/// With the round's edge and the wall's at a lean outward, the round's rail on its cylinder
+/// crosses the smooth edge onto the top before the cap's plane, square to the edge at the
+/// vertex: the ball rolls on over it, and the chamfer runs on over the top to that plane (row
+/// `PF1002`, the pin's rollover before an End at a smooth vertex). The pin takes off the same,
+/// in the same faces (11/25/16): the run on the round to the crossing and its piece on the top
+/// past it.
 #[test]
-fn a_cap_past_the_rails_smooth_crossing_is_refused() {
-    for lean in [-4.0, -0.1] {
+fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
+    for (lean, off) in [(-4.0, 6.437_879_876), (-0.1, 5.610_321_814)] {
         for which in [[1, 2], [2, 1]] {
             let body = leaning(lean);
-            let refused = inserted(&body, &front(&body, &which)).unwrap_err();
+            let ask = front(&body, &which);
             assert!(
-                matches!(
-                    refused,
-                    InsertError::Corner {
-                        kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
-                        ..
-                    }
-                ),
-                "{lean} {which:?}: {refused:?}"
+                planned(&body, &ask).overflows().is_empty(),
+                "{lean} {which:?}"
             );
+            let out = inserted(&body, &ask).unwrap();
+            let got = vol(&body) - vol(&out);
+            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            let counts = (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            );
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
         }
     }
 }

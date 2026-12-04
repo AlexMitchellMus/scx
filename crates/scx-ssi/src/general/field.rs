@@ -48,6 +48,19 @@
 //! extent (bisection on the chord: [`Rim`]) and where it crosses a periodic seam
 //! ([`NodeKind::Seam`]).
 //!
+//! # Proved branches
+//!
+//! The trace spaces its vertices so a chord's sag meets the bar (`O(h^2)`), many times more
+//! than a cubic needs. A crossing run's branch is first written as the march writes its own
+//! (row PF968): its vertices thinned to the march's step (`O(h^4)`, `kappa^3 h^4 / 384`
+//! within an eighth of the coincidence), each kept one solved onto both surfaces (an open
+//! run's ends on the extent edge they lie on), and every span proved by the march's
+//! certificate, its residual on each surface and its distance to the intersection, at an
+//! eighth of the bar ([`super::march::through`]); where a NURBS side is only continuous
+//! across a knot line the curve turns there at a triple knot. A run ending at a crossing
+//! node or a pole (a seam node is solved on its seam line, as a rim end), a point that will not solve, a span that will not prove, or bounds over the bar
+//! leave the run to the cubic branch below, as before.
+//!
 //! # Cubic branches
 //!
 //! A branch is a cubic B-spline through the polyline's vertices, as the march builds its
@@ -1097,6 +1110,8 @@ struct Out<'a> {
     nside: usize,
     /// The bar every branch's certificate must meet.
     bar: f64,
+    /// The resolution: points nearer are one point.
+    floor: f64,
 }
 
 impl Out<'_> {
@@ -2006,17 +2021,76 @@ impl Cubic {
     }
 }
 
-/// One output branch from a run (module docs): oriented along `n_a x n_b`, on a chord-length
-/// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
-/// sag give (a contact chain's vertices are within the coincidence of the field side).
-fn branch(
+/// The branch through a crossing run's vertices `vs` (oriented, with `ends`: [`prepared`]) as
+/// the march writes its own (module docs, "Proved branches"): the vertices thinned to the
+/// march's step and proved span by span by its certificate at an eighth of the bar
+/// ([`super::march::through`]). `None` where a run ends at a crossing node or a pole (of
+/// `nodes`), where the march cannot solve or prove it, or where its bounds pass the bar:
+/// [`branch`] writes it then.
+fn proved(
+    out: &Out<'_>,
+    vs: &[Placed],
+    ends: [End; 2],
+    closed: bool,
+    nodes: &[Node],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Branch>, SsiError> {
+    // An end at a seam node is a point of the curve on the seam line, solved there as on
+    // the rim; at a crossing or a pole the run stays the cubic's.
+    let seam = |e: &End| match e {
+        End::Node(n) => nodes.get(*n).is_some_and(|x| x.kind == NodeKind::Seam),
+        End::Rim(_) => true,
+    };
+    if !ends.iter().all(seam) {
+        return Ok(None);
+    }
+    let (surfaces, extents) = if out.nside == 0 {
+        ([out.ns, out.fs], [out.ne, out.fe])
+    } else {
+        ([out.fs, out.ns], [out.fe, out.ne])
+    };
+    let pts: Vec<([Point2; 2], Point3)> = vs
+        .iter()
+        .map(|v| {
+            let uv = if out.nside == 0 {
+                [v.uv, v.q]
+            } else {
+                [v.q, v.uv]
+            };
+            (uv, v.p)
+        })
+        .collect();
+    let tol = out.bar / PROVED_SHARE;
+    // A run that returns to its start is a loop only where both its ends are on the rim
+    // (`Ends::Closed`); at a seam node it is an arc from the node back to it.
+    let looped = closed && matches!(ends, [End::Rim(_), End::Rim(_)]);
+    let Some(mut b) = super::march::through(
+        surfaces, extents, &pts, looped, tol, out.floor, budget, stop,
+    )?
+    else {
+        return Ok(None);
+    };
+    let within = |o: &OnSurface| matches!(o, OnSurface::Within(l) if l.mm() <= out.bar);
+    let near = matches!(b.certificate.curve, CurveBound::ToIntersection(l) if l.mm() <= out.bar);
+    if !(near && b.certificate.on_surface.iter().all(within)) {
+        return Ok(None);
+    }
+    b.ends = match ends {
+        [a, e] if closed && matches!((a, e), (End::Rim(_), End::Rim(_))) => Ends::Closed,
+        [start, end] => Ends::Open { start, end },
+    };
+    Ok(Some(b))
+}
+
+/// A run's vertices as a branch reads them (module docs), oriented along `n_a x n_b`, and its
+/// ends; `None` when it has no length.
+fn prepared(
     out: &Out<'_>,
     run: Vec<Placed>,
     cuts: [Cut; 2],
     closed: bool,
-    chain: &Chain,
-    claim: fn(Length) -> CurveBound,
-) -> Result<Option<Branch>, SsiError> {
+) -> Option<(Vec<Placed>, [End; 2])> {
     // A vertex is kept only where it moves the arc length, so the knots below increase:
     // a chord shorter than the running length's rounding adds no knot (and no vertex).
     // Nor does a chord within its ends' own rounding: a span of a few ulps has a tangent
@@ -2056,7 +2130,7 @@ fn branch(
         vs.push(f);
     }
     if vs.len() < 2 {
-        return Ok(None);
+        return None;
     }
     let field_rim = if out.nside == 0 { Rim::B } else { Rim::A };
     let net_rim = if out.nside == 0 { Rim::A } else { Rim::B };
@@ -2083,6 +2157,26 @@ fn branch(
             }
         }
     }
+    Some((vs, ends))
+}
+
+/// The march's certificate proves a run's spans within the bar over this (an eighth): its
+/// step's room (`FIT`) is then that of the trace, so its spans come out about as close as
+/// the chords' were.
+const PROVED_SHARE: f64 = 8.0;
+
+/// One output branch from a run's vertices `vs` and `ends` ([`prepared`]), on a chord-length
+/// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
+/// sag give (a contact chain's vertices are within the coincidence of the field side).
+#[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
+fn branch(
+    out: &Out<'_>,
+    vs: Vec<Placed>,
+    ends: [End; 2],
+    closed: bool,
+    chain: &Chain,
+    claim: fn(Length) -> CurveBound,
+) -> Result<Option<Branch>, SsiError> {
     let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
     let bad = |_| unresolved_at(at, 0.0);
     let reach = vs.iter().fold(0.0_f64, |r, v| {
@@ -2740,6 +2834,7 @@ pub(crate) fn trace(
         fe,
         nside,
         bar,
+        floor,
     };
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
@@ -2827,7 +2922,14 @@ pub(crate) fn trace(
         for (run, cuts, closed) in
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
         {
-            if let Some(b) = branch(&out, run, cuts, closed, chain, CurveBound::ToIntersection)? {
+            let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
+                continue;
+            };
+            if let Some(b) = proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
+                traced.branches.push(b);
+            } else if let Some(b) =
+                branch(&out, vs, ends, closed, chain, CurveBound::ToIntersection)?
+            {
                 traced.branches.push(b);
             }
         }
@@ -2840,7 +2942,11 @@ pub(crate) fn trace(
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
         {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
-            match branch(&out, run, cuts, closed, chain, CurveBound::ToSurfaces)? {
+            let built = match prepared(&out, run, cuts, closed) {
+                Some((vs, ends)) => branch(&out, vs, ends, closed, chain, CurveBound::ToSurfaces)?,
+                None => None,
+            };
+            match built {
                 Some(b) => traced.branches.push(b),
                 // A floor of no length in space (along a pole's row) is a touch there.
                 None => {
