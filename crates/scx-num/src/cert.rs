@@ -609,11 +609,19 @@ pub enum Owed {
     /// where the surfaces are within the coincidence, which the survey of the rest leaves
     /// out), and that the curve ends on the rim where the trace stopped.
     TangentTrace,
+    /// A round's rail rolled over onto an earlier round's face (row `PF80`, the pin's
+    /// `roll_over_tangent_edges`) and traced on that round's net, which is its points exactly
+    /// but carries a knot line at every one of its own stations (thousands of them): the
+    /// certified march crosses them one by one and stalls, so the rails are the pin's sampled
+    /// trace and the net its sampled fit, as [`Owed::TraceAtSeam`]'s. Owed: the rails'
+    /// certificate at about the pin's step across the net's knot lines, and the net's span
+    /// certificates.
+    TraceOnRound,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -666,6 +674,7 @@ impl Owed {
         Self::SeamWinding,
         Self::GuidedFit,
         Self::TangentTrace,
+        Self::TraceOnRound,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -724,6 +733,7 @@ impl Owed {
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
             Self::TangentTrace => "TangentTrace",
+            Self::TraceOnRound => "TraceOnRound",
         }
     }
 
@@ -748,7 +758,11 @@ impl Owed {
             Self::RailsCross => {
                 "solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect"
             }
-            Self::TraceAtSeam | Self::MitreNet | Self::TraceContraction | Self::VanishingNet => {
+            Self::TraceAtSeam
+            | Self::MitreNet
+            | Self::TraceContraction
+            | Self::VanishingNet
+            | Self::TraceOnRound => {
                 "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy"
             }
             Self::FarNetSpan => {

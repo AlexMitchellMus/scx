@@ -4926,7 +4926,7 @@ struct March {
 }
 
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
-fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
+pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
         return None;
     };

@@ -3174,8 +3174,9 @@ fn once_routed(
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
-        let (got, blends) = match rolls.roll(chain) {
-            Some(roll) => (vec![roll.face().clone()], vec![roll.blend().clone()]),
+        let closed = rolls.roll(chain).and_then(|r| r.face().zip(r.blend()));
+        let (got, blends) = match closed {
+            Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
                 body, plan, chain, tolerance, opts.fit, &mitred, budget, cx.stop,
             )

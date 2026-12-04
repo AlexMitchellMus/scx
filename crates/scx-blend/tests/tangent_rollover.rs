@@ -7,7 +7,8 @@
 //! corner, the strip, the rim's arc to the contact and the ball's arc, by Green's theorem
 //! on its boundary (lines and circular arcs, all in closed form). Each result passes the
 //! check as a solid and its contract. A convex round larger than the rim it would roll
-//! inside is refused by name.
+//! inside is not rolled over, since the rim's offset by the ball folds (row `PF80`'s route,
+//! the pin's fold proof), and is refused as the roll-over across the strip's far edge.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +19,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -222,15 +223,18 @@ fn a_round_within_its_strip_is_not_rolled_over() {
 
 #[test]
 fn a_convex_round_larger_than_the_rim_beyond_is_refused_by_name() {
+    // the rim's offset by the ball folds, so the strip is not rolled over (the pin's
+    // `offset_folds` and `carried`) and the ball, off the strip, is refused as the roll-over
+    // across the strip's smooth far edge
     for (w, r1, r) in [(3.0, 1.0, 2.5), (3.0, 2.0, 2.4)] {
         let (got, _, _) = block(w, r1, r);
         let err = got.unwrap_err();
-        let InsertError::Unrolled { why, .. } = &err else {
+        let InsertError::Unrolled { overflow, why } = &err else {
             panic!("{err:?}");
         };
-        assert!(matches!(why, RollWhy::Folds { .. }), "{why:?}");
-        assert_eq!(err.kind(), ErrorKind::Refused);
-        assert_eq!(err.row(), Some("BL16"));
+        assert!(matches!(**overflow, Overflow::Off { .. }), "{err:?}");
+        assert!(matches!(why, RollWhy::Rollover { .. }), "{err:?}");
+        assert_eq!(err.kind(), ErrorKind::Unsupported);
     }
 }
 

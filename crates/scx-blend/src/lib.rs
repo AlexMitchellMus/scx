@@ -113,6 +113,7 @@ mod seam_pieces;
 mod setback;
 mod size;
 mod split_support;
+mod tangent_roll;
 mod tight;
 mod touch;
 mod trace;
