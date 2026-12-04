@@ -89,8 +89,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
+use scx_nurbs_surface::coons::{CoonsError, surface_of_net};
 use scx_nurbs_surface::fit::SurfaceFitError;
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError};
 use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
@@ -848,7 +849,8 @@ pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, Patc
 }
 
 /// The surface of a homogeneous net of `nu` by `nv` points on `ku` by `kv`: polynomial where
-/// every weight is 1, refused where one is not positive.
+/// every weight is 1, refused where one is not positive
+/// ([`scx_nurbs_surface::coons::surface_of_net`]).
 fn from_net(
     ku: KnotVector,
     kv: KnotVector,
@@ -859,24 +861,11 @@ fn from_net(
     if homogeneous.len() != nu * nv {
         return Err(defect("the net's size"));
     }
-    if homogeneous
-        .iter()
-        .any(|h| !(h[3] > 0.0 && h[3].is_finite()))
-    {
-        return Err(PatchError::Unsupported(PatchUnsupported::Weights));
-    }
-    let surface = if homogeneous.iter().all(|h| h[3] == 1.0) {
-        let points = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
-        let net = Net::new(nu, nv, points).map_err(PatchError::Surface)?;
-        NurbsSurface::new(ku, kv, net, None)
-    } else {
-        let weighted = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
-        let weights = homogeneous.iter().map(|h| h[3]).collect();
-        let weighted = Net::new(nu, nv, weighted).map_err(PatchError::Surface)?;
-        let weights = Net::new(nu, nv, weights).map_err(PatchError::Surface)?;
-        NurbsSurface::from_homogeneous(ku, kv, weighted, weights)
-    };
-    surface.map_err(PatchError::Surface)
+    surface_of_net(ku, kv, nu, nv, homogeneous).map_err(|e| match e {
+        CoonsError::Weights => PatchError::Unsupported(PatchUnsupported::Weights),
+        CoonsError::Surface(e) => PatchError::Surface(e),
+        _ => defect("the net's surface"),
+    })
 }
 
 /// `p` with weight `w`, homogeneous.

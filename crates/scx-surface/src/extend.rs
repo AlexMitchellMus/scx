@@ -21,7 +21,7 @@
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
-//! | `Surface::extended_by_distance` (`surface/extend.rs`), Natural mode on the NURB | [`extend`] to a parameter box: the source's net kept, the end piece continued; no distance solve |
+//! | `Surface::extended_by_distance` (`surface/extend.rs`), Natural mode on the NURB | [`extend_by_distance`]: the length across the side at its middle met by the continued middle iso curve's arc length, then [`extend`] to that box |
 //! | its Tangent, Curvature and Ruled modes (a requested continuity, built by a fit) | not ported: continuity is reported (78 LO1) |
 //! | `extended_sides` (`surface/extend.rs`) on an analytic kind's NURB | the analytic kind itself, its face domain widened |
 //! | `extended_by_margin`, `shortest_across` (`offset_executive/reach.rs`) | [`extend_by_margin`]: a face's box grown by a length, asked again where the rows narrow (rows `PT80`, `PT80c`) |
@@ -32,7 +32,8 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
-use scx_nurbs_surface::{Boundary, ParamAxis};
+use scx_nurbs::arc_length::AtLength;
+use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 
 use crate::{Result, Surface, SurfaceError};
 
@@ -297,4 +298,145 @@ pub fn extend_by_margin(s: &Surface, fb: Extent2d, margin: f64) -> (Surface, Ext
         }
         _ => first,
     }
+}
+
+/// The pin's `STOP` (`surface/extend.rs`): the length across the side is enclosed within
+/// this share of the distance.
+pub const ACROSS_STOP: f64 = 1e-9;
+
+/// The pin's `BRACKET_TRIES`: doublings of the trial extension before the distance is taken
+/// as not reached.
+const BRACKET_TRIES: usize = 60;
+
+/// How a surface continues past its side when extended by a distance ([`extend_by_distance`]):
+/// the pin's `surface::extend::Continuity`, asked for (where [`Continuity`] reports what was
+/// built).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContinueAs {
+    /// The surface itself, continued: its boundary span's polynomial.
+    Natural,
+    /// Tangent continuous: the boundary piece mirrored (not built yet).
+    Tangent,
+    /// Curvature continuous: the mirror with its second row from the C2 condition (not built
+    /// yet).
+    Curvature,
+    /// Tangent continuous and ruled: each row continued along its end tangent (not built yet).
+    Ruled,
+}
+
+/// A surface extended past one side by a distance ([`extend_by_distance`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ByDistance {
+    /// The extension.
+    pub extended: Extended,
+    /// The face box, grown past the side to where the length across it is the distance.
+    pub to: Extent2d,
+    /// A bound on how far the length across, at the side's middle, may lie from the
+    /// distance: at most [`ACROSS_STOP`] of it.
+    pub bound: f64,
+}
+
+/// A NURBS surface continued past side `side` of its face box `dom` by `distance`, measured
+/// across the side at its middle (the pin's `Surface::extended_by_distance`, Natural mode):
+/// the box grown to the parameter where the iso curve across the side's middle, continued as
+/// its end piece's polynomial, has run `distance` from the side, and the surface
+/// [`extend`]ed to that box. The iso curve of the continued surface is the continued iso
+/// curve (both carry on the same end pieces, linear in the rows), so the length is the
+/// surface's own.
+///
+/// Against the pin: the parameter is found by [`scx_nurbs::NurbsCurve::parameter_at_length`]'s
+/// certified bisection rather than the pin's Illinois steps on the measured length, both
+/// stopping at `1e-9` of the distance ([`ACROSS_STOP`]); the trial extension doubles as the
+/// pin's bracket does, from the box's own length across. A continued weight that is not
+/// positive is refused as [`extend`] refuses it; the pin names the longest distance whose
+/// weights are, which this does not. Only `how` = [`ContinueAs::Natural`] is built; the
+/// others are the pin's mirror constructions, owed.
+///
+/// # Errors
+///
+/// [`SurfaceError::ContinuationNotBuilt`] for a `how` other than Natural;
+/// [`SurfaceError::NotReached`] for a distance not finite and positive, or not reached in
+/// [`BRACKET_TRIES`] doublings; [`SurfaceError::NotExtendable`] for a kind other than a
+/// NURBS surface (an analytic face is grown by its own closed forms); [`SurfaceError::Across`]
+/// where the length cannot be enclosed to the stop; those of the iso curve, its continuation
+/// and [`extend`].
+pub fn extend_by_distance(
+    surface: &Surface,
+    dom: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+) -> Result<ByDistance> {
+    if how != ContinueAs::Natural {
+        return Err(SurfaceError::ContinuationNotBuilt { how });
+    }
+    let across = match side {
+        Boundary::UMin | Boundary::UMax => ParamAxis::U,
+        Boundary::VMin | Boundary::VMax => ParamAxis::V,
+    };
+    if !(distance.is_finite() && distance > 0.0) {
+        return Err(SurfaceError::NotReached { distance });
+    }
+    let Surface::Nurbs(n) = surface else {
+        return Err(SurfaceError::NotExtendable {
+            axis: across,
+            kind: "surface other than a NURBS one, by a distance",
+        });
+    };
+    let (row, span) = match across {
+        ParamAxis::U => (
+            n.iso(ParamAxis::V, dom.y_interval().mid())?,
+            dom.x_interval(),
+        ),
+        ParamAxis::V => (
+            n.iso(ParamAxis::U, dom.x_interval().mid())?,
+            dom.y_interval(),
+        ),
+    };
+    let high = matches!(side, Boundary::UMax | Boundary::VMax);
+    let (b, along) = if high {
+        (span.max(), distance)
+    } else {
+        (span.min(), -distance)
+    };
+    let have = row.domain();
+    let mut e = span.length();
+    for _ in 0..BRACKET_TRIES {
+        let reach = if high {
+            Extent1d::new(have.min(), (b + e).max(have.max()))
+        } else {
+            Extent1d::new((b - e).min(have.min()), have.max())
+        }
+        .ok_or(SurfaceError::NotReached { distance })?;
+        let longer = row
+            .extended(reach)
+            .map_err(|cause| NurbsSurfaceError::Edit {
+                axis: across,
+                cause,
+            })?;
+        match longer
+            .parameter_at_length(b, along, ACROSS_STOP * distance)
+            .map_err(SurfaceError::Across)?
+        {
+            AtLength::Reached { param, bound } => {
+                let grown = if high {
+                    Extent1d::new(span.min(), param)
+                } else {
+                    Extent1d::new(param, span.max())
+                }
+                .ok_or(SurfaceError::NotReached { distance })?;
+                let to = match across {
+                    ParamAxis::U => Extent2d::from_intervals(grown, dom.y_interval()),
+                    ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown),
+                };
+                return Ok(ByDistance {
+                    extended: extend(surface, to)?,
+                    to,
+                    bound,
+                });
+            }
+            AtLength::PastEnd { .. } => e *= 2.0,
+        }
+    }
+    Err(SurfaceError::NotReached { distance })
 }
