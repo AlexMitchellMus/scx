@@ -53,6 +53,10 @@
 //!   [`CREASE_TOL`] by the Hermite remainder, or the bead is refused.
 //! - [`tear_slit`] is the cut a tear relief makes along a zone's end; [`same_circle`] whether two
 //!   circles are one hole.
+//! - [`hole_masses`] and [`flat_hole_masses`] are what a perforation field's holes take out of
+//!   the part, bent with its bends; [`cut_holes`] which holes go through the solid.
+//! - [`overlap_across`], [`shared_edge_ways`], [`zones_cross`] and [`zone_middle`] are how a
+//!   flange laid out in a hole meets the pieces round it.
 //!
 //! [`fold`] places a development's panels and bends in space from one root per piece: each
 //! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
@@ -70,7 +74,9 @@ mod fold;
 pub mod hermite;
 mod holes;
 mod joint;
+mod meet;
 mod outline;
+mod perforation;
 mod refusal;
 mod relief;
 mod rigid;
@@ -103,7 +109,14 @@ pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
     Relief, Rip, Tail, ZoneEnds,
 };
+pub use meet::{
+    MeetRefusal, Overrun, SharedEdges, overlap_across, shared_edge_ways, zone_middle, zones_cross,
+};
 pub use outline::{Outline, OutlineError, OutlineFault};
+pub use perforation::{
+    CutHole, FieldCut, FieldHole, HOLE_WORK, HoleBend, HoleMass, HoleRefusal, TOUCH, Tensor3,
+    cut_holes, flat_hole_masses, hole_masses,
+};
 pub use refusal::{
     JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetDefect, SheetError,
 };
