@@ -96,7 +96,7 @@ use scx_surface::{
 };
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::loops::{plane_loops, uv_loops};
+use crate::loops::{plane_region_loops, uv_loops};
 use crate::replace::{Work, absent};
 
 /// How the surface is continued past its old trim. On a plane or a cylinder each is the
@@ -1146,7 +1146,7 @@ fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> 
             check_uv(body, face)?;
             continue;
         }
-        let mut loops = plane_loops(face).ok_or(ExtendUnsupported::Unchecked(f))?;
+        let mut loops = plane_region_loops(face).ok_or(ExtendUnsupported::Unchecked(f))?;
         if loops.is_empty() {
             continue;
         }

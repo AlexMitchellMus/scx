@@ -98,6 +98,9 @@ struct Support<'a> {
     solid_front: bool,
     /// The leg on it, mm.
     leg: f64,
+    /// The exact NURBS form the feet's proof encloses it through, where it has one there
+    /// ([`proof::nurbs_form`]: a sphere or a torus).
+    form: Option<Arc<NurbsSurface<3>>>,
 }
 
 /// The joint read from the edge.
@@ -431,6 +434,7 @@ impl<'a> Joint<'a> {
                 side: u.sense().sign(),
                 solid_front,
                 leg: 0.0,
+                form: proof::nurbs_form(surface),
             });
         }
         let [mut first, mut second] = <[Support<'_>; 2]>::try_from(supports)
@@ -577,6 +581,7 @@ impl<'a> Joint<'a> {
                 side: 1.0,
                 solid_front,
                 leg: leg.mm(),
+                form: proof::nurbs_form(surface),
             });
         }
         let [first, second] = <[Support<'_>; 2]>::try_from(supports)
