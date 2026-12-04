@@ -23590,3 +23590,36 @@ Left in these files: `whole_turn_seam` (PF80). In `edgeuse::p2`: `surface_global
 No tests were added or removed.
 
 Sampled: none. Solidcore bugs: none.
+
+## brep port slice 15 as built (2026-12-05): a crease under half a degree rounded against truth; vertex-use uv, edge-use evaluation and face trims checked against scx
+
+**The crease test.** Slice 14 recorded that scx rounds a crease the pin refuses as tangent: the pin's `CREASE_ANGLE` (89.5° between binormal and normal) refuses faces that turn by less than half a degree. A difference from the pin must be shown against truth, so `near_straight::rounds_a_crease_the_pin_refuses_as_tangent` rounds such a crease. A prism's upright edge joins two side planes that turn 0.3° and then 0.1° (crease angles 89.7° and 89.9°). The edge is rounded with `r = 1000`, so the round is wide enough to measure. Truth is the cylinder tangent to both planes:
+
+- the body passes the contract, and no two faces cross;
+- the rails' ends lie on both planes, `r tan(θ/2)` from the edge, to 1e-9;
+- the volume taken off is `h r² (tan(θ/2) − θ/2)`, the section between the two tangents and the arc, to 1e-6 of itself (about 2e-5 and 6e-4 mm³ here, against volumes of about 75).
+
+scx passes at both angles, so the rounding stands: truth over pin, now shown. The pin's 89.5° rule is not ported.
+
+**Ledger (44 keys moved, 6 corrected).**
+
+- **Vertex-use uv points (10 keys, `topology::vertexuse`).** The pin solves a face corner's uv by dropping the vertex onto the surface from the trims' end, moving it across seams, poles and periods (`compute_uv_point`, `uv_point_in`, `local_point_solve`, `UvPoints::solve`, the `Reading`/`Changing` evaluators). Every scx use carries an exact pcurve written once (`Draft::write_pcurves`), so a corner's uv is that pcurve's end. Nothing is solved again. Replaced.
+- **Vertex-use uv sectors (4 keys).** `compute_uv_sector` and its forms, and `uv_sector_in`, give the corner's bounding tangents for classifying a curve through a vertex. scx classifies in uv against the loops' pcurves as a whole (`Face::contains_uv`, the boundary tree), with no per-corner sector. Replaced.
+- **Seams and poles at a corner (5 keys).** These are `is_on_seam`, `is_on_pole`, `is_on_seam_of_face` and `is_sector_missing_seam` (and its `_with` form). In scx a seam is an edge and a pole is a collapsed edge. Each loop closes in uv, and the geometry check's pole rules hold a pcurve to arrive at or leave a pole. Joining two edges at a vertex refuses where the pcurves cannot be written. Replaced by `scx_brep::check::geometry::check`.
+- **Edge-use side and dog-leg (3 keys, `edgeuse::p2`).** These are `surface_global_point_solve`, `is_edgeuse_side_in_surface` and `has_dog_leg_near_pole`. The scx geometry check samples each use's own pcurve in the domain and applies the dog-leg rule. Replaced.
+- **Edge-use evaluation (14 keys, `edgeuse::p3`).** These are the `normalized_evaluate` family, `evaluate_with_trim`, `evaluate_fetched`, `eval_on_curve`, `own_surface`, `on_own_surfaces`, `handle`, `pv3`, `crv_on_surf_length`, `surface_local_point_solve` and `surface_is_singularity`. The pin evaluates a use through a trim curve made on first ask, or by dropping the 3-D curve. An scx use has its exact pcurve over the edge's interval (`UseGeom`), and the surface names its poles (`scx_surface::Pole`). Replaced.
+- **Face trims (8 keys, `face::p3`).**
+  - `create_uv_trim_curves` and its `_notified` and `_body` forms are replaced by `write_pcurves`.
+  - `create_composites` and `_with_edges` are read only by the primitive profile offset and taper, which take a planar `Region` in scx (`scx_planar::boolean`).
+  - `has_consecutive_lamina_edges` is read only by the replaced primitive access.
+  - The face-seam caches are not needed.
+- **Corrected, not moved: the face sliver test (6 keys).** `face::p3::is_degenerate` was marked `ported` at `Extent1d::is_degenerate`, which is an interval test and not this one. It now reads `partial`, together with its helpers `is_lamina`, `curve_classification`, `coincidence_check`, `point_3d_classify` and `is_closed_surface_with_vertex_loops`. The pin's test asks whether every edge of a face is degenerate or coincides with another edge of the same face. It runs in:
+  - the public `stitch_faces`, whose `remove_laminar_slivers` drops lamina sliver faces before sewing;
+  - sweep regularize;
+  - heal data.
+
+  `scx_repair::sliver` collapses two-edge slivers only, and `scx_stitch` removes no lamina slivers before sewing. This is an open gap, proposed as the next slice.
+
+Tests added: `scx-blend` `near_straight::rounds_a_crease_the_pin_refuses_as_tangent`. `run` there now calls a shared `checked` helper. No tests removed.
+
+Sampled: none. Solidcore bugs: none.
