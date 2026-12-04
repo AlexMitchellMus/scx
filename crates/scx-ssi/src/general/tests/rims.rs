@@ -83,9 +83,16 @@ pub(super) fn wall(f: &Frame, x: [f64; 2], z: [f64; 2]) -> Patch {
 
 fn ask(a: &Patch, b: &Patch) -> Rims {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    rims([&a.0, &b.0], [&a.1, &b.1], res(), &mut budget, &stop)
-        .unwrap()
-        .unwrap()
+    rims(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        res(),
+        res().zone(),
+        &mut budget,
+        &stop,
+    )
+    .unwrap()
+    .unwrap()
 }
 
 /// `check` of the answer for the patches `make` gives, in place and turned and in both orders:
@@ -460,13 +467,35 @@ fn only_two_nurbs_patches_have_an_answer() {
     let [(pipe, pe), _] = tpipe();
     let mut budget = Budget::unlimited();
     let stop = Stop::new();
-    let out = rims([&a.0, &pipe], [&a.1, &pe], res(), &mut budget, &stop).unwrap();
+    let out = rims(
+        [&a.0, &pipe],
+        [&a.1, &pe],
+        res(),
+        res().zone(),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
     assert!(out.is_none());
     let mut none = Budget::new(0);
-    let out = rims([&a.0, &b.0], [&a.1, &b.1], res(), &mut none, &stop);
+    let out = rims(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        res(),
+        res().zone(),
+        &mut none,
+        &stop,
+    );
     assert!(matches!(out, Err(SsiError::Budget(_))), "{out:?}");
     stop.set();
-    let out = rims([&a.0, &b.0], [&a.1, &b.1], res(), &mut budget, &stop);
+    let out = rims(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        res(),
+        res().zone(),
+        &mut budget,
+        &stop,
+    );
     assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
 }
 

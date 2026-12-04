@@ -28,8 +28,10 @@
 //! Its [`Kind`] is read at its middle, or at the first of the pin's other fractions where both
 //! surfaces have normals and curvatures.
 //!
-//! The tolerance is the resolution's zone. The pin's is its trace's approximation tolerance,
-//! which is wider, so a side the pin takes may have no stretch here.
+//! The tolerance is the pair's coincidence (the resolution's zone, or an operand's recorded
+//! accuracy where that is wider): a side within it of the other patch is on it. The pin's
+//! is its trace's approximation tolerance, which is wider, so a side the pin takes may have
+//! no stretch here.
 
 use std::sync::Arc;
 
@@ -51,6 +53,7 @@ use scx_surface::{
 };
 
 use super::loops::Side;
+use super::net::up;
 use crate::error::SsiError;
 
 /// The sides in the pin's order.
@@ -158,14 +161,19 @@ pub(super) fn rims(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
     res: Resolution,
+    tol: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Rims>, SsiError> {
     let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
         return Ok(None);
     };
+    // The pcurves are held to the approximation tolerance, widened by what the operands'
+    // accuracy adds to the coincidence past the resolution.
+    let tol = tol.mm().max(res.zone().mm());
     let mut w = Work {
-        tol: res.zone().mm(),
+        tol,
+        approx: up(res.approx().mm() + (tol - res.zone().mm())),
         res,
         budget,
         stop,
@@ -299,6 +307,8 @@ pub(super) fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
 /// One call's state.
 struct Work<'w> {
     tol: f64,
+    /// The bar for a stretch's pcurve on each patch.
+    approx: f64,
     res: Resolution,
     budget: &'w mut Budget,
     stop: &'w Stop,
@@ -364,7 +374,7 @@ impl Work<'_> {
             &ivl,
             other.s,
             &other.e,
-            self.res,
+            Resolution::new(Length::from_mm(self.tol)).unwrap_or(self.res),
             self.budget,
             self.stop,
         )?;
@@ -567,7 +577,7 @@ impl Work<'_> {
         let mid = rim.curve.point(over.mid());
         let (q0, d0) = self.foot(rim.other, p0)?;
         let (q1, d1) = self.foot(rim.other, p1)?;
-        if !is_even(d0, d1) {
+        if !is_even(d0, d1) && !self.leaves_tangent(rim, over, [(q0, d0), (q1, d1)]) {
             return Ok(());
         }
         if on_stretch(mid, &self.out.stretches, self.tol, self.budget, self.stop)? {
@@ -612,6 +622,31 @@ impl Work<'_> {
             kind,
         });
         Ok(())
+    }
+
+    /// Whether the side, over a range of it within the tolerance of the other patch, leaves
+    /// that patch from its nearer end by bending rather than at a slant: its slope off the
+    /// patch's tangent plane at that end, over the range's length, is at most half the
+    /// farther end's distance. A side that slants away rises that whole distance at its
+    /// first slope; one that leaves from a tangency, as a parabola does, rises more than half
+    /// of it by its curvature. Such a range is a stretch however uneven its ends' distances
+    /// are: the pin's deviation ratio reads a side at its approximation tolerance, where the
+    /// range of a tangency is one touch point.
+    fn leaves_tangent(&self, rim: &Rim, over: Extent1d, feet: [(Point2, f64); 2]) -> bool {
+        let [(q0, d0), (q1, d1)] = feet;
+        let (t, q) = if d0 <= d1 {
+            (over.min(), q0)
+        } else {
+            (over.max(), q1)
+        };
+        let (Some(dir), Some(n)) = (
+            rim.curve.tangent_dir(t, Approach::Above),
+            normal(rim.other.s, q),
+        ) else {
+            return false;
+        };
+        let length = (rim.curve.point(over.max()) - rim.curve.point(over.min())).length();
+        dir.as_vec().dot(n).abs() * length <= 0.5 * d0.max(d1)
     }
 
     /// The largest distance between the side and `pc`'s image on the patch over `over`, where
@@ -726,7 +761,7 @@ impl Work<'_> {
             &rim.curve,
             rim.other.s,
             over,
-            PcurveAim::within(self.res.approx().mm()),
+            PcurveAim::within(self.approx),
             self.res,
             self.budget,
             self.stop,
@@ -759,7 +794,7 @@ impl Work<'_> {
         };
         let pc = Curve2::Line(line);
         let d = self.reach(rim.other, &pc, rim, over)?;
-        Ok(d.filter(|d| *d <= self.res.approx()).map(|d| (pc, d)))
+        Ok(d.filter(|d| d.mm() <= self.approx).map(|d| (pc, d)))
     }
 }
 
