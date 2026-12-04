@@ -158,7 +158,7 @@ pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin,
+    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin, grown_by,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,

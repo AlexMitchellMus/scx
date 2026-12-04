@@ -85,7 +85,7 @@ use scx_surface::{
     Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
 };
 
-use crate::leave::{self, Across, Candidate};
+use crate::leave::{self, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
 
 mod still;
@@ -197,7 +197,7 @@ impl<'a> Rim<'a> {
         };
         let nurbs = cands
             .iter()
-            .filter(|c| matches!(c.across, Across::Nurbs(_)))
+            .filter(|c| !c.across.is_analytic())
             .map(|c| c.edge)
             .collect();
         Self {
@@ -208,8 +208,8 @@ impl<'a> Rim<'a> {
         }
     }
 
-    /// Whether an edge of `face` other than `own` has a NURBS face across; `None` where
-    /// the face's edges other than `own` fail to list (a missing or procedural face across).
+    /// Whether an edge of `face` other than `own` has a NURBS or a procedural face across;
+    /// `None` where the face's edges other than `own` fail to list (a missing face across).
     /// A face whose every edge failed to list is listed without `own`, as it may be the
     /// one that failed.
     fn nurbs_of(&self, body: &Brep, own: EdgeId, face: FaceId) -> Option<bool> {
@@ -217,12 +217,12 @@ impl<'a> Rim<'a> {
             Some(_) => Some(self.nurbs.iter().any(|e| *e != own)),
             None => leave::candidates(body, own, face)
                 .ok()
-                .map(|cs| cs.iter().any(|c| matches!(c.across, Across::Nurbs(_)))),
+                .map(|cs| cs.iter().any(|c| !c.across.is_analytic())),
         }
     }
 
-    /// Whether the closed-form run gives way on `face` for a NURBS face across another
-    /// edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
+    /// Whether the closed-form run gives way on `face` for a NURBS or procedural face across
+    /// another edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
     fn nurbs(&self, body: &Brep, own: EdgeId, face: FaceId) -> bool {
         self.nurbs_of(body, own, face) != Some(false)
     }
