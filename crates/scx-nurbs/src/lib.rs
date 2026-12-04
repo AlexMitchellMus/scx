@@ -15,7 +15,9 @@
 //!   gap ([`NurbsCurve::joined`]), knot removal within a certified bound
 //!   ([`NurbsCurve::remove_knot`], [`KnotRemoval`]), degree reduction within a certified
 //!   bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]), degenerate runs found and
-//!   removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]) and a linear
+//!   removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]), shape tests
+//!   ([`NurbsCurve::is_line`], [`NurbsCurve::planarity`], [`NurbsCurve::shape`],
+//!   [`NurbsCurve::linear_runs`]) and a linear
 //!   extension past an end ([`NurbsCurve::extended_linearly`]);
 //! - products of a scalar function ([`NurbsCurve<1>`]) and a curve, and derivative curves
 //!   ([`NurbsCurve::times`], [`NurbsCurve::reweighted`], [`NurbsCurve::derivative_curve`]);
@@ -65,6 +67,7 @@ mod removal;
 mod reverse;
 mod run_tree;
 mod runs;
+mod shape;
 pub mod span_tree;
 pub mod step;
 mod trim;
@@ -77,6 +80,7 @@ pub use error::NurbsError;
 pub use knots::{Approach, KnotVector};
 pub use reduce::DegreeReduction;
 pub use removal::KnotRemoval;
+pub use shape::{CurveShape, LinearRun, Planarity};
 
 /// The highest degree supported, of a basis, a curve or a Bezier piece.
 ///
