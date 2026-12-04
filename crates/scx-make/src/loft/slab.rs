@@ -62,7 +62,7 @@ pub(super) fn skinned(
     planes: Option<&[SectionPlane]>,
     closed: bool,
     zone: f64,
-    skin: impl Fn(&[f64]) -> Result<Skinned<3>, LoftError>,
+    mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
 ) -> Result<At, LoftError> {
     let columns = wires.knot_vector().point_count();
     let mut points = wires.points().to_vec();
@@ -297,8 +297,6 @@ fn corners(points: &[[f64; 3]]) -> (Point3, Point3) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
-    use core::cell::Cell;
-
     use super::*;
 
     type P = [f64; 3];
@@ -333,20 +331,16 @@ mod tests {
             .iter()
             .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]]);
         let wires = CompatibleCurves::new(knots(), 3, points.collect(), None).unwrap();
-        let count = Cell::new(0);
+        let mut count = 0;
         let (v, made) = skinned(&wires, planes, false, ZONE, |_| {
-            count.set(count.get() + 1);
-            let by = if count.get() == 1 {
-                Some(first)
-            } else {
-                second
-            };
+            count += 1;
+            let by = if count == 1 { Some(first) } else { second };
             by.map(moved).ok_or(LoftError::Defect(LoftDefect::Matching))
         })
         .unwrap();
         let kept = if v == LEVEL { second.unwrap() } else { first };
         assert_eq!(made, moved(kept));
-        (v, count.get())
+        (v, count)
     }
 
     fn chords() -> Vec<f64> {
