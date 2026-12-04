@@ -314,15 +314,11 @@ fn a_plain_crossing_has_no_answer_here() {
     }
 }
 
-fn both(
-    a: &Patch,
-    b: &Patch,
-    budget: &Budget,
-) -> (
-    Result<Traced, SsiError>,
-    Result<(Traced, Option<Owed>), SsiError>,
-) {
-    let (mut p, mut q, stop) = (budget.clone(), budget.clone(), Stop::new());
+type Sampled = (Traced, Option<Owed>);
+
+/// What `intersect` and `intersect_sampled` say of a pair.
+fn both(a: &Patch, b: &Patch) -> (Result<Traced, SsiError>, Result<Sampled, SsiError>) {
+    let (mut p, mut q, stop) = (Budget::unlimited(), Budget::unlimited(), Stop::new());
     let within = res().approx();
     (
         intersect(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, &mut p, &stop),
@@ -358,7 +354,7 @@ fn a_proved_answer_is_kept() {
 fn a_refused_pair_owes_the_boundary_curve() {
     for f in frames() {
         for [a, b] in [beside(&f, [0.0, 0.0, 8.0]), saddle(&f, 2.0, 1.0)] {
-            let (proved, sampled) = both(&a, &b, &Budget::unlimited());
+            let (proved, sampled) = both(&a, &b);
             assert!(proved.is_err(), "{proved:?}");
             let (t, owed) = sampled.unwrap();
             assert_eq!(owed, Some(Owed::BoundaryCurve));
@@ -367,20 +363,21 @@ fn a_refused_pair_owes_the_boundary_curve() {
     }
 }
 
-/// A sheet that touches the floor at a point inside both is refused alike by both calls.
+/// A trough that touches the floor along a line inside both is refused alike by both calls: its
+/// sides only say where that line starts.
 #[test]
 fn a_refusal_stands_where_the_sides_have_no_answer() {
     let f = &frames()[0];
-    let bowl = patch(f, [-1.0, 1.0], [-1.0, 1.0], |i, j| {
-        let [x, y] = [i, j].map(|k| [1.0, -1.0, 1.0][k]);
-        [line([-1.0, 1.0], i), line([-1.0, 1.0], j), x - y]
+    let trough = patch(f, [-1.0, 1.0], [-1.0, 1.0], |i, j| {
+        [
+            line([-1.0, 1.0], i),
+            line([-1.0, 1.0], j),
+            [1.0, -1.0, 1.0][j],
+        ]
     });
     let fl = floor(f, [-3.0, 3.0], [-3.0, 3.0], 0.0);
-    let (proved, sampled) = both(&bowl, &fl, &Budget::unlimited());
-    match proved {
-        Ok(t) => assert_eq!(sampled.unwrap(), (t, None)),
-        Err(e) => assert_eq!(format!("{:?}", sampled.unwrap_err()), format!("{e:?}")),
-    }
+    let (proved, sampled) = both(&trough, &fl);
+    assert_eq!(sampled.unwrap_err(), proved.unwrap_err());
 }
 
 /// The budget and the stop end the step as they end `intersect`: no answer is tried past them.
