@@ -79,6 +79,19 @@ pub enum EditableUnsupported {
     NoForm,
 }
 
+impl fmt::Display for EditableUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Holes => f.write_str("a planar face with holes"),
+            Self::Sides { count } => write!(f, "a planar face of {count} edges, not three or four"),
+            Self::Collapsed => f.write_str("a planar face with a collapsed edge"),
+            Self::Folds => f.write_str("the Coons patch of the plane's edges folds"),
+            Self::NotBox => f.write_str("the face is not its box in uv"),
+            Self::NoForm => f.write_str("the surface has no exact NURBS form"),
+        }
+    }
+}
+
 /// Why [`editable_sheet`] made no sheet.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -112,8 +125,8 @@ impl EditableError {
 impl fmt::Display for EditableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoFace(face) => write!(f, "no face {face:?} in the body"),
-            Self::Unsupported(u) => write!(f, "no editable sheet of the face: {u:?}"),
+            Self::NoFace(_) => f.write_str("no such face in the body"),
+            Self::Unsupported(u) => write!(f, "no editable sheet of the face: {u}"),
             Self::Patch(e) => write!(f, "the Coons patch of a plane's edges: {e}"),
             Self::Make(e) => write!(f, "the sheet of an exact form: {e}"),
             Self::Surface(e) => write!(f, "an exact form: {e}"),
