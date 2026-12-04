@@ -18633,8 +18633,67 @@ The G2, G2, G3 row: the pin's `BlendCurve` holds every Gⁿ section, so its one-
 
 **Open.** The pin's G2 turn mitre (equal rounds, 995.802875202; scx fills, 995.215743442); letting the turn through to scx's mitre fails today (`Mitre Unresolved`, `CornerSolve Apart`). The pin's unequal G2 turn failure and its TooLarge on an unequal split-edge join, both where scx builds or refuses otherwise (suspected pin limits, not yet in docs/12). The circle-among-Gⁿ corner with an asked setback, which the pin fills at order 1 (G1) and scx now refuses `UnlikeSections`; main built it on the old G2 fill (963.031497987, not in any corpus).
 
+## PF1022 as built (2026-12-04): an edge is off a face only when its certified distance says so
+
+**Cause.** pf605j's stepped boss (`zone_apart.rs`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`), turned, the high top 1 - 1e-10 zones above the low one. Before PF990 all four orders of that step refused `Defect(Trace)`, as every step within 1e-9 of one zone in the turned frame does (PF605, open): each top's front edge was a cut on the other box's face between the same two vertices as that face's own edge, the 2-gon PF990 names. PF990's `line_on_line` now runs each front edge along the other: both ends are vertex-to-vertex merged points (gaps 9.99999999976e-6 and 9.99999999891e-6), so the call is exact at the merge's resolution, as for the basin. One top's face then takes the other top's edge. In two orders (high first, `a` the operand with the high box) the loops' writer reads that edge within the zone of the low top's plane, takes a fitted pcurve, and the union builds 12/27/18: the two tops stay two faces on one shared edge, and the side faces' top runs keep the vertex where it ends (`analytic::intersect` reads the two planes apart, so the tops do not merge). In the other two orders the writer reads the low edge 1.0000000000731646e-5 off the high top's plane, 7.3e-16 past the coincidence, and `write_loops` returned `Defect(Loops)` on that one rounded sample. The certified distance (`curve_surface_gap`, width zone/64) is [9.99999999418e-6, 1.00000000172e-5]: no reading of it says which side of the zone the edge lies. The true distance is 9.999999999e-6.
+
+**Change.** `imprint.rs` `write_loops` (PF606's path) takes the certified gap before judging. The edge is off the face, a defect of the stage that put it there, only where the sample is past the coincidence and the gap's lower end is too (or no gap can be had, as before). Where the gap straddles the coincidence, its bound is unproven: `Unsupported(Pcurve)`, the refusal a certified gap past the coincidence already gives a few lines below. A gap inside it is recorded as before. An edge written twice keeps its old answer. No new constant, no tolerance moved, no catch-and-retry: one test reads the certified value in place of the rounded one. `line_on_line` is unchanged; PF990's basin still builds 12/28/18.
+
+Considered and left:
+- Restricting `line_on_line` (for example to cut pieces, not whole edges merged vertex to vertex) would give back the four `Defect(Trace)` refusals. The basin's pieces have the same shape: two parallel straight edges a zone apart, each judged against the other's two faces. The 2-gon defect is the one PF990 removed, so this restores a defect with no reason of its own.
+- Recording the gap's upper end (1.0000000017e-5) as the edge's accuracy and writing on would build these two orders as 12/27/18. It accepts a gap up to zone/64 past the coincidence, which widens a tolerance. Not done.
+- Building as the pin does (13/30/20, both tops with the riser) needs one decision at the tie for the planes, edges and loops alike. That is PF605's open work.
+
+**Rows moved.** All are refusals at an exact one-zone tie, moving from `Defect(Loops)` to `Unsupported(Pcurve)` (named `no_exact_pcurve`):
+- stepped boss, turned, step 1 - 1e-10 zones, high first swap true and low first swap false (2 rows). The other two orders still build 12/27/18.
+- PF740's two pins under a plate, turned, overlap within 2e-11 of one zone, one order (6 rows; `two_pins_a_zone_apart_join_a_plate`). The writer read the edge 1.0000000000010001e-5 off; gap [9.99999993e-6, 1.00000007e-5].
+- `ops_cases::a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`, d = 1e-5. Read 1.0000000000010001e-5; gap [9.9999998e-6, 1.0001134e-5].
+
+**Corpus.** A side-channel log wherever the new rule declines a defect. Across the full nextest of scx-boolean, scx-make, scx-blend, scx-offset, scx-local and scx-difftest (3212 tests, all corpora included), it fires only in the three tests above (9 calls). No count file moves.
+
+**Tests.** `zone_apart.rs`: the stepped boss now counts the tie's `Defect(Trace)` rows (24, was 26 with `Defect(Loops)`) apart from the `Unsupported(Pcurve)` rows (2, new), with stray 2 as before. The two pins' 6 open rows assert `Unsupported(Pcurve)` in place of `Defect(Loops)`. `ops_cases.rs`: the drill's known `Loops` defect at d = 1e-5 is now the expected refusal `no_exact_pcurve`. Each fails on main. No test removed. No pin PR: the pin builds the stepped boss's tie with both tops (its own tolerances).
+
+**Cost.** The Boolean alone (the last operation of each row), user instructions, one pinned core, best of 3, op only:
+
+| Case | Main | pf1022 |
+|---|---|---|
+| stepped boss, 1 - 1e-10 zones, high first swap true | 5.11M (Defect) | 5.75M (refused, +12.5%) |
+| two pins, one zone, turned | 14.89M (Defect) | 15.13M (refused, +1.6%) |
+| drill on the cut ball's seam, d = 1e-5 | 62.38M (Defect) | 66.08M (refused, +5.9%) |
+
+The added work is the certified gap the defect path used to skip; it decides the answer, so there is no cheaper exact test in front of it. Paths that build are unchanged. `case-cost.sh` main d48d2f59 against bbc653a9, 980 cases: 4324.5 Ginstr on both sides, no case over threshold.
+
 **Sampled.** None. **Solidcore bugs.** None.
 
+## PF1018 as built (2026-12-04): both caps of two separate ends in their walls
+
+**The case.** The pin's `post_foot_blends_at_a_triangular_opening`: the post-foot plate with the opening a right triangle, its right angle at the post's corner (10, 10) and its legs along the opening's two walls there, the two foot edges chamfered by 4.2 as one ask. Each floor spoke ends short of the rim (it splits the rim edge), so each cap has a wall across its spoke flush with it. PF993 built only the later round's cap into its wall, so main left the earlier cap a coplanar face of its own beside its wall, where the pin builds both into their walls (14/36/23).
+
+**What the pin does.** `SeparateEndGroups::build` blends the two edges in two passes, the one earlier in the body's edge list first, each by the single-edge end (`finish_nx1_end`). Probed against the pin's own build (counts F/E/V, volumes the closed form in every case):
+
+| Body | Size | Pin |
+|---|---|---|
+| triangle, read from its record (the pin's test) | 2, 3, 4.2, 4.99 | 14/36/23, both caps in their walls, no vertex at (10, 10, 4) |
+| triangle, as its Booleans leave it | 4.2 | refused (`CornerUnsupported`, the same bug) |
+| square, read from its record | 2, 3, 4.2, 4.99 | 15/39/25, both caps in their walls |
+| square, read from its record | 5 (whole rim) | 16/39/24, the first cap apart |
+| square, as its Booleans leave it | 2, 4.2 | 16/41/26, the first cap apart |
+
+Where the spoke is the whole rim the pin always keeps the first cap apart (PF993). Where it splits the rim, the answer for the same shape depends on whether the body was read back, a representation artefact (`bug:blend-split-spoke-caps-by-body-history`). The rule taken is the one the pin's own test and every read-back body give: both caps walled.
+
+**What scx does now.** `free_cap::wall_across` (PF993's `later_wall`, extended, one route): the later round's cap takes its flush wall as before; the earlier round's cap takes its flush wall too where its free spoke is a split one (`SpokeKind::Split`). Where both caps at a vertex are walled, `Insert::add_cap` builds their shared spoke on the line of the edge the two walls meet along below the vertex (`walls_run_on`), and after the caps are in, `join_walled_pairs` removes the vertex (`Draft::join_edges_at_anew`), so the walls meet along one edge from the plate's bottom to the caps' tops. A twin spoke that is not on that line (the walls share no line edge, or the point is off it by more than the approximation tolerance) is its own line, as before; a join that fails other than as not-a-candidate is an `InsertError::Rib`, not retried. No new constant.
+
+Mapping: pin `SeparateEndGroups::build` + `finish_nx1_end` (split-spoke case) -> scx `free_cap::wall_across`, `insert::walls_run_on`, `insert::join_walled_pairs`.
+
+**Results.** Triangle, chamfer 4.2: 14/36/23, volume 13126.4 (closed form). Round 4.2: 14/36/23, 13025.71152795338 (truth 13025.711527953381). Round 2: 14/36/23. Square read-back shape (scx has one representation) at 2 and 4.2: 15/39/25.
+
+**Census.** Every corpus blessed (blend, booleans, cadir, defeature, fillets, offset, sketch, step), one test at a time, counts per body against main. One case moves: blend replay `post_foot_blends_stop_at_a_through_cut_corner#round_rev0`, `#round_rev1` (round 2): 16/41/26 -> 15/39/25, the pin's read-back answer; the pin's Boolean-built body gives 16/41/26. Volumes do not move. No count file changes.
+
+**Tests.** New: `separate_ends::caps_on_split_spokes_are_both_built_into_their_walls`: square round 2 and chamfer 4.2, triangle chamfer 4.2, round 4.2 and round 2, both orders: the closed-form volume, the pin's counts, each wall one face from the plate's bottom to the caps' tops, no vertex at (10, 10, 4). Changed: `separate_ends::the_later_rounds_cap_is_built_into_its_wall` drops its round 2 row (16/41/26, one cap apart at a split spoke, the pin's Boolean-built answer); that size now expects both caps walled and is in the new test. Round 5 and chamfer 5 (whole rim) stay. The pin's `classify_point` check at (11, 11, 2) is not ported; the volume covers it.
+
+**Cost.** Op only (`blend_with` alone, body built in both runs), instructions:u, one pinned core, best of three. Triangle chamfer 4.2: main 84.945M, branch 84.962M, pin 75.13M (1.13x). Triangle round 4.2: main 4.048M, branch 4.044M, pin 131.01M. Square round 2: main 3.976M, branch 3.965M. Square chamfer 5: main 104.410M, branch 104.409M. `walls_run_on` scans the draft's edges once per twin spoke; `join_walled_pairs` scans the caps once.
+
+**Sampled.** None. **Solidcore bugs.** `blend-split-spoke-caps-by-body-history` (new).
 ## local-make port slice 1 as built (12-04): collinear path lines joined, upright on a square path
 
 Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin sweep routes scx-make's own `sweep` reaches today with a different answer.
