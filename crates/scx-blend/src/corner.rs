@@ -667,18 +667,57 @@ pub fn classify(
 /// Whether `corner` is of both convexities and every edge there, three or more, carries a
 /// round of one Gⁿ section along a line between planes, each of a constant radius.
 pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
-    let blended = corner.blended();
-    let first = blended.first().and_then(|&e| ask_of(plan, asks, e));
     matches!(
         corner.kind(),
         CornerKind::Mixed | CornerKind::Meet { bend: None }
-    ) && corner.others().is_empty()
+    ) && smooth_rounds(plan, asks, corner, |e| plane_round(body, e))
+}
+
+/// Whether every edge at `corner`, three or more, carries a round of one Gⁿ section along a
+/// line between planes, each of a constant radius, of one convexity or both: the corners the
+/// order-2 fill between planes takes (PF911; the pin's `fill_hole_with` at order 2, no face
+/// curved).
+pub(crate) fn smooth_planar(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let tol = body.resolution().approx().mm();
+    smooth_rounds(plan, asks, corner, |e| straight_plane_round(body, e, tol))
+}
+
+/// Whether `corner` is a meeting of three or more rounds and nothing else, each of one Gⁿ
+/// section and a constant radius, each on an edge that `between_planes`.
+fn smooth_rounds(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    between_planes: impl Fn(EdgeId) -> bool,
+) -> bool {
+    let blended = corner.blended();
+    let first = blended.first().and_then(|&e| ask_of(plan, asks, e));
+    matches!(corner.kind(), CornerKind::Mixed | CornerKind::Meet { .. })
+        && corner.others().is_empty()
         && blended.len() >= 3
         && first.is_some_and(|f| matches!(f.section, Section::Smooth { .. }))
         && blended.iter().all(|&e| {
             ask_of(plan, asks, e).is_some_and(|a| {
                 a.size.radius().is_some() && first.is_some_and(|f| f.section == a.section)
-            }) && plane_round(body, e)
+            }) && between_planes(e)
+        })
+}
+
+/// [`plane_round`], the edge straight as [`crate::flat::line_of`] proves it within `tol`: a
+/// recorded body's straight edge may be a NURBS curve of degree 1.
+fn straight_plane_round(body: &Brep, e: EdgeId, tol: f64) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    let fins: Vec<_> = edge.fins().collect();
+    crate::flat::line_of(curve, *interval, tol).is_some()
+        && fins.len() == 2
+        && fins.iter().all(|f| {
+            body.face(f.face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
         })
 }
 
@@ -1903,6 +1942,10 @@ pub(crate) struct Cap {
     /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
     /// edge.
     pub(crate) on: Option<FaceId>,
+    /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
+    /// `PF934`): set only by [`crate::free_cap::two_caps`], on the later of two rounds that
+    /// end apart (row `PF993`). `None` for every other cap.
+    pub(crate) wall: Option<FaceId>,
     /// Its sides: support 0's, turned where support 0's front is the solid's.
     pub(crate) sides: [ShellId; 2],
 }
@@ -1947,7 +1990,7 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
 }
 
 /// Whether `face` is a plane square to the unit direction `n`.
-fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
+pub(crate) fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
     body.face(face).is_some_and(|f| match f.surface() {
         Surface::Plane(q) => {
             n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
@@ -2089,11 +2132,9 @@ pub(crate) fn cap_by(
 ) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     let next_rule = next;
-    let run = planned_of(plan, e)?
-        .trace()?
-        .runs()
-        .iter()
-        .find(|r| r.edge() == e)?;
+    // a piece rolled on over a seam to this end (row PF1002) is capped, not the run, and the
+    // seam it crossed bounds the round, not the cap
+    let (run, seam) = planned_of(plan, e)?.run_ending(e, v)?;
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -2115,7 +2156,7 @@ pub(crate) fn cap_by(
         .vertex(v)?
         .edges()
         .map(scx_brep::Edge::id)
-        .filter(|&x| x != e)
+        .filter(|&x| x != e && Some(x) != seam)
         .collect();
     let mut spokes = Vec::with_capacity(2);
     for (s, face) in run.blend().supports().iter().zip(run.faces()) {
@@ -2209,6 +2250,7 @@ pub(crate) fn cap_by(
         spokes,
         plane: Surface::Plane(Plane::new(frame)),
         on: on.map(|p| p.face),
+        wall: None,
         sides,
     })
 }

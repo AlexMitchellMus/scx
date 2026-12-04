@@ -934,7 +934,8 @@ pub(crate) fn chain_faces(
     Ok((out, blends))
 }
 
-/// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports.
+/// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports, or on
+/// to the run's own end (row `PF1002`).
 fn roll_on_run(
     body: &Brep,
     runs: &[Run],
@@ -955,18 +956,28 @@ fn roll_on_run(
             .cloned()
             .ok_or(GeomError::Empty { edge: s.boundary });
     }
-    let (Some(run), Some(next)) = (runs.get(s.run), runs.get(s.next)) else {
+    let Some(run) = runs.get(s.run) else {
         return Err(GeomError::Empty { edge: s.boundary });
     };
-    crate::trace::roll_on_piece(body, run, next, s.at, tol, s.scale, budget, stop)
-        .map_err(typed)?
-        .ok_or_else(|| {
-            typed(crate::TraceError::RollOn {
-                edge: run.edge(),
-                boundary: s.boundary,
-                face: s.at.onto,
-            })
+    let piece = match s.next {
+        Some(next) => {
+            let Some(next) = runs.get(next) else {
+                return Err(GeomError::Empty { edge: s.boundary });
+            };
+            crate::trace::roll_on_piece(body, run, next, s.at, tol, s.scale, budget, stop)
+        }
+        // row PF1002: on to the run's own end, on the support across the seam
+        None => {
+            crate::trace::roll_on_to_end(body, run, s.at, s.boundary, tol, s.scale, budget, stop)
+        }
+    };
+    piece.map_err(typed)?.ok_or_else(|| {
+        typed(crate::TraceError::RollOn {
+            edge: run.edge(),
+            boundary: s.boundary,
+            face: s.at.onto,
         })
+    })
 }
 
 /// Each rail of a run whose end is a roll-on's seam (row `BL47b`) ends at the crossing.
@@ -1353,7 +1364,13 @@ fn ready(
                 }
             }
             // two rounds ending apart (row BL38b)
-            Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v).is_some(),
+            // the later round's cap is built into its wall (row PF993)
+            Some(CornerKind::Turn) => {
+                crate::free_cap::two_caps(body, plan, v).is_some_and(|caps| {
+                    *wall = caps.iter().find(|c| c.edge == e).and_then(|c| c.wall);
+                    true
+                })
+            }
             _ => false,
         };
     }
@@ -3815,7 +3832,12 @@ impl Ctx<'_> {
     ) -> Result<Vec<CutPiece>, GeomError> {
         let e = self.edge();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
-        match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], self.res) {
+        // the closed forms read at the approximation tolerance the pieces are certified to: a
+        // plane within the zone of square to a cylinder's axis cuts it in an ellipse, not the
+        // circle the zone would read, which lies off the plane by more (row `PF1006`); half a
+        // resolution is always one, so `self.res` is never taken
+        let fine = Resolution::new(self.res.approx()).unwrap_or(self.res);
+        match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], fine) {
             // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut: a
             // rib records no distance from the section.
             Closed::Solved(Intersection::Pieces { curves, .. })

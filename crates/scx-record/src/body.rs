@@ -206,6 +206,7 @@ tags! {
         CoincidentPatches = 105, "coincident_patches";
         BoundaryCurve = 106, "boundary_curve";
         VanishingNet = 98, "vanishing_net";
+        ConvexFill = 107, "convex_fill";
     }
 }
 
@@ -412,6 +413,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MovedRound => OwedKind::MovedRound,
                 Owed::CurveOnSurface => OwedKind::CurveOnSurface,
                 Owed::VanishingNet => OwedKind::VanishingNet,
+                Owed::ConvexFill => OwedKind::ConvexFill,
             });
         }
     }
@@ -678,6 +680,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MovedRound => Owed::MovedRound,
                 OwedKind::CurveOnSurface => Owed::CurveOnSurface,
                 OwedKind::VanishingNet => Owed::VanishingNet,
+                OwedKind::ConvexFill => Owed::ConvexFill,
             },
         },
     };

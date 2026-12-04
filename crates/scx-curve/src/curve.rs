@@ -138,6 +138,20 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
     if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
+/// A jet's point and first derivative, the seed of [`derivatives`]' quotient rule.
+fn seed3<const K: usize>(j: &CurveJet<K, Ivl>) -> ([Ivl; 3], [Ivl; 3]) {
+    let w = Ivl::whole();
+    let d = j.d.first().map_or([w; 3], |d| [d.x, d.y, d.z]);
+    ([j.point.x, j.point.y, j.point.z], d)
+}
+
+/// [`seed3`] in the plane.
+fn seed2<const K: usize>(j: &CurveJet2<K, Ivl>) -> ([Ivl; 2], [Ivl; 2]) {
+    let w = Ivl::whole();
+    let d = j.d.first().map_or([w; 2], |d| [d.x, d.y]);
+    ([j.point.x, j.point.y], d)
+}
+
 fn point3<T>([x, y, z]: [T; 3]) -> Point3<T> {
     Point3::new(x, y, z)
 }
@@ -284,10 +298,12 @@ impl Curve {
     /// [`Curve::jet_over`] from above over `t`, met, where `t` is wider than a point and the
     /// curve is a NURBS curve, with the control hulls: the point and first derivative with
     /// [`Curve::enclose_jet_over`]'s, and each higher derivative with the hull of that
-    /// order's hodograph control points over the spans `t` meets (crate `hull`, polynomial
-    /// curves inside their domain). Each enclosure is never wider than `jet_over`'s. On a
-    /// traced curve of many short spans the interval evaluator's derivatives over a run that
-    /// meets a span in part are many times their true variation, which a box test over
+    /// order's hodograph control points over the spans `t` meets (crate `hull`; a rational
+    /// curve's by the quotient rule from its homogeneous points' and weight's, seeded with
+    /// the point and first derivative met here). Each enclosure is never wider than
+    /// `jet_over`'s. On a traced curve of many short spans, or a short rational piece cut
+    /// from a longer curve (row `PF992`), the interval evaluator's derivatives over a run
+    /// that meets a span in part are many times their true variation, which a box test over
     /// the run sees as an ill-conditioned system (research 80, `BL31c`); the hulls are not.
     #[must_use]
     pub fn enclose_derivs_over<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
@@ -310,7 +326,7 @@ impl Curve {
             }
         }
         if K > 1
-            && let Some(hd) = derivatives::<3, K>(n, t.lo, t.hi)
+            && let Some(hd) = derivatives::<3, K>(n, t.lo, t.hi, seed3(&j))
         {
             for (d, h) in j.d.iter_mut().zip(hd).skip(1) {
                 meet3(d, h);
@@ -458,7 +474,7 @@ impl Curve2 {
             }
         }
         if K > 1
-            && let Some(hd) = derivatives::<2, K>(n, t.lo, t.hi)
+            && let Some(hd) = derivatives::<2, K>(n, t.lo, t.hi, seed2(&j))
         {
             for (d, h) in j.d.iter_mut().zip(hd).skip(1) {
                 meet2(d, h);

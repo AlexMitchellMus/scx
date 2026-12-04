@@ -54,6 +54,7 @@ use scx_make::{
     n_sided_tangent,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
@@ -66,9 +67,10 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
-use crate::corner::{BlendOptions, ContinuityDemand, ask_of, smooth_mixed};
+use crate::corner::{BlendOptions, ContinuityDemand, ask_of, smooth_planar};
 use crate::planar_fill::{
-    FacePlane, FillSheet, FillSide, PlanarFillRefusal, Work, clear_of_faces, planar_fill, sheet,
+    FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
+    planar_fill, sheet,
 };
 use crate::runout::outward;
 use crate::setback::{
@@ -268,11 +270,12 @@ impl From<SetbackFill> for CornerFill {
     }
 }
 
-/// The fill a blend pass builds at a setback corner (rows `PT12`, PF901 group 16): the order-2
-/// one between planes ([`planar_fill`]) where rounds of a Gⁿ section of both convexities meet;
-/// [`setback_fill_g2`]'s where another round there is of a Gⁿ section (the pin's `fill_hole_to`
-/// at order 2 for curvature-continuous sections), else [`setback_fill`]'s. A Gⁿ round's section
-/// is the round's own at the setback, so the round's face ends on the fill's side exactly.
+/// The fill a blend pass builds at a setback corner (rows `PT12`, PF901 group 16, PF911): the
+/// order-2 one between planes ([`planar_fill`]) where rounds of one Gⁿ section meet along lines
+/// between planes ([`smooth_planar`]), of either convexity or both; [`setback_fill_g2`]'s where
+/// another round there is of a Gⁿ section (the pin's `fill_hole_to` at order 2 for
+/// curvature-continuous sections), else [`setback_fill`]'s. A Gⁿ round's section is the round's
+/// own at the setback, so the round's face ends on the fill's side exactly.
 pub(crate) fn corner_fill(
     body: &Brep,
     plan: &Plan,
@@ -282,8 +285,8 @@ pub(crate) fn corner_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
-    if smooth_mixed(body, plan, asks, corner) {
-        return mixed_fill(body, plan, asks, corner, opts, &mut Work { budget, stop });
+    if smooth_planar(body, plan, asks, corner) {
+        return order2_fill(body, plan, asks, corner, opts, &mut Work { budget, stop });
     }
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
@@ -296,9 +299,14 @@ pub(crate) fn corner_fill(
     Ok(fill.into())
 }
 
-/// The order-2 fill of a corner of both convexities ([`smooth_mixed`]), proved clear of its
-/// faces.
-fn mixed_fill(
+/// The order-2 fill of a corner of rounds of one Gⁿ section between planes
+/// ([`smooth_planar`]), proved clear of its faces. At a corner of one convexity the least
+/// degree certified to bend one way ([`certify`]) is taken; where none is, the least that
+/// builds, its sheet's inner edges recorded as owing that certificate
+/// ([`Owed::ConvexFill`]): the pin builds that fill too, its certificate a degree preference
+/// only (#13775). A corner of both convexities asks no shape beyond the fold test every fill
+/// is held to.
+fn order2_fill(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -327,13 +335,22 @@ fn mixed_fill(
     let tolerance = body.resolution().approx().mm();
     let vertex = body.vertex(corner.vertex()).map(scx_brep::Vertex::point);
     let vertex = vertex.ok_or(defect("the corner's vertex"))?;
-    // a corner of both convexities asks no shape beyond the fold test every fill is held to
-    let fill = planar_fill(&sides, tolerance, &mut |_| Ok(true), work)?;
+    let fill = match certify::axis(&sides) {
+        Some(e) => {
+            let mut convex = |nets: &[HomNet], work: &mut Work<'_>| {
+                let marks = certify::sides_on_planes(&sides, nets);
+                certify::certified_convex(nets, &marks, e, work)
+            };
+            planar_fill(&sides, tolerance, &mut convex, work)?
+        }
+        None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+    };
     if !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)? {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));
     }
     let doc = Document::with_resolution(body.resolution());
-    let FillSheet { body, faces, rims } = sheet(&fill.surfaces, doc)?;
+    let owed = (!fill.shaped).then_some(Owed::ConvexFill);
+    let FillSheet { body, faces, rims } = sheet(&fill.surfaces, doc, owed)?;
     Ok(CornerFill {
         hole,
         sheet: body,

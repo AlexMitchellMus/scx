@@ -246,17 +246,29 @@ impl Bernstein2 {
         if du > MAX_DEGREE || dv > MAX_DEGREE {
             return Err(invalid(Invalid::Unrepresentable));
         }
+        // each factor's coefficients times their binomials, once: `(c C(du, i)) C(dv, j)`,
+        // the same products in the same order as scaling at every use, so the same bits
+        let scaled = |f: &Self| -> Vec<f64> {
+            let rows = f.rows().enumerate();
+            rows.flat_map(|(i, r)| {
+                let bi = binomial(f.du, i);
+                r.iter()
+                    .enumerate()
+                    .map(move |(j, &x)| x * bi * binomial(f.dv, j))
+            })
+            .collect()
+        };
+        let (a, b) = (scaled(self), scaled(other));
         let mut out = vec![0.0; (du + 1) * (dv + 1)];
-        for (ia, ra) in self.rows().enumerate() {
+        for (ia, ra) in a.chunks(self.dv + 1).enumerate() {
             for (ja, &x) in ra.iter().enumerate() {
-                let x = x * binomial(self.du, ia) * binomial(self.dv, ja);
-                for (ib, rb) in other.rows().enumerate() {
-                    let row = (ia + ib) * (dv + 1);
-                    for (jb, &y) in rb.iter().enumerate() {
-                        let y = y * binomial(other.du, ib) * binomial(other.dv, jb);
-                        if let Some(slot) = out.get_mut(row + ja + jb) {
-                            *slot += x * y;
-                        }
+                for (ib, rb) in b.chunks(other.dv + 1).enumerate() {
+                    let row = (ia + ib) * (dv + 1) + ja;
+                    let Some(slots) = out.get_mut(row..row + rb.len()) else {
+                        continue;
+                    };
+                    for (slot, &y) in slots.iter_mut().zip(rb) {
+                        *slot += x * y;
                     }
                 }
             }
@@ -452,6 +464,124 @@ impl Bernstein2 {
         let mut scratch = Vec::new();
         let column: Vec<f64> = self.rows().map(|r| eval_1d(r, v, &mut scratch)).collect();
         eval_1d(&column, u, &mut scratch)
+    }
+}
+
+/// What [`Bernstein2::nonneg`] decides of a polynomial on the square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nonneg {
+    /// Every coefficient of every piece is at least `-eps`: proved.
+    Proved,
+    /// A corner coefficient of a piece, a value of the polynomial, is below `-eps`.
+    Refuted,
+    /// Neither, at the depth given.
+    Undecided,
+}
+
+impl Bernstein2 {
+    /// Whether `self >= -eps` on the whole square: decided from the coefficients of the
+    /// pieces got by halving each way (at `u = 1/2`, then each half at `v = 1/2`) up to
+    /// `depth` times. A piece whose corner coefficient (a value) is below `-eps` refutes; one
+    /// whose least coefficient is at least `-eps` holds; one at the depth with neither leaves
+    /// the answer undecided unless another refutes.
+    #[must_use]
+    pub fn nonneg(&self, eps: f64, depth: usize) -> Nonneg {
+        let c = &self.c;
+        let last = c.len().saturating_sub(1);
+        let corners = [0, self.dv, self.du * (self.dv + 1), last];
+        if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
+            return Nonneg::Refuted;
+        }
+        // the first least coefficient by `<`
+        let least =
+            c.iter().skip(1).fold(
+                c.first().copied().unwrap_or(0.0),
+                |m, &x| {
+                    if x < m { x } else { m }
+                },
+            );
+        if least >= -eps {
+            return Nonneg::Proved;
+        }
+        let Some(depth) = depth.checked_sub(1) else {
+            return Nonneg::Undecided;
+        };
+        let (low, high) = self.split_u(0.5);
+        let mut out = Nonneg::Proved;
+        for half in [low, high] {
+            let (a, b) = half.split_v(0.5);
+            for piece in [a, b] {
+                match piece.nonneg(eps, depth) {
+                    Nonneg::Refuted => return Nonneg::Refuted,
+                    Nonneg::Undecided => out = Nonneg::Undecided,
+                    Nonneg::Proved => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The determinant of a 3 x 3 matrix of polynomials, by its first row:
+    /// `sum_j m[0][j] (m[1][j + 1] m[2][j + 2] - m[1][j + 2] m[2][j + 1])`, the columns
+    /// taken cyclically, summed from zero in that order.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::mul`] and [`Self::add_scaled`].
+    pub fn det3(m: [[&Self; 3]; 3]) -> Result<Self> {
+        fn at([x, y, z]: [&Bernstein2; 3], k: usize) -> &Bernstein2 {
+            match k % 3 {
+                0 => x,
+                1 => y,
+                _ => z,
+            }
+        }
+        let [r0, r1, r2] = m;
+        let mut s = Self::constant(0.0);
+        for j in 0..3 {
+            let minor = at(r1, j + 1)
+                .mul(at(r2, j + 2))?
+                .add_scaled(&at(r1, j + 2).mul(at(r2, j + 1))?, -1.0)?;
+            s = s.add_scaled(&at(r0, j).mul(&minor)?, 1.0)?;
+        }
+        Ok(s)
+    }
+
+    /// The 3 x 3 minors of the first three rows `rows` of a 4 x 4 matrix of polynomials, minor
+    /// `c` without column `c` ([`Self::det3`]): a determinant whose first three rows recur
+    /// ([`Self::det4_along`]) takes them once.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::det3`].
+    pub fn det4_minors(rows: [&[Self; 4]; 3]) -> Result<[Self; 4]> {
+        fn without(r: &[Bernstein2; 4], c: usize) -> [&Bernstein2; 3] {
+            let [a, b, x, y] = r;
+            match c {
+                0 => [b, x, y],
+                1 => [a, x, y],
+                2 => [a, b, y],
+                _ => [a, b, x],
+            }
+        }
+        let minor = |c: usize| Self::det3(rows.map(|r| without(r, c)));
+        Ok([minor(0)?, minor(1)?, minor(2)?, minor(3)?])
+    }
+
+    /// The determinant of a 4 x 4 matrix of polynomials along its last row `last`, from the
+    /// minors of its other rows ([`Self::det4_minors`]):
+    /// `sum_c (-1)^(3 + c) last[c] minors[c]`, summed from zero in that order.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::mul`] and [`Self::add_scaled`].
+    pub fn det4_along(last: [&Self; 4], minors: &[Self; 4]) -> Result<Self> {
+        let mut s = Self::constant(0.0);
+        for (c, (x, minor)) in last.into_iter().zip(minors).enumerate() {
+            let sign = if c % 2 == 1 { 1.0 } else { -1.0 };
+            s = s.add_scaled(&x.mul(minor)?, sign)?;
+        }
+        Ok(s)
     }
 }
 
