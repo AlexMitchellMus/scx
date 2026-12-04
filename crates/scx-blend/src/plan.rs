@@ -1910,10 +1910,9 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
     mid.abs() > tol && out.abs() > l.bound() + tol && (mid > 0.0) != (out > 0.0)
 }
 
-/// Row `BL16-cove`: whether leave `l`, at end vertex `v` of two end faces that meet along
-/// an edge ([`crate::corner::two_end_faces`]), is its rail's run past its end face onto the
-/// face beyond, the other rail's leave (of `ls`) onto its own end face
-/// ([`crate::corner::end_chain`]). Topology only.
+/// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
+/// its end face onto the face beyond, the other rail's leave (of `ls`) onto its own end face
+/// ([`crate::corner::end_chain`], the end faces one or more). Topology only.
 fn past_end_faces(body: &Brep, run: &Run, ls: &[Leave], l: &Leave, v: VertexId) -> bool {
     let Some(other) = ls
         .iter()
@@ -1924,22 +1923,11 @@ fn past_end_faces(body: &Brep, run: &Run, ls: &[Leave], l: &Leave, v: VertexId) 
     let Some(vertex) = body.vertex(v) else {
         return false;
     };
-    // the end faces' shape has three edges at the vertex besides the run's
-    let mut others = [run.edge(); 3];
-    let mut n = 0;
-    for x in vertex.edges().map(scx_brep::Edge::id) {
-        if x == run.edge() {
-            continue;
-        }
-        let Some(slot) = others.get_mut(n) else {
-            return false;
-        };
-        *slot = x;
-        n += 1;
-    }
-    if n != 3 {
-        return false;
-    }
+    let others: Vec<EdgeId> = vertex
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != run.edge())
+        .collect();
     let mut onto = [l.onto(); 2];
     if let Some(slot) = onto.get_mut(other.rail()) {
         *slot = other.onto();
