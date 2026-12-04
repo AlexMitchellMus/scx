@@ -1949,9 +1949,8 @@ fn others_then_trimmed(
 }
 
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
-/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. The
-/// trace reads it too (row `PF1006`): a roll-on piece narrower than it cannot be built.
-pub(crate) fn vertex_reach(tol: f64, bound: f64) -> f64 {
+/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`.
+fn vertex_reach(tol: f64, bound: f64) -> f64 {
     4.0 * tol + bound
 }
 
@@ -3611,7 +3610,12 @@ fn refuse_ends(
                     let cliff = plan.corner(*vertex).map(crate::Corner::kind)
                         == Some(CornerKind::Join(JoinKind::Cliff));
                     let crowd = crowded.iter().any(|c| c.vertex == *vertex);
-                    if !cliff && !crowd && plan.end_others(*vertex).map_or(0, |c| c.len()) != 2 {
+                    // a support's own seam in a run-out end re-ends on its rail (#2843)
+                    let seam = crate::runout::seam_in_end(body, plan, *vertex, f.edge());
+                    let others = plan
+                        .end_others(*vertex)
+                        .map_or(0, |c| c.iter().filter(|&&x| Some(x) != seam).count());
+                    if !cliff && !crowd && others != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }

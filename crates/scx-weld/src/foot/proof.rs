@@ -80,7 +80,7 @@ pub(super) struct Toe {
     root: Point3,
     tangent: Vec3,
     foot: Point3,
-    uv: Point2,
+    pub(super) uv: Point2,
     root_uv: Point2,
 }
 
@@ -121,7 +121,7 @@ fn jet1(surface: &Surface, u: Ivl, v: Ivl) -> Option<Jet1> {
 }
 
 /// The point of `surface` over `u × v`.
-fn point_over(surface: &Surface, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
+pub(super) fn point_over(surface: &Surface, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
     let b = surface.box_over(extent(u, v)?)?;
     let (lo, hi) = (b.min(), b.max());
     Some(Vec3::new(
@@ -212,7 +212,7 @@ impl Joint<'_> {
         for i in 0..2 {
             match self.side_pieces(i, a, b, budget, cx)? {
                 Ok(work) => works.push(work),
-                Err(miss) => return Err(self.side_refusal(i, miss, legs)),
+                Err(miss) => return Err(self.side_refusal(i, miss, legs, budget, cx)?),
             }
         }
         let mut proof = SegmentProof::default();
@@ -225,7 +225,7 @@ impl Joint<'_> {
                         *side = pieces;
                     }
                 }
-                Err(miss) => return Err(self.side_refusal(i, miss, legs)),
+                Err(miss) => return Err(self.side_refusal(i, miss, legs, budget, cx)?),
             }
         }
         self.prove_rise(a, b, budget, cx)?;
@@ -244,15 +244,27 @@ impl Joint<'_> {
     }
 
     /// The refusal of side `i`'s feet not proved for `miss`.
-    fn side_refusal(&self, i: usize, miss: SideMiss, legs: [f64; 2]) -> BeadError {
+    fn side_refusal(
+        &self,
+        i: usize,
+        miss: SideMiss,
+        legs: [f64; 2],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<BeadError, BeadError> {
         match miss {
-            SideMiss::Foot { t, miss } => self.refusal(t, i, legs, miss),
-            SideMiss::Unproved { graze: Some(t), .. } => self.refusal(t, i, legs, Miss::NoToe),
+            SideMiss::Foot { t, miss } => self.refusal(t, i, legs, miss, budget, cx),
+            SideMiss::Unproved { graze: Some(t), .. } => {
+                self.refusal(t, i, legs, Miss::NoToe, budget, cx)
+            }
             SideMiss::Unproved {
                 halvings,
                 stations,
                 graze: None,
-            } => BeadError::Unsupported(BeadUnsupported::NotCertified { halvings, stations }),
+            } => Ok(BeadError::Unsupported(BeadUnsupported::NotCertified {
+                halvings,
+                stations,
+            })),
         }
     }
 
@@ -285,7 +297,7 @@ impl Joint<'_> {
 
     /// Side `i`'s toes at the segment's [`Joint::proof_stations`], each from the one before,
     /// and its pieces between them ([`Joint::side_work`]); or the toe not made.
-    fn side_pieces(
+    pub(super) fn side_pieces(
         &self,
         i: usize,
         a: f64,
@@ -761,6 +773,7 @@ mod tests {
             closed: false,
             supports: [support(0, floor), support(1, wall)],
             breaks: vec![0.0, 10.0],
+            within: vec![[0.0, 10.0]],
             owed: Owed::FootNet,
         }
     }
