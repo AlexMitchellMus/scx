@@ -40,6 +40,8 @@ use scx_nurbs::NurbsError;
 use scx_nurbs::arc_length::ArcLengthError;
 use scx_nurbs::length::LengthError;
 
+use crate::blend::BlendError;
+use crate::deform::DeformError;
 use crate::offset::OffsetError;
 
 /// Why a curve cannot be built, restricted or transformed.
@@ -76,6 +78,14 @@ pub enum CurveError {
     ///
     /// [`Curve::planar_offset`]: crate::Curve::planar_offset
     Offset(OffsetError),
+    /// Two curve ends have no blend ([`Curve::blend_to`]).
+    ///
+    /// [`Curve::blend_to`]: crate::Curve::blend_to
+    Blend(BlendError),
+    /// A curve cannot be deformed to its targets ([`Curve::deformed_to_ends`]).
+    ///
+    /// [`Curve::deformed_to_ends`]: crate::Curve::deformed_to_ends
+    Deform(DeformError),
 }
 
 /// A query no arm answers yet.
@@ -179,6 +189,8 @@ impl CurveError {
             Self::ArcLength(e) => e.kind(),
             Self::Length(e) => e.kind(),
             Self::Offset(e) => e.kind(),
+            Self::Blend(e) => e.kind(),
+            Self::Deform(e) => e.kind(),
         }
     }
 
@@ -208,6 +220,8 @@ impl CurveError {
             Self::ArcLength(e) => e.name(),
             Self::Length(e) => e.name(),
             Self::Offset(e) => e.name(),
+            Self::Blend(e) => e.name(),
+            Self::Deform(e) => e.name(),
         }
     }
 }
@@ -286,6 +300,8 @@ impl fmt::Display for CurveError {
             Self::ArcLength(e) => e.fmt(f),
             Self::Length(e) => e.fmt(f),
             Self::Offset(e) => e.fmt(f),
+            Self::Blend(e) => e.fmt(f),
+            Self::Deform(e) => e.fmt(f),
         }
     }
 }

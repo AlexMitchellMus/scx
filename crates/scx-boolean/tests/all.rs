@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod algebra;
+mod apex_on_wall;
 mod api_cases;
 mod bo29_operands;
 mod bore_wall;
