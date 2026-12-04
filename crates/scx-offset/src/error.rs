@@ -311,6 +311,9 @@ pub enum NetWhy {
     /// The offset's fitted net is not certified within the approximation tolerance over its
     /// box, or the box is not proved free of folds.
     Uncertified,
+    /// A moved round's fitted net is farther from the round moved along its normals than a
+    /// tenth of the zone, at a point that judges it (row `PF742`).
+    Apart,
 }
 
 /// Why a blend is not carried through an offset ([`OffsetUnsupported::Blend`]).
@@ -320,9 +323,11 @@ pub enum BlendWhy {
     /// The blend face is asked with a distance other than both its supports': its offset
     /// alone is no blend of its supports.
     Distance,
-    /// Every support moves by one distance and the section is not a constant circle: its
-    /// offset is the blend's [`Definition::Offset`](scx_surface::Definition::Offset), not
-    /// built here yet.
+    /// Every support moves by one distance and the blend is one that is not moved in place:
+    /// - a chamfer stored by its definition (a straight section): it is not tangent to its
+    ///   supports, so its moved rails are not its net's rows, and their meets are not built;
+    /// - a smooth round (G2 or higher): it parts from its supports so slowly beside its rails
+    ///   that the check can't tell a moved net from one that crosses them (row `PF918`).
     NotExact,
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
