@@ -402,6 +402,11 @@ fn side_by_side(
     if fa.normal.dot(*fb.normal) >= 0.0 || ta.normal.dot(*tb.normal) <= 0.0 {
         return None;
     }
+    // Flush faces lie in one plane: parallel within the kernel's angle (pin #23935), and the
+    // other edge on this one's plane within `tol`.
+    if ta.normal.dot(*tb.normal) < scx_num::fmath::cos(scx_num::consts::PARALLEL_ANGLE_RAD) {
+        return None;
+    }
     if [lo, hi].iter().any(|&s| ta.height(on_b(s)).abs() > tol) {
         return None;
     }

@@ -283,8 +283,8 @@ fn faces_at_two_heights_are_not_flush() {
 }
 
 /// A side edge from `ends[0]` to `ends[1]`, its facing face's normal `facing`, its other face's
-/// `+z` (only `flush_edges` reads these).
-fn side(id: u32, ends: [[f64; 3]; 2], facing: [f64; 3]) -> SideEdge {
+/// `flush` (only `flush_edges` reads these).
+fn side(id: u32, ends: [[f64; 3]; 2], facing: [f64; 3], flush: [f64; 3]) -> SideEdge {
     let p = |[x, y, z]: [f64; 3]| Point3::new(x, y, z);
     let plane = |normal: [f64; 3]| FacePlane {
         point: p(ends[0]),
@@ -298,7 +298,7 @@ fn side(id: u32, ends: [[f64; 3]; 2], facing: [f64; 3]) -> SideEdge {
         ends: ends.map(p),
         faces: [
             (FaceId::from_raw(2 * id), plane(facing)),
-            (FaceId::from_raw(2 * id + 1), plane([0.0, 0.0, 1.0])),
+            (FaceId::from_raw(2 * id + 1), plane(flush)),
         ],
         inward: [up; 2],
     }
@@ -312,11 +312,13 @@ fn a_pair_at_the_edge_of_the_reach_is_kept_in_both_orders_or_in_neither() {
         1,
         [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
         [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
     )];
     let b = [side(
         2,
         [[0.0, 1.0, 0.0], [10.0, 2.0, 0.0]],
         [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
     )];
     for (reach, want) in [(1.995, 0), (2.5, 1)] {
         let (ab, ba) = (
@@ -329,6 +331,26 @@ fn a_pair_at_the_edge_of_the_reach_is_kept_in_both_orders_or_in_neither() {
             "reach {reach}: {ab:?} {ba:?}"
         );
     }
+}
+
+/// Two edges on one line, the faces beside them both through it: flush when both face +z, not
+/// when one is turned 10 degrees about the edge (pin #23935's test; the height check alone
+/// passes the turned face, so this proves the angle check).
+#[test]
+fn faces_meeting_at_an_angle_on_one_edge_are_not_flush() {
+    let edge = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+    let a = [side(1, edge, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])];
+    let level = [side(2, edge, [0.0, -1.0, 0.0], [0.0, 0.0, 1.0])];
+    let turned = [side(
+        2,
+        edge,
+        [0.0, -1.0, 0.0],
+        [0.0, 0.173_648_177_666_930_3, 0.984_807_753_012_208],
+    )];
+    let f = |x: &[SideEdge], y: &[SideEdge]| flush_edges(x, y, mm(REACH), mm(TOL)).unwrap();
+    assert_eq!(f(&a, &level).len(), 1);
+    assert!(f(&a, &turned).is_empty());
+    assert!(f(&turned, &a).is_empty());
 }
 
 /// A flush face must be parallel to its neighbour's (the pin's follow-up commit): two plates
