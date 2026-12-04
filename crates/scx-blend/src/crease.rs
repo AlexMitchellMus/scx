@@ -454,9 +454,14 @@ pub(crate) fn crease(
     // a vertex would move past the tolerance (two such planes near parallel)
     if let (with, Some(chain)) = flats.proved() {
         cx.stop.check()?;
-        let done = scx_local::replace_faces(body, &with, cx).map_err(|e| InsertError::Crease {
-            chain,
-            cause: CreaseError::Flatten(e),
+        // The lines shared with faces left nets are kept where they are proved on both, not
+        // traced (row PF838).
+        let given = crate::flat::kept_lines(body, &with, tol);
+        let done = scx_local::replace_faces_given(body, &with, given, cx).map_err(|e| {
+            InsertError::Crease {
+                chain,
+                cause: CreaseError::Flatten(e),
+            }
         })?;
         for (face, _) in &with {
             budget.charge(1)?;
