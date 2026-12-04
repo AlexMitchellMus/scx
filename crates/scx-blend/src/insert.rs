@@ -3074,7 +3074,7 @@ fn once_routed(
         match (route, c.blended()) {
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), [e]) => {
                 budget.charge(1)?;
-                caps.push(corner::cap(body, plan, *v, *e).ok_or(refused)?);
+                caps.push(corner::smooth_cap(body, plan, *v, *e).ok_or(refused)?);
             }
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
                 return Err(refused);
@@ -5506,6 +5506,40 @@ impl Insert<'_> {
 
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
+    /// The piece of edge `next`'s line from `from` to `to`, both on it within the
+    /// approximation tolerance, at the line's own parameter; `None` where `next` is no line,
+    /// either point is off it, or the line runs from `to` to `from`.
+    fn piece_of_line(&self, next: EdgeId, from: Point3, to: Point3) -> Option<(Curve, Extent1d)> {
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } = &self.draft.edge(next)?.geometry().shape
+        else {
+            return None;
+        };
+        let d = l.direction();
+        let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
+        let (a, b) = (at(from), at(to));
+        let tol = self.res.approx().mm();
+        if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
+            return None;
+        }
+        Some((Curve::Line(*l), Extent1d::new(a, b)?))
+    }
+
+    /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
+    /// same pcurve over its own interval.
+    fn pcurve_on(&self, e: EdgeId, face: FaceId) -> Option<Curve2> {
+        self.draft
+            .edge(e)?
+            .uses()
+            .flatten()
+            .find_map(|u| match u.geom() {
+                UseGeom::Pcurve { curve, .. } if u.face().id() == face => Some(curve.clone()),
+                _ => None,
+            })
+    }
+
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
@@ -5718,7 +5752,18 @@ impl Insert<'_> {
                 .find(|n| n.id == p)
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
-            let (line, unit) = self.spoke(cap, s, at)?;
+            // a split spoke is a piece of the next edge's line, at its parameter, so that the
+            // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
+            // wall's ruling has a closed form only at the wall's own parameter)
+            let piece = match s.kind {
+                SpokeKind::Split => self.piece_of_line(s.next, at, cap.point),
+                _ => None,
+            };
+            let of_next = piece.is_some();
+            let (line, unit) = match piece {
+                Some(piece) => piece,
+                None => self.spoke(cap, s, at)?,
+            };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
                 let id = me.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
@@ -5782,8 +5827,11 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            let on_host = pcurve_of(&line, &surface, unit, self.res)
-                .map_err(|_| InsertError::Loop { face: host })?;
+            let on_host = match of_next.then(|| self.pcurve_on(s.next, host)).flatten() {
+                Some(pc) => pc,
+                None => pcurve_of(&line, &surface, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: host })?,
+            };
             self.close_gap(host, id, on_host, unit)?;
             self.mend_pole(host, id, v)?;
             let on_cap = pcurve_of(&line, plane, unit, self.res)

@@ -19391,6 +19391,25 @@ Area builder blend-corners, branch `area-blend-corners-1`. Two pin pieces: the c
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-corners port slice 2 as built (2026-12-04)
+
+Area builder blend-corners, branch `area-blend-corners-2`. The pin's smooth End test and the smooth End's cap that holds a crease.
+
+**The smooth End test** (`scx-blend` `plan.rs`, the pin's `end::continuing_edges` and `end_at_smooth_vertex`). scx read a vertex as smooth only where the edge run on into was tangent to the chain's own tolerance (`chain::runs_on`). The pin's test is its fillet tangency, 10 degrees: the other edge leaves the vertex opposite to the blended edge, `leave_e . leave_o < -cos(tan_tol)` (`continues_at`), and an edge whose own faces meet tangentially there has no convexity and continues nothing (the pin's `check_tangential_edgeuse_at_vertex`, here `corner::tangent_at` in `bend_runs_on`). The other conditions were already scx's (`shares_face`, `character`, `run_on_leaves`).
+
+**The cap that holds a crease** (`corner.rs` `smooth_cap`, `held`; the pin's `end_smooth::end_cap`, `is_crease_at`, #15437). On an End at a smooth vertex only, as the pin: where a support ends at the vertex in a crease (faces meeting at more than the tolerance over the radius) that leans over the round, the cap's plane holds the point where the rail meets that end, otherwise square to the edge; two such ends, the plane through both. The rails cross it as they cross a slanted cap (PF973). The run-out cap (PT6), the free cap and the end-face caps keep their planes (`CapOn`).
+
+**The split spoke on a NURBS wall** (`insert.rs` `piece_of_line`, `pcurve_on`). A split spoke is a piece of the next edge's line at that line's own parameter, and takes the next edge's pcurve on the face past it: an extruded NURBS wall's ruling has no closed-form pcurve at another parameter (`pcurve_of` NoClosedForm Line on Nurbs).
+
+**Corpus.** Blend replay: `blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge50_smooth` unsupported geom_run_out -> built truth (the pin's two caps, the arc's round alone to 1e-7). Fillets: no row moves. `15437-fillet-round-ends-at-crease-beside-drafted-side#13` and `overflow::a_round_ending_at_a_shallow_crease_ends_on_the_plane_through_it` now take the pin's route (AtSmooth, the cap holding the crease) for the same volume; on the 10 degree test alone they refused until the crease cap was ported, and `4369-fillet-boss-base-arc-running-out-at-outer-wall#3` fell until the held plane was kept to AtSmooth ends.
+
+**Cost** (`coord` case-cost, instructions:u per case, d0c0128c to b4bad1e5): corpus total 5278.5 to 5278.6 G. Flagged only the case that now builds, bulge50_smooth, 0.78 G refused to 1.01 G built. `15437...#13` 0.0325 to 0.0200 G (the cap at the vertex instead of the crease cut).
+
+**Ledger.** `end::continuing_edges` (partial: the earlier-pass faces test left), `end_at_smooth_vertex`, `calc_end_cap_edges` notes; `end_smooth::end_cap`, `is_crease_at` ported; fifteen `end.rs` accessors and error constructors not needed (scx reads `&Brep`, typed causes).
+
+**Tests.** The pin's bulge50 case runs in blend replay to truth; the crease test's comment names the new route. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## boolean port slice 1 as built (12-04): the rim step marches from the sides' starts; a rim hit a hair past every rim entity
 
 Builder area-boolean, branch `area-boolean-1`.
