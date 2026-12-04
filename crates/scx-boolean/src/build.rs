@@ -18,7 +18,8 @@
 //!   are one circle in two frames are one curve.
 //! - **Shells.** Each set of kept faces connected across edges two faces bound bounds one
 //!   solid region, with a shell on each side: the shells of its lowest face of `a` where it
-//!   has one, else new ones. An edge more than two bound (the result touching itself or
+//!   has one, else new ones; the void one starts in the outside, whatever it bounded in `a`.
+//!   An edge more than two bound (the result touching itself or
 //!   another lump along a line) has its fins put in radial order, and the shells meeting
 //!   across each of its sectors are one ([`pinch`]). With more than one set, each shell
 //!   then goes to its region by its volume's sign and the shells holding it: a cavity's
@@ -1707,6 +1708,16 @@ fn shells(
             if m.draft.face(f).is_some_and(|v| v.record().sides != want) {
                 m.draft.face_mut(f).ok_or_else(defect)?.sides = want;
             }
+        }
+    }
+    // Every void starts in the outside, and [`pinch::nest`] finds which of several is a cavity's.
+    // A shell reused from `a` may have been a cavity's while the set it now bounds is a lump's: a
+    // piece cut out of `a` beside its cavity keeps faces of the cavity and none of `a`'s outside
+    // (PF940).
+    for &(_, void) in &pairs {
+        let record = m.draft.shell(void).ok_or_else(defect)?.record();
+        if record.region != RegionId::OUTSIDE {
+            m.draft.shell_mut(void).ok_or_else(defect)?.region = RegionId::OUTSIDE;
         }
     }
     let moved = pinch::link(&mut m.draft, &mut claimed)?;
