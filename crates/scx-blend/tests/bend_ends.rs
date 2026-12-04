@@ -18,11 +18,12 @@ use scx_blend::{
     Size, blend_with,
 };
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -401,9 +402,14 @@ fn a_rim_whose_part_widens_past_the_vertex_is_refused_as_it_was() {
 }
 
 /// The upright of a box whose two top edges are rounded by 5 and 3, rounded itself: the top
-/// edge it runs on into is an arc, tangent there. The round builds with the pin's volumes; at
-/// 0.418 its first end rib, some microns long, is not closed, and at 0.42 the rib is and the
-/// cap after it is not its end face's (row `PF947`; the pin builds both).
+/// edge it runs on into is an arc, tangent there. Past 5 - sqrt(21) = 0.417424 the round ends
+/// on both top rounds, where the crease between them crosses it. Just past it the crease's old
+/// end stands on the round to within the zone, and the two crossings beside it are one contact
+/// at that resolution (row `PF947`).
+///
+/// What comes off is the corner outside the round's circle under the lower of the two top
+/// rounds, integrated over the plan and again over the height; the two agree to 1e-9. A rib
+/// is a cubic through 16 or 32 spans, and with 16 the volume is 2.7e-7 over.
 #[test]
 fn an_upright_round_runs_on_into_the_top_round() {
     let q = Point2::new;
@@ -417,13 +423,29 @@ fn an_upright_round_runs_on_into_the_top_round() {
         body = blend(&body, at, Section::Circle, r).unwrap().done.body;
     }
     let at = Point3::new(60.0, 40.0, 7.5);
-    // what the pin takes off, read to 1e-9
-    for (r, off) in [(0.45, 0.690_885_078), (0.5, 0.855_509_157)] {
+    for (r, off, sampled) in [
+        (0.4175, 0.593_474_906, 2),
+        (0.418, 0.594_916_426, 2),
+        (0.4185, 0.596_359_730, 2),
+        (0.419, 0.597_804_815, 2),
+        (0.42, 0.600_700_334, 2),
+        (0.45, 0.690_885_078, 2),
+        (0.5, 0.855_509_157, 0),
+    ] {
         let out = blend(&body, at, Section::Circle, r).unwrap().done.body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
+        assert_eq!(counts(&out), (9, 21, 14), "{r}");
+        let owed: Vec<_> = sampled_warnings(&out).into_iter().map(|w| w.kind).collect();
+        let tangent = WarningKind::Sampled {
+            owed: Owed::RibTangentEnd,
+        };
+        assert_eq!(owed, vec![tangent; sampled], "{r}");
         let got = mass(&body) - mass(&out);
-        assert!((got - off).abs() < 1e-6, "{r}: {got} {off}");
+        assert!((got - off).abs() < 5e-7, "{r}: {got} {off}");
     }
-    let err = blend(&body, at, Section::Circle, 0.418).unwrap_err();
+    // the rib on the second top round is 7e-6 long, too short to make
+    let err = blend(&body, at, Section::Circle, 0.41743).unwrap_err();
     let short = matches!(
         err,
         InsertError::Geom {
@@ -431,8 +453,9 @@ fn an_upright_round_runs_on_into_the_top_round() {
             ..
         }
     );
-    assert!(short, "PF947, 0.418: {err:?}");
-    let err = blend(&body, at, Section::Circle, 0.42).unwrap_err();
+    assert!(short, "0.41743: {err:?}");
+    // the crease's old end is 8e-10 off the round, not told from a crossing
+    let err = blend(&body, at, Section::Circle, 0.41745).unwrap_err();
     let cap = matches!(
         err,
         InsertError::Unrolled {
@@ -440,5 +463,5 @@ fn an_upright_round_runs_on_into_the_top_round() {
             ..
         }
     );
-    assert!(cap, "PF947, 0.42: {err:?}");
+    assert!(cap, "0.41745: {err:?}");
 }

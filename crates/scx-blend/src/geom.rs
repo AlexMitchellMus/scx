@@ -93,7 +93,7 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
-    Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
+    Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
     pcurve_edge_gap, pcurve_of, pcurve_of_projection,
 };
@@ -1091,21 +1091,45 @@ impl Crossed {
         let mut best: Option<(bool, f64, Point3)> = None;
         for h in hits {
             // a run along the round is no crossing: the end is not two cuts
-            let CurveSurfaceHit::Point { point, t, .. } = h else {
+            let CurveSurfaceHit::Point {
+                point, t, contact, ..
+            } = h
+            else {
                 return Err(crossing);
             };
-            let past = self.away && !self.interval.contains_value(t, 0.0);
-            if past
-                && !self
-                    .tips
-                    .iter()
-                    .any(|w| (point - *w).length() <= self.slack)
-            {
-                continue;
+            // a touch may be crossings the zone does not tell apart, and the cuts meet at one
+            // of them, not where the curve turns between them (row `PF947`)
+            let mut at = Vec::new();
+            if contact == Contact::Tangent {
+                at = crate::apart::crossings(
+                    &self.curve,
+                    &self.wide,
+                    surface,
+                    on,
+                    t,
+                    cx.res,
+                    budget,
+                    cx.stop,
+                )
+                .map_err(|_| GeomError::Stopped)?;
             }
-            let d = (point - mid).length();
-            if best.is_none_or(|b| (past, d) < (b.0, b.1)) {
-                best = Some((past, d, point));
+            if at.is_empty() {
+                at.push((t, point));
+            }
+            for (t, point) in at {
+                let past = self.away && !self.interval.contains_value(t, 0.0);
+                if past
+                    && !self
+                        .tips
+                        .iter()
+                        .any(|w| (point - *w).length() <= self.slack)
+                {
+                    continue;
+                }
+                let d = (point - mid).length();
+                if best.is_none_or(|b| (past, d) < (b.0, b.1)) {
+                    best = Some((past, d, point));
+                }
             }
         }
         Ok(best.map(|b| b.2))
