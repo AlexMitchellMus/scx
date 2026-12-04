@@ -21,19 +21,38 @@ use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve_ranged,
-    read_as,
+    Contact as HitContact, CurveSurfaceHit, OnSurface, Surface, curve_on_surface, grown_by,
+    intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
+
+/// `b` within `s`'s domain where an end of it is bounded; a periodic or unbounded direction
+/// as it is (`grown_by` grows a repeating one to one period at most). `None` where nothing
+/// is left.
+fn within(s: &Surface, b: Extent2d) -> Option<Extent2d> {
+    let d = s.domain();
+    let side = |e: Extent1d, p: &ParamDomain| match *p {
+        ParamDomain::Bounded(k) => Extent1d::new(e.min().max(k.min()), e.max().min(k.max())),
+        ParamDomain::AtLeast { from, .. } => Extent1d::new(e.min().max(from), e.max()),
+        ParamDomain::AtMost { to, .. } => Extent1d::new(e.min(), e.max().min(to)),
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => Some(e),
+    };
+    Some(Extent2d::from_intervals(
+        side(b.x_interval(), &d.u)?,
+        side(b.y_interval(), &d.v)?,
+    ))
+}
 
 /// Where on its operand a member of a contact lies.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -681,6 +700,23 @@ fn ef(
     let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
+    // The overlap is read over the face's box grown by how far two copies of one curve may
+    // be apart: the edge's recorded accuracy and the face's. The face's box is where its own
+    // copy reaches, so the edge's copy may pass that box's side by as much where the curve
+    // turns along it (a hole's edge at its lowest point); read in the exact box, the span
+    // stops short there and its end meets no point. Not by the whole reach: at a corner
+    // where an edge leaves the face, the span would then run on past the corner's point by
+    // the reach, a piece whose open end is no point either.
+    let apart = acc
+        .zip(parts.accuracy)
+        .map(|(p, q)| p.sum(q))
+        .or_else(|| acc.or(parts.accuracy).map(Accuracy::length))
+        .map_or(0.0, Length::mm);
+    let uv_box = if apart > 0.0 {
+        within(&surface, grown_by(&surface, uv_box, apart)).unwrap_or(uv_box)
+    } else {
+        uv_box
+    };
     let mut ranged = false;
     let hits = match given.edge(side, e, f) {
         None => {

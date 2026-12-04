@@ -49,9 +49,11 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised, RoundKind};
-use scx_num::units::Length;
+use scx_num::extent1d::Extent1d;
+use scx_num::units::{Accuracy, Length};
+use scx_ssi::analytic::Intersection;
 use scx_surface::blend::{Section, Size};
-use scx_surface::{Definition, Surface};
+use scx_surface::{Closed, Definition, Surface};
 
 use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -204,11 +206,12 @@ fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<R
         return Ok(None);
     };
     let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
+    let spine = face.uv_box().map(|b| b.x_interval());
     for u in face.uses() {
         for n in u.edge().fins().filter(|n| n.face != f) {
             let Some(g) = body.face(n.face) else { continue };
             for (k, s) in blend.supports().iter().enumerate() {
-                if g.surface() == s.surface()
+                if one_surface(body, g, s, spine)
                     && let Some(set) = on.get_mut(k)
                 {
                     set.insert(n.face);
@@ -230,6 +233,33 @@ fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<R
         _ => return Err(unsupported(f, BlendWhy::Size)),
     };
     Ok(Some(([s1, s2], size, blend.section())))
+}
+
+/// Whether face `g` lies on support `s`'s surface: the same record, or one point set as the
+/// analytic intersector reads two surfaces coincident at the body's resolution, over `g`'s uv
+/// box and the support's rail over the round's `spine` range. A support whose face had its
+/// seam turned about its axis (the shell's seam step) is the same cylinder on another frame,
+/// so its round is still this body's.
+fn one_surface(
+    body: &Brep,
+    g: scx_brep::Face<'_>,
+    s: &scx_surface::blend::Support,
+    spine: Option<Extent1d>,
+) -> bool {
+    if g.surface() == s.surface() {
+        return true;
+    }
+    let res = body.resolution();
+    let (Some(ge), Some(se)) = (
+        g.uv_box(),
+        spine.and_then(|t| s.rail().extent_over(t.min(), t.max(), res.zone().mm())),
+    ) else {
+        return false;
+    };
+    matches!(
+        scx_ssi::analytic::intersect(g.surface(), &ge, s.surface(), &se, [Accuracy::ZERO; 2], res),
+        Closed::Solved(Intersection::Coincident(_))
+    )
 }
 
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
