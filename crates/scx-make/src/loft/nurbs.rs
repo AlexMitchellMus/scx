@@ -50,9 +50,9 @@ pub(super) fn curves(
     let mut out = Vec::with_capacity(placed.len() + usize::from(apex.is_some()));
     for p in placed {
         out.push(if lines {
-            linear(p)?
+            linear(p, Ends::Meet)?
         } else {
-            rational(p, degree)?
+            rational(p, degree, Ends::Meet)?
         });
     }
     if let (Some(a), Some(last)) = (apex, out.last()) {
@@ -67,21 +67,59 @@ pub(super) fn curves(
     Ok(CompatibleCurves::from_curves(&out)?)
 }
 
+/// The open section `p` as one curve, piece `j` over `[j, j + 1]`, written as [`curves`]
+/// writes a closed one.
+pub(super) fn open(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
+    let cubic = |q: &Piece| {
+        matches!(
+            q,
+            Piece::Free {
+                f: Free::Cubic { .. },
+                ..
+            }
+        )
+    };
+    if p.pieces.iter().all(|q| matches!(q, Piece::Line { .. })) {
+        linear(p, Ends::Apart)
+    } else if p.pieces.iter().any(cubic) {
+        rational(p, 3, Ends::Apart)
+    } else {
+        rational(p, 2, Ends::Apart)
+    }
+}
+
+/// Where a section's last piece ends.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// At the first one's start: a closed section.
+    Meet,
+    /// At its own end: an open one.
+    Apart,
+}
+
+impl Ends {
+    /// Where the pieces end, the last one's end shared with the first's start when they meet.
+    fn last(self, p: &Placed) -> Option<Point2> {
+        match self {
+            Self::Meet => p.pieces.first().map(Piece::start),
+            Self::Apart => p.pieces.last().map(Piece::end),
+        }
+    }
+}
+
 fn xyz(p: Point3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
 /// The section of lines as a degree 1 curve.
-fn linear(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
+fn linear(p: &Placed, ends: Ends) -> Result<NurbsCurve<3>, LoftError> {
     let n = p.pieces.len();
     let mut knots = Vec::with_capacity(n + 3);
     knots.push(0.0);
     knots.extend((0..=n).map(|j| j as f64));
     knots.push(n as f64);
     let mut points: Vec<[f64; 3]> = p.pieces.iter().map(|q| xyz(p.world(q.start()))).collect();
-    if let Some(&first) = points.first() {
-        points.push(first);
-    }
+    points.extend(ends.last(p).map(|q| xyz(p.world(q))));
     Ok(NurbsCurve::new(KnotVector::new(1, knots)?, points, None)?)
 }
 
@@ -90,7 +128,7 @@ fn linear(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
 /// At degree 3 a line is its cubic of its ends and thirds, and a conic span `P0, P1, P2` of
 /// middle weight `w` is raised to `P0, (P0 + 2w P1) / (1 + 2w), (2w P1 + P2) / (1 + 2w), P2`
 /// of weights `1, (1 + 2w) / 3, (1 + 2w) / 3, 1` (The NURBS Book §5.5).
-fn rational(p: &Placed, degree: usize) -> Result<NurbsCurve<3>, LoftError> {
+fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, LoftError> {
     let mut b = Spans {
         cubic: degree == 3,
         knots: vec![0.0; degree + 1],
@@ -101,8 +139,9 @@ fn rational(p: &Placed, degree: usize) -> Result<NurbsCurve<3>, LoftError> {
         let next = p
             .pieces
             .get(j + 1)
-            .or_else(|| p.pieces.first())
-            .map_or_else(|| piece.end(), Piece::start);
+            .map(Piece::start)
+            .or_else(|| ends.last(p))
+            .unwrap_or_else(|| piece.end());
         let j = j as f64;
         match *piece {
             Piece::Line { a, b: end } => {
@@ -193,9 +232,8 @@ fn rational(p: &Placed, degree: usize) -> Result<NurbsCurve<3>, LoftError> {
         ..
     } = b;
     knots.push(p.pieces.len() as f64);
-    let first = points.first().copied();
-    if let Some(first) = first {
-        points.push(first);
+    if let Some(last) = ends.last(p) {
+        points.push(xyz(p.world(last)));
         weights.push(1.0);
     }
     Ok(NurbsCurve::new(

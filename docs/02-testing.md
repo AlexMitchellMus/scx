@@ -468,7 +468,7 @@ tree (`c5c43059c9`). Its commit hash differs from the pin's, so the recorder's b
 and two derived copies of pin sources). The jobs that check it out: `lint` (its headers check compares
 the derivation records with the pin's files), `difftest` (its tests read the pin's case files) and
 `bench-compile`. The toolchain comes from
-`rust-toolchain.toml`; every job that runs tests installs cargo-nextest (`taiki-e/install-action`, pinned) and runs them with it, wasm32-wasip1 under wasmtime included; `Swatinem/rust-cache` keeps the registry and `target/` (saved on main only; `pin.sh` fixes the pin's file times so cargo keeps its build of the pin).
+`rust-toolchain.toml`; every job that runs tests installs cargo-nextest (`taiki-e/install-action`, pinned) and runs them with it, wasm32-wasip1 under wasmtime included; `Swatinem/rust-cache` keeps the registry and `target/` in the small jobs (not in `tests` and `difftest`, where the dependencies are a few seconds of the build; saved on main only; `pin.sh` fixes the pin's file times so cargo keeps its build of the pin).
 
 ## 9. What replaces the goldens
 
