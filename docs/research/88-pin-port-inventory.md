@@ -14636,3 +14636,38 @@ The round is as on main: this branch changes nothing in the blend. It was 159.4G
 **Sampled.** `Owed::MovedRound` (record number 103), at `scx-offset` `moved_round.rs`: the net's distance from the moved round, and the round's freedom from folds, read at points. Solidcore bugs: `bug:chord-round-low-volume`.
 
 **Open.** The proof above. PF918 (a G2 round). PF908 (`Offset::new` refuses the half round as `Collapses`, wrongly). The blend's own cost, PF743.
+
+## PF694 as built, first part (2026-12-04): a curve that lies on a NURBS patch
+
+`13462-rod-cut-by-two-counter-wound-channel-coils#16`: the pin builds it (V 105810.28873471674, A 14815.578874873368), scx refuses it as `unsupported nurbs`. Four things stop it. This part is the first: an edge of one coil that lies on the other coil's floor.
+
+**Cause, measured.** The row said the 21 sampled steps of a coincident edge step over the short stretches (about 0.12 of a turn of 2 pi). They were never reached. `intersect_curve_ranged` walked its stations only for an analytic curve on a rational patch; a NURBS curve, or any curve on a polynomial patch, was left `Undecided`. The stations would have stepped over the stretches too: they were spread over the whole curve from one foot, its middle's.
+
+**The pin.** `coincident_drop` breaks the curve before it looks (`boundary_start_points`): where it meets the patch's sides and the creases inside it, and at its own corners. Each piece is then judged from its own middle.
+
+**Built.**
+
+- `scx_surface` `nurbs_hits/stretches.rs` (`Search::stretches`), one method for every curve kind on every patch, in place of `coincident_ranges`. It finds the breaks, then walks each piece both ways from the foot of its middle, searched for over the whole clip. A short piece is seen however long the curve is.
+- The walk also places where a piece parts from the surface between two breaks, by halving. The pin does not look there.
+- `scx_curve` `Curve::meetings`: the points and stretches where two curves come within a reach, one search for any two kinds. The breaks use it against each side and crease.
+- A station is on the patch when its distance is at most the tolerance plus the rounding of that distance (32 units in the last place of the point's largest coordinate). Without it, a curve exactly at the tolerance is in and out of it by its last bits. The tolerance itself is unchanged.
+- 80 `BO23m` says a NURBS curve, or a polynomial patch, is left `Undecided`. That no longer holds.
+
+**Tests.** `scx-surface` `tests/nurbs_stretches.rs`: one stretch, two short ones, one across the seam, a stretch that ends at a patch's corner, a crease inside one, a whole turn, just under and just over the tolerance, and a curved patch. `scx-curve` `tests/meetings.rs`. `scx-boolean` `tests/nurbs.rs`, `a_rim_lying_on_part_of_a_nurbs_wall`: a frustum standing with its rim in the wall of a flat-sided rod, every operation both ways round, in place and turned, against the closed forms.
+
+**Rows.** All 393 of the Boolean corpus compared by name, before and after. No volume or area moves and no refused call is built. `sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6` is refused one stage later (`nurbs` to `ssi_pair`). 13462 is still refused as `nurbs`.
+
+**Cost** (`instructions:u`, whole case, 980 cases of the fillet, blend replay and Boolean corpora, 8899.5 G to 9094.7 G, +2.2%):
+
+| Case | Before | After | Status |
+|---|---|---|---|
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.54 G | 66.05 G | refused both times |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 5.68 G | 136.04 G | refused both times |
+| `3936-loft-join-circle-to-rectangle-on-a-cylinder` | 0.189 G | 0.300 G | built both times |
+| `4829-cut-from-flat-top-bounded-by-fillet-edge` | 1.571 G | 1.602 G | built both times |
+
+No other case passes 1.2 times, or 2% where it is refused. The two 1140 cases spend nearly all of it in interval enclosures of surfaces, so in the certified searches that were there before, not in the walk. Which searches they now reach was not traced. Each run alone, the two take 10.3 s and 23.4 s in the difftest, where they took 0.3 s and 1.2 s, and they run in every full run. PF693 builds 1140 and decides the final figure.
+
+**Sampled.** `Owed::CoincidentRange`, at `nurbs_hits/stretches.rs`: its doc now names the breaks, what can be missed (a parting between two stations, a meeting with a side that was not found) and the proof owed. Solidcore bugs: none.
+
+**Open.** 13462 still refuses. Left: two patches that share part of a side, two patches that are one surface within the pin's 5e-6, and a vertex on an edge where a NURBS face is involved.
