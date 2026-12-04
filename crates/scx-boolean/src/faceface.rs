@@ -991,14 +991,15 @@ impl<'a> Cuts<'a> {
     /// zero at a parameter inside the span, or where the curve has no direction.
     fn past_end(&self, t: f64, p: Point3) -> f64 {
         let (c, span) = (self.curve, self.span);
-        let out = if t <= span.min() {
-            c.tangent_dir(t, Approach::Above).map(|u| -u.as_vec())
+        let (side, way) = if t <= span.min() {
+            (Approach::Above, -1.0)
         } else if t >= span.max() {
-            c.tangent_dir(t, Approach::Below).map(|u| u.as_vec())
+            (Approach::Below, 1.0)
         } else {
-            None
+            return 0.0;
         };
-        out.map_or(0.0, |o| (p - c.point(t)).dot(o).max(0.0))
+        c.tangent_dir(t, side)
+            .map_or(0.0, |u| (way * (p - c.point(t)).dot(u.as_vec())).max(0.0))
     }
 
     /// The parameter on the curve over the span of a point within `reach` of `p`, or
