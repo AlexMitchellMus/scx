@@ -339,7 +339,10 @@ fn replaced_on_nets(
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     for (face, _, along, meet) in made {
         match meet {
-            Meet::Exact(s) => with.push((face, s)),
+            Meet::Exact(s) => {
+                nets |= matches!(s, Surface::Nurbs(_));
+                with.push((face, s));
+            }
             Meet::Net(s) => {
                 nets = true;
                 with.push((face, s));
@@ -360,13 +363,14 @@ fn replaced_on_nets(
         alongs.insert(face, along.mm());
     }
     // An edge between two faces tangent along it and moved alike is moved along their shared
-    // normal, not met: their nets touch there and have no transverse section (row `PF81`,
-    // [`crate::smooth::tangent_edges`]). Only a net's edges are read.
+    // normal, not met: their nets touch there and have no transverse section (row `PF81`).
+    // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
+    // Only a net's edges are read.
     if !nets {
         return Ok(scx_local::replace_faces(body, &with, cx));
     }
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
-    let mut given = crate::smooth::tangent_edges(body, &alongs, &new, budget, stop);
+    let mut given = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     given.extend(rails);
     let mut made = scx_local::replace_faces_given(body, &with, given, cx);
     if let Ok(done) = &mut made
