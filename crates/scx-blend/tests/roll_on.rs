@@ -17,7 +17,6 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -476,16 +475,27 @@ fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
     }
 }
 
-/// Only a turn proved to step past its cut ([`scx_blend`]'s row `PF528`) takes a run that did
-/// not settle. At a lean of 1e-5 the top's edge and the round's are two chains, which turn at
-/// the join with both runs unsettled: that turn shares the front face, and is refused.
+/// At a lean of 1e-5 the top's edge and the round's turn by 1e-5 rad at their joint, under
+/// the pin's 10 degrees (`sm_TestG1Continuity`), so the three edges are one chain (row
+/// `PF979`; before it they were two, whose runs did not settle at the turn, refused). Built,
+/// with no unsettled crossing, taking off what the lean says (as
+/// [`a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join`]) to the
+/// body's approximation tolerance over the chamfer's faces, each `sqrt 2` wide along the top
+/// (20), the round (`3 pi / 2`) and the wall (10). It is 1.7e-5 off here; a lean of 1e-3 is
+/// 2.6e-8 off.
 #[test]
-fn a_turn_on_a_shared_face_with_unsettled_runs_is_refused() {
-    for lean in [1e-5, -1e-5] {
+fn a_turn_under_the_pins_tolerance_runs_on_as_one_chain() {
+    let taken = |lean: f64| {
         let body = leaning(lean);
         let ask = front(&body, &[0, 1, 2]);
-        assert_eq!(unsettled(&planned(&body, &ask)), [0, 0], "{lean}");
-        let refused = inserted(&body, &ask).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
+        assert!(unsettled(&planned(&body, &ask)).is_empty(), "{lean}");
+        vol(&body) - vol(&inserted(&body, &ask).unwrap())
+    };
+    let square = taken(0.0);
+    for lean in [1e-5, -1e-5] {
+        let approx = leaning(lean).resolution().approx().mm();
+        let bound = approx * core::f64::consts::SQRT_2 * (30.0 + 1.5 * core::f64::consts::PI);
+        let off = taken(lean) - (square - lean / 60.0);
+        assert!(off.abs() <= bound, "{lean}: {off} over {bound}");
     }
 }

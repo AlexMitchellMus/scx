@@ -275,6 +275,21 @@ second now keeps every run that starts where it did. That took 2.9G off.
 
 **Follow-up:** PF840d, post-parity. The measurements are in research 88, "PF840 as built".
 
+### The concave round first, then the front (PF840b, 2026-12-04)
+
+The op alone (recorder and difftest runs, one pinned core, instructions:u), main b35134fef against branch `pf840b`, solidcore 08ddd4cd09. Both cases were refused before, at 0.17G and 0.16G.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-peg-concave-round-then-front-round-r2#3` | 2.510G | refused | 34.532G | 13.8 |
+| `report-peg-concave-round-r3-then-front-round-r1-5#3` | 4.272G | refused | 28.588G | 6.7 |
+
+**Where the time goes.** A profile of the r 2 case puts about 60% in the blend net's series arithmetic under the certified rail march (`Tracer::march`, `knot_at_once`, `rail_span`, the station system's `system_series`), as in PF840 above, and about 10% in the volume (`scx_mass`), which the method counts with the op. The net's own fit is the pin's sampled one here (`Owed::VanishingNet`), so the certified net no longer costs anything.
+
+**What was tried.** Nothing on the march: the same idea as PF840d (fewer spans for the same proven bound) applies.
+
+**Follow-up:** PF840d, post-parity. The measurements are in research 88, "PF840b as built".
+
 ### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
 
 Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
