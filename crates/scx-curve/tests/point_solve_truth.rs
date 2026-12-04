@@ -354,3 +354,29 @@ fn a_dropped_point_on_or_a_foot() {
     close(foot.0, 0.0);
     close(foot.1, 2.0);
 }
+
+#[test]
+fn a_distance_the_same_everywhere_is_one_stretch() {
+    // a circle seen down its axis, and every point of it from its centre, is as near
+    // everywhere: the stationarity property is zero along the whole range (proved by the
+    // centred form), one stretch, not an exhausted budget
+    let c = circle(1.0);
+    let q = PointQuery::Projected {
+        at: p(0.0, 0.0, 7.0),
+        view: unit(0.0, 0.0, 1.0),
+        farthest: false,
+    };
+    let all = solve(&c, ext(0.0, 2.0), q).unwrap();
+    assert!(
+        all.iter().any(|a| a.at == Zero::Along(ext(0.0, 2.0))),
+        "{:?}",
+        found(&all)
+    );
+    for a in &all {
+        close(a.value, 1.0);
+    }
+    let feet = solve(&c, ext(0.0, 2.0), PointQuery::Feet(p(0.0, 0.0, 0.0))).unwrap();
+    assert_eq!(feet.len(), 1, "{:?}", found(&feet));
+    assert_eq!(feet[0].at, Zero::Along(ext(0.0, 2.0)));
+    close(feet[0].value, 1.0);
+}

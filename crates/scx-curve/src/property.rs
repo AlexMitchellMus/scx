@@ -707,10 +707,13 @@ struct Search<'a> {
     tol: f64,
 }
 
-/// `F`, `F'` and the touch value (`None` for a property that changes sign).
+/// `F`, `F'` and the touch value (`None` for a property that changes sign); `half_bend`
+/// encloses `F'' / 2` for a property that changes sign (the whole line for a touch, whose
+/// `F` is already a slope).
 struct Encl {
     f: Ivl,
     slope: Ivl,
+    half_bend: Ivl,
     touch: Option<Ivl>,
 }
 
@@ -721,12 +724,14 @@ impl Search<'_> {
             Encl {
                 f: v.d,
                 slope: v.h + v.h,
+                half_bend: Ivl::whole(),
                 touch: Some(v.v),
             }
         } else {
             Encl {
                 f: v.v,
                 slope: v.d,
+                half_bend: v.h,
                 touch: None,
             }
         }
@@ -947,15 +952,16 @@ impl Search<'_> {
                 self.monotone(lo, hi, a, b, out);
                 continue;
             }
+            let mid = 0.5 * lo + 0.5 * hi;
+            let inside = |f: Ivl| -self.tol <= f.lo && f.hi <= self.tol;
             let within = match e.touch {
                 Some(g) => g.hi <= self.tol * self.tol,
-                None => -self.tol <= e.f.lo && e.f.hi <= self.tol,
+                None => inside(e.f) || inside(self.centred(&e, lo, mid, hi, a, b)),
             };
             if within {
                 out.extend(extent(lo, hi).map(Zero::Along));
                 continue;
             }
-            let mid = 0.5 * lo + 0.5 * hi;
             if !(lo < mid && mid < hi) {
                 out.push(Zero::Near(mid.clamp(lo, hi)));
                 continue;
@@ -964,6 +970,17 @@ impl Search<'_> {
             stack.push((lo, mid));
         }
         Ok(())
+    }
+
+    /// `F` over `[lo, hi]` in the centred form `F(m) + F'(m) (t - m) + F''(ξ)/2 (t - m)²`
+    /// (Taylor with the Lagrange remainder, `m` the middle): its width shrinks as the cube
+    /// of the piece's where the plain enclosure `e.f` shrinks only as the piece, so a
+    /// property that is zero along a stretch (a circle's `Foot` at its centre) is proved
+    /// within the tolerance on pieces of about its cube root, not of its size.
+    fn centred(&self, e: &Encl, lo: f64, mid: f64, hi: f64, a: f64, b: f64) -> Ivl {
+        let at = self.at_ivl(mid, a, b);
+        let dt = Ivl::new(lo, hi) - Ivl::from(mid);
+        at.f + at.slope * dt + e.half_bend * (dt * dt)
     }
 
     /// The zero of `F` in `[lo, hi]`, over which `F` is monotone, if any.

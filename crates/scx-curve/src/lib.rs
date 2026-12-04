@@ -69,7 +69,7 @@ pub mod proximity;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
-pub use blend::{BlendEnd, BlendError, Contact, End, Side};
+pub use blend::{BlendEnd, BlendError, Contact, End, HermiteScales, Side, fair_hermite};
 pub use chart::{Chart, ChartKind, OnChart};
 pub use conic::{Circle, Circle2, Ellipse, Ellipse2};
 pub use curve::{Curve, Curve2};

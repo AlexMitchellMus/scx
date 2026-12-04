@@ -27,9 +27,13 @@
 //! | `BlendEnd { curve, end, contact, shape }`, the end of the curve's natural interval | [`BlendEnd`], with the extent `over` whose end it is (a line or a conic has no interval of its own) |
 //! | `measured`: each end's continuity measured on the curve built (`evaluate_curve_continuity`), a blend below the contact asked refused | not kept: the formula fixes the contact, so the measure re-reads what the construction set; the tests measure it independently |
 //! | a degenerate ask is `InvalidInput` | [`BlendError`], kind `Refused` |
+//! | `BSplineCurve::fair_blend_curve_derivatives(points, tangents, higher, prevent_inflection)`, editing the tangents and higher derivatives in place | [`fair_hermite`] gives the two scales; the caller multiplies each end's `k`-th derivative by its scale to the `k` |
+//! | its two-points-and-two-tangents check (`FairBlendInputs`) | the arrays' types |
 
 use std::sync::Arc;
 
+use scx_algo::geom::line::line_plane_intersect;
+use scx_algo::polynomial::solve_quadratic;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -120,11 +124,14 @@ pub enum BlendError {
         /// Their distance.
         chord: f64,
     },
-    /// A tangent of no length at an end met at G1 or G2.
+    /// A tangent of no length at an end met at G1 or G2, or given to [`fair_hermite`].
     NoTangent {
         /// The end.
         side: Side,
     },
+    /// [`fair_hermite`] kept from inflecting with tangents that are parallel, or a cut that
+    /// runs along its plane: the inflection test has no plane.
+    Parallel,
 }
 
 impl BlendError {
@@ -142,6 +149,7 @@ impl BlendError {
             Self::NotFinite { .. } => "blend_not_finite",
             Self::Coincident { .. } => "blend_coincident",
             Self::NoTangent { .. } => "blend_no_tangent",
+            Self::Parallel => "blend_parallel",
         }
     }
 }
@@ -174,6 +182,7 @@ impl fmt::Display for BlendError {
                 write!(f, "the ends are {chord} apart: no curve joins them")
             }
             Self::NoTangent { side } => write!(f, "the tangent at {side} has no length"),
+            Self::Parallel => f.write_str("the tangents are parallel: no plane to test inflection"),
         }
     }
 }
@@ -282,6 +291,98 @@ impl Curve {
         let points = points.into_iter().map(Point3::to_array).collect();
         Ok(Arc::new(NurbsCurve::new(knots, points, None)?))
     }
+}
+
+/// The scales [`fair_hermite`] gives the two ends' tangents.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HermiteScales {
+    /// The start's.
+    pub start: f64,
+    /// The end's.
+    pub end: f64,
+}
+
+/// The scales that fair a cubic Hermite blend from `points[0]` leaving along `tangents[0]`
+/// to `points[1]` arriving along `tangents[1]` (the pin's `FairBlendCurveDerivatives`):
+/// each tangent is scaled to length `dt`, three times the `t` at which the lines
+/// `points[0] + t û0` and `points[1] - t û1` are `t` apart, so the cubic's control polygon
+/// has three equal legs (the least positive root of `t² (|b|² - 1) + 2 t a·b + |a|² = 0`,
+/// `a` the chord and `b = -û1 - û0`; no root keeps the tangents). With `no_inflection`, both
+/// scales are then cut by the fraction of an inner control point's leg that lies on the
+/// near side of the plane through the far end square to the plane of the tangents, where
+/// the leg crosses it, so the blend does not inflect; a fraction under the pin's `0.03` is
+/// not taken. A `k`-th derivative at an end scales by that end's scale to the `k`.
+///
+/// # Errors
+///
+/// [`BlendError::NoTangent`] for a tangent of no length; with `no_inflection`,
+/// [`BlendError::Coincident`] for points no farther apart than [`EFF_ZERO`] and
+/// [`BlendError::Parallel`] for parallel tangents or a leg along its plane.
+pub fn fair_hermite(
+    points: [Point3; 2],
+    tangents: [Vec3; 2],
+    no_inflection: bool,
+) -> Result<HermiteScales, BlendError> {
+    let [p0, p1] = points;
+    let [t0, t1] = tangents;
+    let unit = |v: Vec3, side| v.normalized().ok_or(BlendError::NoTangent { side });
+    let u0 = unit(t0, Side::From)?;
+    let u1 = unit(-t1, Side::To)?;
+    let a = p1 - p0;
+    let b = u1.as_vec() - u0.as_vec();
+    // the pin's `EFF_ZERO` as the quadratic's zero
+    let roots = solve_quadratic(&[a.dot(a), 2.0 * a.dot(b), b.dot(b) - 1.0], EFF_ZERO);
+    let dt = 3.0
+        * match *roots {
+            [s] => s,
+            [s0, s1] if s0 < 0.0 => s1,
+            [s0, s1] if s1 < 0.0 => s0,
+            [s0, s1] => s0.min(s1),
+            _ => 0.0,
+        };
+    let (mut start, mut end) = if dt > 0.0 {
+        (dt / t0.length(), dt / t1.length())
+    } else {
+        (1.0, 1.0)
+    };
+    if no_inflection {
+        let z = t0.cross(t1);
+        let normal1 = z.cross(t1).normalized().ok_or(BlendError::Parallel)?;
+        let normal2 = z.cross(t0).normalized().ok_or(BlendError::Parallel)?;
+        let chord = (p0 - p1)
+            .normalized()
+            .ok_or_else(|| BlendError::Coincident {
+                chord: p0.distance(p1),
+            })?;
+        // the fraction of the leg from `from` to its inner point `inner` that lies before the
+        // plane through `far` with normal `n`, when the leg crosses it
+        let cut = |from: Point3, inner: Point3, far: Point3, n: Vec3, side: f64| {
+            if side * (inner - far).dot(n) >= 0.0 {
+                return Ok(1.0);
+            }
+            let t = line_plane_intersect(from, inner - from, far, n).ok_or(BlendError::Parallel)?;
+            // the pin's floor for a cut
+            Ok(if t < 0.03 { 1.0 } else { t })
+        };
+        let c1 = cut(
+            p0,
+            p0 + t0 * (start / 3.0),
+            p1,
+            normal1.as_vec(),
+            chord.dot(*normal1),
+        )?;
+        let c2 = cut(
+            p1,
+            p1 - t1 * (end / 3.0),
+            p0,
+            normal2.as_vec(),
+            -chord.dot(*normal2),
+        )?;
+        let c = f64::min(c1, c2);
+        start *= c;
+        end *= c;
+    }
+    Ok(HermiteScales { start, end })
 }
 
 impl From<BlendError> for CurveError {

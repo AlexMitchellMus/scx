@@ -153,6 +153,18 @@ pub trait Algebra: Sized {
     /// The partial derivative in the second parameter.
     #[must_use]
     fn deriv_v(&self) -> Self;
+    /// `x` times the polynomial.
+    #[must_use]
+    fn scale(&self, x: f64) -> Self;
+    /// The polynomial with its two parameters swapped.
+    #[must_use]
+    fn transpose_uv(&self) -> Self;
+    /// The polynomial with its second parameter reversed.
+    #[must_use]
+    fn flip_v(&self) -> Self;
+    /// The exact quotient by `1 - v` where the polynomial vanishes on `v = 1`.
+    #[must_use]
+    fn div_v1(&self) -> Option<Self>;
 }
 
 /// A tensor-product Bernstein polynomial on `[0, 1]^2`.
@@ -406,6 +418,65 @@ impl Bernstein2 {
         }
     }
 
+    /// `self(v, u)`: swaps the two parameters.
+    #[must_use]
+    pub fn transpose_uv(&self) -> Self {
+        self.transpose()
+    }
+
+    /// `self(u, 1 - v)`: reverses the second parameter.
+    #[must_use]
+    pub fn flip_v(&self) -> Self {
+        let mut c = Vec::with_capacity(self.c.len());
+        for row in self.rows() {
+            c.extend(row.iter().rev().copied());
+        }
+        Self {
+            du: self.du,
+            dv: self.dv,
+            c,
+        }
+    }
+
+    /// The linear polynomial `1 - v` on `[0, 1]^2`.
+    #[must_use]
+    pub fn one_minus_v() -> Self {
+        Self {
+            du: 0,
+            dv: 1,
+            c: vec![1.0, 0.0],
+        }
+    }
+
+    /// The exact quotient `self(u, v) / (1 - v)`, when `dv >= 1` and every `v = 1`
+    /// coefficient is `0.0` (so `1 - v` divides the polynomial): each surviving coefficient
+    /// is `c[i][j] dv / (dv - j)`. `None` otherwise.
+    #[must_use]
+    pub fn div_v1(&self) -> Option<Self> {
+        if self.dv == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
+        let dv_f = self.dv as f64;
+        let mut c = Vec::with_capacity(self.du.saturating_add(1) * self.dv);
+        for row in self.rows() {
+            let (&last, head) = row.split_last()?;
+            if last != 0.0 {
+                return None;
+            }
+            for (j, &val) in head.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
+                let denom = (self.dv - j) as f64;
+                c.push((val * dv_f) / denom);
+            }
+        }
+        Some(Self {
+            du: self.du,
+            dv: self.dv - 1,
+            c,
+        })
+    }
+
     /// The two halves of the polynomial split at `t` of the second parameter, each
     /// reparametrised to `[0, 1]` (de Casteljau).
     #[must_use]
@@ -601,6 +672,18 @@ impl Algebra for Bernstein2 {
     fn deriv_v(&self) -> Self {
         Self::deriv_v(self)
     }
+    fn scale(&self, x: f64) -> Self {
+        Self::scale(self, x)
+    }
+    fn transpose_uv(&self) -> Self {
+        Self::transpose_uv(self)
+    }
+    fn flip_v(&self) -> Self {
+        Self::flip_v(self)
+    }
+    fn div_v1(&self) -> Option<Self> {
+        Self::div_v1(self)
+    }
 }
 
 /// de Casteljau's halves of the Bernstein coefficients `c` at `t`.
@@ -746,6 +829,48 @@ impl<P: Algebra> Poly3<P> {
     #[must_use]
     pub fn deriv_v(&self) -> Self {
         self.map(Algebra::deriv_v)
+    }
+
+    /// `self + other`, componentwise.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Algebra::add`].
+    pub fn add(&self, other: &Self) -> Result<Self> {
+        Ok(Self {
+            x: self.x.add(&other.x)?,
+            y: self.y.add(&other.y)?,
+            z: self.z.add(&other.z)?,
+        })
+    }
+
+    /// `x * self`, componentwise.
+    #[must_use]
+    pub fn scale(&self, x: f64) -> Self {
+        self.map(|p| Algebra::scale(p, x))
+    }
+
+    /// The map with its second parameter reversed, `self(u, 1 - v)`, componentwise.
+    #[must_use]
+    pub fn flip_v(&self) -> Self {
+        self.map(Algebra::flip_v)
+    }
+
+    /// The map with its parameters swapped, `self(v, u)`, componentwise.
+    #[must_use]
+    pub fn transpose_uv(&self) -> Self {
+        self.map(Algebra::transpose_uv)
+    }
+
+    /// `self / (1 - v)` componentwise, when every component vanishes on `v = 1`
+    /// ([`Algebra::div_v1`]); `None` otherwise.
+    #[must_use]
+    pub fn div_v1(&self) -> Option<Self> {
+        Some(Self {
+            x: self.x.div_v1()?,
+            y: self.y.div_v1()?,
+            z: self.z.div_v1()?,
+        })
     }
 }
 
@@ -940,6 +1065,37 @@ impl Bounded {
         let err = rounded_up(self.err + gamma(du + dv) * self.f.max_abs_coefficient());
         Self { f, err }
     }
+
+    /// `self(v, u)` with the same error bound.
+    #[must_use]
+    pub fn transpose_uv(&self) -> Self {
+        Self {
+            f: self.f.transpose_uv(),
+            err: self.err,
+        }
+    }
+
+    /// `self(u, 1 - v)` with the same error bound.
+    #[must_use]
+    pub fn flip_v(&self) -> Self {
+        Self {
+            f: self.f.flip_v(),
+            err: self.err,
+        }
+    }
+
+    /// The exact quotient `self / (1 - v)` where the exact polynomial vanishes identically
+    /// on `v = 1` ([`Bernstein2::div_v1`]). Each surviving coefficient is multiplied by
+    /// `dv / (dv - j) <= dv`, so the carried error grows by at most `dv`, plus two roundings
+    /// of the quotient.
+    #[must_use]
+    pub fn div_v1(&self) -> Option<Self> {
+        let f = self.f.div_v1()?;
+        #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
+        let dv = self.f.degrees().1 as f64;
+        let err = rounded_up(dv * self.err + gamma(2) * f.max_abs_coefficient());
+        Some(Self { f, err })
+    }
 }
 
 impl Algebra for Bounded {
@@ -957,6 +1113,18 @@ impl Algebra for Bounded {
     }
     fn deriv_v(&self) -> Self {
         Self::deriv_v(self)
+    }
+    fn scale(&self, x: f64) -> Self {
+        Self::scale(self, x)
+    }
+    fn transpose_uv(&self) -> Self {
+        Self::transpose_uv(self)
+    }
+    fn flip_v(&self) -> Self {
+        Self::flip_v(self)
+    }
+    fn div_v1(&self) -> Option<Self> {
+        Self::div_v1(self)
     }
 }
 
