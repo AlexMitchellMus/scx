@@ -545,6 +545,23 @@ graph was taken, so the split between the cap's cut and the rails is not known.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
 
+### A chamfer rolled on over the top to the End's plane (PF1002, 2026-12-04)
+
+Instructions of the operation alone, main 8daa684aa against branch `pf1002`, on the leaning block (chamfer 1, the
+top's edge and the round's). scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| lean −4 | 2050.8M | 900.0M, refused | 3291.9M, built | 1.61 |
+| lean −0.1 | 2166.9M | 554.7M, refused | 2176.2M, built | 1.00 |
+
+**Where the time goes.** The run is traced as before, then the piece past the crossing is marched on the top, and
+the End's cap cuts both. No profile was taken; the blend net's certificate leads PF973's cases on the same block.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF1002 as built".
+
 ### A NURBS side lying in a plane (PF907 group 2, 2026-12-04)
 
 Instructions of the operation alone (`coord/pin-cost.sh booleans <case>`), branch `pf907g2` ff86ce5cb. scx refused it before.

@@ -474,26 +474,32 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
         }
     }
 }
-
-/// At a lean outward the round's rail on its cylinder crosses the smooth edge onto the top
-/// before the cap square to the round's edge, and these asks are refused at the smooth
-/// vertex (row `PF973`; the pin runs the chamfer on over the top to that plane, 11/25/16).
+/// With the round's edge and the wall's at a lean outward, the round's rail on its cylinder
+/// crosses the smooth edge onto the top before the cap's plane, square to the edge at the
+/// vertex: the ball rolls on over it, and the chamfer runs on over the top to that plane (row
+/// `PF1002`, the pin's rollover before an End at a smooth vertex). The pin takes off the same,
+/// in the same faces (11/25/16): the run on the round to the crossing and its piece on the top
+/// past it.
 #[test]
-fn a_cap_past_the_rails_smooth_crossing_is_refused() {
-    for lean in [-4.0, -0.1] {
+fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
+    for (lean, off) in [(-4.0, 6.437_879_876), (-0.1, 5.610_321_814)] {
         for which in [[1, 2], [2, 1]] {
             let body = leaning(lean);
-            let refused = inserted(&body, &front(&body, &which)).unwrap_err();
+            let ask = front(&body, &which);
             assert!(
-                matches!(
-                    refused,
-                    InsertError::Corner {
-                        kind: scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. }),
-                        ..
-                    }
-                ),
-                "{lean} {which:?}: {refused:?}"
+                planned(&body, &ask).overflows().is_empty(),
+                "{lean} {which:?}"
             );
+            let out = inserted(&body, &ask).unwrap();
+            let got = vol(&body) - vol(&out);
+            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            let counts = (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            );
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
         }
     }
 }
