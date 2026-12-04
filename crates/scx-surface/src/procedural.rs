@@ -89,7 +89,7 @@ use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
 
-mod base;
+pub(crate) mod base;
 mod blend;
 mod draft;
 pub(crate) mod dual;
