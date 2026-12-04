@@ -412,7 +412,7 @@ Taking the splits out is not seen in the profile. It has not been split by stage
 
 **Ideas left:** none tried.
 
-**Follow-up:** no row yet. The measurements are in research 88, "PF898 step 1 as built".
+**Follow-up:** PF955. The measurements are in research 88, "PF898 step 1 as built".
 
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 

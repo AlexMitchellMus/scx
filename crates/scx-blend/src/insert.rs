@@ -2639,6 +2639,16 @@ fn once(
         }
         rolled = rolls;
     }
+    // two rounds whose rails run out on one planar end face from either side (row PF978):
+    // the body less each region where the crease trim's test takes them, decided here once;
+    // otherwise the routed path, its answer as before
+    if two.is_none()
+        && built
+        && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
     let plane = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
@@ -2933,7 +2943,9 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
-                extra.extend(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
+                let made =
+                    corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop);
+                extra.extend(made.map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
@@ -3493,10 +3505,15 @@ fn refuse_ends(
                                 | CornerRoute::ConcaveNxN
                         )
                     );
+                    // a ball corner ends each rail at the ball's foot, which its solve finds
+                    // within the rail's run, so on its face: the leave is past it
+                    let ball =
+                        matches!(route(*vertex), Some(CornerRoute::Built(CornerEvent::Ball)));
                     // so is the leave at a stepped turn (row PF528): the rail ends where the
                     // two chamfers meet, short of it or run on past it
                     if let Some(&o) = unsettled
                         && !mixed
+                        && !ball
                         && !plan
                             .corner(*vertex)
                             .is_some_and(|c| crate::turn::stepped(body, plan, c))
