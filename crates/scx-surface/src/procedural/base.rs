@@ -114,7 +114,7 @@ pub(crate) fn flipped<T: Ranged>(t: T, side: Approach, flip: bool) -> (T, Approa
 
 /// The arcs an analytic or procedural base's formulas change at, in `axis`; `None` for a
 /// plane's direction and a NURBS base (whose `point_over` cuts at its knots).
-fn arcs(base: &Surface, axis: ParamAxis) -> Option<Arcs> {
+pub(crate) fn arcs(base: &Surface, axis: ParamAxis) -> Option<Arcs> {
     let u = axis == ParamAxis::U;
     match base {
         Surface::Cylinder(c) => u.then(|| c.arcs()),
