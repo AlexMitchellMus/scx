@@ -326,7 +326,6 @@ fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
 /// mitred notched block's less the hole, plus the part of the hole the -x round already
 /// takes off (the pin's Simpson integral of a smooth integrand).
 #[test]
-#[ignore = "Open: the round unrolls into the next chain (Unrolled Off Interacts), research 80 PM1-3ac"]
 fn a_round_past_a_short_notch_edge_and_into_a_hole_builds() {
     let r: f64 = 2.8;
     let mitred =
@@ -432,7 +431,6 @@ fn a_chamfer_wider_than_half_the_slot_builds_on_the_arc_and_its_straight() {
 /// #22979: the straight alone, its chamfer ending where the rim runs on smoothly into the
 /// arc.
 #[test]
-#[ignore = "Open: a chamfer ending where the rim runs on smoothly (Corner End RunsOut), research 80 PM1-3ac"]
 fn a_chamfer_on_the_slots_straight_alone_builds() {
     chamfers_the_slot(&[0], 1.0);
 }

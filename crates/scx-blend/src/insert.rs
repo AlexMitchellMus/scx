@@ -5301,6 +5301,75 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Where the use of `spoke` in `face` meets `v` beside a collapsed edge's (a sphere's
+    /// pole, row `PF974`), that edge's use made the segment along the pole line from where
+    /// the loop now arrives at `v` to where it leaves ([`pole_loop`]): the spoke arrives on
+    /// its own meridian, not the blended edge's. Nothing where no collapsed edge is beside it.
+    fn mend_pole(&mut self, face: FaceId, spoke: EdgeId, v: VertexId) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        let ends = self.use_ends(&rec);
+        let pole = |x: EdgeId| {
+            self.draft.edge(x).is_some_and(|e| {
+                matches!(e.geometry().shape, EdgeShape::Collapsed) && e.geometry().ends == [v, v]
+            })
+        };
+        let mut at = None;
+        for (li, l) in rec.loops.iter().enumerate() {
+            let n = l.uses.len();
+            for (k, u) in l.uses.iter().enumerate() {
+                if u.edge != spoke {
+                    continue;
+                }
+                // the use beside the spoke's end at `v`, after it or before it
+                let side = match ends.get(li).and_then(|e| e.get(k)).copied().flatten() {
+                    Some([_, b]) if b == v => (k + 1) % n,
+                    Some([a, _]) if a == v => (k + n - 1) % n,
+                    _ => continue,
+                };
+                if l.uses.get(side).is_some_and(|w| pole(w.edge)) {
+                    at = Some((li, side));
+                }
+            }
+        }
+        let Some((li, k)) = at else {
+            return Ok(());
+        };
+        let domain = rec.surface.domain();
+        let gone = rec
+            .loops
+            .get(li)
+            .and_then(|l| l.uses.get(k))
+            .map(|u| u.edge)
+            .ok_or_else(|| bad.clone())?;
+        let mended = self
+            .draft
+            .edit_face(face, |r| {
+                r.loops
+                    .get_mut(li)
+                    .and_then(|l| pole_mend(&mut l.uses, k, &domain))
+            })
+            .flatten()
+            .ok_or_else(|| bad.clone())?;
+        // the spoke arrives where the loop leaves the pole (on the pole's other meridian,
+        // a seam's): the pole's use has no width and goes, with its edge where no other
+        // face uses it
+        if mended == PoleMend::Dropped
+            && self
+                .draft
+                .edge(gone)
+                .is_some_and(|e| e.fins().next().is_none())
+        {
+            self.draft.remove_edge(gone);
+        }
+        Ok(())
+    }
+
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
@@ -5515,6 +5584,7 @@ impl Insert<'_> {
             let on_host = pcurve_of(&line, &surface, unit, self.res)
                 .map_err(|_| InsertError::Loop { face: host })?;
             self.close_gap(host, id, on_host, unit)?;
+            self.mend_pole(host, id, v)?;
             let on_cap = pcurve_of(&line, plane, unit, self.res)
                 .map_err(|_| InsertError::Loop { face: host })?;
             pieces.push((id, [p, v], on_cap, unit));
@@ -8624,6 +8694,53 @@ fn pole_loop(uses: &mut [EdgeUse], at: usize, domain: &UvDomain) -> bool {
     }
     uses.rotate_right(at + 1);
     ok
+}
+
+/// How [`pole_mend`] mended a pole's use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoleMend {
+    /// The use is the segment along the pole line from where the loop arrives to where it
+    /// leaves ([`pole_loop`]).
+    Segment,
+    /// The loop arrives where it leaves: the use, of no width, is taken out of the loop.
+    Dropped,
+}
+
+/// The pole's use at `at` of a support's loop mended after a spoke is put in beside it (row
+/// `PF974`): the loop fitted round from the use after it, then the use made the segment from
+/// where the loop arrives to where it leaves, or taken out where the two meet. `None` where
+/// a use cannot be moved.
+fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, domain: &UvDomain) -> Option<PoleMend> {
+    let n = uses.len();
+    if at >= n || n < 3 {
+        return None;
+    }
+    uses.rotate_left(at + 1);
+    let fitted = fit_loop_on(uses, domain, |_| true);
+    let arrive = uses.get(n - 2).and_then(uv_ends).map(|[_, b]| b);
+    let leave = uses.first().and_then(uv_ends).map(|[a, _]| a);
+    let out = match (fitted, arrive, leave) {
+        (true, Some(a), Some(b)) if (b - a).length() > 0.0 => {
+            let line = Line2::new(a, b - a).ok()?;
+            let interval = Extent1d::new(0.0, 1.0)?;
+            let u = uses.last_mut()?;
+            u.sense = Sense::Forward;
+            u.geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval,
+            };
+            uses.rotate_right(at + 1);
+            PoleMend::Segment
+        }
+        (true, Some(_), Some(_)) => {
+            uses.pop();
+            let k = at.min(uses.len());
+            uses.rotate_right(k);
+            PoleMend::Dropped
+        }
+        _ => return None,
+    };
+    Some(out)
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.
