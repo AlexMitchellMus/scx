@@ -20218,3 +20218,36 @@ KeepPoint deletes the faces on the other side from the reference. DeletePoint de
 - Replaced: `p1::nearer_inside_than_at_ends`.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 6 as built (2026-12-04): a face cut along its surface's knots
+
+Area builder `brep`, branch `area-brep-6`. This ports the pin's `SmBrep::SubdivideFaceAtDiscontinuities` and `subdivide_face_at_knots` (`brep::p10`).
+
+**Built.** `scx_local::subdivide_face(body, face, lines, cx)` returns `Subdivided { done, faces, cut, basis }`. `KnotLines` picks the knots:
+- `Every`: every interior knot of a NURBS surface, both directions. This is the pin at `SM_CT_CINFINITY`.
+- `UpTo(join)`: the knots whose join (`knot_joins`, the pin's `CalculateContinuities`) is at most the given one on the pin's ladder, which orders by parametric order and then geometric (`C0 < G1 < G1G2 < C1 < C1G2 < C2`). A knot that no iso line was read across counts as below all of them. The joins are read at samples, so the result is Sampled, owing `Owed::SurfaceClosure`, as theirs are.
+- `At { u, v }`: the given parameters strictly inside the domain, sorted, each cut once. On a surface that is not NURBS, the iso lines are those of its exact NURBS image over the face's uv box (`Surface::to_nurbs`, same uv).
+
+All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::imprint_curves`. When no knot is picked, the body is returned as it was, and the face is its one region.
+
+**Differences from the pin.**
+- **The V pass.** The pin's V pass counts the U knots (WR-589). Here every V knot is cut.
+- **Null spans.** The pin's null-span clean-up of the edge curves is not needed. The imprint meets the lines with the edges' pcurves in uv.
+- **Joins above C2.** These are not told apart.
+- **Surfaces that are not NURBS.** They have no knots for `Every`/`UpTo`.
+- **Closed iso lines.** An iso line that closes on itself across a seam (a cylinder's circle at one height) is `SubdivideUnsupported::ClosedIso`. This is decided before the imprint, because the imprint's uv route does not yet give it a pcurve in one piece; it read such a line as a curve that misses the face.
+
+**Tests.** `scx-local` `subdivide` has 9 tests:
+- the pin's `subdivide_face_v_knots.rs` degree-1 grids, with their closed-form face counts and vertex grids (6, 2, 2);
+- by joins, a flat sheet is not cut at C0, and a bent sheet is cut at its crease only (and at every knot at the top of the ladder);
+- given knots;
+- a plane face is unchanged;
+- a cylinder wall is cut at one angle, and its circle is `ClosedIso`;
+- the refusals.
+
+**Ledger.**
+- `subdivide_face_at_discontinuities`: ported.
+- `subdivide_face_at_knots` and `subdivide_face_body`: partial, because of `ClosedIso`.
+- `trim_null_segment`: not needed.
+
+**Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
