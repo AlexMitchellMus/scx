@@ -18,18 +18,16 @@ use along_common::doc;
 use scx_bodyq::{
     Apart, BodyqError, BodyqRefusal, CylinderFace, DraftedPlanes, Facing, FacingCylinders,
     FacingPlanes, Holds, Line3, Meeting, Moved, Near, OutwardPlane, PlaneAt, Wall, Wrap,
-    axial_range_in, cylinder_face, drafted_planes, eroded, facing_cylinders, facing_planes,
-    from_frame, in_frame, is_face_on_plane, is_point_on_plane, is_square_plane_at_height,
-    material_toward_axis, move_edge_onto_line, onto_plane, outward_plane, planes_meeting,
-    polygon_area, round_directions, wall_frame, wall_holds,
+    axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes, from_frame,
+    in_frame, is_face_on_plane, is_point_on_plane, is_square_plane_at_height, material_toward_axis,
+    move_edge_onto_line, onto_plane, outward_plane, planes_meeting, polygon_area, round_directions,
+    wall_frame, wall_holds,
 };
-use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Loop, Region, RegionOp, Segment, boolean};
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn mm(x: f64) -> Length {
@@ -1303,159 +1301,4 @@ fn a_drafted_wall_holds_the_wedge_behind_both_faces() {
         second: plane([0.0; 3], [0.0, 0.0, -1.0]),
     };
     assert!(wall_holds(&bad, &[p(0.0, 0.0, 0.0)], mm(0.0)).is_err());
-}
-
-// ---- worn regions (#23826) ----------------------------------------------------------------
-
-fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region {
-    let c = [
-        Point2::new(x0, y0),
-        Point2::new(x1, y0),
-        Point2::new(x1, y1),
-        Point2::new(x0, y1),
-    ];
-    let segs = (0..4)
-        .map(|k| Segment::line(c[k], c[(k + 1) % 4]))
-        .collect();
-    Region::new(segs, Vec::new(), region_res()).unwrap()
-}
-
-fn region_res() -> Resolution {
-    Resolution::new(mm(1e-6)).unwrap()
-}
-
-fn wear(regions: &[Region], width: f64) -> Result<Vec<Region>, BodyqError> {
-    eroded(
-        regions,
-        mm(width),
-        region_res(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-}
-
-/// The box round regions' segment starts: (x0, y0, x1, y1).
-fn extent(regions: &[Region]) -> [f64; 4] {
-    let mut b = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for r in regions {
-        for s in core::iter::once(r.outer())
-            .chain(r.holes())
-            .flat_map(Loop::segments)
-        {
-            let a = s.start();
-            b = [b[0].min(a.x), b[1].min(a.y), b[2].max(a.x), b[3].max(a.y)];
-        }
-    }
-    b
-}
-
-#[test]
-fn a_strip_wears_away_and_a_square_beside_or_joined_to_it_does_not() {
-    let w = 0.087;
-    // Each moved copy moves half the width, 0.0435.
-    let step = 0.0435;
-    let near = |b: [f64; 4], want: [f64; 4]| b.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-5);
-    // A strip 100 x 0.01: narrower than 0.087 everywhere, nothing is left.
-    let strip = rect(50.0, 9.99, 150.0, 10.0);
-    assert!(wear(core::slice::from_ref(&strip), w).unwrap().is_empty());
-    // A strip 0.08 wide, under 0.92 x 0.087 = 0.0804: nothing either.
-    assert!(wear(&[rect(0.0, 0.0, 100.0, 0.08)], w).unwrap().is_empty());
-    // A square only a little wider than the width, 1.04 x 0.087: some of it is left.
-    let side = 1.04 * w;
-    assert!(!wear(&[rect(0.0, 0.0, side, side)], w).unwrap().is_empty());
-    // A 1 x 1 square: the square less the move all round.
-    let square = rect(0.0, 0.0, 1.0, 1.0);
-    let inner = [step, step, 1.0 - step, 1.0 - step];
-    let left = wear(core::slice::from_ref(&square), w).unwrap();
-    assert!(left.len() == 1 && near(extent(&left), inner), "{left:?}");
-    // The square apart from the strip, and joined to it (one region): the square still
-    // shows, and the strip adds nothing.
-    let apart = wear(&[square.clone(), strip], w).unwrap();
-    assert!(apart.len() == 1 && near(extent(&apart), inner), "{apart:?}");
-    let arm = rect(1.0, 0.5, 100.0, 0.51);
-    let one: Vec<Region> = boolean(
-        &[&square],
-        &[&arm],
-        RegionOp::Union,
-        region_res(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|p| p.region)
-    .collect();
-    assert_eq!(one.len(), 1, "{one:?}");
-    let kept = wear(&one, w).unwrap();
-    // Where the strip meets it, a stub as long as the moves leave (under 0.02) stays on.
-    let b = extent(&kept);
-    assert!(
-        kept.len() == 1 && near([b[0], b[1], inner[2], b[3]], inner) && b[2] < inner[2] + 0.02,
-        "{kept:?}"
-    );
-    // No regions: nothing; a bad width is refused.
-    assert!(wear(&[], w).unwrap().is_empty());
-    let sq = core::slice::from_ref(&square);
-    assert_eq!(
-        wear(sq, f64::NAN).err(),
-        Some(BodyqError::Refused(BodyqRefusal::NotFinite))
-    );
-    for bad in [0.0, -1.0] {
-        assert_eq!(
-            wear(sq, bad).err(),
-            Some(BodyqError::Refused(BodyqRefusal::NotPositive)),
-            "{bad}"
-        );
-    }
-}
-
-#[test]
-fn a_thin_ring_whose_copies_all_cover_its_hole_leaves_nothing() {
-    // A ring 0.02 wide between two regular octagons, corners at radius 0.49 and 0.51 in the
-    // eight directions the copies move in, worn by a width of 1: each copy moves 0.5, so
-    // every moved copy covers the ring's centre, which is no part of the ring.
-    let c = core::f64::consts::FRAC_1_SQRT_2;
-    let octagon = |r: f64| -> Vec<Segment> {
-        let pts: Vec<Point2> = [
-            (1.0, 0.0),
-            (c, c),
-            (0.0, 1.0),
-            (-c, c),
-            (-1.0, 0.0),
-            (-c, -c),
-            (0.0, -1.0),
-            (c, -c),
-        ]
-        .iter()
-        .map(|&(x, y)| Point2::new(x * r, y * r))
-        .collect();
-        (0..8)
-            .map(|k| Segment::line(pts[k], pts[(k + 1) % 8]))
-            .collect()
-    };
-    let ring = Region::new(octagon(0.51), vec![octagon(0.49)], region_res()).unwrap();
-    assert!(wear(&[ring], 1.0).unwrap().is_empty());
-}
-
-#[test]
-fn a_raised_stop_cancels_the_wear() {
-    let square = rect(0.0, 0.0, 1.0, 1.0);
-    let stop = Stop::new();
-    stop.set();
-    assert_eq!(
-        eroded(
-            core::slice::from_ref(&square),
-            mm(0.1),
-            region_res(),
-            &mut Budget::unlimited(),
-            &stop
-        )
-        .err(),
-        Some(BodyqError::Cancelled)
-    );
 }

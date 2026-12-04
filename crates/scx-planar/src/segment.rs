@@ -209,37 +209,6 @@ impl Segment {
         }
     }
 
-    /// The same segment moved by `by`: every point, centre and control point shifted, the
-    /// radius, axes and sense kept. Two segments that met exactly still meet exactly (each
-    /// end gets the same sum).
-    #[must_use]
-    pub fn translated(&self, by: Vec2) -> Self {
-        let m = |p: Point2| p + by;
-        match *self {
-            Self::Line { start, end } => Self::line(m(start), m(end)),
-            Self::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => Self::arc(m(centre), m(start), m(end), sense),
-            Self::Circle {
-                centre,
-                radius,
-                sense,
-            } => Self::circle(m(centre), radius, sense),
-            Self::Ellipse {
-                centre,
-                major,
-                ratio,
-                start,
-                end,
-                sense,
-            } => Self::ellipse(m(centre), major, ratio, [m(start), m(end)], sense),
-            Self::Cubic { start, c1, c2, end } => Self::cubic(m(start), m(c1), m(c2), m(end)),
-        }
-    }
-
     /// The same point set traversed the other way.
     #[must_use]
     pub fn reversed(&self) -> Self {

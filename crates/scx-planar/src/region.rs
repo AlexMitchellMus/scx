@@ -5,7 +5,7 @@ use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape, contact, point_apart};
@@ -152,23 +152,6 @@ impl Region {
             outer_reversed: false,
             holes_reversed: Vec::new(),
         }
-    }
-
-    /// The region moved by `by`, at its resolution, checked again as [`Region::new`] checks
-    /// it: a move keeps every joint exact, and the checks catch a copy moved past the range
-    /// or one whose contacts rounding moved within the resolution. The loops come oriented,
-    /// so nothing is reported reversed.
-    ///
-    /// # Errors
-    ///
-    /// As [`Region::new`].
-    pub fn translated(&self, by: Vec2) -> Result<Self, PlanarError> {
-        let moved = |l: &Loop| l.segments.iter().map(|s| s.translated(by)).collect();
-        Self::new(
-            moved(&self.outer),
-            self.holes.iter().map(moved).collect(),
-            self.resolution,
-        )
     }
 
     /// The outer loop, counter-clockwise.

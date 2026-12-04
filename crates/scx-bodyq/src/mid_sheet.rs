@@ -9,19 +9,13 @@
 //! | `wall_holds`: `bool`, `MAX_POINTS` 1,000,000 | [`wall_holds`]: [`Holds`] naming the first point out; no cap (one pass over the caller's slice) |
 //! | its own `Frame { origin, x, y }` without a checked orthonormality | [`scx_num::frame::Frame`], square and unit by construction |
 //! | `in_frame`, `from_frame`: `[f64; 2]` | [`Point2`] |
-//! | `eroding_copies` (the nine copies) and ops `eroded` (their common part) | [`eroded`]: one function, the copies moved by [`Region::translated`], stopping at the first empty common part |
 
-use core::f64::consts::PI;
-
-use scx_num::budget::{Budget, Stop};
-use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{PlanarError, Region, RegionBooleanError, RegionOp, boolean};
 
-use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
+use crate::error::{BodyqError, BodyqRefusal};
 use crate::face_pair::OutwardPlane;
 use crate::reach::{finite, finite_point, positive, unit3};
 
@@ -137,74 +131,6 @@ fn first_out(points: &[Point3], inside: impl Fn(Point3) -> bool) -> Holds {
         .iter()
         .position(|p| !inside(*p))
         .map_or(Holds::Yes, |point| Holds::No { point })
-}
-
-/// What is left of `regions` with their narrow parts worn away (#23826): what nine copies of
-/// them share, the regions themselves and eight moved half of `width` in directions 45
-/// degrees apart, the first along x, by the region Boolean at `res`.
-///
-/// Every point of the common part lies in the regions (the unmoved copy), and a disc of them
-/// wider than `width` keeps its centre in all nine, so every part wider than `width` keeps
-/// some area. A straight strip no wider than `width cos 22.5` degrees (about 0.92 `width`),
-/// in any direction, keeps none: of the two opposite directions nearest its normal, each
-/// within 22.5 degrees of it, the copies stand at least that far apart across it. The eight
-/// directions are a sample of the disc's (the pin's eight), so a narrow part that bends or
-/// branches (a thin ring, a web of strips) may keep some area too: the answer errs toward
-/// keeping, never toward losing a part wider than `width`. Empty for no regions; it stops at
-/// the first empty common part.
-///
-/// # Errors
-///
-/// - Refused for a `width` that is not finite or not above zero, and
-///   ([`OutOfRange`](BodyqRefusal::OutOfRange)) for a copy moved past the representable range.
-/// - [`BodyqUnsupported::Regions`] where the Boolean cannot settle a meet within `res`, an
-///   operand has an ellipse arc or a cubic, or a moved copy's contacts came within `res`.
-/// - [`BodyqDefect::Regions`] where its kept pieces do not close.
-/// - [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`] from the budget and the stop.
-pub fn eroded(
-    regions: &[Region],
-    width: Length,
-    res: Resolution,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<Region>, BodyqError> {
-    let width = positive(width)?;
-    if regions.is_empty() {
-        return Ok(Vec::new());
-    }
-    let step = width * 0.5;
-    let mut common: Vec<Region> = regions.to_vec();
-    for k in 0..8_u8 {
-        let angle = f64::from(k) * PI / 4.0;
-        let by = Vec2::new(fmath::cos(angle) * step, fmath::sin(angle) * step);
-        let copy = regions
-            .iter()
-            .map(|r| r.translated(by))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| match e {
-                PlanarError::NotFinite { .. } | PlanarError::OutOfRange { .. } => {
-                    BodyqError::Refused(BodyqRefusal::OutOfRange)
-                }
-                _ => BodyqError::Unsupported(BodyqUnsupported::Regions(
-                    RegionBooleanError::Undecided,
-                )),
-            })?;
-        let a: Vec<&Region> = common.iter().collect();
-        let b: Vec<&Region> = copy.iter().collect();
-        common = match boolean(&a, &b, RegionOp::Intersect, res, budget, stop) {
-            Ok(pieces) => pieces.into_iter().map(|p| p.region).collect(),
-            Err(RegionBooleanError::Exhausted(e)) => return Err(e.into()),
-            Err(RegionBooleanError::Stopped) => return Err(BodyqError::Cancelled),
-            Err(RegionBooleanError::Defect) => {
-                return Err(BodyqError::Defect(BodyqDefect::Regions));
-            }
-            Err(why) => return Err(BodyqError::Unsupported(BodyqUnsupported::Regions(why))),
-        };
-        if common.is_empty() {
-            break;
-        }
-    }
-    Ok(common)
 }
 
 /// The area of the planar polygon through `corners` in order, in mm squared: the length of

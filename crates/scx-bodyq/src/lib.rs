@@ -170,9 +170,7 @@ pub use joint::{
     leaving, pose_moved, turn_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
-pub use mid_sheet::{
-    Holds, Wall, eroded, from_frame, in_frame, onto_plane, polygon_area, wall_holds,
-};
+pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use one_surface::{
     NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, faces_on_one_surface,
 };
