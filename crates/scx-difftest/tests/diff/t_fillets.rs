@@ -12,8 +12,8 @@
 //! `setback` (routed through the Setback, row `BL14d`), `unsupported` (with its row or
 //! name), `refused` (with its name), `failed` (a defect, the budget, or a panic), or `input`
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
-//! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on a case's one blend
-//! call when that call is its last step; a case whose expected outcome is a refusal takes a
+//! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on the case's last step
+//! where that is its one blend or makes its one result; a case whose expected outcome is a refusal takes a
 //! refusal as correct. [`TRUTHS`] has the volumes worked out here where a case names none.
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
@@ -179,8 +179,8 @@ struct Call {
     /// The record the call's body starts from.
     record: Json,
     trusted: bool,
-    /// The hand-derived volume and its tolerance, where the call is the case's one blend and
-    /// its last step.
+    /// The hand-derived volume and its tolerance, where the call is the case's last step and
+    /// its one blend or makes its one result.
     truth: Option<(f64, Json)>,
     /// The case expects a refusal.
     refusal_expected: bool,
@@ -401,8 +401,13 @@ fn calls_of(want: impl Fn(&str) -> bool) -> Vec<Call> {
                 .find(|(c, k, ..)| *c == name && *k == i)
                 .map(|&(.., v, rel)| (v, serde_json::json!({ "rel": rel })))
                 .or_else(|| {
-                    let only = blends.as_slice() == [i] && i + 1 == steps.len();
-                    let v = e["volume_mm3"].as_f64().filter(|_| only)?;
+                    let result = || match (case["result"].as_array()?.as_slice(), &s["outputs"]) {
+                        ([r], Json::Array(o)) => Some(o.as_slice() == [r["made"].clone()]),
+                        _ => None,
+                    };
+                    let own = i + 1 == steps.len()
+                        && (blends.as_slice() == [i] || result().unwrap_or(false));
+                    let v = e["volume_mm3"].as_f64().filter(|_| own)?;
                     Some((v, e["tolerance"].clone()))
                 });
             out.push(Call {

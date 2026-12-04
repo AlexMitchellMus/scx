@@ -180,7 +180,7 @@
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 unsupported - pin=built BL9: blend_corner Turn
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built truth pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 built - pin=built -
-7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built - pin=built -
+7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built truth pin=built -
 814-chamfer-hex-hole-corners#3 built truth pin=built -
 851-chamfer-arc-and-top-front-2#3 built truth pin=built -
 851-chamfer-arc-top-edge-9-5#3 built truth pin=built -
@@ -203,7 +203,7 @@
 926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
 926-fillet-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built - pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built truth pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
@@ -306,9 +306,9 @@ every-pocket-rim-edges-r2#3 built truth pin=built - differs=1e-4
 every-pocket-rim-edges-r5-as-deep-as-pocket#3 built truth pin=built -
 report-chamfer-inside-corner-ending-on-coves#13 built truth pin=built -
 report-chamfer-slanted-side-front-upright-corner#5 built - pin=built -
-report-chamfer-slanted-side-front-upright-corner#17 built - pin=built - differs=1e-5
+report-chamfer-slanted-side-front-upright-corner#17 built truth pin=built - differs=1e-5
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
-report-chamfer-slanted-side-into-upright-corner#17 built - pin=built -
+report-chamfer-slanted-side-into-upright-corner#17 built truth pin=built -
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=built blend_mixed_rounds
 report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
