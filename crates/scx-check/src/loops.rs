@@ -42,10 +42,13 @@
 //! differ). Other pairs are halved, the longer piece first.
 //!
 //! **An overlap** ([`Finding::EdgesOverlap`]) is looked for first, since halving never ends on
-//! one. The run goes from one end of an edge to another, both within `allowed` of the other
-//! edge, and the whole of it is within `allowed` of the other edge by the certified
-//! one-sided Hausdorff distance (`scx_surface::curve_curve_gap`). It must be longer than
-//! [`LONG`]` allowed`. A run that starts or stops because the edges part is none: a tangent
+//! one. The run goes from one end of an edge to another, both within `same` of the other
+//! edge, and the whole of it is within `same` of the other edge by the certified one-sided
+//! Hausdorff distance (`scx_surface::curve_curve_gap`). `same` is the wider of the two
+//! edges' reaches, not their sum: one edge lies inside the other's own reach. Two edges
+//! further apart than that are two, as two vertices are (a coil whose end stands a hair
+//! past a resolution over its start has such a wall), though neither is proved clear of
+//! the other. It must be longer than [`LONG`]` same`. A run that starts or stops because the edges part is none: a tangent
 //! contact, and two edges that leave a vertex at a small angle, are within any allowance
 //! of each other over some length.
 //!
@@ -91,7 +94,7 @@ mod spans;
 
 use spans::Spans;
 
-/// An overlap is longer than this many allowances.
+/// An overlap is longer than this many times the distance its edges lie within.
 pub(crate) const LONG: f64 = 10.0;
 
 /// The most piece pairs one pair of edges is cut into.
@@ -597,6 +600,8 @@ struct Pair<'a, 'b> {
     /// `joint[i][j]`: end `i` of `a` is end `j` of `b`.
     joint: [[bool; 2]; 2],
     allowed: f64,
+    /// What an overlap's edges lie within: the wider reach.
+    same: f64,
     /// The allowance at an edge's end: a shared vertex's own reach is added on both sides.
     end: f64,
 }
@@ -868,11 +873,11 @@ impl Pair<'_, '_> {
             }
             let p = from.curve.point(from.end(i));
             let boxed = Point3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z));
-            if gap(&boxed, &onto.bx) > self.allowed {
+            if gap(&boxed, &onto.bx) > self.same {
                 continue;
             }
             let t = onto.foot(p);
-            if onto.curve.point(t).distance(p) > self.allowed {
+            if onto.curve.point(t).distance(p) > self.same {
                 continue;
             }
             let own = from.end(i);
@@ -935,8 +940,8 @@ impl Pair<'_, '_> {
             && uses.all(|(p, all)| all.iter().all(|q| apart(p, q)))
     }
 
-    /// The length and gap of `on` over `[lo, hi]` along `other`, when it is proved within the
-    /// allowance all the way and long enough.
+    /// The length and gap of `on` over `[lo, hi]` along `other`, when it is proved within
+    /// `same` all the way and long enough.
     fn run_along(
         &self,
         on: &Bound<'_>,
@@ -958,7 +963,7 @@ impl Pair<'_, '_> {
             length =
                 round_down(length + Vec3::new(d(p.x, q.x), d(p.y, q.y), d(p.z, q.z)).norm().lo);
         }
-        if length.is_nan() || length <= LONG * self.allowed {
+        if length.is_nan() || length <= LONG * self.same {
             return Ok(None);
         }
         let (Some(over), Some(range)) = (Extent1d::new(lo, hi), Extent1d::new(other.lo, other.hi))
@@ -966,17 +971,17 @@ impl Pair<'_, '_> {
             return Ok(None);
         };
         let aim = Aim::Decide {
-            allowance: self.allowed,
-            width: NEAR * self.allowed,
+            allowance: self.same,
+            width: NEAR * self.same,
         };
         // A few points first: a chain's neighbours and a lens's two sides are out at once.
         for k in [PARTS / 2, 1, PARTS - 1] {
             let p = at(k);
-            if other.curve.point(other.foot(p)).distance(p) <= self.allowed {
+            if other.curve.point(other.foot(p)).distance(p) <= self.same {
                 continue;
             }
             match point_curve_gap(p, other.curve, &range, aim, budget, stop) {
-                Ok(g) if g.exceeds(self.allowed) == Some(false) => {}
+                Ok(g) if g.exceeds(self.same) == Some(false) => {}
                 Err(GapError::Undecided {
                     why: Short::Stopped,
                     ..
@@ -985,7 +990,7 @@ impl Pair<'_, '_> {
             }
         }
         match curve_curve_gap(on.curve, &over, other.curve, &range, aim, budget, stop) {
-            Ok(g) if g.exceeds(self.allowed) == Some(false) => {
+            Ok(g) if g.exceeds(self.same) == Some(false) => {
                 let j = on.spans.jet(lo, hi);
                 let [d] = j.d;
                 let most = round_up(d.norm().hi * round_up(hi - lo)).max(length);
@@ -1167,6 +1172,7 @@ fn two(
         b,
         joint,
         allowed,
+        same: a.reach.max(b.reach),
         end: 2.0 * wide + allowed,
     };
     let mm = Length::from_mm(allowed);
@@ -1192,7 +1198,7 @@ fn two(
                 ends: [from, to],
                 length: run.length,
                 gap: run.gap,
-                allowed: mm,
+                allowed: Length::from_mm(pair.same),
             });
         }
         return Ok(());
@@ -1298,6 +1304,7 @@ fn own(
             b: &b,
             joint: [[false, closed], [true, false]],
             allowed,
+            same: e.reach,
             end: if closed {
                 2.0 * wide + allowed
             } else {

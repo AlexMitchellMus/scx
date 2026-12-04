@@ -49,8 +49,8 @@
 //!
 //! - [`Finding::LoopsCross`]: two edges of a face cross away from a vertex they share, proved
 //!   deeper than the sum of their reaches;
-//! - [`Finding::EdgesOverlap`]: two edges of a face lie along each other within that sum,
-//!   with a vertex of one in the other's middle. Edges that lie along each other from one
+//! - [`Finding::EdgesOverlap`]: two edges of a face lie along each other within the
+//!   wider of their reaches, with a vertex of one in the other's middle. Edges that lie along each other from one
 //!   shared vertex to another may be a line the solid touches itself along, and are
 //!   [`Undecided::LoopsCross`] with [`Why::Contact`].
 //!
@@ -297,7 +297,7 @@ pub enum Finding {
         /// The largest distance of one edge from the other over the run; its upper bound is
         /// within `allowed`.
         gap: Bracket,
-        /// The two edges' reaches, summed.
+        /// The wider of the two edges' reaches.
         allowed: Length,
     },
     /// Two consecutive faces round the edge pass through each other along it (74 §3.3,

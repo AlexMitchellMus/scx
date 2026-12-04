@@ -115,8 +115,8 @@ fn cubic() -> Curve {
 type Part<'a> = (&'a Curve, f64, f64);
 
 /// Whether a run of one edge along the other is proved, their ends joined as `joint` says and
-/// each reaching half of `allowed`.
-fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], allowed: f64) -> bool {
+/// each reaching `same`.
+fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool {
     let mut d = Draft::new();
     let v = d
         .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
@@ -131,7 +131,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], allowed: f64) -> bo
         hi,
         ends: [v, v],
         bx: Curve::enclose_over(curve, lo, hi),
-        reach: 0.5 * allowed,
+        reach: same,
         smooth: false,
     };
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
@@ -141,8 +141,9 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], allowed: f64) -> bo
         a: &a,
         b: &b,
         joint,
-        allowed,
-        end: allowed,
+        allowed: 2.0 * same,
+        same,
+        end: 2.0 * same,
     };
     pair.overlap(&mut Budget::new(1 << 24), &Stop::new())
         .unwrap()

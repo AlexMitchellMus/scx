@@ -12770,7 +12770,7 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 
 **What it says** (`scx-check` `loops.rs`, its module doc has the proofs).
 - `Finding::LoopsCross`: two edges of one face, of any of its loops, pass through each other deeper than the sum of their two allowances. Proved by a sign change and a monotone difference over a window of one sheet of the surface, with the depth bracketed. Read in space, so seams, poles and pcurves don't matter. A NURBS edge is also asked against itself.
-- `Finding::EdgesOverlap`: two edges lie within that sum of each other over a run longer than ten of them, by the certified one-sided distance (`curve_curve_gap`), and at most one of them ends at both ends of the run.
+- `Finding::EdgesOverlap`: two edges lie within the wider of their two allowances of each other, over a run longer than ten times that, by the certified one-sided distance (`curve_curve_gap`), and at most one of them ends at both ends of the run.
 - `Undecided::LoopsCross` with its reason: `Contact` (below), `Precision`, `Exhausted`.
 
 **Where it runs.** `check` under `Scope::Full`, after the faces pass, and `scx_check::loops_cross` alone. Not in `contract` or `contract_since`. The four corpus suites (fillets, booleans, blend replay, offset replay) ask every body they build through one helper, `tests/diff/boundaries.rs`. Known faults are named there with their rows: a finding not named fails the suite, and so does a name without its finding. A body with an entry is asked again with its vertices, edges, faces and loops in another order, and must say the same.

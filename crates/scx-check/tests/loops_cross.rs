@@ -299,6 +299,29 @@ fn a_hole_whose_side_lies_on_the_outline_is_an_overlap() {
     assert!((all[0].1 - 4.0).abs() < 1e-6);
 }
 
+/// Within the wider reach the two sides are one line; past it they are two, though the sum of
+/// the reaches covers the gap, and they don't cross.
+#[test]
+fn a_hole_whose_side_runs_beside_the_outline_is_an_overlap_only_within_one_reach() {
+    let beside = |gap: f64| {
+        let mut s = flat(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [10.0 - gap, 3.0],
+            [8.0, 5.0],
+            [10.0 - gap, 7.0],
+        ]);
+        s.acc = Some(1e-3);
+        s.polygons(&[&[0, 1, 2, 3], &[4, 5, 6]])
+    };
+    assert_eq!(overlaps(&beside(0.9e-3)).len(), 1);
+    for gap in [1.02e-3, 1.5e-3, 1.99e-3, 2.5e-3] {
+        clean(&beside(gap));
+    }
+}
+
 /// A hair into the face: the outline goes from a corner to a point and back by another edge.
 /// Two bodies' faces that meet this one along a line leave the same records, so it is
 /// undecided; `Draft::finish` refuses the same two edges as a loop of their own.
