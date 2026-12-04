@@ -454,9 +454,18 @@ pub fn classify(
             via(event, SetbackWhy::SizeNotRadius)
         } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
             via(event, SetbackWhy::Section)
-        } else if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
+        } else if blended.iter().any(|&e| opts.asked(e, v).is_some())
+            // at a turn, a setback asked on its sharp edge too (row `PF933`): the pin refuses
+            // it, and scx keeps the setback and its fill where one is asked
+            || (matches!(event, CornerEvent::Turn(_))
+                && corner.others().iter().any(|&e| opts.asked(e, v).is_some()))
+        {
             via(event, SetbackWhy::AskedSetback)
-        } else if let Err(why) = sizes(event) {
+        } else if let Err(why) = sizes(event)
+            // a turn crosses a sharp edge, so not every edge at the vertex is blended: the pin
+            // sets none back (`classify_setback`) and mitres it, whatever the radii (row `PF933`)
+            && !matches!(event, CornerEvent::Turn(_))
+        {
             via(event, why)
         } else if !planar(event, sharp) {
             via(event, SetbackWhy::NotPlanar)
@@ -3465,8 +3474,18 @@ fn curved_shared(
         .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_))))
 }
 
+/// Whether faces `[a, b]` have a rail on one support face.
+fn shares_support(all: &mut [Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, CornerError> {
+    let on_a: Vec<FaceId> = face_at(all, a)?.rails.iter().map(|r| r.face).collect();
+    Ok(face_at(all, b)?
+        .rails
+        .iter()
+        .any(|r| on_a.contains(&r.face)))
+}
+
 /// Solves a mitre at `v`: trims both rounds' rails at their bisector plane and ends both on
-/// the one ellipse they meet in there.
+/// the one ellipse they meet in there; two plane rounds of unequal radii on one support,
+/// whose axes pass apart, on their intersection ([`crate::turn::exact_mitre`], row `PF933`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mitre(
     body: &Brep,
@@ -3519,6 +3538,12 @@ pub(crate) fn mitre(
     .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
     let (m, gap) = (two.point, two.gap);
     if !(gap <= reach) {
+        // two rounds of unequal radii on one plane support (row `PF933`): their axes pass
+        // apart and they meet in a quartic, not an ellipse; the pin's mitre, the two
+        // surfaces' intersection
+        if shares_support(all, [a, b])? {
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
         return Err(CornerError::AxesApart { gap });
     }
     // a turn so near straight that the meet's place along the axes is not certified within
