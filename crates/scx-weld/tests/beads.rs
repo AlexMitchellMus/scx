@@ -20,7 +20,8 @@
 //! - `a_sagitta_past_its_bound_is_refused_with_the_sagitta_that_builds`,
 //!   `a_sagitta_too_large_for_several_joints_is_refused_with_the_smallest_fit`:
 //!   [`a_sagitta_past_its_bound_names_the_fit`], [`one_crown_too_large_names_the_smallest_fit`];
-//! - `beads_meeting_at_a_vertex_are_refused_and_the_part_left`: [`beads_meeting_at_a_vertex_are_refused`];
+//! - `beads_meeting_at_a_vertex_are_refused_and_the_part_left` (the pin now builds the
+//!   corner): [`beads_round_an_outside_corner_are_one_wrapped_weld`];
 //! - `bad_arguments_are_refused`, `the_kernel_s_refusals_of_its_input_come_through_with_its_reasons`:
 //!   [`bad_arguments_are_refused`], [`the_refusals_of_the_input_come_through_typed`].
 
@@ -32,6 +33,7 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Outcome;
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -49,7 +51,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    Bead, BeadError, BeadJoint, BeadRefusal, BeadsError, Crown, Joint, JointFailure, Legs, beads,
+    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, CornerWhy, Crown, Joint,
+    JointFailure, Legs, Weld, bead, beads,
 };
 
 const LEG: f64 = 6.0;
@@ -157,7 +160,32 @@ fn joint(edge: EdgeId, a: f64, b: f64) -> Joint {
     }
 }
 
+/// The welds' beads where no joint meets another at a corner (each weld alone).
+fn alone(r: Result<Vec<Weld>, BeadsError>) -> Result<Vec<Bead>, BeadsError> {
+    r.map(|ws| {
+        ws.into_iter()
+            .map(|w| match w {
+                Weld::Alone { bead, .. } => bead,
+                Weld::Corners { joints, .. } => panic!("joints {joints:?} meet at a corner"),
+            })
+            .collect()
+    })
+}
+
 fn run(body: &Brep, joints: &[Joint], crown: Crown) -> Result<Vec<Bead>, BeadsError> {
+    alone(run_welds(body, joints, crown))
+}
+
+fn run_welds(body: &Brep, joints: &[Joint], crown: Crown) -> Result<Vec<Weld>, BeadsError> {
+    run_welds_on(body, joints, crown, &BeadRun::whole())
+}
+
+fn run_welds_on(
+    body: &Brep,
+    joints: &[Joint],
+    crown: Crown,
+    along: &BeadRun,
+) -> Result<Vec<Weld>, BeadsError> {
     let d = doc();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
@@ -167,7 +195,7 @@ fn run(body: &Brep, joints: &[Joint], crown: Crown) -> Result<Vec<Bead>, BeadsEr
         .iter()
         .map(|&joint| BeadJoint::Edge { part: 0, joint })
         .collect();
-    beads(&[body], &joints, crown, &mut cx)
+    beads(&[body], &joints, crown, along, &mut cx)
 }
 
 fn class(b: &Brep) -> Class {
@@ -517,34 +545,47 @@ fn one_crown_too_large_names_the_smallest_fit() {
     assert_eq!(ok.len(), 2);
 }
 
+/// The pin's `beads_meeting_at_a_vertex_are_refused_and_the_part_left`, now that the pin
+/// builds the corner (`corner_beads`): two beads round the block's outside foot corner are
+/// one weld, the two triangles along the block's 20 sides and the end section turned a
+/// quarter about the corner's upright (Pappus, its centroid `LEG / 3` from the axis); the
+/// same in either order and with a third bead, whose corner with the second wraps too.
 #[test]
-fn beads_meeting_at_a_vertex_are_refused() {
+fn beads_round_an_outside_corner_are_one_wrapped_weld() {
     let p = block_on_plate();
     let before = scx_record::encode(&p).unwrap();
     let a = edge_at(&p, [50.0, 40.0, 10.0]);
     let b = edge_at(&p, [40.0, 50.0, 10.0]);
     let far = edge_at(&p, [50.0, 60.0, 10.0]);
-    let r = run(&p, &[joint(a, LEG, LEG), joint(b, LEG, LEG)], Crown::Flat);
-    let Err(BeadsError::Corner { at, joints }) = r else {
-        panic!("{r:?}")
+    let flat = 0.5 * LEG * LEG;
+    let wrap = flat * (LEG / 3.0) * core::f64::consts::FRAC_PI_2;
+    let one = |ws: Vec<Weld>| {
+        let [w] = &ws[..] else {
+            panic!("{} welds", ws.len())
+        };
+        assert_eq!(class(w.body()), Class::Solid);
+        (w.joints().to_vec(), volume(w.body()))
     };
-    assert!((at - Point3::new(40.0, 40.0, 10.0)).length() < 1e-9);
-    assert_eq!(joints, [0, 1]);
-    // the same pair in the other order, and with another joint, names the same corner
-    let r2 = run(
+    let (js, v) =
+        one(run_welds(&p, &[joint(a, LEG, LEG), joint(b, LEG, LEG)], Crown::Flat).unwrap());
+    assert_eq!(js, [0, 1]);
+    close_to(v, 2.0 * flat * 20.0 + wrap, 1e-8);
+    let (js, v3) = one(run_welds(
         &p,
         &[joint(b, LEG, LEG), joint(far, LEG, LEG), joint(a, LEG, LEG)],
         Crown::Flat,
-    );
-    assert_eq!(
-        r2.err(),
-        Some(BeadsError::Corner {
-            at,
-            joints: vec![0, 2]
-        })
-    );
-    // each is a bead alone, and the two opposite feet share no vertex
-    run(&p, &[joint(a, LEG, LEG)], Crown::Flat).unwrap();
+    )
+    .unwrap());
+    assert_eq!(js, [0, 1, 2]);
+    close_to(v3, 3.0 * flat * 20.0 + 2.0 * wrap, 1e-8);
+    // beads of different legs do not turn one onto the other
+    let r = run_welds(&p, &[joint(a, LEG, LEG), joint(b, LEG, 4.0)], Crown::Flat);
+    let Err(BeadsError::Corner { at, joints, why }) = r else {
+        panic!("{r:?}")
+    };
+    assert!((at - Point3::new(40.0, 40.0, 10.0)).length() < 1e-9);
+    assert_eq!((joints, why), (vec![0, 1], CornerWhy::LegsDiffer));
+    // two opposite feet share no corner: two welds
     assert_eq!(
         run(&p, &[joint(a, LEG, LEG), joint(far, LEG, LEG)], Crown::Flat)
             .unwrap()
@@ -552,6 +593,77 @@ fn beads_meeting_at_a_vertex_are_refused() {
         2
     );
     assert_eq!(scx_record::encode(&p).unwrap(), before);
+}
+
+/// PF590: spans and shaped ends apply to every joint (the pin's `beads_together`): on the
+/// tee's two joints a middle half is the triangle along half the length, and with tapered
+/// ends each bead is the bytes `bead` makes on its own with the same run.
+#[test]
+fn spans_and_ends_run_along_every_joint() {
+    let t = tee();
+    let js = [55.0, 45.0].map(|x| joint(edge_at(&t, [x, 50.0, 10.0]), LEG, LEG));
+    let half = BeadRun::new(&[(0.25, 0.75)], [BeadEnd::Square; 2]).unwrap();
+    let got = alone(run_welds_on(&t, &js, Crown::Flat, &half)).unwrap();
+    for v in solid(&got) {
+        assert!((v - 0.5 * LEG * LEG * 0.5 * LENGTH).abs() < 1e-6 * v, "{v}");
+    }
+    let tapered = BeadRun::new(&[(0.1, 0.4), (0.6, 0.9)], [BeadEnd::Taper; 2]).unwrap();
+    let got = alone(run_welds_on(&t, &js, Crown::Convex(mm(1.0)), &tapered)).unwrap();
+    let d = doc();
+    for (b, j) in got.iter().zip(js) {
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let one = bead(&t, j, Crown::Convex(mm(1.0)), &tapered, &mut cx).unwrap();
+        assert_eq!(bytes(b), bytes(&one));
+    }
+}
+
+/// Spans or a shaped end where beads meet are refused at the corner: the corner pieces
+/// join whole runs with square ends (the pin's `beads_among` and `corner_beads`).
+#[test]
+fn spans_or_shaped_ends_at_a_corner_are_refused() {
+    let p = block_on_plate();
+    let a = edge_at(&p, [50.0, 40.0, 10.0]);
+    let b = edge_at(&p, [40.0, 50.0, 10.0]);
+    let js = [joint(a, LEG, LEG), joint(b, LEG, LEG)];
+    let cases = [
+        (
+            BeadRun::new(&[(0.0, 0.5)], [BeadEnd::Square; 2]).unwrap(),
+            CornerWhy::Spans,
+        ),
+        (
+            BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Taper; 2]).unwrap(),
+            CornerWhy::ShapedEnd,
+        ),
+        (
+            BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Round; 2]).unwrap(),
+            CornerWhy::ShapedEnd,
+        ),
+    ];
+    for (along, want) in cases {
+        let r = run_welds_on(&p, &js, Crown::Flat, &along);
+        let Err(BeadsError::Corner { joints, why, .. }) = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!((joints, why), (vec![0, 1], want));
+    }
+}
+
+/// PF590 between parts: a joint of faces takes the run too, a middle half the triangle
+/// along half the side.
+#[test]
+fn faces_joints_take_spans() {
+    let p = parts();
+    let west = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 60.0, 10.0], LEG);
+    let half = BeadRun::new(&[(0.25, 0.75)], [BeadEnd::Square; 2]).unwrap();
+    let ws = run_parts_on(&p, &[west], &half).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(class(w.body()), Class::Solid);
+    close_to(volume(w.body()), 0.5 * LEG * LEG * 10.0, 1e-6);
 }
 
 #[test]
@@ -646,6 +758,7 @@ fn a_stopped_call_returns_no_beads() {
                 joint: joint(e, LEG, LEG)
             }],
             Crown::Flat,
+            &BeadRun::whole(),
             &mut cx
         )
         .err(),
@@ -707,12 +820,20 @@ fn between(faces: [FaceId; 2], a: [f64; 3], b: [f64; 3], leg: f64) -> BeadJoint 
 }
 
 fn run_parts(p: &Parts, joints: &[BeadJoint]) -> Result<Vec<Bead>, BeadsError> {
+    alone(run_parts_welds(p, joints))
+}
+
+fn run_parts_welds(p: &Parts, joints: &[BeadJoint]) -> Result<Vec<Weld>, BeadsError> {
+    run_parts_on(p, joints, &BeadRun::whole())
+}
+
+fn run_parts_on(p: &Parts, joints: &[BeadJoint], along: &BeadRun) -> Result<Vec<Weld>, BeadsError> {
     let d = doc();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    beads(&[&p.plate, &p.block], joints, Crown::Flat, &mut cx)
+    beads(&[&p.plate, &p.block], joints, Crown::Flat, along, &mut cx)
 }
 
 /// Every edge of `b` with a recorded accuracy owes the faces joint's proofs.
@@ -758,23 +879,30 @@ fn close_to(got: f64, want: f64, rel: f64) {
     );
 }
 
+/// Two joints running on share one square end: one weld, the two beads joined as they are
+/// (the pin's `corner_beads` joins them), the triangle along the whole 20.
 #[test]
-fn faces_joints_that_run_on_both_build() {
+fn faces_joints_that_run_on_are_one_weld() {
     let p = parts();
     let a = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 50.0, 10.0], LEG);
     let b = between([p.west, p.top], [40.0, 50.0, 10.0], [40.0, 60.0, 10.0], LEG);
-    let got = run_parts(&p, &[a.clone(), b.clone()]).unwrap();
-    for v in solid(&got) {
-        close_to(v, 0.5 * LEG * LEG * 10.0, 1e-6);
-    }
+    let whole = |ws: Vec<Weld>| {
+        let [w] = &ws[..] else {
+            panic!("{} welds", ws.len())
+        };
+        assert_eq!(class(w.body()), Class::Solid);
+        close_to(volume(w.body()), 0.5 * LEG * LEG * 20.0, 1e-6);
+    };
+    whole(run_parts_welds(&p, &[a.clone(), b.clone()]).unwrap());
     // the second listed the other way along: still running on
     let back = between([p.west, p.top], [40.0, 60.0, 10.0], [40.0, 50.0, 10.0], LEG);
-    assert_eq!(run_parts(&p, &[a, back]).unwrap().len(), 2);
+    whole(run_parts_welds(&p, &[a, back]).unwrap());
     assert_eq!(run_parts(&p, &[b]).unwrap().len(), 1);
 }
 
+/// Beads between two parts round the block's outside corner wrap as on the parts' union.
 #[test]
-fn faces_joints_meeting_at_a_corner_are_refused() {
+fn faces_joints_round_an_outside_corner_wrap_as_on_the_union() {
     let p = parts();
     let west = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 60.0, 10.0], LEG);
     let south = between(
@@ -783,12 +911,14 @@ fn faces_joints_meeting_at_a_corner_are_refused() {
         [60.0, 40.0, 10.0],
         LEG,
     );
-    let r = run_parts(&p, &[west.clone(), south.clone()]);
-    let Err(BeadsError::Corner { at, joints }) = r else {
-        panic!("{r:?}")
+    let ws = run_parts_welds(&p, &[west.clone(), south.clone()]).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
     };
-    assert!((at - Point3::new(40.0, 40.0, 10.0)).length() < 1e-9);
-    assert_eq!(joints, [0, 1]);
+    assert_eq!(class(w.body()), Class::Solid);
+    let flat = 0.5 * LEG * LEG;
+    let want = 2.0 * flat * 20.0 + flat * (LEG / 3.0) * core::f64::consts::FRAC_PI_2;
+    close_to(volume(w.body()), want, 1e-6);
     // each alone builds
     run_parts(&p, &[west]).unwrap();
     run_parts(&p, &[south]).unwrap();

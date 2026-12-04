@@ -153,7 +153,8 @@ pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
 pub use edge_contacts::{
-    EdgeOnFace, FacePlane, FlushEdges, SideEdge, edges_on_faces, flush_edges, side_edges,
+    EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
+    open_stretches, side_edges,
 };
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};

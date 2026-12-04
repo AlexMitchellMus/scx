@@ -4,7 +4,6 @@
 
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
-use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO_RAD;
@@ -16,6 +15,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use std::borrow::Cow;
 
+use crate::corner::WallCut;
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::foot::Planar;
 use crate::room::{Strip, room};
@@ -122,6 +122,20 @@ pub fn bead(
     run: &BeadRun,
     cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
+    bead_cut(body, joint, crown, run, &[], cx)
+}
+
+/// [`bead`] with the blocks a neighbour's wall cuts from it afterwards at an inside corner
+/// ([`WallCut`]): a toe inside one of them counts as on its face (the pin's
+/// `toes_on_faces_except`), as the cut removes it.
+pub(crate) fn bead_cut(
+    body: &Brep,
+    joint: Joint,
+    crown: Crown,
+    run: &BeadRun,
+    cuts: &[WallCut],
+    cx: &mut Cx<'_>,
+) -> Result<Bead, BeadError> {
     let refused = |r| BeadError::Refused(r);
     let res = cx.doc.resolution();
     if body.resolution() != res {
@@ -133,22 +147,31 @@ pub fn bead(
     let edge = body
         .edge(id)
         .ok_or_else(|| refused(BeadRefusal::NoEdge { edge: id }))?;
-    let curved = BeadError::Unsupported(BeadUnsupported::CurvedJoint { edge: id });
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
     };
-    let straight = matches!(curve, Curve::Line(_))
-        && edge
-            .uses()
-            .all(|u| matches!(u.face().surface(), Surface::Plane(_)));
-    let (Curve::Line(line), true) = (curve, straight) else {
-        return crate::foot::bead_along(body, joint, crown, run, Planar::No, cx);
+    // The closed form takes a straight joint between flat faces (the pin's `straight` and
+    // `flat_plane`): a line, or a NURBS curve proved within the approximation tolerance of
+    // one, between planes, or NURBS faces proved within it of the plane through the joint.
+    // Every other joint is the toes' build.
+    let approx = res.approx().mm();
+    let along_toes =
+        |cx: &mut Cx<'_>| crate::foot::bead_along(body, joint, crown, run, Planar::No, cuts, cx);
+    let Some((start, _)) = curve.line_within(*interval, approx) else {
+        return along_toes(cx);
     };
-    let start = line.point(interval.min());
-    let (len, along) = (line.point(interval.max()) - start)
+    let (len, along) = (curve.point(interval.max()) - start)
         .length_and_unit()
         .ok_or_else(|| refused(BeadRefusal::NotTwoFaces { edge: id }))?;
     let along = along.as_vec();
+    let middle = start + along * (0.5 * len);
+    let mut normals: Vec<Vec3> = Vec::with_capacity(2);
+    for u in edge.uses() {
+        match flat_normal(u.face(), start, along, middle, approx, &mut budget, cx)? {
+            Some(n) => normals.push(n),
+            None => return along_toes(cx),
+        }
+    }
     if len <= zone.mm() {
         return Err(refused(BeadRefusal::BelowResolution {
             length: Length::from_mm(len),
@@ -156,16 +179,12 @@ pub fn bead(
         }));
     }
     let mut sides: Vec<Side> = Vec::with_capacity(2);
-    for u in edge.uses() {
+    for (u, n) in edge.uses().zip(normals) {
         budget.charge(1)?;
         let face = u.face();
         if sides.len() == 2 || sides.iter().any(|s| s.face == face.id()) {
             return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
         }
-        let Surface::Plane(plane) = face.surface() else {
-            return Err(curved);
-        };
-        let n = plane.frame().z().as_vec();
         // A forward use has its face on its left seen from the front: into the face is
         // `n × run`, `run` the use's direction.
         let run = along * u.sense().sign();
@@ -211,7 +230,7 @@ pub fn bead(
         Err(BeadError::Unsupported(BeadUnsupported::ObtuseToe { .. }))
             if matches!(joint.legs, Legs::Distances(_)) =>
         {
-            return crate::foot::bead_along(body, joint, crown, run, Planar::No, cx);
+            return crate::foot::bead_along(body, joint, crown, run, Planar::No, cuts, cx);
         }
         // spans or shaped ends: the foot blend's build, the planar section's legs and its
         // refusal, which names a fit only where the spans hold their ends at it
@@ -221,7 +240,7 @@ pub fn bead(
                 legs: Legs::Distances(legs),
                 ..joint
             };
-            return crate::foot::bead_along(body, joint, crown, run, Planar::Refused(e), cx);
+            return crate::foot::bead_along(body, joint, crown, run, Planar::Refused(e), cuts, cx);
         }
         made => made?,
     };
@@ -230,7 +249,7 @@ pub fn bead(
             legs: Legs::Distances(section.legs()),
             ..joint
         };
-        return crate::foot::bead_along(body, joint, crown, run, Planar::Fits, cx);
+        return crate::foot::bead_along(body, joint, crown, run, Planar::Fits, cuts, cx);
     }
     let legs = section.legs();
     for (side, leg) in [&first, &second].into_iter().zip(legs) {
@@ -241,11 +260,13 @@ pub fn bead(
             into: side.into,
             len,
             zone: zone.mm(),
+            slack: crate::corner::slack(legs.map(Length::mm)),
+            approx,
         };
         let Some(face) = body.face(side.face) else {
             return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
         };
-        let room = room(face, id, &strip, &mut budget)?;
+        let room = room(face, id, &strip, cuts, &mut budget)?;
         if leg.mm() > room + zone.mm() {
             return Err(refused(BeadRefusal::LegPastFace {
                 face: side.face,
@@ -256,6 +277,56 @@ pub fn bead(
     }
     cx.stop.check()?;
     build(&section, start, along, [&first, &second], len, cx, &budget)
+}
+
+/// The unit normal of `face` at the joint through `start` along the unit `along` when the
+/// face is flat there (the pin's `flat_plane`): a plane's own, or for a NURBS face with
+/// positive weights whose control points all lie within `tol` (the approximation tolerance,
+/// or the face's recorded accuracy when coarser) of the plane through the joint, that
+/// plane's. The face lies in its control points' hull, so all of it lies that close to the
+/// plane, and the bead is built on the plane. The plane's normal is the face's at the
+/// joint's `middle`, made square to the joint, so the net is tested against the very plane
+/// the bead stands on. `None` for any other face.
+///
+/// # Errors
+///
+/// [`BeadError::Exhausted`] and [`BeadError::Stopped`] from dropping `middle` on the face.
+fn flat_normal(
+    face: scx_brep::Face<'_>,
+    start: Point3,
+    along: Vec3,
+    middle: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, BeadError> {
+    let surface = face.surface();
+    let net = match surface {
+        Surface::Plane(p) => return Ok(Some(p.frame().z().as_vec())),
+        Surface::Nurbs(n) => n,
+        _ => return Ok(None),
+    };
+    if net
+        .weights()
+        .is_some_and(|w| !w.points().iter().all(|&w| w > 0.0))
+    {
+        return Ok(None);
+    }
+    let Some(uv) = crate::foot::dropped(surface, middle, None, budget, cx)? else {
+        return Ok(None);
+    };
+    let Some(n) = crate::foot::normal_at(surface, uv)
+        .and_then(|n| (n - along * n.dot(along)).normalized())
+        .map(scx_num::vector3d::UnitVec3::as_vec)
+    else {
+        return Ok(None);
+    };
+    let tol = face.accuracy().map_or(tol, |a| a.length().mm().max(tol));
+    let flat = net.points().points().iter().all(|p| {
+        let off = (Point3::new(p[0], p[1], p[2]) - start).dot(n).abs();
+        off <= tol
+    });
+    Ok(flat.then_some(n))
 }
 
 /// The section swept along the edge from `start` over `len`.
