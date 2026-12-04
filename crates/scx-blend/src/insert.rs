@@ -931,13 +931,13 @@ fn blend_clean(
     }
     let before = cx.scratch.charged();
     let first = blend_placed(body, asks, opts, cx);
-    // a free end with no crossing where its support's split ends: blended once more with the
-    // split out, on what the first blend left of the budget, and the split put back; if that
-    // is refused too the first refusal stands (row `PF937`)
-    if let Err(refused @ InsertError::EndFaces { .. }) = &first {
-        let Some(on) = crate::split_support::merged(body, asks, opts, refused, cx) else {
-            return first;
-        };
+    // a free end with no crossing where its support's split ends, or a contact past the split:
+    // blended once more with the split out, on what the first blend left of the budget, and the
+    // split put back where it was not passed; if that is refused too the first refusal stands
+    // (rows `PF937`, `PF899`)
+    if let Err(refused) = &first
+        && let Some(on) = crate::split_support::merged(body, asks, opts, refused, cx)
+    {
         let mut budget = cx.budget();
         budget.charge(cx.scratch.charged().saturating_sub(before))?;
         return match crate::split_support::blend_merged(&on, opts, &mut budget, cx) {
