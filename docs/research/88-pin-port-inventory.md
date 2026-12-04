@@ -23671,6 +23671,93 @@ Kept as the pin skins them, the ovals at 3, 4 and 5 off would be 16026.37, 16039
 **Sampled.** No site. Solidcore bugs: none.
 Sampled: none. Solidcore bugs: none.
 
+## offset port slice 6 as built (12-04): the draft of a spline extrusion's side (PF866)
+
+The pin drafts a face whose surface is swept straight along the pull, such as the side of an
+extruded spline outline (#23104). The neutral plane must run across the pull
+(`drafted_extrusion`, `wall_of`). Each point of the face's section on the neutral plane moves
+along the outward normal by `-h tan(theta)` at height `h`, so every ruling turns by the angle
+about the section's tangent. The pin builds that wall from two certified offsets of the
+source, continued past the face by `WALL_MARGIN` (an eighth of its span at each end), and
+certifies the ruled net between them (`wall_distance`, `recertify_wall`). scx refused every
+NURBS face to be drafted (`DraftUnsupported::NotAnalytic`).
+
+scx now takes such a face in `scx_local::draft` (module `draft::wall`). The face is checked as
+the pin checks it:
+- degree 1 with two columns in one direction;
+- every row's two points one vector apart, with equal weights;
+- that vector along the pull and the same for every row;
+- every row's first point at one height along the pull, all to the zone.
+
+The section is the rows' first points moved along the pull onto the neutral plane. This is a
+parallel projection, so it keeps the same knots and weights. The section is the generator of an
+`scx_surface::DraftWall`, whose definition is exactly that wall. The wall is built over the
+face's heights past each end by `WALL_MARGIN` of their span, with the slope's sign taken from
+the face's outward side. The wall's fold check is exact, and a fold is refused
+`DraftRefusal::WallFolds`. Its certified net, fitted within the approximation tolerance, is
+the face's new surface. An undecided fold check is `DraftUnsupported::WallUndecided`, and a net
+that is not certified is `WallNotCertified`. Any other NURBS face is
+`DraftRefusal::NotSweptAlongPull`.
+
+A drafted wall that is tangent along a ruling to another drafted wall, plane, cylinder or cone
+(a smooth outline: two spline spans, or a line or an arc running into a spline) has no
+transverse section with it. Their edge is given to the replacement (`replace_open`'s given edges, as PF81 gives
+an offset's smooth edge): it is the line through the ruling's point on the neutral plane along
+both faces' new ruling there, when the two rulings agree to the zone over the edge's heights.
+A drafted plane's ruling is the direction in its new plane square to its hinge, and a drafted
+cylinder's or cone's is its generator through the point, `Z + k D`. At a corner
+the rulings differ, and the edge is met as before. Plane and cone drafts with no wall beside
+them give no edges. The break-through check now
+traces a pair in which the drafted face is NURBS too, not only one in which the other face is.
+
+One difference from the pin: the neutral plane may be any plane the pull crosses (the draft's
+existing `PULL_ACROSS_PLANE` refusal), not only one nearly square to it. The wall's definition
+holds for any such plane, because heights are measured along the pull from it. Like the pin's,
+the margin can refuse a wall that folds only past the face's own heights.
+
+Cost: a draft of a NURBS face used to be refused at once; it now builds. Almost all of the
+time goes to the `DraftWall` net's fit and certificate, which is shared with `scx-taper`:
+- the #23104 cubic outline: 0.2 to 0.45 s for each of its 8 faces (15 to 23 knots), then
+  90 ms for the replacement and 9 ms for the break-through check;
+- a rational quadratic half-round: 3.3 s per face (265 knots).
+Plane, cylinder and cone drafts with no wall build as before: each records its lean (a few products), and the given-edge pass walks their edges once and gives none.
+
+Mapping (pin `solidcore-offset/src/offset/draft.rs`, `solidcore-kernel/src/offset/draft/definition.rs`):
+
+- `drafted_extrusion` -> replaced by `scx_local::draft::wall::wall_draft` (a `DraftWall` on
+  the section, its fold check and certified net, for the two certified offsets)
+- `wall_of` -> `scx_local::draft::wall::wall_draft` (partial: the sweep checks, the section,
+  the heights with `WALL_MARGIN`, the slope sign; the source's own parameters are not kept,
+  as the replacement fits new pcurves)
+- `wall_distance`, `DraftDefinition::recertify_wall` -> replaced by the `DraftWall` net's
+  certificate (`scx_surface::Procedural::proof`)
+- `missing_knots` -> not needed (no two offsets to put on one knot vector)
+- `wall_target` -> not needed (the net's aim is the resolution's approximation tolerance)
+- `euclid` -> not needed (scx NURBS points are Euclidean)
+
+Tests:
+- `scx-offset/tests/pin_move_pm1_4c.rs` `a_spline_extrusions_side_drafts` is no longer
+  ignored. The pin's #23104 outline is drafted plus and minus 3 degrees: solid, with volume to
+  1e-7 of `A0 h -+ L t h^2 / 2 + pi t^2 h^3 / 3`.
+- `scx-local/tests/draft.rs` `a_nurbs_pin_takes_the_drafted_wall` (new) is a pin of two
+  half-round NURBS sides. At 5 degrees it is the frustum to 1e-7, its tangent edges given. At
+  30 degrees it is refused `WallFolds`, because the section reaches the axis under the top. A
+  NURBS top is `NotSweptAlongPull`.
+- `scx-local/tests/draft.rs` `a_d_of_planes_and_a_cubic_drafts_with_tangent_edges_given`
+  (new) is a D: two planes running tangent into two cubics, 10 high, drafted plus and minus
+  3 degrees. It is solid, with volume to 1e-7 of
+  `A0 h -+ L t h^2 / 2 + (2 + pi / 2) t^2 h^3 / 3`. Without the plane's given edges, the
+  plane and wall section is unresolved.
+- `scx-local/tests/draft.rs` `a_d_of_planes_an_arc_and_a_cubic_drafts_with_tangent_edges_given`
+  (new) is the same D with a quarter circle and a cubic for its end, to the same formula.
+  Without the cone's given edge, the cone and wall section is unresolved.
+- `a_side_drafted_among_nurbs_neighbours_is_the_wedge` used to assert that the NURBS side
+  `x = 0` is refused `NotAnalytic`. It now drafts that side, which gives the mirror wedge
+  `1000 - 500 tan 5`.
+
+Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## blend-solver port slice 4 as built
 
@@ -23792,6 +23879,22 @@ This slice ports the pin's zero-speed stretch certificate (`PF550`, the zero-spe
 
 New: `bad_stretch_asks_are_refused`. No tests were removed.
 
+## surface port slice 12 as built (12-05)
+
+**Poles a little past a spline's range.** `Surface::collapse` (`scx_surface::pole`) is the pin's `SurfaceEval::pole_within` and `collapse`. On a NURBS surface it now asks `NurbsSurface::collapse_near` (slice 8), not `collapse`. A point a little past the knot range, such as a pcurve's end fitted past its patch, is asked at the range's nearest point with the reach less the certified shift. A point past it by more than the reach allows is refused by name (`CollapseCause::OffRange`), never answered. On the range, the answer is `collapse`'s, with a periodic direction wrapped first. The pin's `pole_if_certified` is a dispatcher: its spline arm is `NurbsSurface::collapse_near_certified`. scx's pcurve writer takes poles as collapsed edges and asks neither.
+
+**A curve in a volume, graded.** `CurveInVolume::joins` is the pin's `CrvInVolume::calculate_continuities` / `continuities_at`. Each interior break of `breaks` is graded by `closure::join` of the image's jets from below and from above, at `JOIN_ANGLE_DEG` (the pin's `evaluate_continuity` with `CONTINUITY_ANGLE`). The ends, and a break whose sides are apart, are `None`, the pin's discontinuous. `breaks` stays the knots' own reading, so a lattice knot the map is smooth across reads `C1` there and the top grade here. The G3/C3 grades (`third_join`) are not asked, as `knot_joins` does not ask them.
+
+**Rows judged.**
+- `surface::extend::widened` (Natural on an analytic by a distance) is replaced by `scx_local::extend::extend_sheet`. An analytic face stores no uv box, so scx-local grows it by its closed-form curves at a geodesic distance; no widened STEP domain is made.
+- `BSplineVolume::calculate_continuities_simple` is ported as `joins`. Its geometric path always fails at the pin: it samples `knots2[ii]` for `knots2[jj]`, and the pin's own test `geometric_path_fails_after_setting_params` holds that. Nothing asks for that path, so no logic is left to port.
+- `SurfaceEval::collapse` and `pole_within` had the target `Surface::point`; they are corrected to `Surface::collapse`.
+
+**Rows.** 8: 5 ported (`pole_within`, `collapse`, and `continuities_at`, `calculate_continuities` and `calculate_continuities_ref` of `CrvInVolume`), 2 replaced (`widened`, `pole_if_certified`), and `calculate_continuities_simple` ported.
+
+**Tests.** No tests were removed. Added:
+- `a_nurbs_sphere_is_asked_a_little_past_its_range` (`pole/tests.rs`): the pole found just past both ends of the v range, and a point far past refused as `OffRange`;
+- `the_joins_are_graded_from_the_image_on_both_sides` (`volume_map/carried/tests.rs`): a line across the identity lattice's C1 knot joins at the top grade, and a quadratic's corner at its double knot at G0.
 ## boolean port slice 5 as built (12-04): the rim step reads the sides at the pair's coincidence (PF1035-A)
 
 **Case.** Two weld beads' feet on a tube tee: the main tube's wall (radius 20 about z) and the branch's (radius 10 about x), each over the window the Boolean reads. At the beads' recorded accuracy 0.01 the sampled intersection refused `Unresolved`. Inside both windows the curve is a short piece, about 0.55 long, from the branch window's u-min side to `(sqrt 300, 10, 0)`, where it is tangent to the branch window's v-min side. That whole piece is within 0.01 of the side. The field stalled `AlongRim` there, and the rim step's march from the u-min start stalled at the v-min side, short of any seed.
@@ -23861,6 +23964,48 @@ New: `bad_stretch_asks_are_refused`. No tests were removed.
   - Conic round (scx-blend): rails G1, G2 refuted.
 - **Removed test.** `tangent_edge::continuity_still_waits_for_a_nurbs_face` proved continuity refused a NURBS face; it no longer does.
 - **Ledger.** 10 worklist keys moved. Slice 11's targets were renamed: `normal_at`/`normal_over` became `read_at`/`read_over` + `normal`.
+
+## nurbs port slice 15 as built
+
+Knot removal of a whole curve (pin `crv_tool::p2::Curve::remove_knots`,
+`remove_knots_constrained`; `crv_adv::p2::Curve::remove_knots_deriv_constraints`), in the
+scx-nurbs `removal` module.
+
+- `NurbsCurve::remove_knots(tolerance, kept: [usize; 2]) -> KnotRemoval` removes copies one
+  at a time, always the one whose removal moves the curve least (the pin's order, the first in
+  parameter order among equals). A copy refused once (past the tolerance, a weight that is not
+  positive, a bound that cannot be taken, or a kept end) is not tried again, as the pin's
+  `NOT_REMOVABLE`; after a removal the copies whose equations read the moved points or knots
+  are bounded again.
+- Each removal's bound is certified: `deviation::distance_within` over `U[r - p]..U[r + p]`
+  about the last copy `r` (outside it the curve is unchanged bit for bit), added to those spans
+  of the original curve; a removal is kept only while every span it touches stays within the
+  tolerance. The pin sums estimates there (basis maxima found numerically, a rational
+  tolerance scaled by `w_min / (1 + |P|_max)`), so a removal its estimate passed beyond the
+  tolerance is refused here and one it overestimated is kept. Rational curves are removed on
+  their homogeneous points.
+- Derivative constraints: `kept = [der, der]` for both ends, `[der, 0]` or `[0, der]` for one,
+  `[0, 0]` for none (`ConstrainedEnds`, `der`). The pin's index test is kept: a copy is not
+  removed while its last copy's index `r <= p + kept[0]` or `r > n - kept[1]`, which leaves
+  the end points and knots the derivatives are made of bit for bit.
+- No cancel token (`remove_knots_deriv_constraints_cancellable`): each removal is one bounded
+  step. No `REMOVAL_PARAM_TOL` or weight limits.
+- Tests (scx-nurbs `remove_knots`): pin ports `remove_knots_undoes_refinement`,
+  `remove_knots_keeps_needed_knot`, `remove_knots_deriv_constraints_keeps_ends`; new
+  `kept_derivatives_keep_the_end_points_and_knots`,
+  `the_bound_covers_the_move_and_stays_within_the_tolerance` (sampled distance never above
+  the bound), `a_rational_curve_comes_back`, `copies_go_one_at_a_time_and_a_corner_stays`,
+  `bad_tolerances_are_refused`. The pin's `huge_degree_is_an_error` has no counterpart (a
+  `KnotVector` caps the degree). `the_pins_goldens`: the pin's 106 `remove_knots_deriv`
+  cases of `nlib.crv_adv_p2` on the inline curves of its edge cases, inline under
+  `tests/data`; all succeed within the tolerance and leave the knots the pin left, all 106
+  (so on these the certificate and the estimate agree). The 36 cases on upstream `.smc`
+  curves are not taken.
+- Ledger: 8 keys. `remove_knots_constrained` ported (from partial); the deriv constraint
+  wrappers and the estimate helpers (`remove_knot_max_err`, `remove_knot_max_err_of`,
+  `span_maxima`, `min_max_or_default`, `combine_bounds`) retargeted to `remove_knots`.
+- Sampled: none. Solidcore bugs: none.
+
 ### blend-feet port slice 16 as built (12-04): the whole-length tangent roll-over, traced (PF80)
 
 The pin rolls a round over a smooth far edge of the face beside it before the trace
