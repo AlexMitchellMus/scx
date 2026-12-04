@@ -32,6 +32,7 @@
 //! pin's drops; its points are the same.
 
 use scx_num::dense::least_squares;
+use scx_num::extent2d::Extent2d;
 use scx_num::matrix::Matrix;
 
 use crate::{Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
@@ -42,6 +43,10 @@ pub const EXTEND_REMOVAL: f64 = 1.0e-7;
 /// The pin's `KNOT_TOL` (SMLib's file-private `KN_TOL`): a mirror parameter this close to an
 /// interior knot, relative to the knot range, is that knot.
 pub const KNOT_SNAP: f64 = 1.0e-6;
+
+/// The pin's step of `srf_adv::p1::extend_to`: one extension reaches at most this fraction
+/// of the domain's length past the side.
+const EXTEND_STEP: f64 = 0.9;
 
 /// The pin's recursion bound on the two-step split of a long G1 or G2 extension.
 pub const MAX_EXTEND_DEPTH: usize = 256;
@@ -214,6 +219,57 @@ impl<const D: usize> NurbsSurface<D> {
             e => e,
         })?;
         Ok(e.unturned(side))
+    }
+
+    /// The surface extended by `continuity` until its domain covers `to`: along each
+    /// direction without a [`period`](NurbsSurface::period) (a periodic one already reads any
+    /// parameter by whole periods), each side `to` reaches past is extended in steps of at
+    /// most `0.9` of the domain's length at the time (the pin's `srf_adv::p1::extend_to`,
+    /// which `eval_pt_derivs_unbounded` calls before evaluating). A `to` inside the domain
+    /// gives the surface, cloned.
+    ///
+    /// The pin finds the directions to wrap by testing the surface for G1 closure; here they
+    /// are the surface's proved periods ([`NurbsSurface::with_period`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsSurface::extended_side`] for each step.
+    pub fn extended_over(&self, to: Extent2d, continuity: SideContinuity) -> Result<Self> {
+        let mut s = self.clone();
+        for (axis, want) in [
+            (ParamAxis::U, to.x_interval()),
+            (ParamAxis::V, to.y_interval()),
+        ] {
+            if s.period(axis).is_some() {
+                continue;
+            }
+            let (min_side, max_side) = match axis {
+                ParamAxis::U => (Boundary::UMin, Boundary::UMax),
+                ParamAxis::V => (Boundary::VMin, Boundary::VMax),
+            };
+            let (mut lo, mut hi) = s.knot_vector(axis).ends();
+            while want.min() < lo {
+                let step = EXTEND_STEP * (hi - lo);
+                let at = if lo - want.min() <= step {
+                    want.min()
+                } else {
+                    lo - step
+                };
+                s = s.extended_side(min_side, at, continuity)?;
+                lo = at;
+            }
+            while want.max() > hi {
+                let step = EXTEND_STEP * (hi - lo);
+                let at = if want.max() - hi <= step {
+                    want.max()
+                } else {
+                    hi + step
+                };
+                s = s.extended_side(max_side, at, continuity)?;
+                hi = at;
+            }
+        }
+        Ok(s)
     }
 }
 

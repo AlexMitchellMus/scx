@@ -13,6 +13,7 @@
     clippy::cast_precision_loss
 )]
 
+use scx_num::extent2d::Extent2d;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{
@@ -290,4 +291,28 @@ fn a_ruled_row_with_equal_ratios_keeps_the_pins_row() {
             );
         }
     }
+}
+
+/// The pin's `extend_to`: a box past two sides is reached in steps of at most 0.9 of the
+/// domain, the old domain kept; a box inside gives the surface back.
+#[test]
+fn a_box_past_the_domain_is_covered_in_steps() {
+    let s = surface(None);
+    let to = Extent2d::from_bounds(-2.5, 0.0, 1.0, 1.7).unwrap();
+    for cont in [
+        SideContinuity::G1,
+        SideContinuity::G2,
+        SideContinuity::Ruled,
+    ] {
+        let e = s.extended_over(to, cont).unwrap();
+        let (u, v) = (e.knot_vector(U).ends(), e.knot_vector(V).ends());
+        assert!((u.0 + 2.5).abs() < 1e-9 && u.1 == 1.0, "{cont:?} {u:?}");
+        assert!(v.0 == 0.0 && (v.1 - 1.7).abs() < 1e-9, "{cont:?} {v:?}");
+        for (a, b) in [(0.3, 0.6), (0.9, 0.1)] {
+            let p = s.point([a, b], BELOW).unwrap();
+            assert!(dist(p, e.point([a, b], BELOW).unwrap()) < 1e-5, "{cont:?}");
+        }
+    }
+    let inside = Extent2d::from_bounds(0.2, 0.0, 0.9, 1.0).unwrap();
+    assert_eq!(s.extended_over(inside, SideContinuity::G1).unwrap(), s);
 }
