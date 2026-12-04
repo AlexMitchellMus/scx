@@ -19862,3 +19862,52 @@ None were removed. The pin has no unit test of `prove_chain`; its bead tests are
 This is the chain's work, which the pin does as well: about 22 Krawczyk tests and one foot solve per step for each piece, against one test for the foot alone. Hoisting the edge's enclosures out of the boxes saved 2.4% of the rod case; the rest is the route's interval work (a profile shows interval products and the support's jets). It is in docs/13 as a post-parity speed item.
 
 **Sampled.** None new. `Owed::FootNet` keeps its site and kind: its net is still sampled. **Solidcore bugs.** None. The pin's chain stops near 0.42 R on a sphere: this is a limit of its method, not a wrong answer.
+
+## blend-feet port slice 8 as built (2026-12-04): the strip from the root to each toe proved on its face (#15130)
+
+**What.** On a joint between faces (two parts, or two faces of one part that share no edge), the pin checks more than the toes at the check stations. It also proves that each toe's strip, from the root to the toe, lies on its face over the whole joint (`FootBlend::toes_on_bodies`, `strip_off_face`, `strip_cover`, `StripCover`). Until now scx read the toes at the stations only. A hole or a pocket under the strip between two stations went unseen.
+
+`scx_weld::foot::proof::strip` (new) has the pin's route:
+
+- `Joint::strip_off_face`. One point of the band (the foot at half the leg at the joint's middle) must be on the face. Then each boundary edge's span is paired with each of the joint's pieces, and each pair is cleared in intervals or halved (`Joint::strip_pair`), up to the pin's `STRIP_PAIRS` (2^18). A pair is cleared by distance, by the station plane's sign, by interval Newton on the station parameter, by the band's limits, by a plane support's side or by a curved support's cover. The result is `Strip::Held`, `Off` or `Unproved`.
+- `Joint::strip_cover`. The strip enclosed over the whole joint: the toes at the check stations, the pieces from `Joint::side_work`, and over each piece the foot proved (`prove_piece`) and the chain (`prove_chain`, which now takes an optional cover and keeps its boxes, with a ball of the first step's start about the joint below it). It is capped at the pin's `STRIP_COVER_PIECES` (2^14).
+- `StripCover::clears`, `strip_margin` (the fit, or an eighth of the leg) and `ivl_least`.
+
+`Joint::check` proves both strips once the stations' toes hold (`strips_on_faces`). A strip off its face is refused as `ToeOffFace` at the point found, with the room. A strip whose proof does not finish is refused with the new `BeadUnsupported::StripNotProved { face, at }` (the pin's `WeldGap::StripNotProved`). `Joint::room` proves each leg's strip on a faces joint. A leg whose proof does not finish is taken as not holding, and the halving goes on below it down to the strip's margin; with no leg proved, the joint is refused as not proved. In a shaped end's zone, a station with no toe on a faces joint is now refused, not left to the build, as the pin's `toes_held` refuses it on two bodies.
+
+Differences from the pin:
+
+- The curves are enclosed natively (`enclose_derivs_over`), not about the edge piece's middle. This changes only the rounding.
+- An empty Newton image at a piece's middle halves the pair (the pin calls it a defect; it cannot happen past rounding).
+- There is no `StripCover::widen`, because scx encloses no procedural support, so such a support has no cover.
+- The refusal names the face, as scx's other weld refusals do.
+
+**Result changes.** None in the existing tests. The new tests are the pin's.
+
+**Tests.** From the pin's `foot_blend_two_bodies`, ported into `crates/scx-weld/tests/beads.rs`:
+
+- `a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits` (fit 1)
+- `a_toe_in_a_notch_of_the_other_part_s_face_names_the_leg_that_fits` (fit 15)
+- `small_legs_on_the_tee_are_proved_on_the_faces` (0.5, 0.2, 0.1)
+- `an_edge_of_a_curved_face_beyond_the_root_is_not_on_the_strip` (a sunk rod: the cover clears the rod's bottom edge)
+- `a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits` (fit 1)
+- `a_pocket_at_the_first_leg_tried_names_the_leg_that_fits` (fit 2.99, the unproved leg passed over)
+
+None were removed. The pin's other two-body tests are in coord/test-gaps.md.
+
+**Costs.** `instructions:u` on one core, from slice 7's tip 42bf60614:
+
+- a_bead_between_two_parts_is_its_triangle_as_on_their_union 104.2M -> 107.0M (+2.7%)
+- faces_joints_that_run_on_are_one_weld 594.1M -> 606.2M (+2.0%)
+- faces_joints_round_an_outside_corner_wrap_as_on_the_union 490.5M -> 498.7M (+1.7%)
+- flat_bead_is_its_triangle (an edge joint) 10.30M -> 10.31M (0%)
+
+The new tests are heavier:
+
+- small_legs_on_the_tee_are_proved_on_the_faces 19.8G
+- an_edge_of_a_curved_face_beyond_the_root_is_not_on_the_strip 1.16G
+- a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits 48.6G
+
+At small legs, the pairs near the joint's ends halve down to the margin. Each leg the fit's search tries proves its strip, with the cover made again each time. The pin does the same.
+
+**Sampled.** None new. `Owed::FacesJoint` still owes the rise between the stations and the net; the strip is now proved. **Solidcore bugs.** None.
