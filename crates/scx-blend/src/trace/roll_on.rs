@@ -13,6 +13,12 @@
 //! with both rails on their faces. Nothing is extended or guessed: a piece whose first ball
 //! is not the run's ball at the crossing, or whose march leaves a face or runs out before the
 //! join, is not built, and the plan refuses the call by name ([`TraceError::RollOn`]).
+//!
+//! The same march takes a piece to the run's own end where the chain ends past the seam
+//! (row `PF1002`, [`Toward::End`]): the pin's rollover before an End at a smooth vertex
+//! (`end_awaits_rollover`). The plan decides it from the body alone (the seam is at the end's
+//! vertex, between two surfaces, short of the End's plane) and traces the piece once; the
+//! piece runs to the edge's end, the End's plane, and the End's cap cuts it there.
 
 use std::sync::Arc;
 
@@ -48,8 +54,9 @@ pub(crate) enum Toward {
     /// edge's end there, both rails on their faces, where the next link's section takes it on.
     Join,
     /// The run's own end past the crossing's vertex, where the chain ends (row `PF1002`: an
-    /// End at a smooth vertex; a free end): the piece is marched as far as the run's kept
-    /// rail ran on there, for the end's cap to cut, as the run would have been.
+    /// End at a smooth vertex; a free end): the piece is marched to the edge's end there, the
+    /// station square to the edge at the vertex (the End's plane), both rails on their faces,
+    /// where the end's cap cuts it (the pin's rollover ends both rails on the plane again).
     End,
 }
 
@@ -146,10 +153,10 @@ fn march_piece(
         Toward::Join if kept_end == Some(TraceEnd::Join { vertex: at.vertex }) => {
             edge_t.get(at.end).copied()
         }
-        // the run's rail on the kept face ran on past the vertex to where its reach ends: the
-        // piece runs as far, the end's cap cutting both
+        // the run's rail on the kept face ran on past the vertex: the piece runs to the
+        // End's plane, square to the edge at its end, where the cap cuts both
         Toward::End if matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
-            pick(&run.rails(), keep).get(at.end).copied()
+            edge_t.get(at.end).copied()
         }
         // a free end (row PF953): the run's rail on the kept face left it; the piece runs on
         // to the run's own limit there, until both rails leave their faces as the run's did,
@@ -274,7 +281,7 @@ fn march_piece(
         .rail_knot(&first, Approach::Above)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     let leg = tracer.march(&k0, dir, limit, join, budget, stop)?;
-    // the kept rail reaches the join (or the run's reach) on its face; the rolled-on rail
+    // the kept rail reaches the join (or the End's plane) on its face; the rolled-on rail
     // does too (a whole piece), or leaves its face first (a piece that rolls on again, row
     // BL16u)
     // at a free end both rails leave their faces before the limit instead

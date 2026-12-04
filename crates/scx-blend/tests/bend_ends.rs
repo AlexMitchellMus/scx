@@ -813,17 +813,31 @@ fn an_arc_rim_between_other_faces_is_cut_past_the_vertex() {
 /// between two other faces, so it is no smooth vertex's end and takes no cap (the pin's
 /// `continuing_edges`, row `PF982`). With the rim's centre outside the part the blend run on is
 /// cut past the vertex, the pin's volumes to 6e-6 (`PF840`'s quadrature in columns gives 22.380
-/// for the chamfer); with it inside the cut is refused, as the pin refuses it (`TrimLeaks`).
+/// for the chamfer). With it inside, the chamfer's cut on the side past the vertex reaches the
+/// end `x = -33` from a size of about 0.75 (row `PF1003`): what comes off is a quadrature in
+/// columns written apart from both kernels (over a plan point `s` into the part from the arc's
+/// circle, the part above the chamfer's cone run on), to 2e-5. The pin refuses every size
+/// (`TrimLeaks`; research 88, "PF1003 as built"). The round is refused, as the
+/// pin refuses it: its torus has no continuation outside the arc's circle, where the side runs
+/// on.
 #[test]
 fn a_smooth_end_between_other_faces_takes_no_cap() {
     let (body, at) = curved(true, 0.0, 30.0);
-    for k in KINDS {
-        let err = blend(&body, at, k, 1.0).unwrap_err();
-        assert!(
-            matches!(err, InsertError::EndFaces { .. }),
-            "{k:?}: {err:?}"
-        );
+    for (d, truth) in [
+        (0.5, 5.579_422_824),
+        (1.0, 23.021_671_061),
+        (2.0, 94.764_732_974),
+        (3.0, 215.719_903_556),
+    ] {
+        let out = blend(&body, at, Section::Chord, d).unwrap().done.body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d}: {report:?}");
+        assert_eq!(counts(&out), (9, 21, 14), "{d}");
+        let got = mass(&body) - mass(&out);
+        assert!((got - truth).abs() < 2e-5, "{d}: {got}, {truth}");
     }
+    let err = blend(&body, at, Section::Circle, 1.0).unwrap_err();
+    assert!(matches!(err, InsertError::EndFaces { .. }), "{err:?}");
     let (body, at) = curved(false, 0.0, 30.0);
     for (k, d, pin) in [
         (Section::Chord, 1.0, 22.380_211_179),
@@ -837,10 +851,52 @@ fn a_smooth_end_between_other_faces_takes_no_cap() {
         let got = mass(&body) - mass(&out);
         assert!((got - pin).abs() < 2e-5, "{k:?} {d}: {got}, {pin}");
     }
-    // the pin takes off 92.389288311; scx refuses the run-on's end as crowded (research 88,
-    // "PF982 as built")
-    let err = blend(&body, at, Section::Chord, 2.0).unwrap_err();
-    assert!(matches!(err, InsertError::EndFaces { .. }), "{err:?}");
+}
+
+/// The arc rim inside the part above, past a chamfer of 1.406 or a round of about 2.24: the
+/// cuts by the line side and by the bent top meet past `x = -33`, the far end of the edge
+/// between them. That edge lies inside the blend and goes with its far vertex, and the cut
+/// crosses the end `x = -33` between the two (row `PF1003`; the pin's insertion cuts the blend
+/// by every face it crosses). Main refused these sizes: the end's overflow was refused as
+/// crowded, and without it the cut ran past the side. The volumes are the pin's, and a
+/// quadrature in columns written apart from both kernels gives them to 1e-9 (over a plan point
+/// `s` into the part from the arc's circle, the part above the blend). The cut on the bent top
+/// is a fitted curve, so what comes off is within 3e-7 of them, as at the smaller sizes.
+#[test]
+fn an_arc_rim_s_cut_crosses_the_end_past_the_edge_it_meets_beyond() {
+    let (part, at) = curved(false, 0.0, 30.0);
+    for (k, d, pin) in [
+        (Section::Chord, 1.6, 58.503_970_978),
+        (Section::Chord, 2.0, 92.389_288_311),
+        (Section::Chord, 2.5, 145.795_914_764),
+        (Section::Chord, 3.0, 211.477_579_800),
+        (Section::Circle, 2.5, 60.869_019_085),
+        (Section::Circle, 3.0, 88.386_100_850),
+    ] {
+        for m in places() {
+            let body = rel::moved(&part, &m).unwrap();
+            let name = format!("{k:?} {d} {}", m.name);
+            let out = blend(&body, m.point(at), k, d).unwrap().done.body;
+            within(|cx| {
+                let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+                assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+                scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+            });
+            // a round's two end ribs at the run-on's tangent ends are sampled, as the pin's
+            let tangent = WarningKind::Sampled {
+                owed: Owed::RibTangentEnd,
+            };
+            let owed: Vec<_> = sampled_warnings(&out).into_iter().map(|w| w.kind).collect();
+            assert!(
+                owed.len() <= 2 && owed.iter().all(|w| *w == tangent),
+                "{name}: {owed:?}"
+            );
+            // the edge between the side and the bent top is gone; the blend meets the end
+            assert_eq!(counts(&out), (9, 21, 14), "{name}");
+            let got = mass(&body) - mass(&out);
+            assert!((got - pin).abs() < 3e-7 * pin, "{name}: {got}, {pin}");
+        }
+    }
 }
 
 /// `straight(bend)`: [`curved`]'s part with a straight side, `y = R`, up to `x = -25`, then the

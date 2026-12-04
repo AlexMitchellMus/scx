@@ -1958,9 +1958,10 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
     })
 }
 
-/// Whether the round of `e` ends at `v` on the plane of `cap`, its free cap there, though the
-/// cut of both end faces would close it too (row `PF923`): `cap` lies on the end face the pin
-/// puts its own cap on.
+/// The end face whose plane `cap`, the free cap of the round of `e` at `v`, lies on, where
+/// the round ends there though the cut of both end faces would close it too (row `PF923`):
+/// the end face the pin puts its own cap on, which the cap is built into (row `PF934`).
+/// `None` where the round does not end so.
 ///
 /// The pin (`make_nx1_corner_topology`, `finish_nx1_end`) asks of each support's edge at the
 /// vertex whether it bends as the round's edge does, a smooth one counting as if it did
@@ -1971,27 +1972,23 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
 /// vertex's edges; here that end is the cut of both faces, or the plane of the squarer one
 /// where neither side edge leaves the vertex in the other's end face
 /// ([`crate::free_cap::end_plane`], row `PF922`).
-pub(crate) fn caps_on_cliff_face(body: &Brep, plan: &Plan, cap: &Cap) -> bool {
-    let Some(corner) = plan.corner(cap.vertex) else {
-        return false;
-    };
+pub(crate) fn cliff_face(body: &Brep, plan: &Plan, cap: &Cap) -> Option<FaceId> {
+    let corner = plan.corner(cap.vertex)?;
     let supports = cap.spokes.map(|s| s.face);
-    let Some((_, ends)) = two_end_faces(body, corner.others(), supports) else {
-        return false;
-    };
+    let (_, ends) = two_end_faces(body, corner.others(), supports)?;
     // the plan's reading of each side ([`crate::Corner::same_side`])
     let [Some(a), Some(b)] = supports.map(|s| corner.same_side(s)) else {
-        return false;
+        return None;
     };
     let Surface::Plane(p) = &cap.plane else {
-        return false;
+        return None;
     };
     let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
     let [f, g] = ends;
     match [a, b] {
-        [true, false] => flush_with(body, g, n),
-        [false, true] => flush_with(body, f, n),
-        _ => false,
+        [true, false] => Some(g).filter(|&g| flush_with(body, g, n)),
+        [false, true] => Some(f).filter(|&f| flush_with(body, f, n)),
+        _ => None,
     }
 }
 

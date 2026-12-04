@@ -547,6 +547,42 @@ graph was taken, so the split between the cap's cut and the rails is not known.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
 
+### A chamfer rolled on over the top to the End's plane (PF1002, 2026-12-04)
+
+Instructions of the operation alone, main 8daa684aa against branch `pf1002`, on the leaning block (chamfer 1, the
+top's edge and the round's). scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| lean −4 | 2050.8M | 900.0M, refused | 3291.9M, built | 1.61 |
+| lean −0.1 | 2166.9M | 554.7M, refused | 2176.2M, built | 1.00 |
+
+**Where the time goes.** The run is traced as before, then the piece past the crossing is marched on the top, and
+the End's cap cuts both. No profile was taken; the blend net's certificate leads PF973's cases on the same block.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF1002 as built".
+
+### A NURBS side lying in a plane (PF907 group 2, 2026-12-04)
+
+Instructions of the operation alone (`coord/pin-cost.sh booleans <case>`), branch `pf907g2` ff86ce5cb. scx refused it before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6` | 3.814G | 11.88G (whole case), refused | 17.394G, built | 4.56 |
+
+**Where the time goes.** Most of the cost comes before this row's step: main already spends 11.88G on the whole case to
+refuse it (3.33 times the pin, in the PF800 table below). The rim step on the plane's image adds about 5.6G. A flat profile
+puts most of it in interval enclosures of the rational 3 x 7 patch (`Ivl` products, `piece_in`, `ders_basis`). No call graph
+was taken, so the split between the survey that refuses first, the stretches' `pcurve_edge_gap` and the search of the rest
+is not known.
+
+**Ideas left (estimates):** skip the survey of a pair whose NURBS side the rim step takes whole; a cheaper enclosure of
+high-degree rational pieces (shared with PF755).
+
+**Follow-up:** none yet. The measurements are in research 88, "PF907 group 2 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -587,6 +623,27 @@ its ends, where the bar's is refused as its end is cut (`RunOut`). No profile wa
 
 **Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
 this table, and is built since PF947.
+
+### Proofs of field runs that refuse partway (PF968, 2026-12-04)
+
+Case-cost of the whole case, main 2c2e66a6 against branch `pf968` 5208a23a, and `coord/pin-cost.sh` (scx at main) for solidcore's op.
+
+| Case | Branch / main | solidcore op | scx run at main (op + contract check + volume) | Ratio at main (upper bound) |
+|---|---|---|---|---|
+| fillets `1207-fillet-straight-edge-ending-on-boss#3` | 1.55 | 0.416G | 0.520G | 1.25 |
+| fillets `18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3` | 1.57 | 1.186G | 17.086G | 14.41 |
+| booleans `2552-thread-groove-cut-by-a-square-coil-in-a-bore#6` | 2.20 | not measured | | |
+| booleans `396-loft-join-standing-on-a-box-face#6` | 1.76 | not measured | | |
+| booleans `3936-loft-join-circle-to-rectangle-on-a-cylinder#6` | 1.68 | not measured | | |
+| fillets `every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3` | 1.61 | not measured | | |
+
+Over the corpora the branch costs 0.755 of main. The scx column is the whole run (the op, the contract check and the volume), so the ratios are upper bounds, not op against op. For 18823 the op alone is the 4.72G in the PF830 table above; the 14.4 here is not a growth of the op on main.
+
+**Where the time goes.** A field run's proof (`march::through`) is tried before the cubic is written. Where it refuses partway (`Uncertified`, about a third of the way along each run in 2552), the work is spent and the cubic is written as before. No profile by stage was taken.
+
+**Ideas left** (estimates): make those runs prove (row PF968b), or stop at the first refused span sooner.
+
+**Follow-up:** PF968b. The measurements are in research 88, "PF968 as built".
 
 ### A join read before a refusal (PF973, 2026-12-04)
 

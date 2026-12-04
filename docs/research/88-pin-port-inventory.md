@@ -16952,9 +16952,9 @@ A loft whose first try builds runs the code it ran before (the way is one compar
 
 Branch `pf830`. Issue 18823's chain beside a window, its four edges (the slope's link, the window's top edge, the round's link and the groove's) chamfered 0.4 in one call: 12 of the 24 orders were refused where the bands are apart, every order whose first chain link given was the groove's.
 
-**Cause.** The planner builds an open chain from one end, in the direction of the first given link, and the trace stops at the first link whose foot starts off its face (`StartsOutside`). Walked from the slope's end it stops on the groove's link, off the wall (a face of every link), and the plan past the face continues the wall and trims (BL63d, `off_among`). Walked from the groove's end it stops on the slope's link, off the slope, a face of that link alone, so `off_among` gave nothing and the call was refused.
+**Cause** (corrected by PF987). The planner builds an open chain from one end, in the direction of the first given link, and the trace stops at the first link whose foot starts off its face (`StartsOutside`). Both end links start off a face, so either walk stops at the first link it traces. Walked from the groove's end it stops on the groove's link, off the wall (a face of every link), and the plan past the face continues the wall and trims (BL63d, `off_among`). Walked from the slope's end it stops on the slope's link, off the slope, a face of that link alone, so `off_among` gave nothing and the call was refused.
 
-**What was built.** `plan.rs`: an open chain of more than one link whose trace starts off a face not of every link is traced the other way too, and that walk is taken where it starts off a face of every link. Otherwise the first answer stands. Only a chain already off its face pays for it.
+**What was built.** `plan.rs`: an open chain of more than one link whose trace starts off a face not of every link is traced the other way too, and that walk is taken where it starts off a face of every link. Otherwise the first answer stands. Only a chain already off its face pays for it. PF987 replaced the second walk with a read of the other end link's first station (88 PF987 as built).
 
 **Beside the truth.** Every one of the 24 orders, at s 1.65 and 1.85, builds 4961.453016 against 4961.45291 by quadrature (within 0.003), a solid with two faces more. The two walks differ by 5e-11. The overlapping bands (s 1.75, 1.8, 1.9, 1.95) stay refused in every order.
 
@@ -17183,6 +17183,60 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
 
+## PF968 as built (2026-12-04): field branches proved at the march step
+
+Branch `pf968`: A, B and C, the fixes for the five tests below, and merges of main. D, the runs that still fall back, is a later step (row PF968b).
+
+**A. A march branch turns at a C0 knot line** (`march.rs`, `march/certify.rs`). Where a surface has a knot line of full multiplicity and its partials jump across it, the branch writes a triple knot there and each side's span takes its tangent from its own piece. The certifier reads that piece's expansion, on the line too: the box on the line used to hull both pieces' partials, which no span across a crease could pass. Krawczyk's widened box at such an end reads the same piece, as a span at the rim reads its edge piece past the extent. Test: a bilinear roof creased at `u = 0.5` against a sphere gives one triple knot on the ridge. The march's own walk still stalls at such a crease, as on main.
+
+**B. The field path's runs proved by the march certifier** (`march::through`, `field::proved`). A crossing run of the field path is thinned to the march's step, its kept vertices are solved again on both surfaces, and the Hermite spans between them are proved by the march's certificate at bar/8. The solve uses a plane across the neighbour chord inside the run, and the nearest extent edge at an open end; a vertex that would move more than 8 tol is refused. A run whose ends are rims or seam nodes is tried. A run at a crossing or a pole keeps today's cubic. So does a refusal of the certifier, or a curve or on-surface bound past the bar. The proof has its own cap of `2n + 64` work units, charged to the caller. Where the caller has less left than that, running out is the caller's exhaustion, so the answer never depends on the budget. No tolerance is raised.
+
+**C. Three tests sample the curve, not its polygon.** Field `holds` read the knot polyline, tube `check` the control points, and `pole_trace`'s covering check 8 points a span. Across one long proved span, the polygon stands off the curve by more than the bar while the curve does not. They now read 128 curve points a span, with the same tolerances.
+
+**The seven cases** (main 1cad1177 against the branch, user instructions, one thread, one host; G). The pin's column is its op alone; the pin's check and mass were not measured, as `pf968`'s reader takes scx bodies only.
+
+| Case | Op | Check | Volume | Area | Spans | Mesh tris | Pin op |
+|---|---|---|---|---|---|---|---|
+| 2992-join | 66.5 → 53.9 | 714.5 → 61.6 | 171.8 → 4.1 | 140.0 → 4.1 | 626,822 → 9,881 | 294,652 → 294,578 | 120 |
+| 4505-join | 10.8 → 7.2 | 3432 → 77.5 | 112.2 → 1.4 | 83.7 → 1.0 | 3,837,526 → 38,869 | 158,592 → 158,390 | 22 |
+| 001-external-m10-full | 9.1 → 10.2 | 146.8 → 20.7 | 32.5 → 4.5 | 22.5 → 3.9 | 232,359 → 14,858 | 27,658 → 26,380 | 112 |
+| 4726-fine | 25.5 → 26.6 | 500.5 → 38.6 | 113.7 → 11.2 | 79.3 → 9.9 | 796,911 → 27,738 | 77,530 → 68,082 | 258 |
+| 793-coil-cut | 15.4 → 15.6 | 35.4 → 35.4 | 2.2 → 2.2 | 0.92 → 0.92 | 20,968 → 20,968 | 96,682 → 96,682 | 0.39 |
+| 3850-cross | 0.68 → 0.87 | 25.3 → 25.3 | 4.7 → 4.7 | 2.8 → 2.8 | 36,380 → 36,380 | 3,524 → 3,524 | 1.03 |
+| 1107-join | 1.37 → 1.55 | 29.3 → 0.89 | 5.45 → 0.22 | 3.23 → 0.15 | 42,556 → 981 | 1,674 → 1,692 | 12.0 |
+
+Every volume agrees to 1e-14 relative. Areas move by at most 7.8e-10 relative (2992, 1.1e-3 on 1.43e6), within the edges' stated accuracy times their length. The bodies of 2992, 4505 and 4726 are the same bits on two hosts and at one and eight threads.
+
+**The 4505 span multiplication** came from the field path's cubic: eight pcurves of 213,195 spans each, a mult-2 knot every 2.2 µm along 477 mm of coil. Those runs end at seam nodes, so they are proved now, and the case has 38,869 spans. It is no longer open in the form it had; what is left is D's.
+
+**The corpora** (case-cost, main c870b6d1 against the branch). Net 5256.5G → 3696.7G (0.70): booleans 2059 → 821 (0.40), blend_replay 788 → 647 (0.82), fillets 2409 → 2229 (0.93). Seventeen built cases cost more than 1.2 times what they did. The worst is 2552-thread-groove at 2.53 (2.3G → 5.8G); 18823 chain-and-wall fillets are at 1.23–1.57; 396, 13462, 3936, 4431 and 4829 are at 1.35–1.89. One refused case, 3604, is at 1.11. At the last measure before the merge with main (main 2c2e66a6 against 5208a23a) the net is 0.755, with sixteen cases above 1.2: 2552 at 2.20, 396 at 1.76, 3936 at 1.68, `every-block-cylinder-crease-block-top-edge-r2` at 1.61, 18823 `s1p85-top5p1` at 1.57, `1207-fillet-straight-edge` at 1.55, 4431 and 4829 at 1.35, the rest at 1.23 to 1.26. Where a proof fails partway, its work is spent before the cubic is written as well: in 2552, each run's proof refuses at a point about a third of the way along (`Uncertified`, 1e-3 from the traced points).
+
+**Rows that move** (unblessed):
+
+- booleans `1140-loft-hollow-tube-bands-halved-and-joined#6`: `unsupported nurbs` → `unsupported ssi_pair`. The same move is on main without this branch.
+- fillets `cov-fillet-g2-oblique-three-edge-corner#3`: `built MISSED … owed=RibTrace` → `built -`. It is in `KNOWN` and has to come off the list.
+- blend_replay, rail-end rounds: `#bulge47`, `#bulge48` and `#bulge48.05` go from `differs volume` 4.5e-11 to 1.9e-10 → `built truth`. `#bulge49` and `#bulge49.5` go from `differs volume` 1.7e-10 and 1.3e-10 → `built sampled owed=RailEnd`. `#bulge48.2`, `#bulge48.3` and `#bulge48.5` go from `sampled owed=CrestMarch` → `owed=RailEnd`.
+- blend_replay `a_tee_s_closed_saddle_is_a_closed_join`: `unsupported BL10 corner` → `built truth`. At first it came out as `unsupported no edge at …`. That came from the replay's own `edge_at`, not from the kernel: it asked for 1e-9, and the proved saddle edge passes further than that from the exact saddle point, though within its stated accuracy. `edge_at` now takes the nearest edge within its own recorded accuracy, or the body's resolution where none is recorded. The blend then builds the closed join at its closed-form volume. No other replay row moved.
+- `tilt_area`, closed-form face areas at REL 1e-9. Six faces of groups 0, 3, 6, 7, 8 and 12 now differ by 3e-8 to 6e-8 relative (group 7 by 1.27e-9). Each move is within the face's edge bound (Σ length × stated accuracy): group 0, for example, moves 5.5e-8 against a bound of 9.0e-7. The old dense cubic was nearer the truth than it claimed (2.7e-6). The test asks more than the bar gives.
+
+**Five tests of other crates that failed, and their fixes.** They passed on main.
+- `scx-blend` `bend_ends::a_rim_that_runs_on_between_other_faces_ends_as_it_did` and `an_arc_rim_between_other_faces_is_cut_past_the_vertex` (`Corner { End(AtSmooth) }`): fixed by PF982 on main, merged in.
+- `scx-offset` `pin_move_pm1_8c::a_pipe_with_a_chord_rounded_branch_shells_inward` (`Replace(Seam)`). An open run's end was re-solved at the midpoint of the two surfaces' points, which put the seam vertex 3.3e-15 off the seam. Its parameter then made the closed run's period inexact, and the seam net was refused. The end now keeps the traced rim point (`march.rs` `through_vert`), as the cubic did. The pin turns the pipe's seam out of the hole's way (`shell_seams.rs`, `seams_clear_of_loops`), and scx's seam step now does too. The offset then failed to find the round on the turned face, because `blends.rs` `stored()` compared supports by record. It now uses `scx_surface::same_surface`: the analytic kinds compared by axis line, apex or centre, radii and half-angle within the resolution, angles by their drift over the faces' boxes. PF999 uses the same test.
+- `shell_cut_ball::a_hole_right_through_just_inside_the_rim` (`TopologyChanges`). In `contact::ef` the overlap of an edge and a face was clipped to the face's exact uv box. The proved copy of the sphere-cylinder curve dips below that box by its accuracy, so the overlap broke in two and the certificate's subtraction refused. The overlap is still read in the exact box. Only where that read gives more than one overlap piece, and the edge or the face states an accuracy, is it read again over the box grown by the edge's and the face's accuracies (`grown_by`, kept inside the surface's own bounds). Exact pieces that one grown run covers are joined (`bridged`); the ends stay the exact read's. Growing the box for the whole read broke `sweep_solid`'s scaled slot (`LooseSpan`), as the grown run went past a corner; growing it by the whole contact reach broke `nurbs walls` the same way. Main's `own_edge` shortcut (PF1140) is still taken first, before the exact read. In the four corpora (booleans, fillets, blend_replay, offset) the second read happens in one case only, booleans `13462-rod-cut-by-two-counter-wound-channel-coils#16`: five times, two pieces before and after, so nothing is joined. The five reads cost about 48 ms of a case that costs 14.4 Ginstr (1.18 times main).
+- `pin_move_pm1_5c::radial_holes_into_a_rim_round_follow_the_top` (`MixedLoops`): passes with the end-point fix.
+
+**`roll_on`'s slanted cap** (PF973, merged after A to C were written). The volume taken off differs from the pin's by up to 2.3e-7 across the three placements: lean 4 by −1.84e-7, +3.4e-9 and −2.31e-7, and lean 0.1 by −7.5e-8, +4.8e-8 and −9.3e-8. On main the placements agree to 3.4e-9. The change comes from A to C's longer proved spans; the end-point fix moves none of these volumes. Every face is within the body's resolution, so the test's bound is now the resolution times the area of the faces the blend made, about 1.2e-4. `stepped_chamfers`' round step takes the same bound and still compares each placement with the pin: identity 2.6e-9 to −5.8e-7, turned 2.9e-8 to −8.1e-7, mirrored 3.6e-8 to 1.59e-6, against bounds of 2e-4 to 1.6e-3. Row PF1009 finds which change spreads these and restores the tight bounds.
+
+**The census, blessed.** The rows above moved as listed. `1140` came out as `built sampled owed=CoincidentRange` (the pin builds it); after main's PF1140 was merged in, its `own_edge` shortcut takes the edge before the exact-box read and the row is `built sampled owed=NurbsEdgeFoot`, as on main. The census at the merged tip moves no row. The oblique G2 corner leaves `KNOWN` for `DIFFERS` under `bug:oblique-g2-corner-weight`. Its sections were checked against the truth: a slab of thickness 1 square to each edge at mid-run, intersected with the input body and with the result, gives the removed area, and along these runs the body is prismatic, so the check is exact. An equal-area G2 section takes off what a circular round of radius 2 does, r²(cot(φ/2) − (π−φ)/2). Top front and top left edges (105°): 0.451314073924, matching that formula to 1.0e-13. Drafted edge (93.84°): 0.732934848943 against 0.732934848944. The corner patch and the run-out ends were not checked against an independent truth. Volumes: input 4755.983064, scx 4725.954034, pin 4731.954. The offset case `cone-side-broken-by-a-hole-shell-in-2-open-bottom` loses its `sampled owed=TracedSpan`.
+
+**D, the runs that still fall back.**
+- 001 and 4726: each run's proof refuses within 5e-6 of an open rim end: the end solve again.
+- 3850: three runs refuse at their ends too.
+- 793: one run, of 20,876 points, refuses in its middle.
+- 2552: runs refuse partway.
+
+Sampled: none added. Solidcore bugs: none.
+
 ## PF897 as built (2026-12-04): a single open round turns a cylinder's seam out of the way first
 
 Builder PF897, branch `pf897`. Fillets `cov-junction-boss-tilt-40-root-round#3`: the pin builds it (38598.7184688199, its closed form, 10 faces, 21 edges, 14 vertices) and main refused it with `PastFace`.
@@ -17406,7 +17460,7 @@ Both bodies are the same solid. The pin merges the top's chamfer and its run pas
 
 The cap's vertices are the pin's (lean 4: (16.7689, 0.69878, 9.98875)). Neither is sampled. The first approach, a cap on the plane through the vertex and the section's two feet, was dropped: it took off 4.859651639 and 5.577647376 as a second cap rule.
 
-**Still refused: [1, 2] at lean −4 and −0.1** (pin 11/25/16). The round's rail crosses the top's smooth edge before the square plane. The pin runs the chamfer on over the top to that plane. scx would need that rail's crossing read at the cap end and the run continued onto the top to the station, which neither (b) nor (a) does. Proposed as its own row.
+**Still refused: [1, 2] at lean −4 and −0.1** (pin 11/25/16). The round's rail crosses the top's smooth edge before the square plane. The pin runs the chamfer on over the top to that plane. scx would need that rail's crossing read at the cap end and the run continued onto the top to the station, which neither (b) nor (a) does. Proposed as its own row. Built by PF1002 (below).
 
 **Corpora.** The fillets corpus is unchanged in outcome and volume in all 342 rows, against main c870b6d1f. Only the 11 `18823-c…` rows of (b) differ, in work. The blend replay corpus is unchanged in its totals (295: 261 built, 5 differs, 23 refused, 6 unsupported).
 
@@ -17424,6 +17478,53 @@ A flat profile of lean 0.1 puts about 60% of the time in interval series product
 **Case cost** (`case-cost.sh`, main 0083992c2): total 6777.3G against 6777.2G. Four `18823-chain-and-wall-window-…-bands-overlap-refused` sizes are refused on both sides and cost +2.1% to +2.3%, from (b)'s read of the linked end, which nothing keeps. Reading both ends had cost +4.4%. See docs/13.
 
 **Not found:** the pin's rule for which end a chain is walked from (PF987). Nothing in plan.rs speaks to it.
+
+Sampled: none. Solidcore bugs: none.
+
+## PF1002 as built (2026-12-04): a chamfer rolled on over the top to the End's plane
+
+**The case.** The leaning block (chamfer 1, the top's edge and the round's, edges [1, 2], lean −4 and −0.1, both orders). The run on the round's edge ends at the top's smooth vertex, an End at a smooth vertex (`AtSmooth`), with no other link there. Its rail on the round crosses the smooth edge onto the top before the End's plane, square to the edge at the vertex. The run is unsettled (`NoCrossing`) and was refused as `AtSmooth` after PF973.
+
+**The pin's route** (all #2406, not the fork's): the trace runs on past the End (`c2_end_past_tangent_edge`, fillet_solver/p4.rs). `end_past_tangent_edge`, `end_can_await_rollover` and `end_awaits_rollover` (blend_corner/end.rs) hold when the corner is `AtSmooth`, and a face F of the blended edge has one other edge at the vertex, tangent to the face beyond (`ends_in_tangent_edge`). `place_rolled_rail_end` leaves the rail's traced end for now. `ProcessRollOver` (p5/recovery.rs) then finds the side edge, splits the rail, swaps the support for the face beyond, retraces, and ends both rails on the End's plane (`end_vertex`). The adjusted corner pass builds the End's edges on the face beyond.
+
+**Built.** One march with two targets, named in one place: `trace::roll_on::Toward { Join, End }`, carried by `Crossing.to`. `Join` is BL47b's piece, unchanged. `End` marches the same piece from the crossing to the edge's end at the vertex, the station of the End's plane, with both rails on their faces and no join vertex. Its ends are `RunsOut` there, for the End's cap to cut (`cap_by` reads the piece through `Planned::run_ending`). PF953 B reuses `End` for a free end.
+
+The plan decides it from the body, before any piece is traced (`plan::before_cap`):
+- the seam the rail crosses is an edge at the end's vertex;
+- the rail's face and the face beyond do not carry one surface (a seam of one surface is no rollover);
+- the crossing is short of the End's plane by more than the approximation tolerance;
+- the end is an End at a smooth vertex by the corner's own rule (`at_smooth_end`: `at_smooth`, now shared with `end_at`, with no other asked edge there). Only such open ends are read with seams.
+
+`onto_ends` takes these crossings only where every open end of the run has no other link, and only if every rail that left its face at an open end crossed. It then traces each piece once (`roll_on_to_end`). A piece the march does not build is refused by name (`TraceError::RollOn`); nothing falls back. The plan keeps the piece (`Seam { next: None, traced: Some(i) }`), and geom and insert use that piece (`roll_on_run` returns `rolled[i]`); it is not traced again. Insert re-ends the crossed seam at the vertex before it splices the piece.
+
+| lean | scx off (both orders) | pin off | scx F/E/V | pin F/E/V |
+|---|---|---|---|---|
+| −4 | 6.437879876 | 6.437879876 | 11/25/16 | 11/25/16 |
+| −0.1 | 5.610321814 | 5.610321814 | 11/25/16 | 11/25/16 |
+
+Within 5e-9, no plan overflows, nothing sampled.
+
+**The End's plane, not the run's reach.** The piece was first marched as far as the kept rail ran on (its `RunsOut` reach). On `box_diff_cyl_all_edges` (blend replay, six sizes) the gate holds: the rail on the cylinder's flat end crosses onto the rim's earlier round 0.064 short of the vertex. The march past the vertex stalled at 0.958 past it, so those six would have been refused. The pin's rollover ends both rails on the End's plane. Marched to it, all six build as on main (five truth, one sampled `MixedCorner`), and the leaning block's volumes are unchanged.
+
+**Corpora**, against main 8daa684aa. Fillets: all 342 rows keep their outcome and volume; work moves in one row only (`1207-fillet-box-end-edge-into-unblended-round-partial-chain#3`, 266 to 270). Blend replay: unchanged (295: 261 built, 5 differ, 23 refused, 6 unsupported).
+
+**Cost of the operation alone** (instructions: ten calls less none, over ten):
+
+| ask | pin | scx before | scx now | over pin |
+|---|---|---|---|---|
+| lean −4, [1, 2] | 2050.8M | 900.0M, refused | 3291.9M | 1.61 |
+| lean −0.1, [1, 2] | 2166.9M | 554.7M, refused | 2176.2M | 1.00 |
+
+Asks with no End piece:
+
+| ask | before | now | change |
+|---|---|---|---|
+| lean 4, [1, 2] | 1398.3M | 1412.1M | +1.0% |
+| lean −4, [0, 1] | 2005.4M | 2005.4M | 0.0% |
+| lean 4, [0, 1] | 2370.2M | 2383.3M | +0.6% |
+| lean −0.1, [0, 1] | 2213.2M | 2212.6M | 0.0% |
+
+At lean 4 the run's open end is an End at a smooth vertex, so its seams are read (`leaves_in` with seams), and no crossing there passes the gate. Elsewhere the read is skipped: only an open end that is an End at a smooth vertex is read. A first build read every open end, and cost 38 to 92 work units more on 29 fillet rows that build (up to 18%).
 
 Sampled: none. Solidcore bugs: none.
 ## PF694 as built, second part (2026-12-04): patches that share a region, and a vertex on any NURBS edge
@@ -17661,7 +17762,7 @@ Sampled: none. Solidcore bugs: none new.
 **What solidcore does.** `make_nx1_corner_topology` (topology.rs 632-990): at the vertex of four edges both side edges are the same (equal curvatures across the split, so no tangent side), the corner is not mixed and `corner_total` is 4, so it takes the global merge: the blend is run on and cut by the whole body. Measured on the pin at the vertex: total 4, same [true, true], tangent and seam [false, false], mixed false.
 
 **What scx does.** The roll-on is decided in the plan, before any trace of the end:
-- `plan::free_end`, beside pf1002's `before_cap` in `onto_ends`: a smooth crossing is the roll-on to the run's free end where the seam ends at the vertex, the vertex ends this edge alone, the face across is on the rail's own support surface, the seam is between faces of one surface (`one_surface`), and the pin's corner reading gives the global merge. That reading is `same_sides`, extended rather than walked twice: it now returns `EndSides { sides, merges }`, `merges` being the pin's `!mixed && corner_total > 3`. A tangent side between two surfaces leaves `merges` false (the pin's seam side, read conservatively). The pin's walk past tangent edges only marks same sides where the other is not, so it never makes a mixed corner a merge, and `closes_onto_vertex` is `EndKind::Vanishes`, read before; neither is needed here.
+- `plan::free_end_at` and `plan::splits`, beside pf1002's `at_smooth_end` and `before_cap` in `onto_ends`: an end is read again where it is a free end the pin merges (`free_end_at`: no other asked edge at the vertex, an edge there between two faces of one surface (`one_surface`) bounding a support of the round, and the pin's corner reading gives the global merge), and a smooth crossing at such an end is the roll-on to it (`splits`) where the seam ends at the vertex, splits the rail's support and the face across is on the support's own surface. That reading is `same_sides`, extended rather than walked twice: it now returns `EndSides { sides, merges }`, `merges` being the pin's `!mixed && corner_total > 3`. A tangent side between two surfaces leaves `merges` false (the pin's seam side, read conservatively). The pin's walk past tangent edges only marks same sides where the other is not, so it never makes a mixed corner a merge, and `closes_onto_vertex` is `EndKind::Vanishes`, read before; neither is needed here.
 - The piece is pf1002's roll-on to an end (`Toward::End`), with one more target: where the kept end is a boundary (a free end) the march runs to the run's end and the rails end where each leaves its face. No second roll-on.
 - The piece's leaves are read once in the plan, smooth seams included (`Planned::rolled_leaves`): the rail on the lower cove leaves across its tangent edge with the front, which reads as a double root otherwise.
 - The end is cut by the chain round the vertex with the split left out (`Plan::end_others`, as pf1002's cap leaves its seam out): [z14] while the rail stays on the cove, [z14, front] across E4 once it reaches the front.
@@ -17697,6 +17798,8 @@ Sizes 0.1 to 0.8 move by at most 2.2e-6 (chamfers) and 3e-10 (rounds) from the P
 
 The retry is gone, so the sizes built before cost less (the round of 0.5 about half). The rounds of 1 and 1.2 are dearer than the refusals they replace and about a sixth of the pin's.
 
+**Merged onto PF1002 and PF968 (12-04).** PF1002 as merged reads an end again only where `at_smooth_end` holds, and refuses a rollover the march does not build by name (`TraceError::RollOn`), with no fallback. The free end is read under its own up-front gate (`free_end_at`, its structural tests before the corner reading), each end keeping which gate let it in, so `before_cap` is asked only at smooth ends and `splits` only at free ends. A free-end piece the march does not build is refused as `RollOn` too, as PF1002's are. PF968's derived bound in `a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both` is kept as merged.
+
 **Not in this row.** PF1008 (the reach retry up front). PF996 (PF899's split past the contact). The smooth front of radius 6 and the crease front (`an_edge_between_two_surfaces_is_not_taken_for_a_split`) are still refused, so their expectation is unchanged; the pin's run on those bodies was not had (its extrude refused both profiles as written).
 
 Sampled: none. Solidcore bugs: none new.
@@ -17723,6 +17826,28 @@ Sampled: none. Solidcore bugs: none new.
 **Cost** (`instructions:u`, op only, size 1, one pinned core, best of 3; branch, main, pin, in millions). Line rim, bend 30: chamfer 102.5, 63.5, 248.5; round 213.2, 64.5, 2789.9. Bend 10: chamfer 61.3, refused 59.0, 44.7 (1.37x the pin); round 71.3, 61.9, 2784.0. Bar, bend 30: chamfer 175.2, 65.4, 1800.2; round 426.8, 66.3, 4607.8. Bend 10: chamfer 63.0, refused 60.7, 43.5 (1.45x the pin); round 72.8, 63.6, 2750.5. Above main because main capped where the pin runs on and cuts; every case is within 1.5x the pin. Corpora (`case-cost.sh`, main 6ee72423 against this branch, 980 cases): total 6560.4 to 6560.2 Ginstr, no case over 1.2x and no refused case up more than 2%.
 
 **Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
+
+## PF985 as built (2026-12-04): the uneven corner's route decided up front
+
+**Was.** PF837 fills the gap at a corner of unequal walls (`crease.rs`, `uneven`). Where a region or its Boolean then failed (Unsupported or Defect), the corner answered `NotMirror`, the refusal it had before. That is how BL23's run-out still built `1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges` a million millimetres out: there the region's Boolean fails (`SsiPair` `Uncertified`, or `LooseSection`).
+
+**The pin's rule.** The gap patch is decided from topology and the rails alone, before anything is built (`fillet_corner/p3.rs` `adjust_topology_nx2_with`, WR-644). It applies to an Nx2 bevel whose two rails meet the side edge more than `approx_tol_3d` apart, at a vertex of three edges whose common face is concave there (`p1::check_face_complimentary_corner_concavity`). Before that, a rail that leaves its face past its planar end face runs out at that end face; in scx that is BL23's run-out plan, and the corner is that plan's.
+
+**Now.** The crease trim decides the route in `prepare`, as each end cut is made. On an overflow BL23 takes (`beyond`: a rail leaving past its planar end face), a cut with a gap refuses `NotMirror` at once, as `beyond` already refuses the run-on (`Cap`). BL23 then runs the rail out at the end face, in place and far alike. Both fallbacks are gone, the region's and the Boolean's, and so is `Ready::uneven_at`. A Boolean that fails at an uneven corner now answers its own error (`InsertError::Crease`, `blend_crease`), Defect or Unsupported, not a refusal.
+
+**Rows.** None moves: `fillets_count` and `blend_replay_count` are unchanged after blessing. `r0-5-4-edges` in place goes through BL23 rather than the crease and gives the same body: 15/34/22 on both makes of the test basin, the volume and area within 3e-11 of each other; the far copy is unchanged bit for bit. In `wide_fillets_corpus_transformed` the far copies of `...-r4-2-edges#3` and `...-r4-4-edges#3` (PF839) are still refused `NotPlanar` (the setback route at the turn), as before. On the test basin a million millimetres out, the four r4 rounds of the swept make now answer the Boolean's own error (`blend_crease`, `SsiPair` `Uncertified`) where they answered `NotMirror`; the lofted make and the two-edge r4 are unchanged (`ViaSetback` `NotPlanar`, and built). The two known causes are reworded so they no longer say `NotMirror`.
+
+**Tests.** No test removed. `rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin` is unchanged except its doc, which now names the route (BL23, in place and far). The pin has no test of its own for this decision; the existing basin tests cover both routes.
+
+**Cost.** User instructions in G, release, one pinned core, best of three, the op with its check (`pin-cost.sh`), main 69d458481 against here:
+
+| case | pin | main | here | here to the pin |
+|---|---|---|---|---|
+| `1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3` | 0.703 | 0.561 | 0.456 | 0.65 |
+
+The corpora (`case-cost.sh`, one run each), main to here: 6803.6 to 6803.3 in all, no case over the bar. Three cases take the run-out instead of the crease and cost less: `1080-fillet-sloped-basin-1-mm-rim-r0-5` 0.741 to 0.636, `...-r0-5-4-edges` 0.566 to 0.460, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges` 0.673 to 0.637. Every other case is the same.
+
+**Sampled.** None. Solidcore bugs: none.
 
 ## PF693 as built, the 1140 rows (2026-12-04): a sliver of a patch, and a crossing at a corner
 
@@ -17927,6 +18052,86 @@ Block (10, 5) now refuses after the section is built, at the trim, rather than i
 
 **Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
 
+## PF934 as built (2026-12-04)
+
+A round or chamfer whose end cap was put on the plane of an end face kept that cap as a face of its own, beside the face on the same plane. The solid was right, but the faces were not the pin's: 3369#3 had 13 faces and 27 edges where the pin has 11 and 25, and front-upright #17 had 14 and 31 where the pin has 13 and 30. The pin has no cap face there. `finish_nx1_end` (`fillet_corner/topology/nx1_end.rs`) closes the round on the end face's extended surface, and the rib becomes an edge of that face.
+
+**Built.** The face whose plane the cap is put on is recorded where the plane is chosen: `FaceEnd::Capped { wall }`. That face is either `EndAt::OnPlane`'s end face (PF922, PF963 and PF976's caps, `Cap::on`) or the cliff's end face of PF923's free cap. For the latter, `corner::cliff_face` (it was `caps_on_cliff_face`, a bool) now returns the face, and `EndAt::Capped` carries it. `Insert::add_cap` builds such a cap as a piece of that face, as the pin's `finish_nx1_end` does, so no merge follows and no merge can be refused. The wall meets the support beside it along that support's next edge. That edge lies in the cap's plane, so it lies on the spoke's line: the spoke on that side is a split one, and the face across its edge is the wall. That spoke gets no edge. The wall's gap from the spoke's rail end to the vertex is closed by the cap's rib and its other spoke, both written on the wall's own surface (`close_gap_with`). A first build merged a separate cap face with `Draft::merge_faces_across`, and a refused merge was a new defect. No new defects are taken, so the cap is now built into the wall instead. A side-channel probe over all of scx-blend's tests and the fillets and blend_replay corpora found 156 walled caps. Each had one split spoke whose other face is the wall, and one leaning spoke on its support. A wall beside no such spoke would leave the cap a face of its own on the wall's plane. None is known. The solid does not change: each cap takes one face and one edge off the counts.
+
+**Caps with no wall, kept apart.** These are caps whose plane no face gives: BL10's caps at a smooth vertex, BL14i's free caps off PF923's cliff route, BL38b's `two_caps` (each square to its edge through the vertex), and PT6's run-out caps. PT6 finds a face flush with its cap, but that face need not share an edge with it.
+
+**Corpus.** Main 06c6b436b against this branch, F/E/V of every built call through a side-channel probe (579 bodies over the fillets corpus and blend replay). Two rows move:
+
+| Call | Main | Branch | Pin |
+|---|---|---|---|
+| `3369-fillet-edge-ends-on-tangent-seam#3` | 13/27/16 | 11/25/16 | 11/25/16 |
+| `report-chamfer-slanted-side-front-upright-corner#17` | 14/31/19 | 13/30/19 | 13/30/19 |
+
+The fillets outcome table is identical line for line, volumes and work counts included. The corpus count files (`fillets_count.txt`, `blend_replay_count.txt`) record each row's outcome class (built or refused, truth, the pin's outcome), not its faces, edges and vertices. The pin files record the input hash and the volume. The counts above were read with a side-channel probe. No row's class or volume moves, so nothing is blessed.
+
+**Differences by choice.** Blend replay's `post_foot_blends_stop_at_a_through_cut_corner` has BL38b's two caps, and each lies in the plane of the opening's wall. scx keeps both (17/40/24 for the chamfer, 17/42/26 for the round). The pin merges one of them (16/39/24 and 16/41/26, measured with the pin's own build). Merging both would give one face fewer than the pin, not the pin's count, so neither is done until the pin's rule for which cap it merges is known: row PF993. Where scx builds a cap into its wall, it does so for every cap that has a wall, including both ends of a chain: `pf21_e3_overhang` now has the pin's 11 faces, 25 edges and 16 vertices.
+
+**Tests.** Changed expectations, counts only, each a face and an edge fewer per cap built into its wall:
+- `cap_at_cliff`: 11/25/16.
+- `cap_on_end_face::a_chamfer_ends_on_the_squarer_wall_however_the_body_lies`: 13/30/19.
+- `short_end::either_side_of_an_upright_side`: leaning in, now 13/30/19 like leaning out.
+- `pf21_e3_overhang`, in V/E/F order: one long edge and the short edge 16/25/11, the long pair 20/30/12.
+
+New: `short_end::a_round_along_the_wall_ends_on_the_wall_alone`. After the chamfer it checks that no edge lies between two faces on one plane, then rounds the wall's foot, which ends at the cap's old corner: Solid at 14/34/22, adding less than the full section. On main the cap's edge with the wall ran on from that corner, so the round left a face and an edge more (16/37/23 leaning in, 15/35/22 leaning out), and the edge itself could not be rounded ("the faces are smooth across the edge"). The pin's own change has no test of its own to port: the counts were never asserted there.
+
+**Cost.** Op only, one core, best of three (Ginstr), main → branch, against the pin: `3369#3` 0.045 → 0.043 (pin 0.330); front-upright `#17` 0.204 → 0.203 (pin 0.079; scx's figure covers both of the case's calls and the judging, and the ratio of 2.57 was the same before this change). Corpus per case, main against branch: net 6449.0 Ginstr on both sides, ratio 1.000, no case over the threshold.
+
+**Sampled.** None. The cap's sides are written on the wall's own surface, so nothing is matched within a tolerance.
+
+**Solidcore bugs.** None. The pin's one-cap result on `post_foot` is a difference by choice (above, PF993), not a recorded bug.
+
+## PF941 slice 1 as built (2026-12-04): a hit past a face's uv box is no contact
+
+**Cause.** In the 11 near-coincident-boxes cases of PF941 (brep-conformance), b's faces lie up to 1e-5 from a's, exactly at the resolution, and b's edges run past a's faces by just over the reach. `intersect_curve` takes a hit that is past the face's uv box by up to the tolerance onto the box's side, with its uv clamped there. The face's region test then reads that uv `Near` its rim. But the hit is more than the reach from the clamped point and from every boundary entity, so `contact::ef` read it as a defect (`NearWithoutBoundary`). All 74 such refusals across the 40 near-coincident-boxes cases are this case, and all are in `ef` (`vf` never meets it). This is research 74 §78's finding.
+
+**Change.** In `ef`, a `Near` hit with no boundary entity near it, whose `surface(uv)` is farther from the hit than the reach, is past the face and makes no contact. Any other `Near` hit with nothing near is still the defect. No new constant. This is scx's own route.
+
+**Result.**
+- c9bc03df1c67d591 and dbdf7af7224bb68e build their unions and commons in both orders as one box each, with a clean check, within 7.6e-6 of the truth (the boxes' overlap). That is inside the resolution times the area, 1.1e-3.
+- Their differences are slabs as thick as the resolution (up to 3.3e-4 mm³). They are refused, `ThinnerThanResolution`, as `MR1q` rules (74 §106; 88 `BB1`).
+- The pin returns them empty, losing the slab (docs/12 `boxes-a-hair-apart-difference-empty`, ruled 12-04: the refusal stands). The pin's union and common each return the first operand.
+- The other nine cases now stop in the imprint walk (`Trace`):
+  - Most have a section piece that runs along a face's own boundary edge 1e-5 off it, with both ends merged on that edge's vertices. That is PF990's rule, to be merged when it lands.
+  - The rest come down to one decision per near-coincident plane pair (slice 2: the pin's rule, to be ported).
+- No case of the 40 builds less: runner operations built go from 144 to 152.
+
+**Corpus.** A side-channel log wherever the rule skips a hit. In the tests of scx-boolean, scx-local, scx-make, scx-prismatic and scx-offset (1934), it fires 25 times: 24 in the new test and once in `ops_cases::a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`. There the bore 1.25e-5 inside the rim, formerly a known `NearWithoutBoundary`, now builds at its closed form (volume, area and one shell), so it leaves the known list. Blessing every corpus (booleans, fillets, blend, step, offset, cadir, defeature, sketch, p21) changes no count file.
+
+**Tests.** `boxes_a_hair_apart::blocks_a_hair_apart_unite_and_meet_within_the_resolution`: c9bc and dbdf, union and common both ways within the resolution times the area with the contract check, and the differences refused `ThinnerThanResolution`. It fails on main (`NearWithoutBoundary`).
+
+**Order dependence.** The pin returns the first operand for both union and common. scx's union and common differ by order by up to 7.6e-6, each within the resolution of the truth (c9bc: a | b is 68.943753095, b | a is 68.943745520, against 68.943753096).
+
+**Sampled.** None. **Solidcore bugs.** `boxes-a-hair-apart-difference-empty` (new).
+
+## PF907 group 2 as built (2026-12-04): a NURBS side lying in a plane
+
+**Cause.** In `fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6`, three face pairs set a curvature fillet's NURBS face (a rational patch of degree 3 x 7) against a plane that one of its sides lies in. The general intersector refuses each pair (`Unresolved` at the tangent rim). PF693's rim step, the pin's `find_boundary_start_points_under` with `add_boundary_curve`, answers such refusals, but `rims` took two NURBS patches only, so the plane pair kept its refusal (`unsupported ssi_pair`). The pin runs the step on any surface. A plane's boundary curves are exact lines (`Plane::create_iso_parametric_curve` through `SurfaceCache::iso_boundary_curves`), and the pin takes the fillet's side as the curve.
+
+**Change.**
+1. `rim_curves::trace` works a plane operand as its exact image over its extent (`Plane::to_nurbs`, degree 1, same uv). The image's sides are the pin's lines. It then adds the image's rounding, the `delta` of `Net::of`, to each branch's curve bound and to its pcurve's bound on the plane. Other analytic kinds are unchanged. A plane against a plane never reaches the step: the closed forms answer it.
+2. Once the stretch was found, `branch` still dropped it: `shared::slope` encloses the patch's partials over the whole box, and on this patch the weights' enclosure is not positive there (`WeightsNotPositive`, -1.52 to 2.91). `slope` now halves such a box, as `derivative_bounds` does, with the same split (`zeros::weight_halves`, shared now) and the same depth (`WEIGHT_SPLITS`). Where the whole box encloses, the bits are as before.
+
+No new constant. The route is decided by the kinds before any work: no retry, and no defect is turned into a refusal.
+
+**Result.** The case builds: V = 9526.705048154 and A = 3204.005928117. The pin has V = 9526.705048154 and A = 3204.005927588. The rig lands it `built sampled owed=NurbsEdgeFoot` (the worst owed of the body). The rim step's answer owes `Owed::BoundaryCurve`, recorded on the face pairs.
+
+**Census.** All eight count suites were blessed (booleans, fillets, blend, step, offset, cadir, defeature, sketch), and all pass. Only the target row moves. The two `ssi_pair` rows left, `booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6` and `sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6`, are refused on NURBS/NURBS pairs, so they are not on this ground. Both are PF693's.
+
+**Tests.**
+- `scx-ssi` `general::tests::rim_curves::a_side_lying_in_a_plane_is_one_curve`: a plane and a leaning sheet whose side lies in it, in place and turned, in both orders. The answer is one crossing curve from corner to corner, and its bounds on both surfaces are positive and within 1e-2 of the tolerance.
+- `general::tests::shared::a_slope_is_bounded_where_the_whole_box_cannot_prove_the_weights`: a degree 1 x 7 rational patch with inner weights 1e-3. The whole box is `WeightsNotPositive`, and the halved bound holds the partials on a 17 x 17 grid.
+
+Both fail on main. The pin's own tests of the step are plane/plane (`two_planes`), which scx answers in closed form, so they cannot be ported here. A synthetic plane/NURBS pair that the proved method refuses was not found (test-gaps.md).
+
+**Cost.** The op alone, through `pin-cost.sh`: pin 3.814G, scx 17.394G, 4.56 times. Main's refusal already costs 11.88G for the whole case (3.33 times the pin, in docs/13 under PF800). The entry is in docs/13, "A NURBS side lying in a plane". `case-cost.sh` f5dd8a5eb against ff86ce5cb, 980 cases: total 6803.7G to 6809.3G (1.001). The only case over 0.5% is this one (11.88G refused to 17.48G built).
+
+**Sampled.** `crates/scx-ssi/src/general/rim_curves.rs` `trace`: the plane pairs of the case land on the existing `Owed::BoundaryCurve` (PF693's, the pin's `add_boundary_curve`). No new kind. The image's own rounding is bounded, not sampled. **Solidcore bugs.** None.
+
 ## PF984 as built (2026-12-04): a round that runs out is capped on its end face's plane, as the pin caps it
 
 **The case.** 12342 with a wall 4.5 wide on a base 7.5 wide, the wall's round 5 and the ledge's 7.2139. The ledge's round runs out at the ledge's top, under the wall (`EndKind::RunsOut`), beside the wall's round, which is wider than the wall and is trimmed at its creases. Solidcore builds 10223.163781246292, 10/24/16, its check clean. That is the closed form of the body less the two regions, each capped on z = -40. scx refused it (`Corner`): PF899b capped the ledge's round only where an interval proof (`covers`) showed the wall's round takes all of the ledge's section that stands over the cap, and from a ledge round of about 7.21385 it does not.
@@ -17973,3 +18178,43 @@ Corpora (`case-cost.sh`, fillets, booleans and blend replay, 980 cases, base pf9
 **Pin tests.** The pin has no test of its own for this route on 12342 beyond the corpus cases (`fillets/12342-*`, built before and after) and `issue_2845_stepped_wall.rs` (the wall alone and both rounds that fit, covered by `over_ledge.rs` and the corpus rows).
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF1003 as built (2026-12-04): a cut that meets past the far vertex of its end faces' edge
+
+**Cause.** The inner arc rim then a line (PF982's `curved(false, 0, 30)`): the side past the vertex is the plane y = 10 to x = -33, the top bends down by an arc of 30, and the blend runs on and is cut by both (BL14h). From a chamfer of 1.406 (a round of about 2.24) the cone's cut on the side meets the bent top's cut only past x = -33, beyond the far vertex of their shared edge: that edge lies inside the blend, and the cut crosses the end x = -33 between the two. scx refused it twice over. `end_fits` found the side's far edge met and raised `Overflow::End`, whose crease trim refused the vertex of four edges (`Crowded`); without that, the insert could not re-end the shared edge on the side's continued surface (`PastFace`), and at 2.5 and over the crossing was out of reach (`Crossing`).
+
+**The pin's route.** `end_sections_fit_their_faces` judges an end only at a vertex of three edges (`vertex_edges.len() != 3`), so this end is never an overflow. The executive's insertion then cuts the blend by every face it crosses (`TopologyIntersector::intersect_insert_relate`), the end x = -33 among them. Same route at every size, counts (9, 21, 14).
+
+**Built.** One walk round a vertex, `corner::faces_round` (PF953 A). `geom::Ctx::round_cuts`: where an end faces' shared edge at the round's end vertex has its crossing past its far vertex `W`, or none in reach, the faces round `W` between the edge's two faces take its place in the chain (`Ctx::round_far`), as many as there are, and the cuts are made across them; their edges are away from the corner, so this is asked once. Where the walk does not cut either, the end is answered as before. `Chain` holds its faces and edges in vectors, as many as the walks meet: main held at most 4 in arrays, a cap the pin does not have. `insert::run_past` (BL7n-b) is generalised: the edge at the corner inside the round goes with its far vertex, and every other edge there re-ends at the new vertex nearest it; for BL7n-b these are the same two edges as before. The `Crowded` check counts the shared edge passed (an edge between two of the chain's faces that is not the chain's). `end_fits` asks only at a vertex of three edges, as the pin.
+
+**Tests** (`bend_ends`). `an_arc_rim_s_cut_crosses_the_end_past_the_edge_it_meets_beyond`: chamfer 1.6, 2, 2.5, 3 and round 2.5, 3, as is, mirrored and turned, Solid, contract, counts (9, 21, 14), the pin's volumes (58.503970978, 92.389288311, 145.795914764, 211.477579800; 60.869019085, 88.386100850) to 3e-7 of them; an independent quadrature in columns (over a plan point `s` into the part from the arc's circle about (-25, 110), the part above the blend's cone or torus run on, tanh-sinh in both) gives the pin's to 1e-9 at every size. The bent top's cut is a fitted curve, the source of the 1e-7, as at the smaller sizes. A round's two tangent end ribs are sampled (`RibTangentEnd`), as at PF982. Only one edge is asked, so there is no second order.
+
+**Changed on purpose: builds where the pin refuses.** `a_smooth_end_between_other_faces_takes_no_cap`, the outer arc rim (centre (-25, -90), in the part) then a line: main refused the chamfer and the round (`EndFaces`); the pin refuses both at every size (status 1001, `trim_leaks`). scx now builds the chamfer: from 0.5 the two-end-face end (no longer an end-section overflow), from about 0.75 the cut on the side past x = -33 through the walk above. Solid, counts (9, 21, 14). Ours against the quadrature in columns above (the chamfer's cone run on outside the arc's circle): 0.5: 5.579424904, 5.579422824; 1: 23.021674280, 23.021671061; 2: 94.764742466, 94.764732974; 3: 215.719917362, 215.719903556. The round is still refused (`Crossing`), as by the pin: its torus has no continuation outside the arc's circle.
+
+**Corpus.** No row moves in fillets, blend replay or defeature replay (count files compared row by row).
+
+**Cost** (`instructions:u`, op only, one pinned core, best of 3; branch, main, pin, in millions). Inner: chamfer 1 219.7, 220.2, 2987.3; chamfer 2 207.2, refused 210.8, 2364.1; chamfer 3 208.9, refused 180.9, 2349.0; round 2 278.0, 278.4, 6128.1; round 3 292.4, refused 326.3, 5947.1. Outer: chamfer 1 256.1, refused 260.7, pin refused 2584.8; chamfer 2 232.8, refused 212.5, pin refused 2448.7; round 1 refused 273.6, refused 273.6, pin refused 5491.6. Corpora (`case-cost.sh`, main f5dd8a5e against this branch, 980 cases): total 6803.6 to 6803.5 Ginstr, no case over 1.2x and no refused case up more than 2%.
+
+**Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round (an existing tag). **Solidcore bugs.** None new.
+
+## PF987 as built (12-04)
+
+Branch `pf987`. PF830 traced an open chain a second time, from its other end, where the first walk stopped off a face that is not a face of every link. That is a retry shape: the second walk was there only to find the face the chain is off.
+
+**The pin.** It has no rule for which end of a chain goes first: it never walks a chain. `FilletExecutive::load_fillet_solver` (solidcore-blend `fillet_executive/p1.rs`) loads one fillet solver per edge, and each edge's fit and overflow are judged on that edge alone, so both end edges are read in every order. The only chain ordering in the pin (`fix_edge_chain_list`, `collect_tangent_edge_sequence_narrow`, `create_smooth_edge_sequence`) joins edge curves, and the last runs only from the pin's session tests.
+
+**Cause, found again.** On issue 18823's chain beside a window (`chain_beside_a_window.rs`), both end links start off a face at their first station, and each end link is read the same from either end (its joins and the links beside it do not change with the walk). The trace stops at the first link it traces, so the walk only chose which end's answer was seen: the groove's link off the wall, a face of every link, or the slope's off the slope alone. 88 PF830 as built and the test's comment said the slope-off stop came on a later link; it is the first link walked. Both are corrected.
+
+**Built** (coordinator ruling (b), 12-04).
+- `trace.rs` `first_link_off`: the first link of a chain read as the trace reads it (at its middle, then toward its join, row `PT15e`), each start only as far as its first station. It gives that link's edge and the face its first station starts off, or `None`. `run` and `march_run` take a `Reach` type (`Whole`, `FirstStation`); with `FirstStation` the march ends once the first station is on both faces, and a closed-form run or a run on a smooth neighbour counts as on. The start rule of `trace_links` is now one function, `started`, used by the trace and by `first_link_off`.
+- `plan.rs`: where an open chain's trace starts off a face not of every link, the other end's link is read with `first_link_off` on the chain turned round. Where that link is off a face of every link, the chain is taken from that end and is off that face, as PF830's second walk gave; otherwise the first answer stands. The second walk is gone.
+- Differences from PF830, all in cases no corpus row reaches: a second walk could also stop at a middle link off a face of every link, or a centred retrace (row `PF900`) could build the other walk. Neither is read now; only the other end link is.
+- Pin map: `FilletExecutive::load_fillet_solver` (one solver per edge) -> `scx_blend::trace::first_link_off` (partial: only the other end link of a walk is read on its own).
+
+**Rows.** None moves. The corpora (fillets, blend_replay, booleans) blessed on the branch leave the count files unchanged. On main only one call reaches the PF830 branch, a two-link chain whose other walk stopped on the same link and face (not taken), and the one-station read gives the same answer.
+
+**Tests.** `chain_beside_a_window.rs` (both tests, every order of the four edges) passes unchanged; its comment is corrected. None added or removed: the one body that reaches the new read is in that file. The pin has no test of its own for this route.
+
+**Cost** (release, `instructions:u`, one pinned core, best of three, the blend call alone: the run less one that only makes the part). `chain_beside_a_window` at s 1.65, each of the 24 orders: main 4.2083G mean, here 4.2073G (0.99976), each order within -3.5M to +2.4M of main. The pin takes 1.07G on the corpus case (docs/13, PF106), unchanged. `case-cost.sh` main 954e4a255 against 2f4f420fe: 980 cases, total net 6797.0 Ginstr before and 6797.1 after, ratio 1.000, no case over threshold.
+
+**Sampled.** None. **Solidcore bugs.** None.

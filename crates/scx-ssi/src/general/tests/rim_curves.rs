@@ -14,7 +14,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
 use super::super::rim_curves::trace;
 use super::super::rims::normal;
@@ -400,6 +400,43 @@ fn the_budget_and_the_stop_end_the_step() {
     stop.set();
     let out = call(&mut Budget::unlimited(), &stop);
     assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
+}
+
+/// A plane over `x` in `[0, 10]` and `y` in `[-4, 1]`, at `z = 0`, its parameters the
+/// coordinates.
+fn plane(f: &Frame) -> Patch {
+    (
+        Surface::Plane(Plane::new(*f)),
+        Extent2d::from_bounds(0.0, -4.0, 10.0, 1.0).unwrap(),
+    )
+}
+
+/// A plane and a patch one of whose sides lies in it (row PF907, the pin's plane in its
+/// boundary step): the side is the one curve, the plane worked as its exact image, and the
+/// curve's bounds on the plane hold the image's rounding.
+#[test]
+fn a_side_lying_in_a_plane_is_one_curve() {
+    each(
+        1,
+        |f| {
+            let [_, sheet] = beside(f, [0.0, 2.0, 4.0]);
+            [plane(f), sheet]
+        },
+        |f, t| {
+            let [b] = &t.branches[..] else {
+                panic!("{t:?}");
+            };
+            assert_eq!(b.contact(), Contact::Transversal);
+            ends_at(b, place(f, [0.0; 3]), place(f, [10.0, 0.0, 0.0]), 1e-12);
+            for on in b.certificate.on_surface {
+                let OnSurface::Within(reach) = on else {
+                    panic!("{b:?}");
+                };
+                assert!(reach.mm() > 0.0 && reach.mm() < 1e-2 * TOL);
+            }
+            assert!(t.touches.is_empty() && t.coincident.is_empty() && t.nodes.is_empty());
+        },
+    );
 }
 
 /// Two pieces of the bowl `z = (x^2 + y^2) / 8` that meet in a corner only, at the origin:
