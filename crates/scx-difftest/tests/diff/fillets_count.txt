@@ -106,7 +106,7 @@
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
 23831-chamfer-chain-folds-onto-a-step-over-a-cove#6 built - pin=built -
-23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 unsupported - pin=built BL9: blend_corner Turn
+23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built sampled pin=built owed=RibTrace
 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 built truth pin=built -
 23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -

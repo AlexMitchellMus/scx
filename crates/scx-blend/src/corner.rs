@@ -854,7 +854,9 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). With a curved support the faces are
 /// nets, cones or planes, and two at a turn whose side rails leave at one point
 /// ([`crate::turn::chord_turn`]) mitre on the curve they meet in: two nets' (row `BL9n`) or
-/// two analytic faces' (row `PF901`). The rest (a turn on curved supports whose
+/// two analytic faces' (row `PF901`). An analytic face and a net that share no support, two of
+/// their supports lying on one surface, end on the seam they share and a cut each
+/// ([`crate::turn::stepped`], row `PF528`). The rest (a turn on curved supports whose
 /// rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
@@ -898,6 +900,12 @@ fn chord_corner(
         // two chords or chamfers that end apart, each on its own free cap (row `BL38b`'s
         // separate ends, for chords: row `PT8`)
         CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
+    } else if corner.kind() == CornerKind::Turn
+        && !law
+        && curved()
+        && crate::turn::stepped(body, plan, corner)
+    {
+        CornerRoute::Built(event)
     } else if event == CornerEvent::Setback
         || law
         || corner.others().len() != sharp
@@ -3181,6 +3189,10 @@ pub(crate) fn mitre(
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
+    // an analytic chamfer and a net that share no support (row `PF528`)
+    if face_at(all, a)?.exact.is_none() != face_at(all, b)?.exact.is_none() {
+        return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
+    }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
     // `NP1`)
     if let (Some(ea), Some(eb)) = (face_at(all, a)?.exact, face_at(all, b)?.exact)
@@ -3495,6 +3507,7 @@ fn side_turn(
             face: face_s,
             ribs: Box::new([shared, cut]),
             cut_first,
+            off: [None; 2],
         };
     }
     Ok(())
@@ -3805,6 +3818,7 @@ fn chord_side_turn(
             face: face_s,
             ribs: Box::new([shared, cut]),
             cut_first,
+            off: [None; 2],
         };
     }
     Ok(())

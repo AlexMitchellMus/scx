@@ -9646,7 +9646,7 @@ The three ratios to the pin count all of the case's calls, the check and the jud
 
 **Deferred.**
 - PF527: a round 1e-5 to about 4e-3 over the chamfer (the pin's own 1.3e-5 to 2.5e-5) refuses `Crease { cause: Boolean(Defect(Build)) }`: the box's corner at the chamfer's foot lies on the round's cylinder within tolerance (`g^2 / 2r`). It was a wrong body on main; the test accepts a refusal there but never a wrong body.
-- PF528: #23831's chamfer corner on the cove (`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, refused `BL9: blend_corner Turn`): `split_end_rail` and `curved_split_end_support` (a bevel end split on a curved support, else `SplitEndSupportNotPlanar`) come with that Turn corner.
+- PF528: #23831's chamfer corner on the cove (`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, with `split_end_rail` and `curved_split_end_support`): built since 12-04 ("PF528 as built").
 
 **Tests.** New `scx-blend/tests/pin_fixes_ng11.rs`: `a_round_a_hair_larger_than_the_chamfer_beside_it_builds` (r 0.7, 0.8, 0.81, 0.9, 1.3, 1.8 to the closed form at rel 1e-9; the pin's hair radii built to it or refused), `rounds_either_side_of_a_notch_in_one_chamfered_edge_build` and `rounds_on_the_upright_edges_of_a_sealed_cavity_fill_its_corners` (WR-24294, the pin's own test: volume and counts, one round and four). The pin's #23831 tests are case files, replayed by the fillets difftest group.
 
@@ -12796,7 +12796,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
 | 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | built since 12-04 ("PF901 group 11 as built"). It was `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | `trace/centre.rs` | M | PF901 |
 | 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `fillet_corner/topology/end_corners.rs:430 make_degenerate_corner_topology`, from `fillet_executive/session.rs:10244` (traced; `tangent_end_rib` is not reached) | trace.rs `march`, `closing` | M | |
-| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 851: built, "PF901 group 13, 851 as built"; 23831: PF528 |
+| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | built, "PF901 group 13, 851 as built" and "PF528 as built" |
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs`, `blend_setback.rs` (run) | planar_fill.rs, corner.rs | built | PF901 group 16 as built |
@@ -13857,7 +13857,7 @@ Sampled: none added. Solidcore bugs: `bug:capsule-shell-bridges-split-dome`, alr
 
 ## PF901 group 13, 851 as built (12-04)
 
-`851-chamfer-arc-and-top-front-2#3` was refused `BL9: blend_corner Turn`. Its arc's chamfer is a cone and its front's a plane, and `turn::closes` took two nets only. The mitre is a parabola. 23831's chamfer #9, the group's other case, is PF528's and has its own branch.
+`851-chamfer-arc-and-top-front-2#3` was refused `BL9: blend_corner Turn`. Its arc's chamfer is a cone and its front's a plane, and `turn::closes` took two nets only. The mitre is a parabola. 23831's chamfer #9, the group's other case, is in "PF528 as built".
 
 **What changed (`turn.rs`, `corner.rs`).**
 - `chord_turn` also routes two analytic chamfers, one of them a cone or a plane, whose side rails leave at one point. A net with an analytic face, and side rails that end apart, are refused as before.
@@ -13887,9 +13887,66 @@ The body is 4.2e-7 over the integral because the arc's top rail has radius 22.99
 
 A march of a net with an analytic face was tried for 1080 and taken out. The case does not reach it, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3`, exact on its flattened body, came out sampled, because a corner that routes is not flattened.
 
-**Cost.** Instructions on one machine, main against the branch: all fillets cases 2,618G and 2,616G; the case 0.56G (refused) and 0.79G (built, checked and measured); 1080 1.448G both; the 5835 chamfers 3.980G and 3.981G. The case was not measured against solidcore.
+**Cost.** Instructions on one machine, main against the branch: all fillets cases 2,618G and 2,616G; the case 0.56G (refused) and 0.79G (built, checked and measured); 1080 1.448G both; the 5835 chamfers 3.980G and 3.981G. Against solidcore, on one machine and for the operation alone: solidcore 9.863G, scx 0.526G (0.05 times).
 
 **Sampled.** No new site and no new tag. Two cones not as steep as each other reach the march's `Owed::RibTrace`; no corpus row does. Solidcore bugs: none.
+
+## PF528 as built (12-04)
+
+`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9` was refused `BL9: blend_corner Turn`. It chamfers the side edge of the step and the chain that runs over the step, the cove and the wall. At the corner where the two meet, the step's side ends on the cove. The two chamfers share no support there. It is built now. Two refusals stood in the way, one behind the other.
+
+**The turn (`turn.rs`).** The side edge's chamfer (edge 2) is analytic and lies between the side face and the cylinder under the step. The chain's (edge 22) is a net between the slope and the cove. The cove and that cylinder are one surface in two records, 9.3e-13 apart.
+- `stepped` takes a corner of one analytic chamfer and one net, whose supports beside one of the two other edges are one surface and beside the other are the net's plane. "One surface" is proved: one record, or two cylinders no further apart over both faces than the approximation tolerance. The unit test is just inside and just outside, in the axes and in the radii.
+- `stepped_mitre` ends each chamfer on two ribs, as solidcore's `calc_rail_limited_fillet_pair` (`fillet_geom/p5.rs:945`) does. On the one surface, the net's rail runs on to the analytic chamfer, and the piece run on cuts that chamfer's support (`split_end_rail`). On the plane, the analytic chamfer runs on and the plane cuts it (`curved_split_end_support`). Between the two cuts is the seam of the two chamfers, marched by `march_rounds`, as solidcore takes it from `srf_srf_intersection`.
+- A chamfer cut by the other's support ends on `FaceEnd::SideCut`, which now also carries how far at most the cut stands from its two pcurves. The net's is 5e-6, and each use records it.
+- `insert::refuse_ends` refuses a run that leaves its faces unsettled. It lets a run pass at a corner that `stepped` takes, and at no other. `a_turn_on_a_shared_face_with_unsettled_runs_is_refused` is a turn with unsettled runs of another kind, and it stays refused.
+
+**The join (`plan.rs` `onto_links`).** At the join of edges 22 and 31, edge 31's rail crosses the smooth edge between the wall and the cove at (11.6229, -4.9, 29.9629), before the two links meet. It rolls on to the next link's face there. The plain plan doesn't read crossings onto analytic faces, so the run was unsettled. An unsettled run is now read once more with those crossings, and is settled only where each of them leads to a face that the chain's next link borders. Where the chain ends at the open end there is no next link, and nothing is read again. Otherwise the refusal stands as before.
+
+**Setbacks on a roll-on piece (`trace/roll_on.rs`), a fix found on the way.** Where the chain holds equal setbacks at every station, its planar runs keep them by their offsets. The piece that rolls on to the next link's round was traced at those offsets, and they aren't its own. The piece now holds the next link's setbacks. `a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join` leans a block's wall by ±4, ±0.1, ±0.01 and ±0.001 and not at all. The removed volume lies on one curve through all nine. Before, leans one way were a `Loop` defect.
+
+Twelve calls of the fillets cases that main builds have a roll-on piece from row BL47b. None of their chains holds setbacks, so the fix doesn't reach them, and their volumes are the same to the six decimals the run prints:
+
+| Call | Before and after | Solidcore |
+|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | 49780.532201 | 49780.532201 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 49712.428155 | 49712.428155 |
+| `22151-fillet-wing-cusps-tangent-chain-r2#5` | 121980.822988 | 121980.822773 |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` | 7931.916689 | 7931.916688 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 13992.239485 | 13992.239485 |
+| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` | 9584.053995 | 9584.053910 |
+| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5` | 9484.870775 | 9484.870282 |
+| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5` | 9368.953581 | 9368.952303 |
+| `report-peg-front-and-concave-rounds-together-r2#5` | 9399.383266 | 9399.383181 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 9305.429629 | 9305.429136 |
+| `report-peg-step-front-and-concave-rounds-together-r2#5` | 9399.383266 | 9399.383181 |
+| `report-round-branch-tube-under-flange-ledge#20` | 264541.685039 | 264541.685039 |
+
+**The volume.** 33218.773339597. Solidcore's is 33218.773339597 too, and the independent integral ("The 23831 chamfer over the cove") is 33218.7733397. The body passes the full check and the contract.
+
+**Faces.** scx has 19 faces, 46 edges and 29 vertices, and solidcore 18, 43 and 27. The boundary is the same. Solidcore has one chamfer face from the seam to the section where the rail crosses the smooth edge, from (11.6229, -4.9, 29.9629) to (12.33, -3.9, 30.67). scx has two there, edge 22's chamfer and edge 31's roll-on piece, with a section between them at the join. Both have the same two supports, the cove and the slope, so they lie on one surface, held as two nets. They aren't merged because scx makes one face of each run, each net with its own certificate, and a roll-on piece is a run. That is one more face, three more edges and two more vertices.
+
+**Edges 22 and 31 alone** are refused, `EndFaces` at the step, on this part as rebuilt in the test. Solidcore builds them at 33229.355110949524, with 16 faces, 38 edges and 24 vertices. The chamfer ends there on the cylinder it already lies on, so the end face meets it along its rail. Row PF937. `a_chamfer_that_ends_where_its_own_cylinder_carries_on_is_refused` asserts the refusal.
+
+**Also seen, not followed up.** On the same part with the cove merged into one cylinder face, the four-edge chamfer is still refused `Turn` at vertex 1. On the part as scx's own union leaves it, the step's 4 mm chamfer is refused `Unrolled Partway`. Solidcore hasn't been run on either body.
+
+**Count rows.** One moves for this branch: #9, to built, sampled.
+
+**Cost** (`instructions:u`, release, one core). The operation alone is 0.509G and solidcore's 0.481G on the same machine, 1.06 times. Both calls of the case, checked and measured, went from 0.371G (#9 refused) to 0.884G.
+
+The second read of an unsettled run, over all the cases of a family, main 145098129 against the branch on it. The first version read every unsettled run again, and the two chamfers that run into a post's foot cost 14% more. They end there with no next link, and since the check for one they cost the same as main.
+
+| Cases | Main | Branch | Change |
+|---|---|---|---|
+| `24060`, `24691` (no next link) | 0.515G | 0.515G | 0.0% |
+| `851` | 6.235G | 6.235G | 0.0% |
+| `1207` | 32.118G | 32.121G | +0.01% |
+| `18823` | 273.069G | 273.097G | +0.01% |
+| `report-peg` | 65.683G | 65.670G | -0.02% |
+| `report-fillet-concave` | 49.152G | 45.949G | -6.5% |
+| `1080`, `5835` | 10.261G | 10.261G | 0.0% |
+
+**Sampled.** One new way to a site that was there: the seam is `march_rounds`' curve under `Owed::RibTrace`, whose doc now names it. Solidcore bugs: none.
 
 ## PF892 as built (12-04), with PF766 and PF891
 

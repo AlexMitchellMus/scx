@@ -81,6 +81,7 @@ mod side_edge_turn;
 mod size;
 mod slant_rim;
 mod spindle_round;
+mod stepped_chamfers;
 mod sub_reach;
 mod swept_turn;
 mod tangent_rollover;

@@ -346,3 +346,17 @@ fn a_smooth_crossing_onto_a_face_of_no_next_link_stays_unsettled() {
         }
     }
 }
+
+/// Only a turn proved to step past its cut ([`scx_blend`]'s row `PF528`) takes a run that did
+/// not settle. At a lean of 1e-5 the top's edge and the round's are two chains, which turn at
+/// the join with both runs unsettled: that turn shares the front face, and is refused.
+#[test]
+fn a_turn_on_a_shared_face_with_unsettled_runs_is_refused() {
+    for lean in [1e-5, -1e-5] {
+        let body = leaning(lean);
+        let ask = front(&body, &[0, 1, 2]);
+        assert_eq!(unsettled(&planned(&body, &ask)), [0, 0], "{lean}");
+        let refused = inserted(&body, &ask).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
+    }
+}
