@@ -28,8 +28,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve_ranged,
-    read_as,
+    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, curve_on_surface,
+    intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -850,15 +850,15 @@ pub(crate) fn own_edge(
             return None;
         }
         let t = interval.intersect(*oi)?;
-        let ends = (interval.max() - interval.min()) * OWN_ENDS;
-        let whole = t.min() - interval.min() <= ends && interval.max() - t.max() <= ends;
+        // Each end may fall short of the interval's by the rounding of a parameter there: the
+        // knot rounding, KNOT_RANGE_SLACK (64 ulps) times max(|end|, 1). Two cuts' parameters
+        // for one point differ by no more.
+        let ends = |x: f64| KNOT_RANGE_SLACK * x.abs().max(1.0);
+        let whole = t.min() - interval.min() <= ends(interval.min())
+            && interval.max() - t.max() <= ends(interval.max());
         (whole && distance_within(k, m, [t.min(), t.max()]).is_ok_and(|d| d <= reach)).then_some(t)
     })
 }
-
-/// How much of its interval an edge may run past a boundary edge of the same curve at either
-/// end: the rounding of two cuts' parameters ([`own_edge`]), far under any coincidence.
-const OWN_ENDS: f64 = 1e-12;
 
 /// What of a face's boundary lies within coincidence of a point.
 enum Near {
