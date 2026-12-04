@@ -101,6 +101,7 @@ use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, corner_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
+use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
 use crate::trace::Kept;
 use crate::{
@@ -279,6 +280,9 @@ pub enum InsertError {
         vertex: VertexId,
         /// The two blended edges.
         edges: [EdgeId; 2],
+        /// Why the corner Roll-over tried first (row `PF22`) built neither round; `None`
+        /// where none was tried.
+        rolled: Option<Box<Self>>,
     },
     /// The blends of two edges overlap on a face they share: their rails cross there, so each
     /// takes a part of the face the other keeps (row `PF711`, the pin's
@@ -302,6 +306,9 @@ pub enum InsertError {
         vertex: VertexId,
         /// The two blended edges.
         edges: [EdgeId; 2],
+        /// Why the corner Roll-over tried first (row `PF22`) built neither round; `None`
+        /// where none was tried.
+        rolled: Option<Box<Self>>,
     },
     /// A swept turn was asked ([`TurnChoice::Swept`](crate::TurnChoice::Swept)) at the turn
     /// at `vertex`, where it is not built: row `PT8b`, or refused where the side edge leaves
@@ -599,6 +606,14 @@ impl InsertError {
         }
     }
 
+    /// This refusal, of a corner whose Roll-over was refused before it for `why`.
+    fn after_rolling(mut self, why: Option<Box<Self>>) -> Self {
+        if let Self::RailsCross { rolled, .. } | Self::MixedRounds { rolled, .. } = &mut self {
+            *rolled = why;
+        }
+        self
+    }
+
     /// The plan row that builds what was refused, where it is one (research 80's task
     /// table).
     #[must_use]
@@ -631,6 +646,17 @@ impl InsertError {
     }
 }
 
+/// The end of a Mixed corner's message: what stopped its Roll-over, where one was tried.
+fn after_roll(f: &mut fmt::Formatter<'_>, why: Option<&InsertError>) -> fmt::Result {
+    match why {
+        Some(why) => write!(
+            f,
+            "; rolling one round over the other was tried first: {why}"
+        ),
+        None => Ok(()),
+    }
+}
+
 impl fmt::Display for InsertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -653,24 +679,30 @@ impl fmt::Display for InsertError {
                 f,
                 "four or more equal rounds meet at the vertex, where no one ball touches every face: the corner splits (row BL29c)"
             ),
-            Self::RailsCross { .. } => write!(
-                f,
-                "the blends of two edges leave the vertex along one tangent, one convex \
-                 and one concave: their rails cross before the corner, which is not built \
-                 (research 80, BL35j)"
-            ),
+            Self::RailsCross { rolled, .. } => {
+                write!(
+                    f,
+                    "the blends of two edges leave the vertex along one tangent, one convex \
+                     and one concave: their rails cross before the corner, which is not built \
+                     (research 80, BL35j)"
+                )?;
+                after_roll(f, rolled.as_deref())
+            }
             Self::BandsCross { at, .. } => write!(
                 f,
                 "the blends of two edges overlap on the face they share: their rails cross at \
                  ({}, {}, {}) mm",
                 at.x, at.y, at.z
             ),
-            Self::MixedRounds { .. } => write!(
-                f,
-                "the convex and concave rounds of two edges run into each other at \
-                 the vertex, where their common face narrows to zero width: the corner they \
-                 need there is not built, so neither round is made (row PT15f)"
-            ),
+            Self::MixedRounds { rolled, .. } => {
+                write!(
+                    f,
+                    "the convex and concave rounds of two edges run into each other at \
+                     the vertex, where their common face narrows to zero width: the corner they \
+                     need there is not built, so neither round is made (row PT15f)"
+                )?;
+                after_roll(f, rolled.as_deref())
+            }
             Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
             Self::Crowded { .. } => write!(
                 f,
@@ -1968,27 +2000,46 @@ fn blend_once(
         &mut budget,
         cx.stop,
     )?;
-    if !cusps.is_empty()
-        && let Some(rolled) =
-            crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)?
-    {
-        return Ok(rolled);
+    let mut refused = None;
+    if !cusps.is_empty() {
+        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)? {
+            Rolled::Built(made) => return Ok(*made),
+            Rolled::Refused(why) => refused = why,
+        }
     }
+    passes(body, &plan, &routes, asks, opts, cx, choice, &mut budget)
+        .map_err(|e| e.after_rolling(refused))
+}
+
+/// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
+/// rounds' and then the convex ones'.
+#[allow(clippy::too_many_arguments)]
+fn passes(
+    body: &Brep,
+    plan: &Plan,
+    routes: &[(VertexId, CornerRoute)],
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    choice: &mut Choice,
+    budget: &mut Budget,
+) -> Result<Blended, InsertError> {
+    let tolerance = cx.doc.resolution().approx();
     if !routes
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
-        let tried = match once(body, &plan, asks, &routes, opts, &mut budget, cx) {
+        let tried = match once(body, plan, asks, routes, opts, budget, cx) {
             // row BL23: a rail leaving past its planar end face whose roll or crease is
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
-            Err(e) if past_end_face(&plan, &e) => {
+            Err(e) if past_end_face(plan, &e) => {
                 let plan = crate::plan::plan_run_out(
                     body,
                     asks,
                     tolerance,
                     choice.kept(),
-                    &mut budget,
+                    budget,
                     cx.stop,
                 )
                 .map_err(InsertError::Plan)?;
@@ -2001,7 +2052,7 @@ fn blend_once(
                 {
                     Err(e)
                 } else {
-                    once(body, &plan, asks, &routes, opts, &mut budget, cx)
+                    once(body, &plan, asks, &routes, opts, budget, cx)
                 }
             }
             made => made,
@@ -2010,8 +2061,8 @@ fn blend_once(
             // row BL63c: a round off its face from the start whose links are not lines
             // between planes is traced past its face and cut at the creases on sampled
             // sections; a plan the trim does not take keeps the refusal
-            Err(e) if off_not_line(body, &plan, &e) => {
-                match trimmed(body, asks, tolerance, &mut budget, cx)? {
+            Err(e) if off_not_line(body, plan, &e) => {
+                match trimmed(body, asks, tolerance, budget, cx)? {
                     Some(made) => made,
                     None => return Err(e),
                 }
@@ -2019,19 +2070,10 @@ fn blend_once(
             // row BL63d: the same round with other chains apart from it: they are blended
             // first, then the round is trimmed on that body
             Err(e) => {
-                let Some(off) = off_among(body, &plan, &e) else {
+                let Some(off) = off_among(body, plan, &e) else {
                     return Err(e);
                 };
-                return match others_then_trimmed(
-                    body,
-                    &plan,
-                    asks,
-                    off,
-                    opts,
-                    cx,
-                    choice,
-                    &mut budget,
-                )? {
+                return match others_then_trimmed(body, plan, asks, off, opts, cx, choice, budget)? {
                     Some(b) => Ok(b),
                     None => Err(e),
                 };
@@ -2054,22 +2096,19 @@ fn blend_once(
         if routes
             .iter()
             .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
-            && let Some(edges) = corner::mixed_rounds(
-                body,
-                &plan,
-                asks,
-                corner,
-                tolerance.mm(),
-                &mut budget,
-                cx.stop,
-            )?
+            && let Some(edges) =
+                corner::mixed_rounds(body, plan, asks, corner, tolerance.mm(), budget, cx.stop)?
         {
-            return Err(InsertError::MixedRounds { vertex: at, edges });
+            return Err(InsertError::MixedRounds {
+                vertex: at,
+                edges,
+                rolled: None,
+            });
         }
     }
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
     // body, so each pass's corners are of one convexity; the edges kept their ids
-    let (concave, convex) = split_by_bend(&plan, asks);
+    let (concave, convex) = split_by_bend(plan, asks);
     let mut passes = Vec::with_capacity(2);
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     let mut at = body.clone();
@@ -2078,9 +2117,8 @@ fn blend_once(
             continue;
         }
         let mut part = part;
-        let mut p =
-            crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), &mut budget, cx.stop)
-                .map_err(InsertError::Plan)?;
+        let mut p = crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), budget, cx.stop)
+            .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -2089,9 +2127,9 @@ fn blend_once(
                 // the pin blends every round in one pass, each such corner its concave
                 // N x N corner (row PT67g'a); a Mixed corner of another kind stays refused
                 let routes =
-                    one_pass(&plan, asks, &routes).ok_or(InsertError::WrapSeam { vertex })?;
+                    one_pass(plan, asks, routes).ok_or(InsertError::WrapSeam { vertex })?;
                 let (out, changes, made, fills) =
-                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+                    once(body, plan, asks, &routes, opts, budget, cx)?;
                 return Ok(Blended {
                     done: {
                         let report = reported(&out, budget.used());
@@ -2107,7 +2145,7 @@ fn blend_once(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), &mut budget, cx.stop)
+            p = crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), budget, cx.stop)
                 .map_err(InsertError::Plan)?;
         }
         choice.note(&p);
@@ -2123,7 +2161,7 @@ fn blend_once(
                 why: SetbackWhy::MixedConvexity,
             });
         }
-        let (out, changes, made, fills) = once(&at, &p, &part, &r, opts, &mut budget, cx)?;
+        let (out, changes, made, fills) = once(&at, &p, &part, &r, opts, budget, cx)?;
         at = out;
         passes.push((changes, made, fills));
     }
@@ -2440,9 +2478,11 @@ fn once_mixed(
         _ => None,
     });
     once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match crossed {
-        Some((vertex, edges)) if e.kind() == ErrorKind::Unsupported => {
-            InsertError::RailsCross { vertex, edges }
-        }
+        Some((vertex, edges)) if e.kind() == ErrorKind::Unsupported => InsertError::RailsCross {
+            vertex,
+            edges,
+            rolled: None,
+        },
         _ => e,
     })
 }
@@ -2825,6 +2865,7 @@ fn refuse_corners(
                     return Err(InsertError::RailsCross {
                         vertex: *vertex,
                         edges: *edges,
+                        rolled: None,
                     });
                 }
             }

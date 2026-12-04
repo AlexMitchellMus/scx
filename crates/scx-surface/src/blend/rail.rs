@@ -21,6 +21,18 @@
 //! 5. The partials enclosed over `X` widened by that distance turn it into a distance in
 //!    space: the stored rail's point is within [`RailSpan::bound`] of the exact foot.
 //!
+//! The remainder is of one smooth function, so a span ends where the functions read change
+//! ([`super::breaks`], row `PF791`):
+//!
+//! - **At an interior knot of the spine** the feet have one polynomial piece's derivatives
+//!   below and another's above, so a knot there is of one [`Approach`], and a span whose
+//!   ends have such a knot between them, or read its far side, is
+//!   [`RailError::SpineKnot`].
+//! - **Past a quarter turn's line of an analytic support** the feet's parameters are only
+//!   `C1` and their points are smooth. The span's series, and the end's Hermite data, are
+//!   read in the arc the span has most of ([`HomeArc`]), and the bound adds how far that
+//!   arc's parameter is from the surface's own over the part past the line.
+//!
 //! Nothing here retries. A span whose certificate is not reached is a typed
 //! [`RailError`]; a span whose bound is over a caller's tolerance is still a certified span,
 //! and the caller decides what to do with the bound (R16).
@@ -32,6 +44,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
+use scx_curve::arcs::HomeArc;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -41,6 +54,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
+use super::breaks;
 use super::net::{FOURTH, feet_coefficients};
 use super::station::{self, Over};
 use super::{Blend, FeetNear, Station, StationError, Support, TangentClose};
@@ -82,6 +96,7 @@ fn sweep(reach: f64, m: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailKnot {
     station: Station,
+    side: Approach,
     dx: [f64; 4],
     xe: [Ivl; 4],
     dxe: [Ivl; 4],
@@ -102,6 +117,13 @@ impl RailKnot {
     #[must_use]
     pub const fn t(&self) -> f64 {
         self.station.t()
+    }
+
+    /// The side the spine is read from: it matters at an interior knot of a NURBS spine,
+    /// where the feet's derivatives have two values.
+    #[must_use]
+    pub const fn side(&self) -> Approach {
+        self.side
     }
 
     /// The feet's parameters as stored: `u1, v1, u2, v2`.
@@ -260,6 +282,21 @@ pub enum RailError {
         /// The span's parameters.
         t: [f64; 2],
     },
+    /// An interior knot of the spine lies inside the span, or an end at one was read from its
+    /// other side ([`Blend::spine_knot_between`]): the rails are not smooth over the span.
+    SpineKnot {
+        /// The span's parameters.
+        t: [f64; 2],
+    },
+    /// The spine's tangent turns at one of its knots, and the section plane with it: the feet
+    /// on the knot's two sides stand further apart than the rails' tolerance
+    /// ([`Blend::rail_jump`]), so no span joins them, however short.
+    SpineKink {
+        /// The knot.
+        t: f64,
+        /// The feet's distance across it, the larger of the two rails'.
+        jump: f64,
+    },
     /// The station's series is not enclosed (its Jacobian not invertible over the box).
     NoSeries {
         /// The span's parameters.
@@ -300,6 +337,8 @@ impl RailError {
             Self::Order { .. } => "rail_order",
             Self::NoBox { .. } => "rail_no_box",
             Self::KnotLine { .. } => "rail_knot_line",
+            Self::SpineKnot { .. } => "rail_spine_knot",
+            Self::SpineKink { .. } => "rail_spine_kink",
             Self::NoSeries { .. } => "rail_no_series",
             Self::Branch { .. } => "rail_branch",
             Self::Open { .. } => "rail_tangent_open",
@@ -317,6 +356,11 @@ impl fmt::Display for RailError {
             Self::Order { t } => span(f, t, "the ends are not increasing and finite"),
             Self::NoBox { t } => span(f, t, "Krawczyk's test proves no box"),
             Self::KnotLine { t } => span(f, t, "a NURBS support's knot line is crossed"),
+            Self::SpineKnot { t } => span(f, t, "a knot of the spine lies inside"),
+            Self::SpineKink { t, jump } => write!(
+                f,
+                "the spine turns at its knot t = {t}: the rails jump by {jump} there"
+            ),
             Self::NoSeries { t } => span(f, t, "the station's series is not enclosed"),
             Self::Branch { t } => span(f, t, "an end's root is not the span's"),
             Self::Open { t, gap } => span(
@@ -550,7 +594,7 @@ impl Blend {
         // each piece's rates over P
         let rates = |b: &Self| -> Option<([Ivl; 4], [Ivl; 4])> {
             let ov = station::over_box(b, p_box.t, mid, radius)?;
-            let c = feet_coefficients(b, p_box.t, mid, &ov, 2)?;
+            let c = feet_coefficients(b, p_box.t, mid, &ov, Approach::Above, 2)?;
             let r: [Ivl; 4] = core::array::from_fn(|i| {
                 c.get(i)
                     .and_then(|r| r.get(1))
@@ -575,10 +619,19 @@ impl Blend {
         } else {
             return Err(refuse(pt));
         };
+        // the joint's parameter may be any of `P.t`; at the spine's knot where it holds one,
+        // so neither span has it inside
+        let mut held =
+            breaks::spine_knots(self.spine(), p_box.t.lo.next_down(), p_box.t.hi.next_up());
+        let tj = match (held.next(), held.next()) {
+            (None, _) => p_box.t.mid(),
+            (Some(k), None) => k,
+            _ => return Err(refuse(pt)),
+        };
         // every station across the line, on either piece, has its feet in the hull of the
         // pieces' proved boxes over P.t
         let net = NetJoint {
-            t: p_box.t.mid(),
+            t: tj,
             line,
             low_below: sign > 0.0,
             ts: p_box.t,
@@ -590,16 +643,20 @@ impl Blend {
         } else {
             (above, below)
         };
-        let tj = p_box.t.mid();
         let at = [
             Point2::new(at4(mid, 0), at4(mid, 1)),
             Point2::new(at4(mid, 2), at4(mid, 3)),
         ];
-        let knot = |b: &Self| -> Result<RailKnot, RailError> {
+        let knot = |b: &Self, side| -> Result<RailKnot, RailError> {
             let st = b.station_from(tj, at).map_err(|_| refuse(pt))?;
-            b.rail_knot(&st)
+            b.rail_knot(&st, side)
         };
-        let (near_knot, far_knot) = (knot(&near)?, knot(&far)?);
+        let sides = if dir > 0.0 {
+            [Approach::Below, Approach::Above]
+        } else {
+            [Approach::Above, Approach::Below]
+        };
+        let (near_knot, far_knot) = (knot(&near, sides[0])?, knot(&far, sides[1])?);
         let w = Ivl::from(p_box.t.hi) - Ivl::from(p_box.t.lo);
         let owed: [Ivl; 4] = core::array::from_fn(|i| {
             let x = at4i(p_box.x, i);
@@ -654,14 +711,6 @@ fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
     })
 }
 
-/// Whether `inner` lies in `outer`, every component.
-fn within(inner: [Ivl; 4], outer: [Ivl; 4]) -> bool {
-    inner
-        .iter()
-        .zip(&outer)
-        .all(|(i, o)| o.lo <= i.lo && i.hi <= o.hi)
-}
-
 impl Blend {
     /// The station at `t` with Newton started at `seed` (each support's uv) in place of the
     /// rails' points (the trace seeds from the rail it is building).
@@ -687,22 +736,24 @@ impl Blend {
     }
 
     /// The rail's end at the station `s`: the feet's parameters and their derivative along
-    /// `t`, enclosed from the station's series at the point (module docs, step 1).
+    /// `t`, enclosed from the station's series at the point (module docs, step 1), the spine
+    /// read from `side`: from below for the end of a span, from above for the start of one
+    /// (they differ at a spine's interior knot only).
     ///
     /// # Errors
     ///
     /// [`RailError::NoBox`] or [`RailError::NoSeries`] where the series at the point is not
     /// reached; [`RailError::KnotLine`] where the proof's box met a NURBS support's interior
     /// knot line.
-    pub fn rail_knot(&self, s: &Station) -> Result<RailKnot, RailError> {
+    pub fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
-        let ov = station::over_met(self, ts, Approach::Above, x).map_err(|miss| match miss {
+        let ov = station::over_met(self, ts, side, x).map_err(|miss| match miss {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;
-        let c = feet_coefficients(self, ts, x, &ov, FOURTH + 1)
+        let c = feet_coefficients(self, ts, x, &ov, side, FOURTH + 1)
             .ok_or(RailError::NoSeries { t: [t, t] })?;
         let coef = |i: usize, k: usize| -> Ivl {
             c.get(i)
@@ -726,6 +777,7 @@ impl Blend {
         let [rate, row_rate] = contraction.map_or([f64::INFINITY; 2], |q| q.map(|q| q / PROBE));
         Ok(RailKnot {
             station: *s,
+            side,
             dx,
             rate,
             row_rate,
@@ -734,6 +786,48 @@ impl Blend {
             dxe,
             fourth,
         })
+    }
+
+    /// How far apart the feet of the rails' end `k` stand from where the spine, read from the
+    /// end's side, puts them: at a knot of the spine where its tangent turns, the station is
+    /// one side's and the other's feet are elsewhere. The larger distance of the two rails, at
+    /// the stored points (no proof reads it: a span's bound holds the jump at its ends); zero
+    /// at a parameter that is no knot of the spine.
+    #[must_use]
+    pub fn rail_jump(&self, k: &RailKnot) -> f64 {
+        if !self.at_spine_knot(k.t()) {
+            return 0.0;
+        }
+        let (x, e) = (k.x(), k.xe.map(Ivl::mid));
+        let mut jump = 0.0_f64;
+        for (j, s) in self.supports().iter().enumerate() {
+            let at = |v: [f64; 4]| {
+                let uv = Point2::new(at4(v, 2 * j), at4(v, 2 * j + 1));
+                s.surface().point(uv)
+            };
+            jump = jump.max((at(x) - at(e)).length());
+        }
+        jump
+    }
+
+    /// The rail's end `k`, at a knot of the spine, for the span on its other side. Where the
+    /// feet's derivative is one value there (a simple knot of a cubic), what `k` encloses is
+    /// that side's too, and its fourth coefficient, which only sizes a step, is kept; else
+    /// [`Blend::rail_knot`] from that side.
+    ///
+    /// # Errors
+    ///
+    /// As [`Blend::rail_knot`].
+    pub fn rail_knot_across(&self, k: &RailKnot) -> Result<RailKnot, RailError> {
+        let side = match k.side {
+            Approach::Below => Approach::Above,
+            Approach::Above => Approach::Below,
+        };
+        if self.feet_turn_smoothly(k.t()) {
+            Ok(RailKnot { side, ..*k })
+        } else {
+            self.rail_knot(&k.station, side)
+        }
     }
 
     /// The rail's end at the station `s` as the pin's sampled trace stores it
@@ -762,6 +856,7 @@ impl Blend {
         }
         Ok(RailKnot {
             station: *s,
+            side: Approach::Above,
             dx,
             rate: 0.0,
             row_rate: 0.0,
@@ -892,8 +987,32 @@ impl Blend {
         if !(a.t() < b.t() && b.t().is_finite() && a.t().is_finite()) {
             return Err(RailError::Order { t });
         }
+        // one polynomial piece of the spine, each end's series that piece's
+        let ends_at = [a.t(), b.t()].map(|t| breaks::at_spine_knot(self.spine(), t));
+        if (ends_at[0] && a.side == Approach::Below)
+            || (ends_at[1] && b.side == Approach::Above)
+            || breaks::spine_knots(self.spine(), a.t(), b.t())
+                .next()
+                .is_some()
+        {
+            return Err(RailError::SpineKnot { t });
+        }
         let h = b.t() - a.t();
         let (xa, xb) = (a.x(), b.x());
+        let mid = hermite(a, b, 0.5 * (a.t() + b.t()));
+        // the span's box is read with the formulas of the arcs that hold its middle; an end
+        // on another arc is carried to them
+        let homes = breaks::homes(self, mid);
+        let carried = |k: &RailKnot, x: [f64; 4]| -> Option<[[Ivl; 4]; 3]> {
+            let from = breaks::homes(self, x);
+            let (xe, dxe) = breaks::carried(homes, from, k.xe, k.dxe)?;
+            let one = [Ivl::from(1.0); 4];
+            let (proved, _) = breaks::carried(homes, from, k.station.proved(), one)?;
+            Some([xe, dxe, proved])
+        };
+        let ([axe, adxe, aproved], [bxe, bdxe, bproved]) = carried(a, xa)
+            .zip(carried(b, xb))
+            .ok_or(RailError::NoSeries { t })?;
         // the stored Bézier coefficients and the exact Hermite data's, enclosed
         let stored: [[f64; 4]; 4] = [
             xa,
@@ -904,10 +1023,10 @@ impl Blend {
         let hi = Ivl::from(b.t()) - Ivl::from(a.t());
         let h3 = hi / Ivl::from(3.0);
         let exact: [[Ivl; 4]; 4] = [
-            a.xe,
-            core::array::from_fn(|i| at4i(a.xe, i) + h3 * at4i(a.dxe, i)),
-            core::array::from_fn(|i| at4i(b.xe, i) - h3 * at4i(b.dxe, i)),
-            b.xe,
+            axe,
+            core::array::from_fn(|i| at4i(axe, i) + h3 * at4i(adxe, i)),
+            core::array::from_fn(|i| at4i(bxe, i) - h3 * at4i(bdxe, i)),
+            bxe,
         ];
         let mut gap = [0.0_f64; 4];
         for (s, e) in stored.iter().zip(&exact) {
@@ -917,10 +1036,12 @@ impl Blend {
         }
 
         // the span's box, its series, and the branch
-        let mid = hermite(a, b, 0.5 * (a.t() + b.t()));
-        let ts = Ivl::new(a.t() - h * MARGIN, b.t() + h * MARGIN);
+        // the margin stops at a knot of the spine: past it the box would hold another piece's
+        // derivatives
+        let margin = |at: bool| if at { 0.0 } else { h * MARGIN };
+        let ts = Ivl::new(a.t() - margin(ends_at[0]), b.t() + margin(ends_at[1]));
         let radius: [f64; 4] = core::array::from_fn(|i| {
-            let (p, q) = (at4i(a.station.proved(), i), at4i(b.station.proved(), i));
+            let (p, q) = (at4i(aproved, i), at4i(bproved, i));
             let m = at4(mid, i);
             sweep(
                 (p.lo.min(q.lo) - m).abs().max((p.hi.max(q.hi) - m).abs()),
@@ -942,11 +1063,11 @@ impl Blend {
         // the ends' stations on the run's branch: each proved inside the box the run's
         // test ran on, where the run's system has one root (its tight enclosure `root` can
         // be narrower than a station's own in a component that does not move)
-        if !(within(a.station.proved(), ov.region) && within(b.station.proved(), ov.region)) {
+        if !(breaks::within(aproved, ov.region) && breaks::within(bproved, ov.region)) {
             return Err(RailError::Branch { t });
         }
-        let c =
-            feet_coefficients(self, ts, mid, &ov, FOURTH + 1).ok_or(RailError::NoSeries { t })?;
+        let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1)
+            .ok_or(RailError::NoSeries { t })?;
         if let Some(j) = joint {
             let rate = c
                 .get(j.index)
@@ -964,14 +1085,30 @@ impl Blend {
                 .and_then(|r| r.get(FOURTH))
                 .map_or(f64::INFINITY, |v| v.mag());
             let own = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
-            // a joint's debt only where one is owed: adding a zero still rounds up
+            // where the foot's parameter on the home arc runs past the arc's end, how far its
+            // own parameter is from it
+            let moved = homes.get(i).copied().flatten().map_or(0.0, |h| {
+                let reach = stored.iter().map(|c| at4(*c, i));
+                let x = Ivl::new(
+                    (Ivl::from(reach.clone().fold(f64::INFINITY, f64::min)) - own).lo,
+                    (Ivl::from(reach.fold(f64::NEG_INFINITY, f64::max)) + own).hi,
+                );
+                let r = at4i(ov.root, i);
+                h.moved(Ivl::new(x.lo.max(r.lo), x.hi.min(r.hi)))
+            });
+            // a debt only where one is owed: adding a zero still rounds up
+            let own = if moved > 0.0 {
+                own + Ivl::from(moved)
+            } else {
+                own
+            };
             joint.map_or(own, |j| own + Ivl::from(at4(j.by, i))).hi
         });
         if !deviation.iter().all(|d| d.is_finite()) {
             return Err(RailError::NoSeries { t });
         }
 
-        let (cells, bound) = self.cells_and_bound(&ov, mid, deviation, t)?;
+        let (cells, bound) = self.cells_and_bound(&ov, mid, homes, deviation, t)?;
         let ctrl = |j: usize| -> [Point2; 4] {
             stored.map(|s| Point2::new(at4(s, 2 * j), at4(s, 2 * j + 1)))
         };
@@ -1000,7 +1137,13 @@ impl Blend {
             sweep((at4(xl, i) - m).abs().max((at4(xh, i) - m).abs()), m)
         });
         let ov = station::over_box(self, Ivl::new(lo, hi), mid, radius)?;
-        let [u1, v1, u2, v2] = ov.root;
+        let mut root = ov.root;
+        for (x, h) in root.iter_mut().zip(breaks::homes(self, mid)) {
+            if let Some(h) = h {
+                *x = h.own(*x)?.0;
+            }
+        }
+        let [u1, v1, u2, v2] = root;
         Some([
             Extent2d::from_bounds(u1.lo, v1.lo, u1.hi, v1.hi)?,
             Extent2d::from_bounds(u2.lo, v2.lo, u2.hi, v2.hi)?,
@@ -1025,7 +1168,7 @@ impl Blend {
         });
         let ts = Ivl::new(lo, hi);
         let ov = station::over_box(self, ts, mid, radius)?;
-        let c = feet_coefficients(self, ts, mid, &ov, 2)?;
+        let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, 2)?;
         let part = |i: usize, k: usize| {
             c.get(i)
                 .and_then(|r| r.get(k))
@@ -1043,7 +1186,16 @@ impl Blend {
                 slope: [part(iu, 1), part(iv, 1)],
             }
         };
-        let out = [one(0), one(1)];
+        let mut out = [one(0), one(1)];
+        let [r1, r2] = &mut out;
+        let unknowns = r1.uv.iter_mut().zip(&mut r1.slope);
+        let unknowns = unknowns.chain(r2.uv.iter_mut().zip(&mut r2.slope));
+        for ((x, dx), h) in unknowns.zip(breaks::homes(self, mid)) {
+            if let Some(h) = h {
+                let (own, rate) = h.own(*x)?;
+                (*x, *dx) = (own, *dx * rate);
+            }
+        }
         out.iter()
             .all(|r| {
                 r.uv.iter()
@@ -1072,6 +1224,7 @@ impl Blend {
         &self,
         ov: &Over,
         mid: [f64; 4],
+        homes: [Option<HomeArc>; 4],
         deviation: [f64; 4],
         t: [f64; 2],
     ) -> Result<([Extent2d; 2], [f64; 2]), RailError> {
@@ -1098,12 +1251,26 @@ impl Blend {
             if !station::in_piece(s, home, u, v) {
                 return Err(RailError::KnotLine { t });
             }
+            // the partials by the surface's own parameters, from the home arcs' formulas
+            let read = |i: usize, x: Ivl| {
+                homes
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map_or(Some((x, 1.0)), |h| h.read(x))
+            };
+            let ((hu, ru), (hv, rv)) = read(iu, u)
+                .zip(read(iv, v))
+                .ok_or(RailError::NoSeries { t })?;
             let jet = Patch::at(s, home)
-                .and_then(|p| p.jet(u, v))
+                .and_then(|p| p.jet(hu, hv))
                 .ok_or(RailError::NoSeries { t })?;
             let norm = |w: Vec3<Ivl>| (w.x.sqr() + w.y.sqr() + w.z.sqr()).sqrt();
-            let d = norm(jet.su) * Ivl::from(at4(deviation, iu))
-                + norm(jet.sv) * Ivl::from(at4(deviation, iv));
+            let by = |w: Vec3<Ivl>, r: f64, i: usize| {
+                let d = norm(w) * Ivl::from(at4(deviation, i));
+                if r == 1.0 { d } else { d * Ivl::from(r) }
+            };
+            let d = by(jet.su, ru, iu) + by(jet.sv, rv, iv);
             if !d.is_finite() {
                 return Err(RailError::NoSeries { t });
             }
@@ -1182,3 +1349,6 @@ pub fn rail_curve_closed(
     let curve = NurbsCurve::new(kv, points, None).ok()?;
     Some(Curve2::Nurbs(Arc::new(curve)))
 }
+
+#[cfg(test)]
+mod tests;
