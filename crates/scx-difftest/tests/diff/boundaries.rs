@@ -34,16 +34,6 @@ const EXPECTED: &[(&str, &str, &str)] = &[
         "overlaps",
         "PF833",
     ),
-    (
-        "fillets:1080-fillet-notched-block-top-outline-r7#3",
-        "overlaps",
-        "PF832",
-    ),
-    (
-        "fillets:report-chamfer-slanted-side-into-upright-corner#17",
-        "crosses",
-        "PF820",
-    ),
 ];
 
 /// The suite and the case each thread runs.

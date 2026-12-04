@@ -1067,7 +1067,7 @@ fn meeting_turns_end_near_a_whole_turn_off_the_axis() {
         }
         let turns = 3.0 + side * past(1.02 * zone, 1.0);
         let want = TAU * (15.0 + (turns - 1.0) * 45.0 / 4.0);
-        // PF918, open: the corner moves 1.02 resolutions along its path but rises 0.992 of
+        // PF932, open: the corner moves 1.02 resolutions along its path but rises 0.992 of
         // one, so the radial edges of the turn's end lie within a resolution of the whole
         // turn's, unsplit. Its fix takes this back to `assert_near_whole`.
         near_whole_finds(&rectangle, turns, want, |list, what| {

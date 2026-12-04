@@ -13671,11 +13671,11 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 2. Where both end at both ends and the two lie whole periods apart in uv, in one loop, the face goes round its surface between them: a wall that touches itself, no entry. 307's bores are this: edge 39 at u 12.5997 and edge 45 at -18.8162, the period 31.4159; 41 and 43 against 47 and 49 the same way.
 3. Otherwise they coincide in uv too, where a contact and a lens of no width have the same records: undecided, `Contact`.
 
-**What the corpora hold.** Four rows, three of them named in the helper; every other body is clean.
+**What the corpora hold.** Four rows as first measured. PF819 and PF820 are fixed since (PF819c), and PF832 (PF835), and the suites say nothing on them now; the helper names PF833's two; every other body is clean.
 
 | Body | Says | Row |
 |---|---|---|
-| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 2 crossings, 0.71 deep, on main before PF677; refused since, so not in the helper | PF819 |
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 2 crossings, 0.71 deep, on main before PF677 | PF819 |
 | `report-chamfer-slanted-side-into-upright-corner#17` | 1 crossing, 0.67 deep | PF820 |
 | `1080-fillet-notched-block-top-outline-r7#3` | 2 overlaps of 5 mm | PF832 |
 | `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0, p1_rev1 at r 0.5 | 1 overlap of 50 mm each | PF833 |
@@ -13689,7 +13689,7 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 
 **Why an overlap is within one allowance and not their sum.** A coil whose last turn stands 1.02 resolutions past its first (`scx-make/tests/screw.rs`, `meeting_turns_end_near_a_whole_turn_*`) has edges 1.02e-5 apart at allowances of 1e-5 each. They are two edges, as vertices that far apart are two. Asked within the sum, four right bodies had the finding. The pin's Face 34 also compares two edges within the larger of their tolerances.
 
-**PF918, open.** One of those coils still has it: the rectangle from r = 1 to 4, off the axis, 3 turns and 1.02 resolutions past or short of them at r = 1. PF706's limit measures the corner's path, 1.02e-5; the turn rises 9.92e-6 of that, so the radial edges of its end lie within a resolution of the whole turn's, over the profile's width, unsplit. The volume is the closed form's. The pin refuses this input. `meeting_turns_end_near_a_whole_turn_off_the_axis` now expects the overlaps there, each 0.992 to 0.993 of a resolution apart.
+**PF932, open.** One of those coils still has it: the rectangle from r = 1 to 4, off the axis, 3 turns and 1.02 resolutions past or short of them at r = 1. PF706's limit measures the corner's path, 1.02e-5; the turn rises 9.92e-6 of that, so the radial edges of its end lie within a resolution of the whole turn's, over the profile's width, unsplit. The volume is the closed form's. The pin refuses this input. `meeting_turns_end_near_a_whole_turn_off_the_axis` now expects the overlaps there, each 0.992 to 0.993 of a resolution apart.
 
 **PF906.** `1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim` #3, as the branch `pf835` first built it, has a strip of no width: this check says one `EdgesOverlap` on it (face 0, (20, 0, 30) to (80, 0, 30), 60 mm, gap at most 6e-14), and not `LoopsCross`. Run with the overlap still asked within the sum; the gap is far inside either.
 
