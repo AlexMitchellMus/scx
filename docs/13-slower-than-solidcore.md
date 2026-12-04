@@ -273,7 +273,7 @@ the derivatives and 28% in the samples' own sums. In the `18823` chamfer about a
 knot span and one parameter's basis. Stop the blades' nets being cut at every knot line where they are smooth enough for a longer span.
 
 **Follow-up:** PF795, which is the enclosure's cells on blend nets whose `u` range passes a break line by a few
-ulps. It covers part of the fillets here. No row covers the integral on threads, coils and lofts yet. The
+ulps. It covers part of the fillets here. PF930 covers the integral on threads, coils and lofts. The
 measurements are in research 88, "PF765 as built".
 
 ### A chamfer round an arc hardly wider than its ball (PF901 group 11, 2026-12-04)
@@ -332,6 +332,22 @@ halved these.
 **Ideas left.** None has been tried: they start from a new profile.
 
 **Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
+
+### A round on a tube joint with its cylinders' own splits (PF898, 2026-12-04)
+
+User instructions of one blend, one thread, release, as the difference of 21 blends and 1 in one process.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20` | 0.64G | 1.43G, refused | 12.40G, built | 19.3 |
+
+**Where the time goes.** A profile of the whole call, with its checks and volume, is mostly interval arithmetic and the
+series of the round's net (`scx_surface::blend::net`): the net's interval proof is the cause.
+Taking the splits out is not seen in the profile. It has not been split by stage.
+
+**Ideas left:** none tried.
+
+**Follow-up:** no row yet. The measurements are in research 88, "PF898 step 1 as built".
 
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 

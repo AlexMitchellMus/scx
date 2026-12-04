@@ -31,7 +31,7 @@ use scx_surface::blend::{
 
 use crate::TraceError;
 use crate::angle;
-use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
+use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
@@ -74,6 +74,13 @@ const CLOSE_DEPTH: u32 = 24;
 /// for one shorter than the resolution ([`Tracer::close_from_back`]): deeper than
 /// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest.
 const BACK_DEPTH: u32 = 10;
+
+/// How many stations, and steps that fail, [`Tracer::approach`] tries.
+const APPROACH: u32 = 8;
+
+/// The share of what is left to a vanishing end that one of [`Tracer::approach`]'s steps
+/// takes at most.
+const APPROACH_SHARE: f64 = 0.25;
 
 /// How far below zero `1 - r k` may read before a face is taken as curving tighter than the
 /// offset `r` ([`TraceError::TooTight`]): the pin's focal margin, so a face exactly as wide as
@@ -954,6 +961,53 @@ struct Tracer<'a> {
     /// Whether an earlier attempt traced this run by the pin's sampled trace ([`Kept`]);
     /// `None` chooses at the first knot.
     kept: Option<bool>,
+}
+
+/// The run's own edge, for a rail toward a vanishing end ([`Tracer::approach`]): there the
+/// rails close in on the edge, and one crosses the edge's curve before the end where that
+/// curve stands off the faces' true meeting. Within the edge's accuracy of the curve the face
+/// is not known to end, so the rail has not left it.
+struct Own<'a> {
+    curve: &'a Curve,
+    over: Extent1d,
+    ends: [Point3; 2],
+    accuracy: f64,
+    stop: &'a Stop,
+}
+
+impl<'a> Own<'a> {
+    fn new(body: &'a Brep, e: EdgeId, stop: &'a Stop) -> Result<Self, TraceError> {
+        let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        let (curve, [a, b]) = curve_of(body, e)?;
+        let over = Extent1d::new(a, b).ok_or(TraceError::NoEdge { edge: e })?;
+        Ok(Self {
+            curve,
+            over,
+            ends: [edge.start().point(), edge.end().point()],
+            accuracy: accuracy(body, edge),
+            stop,
+        })
+    }
+
+    /// Whether every one of `points` lies within the edge's accuracy of it.
+    fn holds(&self, points: &[Point3], budget: &mut Budget) -> Result<bool, TraceError> {
+        for &p in points {
+            budget.charge(1)?;
+            if self.ends.iter().any(|q| q.distance(p) <= self.accuracy) {
+                continue;
+            }
+            match self
+                .curve
+                .invert_within(p, Some(&self.over), budget, self.stop)
+            {
+                Ok(Inversion::Inside(f)) if f.distance <= self.accuracy => {}
+                Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                Ok(_) | Err(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2414,9 +2468,10 @@ impl<'a> Tracer<'a> {
 
     /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
     /// `err`, the leg closed: a straight piece from `cur` to the vertex's feet, certified
-    /// backward ([`Blend::tangent_close`]). `err` where that end does not vanish or the piece
-    /// is not certified. A piece shorter than the resolution is not kept: the leg closes from
-    /// a station further back ([`Tracer::close_from_back`]).
+    /// backward ([`Blend::tangent_close`]). Where that one is not certified, one from
+    /// nearer the end ([`Tracer::approach`]). `err` where that end does not vanish or neither
+    /// piece is certified. A piece shorter than the resolution is not kept: the leg closes
+    /// from a station further back ([`Tracer::close_from_back`]).
     #[allow(clippy::too_many_arguments)]
     fn close(
         &self,
@@ -2437,8 +2492,115 @@ impl<'a> Tracer<'a> {
                 leg.close = Some(c);
                 Ok(leg)
             }
-            Closing::OffFace(..) | Closing::Unproved => Err(err),
+            Closing::OffFace(..) | Closing::Unproved => {
+                // past a joint the next stations are the far piece's tracer's
+                if leg.joints.is_empty() && self.approach(cur, dir, &mut leg, budget, stop)? {
+                    Ok(leg)
+                } else {
+                    Err(err)
+                }
+            }
         }
+    }
+
+    /// Where a step from `cur` toward a vanishing end failed, with both rails open: the leg
+    /// closed from `cur` or, where no piece is certified there, from a station nearer the end.
+    /// The stations are a quarter of what is left apart, or less where the span is not
+    /// certified, so the piece kept is one of the longest there are: the round's net is hard
+    /// to certify where its last station is near the end. A rail that crosses the run's own
+    /// edge and stays within its accuracy has not left its face ([`Own`]). `false`, and the leg
+    /// as it was, where [`APPROACH`] tries find none.
+    fn approach(
+        &self,
+        cur: &RailKnot,
+        dir: f64,
+        leg: &mut Leg,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let Some(t_end) = self.vanishes(dir) else {
+            return Ok(false);
+        };
+        if leg.exits != [None, None] {
+            return Ok(false);
+        }
+        let own = Own::new(self.body, self.edge, stop)?;
+        let open = [true, true];
+        let held = leg.spans.len();
+        let mut cur = *cur;
+        let mut share = APPROACH_SHARE;
+        let mut moved = true;
+        for _ in 0..APPROACH {
+            stop.check()?;
+            if moved {
+                match self.closing(&cur, dir, None, budget, stop)? {
+                    Closing::Closed(_, c) if self.short(c.from(), c.to()) => break,
+                    Closing::Closed(t_end, c)
+                        if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget)? =>
+                    {
+                        leg.reached = t_end;
+                        leg.close = Some(c);
+                        return Ok(true);
+                    }
+                    _ => {}
+                }
+            }
+            let t1 = cur.t() + share * (t_end - cur.t());
+            let next = self
+                .knot_free(&cur, t1)
+                .and_then(|()| self.knot_at_once(&cur, t1, budget));
+            let (knot, span) = match next {
+                Ok((k, s)) if worst(&s) <= self.tol && !self.folds(&k) => (k, s),
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                Ok(_) | Err(_) => {
+                    share *= 0.5;
+                    moved = false;
+                    continue;
+                }
+            };
+            let mut leaves = false;
+            for j in 0..2 {
+                leaves |= self.exits_past(&own, j, &cur, &knot, &span, dir, budget, stop)?;
+            }
+            if leaves {
+                break;
+            }
+            leg.spans.push(span);
+            cur = knot;
+            moved = true;
+        }
+        leg.spans.truncate(held);
+        Ok(false)
+    }
+
+    /// Whether rail `j` leaves its face in the span `cur..knot` (along `dir`,
+    /// [`Tracer::exit`]) other than by crossing the run's own edge and staying within its
+    /// accuracy up to `knot`: read where it crosses, at `knot` and halfway between.
+    #[allow(clippy::too_many_arguments)]
+    fn exits_past(
+        &self,
+        own: &Own<'_>,
+        j: usize,
+        cur: &RailKnot,
+        knot: &RailKnot,
+        span: &RailSpan,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let Some((bracket, out)) = self.exit(j, cur, knot, span, dir, budget, stop)? else {
+            return Ok(false);
+        };
+        let (a, b) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
+        let mid = self.station_at(a, b, 0.5 * (bracket[1] + knot.t()), budget)?;
+        let feet: Option<Vec<Point3>> = [&out, &mid, knot.station()]
+            .iter()
+            .map(|s| s.feet().get(j).copied())
+            .collect();
+        Ok(match feet {
+            Some(feet) => !own.holds(&feet, budget)?,
+            None => true,
+        })
     }
 
     /// Whether either rail of a closing piece from the feet `from` to the end's `to` is
@@ -2477,7 +2639,7 @@ impl<'a> Tracer<'a> {
             Some(b)
                 if b.exits == leg.exits
                     && !self.short(b.close.from(), to)
-                    && self.closing_on_faces(&b.close, open, BACK_DEPTH, budget)? =>
+                    && self.closing_on_faces(&b.close, open, BACK_DEPTH, None, budget)? =>
             {
                 Some((b.t_end, b.close, b.spans, b.joints))
             }
@@ -2538,7 +2700,7 @@ impl<'a> Tracer<'a> {
             };
             return Ok(match self.closing(&knot, dir, None, budget, stop)? {
                 Closing::Closed(t_end, c)
-                    if self.closing_on_faces(&c, open, BACK_DEPTH, budget)? =>
+                    if self.closing_on_faces(&c, open, BACK_DEPTH, None, budget)? =>
                 {
                     Some((t_end, c, n, leg.joints.len()))
                 }
@@ -2591,7 +2753,7 @@ impl<'a> Tracer<'a> {
             return Ok(Closing::Unproved);
         };
         if let Some(open) = on_faces
-            && !self.closing_on_faces(&c, open, CELL_DEPTH, budget)?
+            && !self.closing_on_faces(&c, open, CELL_DEPTH, None, budget)?
         {
             return Ok(Closing::OffFace(t_end, c));
         }
@@ -2602,13 +2764,15 @@ impl<'a> Tracer<'a> {
     /// stays on its face up to the end's tolerance ball (row PF22-e): its straight run in
     /// the face's parameters is cut in halves while a piece reads near the boundary, each
     /// piece proved inside, but for the last, at the end, once within the tolerance of the
-    /// end's foot. A piece outside, or one still near after its cuts ([`CLOSE_DEPTH`] at the
+    /// end's foot. With `own`, a piece whose ends and middle lie within that edge's accuracy of
+    /// it is on the face too ([`Own`]). A piece outside, or one still near after its cuts ([`CLOSE_DEPTH`] at the
     /// end, `off` off it), is not proved: the march goes on and its exit tests decide.
     fn closing_on_faces(
         &self,
         c: &TangentClose,
         open: [bool; 2],
         off: u32,
+        own: Option<&Own<'_>>,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
         let (from, to) = (c.from(), c.to());
@@ -2630,7 +2794,17 @@ impl<'a> Tracer<'a> {
                 else {
                     return Ok(false);
                 };
-                match self.cell_side(j, cell)? {
+                let side = self.cell_side(j, cell)?;
+                if side != UvSide::Inside
+                    && let Some(own) = own
+                    && own.holds(
+                        &[s0, 0.5 * (s0 + s1), s1].map(|u| s.surface().point(lerp(u))),
+                        budget,
+                    )?
+                {
+                    continue;
+                }
+                match side {
                     UvSide::Inside => {}
                     UvSide::Outside => return Ok(false),
                     UvSide::Near if s1 == 1.0 && s.surface().point(p).distance(end) <= self.tol => {
@@ -2797,7 +2971,7 @@ impl<'a> Tracer<'a> {
                 Err(err) if !here.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     let _ = err;
-                    leg.out = true;
+                    leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
                     break;
                 }
                 Err(err) => {
@@ -3892,6 +4066,48 @@ mod tests {
                 assert!(budget.used() <= 65);
             }
         }
+    }
+
+    /// Toward a vanishing end a rail that crosses the run's own edge has not left its face
+    /// while it stays within the edge's accuracy: here the zone, as the edge records none. One
+    /// further out has, and so has one that crosses the edge at a slope, or another edge.
+    #[test]
+    fn a_rail_within_its_own_edges_accuracy_has_not_left_its_face() {
+        let (blend, seed) = cornered(false);
+        let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+        let stop = Stop::default();
+        // the face's side falls from 3e-5 past the rail at x = 1 to `past` short of it at 5
+        let leaves = |past: f64, other: bool| {
+            let side = |x: f64| 0.9 + 3e-5 - (3e-5 + past) * (x - 1.0) / 4.0;
+            let (body, face) = floor(&[[0.0, 0.0], [6.0, 0.0], [6.0, side(6.0)], [0.0, side(0.0)]]);
+            let zone = body.resolution().zone().mm();
+            // the edge of the prism's end at z = 0, where the floor's rail runs
+            let along = |y: [f64; 2]| {
+                let on = |p: Point3| p.z == 0.0 && y[0] < p.y && p.y < y[1];
+                let mut edges = body.edges();
+                let e = edges.find(|e| on(e.start().point()) && on(e.end().point()));
+                e.unwrap().id()
+            };
+            let mut t = bare(&body, face, blend.clone());
+            t.edge = along(if other { [-0.5, 0.5] } else { [0.5, 1.5] });
+            let own = Own::new(&body, t.edge, &stop).unwrap();
+            assert_eq!(own.accuracy, zone);
+            let [a, b] = [(1.0, Approach::Above), (5.0, Approach::Below)]
+                .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+            let span = t.span(&a, &b).unwrap();
+            let mut budget = Budget::unlimited();
+            let exit = t.exit(0, &a, &b, &span, 1.0, &mut budget, &stop).unwrap();
+            assert!(exit.is_some(), "crosses at {past}");
+            t.exits_past(&own, 0, &a, &b, &span, 1.0, &mut budget, &stop)
+                .unwrap()
+        };
+        let zone = scx_brep::Document::default().resolution().zone().mm();
+        assert!(!leaves(0.86 * zone, false));
+        assert!(!leaves(0.99 * zone, false));
+        assert!(leaves(1.01 * zone, false));
+        assert!(leaves(0.1, false));
+        // the same crossing of an edge that is not the run's own
+        assert!(leaves(1.01 * zone, true));
     }
 
     /// A ball of 0.1 rolling on a plane about a round wall. Inside a cylinder of 1 the rail
