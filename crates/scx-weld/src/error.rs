@@ -522,9 +522,9 @@ impl fmt::Display for BeadError {
                     f,
                     "an arc crown on the face is not proved clear of its surface"
                 ),
-                BeadUnsupported::FaceBeyondToe { face, at } => write!(
+                BeadUnsupported::FaceBeyondToe { at, .. } => write!(
                     f,
-                    "face {face:?} stands over the convex bead beyond a toe at ({}, {}, {})",
+                    "another face of the part stands over the convex bead beyond a toe at ({}, {}, {})",
                     at.x, at.y, at.z
                 ),
                 BeadUnsupported::FaceBeyondToeUnread { cause } => write!(
