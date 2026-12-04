@@ -65,14 +65,14 @@ impl Chain {
         Self::rolled(body, edges, None)
     }
 
-    /// [`Chain::new`] for a blend of size `size`: a joint may also turn by what its edges'
-    /// recorded accuracy leaves open ([`Turns`]).
+    /// [`Chain::new`] for a blend of size `size`: a joint may also turn by less than the
+    /// pin's tangency tolerance ([`Turns`]).
     pub(crate) fn rolled(
         body: &Brep,
         edges: &[EdgeId],
         size: Option<Length>,
     ) -> Result<Self, TraceError> {
-        let turns = Turns::of(body, size);
+        let turns = Turns::of(size);
         let Some(&first) = edges.first() else {
             return Err(TraceError::EmptyChain);
         };
@@ -171,49 +171,41 @@ pub(crate) fn accuracy(body: &Brep, edge: scx_brep::Edge<'_>) -> f64 {
 struct Tangent {
     unit: Vec3,
     rounding: f64,
-    /// How far (a sine) the direction may stand from the true edge's by `recorded` in each
-    /// stored point; 0 for an analytic curve.
-    loose: f64,
-    /// The accuracy the edge records, or the zone where it records none ([`accuracy`]); 0
-    /// where it is no edge.
-    recorded: f64,
 }
 
+/// The angle (radians) under which two blended edges' end tangents continue each other: the
+/// pin's tangency tolerance, the fillet solvers' `tan_tol_deg`, 10 degrees where the caller
+/// gives none (solidcore `fillet_executive/p2.rs`, the `SmFilletExecutive` parameters'
+/// default), which its corner classification passes to `sm_TestG1Continuity`
+/// (`fillet_corner/p3.rs` `create`, `blend_corner::classify`). scx's blend options carry none
+/// of the pin's tolerances, so this is the pin's default, fixed.
+const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
+
 /// How much two blended edges' tangents may turn at their joint and the edges still run on into
-/// each other.
+/// each other: the pin's `sm_TestG1Continuity` (solidcore `fillet_corner/g1.rs`
+/// `test_g1_continuity`), the angle between the end tangents under [`TANGENCY_TOL`], whatever
+/// the blend's size or the edges' records. Without a blend only a joint parallel to rounding
+/// runs on.
 ///
-/// An imported or fitted edge is the true one only within its recorded accuracy, and so is its
-/// end tangent: 23831's cove edge, good to 2e-5 mm, meets the line it is tangent to at 6e-8 rad.
-/// The pin takes a joint of up to 10 degrees (`sm_TestG1Continuity`). Here it runs on where the
-/// turn is within what the two records leave open, and the blend's sections on either side of
-/// the joint, `size` times the turn apart at most, are one within the two edges' recorded
-/// accuracies (no nearer than the approximation tolerance), which is as well as the edges place
-/// them anyway.
+/// Unlike the pin's test, which folds the angle into `[0, pi / 2]`, a joint where the next edge
+/// turns back does not run on: a chain runs one way.
 #[derive(Debug, Clone, Copy)]
 struct Turns {
-    /// The blend's size; 0 where none is given, and then no turn runs on.
-    size: f64,
-    /// The approximation tolerance.
-    approx: f64,
+    /// Whether a blend is asked: only then does a turn within [`TANGENCY_TOL`] run on.
+    blended: bool,
 }
 
 impl Turns {
-    fn of(body: &Brep, size: Option<Length>) -> Self {
+    const fn of(size: Option<Length>) -> Self {
         Self {
-            size: size.map_or(0.0, Length::mm),
-            approx: body.resolution().approx().mm(),
+            blended: size.is_some(),
         }
     }
 
     /// Whether `a` and `b`, along the chain, run on into each other.
     fn run_on(self, a: Tangent, b: Tangent) -> bool {
-        let turn = a.unit.cross(b.unit).length();
-        let apart = self.size * turn;
-        a.unit.dot(b.unit) > 0.0
-            && (a.parallel(b)
-                || (self.size > 0.0
-                    && turn <= a.loose + b.loose
-                    && apart <= self.approx.max(a.recorded + b.recorded)))
+        let (sin, cos) = (a.unit.cross(b.unit).length(), a.unit.dot(b.unit));
+        cos > 0.0 && (a.parallel(b) || (self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL))
     }
 }
 
@@ -228,7 +220,6 @@ impl Tangent {
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, TraceError> {
     let (curve, [a, b]) = curve_of(body, link.edge)?;
-    let recorded = body.edge(link.edge).map_or(0.0, |e| accuracy(body, e));
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -236,28 +227,20 @@ fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, Trac
     } else {
         (a, Approach::Above)
     };
-    Ok(tangent_at(curve, t, side, link.forward, recorded))
+    Ok(tangent_at(curve, t, side, link.forward))
 }
 
-/// The unit tangent of `curve`, good to `recorded`, at `t` from `side`, reversed unless
-/// `forward`.
-fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool, recorded: f64) -> Tangent {
+/// The unit tangent of `curve` at `t` from `side`, reversed unless `forward`.
+fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool) -> Tangent {
     let d = curve.jet::<1>(t, side).d[0];
     let speed = d.length();
     let d = if forward { d } else { -d };
     let (size, by) = direction_swing(curve, t, side, speed);
     let or_unread = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
     let rounding = or_unread(gamma(32) * size * by);
-    let loose = if recorded > 0.0 && by.is_finite() {
-        recorded * by
-    } else {
-        0.0
-    };
     Tangent {
         unit: d / speed,
         rounding,
-        loose,
-        recorded,
     }
 }
 
@@ -363,7 +346,7 @@ pub(crate) fn rolls_on(
         edge: b,
         forward: eb.start().id() == v,
     };
-    continues(body, prev, next, Turns::of(body, size))
+    continues(body, prev, next, Turns::of(size))
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
@@ -866,8 +849,8 @@ mod tests {
     /// The loop's closing tangents: the end's and the start's, along the loop.
     fn closing(curve: &Curve) -> (Tangent, Tangent) {
         (
-            tangent_at(curve, 4.0, Approach::Below, true, 0.0),
-            tangent_at(curve, 0.0, Approach::Above, true, 0.0),
+            tangent_at(curve, 4.0, Approach::Below, true),
+            tangent_at(curve, 0.0, Approach::Above, true),
         )
     }
 
@@ -894,15 +877,48 @@ mod tests {
         }
     }
 
+    /// Two tangents in the xy plane, `deg` degrees apart.
+    fn apart(deg: f64) -> (Tangent, Tangent) {
+        let t = deg.to_radians();
+        let at = |unit| Tangent {
+            unit,
+            rounding: 0.0,
+        };
+        (
+            at(Vec3::new(1.0, 0.0, 0.0)),
+            at(Vec3::new(fmath::cos(t), fmath::sin(t), 0.0)),
+        )
+    }
+
+    /// The pin's `sm_TestG1Continuity` at its default tolerance: a blended joint runs on under
+    /// 10 degrees, whatever the size, and not at or over it, nor where the next edge turns back.
+    /// With no blend only a parallel joint runs on.
+    #[test]
+    fn a_blended_joint_runs_on_under_the_pin_s_ten_degrees() {
+        let blended = Turns::of(Some(Length::from_mm(2.0)));
+        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999] {
+            let (a, b) = apart(deg);
+            assert!(blended.run_on(a, b), "{deg}");
+        }
+        for deg in [10.0001, 10.01, 45.0, 170.0, 180.0] {
+            let (a, b) = apart(deg);
+            assert!(!blended.run_on(a, b), "{deg}");
+        }
+        let bare = Turns::of(None);
+        let (a, b) = apart(0.0);
+        assert!(bare.run_on(a, b));
+        for deg in [1e-6, 4.4e-2, 9.0] {
+            let (a, b) = apart(deg);
+            assert!(!bare.run_on(a, b), "{deg}");
+        }
+    }
+
     #[test]
     fn an_analytic_curves_direction_carries_no_rounding_of_its_place() {
         let c = Curve::Line(
             scx_curve::Line::new(Point3::new(1.0e6, -1.0e6, 1.0e6), Vec3::new(1.0, 2.0, 3.0))
                 .unwrap(),
         );
-        assert_eq!(
-            tangent_at(&c, 0.0, Approach::Above, true, 0.0).rounding,
-            0.0
-        );
+        assert_eq!(tangent_at(&c, 0.0, Approach::Above, true).rounding, 0.0);
     }
 }
