@@ -6,7 +6,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_brep::op::PlainCx;
-use scx_brep::seam::{Region, SeamError, SeamRoom, seam_frame, seam_room, turn_back, turn_seam};
+use scx_brep::seam::{
+    Kept, Region, SeamError, SeamRoom, seam_frame, seam_room, turn_back, turn_seam,
+};
 use scx_brep::{Brep, Document};
 use scx_num::vector3d::Point3;
 use scx_testkit::bodies::{Kind, generate};
@@ -264,7 +266,7 @@ fn a_seam_on_a_notched_rim_slides_clear_of_the_notch_and_back() {
         );
         let mut d = b.edit();
         let t = turn_seam(&mut d, face, &room, &doc()).unwrap();
-        assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap(), vec![face]);
+        assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap().back, vec![face]);
         let (_, changes) = d.finish_checking_all(&doc()).unwrap();
         assert!(changes.is_empty(), "{what}: {changes:?}");
     }
@@ -378,9 +380,21 @@ fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
                 ),
                 "{what}"
             );
+            // An operation that cut a moved edge leaves the turned seam, decided before
+            // anything is written (PF1024).
+            let mut cut = turned.edit();
+            let (id, _, after) = &t.edges()[0];
+            let scx_brep::EdgeShape::Curve { interval, .. } = after else {
+                panic!("{what}: {after:?}");
+            };
+            cut.split_edge(*id, 0.5 * (interval.min() + interval.max()))
+                .unwrap();
+            let kept = turn_back(&mut cut, core::slice::from_ref(&t), &doc()).unwrap();
+            assert!(kept.back.is_empty(), "{what}");
+            assert_eq!(kept.kept, vec![(face, Kept::Moved)], "{what}");
             let mut d = turned.edit();
             assert_eq!(
-                turn_back(&mut d, &[t], &doc()).unwrap(),
+                turn_back(&mut d, &[t], &doc()).unwrap().back,
                 vec![face],
                 "{what}"
             );
