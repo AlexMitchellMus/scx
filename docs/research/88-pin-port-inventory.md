@@ -13506,7 +13506,7 @@ Builder PF820, branch `pf819c` (after PF819), on main c6ce83e51; its figures are
 
 - The corpus body, its counts and the corner the bow-tie lacked.
 - Leans 0.02, 0.25, 0.6 and 1, drops 2, 4 and 7, sizes 0.05, 1 and 2.5, chamfer and round, both ends of the slab, the world's frame and a turned one.
-- The side leaning out and in by 0.25, 0.02 and 1e-3: the body just before the crossing appears and just after it.
+- The side leaning out and in by 0.25, 0.02 and 1e-3: the body just before the crossing appears and just after it. (The truth given for leaning in by 0.25 was the cut by both walls, which was wrong: PF922.)
 - Both ends in one call and in turn; the mould, where the same edge is concave.
 - Each side of `STEEP`: rails flatter and steeper than 1e-3 to the end plane, chamfers and rounds, sides leaning more and less than the rail. Nothing built has a face whose edges cross.
 - A boss at one end and a short rail at the other, with PF819's rule: the right solid, or refused as Crowded.
@@ -14578,7 +14578,7 @@ Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `ro
 | `3369-fillet-edge-ends-on-tangent-seam#3` | 9763.134418 | 9763.665663 | PF923, the pin is right; fixed there, so no longer marked |
 | `every-pocket-rim-edges-r2#3` | 20911.749781 | 20911.091414 | `bug:mitred-round-turn` |
 | `every-pocket-floor-and-rim-edges-r2#3` | 20994.522665 | 20993.864298 | `bug:mitred-round-turn` |
-| `report-chamfer-slanted-side-front-upright-corner#17` | 32608.286364 | 32608.370273 | PF922, the pin is right |
+| `report-chamfer-slanted-side-front-upright-corner#17` | 32608.286364 | 32608.370273 | PF922, the pin is right; fixed there, so no longer marked |
 | `1207-fillet-bar-top-edge-and-boss-arc-together#3` | 49710.847773 | 49710.962890 | PF926 |
 | `15858-chamfer-spline-loft-larger-end-rim#4` | 57865.410067 | 57865.422104 | PF925 |
 
@@ -15189,6 +15189,93 @@ No other case passes 1.2 times, or 2% where it is refused. The two 1140 cases sp
 **Sampled.** `Owed::CoincidentRange`, at `nurbs_hits/stretches.rs`: its doc now names the breaks, what can be missed (a parting between two stations, a meeting with a side that was not found) and the proof owed. Solidcore bugs: none.
 
 **Open.** 13462 still refuses. Left: two patches that share part of a side, two patches that are one surface within the pin's 5e-6, and a vertex on an edge where a NURBS face is involved.
+
+## PF922 as built (2026-12-04)
+
+`report-chamfer-slanted-side-front-upright-corner#17` was 0.084 mm³ short (32608.286364, the pin and the closed form 32608.370273). The chamfer ends at the corner of an upright, where the upright's two walls meet. scx cut its end by both walls (row BL14h). The pin ends it on one, x = 10.
+
+**The pin's rules, measured** (`finish_nx1_end`, where the side edges share no face and more than three edges meet at the vertex; a probe in the pin over every two-face `Cuts` end of the fillets corpus):
+
+1. One side runs on smoothly, or one side edge is at a seam: the cliff's end face, or the other side's (PF923).
+2. Two cliffs: the end face that holds the whole other side edge, the first before the second; else the second where the first side's edge leaves the vertex in its tangent plane (within 10°) and not the reverse; else the first. "First" is the order of the edges round the vertex.
+3. `squarest_end_face` replaces the picked face only where that face is one of the round's supports. It never is: `make_nx1_corner_topology` has already moved both sides to the faces across. It ran at no corpus end.
+4. `rail_ends_on_end_face`: the other rail ends on the picked face's extended surface where its side edge leaves the vertex off that face. Over the corpus this is front-upright #17 only.
+
+**A correction.** The plan for this row said that rule 3 picks x = 10 at front-upright #17. It does not. Rule 2 falls through to "the first", which is x = 10 in that body by the order of its edges. Mirror the body and the pin takes y = -7.9: it refuses the chamfer, and the round takes 0.1 mm³ less (`docs/12`, `blend-end-wall-by-order-round-the-vertex`).
+
+**Built, and where it is not the pin's rule.** `free_cap::end_plane`. It applies to a round or a chamfer along a straight edge (a line, or a NURBS curve that `flat::line_of` proves straight) between two plane faces, convex or concave, that ends at a vertex of exactly four edges where both sides are cliffs, both end faces are planes, and neither side edge leaves the vertex in the other's end face (`corner::PIN_TANGENCY_SIN`). There the blend ends on the plane of the end face nearer square to its edge, and both rails end on that plane. **Choosing the squarer face is scx's rule, not the pin's.** It uses the score of the pin's `squarest_end_face`, which the pin does not ask there. At front-upright #17 it gives the pin's body, and it gives a body and its mirror image the same solid. Every other end keeps the cut it had. Five edges at the vertex stay refused (`setback Crowded`), as before; the pin builds them (below).
+
+**A tie.** Two end faces equally square have no squarer one, and both cut the blend (BL14h's cut), which treats the two alike. Equal means that the scores differ by no more than their rounding: `32 eps (1 + c/l)`, with `c` the largest coordinate of the four edges' ends and `l` the shortest of the edges. Each edge direction is a difference of points, so is off by up to `2 eps c/l`, and by `4 eps` more when scaled to a unit vector; a score is a product of two such. This is a bound on rounding, not a tolerance. **The solid changes at a tie, by design**: with both walls at 45° the cut by both gives 32608.046906891075, and a hair to either side one wall gives 32608.2 (`two_walls_equally_square_both_cut`, at lean 1 and at 1 ± 1e-6).
+
+**How.** `corner::cap_by` takes the plane. A side edge counts as straight there by the same test as the blended edge: in the recorded body of front-upright #17 the top edge along x = 10 is a NURBS line of degree 1, and taking only `Curve::Line` refused the call. Every square caller gives none and builds its cap as before. A cap on an end face is proved clear of the faces around it, as a free cap is; the one face whose plane crosses the cap's triangle, the end face not taken, is proved clear within its edges. The rails run to the plane (`geom::EndAt::OnPlane`).
+
+**Refusals, with the pin's answers.** The shapes are the report's slab with other uprights.
+
+| Shape | Size | scx | Pin |
+|---|---|---|---|
+| upright 0.5 deep, the end line misses the wall | 1 | refused, `Unrolled` | refused (status 1001) |
+| the same | 0.4 | built | built, same volume |
+| a closed hollow across the cut, chamfer | 1.5 | refused, `geom_end_plane` | 32604.825115, wrong: the hollow is left whole, the truth is 32604.829115 (`docs/12`, `blend-end-through-a-hollow-crosses-itself`) |
+| the same, round | 1.5 | refused, `geom_end_plane` | refused, too large |
+| another wall beyond the end | 1, 2.5 | built | built, same volumes |
+| the same | 4, 6 | refused, `Unrolled` (the round at 4 `geom_end_plane`) | refused (status 1001) |
+| five edges at the vertex | 1 | refused, `setback Crowded`, as before | built: 21909.970273 (chamfer), 21911.985778 (round) |
+
+**The corpus's two-face `Cuts` ends.** Four edges meet at the vertex at all of them. "Own edge" means that the other rail ends on its own side edge in the pin. 4141 and 3369 do not reach the pin's code.
+
+| Call | The pin's side | Other rail | scx before | scx after | Pin |
+|---|---|---|---|---|---|
+| 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 | seam side (rule 1) | own edge | 11930.921286 | 11930.921286 | 11930.921286 |
+| 11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 | seam side (rule 1) | own edge | 11930.629054 | 11930.629054 | 11930.629054 |
+| 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 | first | own edge | 4819.076629 | 4819.076629 | 4819.076629 |
+| 15505-chamfer-end-cap-on-one-cylinder-face#3 | first | own edge | 4820.062314 | 4820.062314 | 4820.062314 |
+| 14755-round-between-cone-and-plane-chamfers#0 (sampled) | first | own edge | 53547.850753 | 53547.850753 | 53547.850741 |
+| 4141-fillet-corner-after-wedge-cut-beside-bspline#3 | not reached | not reached | 30163.601230 | 30163.601230 | 30163.601230 |
+| report-drafted-peg-front-round-r2#3 (sampled) | seam side (rule 1) | own edge | 8265.751167 | 8265.751167 | 8265.751167 |
+| 22821-chamfer-concave-edge-ends-on-split-cove#2 | first | own edge | 32647.686710 | 32647.686710 | 32647.686710 |
+| 22821-round-concave-edge-ends-on-split-cove#2 | first | own edge | 32616.195662 | 32616.195662 | 32616.195662 |
+| 23831-chamfer-chain-folds-onto-a-step-over-a-cove#6 | first | own edge | 33231.903547 | 33231.903547 | 33231.903547 |
+| 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 | first | own edge | 33231.903547 | 33231.903547 | 33231.903547 |
+| report-chamfer-inside-corner-ending-on-coves#13 | first | own edge | 20136.900000 | 20136.900000 | 20136.900000 |
+| report-round-inside-corner-ending-on-coves#13 | first | own edge | 20129.536727 | 20129.536727 | 20129.536727 |
+| **report-chamfer-slanted-side-front-upright-corner#17** | first (x = 10) | **on the end face's plane** | **32608.286364** | **32608.370273** | 32608.370273 |
+| report-chamfer-slanted-side-into-upright-corner#17 | one smooth side | own edge | 32608.370273 | 32608.370273 | 32608.370273 |
+
+On the other two-cliff ends both side edges leave in the other's end face (at 14755 only the first), so the rule does not reach them, and rule 2 of the pin gives BL14h's volume.
+
+**Three tests held the old cut, and their expectations changed.** Main's volumes there were wrong for the same reason as front-upright #17's: the end was cut by two walls where the pin cuts it by one. Every new volume is a closed form, checked by a separate integral and not taken from the build.
+
+`short_end::either_side_of_an_upright_side`, the side leaning in by 0.25. This is front-upright #17's corner, mirrored in y. The old truth added the tetrahedron past x = 10.
+
+| Chamfer | Main, and the old truth | New truth, and scx | The pin, mirrored in x or y | The pin, as it is or turned 180° |
+|---|---|---|---|---|
+| 0.5 | 35399.815413 | 35399.825902 | 35399.825902 | 35399.904567, on the other wall |
+| 1 | 35397.619697 | 35397.703607 | 35397.703607 | refused (status 1001) |
+| 2 | 35388.543151 | 35389.214427 | 35389.214427 | refused (status 1001) |
+
+`pf21_e3_overhang::one_concave_edge_under_an_overhanging_tapered_block_rounds` and `the_long_pair_and_the_short_edge_round`. The old truth ended the round on the box's end below the edge and on the block's slanted end above it. The pin never does: it takes the box's end at one end of the edge and the slanted one, extended, at the other. scx takes the box's end, the squarer, at both (`docs/12`, `blend-end-on-squarer-wall`).
+
+| Edge, radius | Main, and the old truth | New truth, and scx | The pin, in four positions |
+|---|---|---|---|
+| long, 2 | 121397.059887 | 121397.037385 | 121397.023878 |
+| long, 1 | 121386.856103 | 121386.853290 | 121386.851602 |
+| short, 2 | 121390.270490 | 121390.247989 | 121390.234482 |
+
+**Still cut by both walls (PF963).** The same `short_end` body leaning in by 0.02 or 1e-3 has a side that runs on to the upright's back within 10° (1.1° and 0.06°), so that side is no cliff and the rule does not reach it. The pin ends it on x = 10 alone, in all four positions.
+
+| Lean, chamfer | scx, before and after | The pin, and one wall's closed form |
+|---|---|---|
+| 0.02, 0.5 | 34116.731747 | 34116.732893 |
+| 0.02, 2 | 34106.052963 | 34106.126291 |
+| 1e-3, 2 | 34000.127859 | 34000.131625 |
+
+**Faces.** The cap stays a face of its own on its wall's plane: front-upright #17 has 14 faces, 31 edges and 19 vertices, the pin's body 13, 30 and 19. The solid is the same. The `short_end` body leaning in by 0.25 has the same counts in both. The overhang has 13, 27 and 16 with one edge and 16, 34 and 20 with the pair (the pin 11, 25, 16 and 12, 30, 20). Row PF934 makes such a cap part of its wall.
+
+**Tests.** `scx-blend` `tests/cap_on_end_face.rs`, volumes at 1e-9 relative with the full `check`: the chamfer at 1 (32608.37027334515) and the round at 1 (`32611.2 - (tan(θ/2) - θ/2) L`, `cos θ = (5/√425)/√2`, `L = 4 √(2 + 1/16)`: 32610.385777676845), as the body is, turned, tilted, and mirrored in x and in y; both corners in either pick order; the tie and either side of it; sizes 3, 5 and 8; three and five edges at the vertex; a side edge that does leave in the other wall; each of the vertex's four edges, and every edge of the body, written as a NURBS line; the two typed refusals. `short_end::either_side_of_an_upright_side` now also takes every body mirrored in x and in y. Changed expectations: the three tests above.
+
+**Cost.** User instructions, main against the branch, every case of the three corpora on one host: 980 cases, 9322.9 and 9323.0 Ginstr, no case over the limit (1.2 times, or 2% on a refusal). front-upright, all its calls: 0.2151 and 0.2154 Ginstr. The pin's two blends of that body take 0.164 (#17 0.088, #5 0.076); scx's two, with the rig's judging, 0.206, so at most 1.26 times.
+
+**Sampled.** None. **Solidcore bugs.** `blend-end-wall-by-order-round-the-vertex`, `blend-end-through-a-hollow-crosses-itself`.
 
 ## PF904 as built (2026-12-04)
 
