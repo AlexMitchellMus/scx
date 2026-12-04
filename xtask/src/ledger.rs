@@ -191,7 +191,8 @@ impl Scan {
             ));
         } else if name.starts_with(char::is_uppercase) {
             let within = self.within.last().map_or("", String::as_str);
-            let site = format!("{at} ({within})");
+            // No line: the block changes only when a site does, not when code above it moves.
+            let site = format!("{} ({within})", self.rel());
             self.sites.entry(name.to_string()).or_default().push(site);
         }
     }
@@ -370,7 +371,8 @@ fn scan(crates: &Path, krate: &str) -> Result<Scan, String> {
     Ok(s)
 }
 
-/// Every site of every library crate, by kind: `crate/src/path.rs:line (function)`.
+/// Every site of every library crate, by kind: `crate/src/path.rs (function)`, one entry
+/// an expression (a function giving a kind twice is listed twice).
 fn sites(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut errors = Vec::new();
@@ -636,11 +638,11 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("A", "x/src/lib.rs:2 (BASIS)"),
-                ("B", "x/src/lib.rs:6 (after)"),
-                ("C", "x/src/lib.rs:7 (after)"),
-                ("D", "x/src/lib.rs:8 (after)"),
-                ("E", "x/src/lib.rs:9 (after)"),
+                ("A", "x/src/lib.rs (BASIS)"),
+                ("B", "x/src/lib.rs (after)"),
+                ("C", "x/src/lib.rs (after)"),
+                ("D", "x/src/lib.rs (after)"),
+                ("E", "x/src/lib.rs (after)"),
             ]
         );
         assert!(s.errors.is_empty());
@@ -670,7 +672,7 @@ mod tests {
         assert_eq!(declared[0].proof, "a bound, as `Owed::B` owes.");
         assert_eq!(declared[1].proof, "a curve.");
         assert_eq!(declared[1].unused, "never given.");
-        let at = |k: &str| (k.to_string(), vec!["x/src/lib.rs:2 (f)".to_string()]);
+        let at = |k: &str| (k.to_string(), vec!["x/src/lib.rs (f)".to_string()]);
         let mut l = Ledger {
             kinds: declared,
             sites: [at("A")].into(),
@@ -685,7 +687,7 @@ mod tests {
         assert!(l.faults().is_empty());
         let b = l.render();
         assert!(b.contains("- Pin method: `k::f` (`k/src/f.rs:9`)"));
-        assert!(b.contains("- Sites: 1: `x/src/lib.rs:2 (f)`"));
+        assert!(b.contains("- Sites: 1: `x/src/lib.rs (f)`"));
         assert!(b.contains("- Unused: never given."));
         let doc = format!("a\n{BEGIN}\nold\n{END}\nb\n");
         assert_eq!(splice(&doc, &b), Some(format!("a\n{b}\nb\n")));
