@@ -8,7 +8,7 @@ use super::StructureCause as C;
 use crate::record::blend::{
     BlendDefinition, BlendDefinitionRecord, ChamferKindRecord, ChamferRecord, ChamferSizeRecord,
     ExactClassRecord, ExactRoundDefinition, NurbsCurveRecord, NurbsSurfaceRecord,
-    ProceduralBlendRecord, RadiusRecord, RevolutionRecord, SupportRecord,
+    OffsetDefinitionRecord, ProceduralBlendRecord, RadiusRecord, RevolutionRecord, SupportRecord,
 };
 
 /// How deep blends nest in blends, the outermost one counted.
@@ -66,6 +66,12 @@ pub enum BlendWhy {
     BallRadius,
     /// A ball's section is order 1 with no chamfer.
     BallOrder,
+    /// An offset's distance is zero: it is its base.
+    OffsetDistance,
+    /// An offset's bound is negative.
+    OffsetBound,
+    /// An offset's map has no scale in a direction.
+    OffsetMap,
 }
 
 impl fmt::Display for BlendWhy {
@@ -99,6 +105,9 @@ impl fmt::Display for BlendWhy {
             Self::ExactSetbacks => "an exact round's chamfer is of offsets",
             Self::BallRadius => "the ball's radius is positive",
             Self::BallOrder => "an exact round's section is the ball's circle",
+            Self::OffsetDistance => "an offset's distance is not zero",
+            Self::OffsetBound => "an offset's bound is not negative",
+            Self::OffsetMap => "an offset's map has a scale each way",
         })
     }
 }
@@ -341,11 +350,31 @@ fn exact(r: &ExactRoundDefinition) -> R {
     Ok(())
 }
 
+fn offset(d: &OffsetDefinitionRecord) -> R {
+    use BlendWhy as W;
+    surface(&d.base, "offset.base")?;
+    let ([a0, a1], [b0, b1]) = (d.map.a, d.map.b);
+    if !finite(&[d.distance, d.bound, a0, a1, b0, b1]) {
+        return Err(refuse("offset", W::DefinitionNumbers));
+    }
+    if d.distance == 0.0 {
+        return Err(refuse("offset.distance", W::OffsetDistance));
+    }
+    if d.bound < 0.0 {
+        return Err(refuse("offset.bound", W::OffsetBound));
+    }
+    if b0 == 0.0 || b1 == 0.0 {
+        return Err(refuse("offset.map", W::OffsetMap));
+    }
+    Ok(())
+}
+
 /// The structure of a blend definition, nested supports included.
 pub(super) fn validate(d: &BlendDefinition) -> R {
     match d {
         BlendDefinition::Procedural(p) => definition(p, 1),
         BlendDefinition::ExactRound(r) => exact(r),
+        BlendDefinition::Offset(o) => offset(o),
     }
 }
 
@@ -396,5 +425,6 @@ pub(super) fn items(d: &BlendDefinition) -> usize {
             .map(support_items)
             .chain([r.leader.as_ref().map_or(0, curve_items)])
             .fold(0usize, usize::saturating_add),
+        BlendDefinition::Offset(o) => surface_items(&o.base),
     }
 }

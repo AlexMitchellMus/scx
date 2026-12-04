@@ -28,6 +28,13 @@
 //! The skin holds them on the rows' weights ([`Edge::Held`]), so a rational row's boundary
 //! derivative is that field exactly.
 //!
+//! **Which way round.** The loft is taken to run from its first section toward the second. Where
+//! that step runs against the rest of it (a dish, its first section at the bottom of the hollow in
+//! its end), the walls and caps come out inside out, which the body's orientation check finds.
+//! [`loft`] then makes it once more the other way round ([`Way::Back`]). The sections and the skin
+//! through them are the same, so only a loft that had no body costs more. The pin turns no loft
+//! round: it returns the ones that are inside out.
+//!
 //! **To a point.** [`loft_to_point`] runs on from the last section to an apex, taken as one
 //! more section collapsed onto it (the pin's `loft_to_point_through`, task `CO32b`): its row
 //! is the last section's curve with every control point on the apex, its weights kept. Each
@@ -36,7 +43,7 @@
 
 use scx_brep::op::Cx;
 use scx_brep::op::Raise;
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, FaceId, FinishCause, OrientationCause};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
@@ -51,9 +58,10 @@ use scx_surface::{Plane, Surface};
 use super::connect::SectionPoint;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cells, Grid, Points};
+use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
-use super::section::{Holds, Matched, Placed, Section, matched};
+use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
@@ -75,6 +83,24 @@ pub enum LoftEnd {
         /// The weight.
         weight: f64,
     },
+    /// The free loft's derivative across the section turned and scaled ([`Leave`]). With
+    /// either end a leave that is not the default, both ends are conditioned (a free end as
+    /// the default leave) and the skin is cubic across the sections; with every leave the
+    /// default the loft is the free one. A plain loft ([`loft`]) takes it; the others refuse
+    /// a leave that is not the default ([`LoftRefusal::LeaveNotPlain`]).
+    Leave(Leave),
+}
+
+impl LoftEnd {
+    /// Whether the end asks nothing of the skin: free, or a default [`Leave`].
+    #[must_use]
+    pub fn is_free(&self) -> bool {
+        match self {
+            Self::Free => true,
+            Self::Leave(l) => l.is_default(),
+            Self::Square { .. } => false,
+        }
+    }
 }
 
 /// How a loft is made.
@@ -176,7 +202,8 @@ pub struct RailSpan {
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for fewer than two sections, a section
 /// open, degenerate or not finite, a square end's weight not finite and above 0, so large
 /// its derivative overflows, or with no side to leave to, or the second section's centre in the first's plane; the pairing's own
-/// refusals (a section that crosses itself); [`LoftError::Exhausted`] or
+/// refusals (a section that crosses itself); a body inside out both ways round
+/// ([`LoftRefusal::InsideOut`]); [`LoftError::Exhausted`] or
 /// [`LoftError::Stopped`] by `budget` or `stop`; and the constructor's defects.
 pub fn loft(
     sections: &[Section],
@@ -199,11 +226,33 @@ fn loft_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    let mut plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    if let Some(leaves) = leave::leaves_of(plan.ends)? {
+        stop.check()?;
+        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves)?;
+    }
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
-    made(&plan, *doc)
+    let inside_out = |e: &MakeError| {
+        matches!(
+            e,
+            MakeError::Loft(LoftError::Refused(LoftRefusal::InsideOut))
+        )
+    };
+    match made(&plan, *doc) {
+        // The first step runs against the rest of the loft (the module's rule).
+        Err(e) if inside_out(&e) => {
+            let to = Holds {
+                connectors: &how.connectors,
+                way: Way::Back,
+                ..Holds::default()
+            };
+            let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
+            made(&plan, *doc)
+        }
+        other => other,
+    }
 }
 
 /// The loft through `sections` and on to the point `apex`, leaving the first section by
@@ -244,6 +293,7 @@ fn loft_to_point_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
+    leave::plain_only([start, LoftEnd::Free])?;
     let plan = Plan::build(
         sections,
         [start, LoftEnd::Free],
@@ -320,6 +370,7 @@ impl Plan {
             apex: None,
             connectors: &how.connectors,
             rails,
+            way: Way::Step,
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
     }
@@ -343,6 +394,7 @@ impl Plan {
                 }));
             }
         }
+        leave::leaves_of(ends)?;
         let res = doc.resolution().zone().mm();
         let apex = to.apex;
         if apex.is_some_and(|a| !a.is_finite()) {
@@ -449,8 +501,14 @@ impl Plan {
             Some(_) => None,
             None => Some(asm.face(cap(last, last.n)?, &[end_loop])?),
         };
+        let body = asm.finish().map_err(|e| match e {
+            MakeError::Defect(Defect::Finish(FinishCause::Orientation(
+                OrientationCause::Inward { .. },
+            ))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
+            e => e,
+        })?;
         Ok((
-            asm.finish()?,
+            body,
             Written {
                 start: Some(start),
                 end,

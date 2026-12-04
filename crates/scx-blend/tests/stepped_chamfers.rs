@@ -114,7 +114,8 @@ fn blocks(low: Point2, front: impl FnOnce(Point2, Point2) -> Segment) -> Brep {
     cut(&low, &high, BooleanOp::Union)
 }
 
-fn part() -> Brep {
+/// The model with the cove one face, as the union leaves it.
+fn merged() -> Brep {
     let low = Point2::new(-5.257_616_545_573_7, 28.105_958_636_065_74);
     let part = blocks(low, |low, mid| {
         Segment::arc(CENTRE, low, mid, Sense::Forward)
@@ -124,7 +125,12 @@ fn part() -> Brep {
         "{}",
         vol(&part)
     );
-    // the union joins the two blocks' coves; the model keeps them apart at the step
+    part
+}
+
+/// The model, which keeps the two blocks' coves apart at the step.
+fn part() -> Brep {
+    let part = merged();
     let cove = part
         .faces()
         .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
@@ -449,6 +455,54 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
     for part in [smooth, crease] {
         for size in [chamfer(0.5), round(0.5)] {
             refused_at_the_step(&part, size);
+        }
+    }
+}
+
+/// Row `PF962`: the model with the cove one face, as the union leaves it, the stand-in for
+/// the pin's body of the same volume cut from one extrusion (88, "PF962 as built"). The four
+/// edges up the front, chamfered: at the step the cove's chamfer, a cone, and the slope's, a
+/// net, share the cove, and their side rails reach the sharp edge apart. The two rails cross
+/// on the cove once; both end there, the net on the seam alone, and the cone runs on, cut by
+/// the slope. Volumes: the pin's, and an integral of the removed sections computed apart from
+/// both. Faces, edges and vertices: the pin's 17, 41 and 26, and the roll-on piece at the
+/// other join (88, "PF528 as built").
+#[test]
+fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cut() {
+    // the size, the pin's volume and the integral
+    let rows = [
+        (0.5, [33_228.574_677_112, 33_228.574_677_136]),
+        (1.0, [33_218.773_339_597, 33_218.773_339_674]),
+    ];
+    let part = merged();
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let body = moved(&part, &map).unwrap();
+        for (d, truths) in rows {
+            let asks = [BlendAsk {
+                edges: [DOWN, COVE, SLOPE, UP]
+                    .iter()
+                    .map(|p| edge_at(&part, *p))
+                    .collect(),
+                size: chamfer(d),
+                section: Section::Chord,
+            }];
+            let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
+            sound(&out);
+            let shown = format!("{} {d}", map.name);
+            let counts = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            assert_eq!(counts, [17 + 1, 41 + 3, 26 + 2], "{shown}");
+            let v = vol(&out);
+            for truth in truths {
+                assert!((v - truth).abs() <= 1e-7, "{shown}: {v} against {truth}");
+            }
+            let seam = out
+                .edges()
+                .any(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::RibTrace));
+            assert!(seam, "{shown}");
         }
     }
 }

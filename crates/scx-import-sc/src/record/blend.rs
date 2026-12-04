@@ -21,6 +21,8 @@ pub enum BlendDefinition {
     Procedural(Box<BlendDefinitionRecord>),
     /// A round of an exact class: its net is S.
     ExactRound(Box<ExactRoundDefinition>),
+    /// An offset of a surface: its net within the definition's bound of `S + d n` (schema 5).
+    Offset(Box<OffsetDefinitionRecord>),
 }
 
 /// A NURBS curve of a definition, as stored.
@@ -174,6 +176,20 @@ pub struct ParameterMapRecord {
     pub b: [f64; 2],
     /// Whether (p, q) is (v, u).
     pub swapped: bool,
+}
+
+/// The definition of a certified offset sheet: `S + d n`, `n` the base's normal
+/// `S_u x S_v / |S_u x S_v|`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffsetDefinitionRecord {
+    /// The base S.
+    pub base: NurbsSurfaceRecord,
+    /// The signed distance d along the base's normal.
+    pub distance: f64,
+    /// The certified bound of the net from the definition at the same parameters.
+    pub bound: f64,
+    /// The map from the net's parameters to the base's.
+    pub map: ParameterMapRecord,
 }
 
 /// The definition S of a rolling-ball blend.
@@ -331,8 +347,11 @@ impl BlendDefinition {
                 Step::Field("exact_round"),
                 ExactRoundDefinition::read(x, depth + 1).map(|d| Self::ExactRound(Box::new(d))),
             ),
-            // Schema 5's offset definitions: valid, not built here.
-            External::Entry("offset", _) => unread("offset"),
+            External::Entry("offset", x) => super::read::at(
+                Step::Field("offset"),
+                OffsetDefinitionRecord::read(x).map(|d| Self::Offset(Box::new(d))),
+            ),
+            // Schema 5's offset of a blend: valid, not built here.
             External::Entry("blend_offset", _) => unread("blend_offset"),
             External::Entry(other, _) | External::Unit(other) => unknown_variant(other),
         }
@@ -543,6 +562,18 @@ impl BlendDefinitionRecord {
             bound: f.req("bound", float)?,
             map: f.req("map", ParameterMapRecord::read)?,
             chamfer: f.opt("chamfer", ChamferRecord::read)?,
+        })
+    }
+}
+
+impl OffsetDefinitionRecord {
+    fn read(v: &Value) -> R<Self> {
+        let f = Fields::new(v, &["base", "bound", "distance", "map"])?;
+        Ok(Self {
+            base: f.req("base", NurbsSurfaceRecord::read)?,
+            distance: f.req("distance", float)?,
+            bound: f.req("bound", float)?,
+            map: f.req("map", ParameterMapRecord::read)?,
         })
     }
 }

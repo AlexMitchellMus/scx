@@ -509,3 +509,29 @@ fn a_side_edge_along_the_other_wall_keeps_the_cut() {
     let want = vol(&body) - 0.5 * (10.0 + back / 3.0);
     built(&body, &[ask(&body, q, Kind::Chamfer(1.0))], want, "chamfer");
 }
+
+/// Both sides running on smoothly into their end faces (5 degrees out), so that there is no
+/// cliff: the end is cut by both end faces, as it was before row PF963. Their planes run on
+/// under the chamfer, so `x` from the vertex it takes the triangle of legs 1 less the one of
+/// legs `1 - 2 x tan 5°`: `1 / (12 tan 5°)` less than its prism.
+#[test]
+fn both_sides_smooth_keep_the_cut_by_both() {
+    let slope = fmath::tan(5f64.to_radians());
+    let flare = 20.0 * slope;
+    let ring = |x: f64, top: f64| {
+        [[-20.0, -20.0], [top, -20.0], [top, top], [-20.0, top]].map(|[y, z]| Point3::new(x, y, z))
+    };
+    let points = [ring(20.0, 0.0), ring(0.0, 0.0), ring(-20.0, flare)].concat();
+    let mut rings = vec![vec![0, 1, 2, 3], vec![11, 10, 9, 8]];
+    for k in [0, 4] {
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            rings.push(vec![k + j, k + i, k + 4 + i, k + 4 + j]);
+        }
+    }
+    let faces: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+    let body = with(|cx| scx_make::polyhedron(&points, &faces, cx).unwrap().body);
+    let q = Point3::new(10.0, 0.0, 0.0);
+    let want = vol(&body) - (0.5 * 20.0 - 1.0 / (12.0 * slope));
+    built(&body, &[ask(&body, q, Kind::Chamfer(1.0))], want, "chamfer");
+}

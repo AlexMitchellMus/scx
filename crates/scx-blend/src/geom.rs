@@ -1330,6 +1330,10 @@ fn ready(
         }
         scx_brep::EdgeShape::Collapsed => 1.0,
     };
+    // the edge of the face a capped rail ends on can lie in the cap's plane (a ruling an arc rim
+    // runs past): the trace's parameter there and the vertex's are one, read two ways, and may
+    // come apart by their rounding
+    let rounding = 4.0 * f64::EPSILON * tv.iter().fold(0.0_f64, |m, t| m.max(t.abs()));
     if capped.iter().any(|&c| c) {
         let rails = runs.iter_mut().zip(run.ends()).zip(run.faces());
         for (j, ((r, traced), face)) in rails.enumerate() {
@@ -1360,7 +1364,7 @@ fn ready(
                     Some((face, _)) if !(past * rate >= -(4.0 * tol + run.bound())) => {
                         return Err(GeomError::EndPlane { edge: e, face });
                     }
-                    None if !(past >= 0.0) => {
+                    None if !(past >= -rounding) => {
                         return Err(GeomError::CapShort { edge: e, face });
                     }
                     _ => {}
