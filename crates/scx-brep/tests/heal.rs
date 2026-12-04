@@ -1007,6 +1007,63 @@ fn a_line_running_on_into_a_longer_spline_joins_into_one_edge() {
 }
 
 #[test]
+fn a_split_spline_arc_joins_back_as_a_circle() {
+    // The plate's NURBS quarter arc split in two, its second piece on its own record, and
+    // joined back (row PF1025): both pieces are B-splines, so the pin joins their B-spline
+    // forms and reads the joined curve back as the circle it is (`create_analytic_curve`,
+    // row PT902): with recorded edges, one circle edge on the unit circle about (1, 1), a
+    // quarter turn, through the arc's ends.
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let ends = d.edge(ids[1]).unwrap().ends();
+    let EdgeShape::Curve { interval, .. } = d.edge(ids[1]).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let (v, b) = d.split_edge(ids[1], interval.mid()).unwrap();
+    // the second piece on its own record, so that `join_edges_at`'s run-on does not apply
+    let g = d.edge_mut(b).unwrap();
+    let EdgeShape::Curve {
+        curve,
+        interval: iv,
+    } = g.shape.clone()
+    else {
+        panic!("a curve")
+    };
+    let own = curve.nurbs_over(iv).unwrap();
+    g.shape = EdgeShape::Curve {
+        interval: own.domain(),
+        curve: Curve::Nurbs(Arc::new(own)),
+    };
+    assert!(d.join_edges_at(v, &none()).is_err());
+    // an exact pair keeps the joined B-spline: the arc is within a scaled zero of it, and an
+    // exact edge has no accuracy to grow
+    let mut exact = d.clone();
+    let kept = exact.join_curves_at(v, &doc()).unwrap().survivor;
+    let EdgeShape::Curve { curve, .. } = exact.edge(kept).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    assert!(matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+    for e in [ids[1], b] {
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            basis: Basis::Measured,
+        }));
+    }
+    let survivor = d.join_curves_at(v, &doc()).unwrap().survivor;
+    assert_eq!(d.edge(survivor).unwrap().ends(), ends);
+    let EdgeShape::Curve { curve, interval } = d.edge(survivor).unwrap().shape().unwrap().clone()
+    else {
+        panic!("a curve");
+    };
+    let Curve::Circle(c) = &curve else {
+        panic!("{curve:?}")
+    };
+    assert!((c.radius().mm() - 1.0).abs() <= 1e-12);
+    assert!(c.frame().origin().distance(Point3::new(1.0, 1.0, 0.0)) <= 1e-12);
+    assert!((interval.length() - 0.5 * std::f64::consts::PI).abs() <= 1e-12);
+    checked(&d);
+}
+
+#[test]
 fn a_longer_circle_does_not_take_a_line() {
     // The same plate with the arc a circle: the pin keeps the longer edge, the arc, and an
     // ellipse joins only an arc of itself (`Ellipse::join_with`), so the pair is left, the
