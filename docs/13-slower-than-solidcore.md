@@ -160,6 +160,54 @@ certificate for the surface (PF755 step 2).
 
 **Follow-up:** PF792, PF755. The measurements are in research 88, "PF791 as built".
 
+### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
+
+Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
+`scx-mass` as main since PF765). Each figure is the case's run with the calls less its run without them, in user
+instructions, one process on one core. 535 corpus cases have more than 2M of it; 96 are over 1.5 times solidcore's.
+Five of those have a solidcore figure near zero, so the difference did not measure it:
+`5323-sweep-circle-along-polyline-turning-in-two-planes`, `5324-sweep-square-round-closed-path-from-mid-edge`,
+`96-sweep-rectangle-round-a-mitred-corner` and the two `17422-tab-slot-laser` cases, 4M to 124M in scx. The other
+91 are:
+
+| Cases | Number | solidcore | scx | Over solidcore |
+|---|---|---|---|---|
+| threads and coils | 40 | 347G | 2168G | 6.2 |
+| `2992-join-disk-and-36-twisted-loft-blades` | 1 | 24.9G | 2358G | 95 |
+| other booleans: lofts, spline revolves, tangent cuts | 17 | 29.5G | 170G | 5.8 |
+| fillets | 33 | 8.3G | 95G | 11 |
+
+The largest, and the highest ratios:
+
+| Case | solidcore | scx | Over solidcore |
+|---|---|---|---|
+| `4726-fine-pitch-m48x0.75-thread-25-mm` | 30.1G | 254G | 8.4 |
+| `4505-join-coil-through-cylinder-wall` | 5.4G | 216G | 40 |
+| `016-external-m10-left-hand` | 22.8G | 148G | 6.5 |
+| `001-external-m10-full` | 15.3G | 73.4G | 4.8 |
+| `4879-cut-through-thickened-spline-revolve` | 1.27G | 34.0G | 27 |
+| `4683-cut-mirrored-loft-with-tilted-last-section` | 0.45G | 13.4G | 30 |
+| the eleven `18823` chamfers (each) | 0.24G | 6.6G to 7.3G | 27 to 31 |
+
+All of them were slower before PF765 too, which took 17% off the booleans' total. The median of the 535 is
+0.09 times solidcore's.
+
+**Where the time goes.** From a profile of four whole runs. In the two threads and the blades nearly all of it is
+the surface integral: the inner integral's samples (`Inner::at`, the Kronrod rule and the rounding terms) and, under
+it, the net's value and first derivatives at each sample, one point at a time. The blades' nets spend about 45% in
+the derivatives and 28% in the samples' own sums. In the `18823` chamfer about a third is the volume's enclosure
+(`patch`, `tseries`, interval products) and the rest the same integral.
+
+**What was tried.** PF765: one base line for each face and a short rule for the spans a few ulps wide. Building
+`scx-mass` as one codegen unit took 1% to 6% off nine cases and was not adopted.
+
+**Ideas left** (estimates, none measured). Evaluate a row of samples of one net together, since a row shares its
+knot span and one parameter's basis. Stop the blades' nets being cut at every knot line where they are smooth enough for a longer span.
+
+**Follow-up:** PF795, which is the enclosure's cells on blend nets whose `u` range passes a break line by a few
+ulps. It covers part of the fillets here. No row covers the integral on threads, coils and lofts yet. The
+measurements are in research 88, "PF765 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
