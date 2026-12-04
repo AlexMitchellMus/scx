@@ -101,6 +101,13 @@
 //! answers as before. A Boolean that then fails (row `PF983`) is the pair's refusal, as before,
 //! with the Boolean's cause ([`RollWhy::Boolean`]).
 //!
+//! **Two regions on either side of one end face** (row `PF989`, pin #12342 with the wall's
+//! round 1 and the ledge's 7). Wherever two rounds' cuts lie on one planar end face, coplanar
+//! and facing apart ([`back_to_back`]), each region lies in its own closed half-space of that
+//! plane, so the two share only the plane, whichever entry made the cuts: here the ledge's round,
+//! exactly as wide as the base, is off its face ([`Overflow::Off`]) and the wall's round runs
+//! on that face too.
+//!
 //! **Pieces.** A region that leaves more separate solids than the body had (a boss that
 //! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
 //!
@@ -294,12 +301,6 @@ struct Cut {
     cliff: Option<FaceId>,
     /// The planar end face whose plane this is.
     on: Option<FaceId>,
-    /// A cap where the rail runs out, another round proved to take what stands over it
-    /// ([`covered`]).
-    covered: bool,
-    /// A cap where the rail runs out, another round's rail running out on the same end face
-    /// from the other side ([`meet`]).
-    met: bool,
     /// At a turn whose rounds do not mirror: the part of the region past this plane.
     gap: Option<Gap>,
 }
@@ -1399,10 +1400,7 @@ fn covered(
     if let Some(cut) = cut.filter(|c| c.on == Some(g))
         && rounds.iter().any(|o| by(&cut, o))
     {
-        return Ok(Cut {
-            covered: true,
-            ..cut
-        });
+        return Ok(cut);
     }
     // entered by [`meet`]'s test: another chain's round that runs out on `g` from the other
     // side. Each is capped on `g` itself, as the pin caps a rail that runs out alone (row
@@ -1452,8 +1450,6 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         past: None,
         cliff: None,
         on: Some(g),
-        covered: false,
-        met: true,
         gap: None,
     })
 }
@@ -1621,8 +1617,6 @@ fn line_cap(
             past: None,
             cliff,
             on: Some(g),
-            covered: false,
-            met: false,
             gap: None,
         });
     }
@@ -1713,8 +1707,6 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         past: Some(g),
         cliff: None,
         on: None,
-        covered: false,
-        met: false,
         gap: None,
     })
 }
@@ -1880,8 +1872,6 @@ fn crease_end(
             past: None,
             cliff: None,
             on: None,
-            covered: false,
-            met: false,
             gap: None,
         });
     }
@@ -2001,8 +1991,6 @@ fn turned_cap(
         past: None,
         cliff: None,
         on: None,
-        covered: false,
-        met: false,
         gap: None,
     })
 }
@@ -2257,8 +2245,6 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         past: None,
         cliff: None,
         on: None,
-        covered: false,
-        met: false,
         gap: None,
     })
 }
@@ -2289,9 +2275,8 @@ fn all_apart(
 
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
 /// - the two are cut by one plane, each kept on its own side (the mitre where they meet, or
-///   one planar end face both end on where one was capped by [`covered`]'s proof, or by
-///   [`meet`]'s, whose cap was proved back to back with the other round's,
-///   [`back_to_back`]), so they share a face there and nothing else; or
+///   one planar end face both end on from either side, [`back_to_back`], row `PF989`), so
+///   they share a face there and nothing else; or
 /// - a plane lies between them, with more than `gap` left. A region lies in the prism on its
 ///   section's triangle (the edge and its two feet, the round bulging towards the edge) cut
 ///   at both ends, run-ons past the body among them, so in the hull of that prism's six
@@ -2304,10 +2289,8 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
         return false;
     }
     if rc.iter().any(|a| {
-        oc.iter().any(|b| {
-            (a.at == b.at && a.normal == -b.normal)
-                || ((a.covered || b.covered || a.met || b.met) && back_to_back(a, b, gap))
-        })
+        oc.iter()
+            .any(|b| (a.at == b.at && a.normal == -b.normal) || back_to_back(a, b, gap))
     }) {
         return true;
     }
@@ -2439,8 +2422,6 @@ fn uneven(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
         past: None,
         cliff: None,
         on: None,
-        covered: false,
-        met: false,
         gap: Some(Gap {
             vertex: v,
             with: o.edge,
@@ -2857,8 +2838,6 @@ mod tests {
             past: None,
             cliff: None,
             on: None,
-            covered: false,
-            met: false,
             gap: None,
         };
         let r = Round {
