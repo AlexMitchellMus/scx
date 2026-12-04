@@ -397,7 +397,7 @@ pub enum FaceEnd {
         vertex: VertexId,
         /// The section at the vertex.
         rib: Rib,
-        /// The end face whose plane the cap was put on, which it is merged into (row
+        /// The end face whose plane the cap was put on, which it is built into (row
         /// `PF934`): the end face of a cap on its plane (row `PF922`), or the cliff's end face
         /// of a free cap (row `PF923`). `None` for a cap whose plane no face gave.
         wall: Option<FaceId>,

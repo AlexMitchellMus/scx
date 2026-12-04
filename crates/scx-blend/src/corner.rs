@@ -1958,7 +1958,7 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
 
 /// The end face whose plane `cap`, the free cap of the round of `e` at `v`, lies on, where
 /// the round ends there though the cut of both end faces would close it too (row `PF923`):
-/// the end face the pin puts its own cap on, which the cap is merged into (row `PF934`).
+/// the end face the pin puts its own cap on, which the cap is built into (row `PF934`).
 /// `None` where the round does not end so.
 ///
 /// The pin (`make_nx1_corner_topology`, `finish_nx1_end`) asks of each support's edge at the

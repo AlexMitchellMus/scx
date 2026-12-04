@@ -76,8 +76,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
-    FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, undecided,
+    FinishCause, LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
+    between_samples, undecided,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -480,16 +480,6 @@ pub enum InsertError {
         /// The edge.
         edge: EdgeId,
     },
-    /// A cap on an end face's plane is not merged into that face (row `PF934`): a defect,
-    /// since the cap lies on the face's surface by construction.
-    Flush {
-        /// The cap's face.
-        face: FaceId,
-        /// The end face.
-        wall: FaceId,
-        /// Why the merge was refused.
-        why: Refusal,
-    },
     /// The draft does not finish.
     Finish(Box<FinishCause>),
     /// An id table is full.
@@ -576,7 +566,6 @@ impl InsertError {
             | Self::Rib { .. }
             | Self::Loop { .. }
             | Self::Side { .. }
-            | Self::Flush { .. }
             | Self::Finish(_)
             | Self::Full
             | Self::Lineage(_) => ErrorKind::Defect,
@@ -621,7 +610,6 @@ impl InsertError {
             Self::Loop { .. } => "blend_loop",
             Self::LoopSense { .. } => "blend_loop_sense",
             Self::Side { .. } => "blend_side",
-            Self::Flush { .. } => "blend_flush",
             Self::Finish(_) => "blend_finish",
             Self::Full => "blend_full",
             Self::Lineage(_) => "blend_lineage",
@@ -805,12 +793,6 @@ impl fmt::Display for InsertError {
             Self::Rib { .. } => write!(f, "a rib at the vertex ends at no rail's end"),
             Self::Loop { .. } => write!(f, "a loop of the face does not close"),
             Self::Side { .. } => write!(f, "the side of the edge's face is not decided"),
-            Self::Flush { why, .. } => {
-                write!(
-                    f,
-                    "a cap on an end face's plane is not merged into it: {why}"
-                )
-            }
             Self::Finish(cause) => write!(f, "the blended draft is not a body: {cause}"),
             Self::Full => write!(f, "an id table is full"),
             Self::Lineage(cause) => write!(f, "{cause}"),
@@ -3115,7 +3097,6 @@ fn once_routed(
         past: Vec::new(),
         crowded,
         open,
-        flush: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -3135,7 +3116,6 @@ fn once_routed(
         &mut made,
         &mut filled,
     )?;
-    ins.merge_flush(*cx.doc)?;
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -3750,9 +3730,6 @@ struct Insert<'a> {
     crowded: Vec<Crowded>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
-    /// Each cap face on an end face's plane and that end face, merged into it once every
-    /// face is in (row `PF934`).
-    flush: Vec<(FaceId, FaceId)>,
     stop: &'a Stop,
 }
 
@@ -4223,7 +4200,7 @@ impl Insert<'_> {
                     .ok_or(InsertError::Rib { vertex: v })?,
             };
             budget.charge(1)?;
-            let face = self.add_cap(
+            self.add_cap(
                 cap,
                 rib,
                 over,
@@ -4233,9 +4210,6 @@ impl Insert<'_> {
                 &mut cap_faces,
                 budget,
             )?;
-            if let Some(wall) = wall {
-                self.flush.push((face, wall));
-            }
         }
         // the faces
         let mut touched: Vec<FaceId> = Vec::new();
@@ -5260,48 +5234,19 @@ impl Insert<'_> {
             .ok_or(InsertError::Rib { vertex: cap.vertex })
     }
 
-    /// Merges each cap on an end face's plane into that face (row `PF934`), across the edges
-    /// they share: the pin's cap there is a piece of the end face. The cap was written on
-    /// the face's surface ([`Self::add_cap`]), so a merge refused is a defect.
-    fn merge_flush(&mut self, doc: scx_brep::Document) -> Result<(), InsertError> {
-        // a face merged away, and the face that holds it now
-        let mut moved: Vec<(FaceId, FaceId)> = Vec::new();
-        for (face, wall) in core::mem::take(&mut self.flush) {
-            let now = |mut f: FaceId| {
-                while let Some(&(_, s)) = moved.iter().find(|m| m.0 == f) {
-                    f = s;
-                }
-                f
-            };
-            let (face, wall) = (now(face), now(wall));
-            let refused = |why| InsertError::Flush { face, wall, why };
-            let shared = self.draft.face(face).and_then(|f| {
-                f.loops()
-                    .flat_map(scx_brep::Loop::uses)
-                    .map(|u| u.record().edge)
-                    .find(|&e| {
-                        self.draft
-                            .edge(e)
-                            .is_some_and(|x| x.fins().any(|fin| fin.face == wall))
-                    })
-            });
-            let edge = shared.ok_or_else(|| refused(Refusal::NotACandidate))?;
-            let m = self
-                .draft
-                .merge_faces_across(edge, &BTreeSet::new(), &doc)
-                .map_err(refused)?;
-            moved.push((m.absorbed, m.survivor));
-        }
-        Ok(())
-    }
-
     /// Adds `cap`'s face on its rib `rib` (over `over`) and its two spokes (row `BL10`): each
     /// spoke ([`Self::spoke`]) from its rail's end to the vertex, put in the gap its support
     /// leaves, or where the support's next edge runs through the rail's end, that edge cut
     /// back to it and the spoke put in the gap its other face leaves. The spokes go to `edges` and the
-    /// faces they enter to `faces`. A cap put on the plane of the face `wall`
-    /// ([`FaceEnd::Capped`]) is written on that face's surface, its sides turned to match, so
-    /// that it can be merged into it ([`Self::merge_flush`], row `PF934`).
+    /// faces they enter to `faces`.
+    ///
+    /// A cap put on the plane of the face `wall` ([`FaceEnd::Capped`], row `PF934`) is built
+    /// as a piece of that face, as the pin's is: the wall meets the support beside it along
+    /// that support's next edge, which lies in the cap's plane and so on the spoke's line,
+    /// so that spoke is a split one whose other face is the wall. No edge is made for that
+    /// spoke: the gap it would close in the wall (its rail's end to the vertex) is closed by
+    /// the cap's rib and other spoke, written on the wall's own surface. A wall beside no
+    /// such spoke (none is known) leaves the cap a face of its own on the wall's plane.
     #[allow(clippy::too_many_arguments)]
     fn add_cap(
         &mut self,
@@ -5313,7 +5258,7 @@ impl Insert<'_> {
         edges: &mut Vec<EdgeId>,
         faces: &mut Vec<FaceId>,
         budget: &mut Budget,
-    ) -> Result<FaceId, InsertError> {
+    ) -> Result<(), InsertError> {
         let v = cap.vertex;
         // a spoke on an edge another cap at the vertex splits too (row BL38b): one edge
         // between the two caps, made once, in no other face
@@ -5356,6 +5301,8 @@ impl Insert<'_> {
             face: cap.spokes[0].face,
         })?;
         let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
+        // the wall the cap is built into, once its spoke there is found
+        let mut into = None;
         for s in &cap.spokes {
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
             // the rail now ends on its far vertex, and bounds the cap beside its other face
@@ -5409,15 +5356,19 @@ impl Insert<'_> {
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
             let (line, unit) = self.spoke(cap, s, at)?;
-            let id = self.draft.add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: line.clone(),
-                    interval: unit,
-                },
-                [p, v],
-            ))?;
-            self.draft.derive(id, Origin::Vertex(v))?;
+            let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
+                let id = me.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: line.clone(),
+                        interval: unit,
+                    },
+                    [p, v],
+                ))?;
+                me.draft.derive(id, Origin::Vertex(v))?;
+                Ok(id)
+            };
             if two {
+                let id = make(self)?;
                 self.reend(s.next, v, v, budget)?;
                 shared.push((v, s.next, id, p));
                 let on_cap = pcurve_of(&line, plane, unit, self.res)
@@ -5439,6 +5390,13 @@ impl Insert<'_> {
             } else {
                 s.face
             };
+            // the split spoke beside the wall (row PF934): no edge, the cap is a piece of the
+            // wall, which its rib and other spoke close below
+            if s.kind == SpokeKind::Split && wall == Some(host) {
+                into = Some(host);
+                continue;
+            }
+            let id = make(self)?;
             let surface = self
                 .draft
                 .face(host)
@@ -5454,6 +5412,15 @@ impl Insert<'_> {
             pieces.push((id, [p, v], on_cap, unit));
             edges.push(id);
             faces.push(host);
+        }
+        if let Some(w) = into {
+            let on: Vec<(EdgeId, Curve2, Extent1d)> = pieces
+                .into_iter()
+                .map(|(id, _, pc, interval)| (id, pc, interval))
+                .collect();
+            self.close_gap_with(w, &on)?;
+            faces.push(w);
+            return Ok(());
         }
         // the rib, then the spoke from its end to the vertex, then the other spoke back
         let mut uses = Vec::with_capacity(3);
@@ -5493,7 +5460,7 @@ impl Insert<'_> {
             vec![LoopRecord::new(uses)],
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
-        Ok(id)
+        Ok(())
     }
 
     /// Builds a crest end's cap (row `NG4`, [`FaceEnd::Crest`]): the line from the run-out
