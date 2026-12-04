@@ -29,7 +29,6 @@ use scx_brep::{Brep, Changes, EdgeId, FaceId, Origin, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
-use scx_surface::Surface;
 
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::plan::{Character, character};
@@ -96,21 +95,6 @@ pub(crate) fn cusps(
             },
             _ => continue,
         };
-        // the second pass traces `B1`'s end arc on `B2`'s other face against the first
-        // pass's convex round; where that face is not a plane or a cylinder (a drafted boss's
-        // cone) the round there is a net, which the trace does not read as a support
-        // (`TraceError::Procedural`, research 75 §13.27). Refused before either pass, by the
-        // faces' forms alone.
-        let analytic = body.edge(cusp.concave).is_some_and(|e| {
-            e.fins().all(|f| {
-                body.face(f.face).is_some_and(|face| {
-                    matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_))
-                })
-            })
-        });
-        if !analytic {
-            continue;
-        }
         found.push(cusp);
     }
     Ok(found)
