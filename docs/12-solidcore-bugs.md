@@ -22,12 +22,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
+- [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
+- [`boss-on-chamfered-corner-dropped`](#boss-on-chamfered-corner-dropped): chamfering a corner that a boss stands on removes the boss without a word.
+- [`pocket-corner-on-chamfer-line-non-manifold`](#pocket-corner-on-chamfer-line-non-manifold): a chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
 
@@ -76,6 +79,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`degenerate-row-test-depends-on-position`](#degenerate-row-test-depends-on-position): whether a spline surface has a collapsed edge depends on where it is.
 - [`planar-region-accepts-crossing-loops`](#planar-region-accepts-crossing-loops): a planar region can be built from loops that bound no region.
 - [`loft-pairing-band-misses-walk-end`](#loft-pairing-band-misses-walk-end): a loft finds no way to pair two outlines that can be paired.
+- [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 
 **Solver, boxes and queries**
 
@@ -176,6 +180,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/chamfer_angle.rs`; research 74 §79; research 80, "BL30 as built".
 - Seen: earlier pin. The current source still measures the wedge at the edge's middle (`wedge_at_middle`); not run again.
 
+### `turned-over-chamfers-at-a-seam-built-together`
+
+**A slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.**
+
+- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10). The post's wall is two faces, whose seams come down to the two points where the rims meet the foot. All four top edges are chamfered in one call.
+- Truth: the volume with the seams elsewhere, a closed form but for one numerical integral: 16230.653924441 for equal chamfers of 1. A seam does not change the solid.
+- solidcore: 16234.139541423, 2.1e-4 too big, in a body its own check passes. The same by two distances: 16258.663748 for 1/0.5 and 16258.430745 for 0.5/1, where its own body with the seam on the far side gives 16256.919616 and 16257.218277. With the seam on the far side, equal chamfers are right too. Where a turn is refused, its source builds the convex and the concave chamfer together instead; that this is what happens here is inferred from the result, not traced.
+- scx: refuses (`blend_via_setback`, `Crowded`).
+- Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_refused_turn_is_refused`; research 88, "PF917 as built".
+- Seen: current pin.
+
 ### `near-tangent-boolean-wrong-solid`
 
 **Booleans of bodies that almost touch give a wrong volume or area.**
@@ -241,6 +256,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the exact solid.
 - Evidence: research 80, "BL59 as built".
 - Seen: earlier pin.
+
+### `boss-on-chamfered-corner-dropped`
+
+**Chamfering a corner that a boss stands on removes the boss without a word.**
+
+- Input: a block 20 × 20 × 10 with a boss 1 × 1 × 5 on its top, from (0.5, 0.5) to (1.5, 1.5). The upright edge at (0, 0) is chamfered by 5.
+- Truth: the chamfer takes the prism under the line x + y = 5, volume 125, and nothing above the top. The boss, volume 5, then stands on nothing: the answer is two solids of 3880 in all, or a refusal.
+- solidcore: the chamfered block alone (7 faces, 15 edges, 10 vertices), with no boss and no error.
+- scx: refuses (`RollWhy::Loose`).
+- Evidence: `crates/scx-blend/tests/end_section.rs`, `a_boss_only_on_the_corner_is_refused`; research 88, "PF819 as built".
+- Seen: current pin.
+
+### `pocket-corner-on-chamfer-line-non-manifold`
+
+**A chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.**
+
+- Input: a block 20 × 20 × 10 with a pocket 4 × 4 in its top, 5 deep, from (2.5, 2.5). The upright edge at (0, 0) is chamfered by 5.
+- Truth: the chamfer's plane x + y = 5 holds the pocket's upright edge at (2.5, 2.5), z from 5 to 10. The material beside that edge has no thickness there, so four faces meet along it and no manifold solid exists.
+- solidcore: a body of 12 faces, 28 edges and 18 vertices, with the pocket's edge lying loose in the chamfer's face, and no error. A pocket that crosses the line is refused as too large.
+- scx: refuses (the trim's Boolean cannot place the pocket's upright edge; a pocket of another depth is refused as `RollWhy::Blocked`).
+- Evidence: `crates/scx-blend/tests/end_section.rs`, `a_chamfer_that_opens_a_pocket_is_refused`; research 88, "PF819 as built".
+- Seen: current pin.
 
 ### `body-minus-itself-is-invalid-empty`
 
@@ -614,6 +651,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: finds it.
 - Evidence: `settle` in `crates/scx-make/src/loft/pair.rs`; research 75, MK9.
 - Seen: earlier pin.
+
+### `thicken-refuses-far-side-of-creased-cut`
+
+**A sheet that ends at the far side of a creased seam is not thickened, though its mirror image is.**
+
+- Input: half of a drop-shaped wall. The wall's section is the cubic with control points (0, 0), (20, 30), (-20, 30), (0, 0), closed with a corner at its cut, and it is 10 high. The half is u in [0.5, 1], thickened by 0.5 to either side.
+- Truth: 10(L/2 ± θ/8), with L = 26.8519943 the half section's length and θ = 2.1587989 the angle it turns through: 136.9584703 on the outside of the bend and 131.5614730 on the inside. The other half, u in [0, 0.5], is its mirror image and has the same two volumes.
+- solidcore: builds u in [0, 0.5] (136.9584307 and 131.5614411) and refuses u in [0.5, 1] both ways with `LoopGapUncertified`. Called on the shell executive (`shell_brep`), not through the ops `thicken`.
+- scx: the same fault. It builds u in [0, 0.5] (136.9584607 and 131.5614668) and refuses u in [0.5, 1] both ways, as a `LoopOpen` defect, or as `Sheet(Wall)` where the net carries a period.
+- Evidence: research 88, PF812 and PF814 under "PF717 as built", from probes that were not kept as tests.
+- Seen: current pin.
 
 ## Solver, boxes and queries
 
