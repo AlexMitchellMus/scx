@@ -534,6 +534,22 @@ its ends, where the bar's is refused as its end is cut (`RunOut`). No profile wa
 **Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
 this table, and is built since PF947.
 
+### A join read before a refusal (PF973, 2026-12-04)
+
+Instructions of the whole case, main 0083992c2 against branch `pf973`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `18823-chain-and-wall-window-…-bands-overlap-refused`, four sizes (s1p75, s1p8, s1p9, s1p95) | 0.605G to 0.606G | 0.618G to 0.619G | +2.1% to +2.3% |
+
+**Where the time goes.** The run ends on a cap at one end and a link at the other, so the planner now reads the
+linked end's crossing with seams. Nothing it reads is kept, and the case is refused later as before. The read was
+over both ends at first (+4.4%). It now covers only the linked end.
+
+**Ideas left.** Ask `roll_on_next` before the read, which needs the crossing it reads. Not tried.
+
+**Follow-up:** none filed. The measurements are in research 88, "PF973 as built".
+
 ### A round that ends a few microns past a crease (PF947, 2026-12-04)
 
 Instructions of the operation alone, main 46eaee8ed against branch `pf947` merged with it.

@@ -17303,6 +17303,8 @@ The cap's vertices are the pin's (lean 4: (16.7689, 0.69878, 9.98875)). Neither 
 
 A flat profile of lean 0.1 puts about 60% of the time in interval series products (`blend::net::ser` and `patch::Jet2` multiplication, `interval::point_times`). That is the blend net's certificate, as in PF936 and PF939. No call graph was taken. See docs/13.
 
+**Case cost** (`case-cost.sh`, main 0083992c2): total 6777.3G against 6777.2G. Four `18823-chain-and-wall-window-…-bands-overlap-refused` sizes are refused on both sides and cost +2.1% to +2.3%, from (b)'s read of the linked end, which nothing keeps. Reading both ends had cost +4.4%. See docs/13.
+
 **Not found:** the pin's rule for which end a chain is walked from (PF987). Nothing in plan.rs speaks to it.
 
 Sampled: none. Solidcore bugs: none.
