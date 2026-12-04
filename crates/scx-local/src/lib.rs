@@ -41,6 +41,7 @@ mod feet;
 mod loops;
 mod motion;
 mod part;
+mod project_trim;
 mod reach;
 mod remove;
 mod replace;
@@ -65,6 +66,10 @@ pub use draft::{
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
+pub use project_trim::{
+    ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
+    project_and_trim,
+};
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces};
 pub use replace::{
