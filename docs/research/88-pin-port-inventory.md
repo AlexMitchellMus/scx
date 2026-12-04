@@ -20956,3 +20956,17 @@ Brett 12-04: the SMLib database formats (`.smb`, `.sms`, `.smc`, `.smp`, `.pbp`)
 Class tally of the 16: 1 refused-by-name, 15 unsupported. Nothing differs. Only these 16 lines of `defeature_replay_count.txt` moved.
 
 **Cost.** Test data and a test: no library path changes. **Sampled.** None. **Solidcore bugs.** None.
+
+## record-small port slice 5 as built (12-04): a hatch line through a corner is ordered exactly (#23528)
+
+`scx_drawing`'s clip sorted a line's contacts with the boundary by their enclosures and refused (`HatchError::Undecided`) when two enclosures overlapped, as at a hatch line that passes a corner by a few ulps and crosses both of its edges. The pin orders such contacts by the exact predicate.
+
+**Mapping.**
+- `prism::profile::line_family::clip::{side_of, exactly_before, precedes}` -> `scx_drawing::line_family::clip::{side_of, exactly_before, precedes}` (whole). Each polygon contact now carries its `Site` (a vertex `Point`, an edge `Crossing { below, above }` with its two endpoints, or `Enclosed` for a circle's); where two contacts' enclosures overlap and their keys differ, `side_of` reads the side of the crossing edge's line on which the other contact lies by `scx_num::predicates::orient2d` on the represented coordinates. Two contacts of one key coincide. The pin's `UNORDERED` is `HatchError::Undecided`, as for the other undecided orders.
+- `sort` orders by `precedes` (the old order, enclosure low end then key, where enclosures are disjoint); `sweep` demands a positive-length gap (`start.hi < first.at.lo`) only where ink lies between two contacts, as the pin's does, since `sort` already ordered every adjacent pair.
+
+**Test.** `scx-drawing/tests/line_family.rs::a_hatch_line_through_a_stepped_bore_corner_orders_its_contacts_exactly`: the pin's #23449 stepped bore wall with its coordinates a few ulps off nominal, hatched at 135 degrees, gives the nominal wall's marks to 1e-9. It is refused (`Undecided`) before this change and passes after. Removed: none.
+
+**Cost.** Events carry a `Site` (two points more for a crossing). The sort compares by the same enclosure test, and calls `orient2d` only where enclosures overlap and keys differ, which was a refusal before.
+
+**Sampled.** None. **Solidcore bugs.** None.
