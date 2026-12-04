@@ -159,7 +159,18 @@ const DIFFERS: [(&str, &str); 6] = [
 /// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
 /// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
-const TRUTHS: [(&str, usize, f64, f64); 7] = [
+///
+/// `4365-fillet-top-outline-chain-ending-at-boss#3` (row `PF901` group 14): the plate and boss,
+/// `(2400 - (4 - π) 100) 10 + 1000 π`, less 140.676931234: the round's depth over its strip
+/// outside the boss's circle, integrated by Gauss and Legendre (10, 20 and 40 nodes agree to
+/// 1e-9). `scx-blend`'s `chain_end_at_boss.rs` says it in full.
+const TRUTHS: [(&str, usize, f64, f64); 8] = [
+    (
+        "4365-fillet-top-outline-chain-ending-at-boss",
+        3,
+        26142.508375946,
+        ACCURACY,
+    ),
     (
         "4143-fillet-notch-rim-on-bspline-ramp",
         3,

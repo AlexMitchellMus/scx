@@ -20,8 +20,8 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -137,10 +137,22 @@ fn an_outline_round_ends_at_a_boss_over_its_corner() {
             (got - want).abs() <= 1e-8 * want,
             "{order}: {got} vs {want}"
         );
-        for w in scx_brep::op::sampled_warnings(&b) {
-            println!("{order}: {w:?}");
+        // what is sampled is on the boss's cylinder, where the rounds end: not the link
+        // that starts at its join
+        for w in sampled_warnings(&b) {
+            let p = match w.entity {
+                Entity::Edge(e) => {
+                    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+                        panic!("{order}: {w:?}");
+                    };
+                    curve.point(interval.mid())
+                }
+                Entity::Vertex(v) => b.vertex(v).unwrap().point(),
+                _ => panic!("{order}: {w:?}"),
+            };
+            let off = fmath::hypot(p.x - 12.0, p.y - 32.0) - 10.0;
+            assert!(off.abs() < 1e-4, "{order}: {w:?} at {p:?}");
         }
-        println!("{order}: faces {} volume {got}", b.faces().count());
         edges.reverse();
     }
 }
