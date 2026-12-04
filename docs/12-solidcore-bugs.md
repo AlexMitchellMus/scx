@@ -57,6 +57,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
 - [`record-round-trip-drifts`](#record-round-trip-drifts): saving and reading a body again and again keeps changing the record.
 
+**Meshes**
+
+- [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
+
 **Curves and surfaces**
 
 - [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
@@ -450,6 +454,19 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the fault was measured on solidcore only.
 - Evidence: [issues-as-filed/j-record-round-trip-not-stable.md](research/issues-as-filed/j-record-round-trip-not-stable.md) (#21927, open when last looked at).
 - Seen: earlier pin.
+
+## Meshes
+
+### `display-mesh-folds`
+
+**The display mesh of a rounded tube under a flange folds back on itself 2835 times.**
+
+- Input: the body of `report-round-branch-tube-under-flange-ledge` after its four rounds of 1, with a diagonal of 163.2. It is meshed at `MeshTolerance::display`, a chord with a turning angle of 20°, for chords from 0.02 to 0.002 of the diagonal.
+- Truth: no two triangles side by side are over 171.9° apart. The body's faces are smooth, and its sharpest edge is a knife edge of 16°, where the normals are 164° apart.
+- solidcore: 2835 pairs over 171.9° apart, in 16,888 triangles at 0.02 to 0.005 and 16,960 at 0.002, with no error and no face named as over its tolerance. With the chord alone it has none.
+- scx: none, at the display setting or with the chord alone.
+- Evidence: the mesh oracle of `scx-testkit` (`mesh::violations`) on both meshes; research 88, "PF905 as built".
+- Seen: current pin.
 
 ## Curves and surfaces
 

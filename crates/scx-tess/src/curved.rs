@@ -373,10 +373,18 @@ impl Held {
 /// 30 degrees off the surface: its corners run along a strip far thinner than its bend between
 /// them. Only there can two neighbours fold back on each other ([`folds`]) where their surfaces
 /// do not: two of one face's both lean over 81 degrees, and across an edge where neither leans
-/// the two faces themselves meet at a knife edge.
+/// the two faces themselves meet at a knife edge. Across an edge it is asked at every corner, not
+/// only at the middle: a surface that bends away from a knife edge can be near the triangle at
+/// its middle and far off it at a corner.
 #[inline]
 pub(crate) fn leans(up: f64, n: Vec3) -> bool {
     up * up <= 0.75 * n.length_squared()
+}
+
+/// Whether a triangle of normal `n` (of any length) [`leans`] at one of its corners, where its
+/// surface's unit normals are `normals`.
+fn leans_at_a_corner(n: Vec3, normals: &[Vec3; 3]) -> bool {
+    normals.iter().any(|m| leans(n.dot(*m), n))
 }
 
 /// Whether two neighbours of these normals (any length) fold back on each other: over 171.9
@@ -533,8 +541,8 @@ pub(crate) struct Corners {
     pub(crate) pole: [bool; 3],
 }
 
-/// A side, its lower mesh index first, of a triangle that [`leans`], with the triangle's
-/// normal (of any length) in the mesh.
+/// A side, its lower mesh index first, of a triangle that [`leans`] at its middle or at a corner,
+/// with the triangle's normal (of any length) in the mesh.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Beside {
     pub(crate) side: [u32; 2],
@@ -986,6 +994,10 @@ pub(crate) fn refine(
             shaped += 1;
             continue;
         }
+        // A triangle that folds back on another face's may lean at a corner alone.
+        if !s.across.is_empty() {
+            across(s, &tris, &mut leaning).ok_or_else(lost)?;
+        }
         // Only a mesh done but for its folds is mended: one without any is as it was.
         if leaning.is_empty() {
             break;
@@ -1003,9 +1015,9 @@ pub(crate) fn refine(
         unshaped(s, &tris, min, zone).ok_or_else(lost)?;
     }
     let flip = crate::face::flipped(face);
-    if !leaning.is_empty() {
-        beside(s, &leaning, flip, id).ok_or_else(lost)?;
-    }
+    // The points before are the boundary's, those from here on the face's own.
+    let inner = mesh.positions.len();
+    let mut leaning = leaning.into_iter().peekable();
     mesh.triangles.reserve(tris.len());
     for t in tris {
         let mut ids = [0u32; 3];
@@ -1056,6 +1068,24 @@ pub(crate) fn refine(
             })
             .ok_or_else(lost)?;
             *n = if flip { -normal } else { normal };
+        }
+        let leant = leaning.next_if_eq(&t).is_some();
+        if ids.iter().filter(|i| (**i as usize) < inner).count() > 1 {
+            let [a, b, c] = c.at;
+            let n = (b - a).cross(c - a);
+            let normal = if flip { -n } else { n };
+            if leant || leans_at_a_corner(normal, &normals) {
+                for [p, q] in sides(ids) {
+                    let side = [p.min(q), p.max(q)];
+                    if (side[1] as usize) < inner && s.sample(side).is_some() {
+                        s.beside.push(Beside {
+                            side,
+                            normal,
+                            face: id,
+                        });
+                    }
+                }
+            }
         }
         let [a, b, c] = ids;
         let [na, nb, nc] = normals;
@@ -1241,21 +1271,22 @@ fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<
     Some(true)
 }
 
-/// Keeps in `s.beside` the sides of `leaning` that may be a segment of an edge, before any
-/// inner point has a mesh index. `None` for an index out of range.
+/// Adds to `leaning` the rest of `tris` with a side of `s.across`, in `tris`'s order. `None` for
+/// an index out of range.
+#[cold]
 #[inline(never)]
-fn beside(s: &mut Points, leaning: &[[u32; 3]], flip: bool, face: FaceId) -> Option<()> {
-    s.beside.reserve(leaning.len());
-    for &t in leaning {
-        let n = normal_of(s, t)?;
-        let normal = if flip { -n } else { n };
+fn across(s: &Points, tris: &[[u32; 3]], leaning: &mut Vec<[u32; 3]>) -> Option<()> {
+    let mut had = core::mem::take(leaning).into_iter().peekable();
+    for &t in tris {
+        let mut kept = had.next_if_eq(&t).is_some();
         for [p, q] in sides(t) {
             if let (Some(p), Some(q)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?) {
                 let side = [p.min(q), p.max(q)];
-                if s.sample(side).is_some() {
-                    s.beside.push(Beside { side, normal, face });
-                }
+                kept |= s.across.iter().any(|a| a.0 == side);
             }
+        }
+        if kept {
+            leaning.push(t);
         }
     }
     Some(())
@@ -1750,6 +1781,28 @@ mod tests {
             "{:.1} eps",
             worst / f64::EPSILON
         );
+    }
+
+    /// 30 degrees off at any one corner is enough, whatever the length of the triangle's normal.
+    #[test]
+    fn a_triangle_leans_at_a_corner_from_thirty_degrees_off() {
+        let off = |degrees: f64| {
+            let a = degrees.to_radians();
+            Vec3::new(sin(a), 0.0, cos(a))
+        };
+        for length in [1e-9, 1.0, 1e9] {
+            let n = Vec3::new(0.0, 0.0, length);
+            for k in 0..3 {
+                let mut normals = [off(5.0), off(-5.0), off(0.0)];
+                assert!(!leans_at_a_corner(n, &normals));
+                normals[k] = off(29.999);
+                assert!(!leans_at_a_corner(n, &normals));
+                normals[k] = off(30.001);
+                assert!(leans_at_a_corner(n, &normals));
+                normals[k] = off(-30.001);
+                assert!(leans_at_a_corner(n, &normals));
+            }
+        }
     }
 
     #[test]

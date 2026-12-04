@@ -12390,6 +12390,50 @@ step B or before it. With the fix and without it the meshes are the same to the 
 the mesh oracle's sense on step B's mesh and none on the one before. Its round meets the plane at a knife
 edge of 16 degrees. A triangle of the round whose corners are all on the rail is flat in the plane there,
 and is 37 degrees from the round's own normal at one corner, where the oracle allows 30 for such an edge.
+PF905 mends it, below.
+
+### PF905 as built: a triangle that leans at a corner alone (12-04)
+
+**Cause.** The mesher looks for a fold across an edge only where a triangle leans over 30 degrees off its
+surface, and it asked that at the triangle's middle. The round bends away from its knife edge, so many of
+its triangles there are 10 to 20 degrees off at the middle and 30 to 55 at a corner. A triangle with all
+its corners on the rail lies in the plane beside it, folded on the plane's own triangle, and was never
+looked at.
+
+**Built** (`scx-tess` `curved.rs`). Beside an edge the same 30 degrees is asked at every corner too. A
+triangle found to lean there has its sides on the edge tested against the face across it, and a fold is
+meshed again as any other is. No limit of the mesher or of the oracle moved.
+
+**Tests.** `a_triangle_leans_at_a_corner_from_thirty_degrees_off` is on either side of the limit, at 29.999
+and 30.001 degrees, at each corner, for normals of three lengths.
+`a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again` (difftest, `t_fillets/deviation.rs`)
+builds the body and meshes it at the seven chords that fold without the fix.
+
+**The other bodies.** The 513 bodies at eight settings (chords 0.02, 0.01, 0.007, 0.005, 0.002 and 0.001;
+0.005 with angle 0.35; 0.02 with angle 0.2) give 3988 meshes and 76 refusals before and after. Only two
+lines differ: this body at 0.01 and 0.007, 970 to 972 and 1238 to 1240 triangles, and neither folds now.
+
+**Cost.** User instructions of one mesh at 0.005, best of three.
+
+| Body | Before | After | Change |
+|---|---|---|---|
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 216,668,088 | 216,900,073 | +0.1% |
+| `14755-round-between-cone-and-plane-chamfers#0` | 37,257,887 | 37,289,274 | +0.1% |
+| `3779-fillet-all-spline-spans#3` | 133,283,813 | 133,886,871 | +0.5% |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 38,191,928 | 37,968,481 | -0.6% |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 20,215,204 | 20,254,823 | +0.2% |
+| `3779-chamfer-all-spline-spans#3` | 53,722,849 | 53,820,474 | +0.2% |
+| `report-drafted-peg-front-round-r2#3` | 22,476,936 | 22,515,784 | +0.2% |
+| this body, at 0.005 (no fold) | 112,347,624 | 112,639,168 | +0.3% |
+| this body, at 0.01 (a face meshed again) | 88,884,696 | 102,397,583 | +15% |
+
+Over the 511 bodies measured it is 0.14% (9.054e9 to 9.067e9); the worst is 2.1%, of 0.95 million.
+
+**solidcore on this body.** With the chord alone it has no fold at any of 12 chords from 0.02 to 0.002 of
+the diagonal. At its display setting it has 2835 (`bug:display-mesh-folds`).
+
+**Left.** Our own display mesh of this body has no fold, but 365,908 to 442,570 triangles at chords 0.02 to
+0.002, where solidcore's has about 16,900. It is the same to the bit without this change.
 
 ## PF841 as built (12-03)
 
