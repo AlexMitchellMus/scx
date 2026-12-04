@@ -1372,8 +1372,8 @@ fn turned_cap(
 
 /// A face of `body` a turned round's region cut (`changes`) that it has no business with:
 /// not one of the edge's faces, a face across a face the round is off (where the region runs
-/// on to), a face a rail leaves onto (the crease it is cut at), or a face at one of the
-/// edge's ends. Its region turns through the material about
+/// on to), a face a rail leaves onto (the crease it is cut at), a wall of an opening the rail
+/// of a whole turn runs over ([`openings`]), or a face at one of the edge's ends. Its region turns through the material about
 /// the axis, so it may reach another feature there (a second hole, a boss), whose faces the
 /// trim does not certify.
 fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<FaceId> {
@@ -1404,6 +1404,7 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
         Overflow::Leaves { chain, leave, .. } if *chain == r.chain => Some(leave.onto),
         _ => None,
     }));
+    ok.extend(openings(body, plan, r));
     let f = &changes.faces;
     f.replaced
         .iter()
@@ -1411,6 +1412,41 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
         .chain(f.split.iter().map(|s| s.from))
         .chain(f.removed.iter().copied())
         .find(|id| body.face(*id).is_some() && !ok.contains(id))
+}
+
+/// The walls of the openings a rail of the whole circle `r` runs over (row `PF676`): the
+/// faces across the loop it leaves its face through, where that is another loop than the
+/// rounded edge's. Such a rail comes back onto its face through the same loop, and the plan
+/// names only the face it left onto: an opening of several walls (two holes that overlap) is
+/// left over one and come back to from another, and the round is cut at each.
+fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
+    if !r.turned.is_some_and(|t| t.whole) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for o in plan.overflows() {
+        let Overflow::Leaves { chain, leave, .. } = o else {
+            continue;
+        };
+        let Some(face) = r.faces.get(leave.rail).filter(|_| *chain == r.chain) else {
+            continue;
+        };
+        let Some(face) = body.face(*face) else {
+            continue;
+        };
+        for l in face.loops() {
+            let has = |e: EdgeId| l.uses().any(|u| u.record().edge == e);
+            if !has(leave.edge) || has(r.edge) {
+                continue;
+            }
+            for u in l.uses() {
+                if let Some(x) = body.edge(u.record().edge) {
+                    out.extend(x.fins().map(|f| f.face));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed

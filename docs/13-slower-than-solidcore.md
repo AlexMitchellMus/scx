@@ -139,6 +139,27 @@ the peg.
 
 **Follow-up:** PF728 step C, PF852. The measurements are in research 88, "PF728 as built, step B".
 
+### A chamfer on a hole through a pin (PF791, 2026-12-04)
+
+Instructions of the operation alone, main 6c01f1025 against branch `pf791`. No corpus row; the body is that of
+`scx-blend` `tests/seam_band.rs`, a hole of radius 1 drilled 1 off the axis of a pin of radius 3, its opening
+chamfered 0.3.
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `chamfer_beside_the_seam_equals_twin` | 6.45G | 82.1G | 117.3G | 12.7 / 18.2 |
+
+The two rounds in that file cost 1.44 times solidcore's, where they cost 1.01 and 0.88.
+
+**Where the time goes.** The edge is a fitted intersection curve with thousands of knots. A rail span used to
+step over about ten of them, with a bound that was not proved there. It now ends at each: 9795 steps where there
+were 662. The rest is the surface's certificate, span by span, which was already so on main.
+
+**Ideas left.** Prove one rail span across several knots of a spine that is smooth enough there. A cheaper
+certificate for the surface (PF755 step 2).
+
+**Follow-up:** PF792, PF755. The measurements are in research 88, "PF791 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -152,16 +173,36 @@ Instructions of the whole case, main 365ed9321 against branch `pf841` (fb5e323a7
 | Case | Before | Now | Change |
 |---|---|---|---|
 | `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` | 1.010G | 1.052G | +4.2% |
-| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5` | 1.944G | 1.983G | +2.0% |
-| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5` | 3.242G | 3.300G | +1.8% |
-| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` | 3.558G | 3.603G | +1.3% |
 
-**Where the time goes.** Their ribs are marched, each step now with its pcurves read against the curve,
-before the blend is refused.
+**Where the time goes.** The ribs are marched, each step now with its pcurves read against the curve, before
+the blend is refused.
 
-**Ideas left.** Refuse before the march: PF791 reports that its branch refuses the last three sooner.
+**Ideas left.** Refuse before the march.
 
-**Follow-up:** PF791, PF840. The measurements are in research 88, "PF841 as built".
+**Follow-up:** PF840. The measurements are in research 88, "PF841 as built". Three more cases rose by 1.3% to
+2.0% with it, `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base. PF791 refuses them sooner,
+and they now cost less than half of what they did before.
+
+### Rails that end at a spine's knots (PF791, 2026-12-04)
+
+Instructions of the operation alone, main 6c01f1025 against branch `pf791`.
+
+| Case | Before | Now | Change | solidcore | Ratio |
+|---|---|---|---|---|---|
+| `cov-fillet-exact-cylinders-touching-at-a-point-r1#3` | 1.665G | 1.892G | +13.6% | 16.019G | 0.12 |
+| `report-peg-front-chamfer-d1-then-concave-chamfer-d2#3` | 0.708G | 0.715G | +0.9% | 0.806G | 0.89 |
+| `cov-junction-boss-tilt-20-root-round#3` | 1.321G | 1.330G | +0.7% | 0.239G | 5.6 |
+| `report-peg-front-round-then-concave-round-r2#3` | 4.043G | 4.064G | +0.5% | 10.150G | 0.40 |
+| `report-fillet-edge-tangent-at-one-end-into-cylinder#3` | 4.073G | 4.093G | +0.5% | 11.026G | 0.37 |
+
+**Where the time goes.** A rail's certified span no longer runs across a knot of the spine, where its bound
+did not hold. The march stops at each knot, and the span after it starts from a series of its own side. The
+first case makes 349 steps where it made 326; the others make 1 to 6 more.
+
+**Ideas left.** Prove one span across several knots of a spine that is smooth enough there.
+
+**Follow-up:** PF792 for that, PF755 for a cheaper certificate. The measurements are in research 88, "PF791 as
+built".
 
 ### Faces whose edges cross (PF560, 2026-12-04)
 
@@ -184,6 +225,28 @@ prisms with a crossing face it is at most 21% at 8 sides, and 4% to 7% at 2048.
 
 **Follow-up:** PF819 and PF820, which build the two bodies right, so that they mesh and these refusals are not
 reached. The measurements are in research 88, "PF560 as built".
+
+### Holes in a rim round whose top moves (PF677, 2026-12-04)
+
+Instructions, best of 3, one core, main against branch `pf677` before its last merges. The first two are the
+one op on a cylinder with a rounded rim, its top moved; the third is the whole test.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| a hole down the round, clear of the top's rail | 71.2M | 86.5M | +21% |
+| the same with a radial hole in the round | 71.2M | 393M | 5.5 times |
+| `draft_rounded_rim.rs::a_radial_hole_in_the_round_is_never_lost` | 418M | 1,749M | 4.2 times |
+
+solidcore builds the first two, the first at 14,100M. In the third it loses the hole
+(`bug:drafted-cylinder-loses-radial-hole`).
+
+**Where the time goes.** Taking the round off used to be refused at once. It now succeeds, and making the round
+again is what is refused: it swallows the mouth of the hole down the round (`Consumed`), or meets the side's
+seam (`AtSeam`).
+
+**Ideas left.** None known that tells these from the radial holes that now build, before the round is made again.
+
+**Follow-up:** PF809, which would build the first two. The measurements are in research 88, "PF677 as built".
 
 ### The end section asked of its end face (PF819, 2026-12-04)
 

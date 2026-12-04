@@ -34,6 +34,16 @@
 //! meet the blend face along what they share, and their tangent contact is what the
 //! crossing test leaves undecided at the most work. A fill face keeps the vertex rule above.
 //!
+//! **Loops left outside** (row `PF677`). A hole's mouth that lies whole in the strip a blend
+//! takes off a face is met by no rail, so the trimmed face would keep its loop outside its
+//! own boundary. The crossing test above does not see it where the hole's wall and the blend
+//! are a pair it leaves undecided. So each face across a new face's edges is asked directly
+//! ([`swallowed`]): a loop the blend does not bound must start in the region the loops it
+//! bounds enclose ([`FaceRecord::contains_uv`], certified); one proved outside is refused
+//! as [`InsertError::Consumed`]. A loop a rail crosses is found so too where its first vertex
+//! is past the rail (a chamfer that reaches under a lip's corner: the rim face was left with
+//! two loops that cross, its volume right by their signs). A face with one loop, or none but the blend's, is not read.
+//!
 //! **Cost.** Each new face's box against the body's box tree ([`Brep::faces_meeting`]); a face
 //! that shares no vertex with the new face goes to `scx_check`'s certified crossing test
 //! ([`scx_check::faces_cross_pairs`], `CF3`/`CF4`). In debug builds a neighbour of a blend
@@ -72,7 +82,10 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceRecord, FaceSide, LoopRecord, UseGeom,
+    UvSide, VertexId,
+};
 use scx_check::{CheckError, Finding};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -212,14 +225,88 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
         .collect()
 }
 
+/// Whether `face` has a loop outside the region its other loops bound, where `new` holds the
+/// faces a blend made across it (module docs, **Loops left outside**). A loop whose place the
+/// enclosures do not decide is taken to be inside.
+fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
+    if face.loops().len() < 2 {
+        return false;
+    }
+    let (blended, rest): (Vec<_>, Vec<_>) = face.loops().partition(|l| {
+        l.uses()
+            .any(|u| u.edge().fins().any(|f| new.contains(&f.face)))
+    });
+    if blended.is_empty() || rest.is_empty() {
+        return false;
+    }
+    let bounded = |loops: Vec<LoopRecord>| {
+        let rec = face.record();
+        FaceRecord::new(rec.surface.clone(), rec.sides, loops)
+    };
+    let by_blend = bounded(blended.iter().map(|l| l.record().clone()).collect());
+    rest.iter().any(|l| {
+        let Some(u) = l.uses().next() else {
+            return false;
+        };
+        let at = match &u.record().geom {
+            UseGeom::Pcurve { curve, interval } => curve.point(interval.min()),
+            UseGeom::Point(p) => *p,
+        };
+        // loops that bound a region only with another (two rings of a tube with no seam) are
+        // asked with every loop but this one
+        let side = by_blend.contains_uv(at).or_else(|| {
+            let others = face.loops().filter(|o| o.index() != l.index());
+            bounded(others.map(|o| o.record().clone()).collect()).contains_uv(at)
+        });
+        side == Some(UvSide::Outside)
+    })
+}
+
 /// The room check of one pass (module docs) on its blended body `out`, whose new faces are
 /// `made` and `fills`', with `changes` from the pass's body to `out`.
 ///
 /// # Errors
 ///
+/// [`InsertError::Consumed`] for a loop left outside its face, and [`breaks`]' errors.
+pub(crate) fn room(
+    out: &Brep,
+    changes: &Changes,
+    made: &[MadeFace],
+    fills: &[MadeFill],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let made_ids: BTreeSet<FaceId> = made
+        .iter()
+        .map(MadeFace::face)
+        .chain(fills.iter().flat_map(|f| f.faces().iter().copied()))
+        .collect();
+    let beside: BTreeSet<FaceId> = made_ids
+        .iter()
+        .filter_map(|&id| out.face(id))
+        .flat_map(across)
+        .filter(|f| !made_ids.contains(f))
+        .collect();
+    for face in beside.into_iter().filter_map(|f| out.face(f)) {
+        if swallowed(face, &made_ids) {
+            return Err(InsertError::Consumed {
+                face: face.id(),
+                loops: face.loops().len(),
+            });
+        }
+    }
+    breaks(out, changes, made, fills, budget, stop)
+}
+
+/// The crossing half of [`room`]: whether a new face of `out` breaks through a wall. Asked
+/// alone of a trim that is not the result (`insert`'s `no_room`), where a loop left outside
+/// its face is what the crease trim is for.
+///
+/// # Errors
+///
 /// [`InsertError::BreaksThrough`] for a proved crossing (the lowest pair in `scx_check`'s
 /// order), [`InsertError::Exhausted`] and [`InsertError::Stopped`].
-pub(crate) fn room(
+pub(crate) fn breaks(
     out: &Brep,
     changes: &Changes,
     made: &[MadeFace],
@@ -246,6 +333,7 @@ pub(crate) fn room(
                 .map(|&id| (id, Breaker::Fill { vertex: f.vertex() })),
         );
     }
+    let made_ids: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
     let mut pairs = BTreeSet::new();
     // (new face, neighbour) pairs asked under row BL28, in debug builds only: everything of
     // that row sits behind `cfg!(debug_assertions)`, so a release build runs BL40's check alone
@@ -325,7 +413,6 @@ pub(crate) fn room(
     };
     // a pair across a partner round shares at most `NEIGHBOUR_WORK` on average (module docs,
     // row NP1); every other far pair is asked as before
-    let made_ids: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
     let partnered = |a: FaceId, b: FaceId| {
         out.face(a).is_some_and(|fa| {
             across(fa)

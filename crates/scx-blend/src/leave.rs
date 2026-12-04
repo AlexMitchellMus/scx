@@ -51,6 +51,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailKnot, RailSpan, RailSweep, Station};
@@ -658,12 +659,20 @@ impl Leaver<'_> {
             })
     }
 
-    fn knot(&self, s: &Station, budget: &mut Budget) -> Result<RailKnot, TraceError> {
+    /// The rail's knot at `s`, an end of a window read on `side` of it.
+    fn knot(
+        &self,
+        s: &Station,
+        side: Approach,
+        budget: &mut Budget,
+    ) -> Result<RailKnot, TraceError> {
         budget.charge(1)?;
-        self.blend().rail_knot(s).map_err(|cause| TraceError::Rail {
-            edge: self.run.edge(),
-            cause,
-        })
+        self.blend()
+            .rail_knot(s, side)
+            .map_err(|cause| TraceError::Rail {
+                edge: self.run.edge(),
+                cause,
+            })
     }
 
     /// The rail's foot over the parameters `u x v`, enclosed.
@@ -761,8 +770,8 @@ impl Leaver<'_> {
         let lo_sign = self.sign(form, &lo).ok_or(grazing)?;
         let mut halvings = 0;
         let (slope, sweep) = loop {
-            let ka = self.knot(&lo, budget)?;
-            let kb = self.knot(&hi, budget)?;
+            let ka = self.knot(&lo, Approach::Above, budget)?;
+            let kb = self.knot(&hi, Approach::Below, budget)?;
             if let Some((d, r)) = self.slope(form, &ka, &kb, [lo.t(), hi.t()], budget)?
                 && (d.lo > 0.0 || d.hi < 0.0)
             {
