@@ -294,10 +294,13 @@ fn top_edges_below_the_crossing(which: usize) {
 
 /// solidcore #23105, past the crossing (`bug:crossing-rounds-mitred`): the pin builds two neighbouring rounds in turns and
 /// mitres them where their bands cross (volume [`mitred_sphere_block_volume`], 59677.6979 on
-/// all four at 2). scx refuses them as too large, naming the crossing as the fit. Built in
-/// turns by hand (`+x`, then `+y` on the result), scx builds at 1 (the closed form) but the
-/// second turn stops at 2 on `RibNeedsGeneral` across the first round (row `PT11`); the mitre
-/// is carried by row `PT8` (research 80 `PM1-3cbd as built`).
+/// all four at 2). scx refuses them where their rails cross, at `x = 30 - r`, `y = ±(20 - r)`
+/// on the top face: neighbours share a vertex, so the pin's band fit names none, and the
+/// crossing is refused as it is (coordinator 12-04; before, a search of trial builds named
+/// the crossing's radius as too large). Built in turns by hand (`+x`, then `+y` on the
+/// result), scx builds at 1 (the closed form) but the second turn stops at 2 on
+/// `RibNeedsGeneral` across the first round (row `PT11`); the mitre is carried by row `PT8`
+/// (research 80 `PM1-3cbd as built`).
 #[test]
 fn neighbouring_rounds_crossing_past_their_ends_are_refused_at_the_crossing() {
     let fit = crossing_fit();
@@ -311,11 +314,13 @@ fn neighbouring_rounds_crossing_past_their_ends_are_refused_at_the_crossing() {
                 section: Section::Circle,
             };
             match with_cx(|cx| blend(&part, &[ask], cx)) {
-                Err(InsertError::TooLarge { fits, .. }) => {
+                Err(InsertError::BandsCross { at, .. }) => {
+                    let (x, y) = (30.0 - r, 20.0 - r);
                     assert!(
-                        (fits - fit).abs() < 1e-4,
-                        "{edges:?} round {r}: fits {fits}, crossing {fit}"
+                        (at.x - x).abs() < 1e-6 && (at.y.abs() - y).abs() < 1e-6,
+                        "{edges:?} round {r}: crosses at {at:?}, not ({x}, ±{y})"
                     );
+                    assert!((at.z - 25.0).abs() < 1e-9, "{edges:?} round {r}: {at:?}");
                 }
                 other => panic!(
                     "{edges:?} round {r}: {:?}",

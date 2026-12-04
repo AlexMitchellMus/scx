@@ -156,6 +156,20 @@ pub enum NodeKind {
     Pole,
     /// A branch crosses a periodic seam of one surface's uv: split there, two arcs.
     Seam,
+    /// Branches of a tangent curve meet: a contact of order above 2 from which more than two
+    /// branches leave along which the surfaces touch (the pin's tangent curve pass marches
+    /// each from it). A vertex of any edge through it. Sampled only (`Owed::TangentTrace`).
+    Tangent,
+}
+
+impl NodeKind {
+    /// Whether branches meet here as curves of their own: a vertex of any edge through it
+    /// ([`Self::Crossing`] and [`Self::Tangent`]). A [`Self::Pole`] or [`Self::Seam`] only
+    /// splits one curve for a surface's uv.
+    #[must_use]
+    pub const fn meets(self) -> bool {
+        matches!(self, Self::Crossing | Self::Tangent)
+    }
 }
 
 /// An isolated point: the surfaces touch there (a definite relative form within the

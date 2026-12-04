@@ -26,6 +26,7 @@ use scx_local::{
 };
 use scx_make::{Bound, Span, extrude, face, sheet};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -854,6 +855,11 @@ fn an_ellipse_arc_moves_to_its_offset() {
 /// The sheet of the parabola `y = x^2`, `x` in `[0, 1]` along u, extruded along z over
 /// `[0, 1]` in v (the pin's `parabola` surface), as one NURBS face.
 fn parabola_sheet() -> Brep {
+    parabola_sheet_to(1.0)
+}
+
+/// [`parabola_sheet`] trimmed at `u = u1` (its surface still running to `u = 1`).
+fn parabola_sheet_to(u1: f64) -> Brep {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]
@@ -867,7 +873,9 @@ fn parabola_sheet() -> Brep {
         None,
     )
     .unwrap();
-    with_cx(|cx| scx_make::nurbs_sheet(n, None, cx))
+    let trim = Bound::Box(Extent2d::from_bounds(0.0, 0.0, u1, 1.0).unwrap());
+    let trim = (u1 < 1.0).then_some(&trim);
+    with_cx(|cx| scx_make::nurbs_sheet(n, trim, cx))
         .unwrap()
         .body
 }
@@ -922,4 +930,137 @@ fn a_nurbs_sheet_grows_tangent_or_curvature_continuous() {
         assert_eq!(counts(&out), (1, 4, 4));
         assert_eq!(class(&out), Class::Sheet);
     }
+}
+
+/// The pin takes an edge within ten tolerances of its box side as on it (`grown_side`): an
+/// edge about five tolerances inside the parabola sheet's `x = 1` side grows the sheet as the
+/// side does, the arc from `x = 1` to the new side 0.75. The band is decided by an enclosed
+/// bound on the surface's speed across the strip, not by samples.
+#[test]
+fn a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side() {
+    let tol = doc().resolution().xsect().mm();
+    // `|S_u|` is `√5` at `x = 1`: five tolerances in space.
+    let u1 = 1.0 - 5.0 * tol / 5f64.sqrt();
+    let b = parabola_sheet_to(u1);
+    let side = edge_through(&b, [u1, u1 * u1, 0.5]);
+    let out = natural(&b, side, 0.75);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let end = vbox(&out)[3];
+    assert!(
+        (parabola_arc(end) - parabola_arc(1.0) - 0.75).abs() < 1e-7,
+        "{end}"
+    );
+    // Twenty tolerances in is past the band: not a side.
+    let far = parabola_sheet_to(1.0 - 20.0 * tol / 5f64.sqrt());
+    let u = 1.0 - 20.0 * tol / 5f64.sqrt();
+    let side = edge_through(&far, [u, u * u, 0.5]);
+    let err = run(&far, &[side], 0.75, Continuation::Natural).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::NotSide(_)))
+        ),
+        "{err:?}"
+    );
+}
+
+/// The pin's legs arch (`brep_side_extend::legs_arch`), its top a polynomial cubic: at
+/// `z = 0` and `z = 10` the leg from (5, -5) up to (5, 0), the cubic over to (-5, 0), the leg
+/// down to (-5, -5), lofted: two plane legs and a NURBS top.
+fn nurbs_legs_arch() -> Brep {
+    use scx_make::PatchSide;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let line = |a: [f64; 3], b: [f64; 3]| {
+        let (a, b) = (Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]));
+        let c = scx_curve::Line::new(a, b - a).unwrap();
+        PatchSide::new(scx_curve::Curve::Line(c), Extent1d::new(0.0, 1.0).unwrap())
+    };
+    let section = |z: f64| {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let top = NurbsCurve::new(
+            knots,
+            vec![
+                [5.0, 0.0, z],
+                [5.0, 20.0 / 3.0, z],
+                [-5.0, 20.0 / 3.0, z],
+                [-5.0, 0.0, z],
+            ],
+            None,
+        )
+        .unwrap();
+        vec![
+            line([5.0, -5.0, z], [5.0, 0.0, z]),
+            PatchSide::new(
+                scx_curve::Curve::Nurbs(top.into()),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            ),
+            line([-5.0, 0.0, z], [-5.0, -5.0, z]),
+        ]
+    };
+    with_cx(|cx| {
+        scx_make::loft::loft_sheet(
+            &[section(0.0), section(10.0)],
+            1,
+            [scx_make::loft::Leave::default(); 2],
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+fn planes(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .count()
+}
+
+/// Ported from the pin (`the_whole_top_rises_from_the_arc_or_a_leg`): the arch extended 5 at
+/// its top, picked on the curved top's edge or on a leg's, rises whole to `z = 15`; the legs
+/// stay planes, each seam one edge, the bottom where it was.
+#[test]
+fn the_whole_top_of_a_legs_arch_rises_from_the_top_or_a_leg() {
+    let b = nurbs_legs_arch();
+    assert_eq!(counts(&b), (3, 10, 8));
+    assert_eq!(planes(&b), 2);
+    for through in [[0.0, 5.0, 10.0], [5.0, -2.5, 10.0]] {
+        let e = edge_through(&b, through);
+        let out = run(&b, &[e], 5.0, Continuation::Natural)
+            .unwrap_or_else(|err| panic!("{through:?}: {err}"))
+            .body;
+        assert_eq!(counts(&out), (3, 10, 8), "{through:?}");
+        assert_eq!(planes(&out), 2, "{through:?}");
+        assert_eq!(class(&out), Class::Sheet, "{through:?}");
+        for v in out.vertices() {
+            let z = v.point().z;
+            assert!(
+                z.abs() < 1e-9 || (z - 15.0).abs() < 1e-9,
+                "{through:?}: z {z}"
+            );
+        }
+        for p in [
+            [5.0, 0.0, 12.5],
+            [-5.0, 0.0, 12.5],
+            [5.0, -2.5, 15.0],
+            [0.0, 5.0, 15.0],
+            [-5.0, -2.5, 15.0],
+            [5.0, -2.5, 0.0],
+        ] {
+            edge_through(&out, p);
+        }
+    }
+}
+
+/// Ported from the pin (`a_legs_outer_edge_is_refused`): a leg's outer edge does not run on
+/// into the curved top.
+#[test]
+fn a_legs_outer_edge_is_unsupported() {
+    let b = nurbs_legs_arch();
+    let e = edge_through(&b, [5.0, -5.0, 5.0]);
+    let err = run(&b, &[e], 5.0, Continuation::Natural).unwrap_err();
+    assert!(
+        matches!(err, LocalError::Unsupported(LocalCause::Extend(_))),
+        "{err:?}"
+    );
 }

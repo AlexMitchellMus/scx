@@ -54,6 +54,8 @@ pub enum LocalRefusal {
     EveryFace,
     /// The body has no such face.
     NoFace(FaceId),
+    /// The body has no such edge.
+    NoEdge(EdgeId),
     /// The loop is not an inner loop of the face (the outer loop, or past the last).
     NotAHole {
         /// The face.
@@ -319,6 +321,9 @@ impl fmt::Display for LocalError {
             }
             Self::Refused(LocalRefusal::NoFace(face)) => {
                 write!(f, "{face}: not a face of the body")
+            }
+            Self::Refused(LocalRefusal::NoEdge(_)) => {
+                f.write_str("an edge named is not the body's")
             }
             Self::Refused(LocalRefusal::NotAHole { face, hole }) => {
                 write!(f, "{face}: loop {} is not an inner loop", hole.index())

@@ -67,7 +67,7 @@ impl<const D: usize> CompatibleCurves<D> {
 
 /// `curve` with its knots `a + (k - c) / (d - c) (b - a)` for its domain `[c, d]`, the end
 /// knots exactly `a` and `b`; the curve itself when its domain is `[a, b]` already.
-fn map_domain<const D: usize>(
+pub(crate) fn map_domain<const D: usize>(
     curve: &NurbsCurve<D>,
     a: f64,
     b: f64,
