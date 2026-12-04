@@ -38,7 +38,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::pair::Mark;
 use super::rails::crossed;
 use super::section::{
-    Cut, Holds, MIN_EDGE, MIN_SWEEP, Piece, Placed, Section, area_centroid, cut, cut_marks,
+    Cut, Holds, MIN_EDGE, MIN_SWEEP, Piece, Placed, Section, Way, area_centroid, cut, cut_marks,
     matched, nearest, on_piece, pieces_in, stations,
 };
 use crate::error::MakeError;
@@ -91,6 +91,7 @@ pub fn loft_connectors(
         apex: None,
         connectors: &how.connectors,
         rails: &crossed(rails),
+        way: Way::Step,
     };
     let zone = cx.doc.resolution().zone().mm();
     let mut budget = cx.budget();

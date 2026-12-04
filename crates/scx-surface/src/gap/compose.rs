@@ -54,7 +54,7 @@ use scx_nurbs::bezier::binomial;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::nurbs::PcurveOnNurbs;
+use super::nurbs::{PcurveOnNurbs, kept_to};
 use super::{Aim, Bracket, Field, Short, norm};
 
 /// The largest degree of the composed difference.
@@ -1048,14 +1048,13 @@ impl PcurveOnCells<'_> {
     ) -> Option<f64> {
         let [u, v] = pcurve_piece(self.0.pcurve, ab)?;
         let (hu, hv) = (hull(&u), hull(&v));
-        if self
-            .0
-            .net
-            .is_some_and(|p| !p.holds(Ivl::new(hu.0, hu.1), Ivl::new(hv.0, hv.1)))
-        {
+        let [ku, kv] = self.0.kept;
+        if self.0.net.is_some_and(|p| {
+            let on = |(lo, hi), kept| kept_to(Ivl::new(lo, hi), kept);
+            !p.holds(on(hu, ku), on(hv, kv))
+        }) {
             return None;
         }
-        let [ku, kv] = self.0.kept;
         let us = cells(self.0.n, ParamAxis::U, hu, ku)?;
         let vs = cells(self.0.n, ParamAxis::V, hv, kv)?;
         if us.len() * vs.len() > CELLS {

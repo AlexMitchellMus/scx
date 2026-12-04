@@ -12,8 +12,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
+use scx_nurbs_surface::Net;
 use scx_testkit::dd::Dd;
 
+use super::super::nurbs::{NetPad, kept_in};
 use super::*;
 
 /// A fixed sequence of values in `[0, 1)`.
@@ -278,7 +280,7 @@ fn checked(
         pcurve,
         curve,
         net: None,
-        kept: super::super::nurbs::kept_in(n, pcurve),
+        kept: kept_in(n, pcurve, false),
     };
     let cells = PcurveOnCells(&field);
     assert!(cells.composes());
@@ -430,7 +432,7 @@ fn a_bound_under_the_allowance_is_narrowed_within_the_budget() {
         pcurve: &pcurve,
         curve: &curve,
         net: None,
-        kept: super::super::nurbs::kept_in(&n, &pcurve),
+        kept: kept_in(&n, &pcurve, false),
     };
     let run = |aim, limit| {
         let mut budget = Budget::new(limit);
@@ -460,4 +462,79 @@ fn a_bound_under_the_allowance_is_narrowed_within_the_budget() {
             );
         }
     }
+}
+
+/// A pcurve along a side of the box its surface's net is read within a bound over: its poles
+/// are on the side, so it is held there however far its pieces' enclosures round past it, and
+/// its gap is the net's and the bound, over every piece.
+#[test]
+fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
+    let side = 0.999_99;
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 200.0, 200.0]).unwrap(),
+        KnotVector::new(1, vec![side, side, 3.0, 3.0]).unwrap(),
+        Net::new(
+            2,
+            2,
+            vec![
+                [0.0, side, 0.0],
+                [0.0, 3.0, 0.0],
+                [200.0, side, 0.0],
+                [200.0, 3.0, 0.0],
+            ],
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    // uneven knots, and poles at their Greville points: `u(t) = t`
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..60).map(|i| 200.0 * fmath::powi(f64::from(i) / 60.0, 2)));
+    knots.extend([200.0; 4]);
+    let us: Vec<f64> = (0..knots.len() - 4)
+        .map(|i| (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0)
+        .collect();
+    let kv = KnotVector::new(3, knots.clone()).unwrap();
+    let poles = us.iter().map(|&u| [u.min(200.0), side]).collect();
+    let pcurve = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv.clone(), poles, None).unwrap()));
+    let points = us.iter().map(|&u| [u, side, 1e-6]).collect();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()));
+    knots.dedup();
+    let pad = NetPad {
+        bound: 1e-5,
+        box_: n.domain(),
+    };
+    let gap = |kept| {
+        let f = PcurveOnNurbs {
+            n: &n,
+            pcurve: &pcurve,
+            curve: &curve,
+            net: Some(pad),
+            kept,
+        };
+        let aim = Aim::Width(2.5e-5);
+        let mut budget = Budget::new(10_000);
+        PcurveOnCells(&f)
+            .gap(&knots, aim, &mut budget, &Stop::new())
+            .map(|c| (c.bracket, c.left.len()))
+    };
+    // by their enclosures alone some pieces are off the box, and have no bound
+    assert!(!matches!(gap([None, None]), Ok((_, 0))));
+    let (b, left) = gap(kept_in(&n, &pcurve, true)).unwrap();
+    assert_eq!(left, 0);
+    assert!((1.1e-5..1.2e-5).contains(&b.upper()), "{b:?}");
+    assert_eq!(kept_in(&n, &pcurve, false), [None, None]);
+    // one pole the least step past the side: its values are not proved on the box
+    let Curve2::Nurbs(c) = &pcurve else {
+        unreachable!()
+    };
+    let moved = |to: f64| {
+        let mut poles = c.points().to_vec();
+        poles[5][1] = to;
+        let c = NurbsCurve::new(c.knot_vector().clone(), poles, None).unwrap();
+        kept_in(&n, &Curve2::Nurbs(Arc::new(c)), true)
+    };
+    assert!(moved(side).iter().all(Option::is_some));
+    assert!(moved(side.next_up()).iter().all(Option::is_some));
+    assert_eq!(moved(side.next_down())[1], None);
 }

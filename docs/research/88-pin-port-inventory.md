@@ -16221,6 +16221,26 @@ A blend that isn't refused `Off` does no new work. A refusal that finds a strip 
 
 Sampled: none new. Solidcore bugs: one new, above.
 
+## PF960 as built, first part (2026-12-04): an offset is read by its definition
+
+**What was wrong.** A record whose face is an offset by its definition (`offset`: the base, the distance, the bound its net is certified within, and the map from the net's parameters to the base's) was refused at `definition.offset`. The body of case `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` has one, so call #2 landed `input`.
+
+**What is read.** `scx_import_sc` reads schema 5's `offset`. Its face is built as the kernel's `Offset` of the record's base, with the record's net as its net. Nothing is fitted. The map (reversed, scaled or swapped parameters) is applied to the base, so the surface keeps the record's parameters.
+
+- The bound is what the record states, and `Offset::from_net` proves the net within it by the certificate a fit is accepted by. The pin certifies it again on reading too. Where the certificate stops past the stated bound without showing a point past it, its own bound is kept and the offset is marked unproven.
+- A net surely past the bound is refused (`ProceduralError::NotAsStated`), and so is a net past the base's domain (`PastBase`). A distance of zero, a negative bound and a singular map are refused when the record is checked.
+- An offset of a blend (`blend_offset`) is still not read.
+
+**Two fixes to a pcurve's gap** on a surface read through a net with a bound. Neither raises a tolerance.
+
+| Fix | What it proves | Tested at its edge |
+|---|---|---|
+| `gap::nurbs::kept_in` | A NURBS pcurve with positive weights is a convex combination of its control points, so if they are all in the net's domain the curve is too. Before, the enclosure of a piece along a side could round past the side (1.9e-15 in this body) and the gap was unbounded. Without a period the points must be in the domain exactly | `a_pcurve_along_a_padded_nets_side_is_held_by_its_poles`: a control point on the side, and one the least step past it |
+| `scx_brep::pcurve::standing_off` | A bracket read through a net is no narrower than twice the net's recorded bound, so no less is asked. A gap is taken only where its upper end is within the edge's reach, so the wider bracket lets nothing further off through | `a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach`: a reach just wider than the upper end, and one just narrower |
+
+**Open.** Call #2 now opens its body and is refused at the chamfer: the wedge at edge 4 is not bounded, as an offset's normal has no enclosure. The second part is the pin's `prepare_closed_chamfer_supports`.
+
+**Sampled.** No site.
 ## PF907b as built (12-04): two part walls on one cylinder
 
 `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` is built. A groove runs along a pocket's wall, round its corners. The corner of the pocket is an exact cylinder and the groove's wall there is a net fitted to it, so the two are one surface and the general intersector had no answer (`ssi_pair`).
@@ -16449,3 +16469,165 @@ The whole corpora, main against the branch: fillets 663.98G and 663.95G, blend_r
 
 Solidcore bugs: none.
 
+## PF963 as built (2026-12-04)
+
+The `short_end` body whose side leans in by 0.02 or 1e-3 (1.1° and 0.06°) was cut by two walls, x = 10 and the upright's back, where the pin ends the chamfer on x = 10 alone, in all four positions (PF922's table: 34116.731747 against 34116.732893 at 0.02 and size 0.5, 34106.052963 against 34106.126291 at size 2, 34000.127859 against 34000.131625 at 1e-3 and size 2).
+
+**Cause.** The leaning side meets the upright's back within 10°. The pin (`make_nx1_corner_topology`, `tangent_sides_same_convexity`) counts such a side as smooth, of the blend's convexity (WR-600), and the other side as a cliff. With one cliff it closes the round on the cliff's end face, x = 10, whatever the order round the vertex. scx's `free_cap::end_plane` wanted two cliffs and fell back to BL14h's cut by both.
+
+**Built.** `end_plane` takes a side that runs on into its end face within `PIN_TANGENCY_SIN` as smooth. One smooth side and one cliff: the cliff's end face closes the end. Two cliffs: the squarer, as in PF922. Both smooth: the cut by both, as before (the pin refuses that one, status 1001, in all four positions). The same limits and refusals as PF922: plane faces, a straight edge, four edges at the vertex, and neither side edge leaving in the other's end face.
+
+**Across 10°.** The pin's rule changes there: just inside it closes on the cliff's wall in every position, just outside it takes the first of two cliffs by the order round the vertex. scx's answer does not jump in this body, because the cliff's wall, x = 10, is also the squarer of the two. Chamfer 0.5, one wall's closed form:
+
+| Lean | scx | The pin, mirrored | The pin, as it is or turned 180° |
+|---|---|---|---|
+| 9.9° | 34978.792675 | 34978.792675 | 34978.792675 |
+| 10.1° | 34998.871357 | 34998.871357 | 34998.996737, on the back wall; refused at size 1 |
+
+Both of the pin's answers at 10.1° are right for the wall they end on: 34998.871357 is the closed form ended on x = 10, and 34998.996737 the closed form ended on the back wall, 34998.996737348265 (the section's area times the offset between the two planes at its centroid, added to x = 10's). Neither is a wrong solid. The pin's body depends on the order round the vertex there (`bug:blend-end-wall-by-order-round-the-vertex`), as at a lean of 0.25 (35399.904567, the back wall's closed form 35399.904566836).
+
+**Builds where the pin refuses.** Both sides smooth (`both_sides_smooth_keep_the_cut_by_both`, two end faces flaring out by 5°): scx builds the cut by both at its closed form, 0.952504 less than the prism's 10; the pin refuses the chamfer and the round of 1 in all four positions (status 1001, `trim_leaks`).
+
+**Corpus.** A probe on the branch over fillets, blend_replay and every other difftest: no end reaches the new rule (no end with one smooth side and one cliff, and none with both smooth, gets this far). Rule 1's ends in PF922's table (11991, the drafted peg, slanted-side-into-upright-corner) stop earlier and do not move. No count row changed.
+
+**Tests.** `short_end::either_side_of_an_upright_side`: leans in and out by 0.25, 10.1°, 9.9°, 0.02 and 1e-3, chamfers 0.5, 1 and 2 and the round 1, each as is and mirrored in x and in y, all at one wall's closed form to 1e-11, Solid, no crossing edges. `the_mould_of_the_body_is_filled` takes the leans inward too. `cap_on_end_face::both_sides_smooth_keep_the_cut_by_both`: a block whose two end faces flare out by 5°, the cut by both at its closed form, `1 / (12 tan 5°)` less than the prism. Changed expectations: the leans 0.02 and 1e-3 inward held the cut by both walls, which was wrong.
+
+**Cost** (`instructions:u`, main 17d39311a against this branch, built the same way, the new and changed tests skipped): scx-blend's tests 5653.44e9 to 5653.58e9 (+0.003%) and its unit tests 9.939e9 to 9.938e9; the fillets difftest 2182.953e9 to 2182.975e9 (+0.001%); blend replay 644.6309e9 to 644.6313e9 (unchanged). The new work is two cross and dot products per side at a two-wall end. All of scx-blend passes on both.
+
+**Sampled.** None. **Solidcore bugs.** None new; past 10° the pin's order rule is `blend-end-wall-by-order-round-the-vertex`.
+
+## PF123 slice 4 as built (12-04): end angle and strength
+
+**What a caller has now.**
+
+- `LoftEnd::Leave(Leave { angle, strength })` at either end of `loft`. The loft leaves its first section, or arrives at its last, turned by `angle` (radians, within `LEAVE_MOST_ANGLE`, 85 degrees, either way; positive turns outward) about the section's sides, and with its speed across the section scaled by `strength` (above 0, below `LEAVE_STRENGTH_BELOW`, 3).
+- `loft_sheet(sections, degree, leaves, cx)` takes the same pair for a sheet.
+- A leave of angle 0 and strength 1 at both ends is the free loft bit for bit: the loft never takes the new path then (`LoftEnd::is_free`).
+
+**How** (`loft/leave.rs`, one path for solids and sheets). The free skin is built as before. Its homogeneous derivative across each end section is read off its first or last two control rows, turned (each control point about the section's tangent at its Greville parameter, the pin's corner rule where two pieces meet with a corner), and scaled. The skin is then made again through the same sections at the same parameters, cubic across, with those derivatives as edge conditions: `Edge::Held` on polynomial sections and `Edge::Homogeneous` on rational ones, the weight's derivative scaled as the pin does. The pin builds its own columns for this (P5's `skin_through_fields`); scx hands the fields to CN4's skin.
+
+**Regularity.** A conditioned skin must pass the pin's own test, `certify_regular` at distance 0 as `leave_regular` calls it: on every Bezier patch the squared reduced normal `|N'|^2`, and its square, have every Bernstein coefficient above its running error bound; a patch not proved is quartered, the least middle first, up to `MAX_REGULARITY_PATCHES` (20,000). It is `NurbsSurface::certify_regular` in scx-nurbs-surface (`fold/regular.rs`), beside the fold prover. It is not the `N . d > E` test of `certify_no_fold`. Not proved: `LeaveFolds`, naming the ends whose leave is not the default. The pin factors a pole first (`detect_pole`, `new_pole`); scx does not, so a patch that closes to a point is not certified and the loft is refused (Owed `LEAVE-POLE`).
+
+**Refusals**, all the pin's: `LeaveStrength`, `LeaveAngle` (by end, NaN included), `LeaveBesideSquare` (a leave beside a square end), `LeaveOffPlane` (an angle at a section whose control points are not in a plane: a sheet's), `LeaveTurnedFlat` (an angle that turns the loft into the section's plane), `LeaveFolds`, `LeaveDegree` (a sheet asked below the cubic its sections allow). `LeaveNotPlain` is scx's: `loft_rails`, `loft_guided`, `loft_spirals` and `loft_to_point` take no leave; the pin has no such makers with leaves. The pin's `AngleWithHoles` has no counterpart (scx sections have no holes).
+
+**Against the pin**: its sections matched (`match_loft_section_runs`, `loft_runs`), then `loft_leaving` or `loft_sheet_leaving`. Volumes and areas at 1e-11.
+
+| Loft | Leaves (first; last) | scx | Pin |
+|---|---|---|---|
+| circles r 5 at z 0, r 3 at z 10 | default | 513.1268000863329, 363.11882613267846 | the same; the frustum's closed form |
+| the same | strength 1.5; 0.7 | the same as the default | the same |
+| the same | 20°, 1; -10°, 1.3 | 538.5146491607396, 369.6947719639047 | the same |
+| squares 10 and 6, 10 apart | 30°, 1; default | 809.368889828816, 503.1410291987366 | 809.3688898288159, 503.1410291987364 |
+| squares 10, 8, 10 at z 0, 2, 10 | strength 2; strength 2 | 692.6453852487075, 550.7880880504835 | 692.6453852487076, 550.7880880504835 |
+| square 100 at z 0, circle r 30 at z 80 | 30°, 1; default | 577891.4787664495, 39897.28452374123 | 577891.4787664496, 39897.28452374123 |
+| circles r 0.8, 2 apart | -20°, 1.2 both | 2.9306740147105375, 12.778637139177603 | 2.9306740147105366, 12.778637139177597 |
+| the same | -80°, 2.9 both | `LeaveFolds` at both ends | the same |
+| circles r 20, 10, 20 at z 0, 5, 40 | -15°, 1.2; 15°, 0.8 | `LeaveTurnedFlat` at the first | the same |
+| squares, shifted sideways | 10°, 1; -25°, 1.6 | `LeaveTurnedFlat` | the same |
+| sheet: three open polylines, quadratic | 20°, 1.5; strength 0.8 | area 113.19051905989119 | 113.1905190598912 |
+
+**The crease (PF980, `bug:loft-leave-creases-circles`).** On a circle the pin's turned field is not G1 at the circle's double knots: a quarter's middle point, its end and the next middle lie on one line, their turned fields do not. The mild rings' wall creases at u = 0.25, 0.5, 0.75 by 0 on the sections and about 10 degrees half way. scx builds the same surface (parity); `scx_check` at `Scope::Full` reports the crease (`Crease`, Sampled), the pin's check does not look for it. The test `a_leave_creases_a_circle_at_its_knots_as_the_pin_does` holds it. PF980 mends the field.
+
+**Where it differs from the pin:**
+
+- The pin's `loft_leaving` keeps the match's starts through the skin where section planes turn (`matched_sections_on_turned_planes_keep_their_starts_through_the_skin`); scx starts them as its free loft does. Lofts in parallel planes are the same.
+- A polar patch is refused, not factored (`LEAVE-POLE`).
+- The full check of the cornered lofts does not finish (PF945), so they are held to the structure check.
+
+**Costs**, instructions per loft in user space (the difference of 25 and 5 lofts, over 20). The free loft on the branch is main's (the default path is not touched).
+
+| Loft | scx free | scx with the leave | Pin with the leave |
+|---|---|---|---|
+| circles 5 and 3, default | 3.9M | 3.9M | 77.7M |
+| circles 5 and 3, 20° and -10° | 3.9M | 13.9M | 173.6M |
+| rings, -20°, 1.2 | 3.8M | 13.9M | 198.2M |
+| squares, 30° | 0.5M | 2.4M | 112.0M |
+| three squares, strength 2 | 1.7M | 3.2M | 121.8M |
+| square to circle, 30° | 3.1M | 13.2M | 213.5M |
+| sheet, 20° and 0.8 | 0.4M | 1.0M | 10.6M |
+
+A leave costs a second skin and the regularity proof, 1.9 to 5 times the free loft, and a tenth or less of the pin's.
+
+**Tests.** `scx-make/tests/loft_leave.rs`: the default leave against the free loft, the pin's bodies above, the pin's fold test, both sides of every refusal, and the plain-only refusals. In `loft/leave.rs`: the pin's `default_leaves_give_todays_skin`, `an_angle_turns_a_square_end_about_its_sides`, `a_leave_at_the_last_section_acts_as_at_the_first`, the winding, and the crease. In `fold/regular.rs`: a flat square and a saddle regular, a collapsed patch and a bowtie not certified.
+
+**Open.** PF980 (the crease). Starts on turned planes and polar patches (coord test-gaps).
+
+Sampled: none new. Solidcore bugs: one new, `loft-leave-creases-circles`.
+## PF965 as built (2026-12-04): walls that leave a straight edge together
+
+**The case.** The full check of a loft of rounded rectangles (`lofts-equal-sections` of the conformance suite, first 6b173964a691320b: three equal sections, each turned on by one segment) did not finish: `FacesCross` `Exhausted` for the pairs of neighbouring walls, a flat one and a quarter-round one that meet tangentially along a straight edge, at budgets 1e4, 1e5 and 1e6 (8 pairs undecided at each, up to 13 s), and unlimited not done in 8 minutes.
+
+**The cause.** All the work is in `Survey::plans`. Pieces of the two walls beside their shared edge are apart, a strip's width from it, by little more than the coincidence, and only along the one direction square to the edge in the tangent plane there. The normal cones overlap, so the pair goes to the 256-box trial solve, which finds no isolated critical point (the walls are tangent along a line) and runs out; then it is halved 64 times, and each part's apart test (`Candidates::apart`) takes its direction between the parts' box middles, which leans along the edge, and `range_along` there overshoots by the square of the part's size. Next to the edge the gap is then about 1.2e-5 against the coincidence 1e-5, never proved, and the critical solve sweeps the edge box by box.
+
+**What scx does now.** Before the trial solve, after the normal-cone proofs, `Candidates::apart_square` tries the four directions square to the pieces' sides at their middles, in the tangent plane there, with the ranges of the pieces' own control points: the Bézier patch cut to the piece by `BezierPatch::clipped`, the cut widened by 16 eps of the patch's parameters to carry the cut's rounding (under 6 eps), the ranges and the coincidence compared in interval arithmetic. Along that direction a straight side of a net is one point and the net lies to one side of it, so the range ends at the side to within rounding. A pair proved so has no intersection and is dropped. Only pieces of NURBS surfaces with whole-patch hulls are tried; the rest go on as before. Walls that leave a bent edge have no one such direction and are not helped: strong tapers (0.6 of the first section at the last) and bent rims stay undecided, row PF945.
+
+**The proof's margin** (`survey.rs`, `walls_beside_a_straight_side_are_apart_by_more_than_the_coincidence`): two walls leaving a straight side 8 long, a flat one and a parabolic one, in a frame turned off every axis, with the coincidence 1e-9 mm. Apart by 1.0001 times it (1e-13 mm more, some fifty roundings of their coordinates), they are proved apart at once (4 units); 1.00003 times also, 1.00001 not. Nearer by a ten-thousandth they are never proved apart. Main proved them apart only from twice the coincidence (at 1.1 times it ran out of 1e7 units).
+
+**Crossings beside the edge are still found** (`faces_cross_shared.rs`, `walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found`): two NURBS walls share a straight edge and leave it smoothly, and the second turns back over it and comes down through the first, `back` from the edge. Main and this branch answer the same: crossing found at 1e-4 (ten times the zone of 1e-5), 1e-3, 1e-2 and 0.1 from the edge, the depth past the zone and the witness on the line; undecided (never clean) at 1.5e-5 and 3e-5; clean when the wall turns back without reaching (−1e-4).
+
+**The lofts**, `check` at `Scope::Full`, budget 2e5 (main: 8 pairs undecided in each, about 93,000 to 105,000 units):
+
+| Loft (corner radius r, half sides a, b) | Sections | Now | Units |
+|---|---|---|---|
+| 6b173964a691320b (r 2.1605, a 1.6026, b 1.3499, turned by one segment each) | 3 | clean | 5,326 (about 83 ms) |
+| the same, first and last | 2 | clean | 5,302 |
+| r 0.5, a 8, b 3, equal | 2 / 3 | clean | 7,525 / 7,549 |
+| r 0.1, a 5, b 5, equal | 2 / 3 | clean | 13,852 / 13,876 |
+| r 4, a 0.5, b 2, equal | 2 / 3 | clean | 5,874 / 5,898 |
+| r 4, a 0.5, b 2, the last 0.9 times the first | 2 | clean | — |
+| r 0.5, a 8, b 3 and r 0.1, a 5, b 5, the same | 2 | 8 undecided (PF945) | — |
+| any of them tapering to 0.6, or three uneven sections | 2 / 3 | undecided (PF945) | — |
+
+**The pin** checks 6b173964a691320b at `CheckLevel::All` with no failure in 57 ms and 936M user instructions (its loft: volume 384.8169, 10 faces).
+
+**Cost** of the corpora, user instructions per case, main against this branch on one machine (`case-cost` with the offset corpus added, every case its own process):
+
+| Corpus | Cases | Main | Branch | Ratio |
+|---|---|---|---|---|
+| booleans | 353 | 6135.99 G | 6133.16 G | 0.9995 |
+| offset | 109 | 21.80 G | 21.80 G | 1.0000 |
+| scx-make loft tests | 120 | 256.36 G | 256.51 G | 1.0006 |
+
+No verdict moves in booleans or offset. Of the 189 boolean cases over 0.1 G, all are within 1% but two lofts of elbows (968-loft-hollow-elbow-60deg-5sections 0.897, -90deg-10sections 0.920), which are cheaper. 13 cases of 20 to 50 M instructions showed 2 to 6% more once; three runs of four of them each give −2.4% to +0.9%, the same either way: the noise of the process at that size, not the change. The loft tests are all within 0.5%. The lofts of the table move from undecided to clean, and nothing else moves.
+
+**Tests.** New: the two above. Not portable: the pin has no test of these walls. The 12 conformance lofts are rerun by the suite's owner.
+
+**Sampled.** No site. Solidcore bugs: none.
+## PF964 as built (2026-12-04): a loft whose first step goes back
+
+**The rule.** `matched` points the first section's normal toward the second section's centre, and the rest follow it (the pin's `faces_back`). Where the first step goes one way and the loft the other, a dish whose first section is at the bottom of the hollow in its end, the walls and caps come out inside out, and the body's orientation check refuses them: `Defect(Finish(Orientation(Inward)))` on main. Heights are not read. `loft` (and so `loft` through runs of one curve, `with_joins`, which is the same entry) makes the loft once more with the first normal the other way (`Way::Back`), on `Inward` only: any other refusal or defect of the first try is returned as it was. The second try's sections and skin are the first's turned round. A second `Inward` is the typed refusal `LoftRefusal::InsideOut` (`loft_inside_out`), never a defect, and so is the first one in `loft_to_point`, `loft_rails` and the guided lofts, which are made one way only. The pin turns no loft round.
+
+**A body the retry makes.** The dish of `loft_back.rs`: circles (height, shift sideways, radius) = (0, 0, 1), (−1, 0.3, 3), (1, 0.9, 7). The second step is twice the first for every control point, so the sections are at v = 0, 1/3 and 1 whatever the chords are, and through them r = 1 + 6v, the shift is 0.9v and z = 6v² − 5v. The volume is π∫r² z′ dv = π∫(1 + 6v)²(12v − 5) dv over [0, 1] = 67π = 210.48670779051604. scx has it to 1e-9 with three faces, from either end, facing up or down, drawn as whole circles or as quarters (runs or not), and the full check finds nothing. The pin has 210.48670779051608, three faces, its check clean.
+
+Moving the sections sideways alone cannot make one. With every section the same circle carried sideways, z(v) has a lowest point, and the slices just above it cut the wall in two circles of the same radius whose centres are apart by the sideways speed times the time between them: equal circles that are not the same circle cross. They miss each other only nested, so the radius must grow faster than the centre moves (|c′| < r′ at the turning point), as in the dish.
+
+**The 285.69.** be02ce1d3175b30b's `Defect` carried the volume of the orientation check's first level (2- and 4-point Gauss, `orient.rs` `LEVELS[0]`): 285.69175966796246, with the estimated error 14.4828. The quadrature stops at the first level whose |V| is over four times the summed difference of its two rules, so an accepted value can be off by up to a quarter of itself if that difference is honest (here 0.56%, against the pin's 284.10269382403214). The difference is an estimate, not a bound: the quadrature does not prove the sign. Where a planar face's plane has the whole shell on one side (`support`, by interval enclosures) or a NURBS face holds an extreme point (`extreme`), the sign is proved that way and the quadrature only fills in the reported volume. be02ce1d3175b30b has neither, so its sign is the quadrature's, with the estimate at 5% of the volume against the quarter allowed, and the true error 0.56%. The sign could be wrong only where the difference of the two rules understates the true error more than fourfold, which a smooth face panelled at its breaks does not show; it is not proved.
+
+**The conformance lofts** (`loft_back.rs`, pin run here, `CheckLevel::All` clean on all):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| be02ce1d3175b30b (second height below the first) | 284.10269382403214 | `Defect` Inward | 284.10269382403214, faces cross (as the pin's) |
+| 6ef578551aac7049 | −16.710409351422445 | +16.710409351422445, faces cross | the same |
+| 02d7c7e79581069e | 245.0679259090791 | the same, clean | the same |
+| a3310817e2a505b9 | 174.43143140125875 | the same, clean | the same |
+| 17eb9ab401c50c5b, 6fefa8cf170fae92, d25e408b3a5dad3a (pin −82.77350082159795), 2247d636ea61bbf3 | built | built, crossings or folds | the same |
+
+Only be02ce1d3175b30b moves: from a defect to the pin's body. The crossings are the pin's too, recorded in docs/12 under `loft-crosses-its-own-end`.
+
+**A second `Inward` happens.** Of 6000 random lofts (three to eight circles or squares, heights stepping either way) 5992 build, none with a negative volume, and 8 are refused `InsideOut` both ways: all squares whose heights go back past earlier ones. In each, one way round the plane of a cap has the whole shell on one side and says inside out while the volume says otherwise (474: −234.655 ± 0.008), and the other way round the volume says inside out. A shell that does not cross itself cannot disagree with itself so, so these cross themselves either way. The pin builds the one pinned in `a_loft_that_folds_back_past_its_start_is_refused_both_ways` with the volume 234.6552 and a clean check (docs/12).
+
+**Cost**, user instructions of one loft (the difference of 11 and 1, over 10), one core of one machine:
+
+| Loft | scx | Pin |
+|---|---|---|
+| be02ce1d3175b30b (made twice) | 9.80M | 192.1M |
+| the dish (made twice) | 8.74M | 152.7M |
+| 02d7c7e79581069e (once) | 5.89M | 328.4M |
+| 6ef578551aac7049 (once) | 4.83M | 161.0M |
+
+A loft whose first try builds runs the code it ran before (the way is one comparison in `matched`), so lofts that built are unchanged; only one the check turned inside out is made a second time.
+
+**Tests.** `crates/scx-make/tests/loft_back.rs`, new: the dish (three ways and as runs), square ends from either end, a guided dish refused by name, be02ce1d3175b30b, the two sound hollows, 6ef578551aac7049 and the squares refused both ways. Not portable: the pin has no test of these.
+
+**Sampled.** No site. Solidcore bugs: `loft-crosses-its-own-end`, extended.

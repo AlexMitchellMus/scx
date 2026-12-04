@@ -37,7 +37,7 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
     if plan.placed.len() != 2 {
         return Ok(None);
     }
-    if !plan.ends.iter().all(|e| matches!(e, LoftEnd::Free)) {
+    if !plan.ends.iter().all(LoftEnd::is_free) {
         return Ok(None);
     }
     let (Some(bottom), Some(top)) = (corners(plan, 0), corners(plan, 1)) else {

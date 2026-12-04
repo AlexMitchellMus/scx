@@ -1584,7 +1584,7 @@ pub fn pcurve_edge_gap(
             pcurve,
             curve,
             net: pad,
-            kept: nurbs::kept_in(n, pcurve),
+            kept: nurbs::kept_in(n, pcurve, pad.is_some()),
         };
         let cells = compose::PcurveOnCells(&field);
         if cells.composes() {

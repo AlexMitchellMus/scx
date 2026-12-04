@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::EPS_REL;
-use scx_num::domain::UvDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -73,7 +73,9 @@ use super::base::{
 use super::dual::D1;
 use super::series::{MAX, Ser};
 use crate::Surface;
-use crate::approximate::{ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::approximate::{
+    ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate, net_bound,
+};
 use crate::error::SurfaceError;
 
 /// The pieces the fold check bisects the box into before the offset is
@@ -198,18 +200,7 @@ impl Offset {
             place: &Affine::IDENTITY,
             flip: [false, false],
         };
-        let source = Source {
-            def,
-            over,
-            breaks: [
-                breaks(&base, ParamAxis::U, over.x_interval()),
-                breaks(&base, ParamAxis::V, over.y_interval()),
-            ],
-            joints: [
-                joints(&base, ParamAxis::U, over.x_interval()),
-                joints(&base, ParamAxis::V, over.y_interval()),
-            ],
-        };
+        let source = Source::new(def, over);
         let fit = approximate(
             &source,
             &SurfaceAim {
@@ -244,6 +235,95 @@ impl Offset {
             aim,
             net: Arc::new(fit.surface),
             bound,
+            proof,
+        })
+    }
+
+    /// `base` moved by `distance` along its normal, its net the one given at the base's own
+    /// parameters, which says it is within `stated` (in the model's units) of the offset: a
+    /// net written with its definition, read back. Nothing is fitted. The statement is proved
+    /// by the certificate a fit is accepted by ([`approximate`]), and the fold check is run,
+    /// over the net's box.
+    ///
+    /// The bound is `stated` where the proof comes within it, and the proof's own where that
+    /// stops past it without showing a point past it ([`OffsetProof::Unproven`]).
+    ///
+    /// A NURBS base is periodic in the directions it closes smoothly in
+    /// ([`NurbsSurface::with_smooth_periods`]) and no others, whatever its periods were, where
+    /// the net covers its whole domain: the offset's two sides of the cut are then one smooth
+    /// surface, though the net's need not be.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for a distance or a stated bound not finite or
+    /// a bound below zero; [`ProceduralError::PastBase`] for a net past the base's domain;
+    /// [`ProceduralError::NotAsStated`] for a net surely farther than `stated` from the offset;
+    /// [`ProceduralError::SelfIntersecting`] and [`ProceduralError::NoNormal`] as
+    /// [`Offset::new`]. [`ProceduralError::Nested`], [`ProceduralError::Fit`] over the budget,
+    /// the stop flag and the net's enclosures, and [`ProceduralError::NotWithin`], as
+    /// [`Offset::new`].
+    pub fn from_net(
+        base: Surface,
+        distance: Length,
+        net: NurbsSurface<3>,
+        stated: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
+        let d = distance.mm();
+        if !(d.is_finite() && stated.is_finite() && stated >= 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        check_nesting(&base, 1)?;
+        let over = net.domain();
+        let have = base.domain();
+        for (axis, d, e) in [
+            (ParamAxis::U, have.u, over.x_interval()),
+            (ParamAxis::V, have.v, over.y_interval()),
+        ] {
+            if let ParamDomain::Bounded(b) = d
+                && !(b.min() <= e.min() && e.max() <= b.max())
+            {
+                return Err(ProceduralError::PastBase { axis });
+            }
+        }
+        let base = opened(base, &over);
+        let fold = fold(&base, d, over, MAX_FOLD_PIECES, budget, stop)?;
+        let def = Def {
+            base: &base,
+            distance: d,
+            place: &Affine::IDENTITY,
+            flip: [false, false],
+        };
+        let net = net.opened([true, true]);
+        let proved = net_bound(&Source::new(def, over), &net, stated, budget, stop)
+            .map_err(ProceduralError::Fit)?;
+        let bound = proved.bound;
+        if proved.past {
+            return Err(ProceduralError::NotAsStated { stated, bound });
+        }
+        if !bound.is_finite() {
+            return Err(ProceduralError::NotWithin {
+                bound,
+                ended: Ended::Floor,
+            });
+        }
+        let within = bound <= stated;
+        let proof = if within && fold == Fold::Clear {
+            OffsetProof::Certified
+        } else {
+            let ended = if within { Ended::Within } else { Ended::Floor };
+            OffsetProof::Unproven { ended, fold }
+        };
+        Ok(Self {
+            base: closed(base, &over),
+            distance: d,
+            place: Affine::IDENTITY,
+            flip: [false, false],
+            over,
+            aim: stated,
+            net: Arc::new(net),
+            bound: if within { stated } else { bound },
             proof,
         })
     }
@@ -414,6 +494,15 @@ fn opened(base: Surface, over: &Extent2d) -> Surface {
         return base;
     }
     Surface::Nurbs(Arc::new(NurbsSurface::clone(n).opened(open)))
+}
+
+/// `base`, a net without its periods, with those it closes smoothly in, where `over` is its
+/// whole domain ([`Offset::from_net`]).
+fn closed(base: Surface, over: &Extent2d) -> Surface {
+    match base {
+        Surface::Nurbs(n) if n.domain() == *over => Surface::Nurbs(n.with_smooth_periods()),
+        other => other,
+    }
 }
 
 /// The definition alone, borrowed: what the fit reads before the value is built.
@@ -770,6 +859,24 @@ struct Source<'a> {
     over: Extent2d,
     breaks: [Vec<f64>; 2],
     joints: [Vec<f64>; 2],
+}
+
+impl<'a> Source<'a> {
+    fn new(def: Def<'a>, over: Extent2d) -> Self {
+        let (u, v) = (over.x_interval(), over.y_interval());
+        Self {
+            def,
+            over,
+            breaks: [
+                breaks(def.base, ParamAxis::U, u),
+                breaks(def.base, ParamAxis::V, v),
+            ],
+            joints: [
+                joints(def.base, ParamAxis::U, u),
+                joints(def.base, ParamAxis::V, v),
+            ],
+        }
+    }
 }
 
 impl SurfaceFn<3> for Source<'_> {
