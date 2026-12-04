@@ -23,8 +23,14 @@
 //!   at a quarter turn is [`DraftRefusal::ConeCloses`]. The frame's axes and the sense are
 //!   kept, so the drafted surface keeps its source axis to the bit.
 //!
+//! - **NURBS face swept along the pull** (the side of an extruded spline outline, row
+//!   `PF866`): the wall each point of its section on the neutral plane sweeps moving along
+//!   the outward normal by `-h tan(theta)` at height `h`, a [`scx_surface::DraftWall`] whose
+//!   certified net is the new surface (`wall` module). Any other NURBS face is
+//!   [`DraftRefusal::NotSweptAlongPull`].
+//!
 //! Positive `theta` turns every outward normal toward the pull. Spheres and tori are
-//! [`DraftRefusal::NotPlaneOrCone`]; a NURBS or procedural face to be drafted is
+//! [`DraftRefusal::NotPlaneOrCone`]; a procedural face to be drafted is
 //! [`DraftUnsupported::NotAnalytic`]. Its neighbours may be NURBS: [`replace_faces`] traces
 //! those sections (`LO3n`).
 //!
@@ -85,6 +91,8 @@ use crate::replace::{
     replace_open,
 };
 use crate::roof::roof_draft;
+
+mod wall;
 
 /// The largest `|n . p|` of a planar face that holds the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
@@ -165,6 +173,18 @@ pub enum DraftRefusal {
         /// The face.
         face: FaceId,
     },
+    /// The NURBS face is not swept straight along the pull from a section across it, so it
+    /// has no drafted wall (`wall` module).
+    NotSweptAlongPull {
+        /// The face.
+        face: FaceId,
+    },
+    /// The swept face's drafted wall folds over its heights: the section's offset passes a
+    /// radius of curvature on its side.
+    WallFolds {
+        /// The face.
+        face: FaceId,
+    },
     /// The drafted face's new surface meets `hole`, a face that shares no vertex with it,
     /// inside both faces, or `hole` lies in the band the draft sweeps.
     BreaksThrough {
@@ -197,9 +217,20 @@ pub enum DraftRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum DraftUnsupported {
-    /// A drafted face is not analytic, or a face a drafted face's new surface may cross is
-    /// procedural.
+    /// A drafted face is not analytic or NURBS, or a face a drafted face's new surface may
+    /// cross is procedural.
     NotAnalytic {
+        /// The face.
+        face: FaceId,
+    },
+    /// The fold check of a swept face's drafted wall did not decide within its pieces.
+    WallUndecided {
+        /// The face.
+        face: FaceId,
+    },
+    /// A swept face's drafted wall's net is not certified within the approximation
+    /// tolerance.
+    WallNotCertified {
         /// The face.
         face: FaceId,
     },
@@ -297,6 +328,7 @@ pub fn draft_faces(
     let mut seen = BTreeSet::new();
     let mut with = Vec::with_capacity(faces.len());
     let mut moves = Vec::with_capacity(faces.len());
+    let mut leans = BTreeMap::new();
     for &f in faces {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
         if !seen.insert(f) {
@@ -304,7 +336,16 @@ pub fn draft_faces(
         }
         let out = out_sign(body, f)?;
         let (surface, mv) = match face.surface() {
-            Surface::Plane(p) => plane_draft(p, out, &draft, f)?,
+            Surface::Plane(p) => {
+                let (s, mv) = plane_draft(p, out, &draft, f)?;
+                if let Surface::Plane(q) = &s
+                    && let Some(lean) =
+                        wall::Lean::plane(q.frame().x().as_vec(), q.frame().z().as_vec(), draft.dir)
+                {
+                    leans.insert(f, lean);
+                }
+                (s, mv)
+            }
             Surface::Cylinder(c) => {
                 let axial = Axial {
                     frame: *c.frame(),
@@ -312,7 +353,7 @@ pub fn draft_faces(
                     half: 0.0,
                     sense: c.sense(),
                 };
-                cone_draft(&axial, out, &draft, f)?
+                round_lean(cone_draft(&axial, out, &draft, f)?, &mut leans, f)
             }
             Surface::Cone(c) => {
                 let axial = Axial {
@@ -321,10 +362,15 @@ pub fn draft_faces(
                     half: c.half_angle(),
                     sense: c.sense(),
                 };
-                cone_draft(&axial, out, &draft, f)?
+                round_lean(cone_draft(&axial, out, &draft, f)?, &mut leans, f)
             }
             Surface::Sphere(_) | Surface::Torus(_) => {
                 return Err(DraftRefusal::NotPlaneOrCone { face: f }.into());
+            }
+            Surface::Nurbs(n) => {
+                let (s, mv, lean) = wall::wall_draft(n, out, &draft, f, body.resolution())?;
+                leans.insert(f, lean);
+                (s, mv)
             }
             _ => return Err(DraftUnsupported::NotAnalytic { face: f }.into()),
         };
@@ -338,7 +384,13 @@ pub fn draft_faces(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
-    let (replaced, touched) = match replace_open(body, &with, Known::default(), cx) {
+    // Smooth edges between a drafted wall and a drafted wall or plane have no transverse
+    // section: given (`wall`).
+    let known = Known {
+        carry: None,
+        given: wall::given_edges(body, &leans, &draft),
+    };
+    let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
         Err(
             e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
@@ -391,6 +443,25 @@ pub fn draft_faces(
     ))
 }
 
+/// A drafted cylinder's or cone's surface and move, its lean recorded for the edges beside a
+/// drafted wall (`wall`).
+fn round_lean(
+    (surface, mv): (Surface, Move),
+    leans: &mut BTreeMap<FaceId, wall::Lean>,
+    f: FaceId,
+) -> (Surface, Move) {
+    let lean = match &surface {
+        Surface::Cylinder(c) => Some((*c.frame(), c.sense(), 0.0)),
+        Surface::Cone(c) => Some((*c.frame(), c.sense(), c.slope())),
+        _ => None,
+    };
+    if let Some((frame, sense, k)) = lean {
+        let axis = frame.z().as_vec() * sense.sign();
+        leans.insert(f, wall::Lean::round(frame.origin(), axis, k));
+    }
+    (surface, mv)
+}
+
 /// The draft's neutral plane, pull and angle.
 struct Pull {
     /// `N`, unit.
@@ -431,6 +502,9 @@ enum Move {
         psi0: f64,
         s: f64,
     },
+    /// A swept face's drafted wall (`wall`): no closed-form bound on where it first
+    /// reaches a box.
+    Wall,
 }
 
 /// +1 when the face's natural normal points out of the material, -1 when into it.
@@ -960,7 +1034,8 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
         body.face(d).ok_or(LocalRefusal::NoFace(d))?,
         body.face(g).ok_or(LocalRefusal::NoFace(g))?,
     );
-    let nurbs = matches!(gf.surface(), Surface::Nurbs(_));
+    let nurbs =
+        matches!(gf.surface(), Surface::Nurbs(_)) || matches!(df.surface(), Surface::Nurbs(_));
     if !nurbs && !is_analytic(gf.surface()) {
         return Err(DraftUnsupported::NotAnalytic { face: g }.into());
     }
@@ -1325,6 +1400,7 @@ fn clear_angle(mv: &Move, b: &Extent3d, angle: f64) -> Option<f64> {
             let turn = (Ivl::from(psi0) - Ivl::new(lo, hi)) * Ivl::from(pin);
             (proved_sign(turn)? == s).then(|| turn.mig())
         }
+        Move::Wall => None,
     }
 }
 
