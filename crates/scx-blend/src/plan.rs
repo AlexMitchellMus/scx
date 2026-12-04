@@ -1084,12 +1084,16 @@ fn plan_body(
                         }
                     }
                     for l in &ls {
-                        let v = ev.get(l.end()).copied();
                         // row BL16-cove: a rail run past its end face onto the face beyond
                         // ends on that face, the end faces' cut crossing it too
-                        if !v.is_some_and(|v| {
-                            face_holds(body, l.onto(), v) || past_end_faces(body, run, &ls, l, v)
-                        }) {
+                        let ends_there = match ev.get(l.end()).copied() {
+                            Some(v) => {
+                                face_holds(body, l.onto(), v)
+                                    || past_end_faces(body, run, &ls, l, v, budget, stop)?
+                            }
+                            None => false,
+                        };
+                        if !ends_there {
                             overflows.push(Overflow::Leaves {
                                 chain: index,
                                 run: k,
@@ -1912,16 +1916,30 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
 
 /// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
 /// its end face onto the face beyond, the other rail's leave (of `ls`) onto its own end face
-/// ([`crate::corner::end_chain`], the end faces one or more). Topology only.
-fn past_end_faces(body: &Brep, run: &Run, ls: &[Leave], l: &Leave, v: VertexId) -> bool {
+/// ([`crate::corner::end_chain`], the end faces one or more). With two end faces (three
+/// other edges, row `BL16-cove`) topology only. Otherwise the face beyond must also continue
+/// its end face smoothly across the edge they share, to the pin's tangency (its walk past
+/// tangent edges round the vertex, `make_nx1_corner_topology`): the end face's surface runs on
+/// into it and still cuts the round there. Across a crease the rail leaves its face before the
+/// end, an overflow. A face beyond on the end face's own surface is a split of it (row
+/// `PF953` B's roll-on), not this end.
+fn past_end_faces(
+    body: &Brep,
+    run: &Run,
+    ls: &[Leave],
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     let Some(other) = ls
         .iter()
         .find(|o| o.end() == l.end() && o.rail() != l.rail())
     else {
-        return false;
+        return Ok(false);
     };
     let Some(vertex) = body.vertex(v) else {
-        return false;
+        return Ok(false);
     };
     let others: Vec<EdgeId> = vertex
         .edges()
@@ -1932,7 +1950,44 @@ fn past_end_faces(body: &Brep, run: &Run, ls: &[Leave], l: &Leave, v: VertexId) 
     if let Some(slot) = onto.get_mut(other.rail()) {
         *slot = other.onto();
     }
-    crate::corner::end_chain(body, &others, run.faces(), onto).is_some()
+    let Some((faces, edges)) = crate::corner::end_chain(body, &others, run.faces(), onto) else {
+        return Ok(false);
+    };
+    if others.len() == 3 {
+        return Ok(true);
+    }
+    // the edge between the face beyond and its end face: the chain's first or last
+    let across = if faces.first() == Some(&l.onto()) {
+        edges.first()
+    } else {
+        edges.last()
+    };
+    let Some(&x) = across else {
+        return Ok(false);
+    };
+    // a face beyond on the end face's own surface is a split of it, not a face that cuts
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let near = if faces.first() == Some(&l.onto()) {
+        faces.get(1)
+    } else {
+        faces.iter().rev().nth(1)
+    };
+    if near.is_none_or(|&f| surface(f) == surface(l.onto())) {
+        return Ok(false);
+    }
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    match read(body, x, interval.mid(), budget, stop) {
+        Ok(r) => {
+            let ([n0, n1], [b0, b1]) = (r.n, r.into);
+            let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
+            Ok(n0.cross(n1).length() <= sin && b0.dot(b1) <= 0.0)
+        }
+        Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether a loop of `face` passes through `v`.
