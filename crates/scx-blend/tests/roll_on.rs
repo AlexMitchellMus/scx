@@ -386,6 +386,25 @@ fn a_join_is_read_where_the_run_ends_on_a_cap_past_a_smooth_crossing() {
     }
 }
 
+/// The area of `out`'s faces on surfaces none of `body`'s faces has: the faces a blend made.
+pub(crate) fn new_area(body: &Brep, out: &Brep) -> f64 {
+    let old: Vec<&Surface> = body.faces().map(scx_brep::Face::surface).collect();
+    (out.faces())
+        .filter(|f| !old.contains(&f.surface()))
+        .map(|f| {
+            scx_mass::face_area(
+                f,
+                scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .sum()
+}
+
 /// `body` moved by `place`, rigidly: turned, or mirrored.
 fn placed(body: &Brep, place: &Affine) -> Brep {
     let doc = Document::default();
@@ -433,7 +452,17 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
                 let ask = BlendAsk { edges, ..ask };
                 let out = inserted(&body, &ask).unwrap();
                 let got = vol(&body) - vol(&out);
-                assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+                // The pin's volume, within what the faces claim: every face of the result is
+                // within the body's resolution of its surface, so the volume taken off is
+                // within the resolution times the area of the faces the blend made. The
+                // marched curves' longer proved spans (row `PF968`) spread the placements by
+                // up to about 2.3e-7 against the pin's 5e-9; row `PF1009` restores the tight
+                // bound.
+                let bound = out.resolution().zone().mm() * new_area(&body, &out);
+                assert!(
+                    (got - off).abs() <= bound,
+                    "{lean} {which:?}: {got} {bound}"
+                );
                 assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
                 let counts = (
                     out.faces().count(),
