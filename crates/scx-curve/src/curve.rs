@@ -170,6 +170,29 @@ impl Curve {
         dispatch!(self, c => c.domain(), n => ParamDomain::Bounded(n.domain()))
     }
 
+    /// The line this curve is, by the same parameter: a [`Curve::Line`] as it is, or a NURBS
+    /// curve of degree 1 with two control points of one weight, which runs between them at an
+    /// even speed (and on past its knots, as the line does). `None` for every other curve, and
+    /// for two control points at one place.
+    #[must_use]
+    pub fn as_line(&self) -> Option<Line> {
+        let n = match self {
+            Self::Line(l) => return Some(*l),
+            Self::Nurbs(n) => n,
+            _ => return None,
+        };
+        let [p, q] = n.points() else { return None };
+        // two stored numbers, equal or not
+        let uneven = matches!(n.weights(), Some([a, b]) if a != b);
+        if n.degree() != 1 || uneven {
+            return None;
+        }
+        let over = n.domain();
+        let (p, q) = (point3(*p), point3(*q));
+        let velocity = (q - p) / over.length();
+        Line::new(p - velocity * over.min(), velocity).ok()
+    }
+
     /// The point at `t` (on the piece above `t` for a NURBS curve, which is continuous).
     #[inline]
     #[must_use]
@@ -529,6 +552,41 @@ pub(crate) mod tests {
     use crate::arcs::Arcs;
 
     const SIDES: [Approach; 2] = [Approach::Below, Approach::Above];
+
+    /// A segment stored as a NURBS curve is its line by the same parameter: over knots that do
+    /// not start at 0 or run the segment's length, either way along it, from any part of it,
+    /// and past its knots. Equal weights change nothing; unequal ones bend the parameter, so
+    /// that one is no line by its own.
+    #[test]
+    fn a_nurbs_segment_is_a_line_by_its_own_parameter() {
+        let (p, q) = ([3.0, -7.0, 11.0], [-40.0, 25.0, 2.5]);
+        let nurbs = |knots: [f64; 2], ends: [[f64; 3]; 2], w: Option<Vec<f64>>| {
+            let [a, b] = knots;
+            let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends.to_vec(), w).unwrap()))
+        };
+        for knots in [[0.0, 1.0], [0.0, 54.3], [-12.5, -3.25], [5.0, 905.0]] {
+            for ends in [[p, q], [q, p]] {
+                for w in [None, Some(vec![1.0; 2]), Some(vec![0.3; 2])] {
+                    let c = nurbs(knots, ends, w);
+                    let line = Curve::Line(c.as_line().unwrap());
+                    let [a, b] = knots;
+                    for s in [-0.25, 0.0, 0.125, 0.5, 0.8, 1.0, 1.5] {
+                        let t = a + s * (b - a);
+                        let (x, y) = (c.jet::<2>(t, SIDES[0]), line.jet::<2>(t, SIDES[0]));
+                        assert!((x.point - y.point).length() < 1e-12, "{knots:?} {s}");
+                        assert!((x.d[0] - y.d[0]).length() < 1e-13, "{knots:?} {s}");
+                        assert!(x.d[1].length() < 1e-13, "{knots:?} {s}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            nurbs([0.0, 1.0], [p, q], Some(vec![1.0, 2.0])).as_line(),
+            None
+        );
+        assert_eq!(nurbs([0.0, 1.0], [p, p], None).as_line(), None);
+    }
 
     fn signed(rng: &mut Rng, scale: f64) -> f64 {
         scale * rng.next_signed_unit()

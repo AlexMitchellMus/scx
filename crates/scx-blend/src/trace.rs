@@ -928,6 +928,10 @@ fn run(
     stop: &Stop,
 ) -> Result<Run, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
+    // a straight edge stored as a NURBS curve is the line it is, by the same parameter: its
+    // round can be the closed form ([`closed`])
+    let spine = curve.as_line().map(Curve::Line);
+    let curve = spine.as_ref().unwrap_or(curve);
     // the first station: the edge's middle, read once per chain, or a station `first` off
     // it (row `PT15e`), read there
     let (tm, reading) = match first {
