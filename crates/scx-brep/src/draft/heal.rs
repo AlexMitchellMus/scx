@@ -54,7 +54,7 @@ use super::Draft;
 use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
-use crate::pcurve::{ExactLoop, PcurveWriteError, placed};
+use crate::pcurve::{ExactLoop, PcurveWriteError, placed, pole_segment, use_ends};
 use crate::record::{EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
@@ -328,6 +328,86 @@ fn use_mid(g: &UseGeom) -> Point2 {
         UseGeom::Pcurve { curve, interval } => curve.point(interval.mid()),
         UseGeom::Point(p) => *p,
     }
+}
+
+/// `uses` with a pole that two merged faces each passed passed once: where the edge between
+/// them ended at the pole, their two uses of its collapsed edge follow each other, and one use
+/// runs over both. `None` where two such uses do not run on in uv, or where the loop comes
+/// back to the pole later, which no loop of one face may.
+fn pole_once(t: &Tables, uses: &[EdgeUse]) -> Option<Vec<EdgeUse>> {
+    let pole = |u: &EdgeUse| {
+        t.edges
+            .get(u.edge)
+            .is_some_and(|g| g.shape == EdgeShape::Collapsed)
+    };
+    let again = |a: &EdgeUse, b: &EdgeUse| a.edge == b.edge && a.sense == b.sense && pole(a);
+    let n = uses.len();
+    // Start where no run is cut in two.
+    let start = (0..n).find(|&i| match (uses.get((i + n - 1) % n), uses.get(i)) {
+        (Some(a), Some(b)) => n == 1 || !again(a, b),
+        _ => false,
+    })?;
+    let mut out: Vec<EdgeUse> = Vec::with_capacity(n);
+    for u in uses.iter().cycle().skip(start).take(n) {
+        match out.last_mut() {
+            Some(last) if again(last, u) => last.geom = run_over(last, u)?,
+            _ => out.push(u.clone()),
+        }
+    }
+    let mut poles = BTreeSet::new();
+    out.iter()
+        .filter(|u| pole(u))
+        .all(|u| poles.insert(u.edge))
+        .then_some(out)
+}
+
+/// [`pole_once`] for a loop whose pcurves are written again.
+fn poles_once(t: &Tables, seq: &mut Vec<(EdgeId, Sense)>) {
+    let again = |a: &(EdgeId, Sense), b: &(EdgeId, Sense)| {
+        a == b
+            && t.edges
+                .get(a.0)
+                .is_some_and(|g| g.shape == EdgeShape::Collapsed)
+    };
+    seq.dedup_by(|b, a| again(a, b));
+    if seq.len() > 1 && matches!((seq.first(), seq.last()), (Some(a), Some(b)) if again(a, b)) {
+        seq.pop();
+    }
+}
+
+/// The geometry of one use of a pole over `a` and then `b`, which start where the other ends.
+fn run_over(a: &EdgeUse, b: &EdgeUse) -> Option<UseGeom> {
+    let ends = |u: &EdgeUse| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
+        UseGeom::Point(p) => [*p, *p],
+    };
+    let ([p, q], [r, s]) = (ends(a), ends(b));
+    // A pole is one line of the parameters: both uses lie along it, the same way.
+    let (a_run, b_run) = (q - p, s - r);
+    let flat = |x: f64, y: f64| x.abs() <= RUN_ON && y.abs() <= RUN_ON;
+    let along = a_run.dot(b_run) >= 0.0 && (flat(a_run.x, b_run.x) || flat(a_run.y, b_run.y));
+    if (r - q).length() > SAME_UV || !along {
+        return None;
+    }
+    if p == s {
+        return Some(UseGeom::Point(p));
+    }
+    pole_segment(p, s, a.sense, a.edge).ok()
+}
+
+/// The fins of `edge`, a pole's two that are now one ([`pole_once`]) once.
+fn fins_once(t: &Tables, edge: EdgeId, fins: impl Iterator<Item = Fin>) -> Vec<Fin> {
+    let pole = t
+        .edges
+        .get(edge)
+        .is_some_and(|g| g.shape == EdgeShape::Collapsed);
+    let mut out: Vec<Fin> = Vec::new();
+    for f in fins {
+        if !(pole && out.contains(&f)) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 /// `loops` with the outer loop first, the others in their order: each loop's turn in uv
@@ -677,10 +757,15 @@ impl Draft {
         if cycles.is_empty() {
             return Err(Skip::Left(Why::Loops));
         }
+        let walked = |c: &Vec<At>| {
+            let uses: Vec<EdgeUse> = c.iter().filter_map(|&x| use_at(x)).cloned().collect();
+            pole_once(t, &uses)
+        };
         let loops: Vec<LoopRecord> = cycles
             .iter()
-            .map(|c| LoopRecord::new(c.iter().filter_map(|&x| use_at(x)).cloned().collect()))
-            .collect();
+            .map(|c| walked(c).map(LoopRecord::new))
+            .collect::<Option<_>>()
+            .ok_or(Skip::Left(Why::Loops))?;
         let survivor = *faces.first().ok_or(Skip::Silent)?;
         let surface = &recs.get(&survivor).ok_or(Skip::Silent)?.surface;
         let loops = outer_first(surface, loops, |l| l).ok_or(Skip::Left(Why::Loops))?;
@@ -696,18 +781,14 @@ impl Draft {
                 let Some(adj) = t.adjacency.get(u.edge) else {
                     continue;
                 };
-                let fins = adj
-                    .fins
-                    .iter()
-                    .map(|x| {
-                        if absorbed.contains(&x.face) {
-                            Fin::new(survivor, x.sense)
-                        } else {
-                            *x
-                        }
-                    })
-                    .collect();
-                fixes.push((u.edge, fins));
+                let fins = adj.fins.iter().map(|x| {
+                    if absorbed.contains(&x.face) {
+                        Fin::new(survivor, x.sense)
+                    } else {
+                        *x
+                    }
+                });
+                fixes.push((u.edge, fins_once(t, u.edge, fins)));
             }
         }
         Ok(GroupPlan {
@@ -1073,14 +1154,19 @@ impl Draft {
         if cycles.is_empty() {
             return Err(Skip::Left(Why::Loops));
         }
+        let walked = |c: &Vec<At>| {
+            let uses: Vec<EdgeUse> = c.iter().filter_map(|&x| use_at(x)).cloned().collect();
+            pole_once(t, &uses)
+        };
         let loops = if exact {
             let mut written: Vec<ExactLoop> = Vec::with_capacity(cycles.len());
             for c in &cycles {
-                let seq: Vec<(EdgeId, Sense)> = c
+                let mut seq: Vec<(EdgeId, Sense)> = c
                     .iter()
                     .filter_map(|&x| use_at(x))
                     .map(|u| (u.edge, u.sense))
                     .collect();
+                poles_once(t, &mut seq);
                 let one = self
                     .exact_loop(&fa.surface, &seq, &doc)
                     .map_err(|e| Skip::Left(Why::Pcurves(e)))?;
@@ -1092,8 +1178,9 @@ impl Draft {
         } else {
             let loops: Vec<LoopRecord> = cycles
                 .iter()
-                .map(|c| LoopRecord::new(c.iter().filter_map(|&x| use_at(x)).cloned().collect()))
-                .collect();
+                .map(|c| walked(c).map(LoopRecord::new))
+                .collect::<Option<_>>()
+                .ok_or(Skip::Left(Why::Loops))?;
             outer_first(&fa.surface, loops, |l| l).ok_or(Skip::Left(Why::Loops))?
         };
         // The fins the absorbed face leaves on its edges, with the survivor in its place.
@@ -1107,18 +1194,14 @@ impl Draft {
             let Some(adj) = t.adjacency.get(u.edge) else {
                 continue;
             };
-            let fins = adj
-                .fins
-                .iter()
-                .map(|f| {
-                    if f.face == b {
-                        Fin::new(a, f.sense)
-                    } else {
-                        *f
-                    }
-                })
-                .collect();
-            fixes.push((u.edge, fins));
+            let fins = adj.fins.iter().map(|f| {
+                if f.face == b {
+                    Fin::new(a, f.sense)
+                } else {
+                    *f
+                }
+            });
+            fixes.push((u.edge, fins_once(t, u.edge, fins)));
         }
         Ok(FacePlan {
             survivor: a,
