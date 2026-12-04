@@ -38,7 +38,7 @@ use scx_nurbs::NurbsCurve;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
 use super::loops::Survey;
-use super::net::up;
+use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::Region;
 use super::rim_point::only_touches;
@@ -64,6 +64,11 @@ pub(super) fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
+    // A plane is worked as its exact image over its extent, whose sides are the lines the
+    // pin's plane gives as its boundary curves; the image's rounding is added to what is
+    // found on it ([`widened`]).
+    let images = [(a, ae), (b, be)].map(|(s, e)| image(s, e));
+    let [a, b] = [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
     let swap = key(b, be) < key(a, ae);
     let order = usize::from(swap);
     let pair = Pair {
@@ -74,10 +79,48 @@ pub(super) fn trace(
         swap,
     };
     match pair.answer(budget, stop) {
-        Ok(t) => Ok(Some(t)),
+        Ok((t, owed)) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
         Err(Cut::Undecided) => Ok(None),
         Err(Cut::End(e)) => Err(e),
     }
+}
+
+/// A plane over `e` as its exact NURBS image in the same uv (`Plane::to_nurbs`), with a bound
+/// of the distance between the image's point and the plane's at every uv of `e` (the `delta`
+/// of [`Net::of`]); `None` for any other kind, and where either cannot be had.
+fn image(s: &Surface, e: &Extent2d) -> Option<(Surface, f64)> {
+    let Surface::Plane(p) = s else {
+        return None;
+    };
+    let n = p.to_nurbs(e).ok()?;
+    let delta = Net::of(s, e)?.delta;
+    Some((Surface::Nurbs(Arc::new(n)), delta))
+}
+
+/// `t`, found on the planes' images, as it holds of the planes: each branch's curve bound,
+/// and its pcurve's on a plane, grown by that image's `delta` (in the caller's order).
+fn widened(mut t: Traced, delta: [Option<f64>; 2]) -> Traced {
+    let far = delta.iter().flatten().fold(0.0_f64, |m, d| m.max(*d));
+    if far == 0.0 {
+        return t;
+    }
+    let grow = |l: Length, d: f64| Length::from_mm(up(l.mm() + d));
+    for b in &mut t.branches {
+        let c = &mut b.certificate;
+        c.curve = match c.curve {
+            CurveBound::ToIntersection(l) => CurveBound::ToIntersection(grow(l, far)),
+            CurveBound::ToSurfaces(l) => CurveBound::ToSurfaces(grow(l, far)),
+        };
+        for (on, d) in c.on_surface.iter_mut().zip(delta) {
+            if let Some(d) = d {
+                *on = OnSurface::Within(match *on {
+                    OnSurface::Within(l) => grow(l, d),
+                    OnSurface::Exact => Length::from_mm(up(d)),
+                });
+            }
+        }
+    }
+    t
 }
 
 /// The two patches in the one order they are worked in; `swap` when it is not the caller's.

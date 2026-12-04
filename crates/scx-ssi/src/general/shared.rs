@@ -43,11 +43,12 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
 use super::net::up;
 use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Traced};
+use super::zeros::{WEIGHT_SPLITS, weight_halves};
 use crate::error::SsiError;
 
 /// The most box pairs the proof tests before it gives up and leaves the pair to the survey.
@@ -392,19 +393,42 @@ impl<'s> Shared<'s> {
 }
 
 /// An upper bound on the sum of the lengths of `n`'s two partials over `d`.
+///
+/// A rational surface whose weights the enclosure cannot prove positive over the whole box is
+/// bisected as [`derivative_bounds`](super::zeros::derivative_bounds) bisects it, and the
+/// halves' bounds joined.
 pub(super) fn slope(n: &NurbsSurface<3>, d: &Extent2d) -> Option<f64> {
-    let jet = n
-        .partials_over::<1>(
-            [
-                Ivl::new(d.x_min(), d.x_max()),
-                Ivl::new(d.y_min(), d.y_max()),
-            ],
-            0,
-            About::Middle,
-        )
-        .ok()?;
-    let norm = |v: [Ivl; 3]| Vec3::new(v[0], v[1], v[2]).norm().hi;
-    Some(norm(jet.get(1, 0)?) + norm(jet.get(0, 1)?))
+    let whole = [
+        Ivl::new(d.x_min(), d.x_max()),
+        Ivl::new(d.y_min(), d.y_max()),
+    ];
+    let [u, v] = partial_norms(n, whole, whole, WEIGHT_SPLITS)?;
+    Some(u + v)
+}
+
+/// The lengths of `n`'s two partials over `b`, upper bounds, halving `b` `depth` times at most
+/// where its weights are not proved positive ([`slope`]).
+fn partial_norms(
+    n: &NurbsSurface<3>,
+    b: [Ivl; 2],
+    whole: [Ivl; 2],
+    depth: u32,
+) -> Option<[f64; 2]> {
+    match n.partials_over::<1>(b, 0, About::Middle) {
+        Ok(jet) => {
+            let norm = |v: [Ivl; 3]| Vec3::new(v[0], v[1], v[2]).norm().hi;
+            Some([norm(jet.get(1, 0)?), norm(jet.get(0, 1)?)])
+        }
+        Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
+            if depth > 0 =>
+        {
+            let [h0, h1] = weight_halves(b, whole);
+            let [au, av] = partial_norms(n, h0, whole, depth - 1)?;
+            let [bu, bv] = partial_norms(n, h1, whole, depth - 1)?;
+            Some([au.max(bu), av.max(bv)])
+        }
+        Err(_) => None,
+    }
 }
 
 /// The straight pcurve `at`, linear in its parameter, as a B-spline on the knots `kv`: its
