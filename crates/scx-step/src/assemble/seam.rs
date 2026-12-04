@@ -21,7 +21,7 @@
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
+use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::{ChartKind, Circle, Curve, Curve2, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -33,7 +33,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
-use scx_surface::{PcurveError, Pole, Surface, pcurve_of};
+use scx_surface::{PcurveError, Pole, Sphere, Surface, pcurve_of};
 use std::sync::Arc;
 
 use super::{Assembler, EdgeIn, Result, reversed};
@@ -695,7 +695,17 @@ impl Assembler<'_> {
                     _ => Ok(()),
                 };
             }
-            [] if points.is_empty() => return Ok(()),
+            [] if points.is_empty() => {
+                // A sphere face that is the outside of its one loop: seated so the loop winds
+                // round the new axis, it gets its seam to the lower pole as a cap does.
+                if let Some(seated) = self.sphere_outside(fi, &surface, &nat, &lifted, work)
+                    && let Some(f) = self.faces.get_mut(fi)
+                {
+                    f.surface = seated;
+                    return self.seam_face(fi, work);
+                }
+                return Ok(());
+            }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_sphere(&surface, &mut points)?
             }
@@ -728,6 +738,125 @@ impl Assembler<'_> {
             ..seam
         };
         self.add_seam(fi, entity, seam)
+    }
+
+    /// The sphere of face `fi` seated to make it the outside of its one loop (the pin's
+    /// `complete_sphere_outside`, #15046, #25090), or `None` to leave the face as read. A loop
+    /// that winds round neither the axis nor a pole encloses a patch, and run clockwise about
+    /// the sphere's outward normal it bounds all the rest of the sphere: a ball written as two
+    /// faces sharing one loop, a cap and the rest round it, has the rest so, and read as the
+    /// cap turned over it comes in with both faces on the cap. The face is taken as the rest
+    /// only where a face beside it settles the loop's way round ([`Self::patch_beside`]): one
+    /// on the same sphere facing the same way, or a plane whose loops are proved the right way
+    /// round (a ball cut flat). Its sphere is then turned about its centre (the same surface):
+    /// the axis towards the loop's mean point, so the upper pole is inside the patch, and the
+    /// x axis through the loop's first vertex. The loop must then run once round the new axis
+    /// the way `u` falls, read from its exact pcurves ([`Self::lift`]): the face holds the lower
+    /// pole and the seam pass gives it its seam there.
+    fn sphere_outside(
+        &self,
+        fi: usize,
+        surface: &Surface,
+        nat: &[Vec<(EdgeId, Sense)>],
+        lifted: &[Lifted],
+        work: &mut Work<'_>,
+    ) -> Option<Surface> {
+        let Surface::Sphere(sphere) = surface else {
+            return None;
+        };
+        let ([l], [lift]) = (nat, lifted) else {
+            return None;
+        };
+        let centre = sphere.frame().origin();
+        let (radius, reach) = (sphere.radius().mm(), self.allowance());
+        let same = |g: &Surface| {
+            matches!(g, Surface::Sphere(o)
+                if (o.frame().origin() - centre).length() <= reach
+                    && (o.radius().mm() - radius).abs() <= reach)
+        };
+        if !self.patch_beside(fi, same) {
+            return None;
+        }
+        let mut sum = Vec3::default();
+        let mut n = 0.0;
+        for u in &lift.uses {
+            let curve = &self.edge_in(u.edge)?.curve;
+            for &t in &u.ts {
+                sum += curve.point(t) - centre;
+                n += 1.0;
+            }
+        }
+        let up = sum * (1.0 / n);
+        let start = self.point_of(lift.uses.first()?.start)? - centre;
+        let frame = Frame::new(centre, up, start)?;
+        let seated = Surface::Sphere(Sphere::new(frame, sphere.radius(), sphere.sense()).ok()?);
+        let again = self.lift(l, &seated, &poles(&seated), work)?;
+        (again.turns == [-1, 0]).then_some(seated)
+    }
+
+    /// A face sharing an edge with face `fi` settles its loops' way round (the pin's
+    /// `patch_beside`): it lies on a surface `same` takes for face `fi`'s and faces the same
+    /// way, or it lies on a plane whose loops are the right way round
+    /// ([`Self::plane_settled`]) and runs every edge it shares with face `fi` against face
+    /// `fi`, as two faces of a closed shell run an edge they share.
+    fn patch_beside(&self, fi: usize, same: impl Fn(&Surface) -> bool) -> bool {
+        let Some(f) = self.faces.get(fi) else {
+            return false;
+        };
+        let mine: Vec<(EdgeId, Sense)> = f.loops.iter().flatten().copied().collect();
+        let mut planes = Vec::new();
+        for (gi, g) in self.faces.iter().enumerate() {
+            let beside = g
+                .loops
+                .iter()
+                .flatten()
+                .any(|&(e, _)| mine.iter().any(|&(m, _)| m == e));
+            if gi == fi || !beside {
+                continue;
+            }
+            if g.natural == f.natural && same(&g.surface) {
+                return true;
+            }
+            if matches!(g.surface, Surface::Plane(_)) {
+                planes.push(gi);
+            }
+        }
+        planes.into_iter().any(|gi| {
+            let Some(g) = self.faces.get(gi) else {
+                return false;
+            };
+            let against: Vec<bool> = g
+                .loops
+                .iter()
+                .flatten()
+                .flat_map(|&(ge, gs)| {
+                    mine.iter()
+                        .filter(move |&&(e, _)| e == ge)
+                        .map(move |&(_, s)| s != gs)
+                })
+                .collect();
+            !against.is_empty() && against.iter().all(|&a| a) && self.plane_settled(gi)
+        })
+    }
+
+    /// Face `gi`, on a plane, has its loops the right way round (the pin's `plane_settled`):
+    /// written about the plane's natural normal by the exact pcurve writer, they bound a region
+    /// ([`FaceRecord::is_bounded_region`], the certified signed area). Loops the writer cannot
+    /// place, or whose sign does not show, settle nothing.
+    fn plane_settled(&self, gi: usize) -> bool {
+        let Some(g) = self.faces.get(gi) else {
+            return false;
+        };
+        let about: Vec<Vec<(EdgeId, Sense)>> = if g.natural {
+            g.loops.clone()
+        } else {
+            g.loops.iter().map(|l| reversed(l)).collect()
+        };
+        let Ok(records) = self.draft.exact_loops(&g.surface, &about, self.doc) else {
+            return false;
+        };
+        let sides = [ShellId::from_raw(0); 2];
+        FaceRecord::new(g.surface.clone(), sides, records).is_bounded_region() == Some(true)
     }
 
     /// A ring torus face with no bounds at all, both its seams left out by the writer (pin

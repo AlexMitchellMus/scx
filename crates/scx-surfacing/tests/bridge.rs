@@ -941,6 +941,58 @@ fn a_loft_held_g1_between_two_flat_sheets_leaves_each_flat() {
     assert!(n.cross(v(0.0, 0.0, 1.0)).length() > 0.1, "{n:?}");
 }
 
+/// The fit across a held curve is refined only where it misses (the pin's #24605): a loft
+/// from sheet A's edge to a line with a narrow bump near a quarter of the way along. The
+/// derivative across follows the bump, so the spans there are split, while the far quarter,
+/// where the neighbour is straight, keeps the start mesh's eighths. The patch still leaves A
+/// flat along the whole edge.
+#[test]
+fn a_held_fit_is_refined_only_where_it_misses() {
+    let a = flat(0.0, 10.0, 0.0);
+    let ea = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
+    // x = 20, z = 5, y from 0 to 6, pushed to x = 23 by the middle control point
+    let knots = scx_nurbs::KnotVector::new(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.25, 0.3, 1.0, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let ys = [0.0, 0.6, 1.2, 1.5, 1.8, 2.4, 6.0];
+    let pts: Vec<[f64; 3]> = ys
+        .iter()
+        .enumerate()
+        .map(|(i, &y)| [if i == 3 { 23.0 } else { 20.0 }, y, 5.0])
+        .collect();
+    let bump = scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap();
+    let nb = curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(bump)), 0.0, 1.0);
+    let made = held_surface(&[ea, nb]);
+    for i in 0..=64 {
+        let u = f64::from(i) / 64.0;
+        let (n, _) = across(&made, u, 0.0);
+        assert!(
+            n.cross(v(0.0, 0.0, 1.0)).length() <= 1e-6,
+            "normal {n:?} at {u}"
+        );
+    }
+    let f = made.body.face(made.faces).unwrap();
+    let Surface::Nurbs(s) = f.surface() else {
+        panic!("not a NURBS face");
+    };
+    let mut ku: Vec<f64> = s.knots(scx_nurbs_surface::ParamAxis::U).to_vec();
+    ku.dedup();
+    // the grading widens the spans by at most a factor two a span away from the bump; the
+    // last quarter keeps the start mesh's eighths
+    let far: Vec<f64> = ku.iter().copied().filter(|&x| x >= 0.75).collect();
+    assert_eq!(far, [0.75, 0.875, 1.0], "{ku:?}");
+    let near = ku
+        .windows(2)
+        .filter(|w| w[0] >= 0.1 && w[1] <= 0.4)
+        .map(|w| w[1] - w[0])
+        .fold(1.0_f64, f64::min);
+    assert!(near <= 1.0 / 32.0, "{ku:?}");
+    // fewer spans than equal spans of the finest width
+    assert!(((ku.len() - 1) as f64) < 0.5 / near, "{ku:?}");
+}
+
 #[test]
 fn a_loft_held_g2_to_a_cylinder_takes_its_curvature_across_the_edge() {
     // The cylinder of radius 10 about z, its open edge the line x = 0, y = 10; the loft runs
