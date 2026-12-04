@@ -10481,7 +10481,7 @@ Groups: `t_offset::offset_point` 2.8896 M to 2.8906 M, `t_local::t_local` 96.21 
 
 **Ledger.** `reach::two_parallel` and both `is_kept_pinch` are `replaced` by `touches_hold`; the extinct-column functions by `planar_offset`; the functions that part a pinch were `not-ported` here and are `replaced` since PF741.
 
-**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch; built since, below), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; main does the same).
+**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch; built since, below), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; built since, below).
 
 **Checks.** fmt; clippy on scx-local, scx-offset and scx-difftest with all targets; nextest scx-local and scx-offset; the `t_offset` and `t_local` difftest groups; xtask lint; pin-ledger.
 ## PF741 as built (12-03)
@@ -12562,3 +12562,40 @@ The two refusals pay for looking for a common point of the edges. In their other
 **Tests.** `tests/mend.rs`, seven: the four bodies; a vertex at 0, 0.5 and 0.95 of the resolution is put in, at 1.05 and 10 times it is refused; near misses in closed form; orders of faces and edges; a notch's corner close inside an arc is mended where the gap is 1.1 and 2 times the resolution, and refused on the body's first cap where it is 0.99 and 0.5 times, with the outline begun at each of its 7 sides; the three wrong bodies stay refused, at two chords, flat and with the angle bound. `boundary.rs` has one on the limit of rounds and one that tells a crossing of edges from one of chords, each pair in both orders (a true crossing is refused at once); `scx-curve` one on `proved_apart`. `tests/boundary.rs` `a_round_that_folds_back_across_its_edges_is_meshed_again` closes PF725's gap: with the mend across an edge turned off by hand it fails with two folds. In `tests/plan.rs`, the thin wall that a plan used to leave out now meshes, so that test asks for its whole mesh and `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` uses PF819's wrong body.
 
 **Sampled.** None: every distance is proved. Solidcore bugs: none.
+
+## PF744 as built (2026-12-03)
+
+**Was.** `planar_offset` joined offset planes and corners within `xsect`, two zones. A boss stepped by one to two zones (#25159's body) and shelled closed came out with its cavity's two tops as one, so the wall over one half was too thin by the step: a closed solid with the wrong volume.
+
+**Now.** It joins within the zone, the distance within which two places are one, throughout `planar.rs`. A raw offset's corners are meets of three planes, good to rounding, and need no more. The slab pad (10) and probe (100) stay the same multiples, so both are half as long in millimetres; `SLAB_PAD` and `SLAB_PROBE` say what each must exceed: three zones, and 13.
+
+**Tests** (`pin_move_pm1_8c.rs`). `a_stepped_boss_shells_to_its_step_at_every_wall`: steps of 0.5, 0.99, 1, 1.01, 1.1, 1.5, 1.9, 2, 2.1, 3 and 10 zones, walls 0.5, 0.9, 1 and 1.2, the bosses and the operands in either order, and each turned: 352 shells, all closed solids.
+- Over one zone the volume is exact: the largest error is 2.4e-12.
+- At one zone and below, the union has already joined the tops, at either height by operand order. The shell is off by the step over the area that moves, `2w` at most for a cavity `w` wide, and no more.
+
+The test fails on main's code. `a_boss_stepped_by_two_zones_keeps_both_its_cavitys_tops` now holds its volume to 1e-12 relative.
+
+**Costs**, against the branch's base, before main's PF740 was merged in. Instructions of the shell alone, one core, best of 3, in millions:
+
+| Step, wall | Main | Now | Change |
+|---|---|---|---|
+| 1.5 zones, 0.5 | 8.44, wrong | 10.01 | +18.6% |
+| 1.5 zones, 0.9 | 8.52, wrong | 10.08 | +18.4% |
+| 1.5 zones, 1.2 | 5.94 | 6.54 | +10.1% |
+| 100 zones, 0.5 | 10.295 | 10.295 | 0 |
+| 100 zones, 0.9 | 10.303 | 10.303 | 0 |
+| 100 zones, 1.2 | 6.513 | 6.513 | 0 |
+
+A step of one to two zones now costs what any step does. At wall 1.2 main was exact too, and cheaper for having joined the tops.
+
+| Group | Main | Now | Change |
+|---|---|---|---|
+| `t_offset_replay` | 141,482,397,027 | 141,482,352,244 | -0.000% |
+| `t_taper` | 357,613,682 | 357,638,053 | +0.007% |
+| `t_local` | 96,407,814 | 96,408,198 | +0.000% |
+
+The op of each of the 109 replay cases, main against now: at most +0.29% where it is over 20,000 instructions; below that the two differ by less than 800 instructions, the noise of the subtraction. The count file is unchanged.
+
+**Open.**
+- A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
+- PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
