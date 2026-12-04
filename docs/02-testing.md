@@ -366,6 +366,23 @@ cargo test ...`), so the default target is not rebuilt; `CARGO_PROFILE_DEV_DEBUG
 variables. The cost tools (`coord` case and pin cost, the figures in docs/13) build `--release` and the
 benchmarks have their own profiles, so none depends on the dev profile's debug info.
 
+### 8.9 Three feature builds in `cargo xtask tests` (TB4, 12-04)
+
+`cargo xtask tests` lists the test binaries of the library crates in one cargo build for each set of
+features a crate gets from its dependencies (cargo adds the features of everything one build
+selects, so a crate must not share a build with crates that give a dependency a feature it does not
+have alone). The six builds became three; each remaining build is one feature check:
+
+| Build | Crates | The check it gives |
+|---|---|---|
+| none | crates without `scx-testkit` features, and `scx-dxf` and `scx-import-sc` (their `proptest` only adds to `proptest`) | the crate compiles and passes with no testkit feature |
+| `bodies` | the crates that ask for `scx-testkit`'s `bodies` alone, and `scx-brep` (also `proptest`) | the crate compiles and passes without the relations items |
+| `relations` | `scx-blend`, `scx-offset`, `scx-step`, `scx-stitch`, `scx-make` (`["bodies", "relations"]`, the same set: `relations` enables `bodies`) | the crate compiles and passes with `relations` |
+
+`bodies` stays apart from `relations`, and a feature `xtask` does not know (a first-party crate's, or a
+testkit feature other than these) keeps its crate in a build of its own: `build_key` in `xtask` and
+its unit test hold this.
+
 ### 8.7 One test program per big crate (TB1, 12-04)
 
 A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
