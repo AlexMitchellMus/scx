@@ -401,7 +401,7 @@ pub(super) fn torus_plane(
     tol: f64,
 ) -> Option<Closed<Intersection>> {
     let inner = big - small;
-    if !(inner > 0.0) {
+    if inner <= 0.0 {
         return None;
     }
     // Most planes stand far off the class, so it is asked in plain arithmetic first.

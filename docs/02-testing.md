@@ -240,8 +240,8 @@ traced faces is separate work.
 read the error's name. It now keeps the first error. One case, debug build at the profile below
 (CPU s): `boxC/turned/torus` 27.2 to 13.9, `boxB/turned/torus` 20.3 to 12.2.
 
-**Dev and test builds optimised.** `[profile.dev]` is `opt-level = 2` with
-`debug = "line-tables-only"`, third-party packages are `opt-level = 3`, and `xtask`,
+**Dev and test builds optimised.** `[profile.dev]` is `opt-level = 2` (with `debug = 0` since 12-04,
+TB4, section 8.8; this measurement had line tables), third-party packages are `opt-level = 3`, and `xtask`,
 `scx-difftest` and `scx-bench` stay at 0. Debug assertions, overflow checks and incremental
 builds stay on. Four variants were measured one after another on one lane of a 24-core build box,
 with no sccache (cold build is `scx-boolean`'s tests, then every default member's tests;
@@ -376,6 +376,75 @@ section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx
   is listed with `#[path = "x/main.rs"]`. A helper shared by several files is a directory
   `tests/x/mod.rs`: `all.rs` declares it once (`mod x;`, written by `test-list`) and the files that
   use it say `use crate::x;`, as a `mod x;` in each file would load it again under that file.
+
+### 8.8 Debug info off, opt-level kept (TB4, 12-04)
+
+`[profile.dev]` (which the test profile inherits) is `opt-level = 2` and `debug = 0`. Four profiles
+were measured on one host with no sccache, one after another (CPU s: clean test build, nextest,
+difftest build, difftest run; the target directory after the build):
+
+| Profile | build | nextest | difftest build | difftest run | sum | target |
+|---|---|---|---|---|---|---|
+| opt 2, line tables (before) | 3072 | 2110 | 1040 | 1306 | 7528 | 46.0 GB |
+| `debug = 0` (the setting) | 2636 | 2188 | 990 | 1275 | 7089 | 10.2 GB |
+| `opt-level = 1` | 1669 | 2401 | 610 | 1296 | 5976 | 35.6 GB |
+| `opt-level = 1` and `debug = 0` | 1606 | 2418 | 560 | 1304 | 5888 | 9.6 GB |
+
+**Not taken: `opt-level = 1`.** It cuts the build by 45% and the sum by 21%, but the tests cost 14%
+more CPU (2110 to 2401 s), and tests are run far more often than a cold build is made: we do not trade
+slower tests for faster builds. (ci-warm, section 8.10, takes most of the build time away anyway.) Do not
+measure it again without a new reason. Every test and difftest passed in every configuration and no
+recorded row changed.
+
+A panic still prints `file:line:col`; with `debug = 0` a backtrace has function names but no file and
+line for scx's own frames. For line numbers in one run, build that run with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` and a target directory of its own (`CARGO_TARGET_DIR=/path
+cargo test ...`), so the default target is not rebuilt; `CARGO_PROFILE_DEV_DEBUG=true` gives local
+variables. The cost tools (`coord` case and pin cost, the figures in docs/13) build `--release` and the
+benchmarks have their own profiles, so none depends on the dev profile's debug info.
+
+### 8.9 Three feature builds in `cargo xtask tests` (TB4, 12-04)
+
+`cargo xtask tests` lists the test binaries of the library crates in one cargo build for each set of
+features a crate gets from its dependencies (cargo adds the features of everything one build
+selects, so a crate must not share a build with crates that give a dependency a feature it does not
+have alone). The six builds became three; each remaining build is one feature check:
+
+| Build | Crates | The check it gives |
+|---|---|---|
+| none | crates without `scx-testkit` features, and `scx-dxf` and `scx-import-sc` (their `proptest` only adds to `proptest`) | the crate compiles and passes with no testkit feature |
+| `bodies` | the crates that ask for `scx-testkit`'s `bodies` alone, and `scx-brep` (also `proptest`) | the crate compiles and passes without the relations items |
+| `relations` | `scx-blend`, `scx-offset`, `scx-step`, `scx-stitch`, `scx-make` (`["bodies", "relations"]`, the same set: `relations` enables `bodies`) | the crate compiles and passes with `relations` |
+
+`bodies` stays apart from `relations`, and a feature `xtask` does not know (a first-party crate's, or a
+testkit feature other than these) keeps its crate in a build of its own: `build_key` in `xtask` and
+its unit test hold this.
+
+### 8.10 The build directory kept between CI runs (TB5, 12-04)
+
+The `tests` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
+from the last committed snapshot) instead of building every scx crate from nothing. Only a push to
+main commits the disk; a branch or pull request mounts a clone and never writes back, so nothing a
+branch builds can reach main's disk. A fork that sets `CI_RUNNER` has no disk and builds clean, as
+before. The key holds the repository, the job, a hash of `rust-toolchain.toml` and one of the
+`[profile]` tables of `Cargo.toml`, so another toolchain or profile starts a clean disk.
+
+`cargo xtask warm-target prepare --target target [--writer]` runs before the build. A fresh checkout
+gives every file the checkout's time, and cargo would rebuild every workspace crate whatever the disk
+holds; `prepare` keeps `git ls-files -s` of the tree the disk was built from in `target/.warm-index`,
+sets every tracked file and directory to an old time, and sets every file whose blob differs from
+that tree (or that it lacks) to now. Cargo then rebuilds exactly the crates whose files changed,
+and what depends on them: a source, an `include_str!` data file and a build script's input alike
+(cargo's own file lists tie each file to its crate). A deleted or renamed file marks its directory.
+The writer (main) records the tree at once and lists the files it marked in `.warm-pending`;
+`cargo xtask warm-target seal` clears the list once the build and tests passed, so a failed main run
+leaves its files marked for the next. A missing or unreadable index, another toolchain (`rustc -vV`,
+`cargo --version`) or profile variable, or a disk over 85% full empties it for a clean build: never a
+failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
+`include_str!` file, build script input, deleted test file, other toolchain, damaged index).
+
+To force a clean run, set the repository variable `WARM_SALT` to a new value: it is part of the key,
+so the next run on any branch finds no disk (and main commits a new one).
 
 ### 8.1 Benchmarks (`scx-bench`)
 
