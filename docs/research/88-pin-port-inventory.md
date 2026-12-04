@@ -14189,7 +14189,7 @@ The loft line of docs/14 is PF123, in five slices: lofted sheets and open sectio
 - Three or more closed sections on parallel planes, in order, are skinned at their heights, as scx's solid loft does, and not at their chord lengths. So the sheet's walls are the solid's, and their areas differ from the pin's sheet by as much as 12% where a section is far off to the side. The test `a_closed_sheet_is_the_solid_loft_s_walls` holds them to the solid's area less its ends.
 - A flat wall is a plane with its own edges. The pin does this too. A wall closed across the sections, or a round wall of one column, is left a spline.
 - A circle lofted to a point gives a cone (65π for radius 5 and height 12). The pin refuses it.
-- A sheet that would cross itself is refused, and the pin builds it (`bug:loft-sheet-crosses-itself`). So are sections that meet at an inner point, which the pin splits there and builds. No pin test does that.
+- A sheet that would cross itself is refused, and the pin builds it (`bug:loft-sheet-crosses-itself`). So are sections that meet at an inner point, which the pin splits there and builds (PF946, open). No pin test does that.
 - A crease is looked for along the whole joint (`bug:crease-read-at-three-parameters`).
 - A free-form piece of an open section is halved by length; the pin halves it at its middle parameter.
 - The pin's `refined_across_sections` is not ported. No case needed it.

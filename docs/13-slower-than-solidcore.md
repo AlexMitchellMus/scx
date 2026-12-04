@@ -475,7 +475,7 @@ loft. The case below is the sheet from a square to its diamond. Times are of the
 
 | Case | solidcore | scx, `Import` | scx, `Full` | Follow-up |
 |---|---|---|---|---|
-| `a_sheet_to_a_turned_square_is_a_band` | 6.3 ms the first time, 0.5 ms after | 2 ms | over 40 s | a row is to be opened |
+| `a_sheet_to_a_turned_square_is_a_band` | 6.3 ms the first time, 0.5 ms after | 2 ms | over 40 s | PF945 |
 
 - Where the time goes: `scx-check/src/cross.rs` asks for the whole intersection of two walls that share an edge. The
   general surface intersection (`NurbsSurface::taylor`, interval arithmetic, `scx_algo::krawczyk::contraction`) then
