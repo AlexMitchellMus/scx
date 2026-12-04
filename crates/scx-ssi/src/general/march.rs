@@ -408,7 +408,7 @@ enum Corr {
 }
 
 /// `x` of the 4 x 4 system `[m | r]`, by Gaussian elimination with partial pivoting.
-fn solve4(mut m: [[f64; 5]; 4]) -> Option<[f64; 4]> {
+pub(super) fn solve4(mut m: [[f64; 5]; 4]) -> Option<[f64; 4]> {
     for c in 0..4 {
         let (pr, _) = m
             .iter()
@@ -2013,90 +2013,135 @@ impl March<'_, '_> {
         }
         let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
         let (vs, certificate) = self.certify(vs, closed)?;
-        // One knot vector for the three curves: each span's parameter length, every inner
-        // knot twice (C1), three times at a vertex where the curve turns (`Vert::arrive`),
-        // the ends four times. A vertex with a double knot is implied by its neighbours and
-        // is not a control point.
-        let mut knots = vec![0.0; 4];
-        let mut t = 0.0_f64;
-        let mut p3: Vec<[f64; 3]> = Vec::with_capacity(2 * vs.len());
-        let mut pc: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
-        if let Some(f) = vs.first() {
-            p3.push(f.p.to_array());
-            for (k, c) in pc.iter_mut().enumerate() {
-                if let Some(uv) = f.uv.get(k) {
-                    c.push(uv.to_array());
-                }
-            }
-        }
-        let last = vs.len().saturating_sub(2);
-        for (i, w) in vs.windows(2).enumerate() {
-            let [a, b] = w else { continue };
-            let b_in = b.arriving();
-            let d = span_length(a.p, a.t, b.p, b_in.t);
-            t += d;
-            let keep = i == last || b.arrive.is_some();
-            if i < last {
-                knots.extend(core::iter::repeat_n(t, if keep { 3 } else { 2 }));
-            }
-            let h = d / 3.0;
-            p3.extend([(a.p + a.t * h).to_array(), (b.p - b_in.t * h).to_array()]);
-            if keep {
-                p3.push(b.p.to_array());
-            }
-            for (k, c) in pc.iter_mut().enumerate() {
-                if let (Some(&ua), Some(&va), Some(&ub), Some(&vb)) =
-                    (a.uv.get(k), a.vel.get(k), b.uv.get(k), b_in.vel.get(k))
-                {
-                    c.extend([(ua + va * h).to_array(), (ub - vb * h).to_array()]);
-                    if keep {
-                        c.push(ub.to_array());
-                    }
-                }
-            }
-        }
-        let (mut p3, [mut pa, mut pb]) = (p3, pc);
-        knots.extend([t; 4]);
-        if swap {
-            p3.reverse();
-            pa.reverse();
-            pb.reverse();
-            core::mem::swap(&mut pa, &mut pb);
-            knots = knots.iter().rev().map(|k| t - k).collect();
-            ends.reverse();
-            for e in &mut ends {
-                if let End::Rim(r) = e {
-                    *r = match r {
-                        Rim::A => Rim::B,
-                        Rim::B => Rim::A,
-                        Rim::Both => Rim::Both,
-                    };
-                }
-            }
-        }
-        let bad = |_| stalled(at, 0.0);
-        let kv = KnotVector::new(3, knots).map_err(bad)?;
-        let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(bad)?;
-        let ca = NurbsCurve::new(kv.clone(), pa, None).map_err(bad)?;
-        let cb = NurbsCurve::new(kv, pb, None).map_err(bad)?;
-        let certificate = if swap {
-            let [a, b] = certificate.on_surface;
-            Certificate {
-                on_surface: [b, a],
-                ..certificate
-            }
-        } else {
-            certificate
-        };
-        let ends = match ends {
-            _ if closed => Ends::Closed,
-            [start, end] => Ends::Open { start, end },
-        };
-        Ok(Some(Branch {
-            curve: Arc::new(curve),
-            pcurves: [Curve2::Nurbs(Arc::new(ca)), Curve2::Nurbs(Arc::new(cb))],
-            ends,
-            certificate,
-        }))
+        assemble(&vs, ends, closed, certificate, swap, at).map(Some)
     }
+}
+
+/// The branch on the vertices `vs` (a closed one ends at its first vertex again): one knot
+/// vector for the three curves, per span the cubic Hermite of its ends' points with their
+/// tangents and uv velocities (module docs), the operands the other way round with `swap`.
+/// `at` names the place where the curves cannot be built.
+fn assemble(
+    vs: &[Vert],
+    mut ends: [End; 2],
+    closed: bool,
+    certificate: Certificate,
+    swap: bool,
+    at: Point3,
+) -> Result<Branch, SsiError> {
+    // One knot vector for the three curves: each span's parameter length, every inner
+    // knot twice (C1), three times at a vertex where the curve turns (`Vert::arrive`),
+    // the ends four times. A vertex with a double knot is implied by its neighbours and
+    // is not a control point.
+    let mut knots = vec![0.0; 4];
+    let mut t = 0.0_f64;
+    let mut p3: Vec<[f64; 3]> = Vec::with_capacity(2 * vs.len());
+    let mut pc: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+    if let Some(f) = vs.first() {
+        p3.push(f.p.to_array());
+        for (k, c) in pc.iter_mut().enumerate() {
+            if let Some(uv) = f.uv.get(k) {
+                c.push(uv.to_array());
+            }
+        }
+    }
+    let last = vs.len().saturating_sub(2);
+    for (i, w) in vs.windows(2).enumerate() {
+        let [a, b] = w else { continue };
+        let b_in = b.arriving();
+        let d = span_length(a.p, a.t, b.p, b_in.t);
+        t += d;
+        let keep = i == last || b.arrive.is_some();
+        if i < last {
+            knots.extend(core::iter::repeat_n(t, if keep { 3 } else { 2 }));
+        }
+        let h = d / 3.0;
+        p3.extend([(a.p + a.t * h).to_array(), (b.p - b_in.t * h).to_array()]);
+        if keep {
+            p3.push(b.p.to_array());
+        }
+        for (k, c) in pc.iter_mut().enumerate() {
+            if let (Some(&ua), Some(&va), Some(&ub), Some(&vb)) =
+                (a.uv.get(k), a.vel.get(k), b.uv.get(k), b_in.vel.get(k))
+            {
+                c.extend([(ua + va * h).to_array(), (ub - vb * h).to_array()]);
+                if keep {
+                    c.push(ub.to_array());
+                }
+            }
+        }
+    }
+    let (mut p3, [mut pa, mut pb]) = (p3, pc);
+    knots.extend([t; 4]);
+    if swap {
+        p3.reverse();
+        pa.reverse();
+        pb.reverse();
+        core::mem::swap(&mut pa, &mut pb);
+        knots = knots.iter().rev().map(|k| t - k).collect();
+        ends.reverse();
+        for e in &mut ends {
+            if let End::Rim(r) = e {
+                *r = match r {
+                    Rim::A => Rim::B,
+                    Rim::B => Rim::A,
+                    Rim::Both => Rim::Both,
+                };
+            }
+        }
+    }
+    let bad = |_| stalled(at, 0.0);
+    let kv = KnotVector::new(3, knots).map_err(bad)?;
+    let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(bad)?;
+    let ca = NurbsCurve::new(kv.clone(), pa, None).map_err(bad)?;
+    let cb = NurbsCurve::new(kv, pb, None).map_err(bad)?;
+    let certificate = if swap {
+        let [a, b] = certificate.on_surface;
+        Certificate {
+            on_surface: [b, a],
+            ..certificate
+        }
+    } else {
+        certificate
+    };
+    let ends = match ends {
+        _ if closed => Ends::Closed,
+        [start, end] => Ends::Open { start, end },
+    };
+    Ok(Branch {
+        curve: Arc::new(curve),
+        pcurves: [Curve2::Nurbs(Arc::new(ca)), Curve2::Nurbs(Arc::new(cb))],
+        ends,
+        certificate,
+    })
+}
+
+/// A vertex of a branch through traced points: the point, its uv on each surface, its unit
+/// tangent and the uv velocities of that tangent (the tangent curve pass, `tangent`).
+pub(super) type Through = (Point3, [Point2; 2], Vec3, [Vec2; 2]);
+
+/// The branch on the points `pts` (a closed one ends at its first point again), assembled as
+/// the march's are, with `ends` and `certificate` as given (in the order of the operands the
+/// points are on; the other way round with `swap`).
+pub(super) fn hermite_branch(
+    pts: &[Through],
+    ends: [End; 2],
+    closed: bool,
+    certificate: Certificate,
+    swap: bool,
+) -> Result<Branch, SsiError> {
+    let vs: Vec<Vert> = pts
+        .iter()
+        .map(|&(p, uv, t, vel)| Vert {
+            p,
+            uv,
+            t,
+            vel,
+            node: None,
+            arrive: None,
+            sided: false,
+        })
+        .collect();
+    let at = pts.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.0);
+    assemble(&vs, ends, closed, certificate, swap, at)
 }
