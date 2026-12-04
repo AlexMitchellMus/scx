@@ -19882,6 +19882,46 @@ Slice 4 is ledger work only; it changes no code.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
 
+## bodyq port slice 3 as built (2026-12-04): per-span radial bounds, and patches read over their own part (PF1020)
+
+**Per-span radial bounds.** The pin's `query::contact::face_nurbs_radial_bounds` (#23563) bounds a NURBS face's distance from a cylinder's axis by its pieces' boxes, not by one box over the whole face. Slice 1 left it `partial`: scx used the face's whole certified box (`box_radii` on `Face::bounding_box`). Now:
+- `scx_surface::Surface::piece_boxes(uv)` (new) gives a NURBS surface's certified box over each knot span the uv box meets (`box_over` on each `knot_parts` cell in u by v). Any other kind gives its one `box_over`. Nothing is sampled.
+- `scx_bodyq::contact::cylinder::piece_radii` meets the whole box's radii with the union of the piece boxes' radii. `inside` and `outside` filter by it first, as the pin does.
+
+Mapping: pin `face_nurbs_radial_bounds` -> `contact::cylinder::piece_radii` with `Surface::piece_boxes` (whole).
+
+**PF1020: patches read over their own part.** On the crowned still-ball wall, the NURBS image of the front round (`to_nurbs` over a box a rounding past the quarter) has a first u span 3.1e-14 wide, from 2pi - 3.1e-14 to 2pi. The face's trim runs on the knot line at 2pi. scx_mass's volume enclosure was `[-inf, inf]` at the cell cap on that body, so `scx_check::contract` refused it with `SignUndecided`.
+
+The cause: a cell whose u range straddles the knot (by a rounding) is a "patch" cell, whose integrand range is hulled over each patch it meets. scx evaluated each patch's formula over the whole cell. The sliver span's formula has coefficients in powers of its inverse width (about 1e13), so continued over the rest of the cell it was unbounded. Splitting `t` never took the cell clear of a knot the trim runs on.
+
+The pin's route (`mass::enclosure::partials_over`) reads each piece only over its own part of the box (`u.lo.max(ua)` to `u.hi.min(ub)`). scx now does the same:
+- `patches` returns each patch's part of the box;
+- `Patch::clip` meets the cell's `u` and `v` series' constant terms (their ranges) with that part, and skips a part the cell's range misses.
+
+All three callers use it: the span cell's patch range, `join_length`, and the strip cell, whose patches give only their middles, since its series is in `t`.
+
+On a rational net, a span cell over a `u` line now splits `s` where one patch makes most of the hull's width and most of that patch's own width comes from `s`. The test: its range with `s` held at its middle is under half its whole range. Such a cell used to split `t` always. Where the patches' ranges differ (a jump across the line), or on a polynomial net, it still splits `t`. Clipped, such a cell's range is finite where it used to be unbounded. Unbounded cells already alternated between `t` and `s`. Over a NURBS fillet's whole `s` span, though, a finite range can stay about 4e5 wide, and splitting `t` alone never narrowed it. Two fillet-corpus cases (`cov-fillet-section-curvature-boss-root-r2#3` and `every-hole-top-rim-r1-curvature#3`) hit the cell cap with SignUndecided until this was changed. The pin's ranged cell splits along `t` whenever it crosses a `u` line (`crosses_u`), so this is a difference from the pin. Two simpler rules were tried and dropped, each failing scx-mass's `an_enclosure_across_a_c0_knot_holds_its_closed_form` at the cell cap: plain alternation (which also cost 44x on `knot_spans`) and a hull-wide held-`s` test. The pin's boxes are tightened first (`tighten_monotone`), which may keep it out of this state. Owed: check whether porting that tightening makes this rule unnecessary.
+
+The crowned body's shell is now `[-341.70487312, -341.70487143]`, matching the exact (cylinder) body's enclosure at the same cell count. Mapping: pin `partials_over` -> `scx_mass::enclose::patches` + `Patch::clip` (whole; the ledger had it `ported` but the clip was missing).
+
+**Tests.**
+- scx-blend `still_ball.rs`: the `round` helper now asserts `scx_check::contract` on every input, the NURBS rounds included (it skipped the check when the input failed it).
+- scx-mass unit `a_patch_is_read_over_its_own_part_of_a_cell`: a 3e-14 span read over a cell crossing its knot is about 1e13 wide unclipped and within the net clipped; a part the cell misses is skipped.
+- scx-surface unit `piece_boxes_are_the_knot_span_patches`.
+
+None removed. Thin: no NURBS-faced body test in scx-bodyq for `piece_radii` (coord test-gaps; scx-make depends on scx-bodyq).
+
+**Cost.** instructions:u on one pinned core, before -> after:
+- scx-mass `knot_spans::` 1922.18M -> 1922.77M;
+- scx-mass `base::` 47089M -> 47124M (+0.07%);
+- scx-mass `enclosure::` 55029M -> 55111M (+0.15%);
+- scx-mass `truth::` 13337M -> 13285M;
+- scx-difftest `t_fillets::fillets_corpus_progress` (two cases SignUndecided with the clip alone): passes, 22 s wall against main's 26 s;
+- scx-bodyq peg-in-bore 133.40M -> 133.41M;
+- scx-bodyq peg-in-ring 46.56M -> 46.56M;
+- scx-bodyq dowel 438.71M -> 438.76M.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-exec port slice 2 as built (12-04): fits named from the geometry, not by rebuilding
 
 Area builder blend-exec, branch `area-blend-exec-2`. Coordinator ruling after slice 1: port the pin's per-cause fits in `fit_size.rs` and drop the whole-build bisection (`insert::refit`) cause by cause. This slice covers rounds whose bands meet and rails that leave their faces; chamfers whose bands meet on a plane (`planar_bands`, PT203) and the other causes still go to `refit`.
