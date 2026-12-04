@@ -22898,6 +22898,21 @@ The nearest and the farthest points of two curves (row `PT410`, the one answer o
 - Cost: halvings per solve at tol 1e-9 on the nine truth cases are 0 to 260.
 - Mapping-only decisions: `is_segment_line` is `Curve::line_within` (control-point hull, not samples). `approx_circ_arc` is `fit_within`, as its body `approx_circ_arc_with_crv_data` already is.
 - Left of `global_curve_solve`: `All` (every local extreme), `Normalize` (common normals, `FindCcNormalEnfo`), `AtDistance`, the directed, signed, rayfire, projected-tangency and signed-angle operations, and the intersections (`Curve::meetings`, PF694).
+
+## curve port slice 12 as built
+
+The common normals of two curves (row `PT410`, the pin's `global_curve_solve` with `Normalize`, every answer): `scx_curve::pair::Curve::common_normals(over, other, other_over, tol, budget, stop) -> Result<Vec<CommonNormal>, PropertyError>`, with `CommonNormal { at, within, proved }`.
+
+- The equations are `g = (W·A′, W·B′)` with `W = A(s) − B(t)`. A crossing (`W = 0`) is an answer too, as the pin's Newton solve finds one.
+- Pairs of ranges (each inside one piece) are tested as follows:
+  - ruled out when an enclosure of either equation misses 0 (its natural enclosure met with the mean-value form);
+  - proved to hold exactly one answer by the Krawczyk test, then polished by Newton steps inside it;
+  - otherwise halved on the curve whose points spread wider.
+- An answer on the edge of a pair (a quarter-turn cut of a circle, a halving line) is strictly inside no pair. A small pair the test cannot settle is therefore tested once more, widened to three times about its middle: within its pieces on a NURBS curve (whose breaks can be corners, so `g` may jump), and within the range on an analytic curve. Small pairs still unsettled are joined where they touch and given as one unproved answer.
+- This replaces the pin's span line test, its pseudo-box culls, the Newton solve from chord-intersection guesses and its filter for this operation.
+- Known limit: curves with a family of common normals (concentric coplanar circles, parallel stretches) have a line of answers no pair can isolate, and the search runs out of its budget. The pin returns whatever its Newton solves land on there. This is tested as `concentric_circles_run_out_of_budget`.
+- Cost: halvings at tol 1e-9 on the truth cases: 0 (two segments), 18 (circle and line), 484 (cubic and line).
+- Mapping only: `set_intersection_curve_through_point` is replaced by `scx_boolean::points::merge`, which replaces its only callers.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now

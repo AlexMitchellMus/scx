@@ -23,6 +23,7 @@
 //! | the Newton solve in each pair of leaves, its filter and `projected_minimum_stationary` | the best point evaluated, proved within the tolerance of the extreme |
 //! | a projected `Single` maximum's feasible witnesses and corner bounds | the ranges' corners are the first points evaluated; every bound is proved |
 //! | `dist_tol` | the tolerance the answer is proved within |
+//! | `Normalize` with `All` (`FindCcNormalEnfo`, its Newton solve and the pin's line test) | [`Curve::common_normals`]: every common normal, each proved unique in its pair of ranges by the Krawczyk test, or a pair spreading under the tolerance |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -186,18 +187,7 @@ impl Cell {
     /// The two halves of the curve whose points spread wider (the other when that range
     /// cannot be halved); `None` when neither can.
     fn halves(&self) -> Option<[[[f64; 2]; 2]; 2]> {
-        let first = usize::from(self.spread[1] > self.spread[0]);
-        for which in [first, 1 - first] {
-            let [a, b] = *self.ranges.get(which)?;
-            let m = a + (b - a) / 2.0;
-            if a < m && m < b {
-                let (mut lo, mut hi) = (self.ranges, self.ranges);
-                *lo.get_mut(which)? = [a, m];
-                *hi.get_mut(which)? = [m, b];
-                return Some([lo, hi]);
-            }
-        }
-        None
+        halves(self.ranges, self.spread)
     }
 }
 
@@ -374,4 +364,352 @@ fn spread(p: Point3<Ivl>) -> f64 {
 fn square(x: Ivl) -> Ivl {
     let m = Ivl::new(x.mig(), x.mag());
     m.mul_ulp(m)
+}
+
+// ---- common normals --------------------------------------------------------------------
+
+/// A common normal of two curves ([`Curve::common_normals`]): a pair of points whose gap is
+/// square to both curves (a crossing, where the gap is nought, included).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommonNormal {
+    /// The parameters: the curve asked's, then the other's.
+    pub at: [f64; 2],
+    /// The ranges the answer is known within: one of each curve.
+    pub within: [Extent1d; 2],
+    /// Whether exactly one common normal is proved within `within` (`at` then polished to
+    /// it); otherwise one is not ruled out there, and each curve's points over its range
+    /// spread less than the tolerance.
+    pub proved: bool,
+}
+
+impl Curve {
+    /// The common normals of this curve over `over` and `other` over `other_over` (the pin's
+    /// `global_curve_solve` with `Normalize`, every answer): the pairs of points whose gap
+    /// `W = A(s) − B(t)` is square to both curves, `W·A′ = W·B′ = 0`. Pairs of ranges are
+    /// halved until each is ruled out (an enclosure of either equation misses 0), holds
+    /// exactly one answer (the Krawczyk test of the two equations), or spreads less than
+    /// `tol` on both curves. A small pair the test cannot settle is tested once more widened
+    /// to three times about its middle (within its pieces on a NURBS curve, whose breaks can
+    /// be corners; within the range on an analytic curve), since an answer on its edge is
+    /// strictly inside no pair. Touching small pairs left are given as one unproved answer.
+    /// In order of the first parameter, then the second.
+    ///
+    /// Two curves that share a family of common normals (concentric circles in one plane,
+    /// parallel stretches) have a line of answers no pair of ranges can isolate: the search
+    /// then runs out of its budget.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::pair_extreme`].
+    pub fn common_normals(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<CommonNormal>> {
+        let tol = tolerance(tol)?;
+        let curves = [self, other];
+        let cuts = [pieces(self, over)?, pieces(other, other_over)?];
+        // a pair is widened within its pieces on a NURBS curve, whose breaks can be
+        // corners, and within the range on an analytic one, whose breaks are only cuts
+        let limit = |c: &Curve, over: Extent1d, piece: [f64; 2]| match c {
+            Self::Nurbs(_) => piece,
+            _ => [over.min(), over.max()],
+        };
+        let mut stack = Vec::new();
+        for a in cuts[0].windows(2).rev() {
+            for b in cuts[1].windows(2).rev() {
+                if let ([a0, a1], [b0, b1]) = (a, b) {
+                    let ranges = [[*a0, *a1], [*b0, *b1]];
+                    let limits = [
+                        limit(self, over, ranges[0]),
+                        limit(other, other_over, ranges[1]),
+                    ];
+                    stack.push((ranges, limits));
+                }
+            }
+        }
+        let mut proved: Vec<CommonNormal> = Vec::new();
+        let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
+        while let Some((ranges, limits)) = stack.pop() {
+            match normal_test(curves, ranges, limits, tol) {
+                Normal::None => {}
+                Normal::One(at, ranges) => {
+                    let inside = |c: &CommonNormal| {
+                        c.within[0].min() <= at[0]
+                            && at[0] <= c.within[0].max()
+                            && c.within[1].min() <= at[1]
+                            && at[1] <= c.within[1].max()
+                    };
+                    if !proved.iter().any(inside)
+                        && let Some(within) = extents(ranges)
+                    {
+                        proved.push(CommonNormal {
+                            at,
+                            within,
+                            proved: true,
+                        });
+                    }
+                }
+                Normal::Small => near.push(ranges),
+                Normal::Split(spread) => {
+                    charge(budget, stop)?;
+                    match halves(ranges, spread) {
+                        Some([lo, hi]) => {
+                            stack.push((hi, limits));
+                            stack.push((lo, limits));
+                        }
+                        None => near.push(ranges),
+                    }
+                }
+            }
+        }
+        let mut out = proved;
+        out.extend(joined(near));
+        out.sort_by(|p, q| {
+            p.at[0]
+                .total_cmp(&q.at[0])
+                .then(p.at[1].total_cmp(&q.at[1]))
+        });
+        Ok(out)
+    }
+}
+
+/// What [`normal_test`] says of a pair of ranges.
+enum Normal {
+    /// No common normal there.
+    None,
+    /// Exactly one within these ranges, polished to these parameters.
+    One([f64; 2], [[f64; 2]; 2]),
+    /// Not ruled out, and both curves' points spread less than the tolerance.
+    Small,
+    /// Undecided: halve it; how wide each curve's points spread.
+    Split([f64; 2]),
+}
+
+/// The two equations `g = (W·A′, W·B′)` and their Jacobian
+/// `[[A′·A′ + W·A″, −A′·B′], [A′·B′, −B′·B′ + W·B″]]`, from jets of the two curves.
+fn equations(
+    a: &scx_num::jet::CurveJet<2, Ivl>,
+    b: &scx_num::jet::CurveJet<2, Ivl>,
+) -> ([Ivl; 2], [[Ivl; 2]; 2]) {
+    let w = sub(pt(a.point), pt(b.point));
+    let (a1, a2, b1, b2) = (vc(a.d[0]), vc(a.d[1]), vc(b.d[0]), vc(b.d[1]));
+    let ab = dot(a1, b1);
+    let g = [dot(w, a1), dot(w, b1)];
+    let j = [
+        [sum_sq(a1).add_ulp(dot(w, a2)), ab.times_point(-1.0)],
+        [ab, dot(w, b2).sub_ulp(sum_sq(b1))],
+    ];
+    (g, j)
+}
+
+/// What the Krawczyk test says of a pair of ranges.
+enum Kraw {
+    /// No common normal there.
+    None,
+    /// Exactly one, polished to these parameters.
+    One([f64; 2]),
+    /// Undecided; how wide each curve's points spread.
+    Open([f64; 2]),
+}
+
+/// Tests a pair of ranges: `limits` are the ranges a small undecided pair may be widened
+/// within ([`Curve::common_normals`]).
+fn normal_test(
+    curves: [&Curve; 2],
+    ranges: [[f64; 2]; 2],
+    limits: [[f64; 2]; 2],
+    tol: f64,
+) -> Normal {
+    match krawczyk(curves, ranges) {
+        Kraw::None => Normal::None,
+        Kraw::One(at) => Normal::One(at, ranges),
+        Kraw::Open(spread) if spread[0] <= tol && spread[1] <= tol => {
+            // a common normal on the edge of a pair (a break of a piece, or a halving
+            // line) is never strictly inside one: try the pair widened to three times
+            // about its middle
+            let widen = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
+                let w = b - a;
+                [(a - w).max(lo), (b + w).min(hi)]
+            };
+            let wide = [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])];
+            match krawczyk(curves, wide) {
+                Kraw::One(at) => Normal::One(at, wide),
+                _ => Normal::Small,
+            }
+        }
+        Kraw::Open(spread) => Normal::Split(spread),
+    }
+}
+
+fn krawczyk(curves: [&Curve; 2], ranges: [[f64; 2]; 2]) -> Kraw {
+    let [[a0, a1], [b0, b1]] = ranges;
+    let x = [Ivl::new(a0, a1), Ivl::new(b0, b1)];
+    let ja = curves[0].enclose_derivs_over::<2>(x[0]);
+    let jb = curves[1].enclose_derivs_over::<2>(x[1]);
+    let (g_box, j_box) = equations(&ja, &jb);
+    let m = [a0 + (a1 - a0) / 2.0, b0 + (b1 - b0) / 2.0];
+    let ma = curves[0].jet_over::<Ivl, 2>(Ivl::from(m[0]), Approach::Above);
+    let mb = curves[1].jet_over::<Ivl, 2>(Ivl::from(m[1]), Approach::Above);
+    let (g_mid, j_mid) = equations(&ma, &mb);
+    let dx = [x[0].sub_ulp(Ivl::from(m[0])), x[1].sub_ulp(Ivl::from(m[1]))];
+    let [dx0, dx1] = dx;
+    let [[j00, j01], [j10, j11]] = j_box;
+    let [g0, g1] = g_mid;
+    // g over the box: its natural enclosure met with the mean-value form
+    let g = [
+        meet(
+            g_box[0],
+            g0.add_ulp(j00.mul_ulp(dx0)).add_ulp(j01.mul_ulp(dx1)),
+        ),
+        meet(
+            g_box[1],
+            g1.add_ulp(j10.mul_ulp(dx0)).add_ulp(j11.mul_ulp(dx1)),
+        ),
+    ];
+    if g.iter().any(|gi| !holds_zero(*gi)) {
+        return Kraw::None;
+    }
+    // K = m − Y g(m) + (I − Y J(box)) (X − m), Y the inverse of J at the middle
+    let [[m00, m01], [m10, m11]] = j_mid.map(|row| row.map(Ivl::mid));
+    let det = m00 * m11 - m01 * m10;
+    if det.is_finite() && det != 0.0 {
+        let [y00, y01, y10, y11] = [m11 / det, -m01 / det, -m10 / det, m00 / det].map(Ivl::from);
+        let row = |ya: Ivl, yb: Ivl, mi: f64, unit: [f64; 2]| {
+            let yg = ya.mul_ulp(g0).add_ulp(yb.mul_ulp(g1));
+            // the row of I − Y J(box)
+            let e0 = Ivl::from(unit[0]).sub_ulp(ya.mul_ulp(j00).add_ulp(yb.mul_ulp(j10)));
+            let e1 = Ivl::from(unit[1]).sub_ulp(ya.mul_ulp(j01).add_ulp(yb.mul_ulp(j11)));
+            Ivl::from(mi)
+                .sub_ulp(yg)
+                .add_ulp(e0.mul_ulp(dx0))
+                .add_ulp(e1.mul_ulp(dx1))
+        };
+        let k = [
+            row(y00, y01, m[0], [1.0, 0.0]),
+            row(y10, y11, m[1], [0.0, 1.0]),
+        ];
+        if k.iter()
+            .zip(x)
+            .any(|(ki, xi)| ki.lo > xi.hi || ki.hi < xi.lo)
+        {
+            return Kraw::None;
+        }
+        if k.iter()
+            .zip(x)
+            .all(|(ki, xi)| ki.lo > xi.lo && ki.hi < xi.hi)
+        {
+            return Kraw::One(polish(curves, m, ranges));
+        }
+    }
+    Kraw::Open([spread(ja.point), spread(jb.point)])
+}
+
+/// Newton steps on `g` from `m`, kept inside `ranges`, where exactly one zero is proved.
+fn polish(curves: [&Curve; 2], m: [f64; 2], ranges: [[f64; 2]; 2]) -> [f64; 2] {
+    let mut at = m;
+    // each step at least halves the distance to a simple zero once close; the box is
+    // already small, so a few steps reach floating point
+    for _ in 0..POLISH_STEPS {
+        let ja = curves[0].jet_over::<Ivl, 2>(Ivl::from(at[0]), Approach::Above);
+        let jb = curves[1].jet_over::<Ivl, 2>(Ivl::from(at[1]), Approach::Above);
+        let (g, j) = equations(&ja, &jb);
+        let (g, j) = (g.map(Ivl::mid), j.map(|row| row.map(Ivl::mid)));
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if !(det.is_finite() && det != 0.0) {
+            break;
+        }
+        let step = [
+            (j[1][1] * g[0] - j[0][1] * g[1]) / det,
+            (j[0][0] * g[1] - j[1][0] * g[0]) / det,
+        ];
+        let next = [
+            (at[0] - step[0]).clamp(ranges[0][0], ranges[0][1]),
+            (at[1] - step[1]).clamp(ranges[1][0], ranges[1][1]),
+        ];
+        if next == at || next.iter().any(|v| v.is_nan()) {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+/// The Newton steps [`polish`] takes at most (the pin's `curve_solve_newton` allows 20).
+const POLISH_STEPS: usize = 20;
+
+/// The halves of `ranges` on the curve whose points spread wider (the other when that range
+/// cannot be halved).
+fn halves(ranges: [[f64; 2]; 2], spread: [f64; 2]) -> Option<[[[f64; 2]; 2]; 2]> {
+    let first = usize::from(spread[1] > spread[0]);
+    for which in [first, 1 - first] {
+        let [a, b] = *ranges.get(which)?;
+        let m = a + (b - a) / 2.0;
+        if a < m && m < b {
+            let (mut lo, mut hi) = (ranges, ranges);
+            *lo.get_mut(which)? = [a, m];
+            *hi.get_mut(which)? = [m, b];
+            return Some([lo, hi]);
+        }
+    }
+    None
+}
+
+fn extents(ranges: [[f64; 2]; 2]) -> Option<[Extent1d; 2]> {
+    let [[a0, a1], [b0, b1]] = ranges;
+    Some([Extent1d::spanning(a0, a1)?, Extent1d::spanning(b0, b1)?])
+}
+
+/// The small pairs of ranges joined where they touch, each group one unproved answer at the
+/// middle of its hull.
+fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<CommonNormal> {
+    let touch = |p: &[[f64; 2]; 2], q: &[[f64; 2]; 2]| {
+        (0..2).all(|i| match (p.get(i), q.get(i)) {
+            (Some([a0, a1]), Some([b0, b1])) => a0 <= b1 && b0 <= a1,
+            _ => false,
+        })
+    };
+    let mut out = Vec::new();
+    while let Some(first) = near.pop() {
+        let mut group = vec![first];
+        let mut grew = true;
+        while grew {
+            grew = false;
+            let mut k = 0;
+            while k < near.len() {
+                let hit = near
+                    .get(k)
+                    .is_some_and(|q| group.iter().any(|p| touch(p, q)));
+                if hit {
+                    group.push(near.swap_remove(k));
+                    grew = true;
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        let hull = group.iter().fold(first, |h, r| {
+            [
+                [h[0][0].min(r[0][0]), h[0][1].max(r[0][1])],
+                [h[1][0].min(r[1][0]), h[1][1].max(r[1][1])],
+            ]
+        });
+        if let Some(within) = extents(hull) {
+            out.push(CommonNormal {
+                at: [within[0].mid(), within[1].mid()],
+                within,
+                proved: false,
+            });
+        }
+    }
+    out
+}
+
+fn holds_zero(x: Ivl) -> bool {
+    // a NaN end holds everything
+    !(x.lo > 0.0 || x.hi < 0.0)
 }
