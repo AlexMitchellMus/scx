@@ -18,8 +18,10 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend};
-use scx_boolean::{BooleanOp, boolean};
+use scx_blend::{
+    BlendAsk, Blended, Chamfer, CreaseError, InsertError, RollWhy, SetbackWhy, Size, blend,
+};
+use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
@@ -476,7 +478,9 @@ fn counts(b: &Brep) -> [usize; 3] {
 /// A chamfer whose rail comes within the zone of the slab's front edge ends on that edge,
 /// whichever side of it the rounding puts the rail: the front face reaches the chamfer, and
 /// no strip of the rim is left between them. A rim left wider than the zone is kept, and a
-/// rail a little more than the zone past the edge is trimmed or refused by name.
+/// rail 1.5 to 2 zones past the edge is trimmed there, as the pin builds it (row `PF983`).
+/// A rail exactly one zone past still fails: the crease and the front edge, a hair over
+/// the zone apart, join the same two points (row `PF990`).
 #[test]
 fn a_rail_resting_on_another_edge_ends_there() {
     let b = Basin::rim(1.0);
@@ -496,14 +500,32 @@ fn a_rail_resting_on_another_edge_ends_there() {
             (-0.99, [12, 28, 18]),
             (0.0, [12, 28, 18]),
             (0.99, [12, 28, 18]),
+            (1.0, [0; 3]),
+            (1.5, [12, 28, 18]),
             (2.0, [12, 28, 18]),
         ] {
             let leg = s + zones * zone;
-            let out = match run(&body, vec![e], leg, Section::Chord) {
-                Ok(got) => got.done.body,
-                Err(InsertError::Crease { .. }) if zones > 1.0 => continue,
-                Err(e) => panic!("{s} {zones}: {e:?}"),
-            };
+            let got = run(&body, vec![e], leg, Section::Chord);
+            if zones == 1.0 {
+                let failed = got.unwrap_err();
+                assert!(
+                    matches!(
+                        &failed,
+                        InsertError::Crease {
+                            cause: CreaseError::Boolean(BooleanError::Defect(
+                                BooleanDefect::Trace { .. }
+                            )),
+                            ..
+                        }
+                    ),
+                    "{s}: {failed:?}"
+                );
+                continue;
+            }
+            let out = got
+                .unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"))
+                .done
+                .body;
             sound(&out);
             assert_eq!(counts(&out), want, "{s} {zones}");
             // the front edge stays where it was, and the chamfer meets the front's plane off
