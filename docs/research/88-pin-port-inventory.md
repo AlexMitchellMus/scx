@@ -23669,6 +23669,35 @@ Kept as the pin skins them, the ovals at 3, 4 and 5 off would be 16026.37, 16039
 **Costs.** Nothing new runs where no curve overhangs: two end distances, which the refusal test already took. Where a curve does overhang, it pays for one trim and one homogeneous form, and those networks used to be refused.
 
 **Sampled.** No site. Solidcore bugs: none.
+
+## local-make port slice 17 as built (12-05): PF1056, a Gordon family of one curve
+
+**What was wrong.** A Gordon network with a family of one curve was refused (`MIN_CURVES`, `PatchRefusal::Curves`). The pin builds it: in `network_params`, one crossing places each curve of the other family through the crossings' mean position. It refuses a curve crossed at the end of some sections and partway along others (`CrossEndAndPartway`), and one crossed at the start of one and the end of another (`CrossOppositeEnds`, #24164).
+
+**Now** (`patch::gordon::lone`, module docs "One curve across"). One curve `V` across two or more sections builds `S = L1 + V − T`. `L1` is the sections skinned across `v` at `V`'s own crossing parameters. `V` and `T`, the skin's iso-curve at the mean place `u0`, are taken constant along `u`. Each section is scaled so that its weight at `u0` is `V`'s weight at its crossing. So `V − T` vanishes on every section, and `S(u0, v) = V(v)`.
+
+- **Exact path:** where every section is crossed within the zone of `u0`.
+- **Refit path:** otherwise each section is refitted through its ends and its crossing, placed at `u0`, at 8 to 64 points a span, as the refit path does.
+- **Certified:** each curve is bounded against the surface.
+- **The pin's two refusals:** ported, with an end read as a point within the zone of it (the pin reads 1e-9 of arc length).
+- **Sections turned:** as a loft's are. One crossing gives no direction.
+- **Given the other way round** (the one curve a u-curve): the same surface, swapped.
+- **Not ported:** a held network with a family of one curve (`gordon_across`) is still refused as `Curves`, and a collapsed section is refused as on a loft.
+
+`blend`'s sum of parts is now `summed`, shared by both paths.
+
+**Against the pin.** The pin's surface comes near its cross curve: its test asks only that the arch's top be within 0.3 of a 60-by-60 grid. scx's surface goes through it, proved within the zone. The mean place is read on the unit parameter here and on normalised arc length in the pin. Both put the crossing of sections that are crossed alike at the same place, but sections crossed at different places are lined up at a slightly different mean.
+
+**Tests.** Added in `tests/gordon.rs`:
+- `one_curve_across_two_sections_builds_through_all_three`: at the sections' starts and partway along both, exact, both ways round.
+- `one_curve_across_sections_crossed_at_different_places_is_refitted`.
+- `one_curve_across_opposite_ends_or_an_end_and_partway_is_refused`: the pin's #24164 case, both ways round, and the mixed case.
+
+Removed on purpose: `a_family_of_one_curve_is_refused`, which proved the refusal this slice removes. It is replaced by `one_curve_each_way_is_refused`.
+
+**Costs.** Nothing changes on networks of two or more curves each way. They now go through `summed`, which is the same code moved.
+
+**Sampled.** No new site: the refit path's sampling as before. Solidcore bugs: none.
 Sampled: none. Solidcore bugs: none.
 
 ## offset port slice 6 as built (12-04): the draft of a spline extrusion's side (PF866)

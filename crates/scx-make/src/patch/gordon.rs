@@ -36,6 +36,19 @@
 //! crossing points), and interpolated at its own degree as a polynomial curve; the points
 //! double up to `64` a span until every given curve is proved within the zone.
 //!
+//! **One curve across** (the pin's `network_params` with one crossing). A family of one curve
+//! `V` across two or more sections `C_k`: each section is crossed once, so it runs whole, turned
+//! to run as the one before, and `V` runs from its first crossing to its last. The sections'
+//! common parameter is the mean `u0` of their crossings; a family crossed at the end of some
+//! sections and partway along others ([`PatchRefusal::CrossEndAndPartway`]), or at the start of
+//! one and the end of another ([`PatchRefusal::CrossOppositeEnds`], #24164), cannot be lined up
+//! through it and is refused. The surface is `S = L1 + V - T`: `L1` the sections skinned across
+//! `v` at `V`'s own crossing parameters, `V` and `T` (the skin's iso-curve at `u0`) constant along
+//! `u`, each section scaled so its weight at `u0` is `V`'s at its crossing, so `V - T` vanishes
+//! on every section and `S(u0, v) = V(v)`. Where the sections are crossed at different places
+//! they are refitted through their ends and crossing (each placed at `u0`) as on the refit path.
+//! Held against faces it is not built ([`PatchRefusal::Curves`]).
+//!
 //! **Held** ([`gordon_across`], row `PT37d`). The first and last curve of each family may be
 //! held G1 or G2 against the face beside it (the pin's `network_surface` with an
 //! `EndCondition`, through the cross curves: `across`). On the exact path `L1` skins the
@@ -150,9 +163,10 @@ pub struct GordonFaces {
 ///
 /// # Errors
 ///
-/// [`PatchError::Refused`] for a family of fewer than [`MIN_CURVES`] or more than
-/// [`MAX_CURVES`] curves, a pair of curves not crossing exactly once within the zone (or
-/// running together), crossings out of order, a curve running past an outer curve, a curve
+/// [`PatchError::Refused`] for a family of no curve or more than [`MAX_CURVES`], one curve
+/// each way, a family of one curve crossing the others at opposite ends or at an end and
+/// partway (module docs, "One curve across"), a pair of curves not crossing exactly once
+/// within the zone (or running together), crossings out of order, a curve
 /// whose ends meet or an interval not finite or past its curve, and a surface not proved
 /// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]);
 /// [`PatchError::Unsupported`] for a curve with no exact NURBS form, or rational curves whose
@@ -181,6 +195,16 @@ fn gordon_within(
 ) -> Result<Made<GordonFaces>, PatchError> {
     let doc = cx.doc;
     let stop = cx.stop;
+    let sizes = MIN_CURVES..=MAX_CURVES;
+    match (us, vs) {
+        ([one], sections) if sizes.contains(&sections.len()) => {
+            return lone(sections, one, true, cx, budget);
+        }
+        (sections, [one]) if sizes.contains(&sections.len()) => {
+            return lone(sections, one, false, cx, budget);
+        }
+        _ => {}
+    }
     let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
     let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
     Ok(Made {
@@ -192,6 +216,245 @@ fn gordon_within(
             fit,
         },
     })
+}
+
+/// The Gordon surface of a family of one curve `one` across `sections` (two or more), the
+/// pin's network with one crossing curve (`network_params` with one crossing; module docs,
+/// "One curve across"). `swapped`: the sections are the v-curves and `one` the only u-curve.
+fn lone(
+    sections: &[PatchSide],
+    one: &PatchSide,
+    swapped: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<GordonFaces>, PatchError> {
+    let doc = *cx.doc;
+    let stop = cx.stop;
+    let zone = doc.resolution().zone().mm();
+    let accuracy = target(doc)?;
+    let m = sections.len();
+    // The ids the refusals name: the u-curves first, then the v-curves.
+    let id = |k: usize| if swapped { k + 1 } else { k };
+    let one_id = if swapped { 0 } else { m };
+    let pair = |k: usize| if swapped { (0, k) } else { (k, 0) };
+    let across = form_of(one_id, one, zone, false)?;
+    // Each section turned to run as the one before (`loft_strands`' rule): one crossing gives
+    // no direction.
+    let mut forms: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
+    for (k, side) in sections.iter().enumerate() {
+        let mut form = form_of(id(k), side, zone, false)?;
+        if let Some(before) = forms.last() {
+            let [a0, a1] = super::ends(before)?;
+            let [b0, b1] = super::ends(&form)?;
+            if b0.distance(a0) + b1.distance(a1) > b1.distance(a0) + b0.distance(a1) {
+                form = form.reversed();
+            }
+        }
+        forms.push(form);
+    }
+    let (mut own, mut along) = (Vec::with_capacity(m), Vec::with_capacity(m));
+    for (k, c) in forms.iter().enumerate() {
+        let (u, v) = pair(k);
+        let found = crossings(c, &across, zone, budget, stop)?
+            .ok_or(PatchError::Refused(PatchRefusal::Touching { u, v }))?;
+        let &[(s, t)] = found.as_slice() else {
+            return Err(PatchError::Refused(PatchRefusal::Crossings {
+                u,
+                v,
+                count: found.len(),
+            }));
+        };
+        own.push(unit_of(c, s));
+        along.push(unit_of(&across, t));
+    }
+    // Where each section is crossed: at its start (`Some(false)`), its end, or partway.
+    let mut at_end = Vec::with_capacity(m);
+    for (c, s) in forms.iter().zip(&mut own) {
+        let [start, end] = super::ends(c)?;
+        let p = super::at(
+            c,
+            c.domain().min() + (c.domain().max() - c.domain().min()) * *s,
+        )?;
+        at_end.push(if p.distance(start) <= zone {
+            *s = 0.0;
+            Some(false)
+        } else if p.distance(end) <= zone {
+            *s = 1.0;
+            Some(true)
+        } else {
+            None
+        });
+    }
+    if at_end.iter().any(Option::is_some) && at_end.iter().any(Option::is_none) {
+        return Err(PatchError::Refused(PatchRefusal::CrossEndAndPartway));
+    }
+    if at_end.contains(&Some(false)) && at_end.contains(&Some(true)) {
+        return Err(PatchError::Refused(PatchRefusal::CrossOppositeEnds {
+            curve: one_id,
+        }));
+    }
+    let u0 = own.iter().sum::<f64>() / m as f64;
+    let across = strand(across, along, one_id, zone)?;
+    let v_at = across.own.clone();
+    let strands = forms
+        .into_iter()
+        .zip(&own)
+        .map(|(rail, &s)| {
+            Ok(Strand {
+                work: unit(&homogeneous(&rail)?)?,
+                rail,
+                own: vec![s],
+                point: false,
+            })
+        })
+        .collect::<Result<Vec<_>, PatchError>>()?;
+    // The sections' parameters that matter: their ends and the crossing, where it is inside.
+    let ends_at = |x: f64| {
+        if x > 0.0 && x < 1.0 {
+            vec![0.0, x, 1.0]
+        } else {
+            vec![0.0, 1.0]
+        }
+    };
+    let at = ends_at(u0);
+    let exact = strands
+        .iter()
+        .zip(&v_at)
+        .map(|(c, &v)| Ok(c.point(u0)?.distance(across.point(v)?) <= zone))
+        .collect::<Result<Vec<bool>, PatchError>>()?
+        .into_iter()
+        .all(|x| x);
+    let identity: Vec<(f64, f64)> = at.iter().map(|&x| (x, x)).collect();
+    let mut per_span = REFIT_FIRST;
+    let mut reached = SpanBound::Unbounded;
+    let maps = strands
+        .iter()
+        .map(|c| Monotone::new(&at, &ends_at(c.own.first().copied().unwrap_or(u0))))
+        .collect::<Result<Vec<_>, _>>();
+    let (surface, bounds, fit) = loop {
+        let (rows, nodes) = if exact {
+            let rows: Vec<NurbsCurve<4>> = strands.iter().map(|c| c.work.clone()).collect();
+            (rows, vec![identity.clone(); m])
+        } else {
+            if per_span > REFIT_MOST {
+                return Err(PatchError::Refused(PatchRefusal::PastTolerance {
+                    bound: reached,
+                }));
+            }
+            let maps = maps.as_ref().map_err(Clone::clone)?;
+            let sites = samples(&at, per_span);
+            let mut rows = Vec::with_capacity(m);
+            let mut nodes = Vec::with_capacity(m);
+            for ((c, map), &v) in strands.iter().zip(maps).zip(&v_at) {
+                let [start, end] = super::ends(&c.rail)?;
+                let crossing = c.point(c.own.first().copied().unwrap_or(u0))?;
+                let middle = crossing.lerp(across.point(v)?, 0.5);
+                let points = if at.len() == 3 {
+                    vec![start, middle, end]
+                } else {
+                    vec![start, end]
+                };
+                let at_cross = |i: usize| points.get(i).copied();
+                rows.push(refitted(
+                    c,
+                    map,
+                    [None, None],
+                    &sites,
+                    per_span,
+                    at_cross,
+                    ParamAxis::U,
+                )?);
+                nodes.push(mapped(map, &sites));
+            }
+            (rows, nodes)
+        };
+        let surface = across_one(&rows, &across.work, &v_at, u0)?;
+        let mut bounds = Vec::with_capacity(m + 1);
+        reached = SpanBound::Bounded(Length::from_mm(0.0));
+        for ((c, nodes), &v) in strands.iter().zip(&nodes).zip(&v_at) {
+            let b = bound(&surface, c, nodes, |x| [x, v], accuracy, budget, stop)?;
+            reached = worse(reached, b);
+            bounds.push(b);
+        }
+        let on: Vec<(f64, f64)> = v_at.iter().map(|&v| (v, v)).collect();
+        let b = bound(&surface, &across, &on, |x| [u0, x], accuracy, budget, stop)?;
+        reached = worse(reached, b);
+        bounds.push(b);
+        if within(&bounds, zone) {
+            let fit = if exact {
+                GordonFit::Exact
+            } else {
+                GordonFit::Refitted { points: per_span }
+            };
+            break (surface, bounds, fit);
+        }
+        if exact {
+            return Err(PatchError::Refused(PatchRefusal::PastTolerance {
+                bound: reached,
+            }));
+        }
+        per_span *= 2;
+    };
+    let one_bound = bounds
+        .last()
+        .copied()
+        .ok_or(defect("the one curve's bound"))?;
+    let section_bounds = bounds
+        .get(..m)
+        .ok_or(defect("the sections' bounds"))?
+        .to_vec();
+    let surface = if swapped { surface.swapped() } else { surface };
+    let domain = surface.domain();
+    let made = face(&held(surface), &Bound::Box(domain), cx)?;
+    let (us, vs) = if swapped {
+        (vec![one_bound], section_bounds)
+    } else {
+        (section_bounds, vec![one_bound])
+    };
+    Ok(Made {
+        body: made.body,
+        faces: GordonFaces {
+            face: made.faces,
+            us,
+            vs,
+            fit,
+        },
+    })
+}
+
+/// `S = L1 + V - T` for one curve across (module docs, "One curve across"): `L1` the
+/// homogeneous `rows` skinned across `v_at`, `V` the curve `across` on `[0, 1]` and `T` the skin's
+/// iso-curve at `u0`, both constant along `u`. Each row is scaled so its point at `u0` has the
+/// weight of `across` at its `v`, so `V - T` vanishes there.
+fn across_one(
+    rows: &[NurbsCurve<4>],
+    across: &NurbsCurve<4>,
+    v_at: &[f64],
+    u0: f64,
+) -> Result<NurbsSurface<3>, PatchError> {
+    let mut scaled_rows = Vec::with_capacity(rows.len());
+    for (c, &v) in rows.iter().zip(v_at) {
+        let w = at4(c, u0)?[3];
+        let want = at4(across, v)?[3];
+        if !(w.is_finite() && want.is_finite() && w != 0.0) {
+            return Err(defect("a crossing's weight"));
+        }
+        scaled_rows.push(scaled(c, want / w)?);
+    }
+    let q = CROSS_DEGREE.min(rows.len() - 1);
+    let compatible = CompatibleCurves::from_curves(&scaled_rows).map_err(PatchError::Compatible)?;
+    let l1 = interpolate_rows(&compatible, v_at, q, &Edge::Point, &Edge::Point)
+        .map_err(PatchError::Fit)?;
+    let t = l1.iso(ParamAxis::U, u0).map_err(PatchError::Surface)?;
+    let flat = |c: &NurbsCurve<4>| -> Result<NurbsSurface<4>, PatchError> {
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(PatchError::Compatible)?;
+        let row = c.points();
+        let mut points = row.to_vec();
+        points.extend_from_slice(row);
+        let net = Net::new(2, row.len(), points).map_err(PatchError::Surface)?;
+        NurbsSurface::new(ku, c.knot_vector().clone(), net, None).map_err(PatchError::Surface)
+    };
+    summed(&[l1, flat(across)?, flat(&t)?])
 }
 
 /// A Gordon surface held against the faces beside its first and last u-curve: the face, each
@@ -1507,7 +1770,14 @@ fn blend(
     // L1 + L2 - T (+ E, the weighted residuals held both ways), in one space.
     let mut parts = vec![l1, l2, t];
     parts.extend(e);
-    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, &parts)
+    let surface = summed(&parts)?;
+    Ok((surface, tols))
+}
+
+/// `parts[0] + parts[1] - parts[2] + parts[3..]`, homogeneous and polynomial, made compatible
+/// both ways: the rational surface of their sum.
+fn summed(parts: &[NurbsSurface<4>]) -> Result<NurbsSurface<3>, PatchError> {
+    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, parts)
         .map_err(PatchError::Surface)?
         .into_surfaces();
     let all = CompatibleSurfaces::from_surfaces(ParamAxis::V, &all)
@@ -1525,7 +1795,7 @@ fn blend(
     }
     let mut sum: Vec<H> = l1.points().points().to_vec();
     for (k, x) in rest.iter().enumerate() {
-        // T, the third part, is subtracted.
+        // The third part is subtracted.
         let sign = if k == 1 { -1.0 } else { 1.0 };
         for (o, y) in sum.iter_mut().zip(x.points().points()) {
             for (a, b) in o.iter_mut().zip(y) {
@@ -1533,14 +1803,13 @@ fn blend(
             }
         }
     }
-    let surface = from_net(
+    from_net(
         l1.knot_vector(ParamAxis::U).clone(),
         l1.knot_vector(ParamAxis::V).clone(),
         size.0,
         size.1,
         &sum,
-    )?;
-    Ok((surface, tols))
+    )
 }
 
 /// The interpolant across `at` on `kv` (the operator `Pi` a skin is made with) of the

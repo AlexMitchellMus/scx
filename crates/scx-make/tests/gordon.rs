@@ -7,6 +7,8 @@
 //! - arcs and lines give the exact cylinder, the arcs' weights carried into the lines;
 //! - a network whose crossings are not at common parameters is refitted, its curves proved
 //!   within the zone and sampled on it;
+//! - one curve across two sections builds through all three, exact or refitted, and is
+//!   refused across opposite ends or an end and partway;
 //! - a family's size, a pair not crossing or crossing twice and crossings out of order are
 //!   refused, as are curves running together; a curve past the outer curves is cut at its
 //!   outer crossings; the stop and the budget are honoured.
@@ -269,12 +271,14 @@ fn a_flat_square_network_is_its_square() {
     }
 }
 
+/// One curve each way is refused; one curve across two or more builds
+/// (`one_curve_across_two_sections_builds_through_all_three`).
 #[test]
-fn a_family_of_one_curve_is_refused() {
+fn one_curve_each_way_is_refused() {
     let (us, vs) = square(3);
     assert_eq!(
-        refusal(&us[..1], &vs),
-        PatchRefusal::Curves { us: 1, vs: 3 }
+        refusal(&us[..1], &vs[..1]),
+        PatchRefusal::Curves { us: 1, vs: 1 }
     );
 }
 
@@ -455,4 +459,85 @@ fn misplaced_points_are_refused() {
     let (us, vs) = square(3);
     let mid = [us[0].clone(), apex(p(0.5, 0.5, 0.0)), us[2].clone()];
     assert_eq!(refusal(&mid, &vs), PatchRefusal::PointInside(1));
+}
+
+/// The arch in the plane `x` from `(x, 0, 0)` to `(x, 10, 0)`, its top `(x, 5, 3)`.
+fn arch(x: f64) -> PatchSide {
+    quadratic(p(x, 0.0, 0.0), p(x, 5.0, 6.0), p(x, 10.0, 0.0))
+}
+
+/// A family of one curve (the pin's `network_params` with one crossing, #24164): two
+/// sections and one arch across them, at the sections' starts or partway along both. The
+/// surface runs through both sections and the arch, each proved within the zone, its top on
+/// it. Given the other way round (the arch the only u-curve), the same surface swapped.
+#[test]
+fn one_curve_across_two_sections_builds_through_all_three() {
+    let sections = || {
+        vec![
+            line(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0)),
+            line(p(0.0, 10.0, 0.0), p(10.0, 10.0, 0.0)),
+        ]
+    };
+    for x in [0.0, 4.0] {
+        let (s, f) = made(&sections(), &[arch(x)]);
+        all_within(&f);
+        assert_eq!((f.us.len(), f.vs.len()), (2, 1));
+        assert_eq!(f.fit, GordonFit::Exact);
+        assert!(at(&s, x / 10.0, 0.5).distance(p(x, 5.0, 3.0)) <= zone());
+        for (u, v) in grid() {
+            let q = at(&s, u, v);
+            assert!(
+                (q.x - 10.0 * u).abs() <= zone(),
+                "x = {x}: {q:?} at {u}, {v}"
+            );
+        }
+        let (t, g) = made(&[arch(x)], &sections());
+        all_within(&g);
+        assert_eq!((g.us.len(), g.vs.len()), (1, 2));
+        for (u, v) in grid() {
+            assert!(at(&t, v, u).distance(at(&s, u, v)) <= zone());
+        }
+    }
+}
+
+/// Sections crossed at different places are placed through their mean and refitted, each
+/// curve proved within the zone: the arch at x = 4 crosses the first section 0.4 along it
+/// and the second, from x = 2, 0.2 along.
+#[test]
+fn one_curve_across_sections_crossed_at_different_places_is_refitted() {
+    let sections = [
+        line(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0)),
+        line(p(2.0, 10.0, 0.0), p(12.0, 10.0, 0.0)),
+    ];
+    let (s, f) = made(&sections, &[arch(4.0)]);
+    all_within(&f);
+    assert!(matches!(f.fit, GordonFit::Refitted { .. }), "{:?}", f.fit);
+    assert!(at(&s, 0.3, 0.5).distance(p(4.0, 5.0, 3.0)) <= zone());
+}
+
+/// One curve across the start of one section and the end of the other cannot line them up
+/// (#24164): refused, naming the curve. Across the end of one and partway along the other,
+/// likewise.
+#[test]
+fn one_curve_across_opposite_ends_or_an_end_and_partway_is_refused() {
+    let opposite = [
+        line(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0)),
+        line(p(-10.0, 10.0, 0.0), p(0.0, 10.0, 0.0)),
+    ];
+    assert_eq!(
+        refusal(&opposite, &[arch(0.0)]),
+        PatchRefusal::CrossOppositeEnds { curve: 2 }
+    );
+    assert_eq!(
+        refusal(&[arch(0.0)], &opposite),
+        PatchRefusal::CrossOppositeEnds { curve: 0 }
+    );
+    let mixed = [
+        line(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0)),
+        line(p(-5.0, 10.0, 0.0), p(5.0, 10.0, 0.0)),
+    ];
+    assert_eq!(
+        refusal(&mixed, &[arch(0.0)]),
+        PatchRefusal::CrossEndAndPartway
+    );
 }
