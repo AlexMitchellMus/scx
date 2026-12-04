@@ -58,8 +58,11 @@
 //!   proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
 //!   grazing-proved ends the call with [`SurfaceError::Undecided`] at its `t`: the caller
-//!   reads it as unclean (a ray tries its next direction), never as an empty answer. A ray
-//!   exactly through a pole of a degenerate patch edge is one.
+//!   reads it as unclean (a ray tries its next direction), never as an empty answer.
+//! - **At a pole.** On a side of the surface that is one point `P` the normal is zero, and no
+//!   box there is proved by the steps above. A curve through `P` across the sheet is proved by
+//!   the sheet's polar form instead ([`Search::at_pole`]); one that touches it there is
+//!   undecided.
 //!
 //! **Reading.** As the analytic arms ([`crate::intersect`]): the stretches within `tol`
 //! (turning and monotone pieces, and a tolerance-wide stretch about each proved crossing) that
@@ -102,7 +105,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
 use crate::hull::Hulls;
@@ -801,6 +804,9 @@ struct Search<'a> {
     /// box (`None` where the hull is not finite: it may meet anything). Empty for the
     /// other kinds.
     pieces: Vec<(Ivl, Option<Extent3d>)>,
+    /// The sides of the surface that are exactly one point, each with its fixed parameter and
+    /// the point.
+    poles: Vec<(ParamAxis, f64, Point3)>,
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
@@ -886,6 +892,7 @@ impl<'a> Search<'a> {
             tree,
             curve_box,
             pieces,
+            poles: poles(n),
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
@@ -1387,7 +1394,7 @@ impl<'a> Search<'a> {
                     }
                     Test::Open => {}
                 }
-            } else if self.clear_of(job, &x, &e) {
+            } else if self.clear_of(job, &x, &e) || self.at_pole(job, &x) {
                 continue;
             } else {
                 let found = self
@@ -1433,6 +1440,107 @@ impl<'a> Search<'a> {
             stack.push(lo);
         }
         Ok(())
+    }
+
+    /// Whether the curve meets the patch over `x` at a pole of the surface and nowhere else
+    /// there, to `tol`; the crossing is then kept.
+    ///
+    /// Let the side `v = v0` be the point `P`, `h = v - v0` and `x` reach `v0`. By the mean
+    /// value on each axis, `S_u = h A` and `S - P = h B`, with `A` in the enclosure of `S_uv`
+    /// over the box and `B` in that of `S_v`. So the normal is `h (A x S_v)`, and where
+    /// `(S_uv x S_v) . C'` excludes 0 over the enclosures the curve crosses the sheet on one
+    /// side of its polar normal, and no `B` is parallel to a `C'`. With `s` the curve's nearest
+    /// parameter to `P` and `d` the most the side is from `C(s)` (its own rounding from one
+    /// point included), a meeting has `h B = (C(s) - S(u, v0)) + (t - s) C'`, so
+    /// `h <= d |C'| / |B x C'|` and it lies within `d |B| |C'| / |B x C'|` of `P`: that is held
+    /// to `tol`. The sides in `u` are the same with the axes exchanged.
+    fn at_pole(&mut self, job: &Job, x: &[Ivl; 3]) -> bool {
+        let [u, v, t] = *x;
+        let Some(&(axis, side, pole)) = self.poles.iter().find(|(axis, side, _)| {
+            let i = match axis {
+                ParamAxis::U => u,
+                ParamAxis::V => v,
+            };
+            i.lo <= *side && *side <= i.hi
+        }) else {
+            return false;
+        };
+        let w = width(t);
+        let ts = Ivl::new(t.lo - w, t.hi + w);
+        let mut s = t.mid();
+        for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
+            let j = self.c.jet::<1>(s, Approach::Above);
+            let [dc] = j.d;
+            let step = (j.point - pole).dot(dc) / dc.dot(dc);
+            let next = s - step;
+            if !(ts.lo..=ts.hi).contains(&next) {
+                return false;
+            }
+            let done = next == s;
+            s = next;
+            if done {
+                break;
+            }
+        }
+        let o = [pole.x, pole.y, pole.z];
+        let Some(j) = self.surface::<2>(job, [u, v], o) else {
+            return false;
+        };
+        let away = match axis {
+            ParamAxis::U => j.get(1, 0),
+            ParamAxis::V => j.get(0, 1),
+        };
+        let (Some(away), Some(twist)) = (away, j.get(1, 1)) else {
+            return false;
+        };
+        let (_, dc) = self.curve(ts, o);
+        let across = dot(cross(twist, away), dc);
+        if !(finite(&twist) && finite(&away) && finite(&dc) && excludes_zero(across)) {
+            return false;
+        }
+        let end = match axis {
+            ParamAxis::U => [Ivl::from(side), v],
+            ParamAxis::V => [u, Ivl::from(side)],
+        };
+        let Some(at) = self.surface::<1>(job, end, self.origin(s)) else {
+            return false;
+        };
+        let at = at.point();
+        let apart = cross(away, dc);
+        let sine = dot(apart, apart).sqrt().mig();
+        let spread = Ivl::from(mag(at)) * Ivl::from(mag(away)) * Ivl::from(mag(dc));
+        if sine <= 0.0 || (spread / Ivl::from(sine)).hi > self.tol {
+            return false;
+        }
+        // The curve leaves the sheet's points at least as fast as `|across| / |A x S_v|`.
+        let polar = cross(twist, away);
+        let slope = across.mig() / dot(polar, polar).sqrt().hi;
+        let reach = if slope > 0.0 {
+            self.tol / slope
+        } else {
+            f64::INFINITY
+        };
+        let r = self.range;
+        let (lo, hi) = ((s - reach).max(ts.lo), (s + reach).min(ts.hi));
+        if hi < r.lo || lo > r.hi {
+            return true;
+        }
+        let s = s.clamp(r.lo, r.hi);
+        let uv = match axis {
+            ParamAxis::U => Point2::new(side, v.mid()),
+            ParamAxis::V => Point2::new(u.mid(), side),
+        };
+        self.roots.push(Root { t: s, uv });
+        self.stretches.push(Stretch {
+            lo: lo.max(r.lo),
+            hi: hi.min(r.hi),
+            turning: false,
+            near: 0.0,
+            at: s,
+            uv,
+            edge: false,
+        });
+        true
     }
 
     /// Keeps a root Krawczyk proved in `region` where it lies on the patch's clip (a root
@@ -2034,6 +2142,26 @@ impl<'a> Search<'a> {
             contact,
         })
     }
+}
+
+/// The sides of `n` that are exactly one point: the axis each is fixed on, its parameter and
+/// the point.
+fn poles(n: &NurbsSurface<3>) -> Vec<(ParamAxis, f64, Point3)> {
+    let d = n.domain();
+    Boundary::ALL
+        .into_iter()
+        .filter(|&side| n.boundary_collapsed(side, 0.0).unwrap_or(false))
+        .filter_map(|side| {
+            let (axis, at, corner) = match side {
+                Boundary::UMin => (ParamAxis::U, d.x_min(), [d.x_min(), d.y_min()]),
+                Boundary::UMax => (ParamAxis::U, d.x_max(), [d.x_max(), d.y_min()]),
+                Boundary::VMin => (ParamAxis::V, d.y_min(), [d.x_min(), d.y_min()]),
+                Boundary::VMax => (ParamAxis::V, d.y_max(), [d.x_min(), d.y_max()]),
+            };
+            let [x, y, z] = n.point(corner, [Approach::Above; 2]).ok()?;
+            Some((axis, at, Point3::new(x, y, z)))
+        })
+        .collect()
 }
 
 /// The hits' order: `t`, then `u`, then `v` (an overlap before a point at its start).

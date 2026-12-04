@@ -90,7 +90,15 @@
 //! Two offset nets a constant distance apart, or two faces leaving a smooth edge together,
 //! have nearly parallel tangent planes over whole pieces: their slabs across the normals
 //! overlap, and the critical system has no isolated roots there, so the solve sweeps the
-//! pair box by box to the resolution (row `PF81`). So the solve of a pair no valley was
+//! pair box by box to the resolution (row `PF81`).
+//!
+//! Two NURBS faces that leave a straight edge together smoothly are apart, a strip's width from
+//! the edge, by little more than the coincidence, and only along the one direction square to the
+//! edge within the common tangent plane there. [`Candidates::apart_square`] tries the directions
+//! square to the pieces' sides first, with the ranges of the pieces' own control points (row
+//! `PF965`). Faces that leave a bent edge have no one such direction and go on (row `PF945`).
+//!
+//! So the solve of a pair no valley was
 //! found in first runs on its own budget of [`TRIAL`] boxes; a pair with isolated critical
 //! points (every crossing pair) finishes inside it and is answered as before. One that does
 //! not is halved at most [`APART_NODES`] times, each part dropped once [`Candidates::apart`]
@@ -720,6 +728,11 @@ impl<'s> Survey<'s> {
         let across = e1.cross(e2);
         if ca.apart_from(&cb) {
             return Ok(Ok(Some(Loops::NoCritical { across })));
+        }
+        // Pieces either side of a straight shared side (module docs, "Apart before the solve").
+        budget.charge(1)?;
+        if self.found.apart_square(p) {
+            return Ok(Ok(None));
         }
         if let Some(c) = self.valley(p, pa, pb, [&ca, &cb], budget, stop)? {
             return Ok(Ok(Some(Loops::Critical {

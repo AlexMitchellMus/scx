@@ -456,14 +456,14 @@ impl Draft {
     /// within `within` of the face (a stitch's coincidence) names that distance; whether a
     /// gap past the edge's reach is a raise is the caller's to say. All or nothing.
     ///
-    /// A face the body's check would refuse as wrapping (a surface's axis put slightly off
-    /// the seam's line, or a refit sphere's or torus's meridians off their circles) has its
+    /// A face whose loops span more than a period (a surface's axis put slightly off the
+    /// seam's line, or a refit sphere's or torus's meridians off their circles) has its
     /// seam written as one iso line pair where the uses joining it stand: a seam whose
     /// pcurves are not iso lines first gets its near form (a meridian or parallel within
     /// the seam's reach, [`scx_surface::near_form`]), and the uses joining it are turned
     /// along the period to meet it. The pair and the turned uses are the curves' pcurves
-    /// only to within a gap, so each is certified and returned as a projected use is. A
-    /// face the check passes is not changed.
+    /// only to within a gap, so each is certified and returned as a projected use is. No
+    /// other face is changed.
     ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
@@ -1101,6 +1101,28 @@ fn standing_off(
         }
     };
     let fine = zone / 64.0;
+    // A surface held by its definition is read through its net, so no bracket of its gap is
+    // narrower than the net's recorded bound on either side. Where that is past the width asked
+    // for, no less is asked, and only a gap proved within the reach is taken: the wider bracket
+    // lets nothing further off through.
+    if let Surface::Procedural(p) = surface
+        && p.exact_net().is_none()
+        && 2.0 * p.bound() > fine
+    {
+        let (width, reach) = (fine + 2.0 * p.bound(), zone.max(re));
+        let mut gap = search(Aim::Decide {
+            allowance: zone,
+            width,
+        })?;
+        if gap.upper() > reach && gap.lower() <= reach && gap.width() > width {
+            gap = search(Aim::Width(width))?;
+        }
+        return if gap.upper() <= reach {
+            Ok(Length::from_mm(gap.upper()))
+        } else {
+            Err(PcurveWriteError::PastReach { edge, gap })
+        };
+    }
     let mut gap = search(if spline {
         Aim::Against(zone)
     } else {
@@ -1239,7 +1261,7 @@ fn net_pole(n: &NurbsSurface<3>, p: Point3, reach: f64) -> Option<ParamAxis> {
 }
 
 /// Where a use in `sense` over `interval` of `pc` starts and ends.
-fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
+pub(crate) fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
     let (a, b) = (pc.point(interval.min()), pc.point(interval.max()));
     match sense {
         Sense::Forward => [a, b],
@@ -1303,8 +1325,10 @@ fn iso_moved(pc: &Curve2, d: usize, to: f64) -> Option<Curve2> {
 /// row of the face is wider than the period by its ends' mismatch. Gives the changed uses
 /// as (loop, use), for their gaps to be certified as a projection's are (75 §13.81b).
 ///
-/// Only a face the check would refuse as wrapping there (`check::wraps`, the check's own
-/// test on the same samples) is changed: a face the check passes is written as before.
+/// Only a face whose loops span more than a period there (`check::past_a_period`, on the
+/// check's own samples) is changed: no other can cover a place twice. One that does span more
+/// may still cover each place once, where the pair wiggles alike a period apart; it is put on
+/// iso lines all the same, the simpler form of the same seam.
 fn seam_pair(
     surface: &Surface,
     loops: &mut [LoopRecord],
@@ -1326,8 +1350,8 @@ fn seam_pair(
     if !seamed || periods.iter().all(Option::is_none) {
         return moved;
     }
-    // The check's verdict, taken again only after a change.
-    let mut wrapping: Option<[bool; 2]> = None;
+    // Taken again only after a change.
+    let mut past: Option<[bool; 2]> = None;
     // A direction's change can widen the other (its uses along that one turned), so the
     // directions are taken again while one still wraps, at most twice round.
     for (d, period) in periods.iter().enumerate().cycle().take(4) {
@@ -1337,11 +1361,11 @@ fn seam_pair(
             UseGeom::Point(p) => [*p, *p],
             UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
         };
-        let w = *wrapping.get_or_insert_with(|| crate::check::wraps(domain, loops));
+        let w = *past.get_or_insert_with(|| crate::check::past_a_period(domain, loops));
         if !w.get(d).copied().unwrap_or(false) {
             continue;
         }
-        wrapping = None;
+        past = None;
         // A use's pcurve, or `near`'s closed form of its edge lifted to where it stands.
         let refit = |u: &EdgeUse| -> Option<Curve2> {
             let UseGeom::Pcurve { curve, interval } = &u.geom else {
@@ -1684,7 +1708,7 @@ fn onto_own_copy(domain: &UvDomain, ends: &[Point2]) -> [f64; 2] {
 }
 
 /// The pole segment from `start` to `end` in the use's direction, over `[0, 1]`.
-fn pole_segment(
+pub(crate) fn pole_segment(
     start: Point2,
     end: Point2,
     sense: Sense,

@@ -11,18 +11,19 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, RollWhy,
     Size, blend_with,
 };
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -30,6 +31,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+use scx_testkit::relations::{self as rel, Map};
 
 const R: f64 = 10.0;
 
@@ -109,12 +111,17 @@ fn edge_at(body: &Brep, at: Point3) -> EdgeId {
 }
 
 fn blend(body: &Brep, at: Point3, section: Section, d: f64) -> Result<Blended, InsertError> {
+    blend_all(body, &[at], section, d)
+}
+
+/// The edges at `at` blended in one ask, in that order.
+fn blend_all(body: &Brep, at: &[Point3], section: Section, d: f64) -> Result<Blended, InsertError> {
     let size = match section {
         Section::Circle => Size::Radius(mm(d)),
         _ => Size::Chamfer(Chamfer::Equal(mm(d))),
     };
     let ask = BlendAsk {
-        edges: vec![edge_at(body, at)],
+        edges: at.iter().map(|&p| edge_at(body, p)).collect(),
         size,
         section,
     };
@@ -183,14 +190,26 @@ fn judge(
 ) {
     let out = blend(body, at, section, d).unwrap().done.body;
     let name = format!("{name} {section:?} {d}");
+    judge_out(&name, body, &out, expected, off, sampled);
+}
+
+/// [`judge`] of a body already blended.
+fn judge_out(
+    name: &str,
+    body: &Brep,
+    out: &Brep,
+    expected: (usize, usize, usize),
+    off: f64,
+    sampled: usize,
+) {
     within(|cx| {
-        let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+        let report = scx_check::check(out, cx, Scope::Import).unwrap();
         assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
-        scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+        scx_check::contract(out, cx, Contacts::Refused).unwrap();
     });
-    assert_eq!(sampled_warnings(&out).len(), sampled, "{name}");
-    assert_eq!(counts(&out), expected, "{name}");
-    let (v, got) = (mass(body), mass(&out));
+    assert_eq!(sampled_warnings(out).len(), sampled, "{name}");
+    assert_eq!(counts(out), expected, "{name}");
+    let (v, got) = (mass(body), mass(out));
     assert!(
         (v - got - off).abs() < 1e-10 * v,
         "{name}: {got}, {v} - {off}"
@@ -372,38 +391,359 @@ fn a_rim_that_runs_on_between_other_faces_ends_as_it_did() {
     }
 }
 
-/// Turning away: the side widens past the vertex, so the arc that continues the rim turns away
-/// from the top and the part goes on under the blend. The chamfer is refused at the smooth
-/// vertex, as it was.
+/// What comes off a square rim that is an arc of `radius` (its centre inside the part: `outer`)
+/// over `angle`, by Pappus.
+fn swept(section: Section, d: f64, (radius, outer): (f64, bool), angle: f64) -> f64 {
+    // the section's area, and its moment about the rim
+    let (a, m) = match section {
+        Section::Circle => (area(section, d), (5.0 / 6.0 - FRAC_PI_4) * (d * d * d)),
+        _ => (0.5 * d * d, d * d * d / 6.0),
+    };
+    angle
+        * if outer {
+            radius * a - m
+        } else {
+            radius * a + m
+        }
+}
+
+/// The places a part is put: as it is, mirrored and turned.
+fn places() -> [Map; 3] {
+    [Map::IDENTITY, rel::mirrored(), rel::turned()]
+}
+
+/// The arc at the bar's round end asked alone: at each end it runs on into a straight rim along
+/// the top, which follows it, so it is capped in the plane square to it (row `PF939`). The
+/// supports are the top and the round side, both cut by the caps along lines. The arc of the
+/// slots is the same, wherever the post's seam is. The pin builds the bar's with these counts
+/// and volumes.
 #[test]
-fn a_rim_whose_part_widens_past_the_vertex_is_refused_as_it_was() {
+fn an_end_arc_alone_is_capped_where_it_runs_on_into_the_rims() {
     let q = Point2::new;
-    let body = extrude(
+    let at = Point3::new(-35.0, 0.0, R);
+    for (name, part, expected) in [
+        ("bar", bar(50.0), (9, 19, 12)),
+        ("far", slot(q(R, 0.0)), (10, 22, 14)),
+        ("-y", slot(q(0.0, -R)), (10, 21, 13)),
+        ("+y", slot(q(0.0, R)), (10, 21, 13)),
+        ("halves", halves(), (12, 24, 14)),
+    ] {
+        for m in places() {
+            let body = rel::moved(&part, &m).unwrap();
+            let name = format!("{name} {}", m.name);
+            for k in KINDS {
+                for d in [0.1, 1.0, 3.0, 9.0] {
+                    let off = swept(k, d, (R, true), PI);
+                    judge(&name, &body, (m.point(at), k, d), expected, off, 0);
+                }
+            }
+        }
+    }
+}
+
+/// Both arcs of a bar round at both ends, in either order: four caps.
+#[test]
+fn two_end_arcs_are_capped_in_either_order() {
+    let q = Point2::new;
+    let part = extrude(
         vec![
-            Segment::line(q(-10.0, 0.0), q(25.0, 0.0)),
-            Segment::line(q(25.0, 0.0), q(25.0, R)),
-            Segment::line(q(25.0, R), q(0.0, R)),
-            Segment::arc(q(0.0, 20.0), q(0.0, R), q(-10.0, 20.0), Sense::Reversed),
-            Segment::line(q(-10.0, 20.0), q(-10.0, 0.0)),
+            Segment::line(q(-25.0, -R), q(25.0, -R)),
+            Segment::arc(q(25.0, 0.0), q(25.0, -R), q(25.0, R), Sense::Forward),
+            Segment::line(q(25.0, R), q(-25.0, R)),
+            Segment::arc(q(-25.0, 0.0), q(-25.0, R), q(-25.0, -R), Sense::Forward),
         ],
         R,
     );
-    let err = blend(&body, Point3::new(12.5, R, R), Section::Chord, 1.0).unwrap_err();
-    let InsertError::Corner {
-        vertex,
-        kind: CornerKind::End(EndKind::AtSmooth { .. }),
-    } = err
-    else {
-        panic!("{err:?}")
+    let (a, b) = (Point3::new(-35.0, 0.0, R), Point3::new(35.0, 0.0, R));
+    for m in places() {
+        let body = rel::moved(&part, &m).unwrap();
+        for k in KINDS {
+            for order in [[a, b], [b, a]] {
+                let at = order.map(|p| m.point(p));
+                let out = blend_all(&body, &at, k, 2.0).unwrap().done.body;
+                let off = 2.0 * swept(k, 2.0, (R, true), PI);
+                judge_out(m.name, &body, &out, (12, 26, 16), off, 0);
+            }
+        }
+    }
+}
+
+/// Turning away: the side widens past the vertex, so the arc that continues the rim turns away
+/// from the top and the part goes on under the blend, which is capped at the vertex (row
+/// `PF939`; a round was already, row `BL10`). The rim is a line, or an arc of 100 whose centre
+/// is in the part or outside it. The pin builds the line's with these counts and volumes.
+#[test]
+fn a_rim_whose_part_widens_past_the_vertex_is_capped_there() {
+    let q = Point2::new;
+    for rim in [None, Some(true), Some(false)] {
+        // the rim from its far end to (0, R), where it runs along x: 25 long, or 0.2 of a turn
+        // whose end is cut square to it
+        let on = |a: f64, r: f64| match rim {
+            Some(true) => q(r * fmath::sin(a), R - 100.0 + r * fmath::cos(a)),
+            _ => q(r * fmath::sin(a), R + 100.0 - r * fmath::cos(a)),
+        };
+        let m = q(0.0, R);
+        let (far, mid, low, side) = match rim {
+            None => {
+                let far = q(25.0, R);
+                (far, q(12.5, R), q(25.0, 0.0), Segment::line(far, m))
+            }
+            Some(true) => {
+                let far = on(0.2, 100.0);
+                let side = Segment::arc(q(0.0, R - 100.0), far, m, Sense::Forward);
+                (far, on(0.1, 100.0), on(0.2, 92.0), side)
+            }
+            Some(false) => {
+                let far = on(0.2, 100.0);
+                let side = Segment::arc(q(0.0, R + 100.0), far, m, Sense::Reversed);
+                (far, on(0.1, 100.0), on(0.2, 108.0), side)
+            }
+        };
+        let part = extrude(
+            vec![
+                Segment::line(q(-10.0, 0.0), low),
+                Segment::line(low, far),
+                side,
+                Segment::arc(q(0.0, 20.0), m, q(-10.0, 20.0), Sense::Reversed),
+                Segment::line(q(-10.0, 20.0), q(-10.0, 0.0)),
+            ],
+            R,
+        );
+        let at = Point3::new(mid.x, mid.y, R);
+        for m in places() {
+            let body = rel::moved(&part, &m).unwrap();
+            let name = format!("{rim:?} {}", m.name);
+            for k in KINDS {
+                for d in [0.5, 1.0, 3.0] {
+                    let off = match rim {
+                        None => 25.0 * area(k, d),
+                        Some(outer) => swept(k, d, (100.0, outer), 0.2),
+                    };
+                    judge(&name, &body, (m.point(at), k, d), (9, 20, 13), off, 0);
+                }
+            }
+        }
+    }
+}
+
+/// The edge at the foot of a wall split in three, its middle part filled alone: a concave blend
+/// capped at both ends, its caps facing the other way.
+#[test]
+fn a_foot_s_middle_part_is_capped_at_both_ends() {
+    let q = Point2::new;
+    let block = |[x0, x1]: [f64; 2], [y0, y1]: [f64; 2], [z0, z1]: [f64; 2]| {
+        let c = [q(x0, y0), q(x1, y0), q(x1, y1), q(x0, y1)];
+        let sides = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4]));
+        let region = Region::new(sides.collect(), vec![], Document::default().resolution());
+        let span = Span::new(mm(z0), mm(z1));
+        made::extrude(&region.unwrap(), &Frame::WORLD, span, &Document::default())
+            .unwrap()
+            .body
     };
-    let at = body.vertex(vertex).unwrap().point();
-    assert!((at - Point3::new(0.0, R, R)).length() < 1e-9, "{at:?}");
+    let step = joined(
+        &block([-10.0, 20.0], [-10.0, 15.0], [0.0, 2.0]),
+        &block([0.0, 10.0], [0.0, 5.0], [0.0, 12.0]),
+        BooleanOp::Union,
+    );
+    // a patch of the wall from the foot up, over the part blended
+    let patch = block([3.0, 7.0], [0.0, 2.0], [2.0, 8.0]);
+    let part = within(|cx| imprint(&step, &patch, Imprint::Edges, cx))
+        .unwrap()
+        .body;
+    let (f, e, v) = counts(&part);
+    for m in places() {
+        let body = rel::moved(&part, &m).unwrap();
+        let at = m.point(Point3::new(5.0, 0.0, 2.0));
+        for k in KINDS {
+            for d in [0.5, 2.0] {
+                let name = format!("foot {}", m.name);
+                // the blend and its caps, its two rails, four spokes and two ribs
+                let expected = (f + 3, e + 7, v + 4);
+                judge(&name, &body, (at, k, d), expected, -4.0 * area(k, d), 0);
+            }
+        }
+    }
+}
+
+/// The lower part of a post's upright edge, between its flat side and its round one, where the
+/// post goes on above with the round side cut back along a slope: the edge runs on straight and
+/// the round side does not. The cap cuts the round side square to its axis, along an arc, which
+/// is the new edge there. The section is the same all the way up.
+#[test]
+fn a_cap_cuts_a_round_side_square_along_an_arc() {
+    let q = Point2::new;
+    let o = q(0.0, 0.0);
+    let half = extrude(
+        vec![
+            Segment::line(q(-R, 0.0), q(R, 0.0)),
+            Segment::arc(o, q(R, 0.0), q(-R, 0.0), Sense::Forward),
+        ],
+        20.0,
+    );
+    // over the slope z = 5 + y / 2 the post is this much narrower behind its corner
+    let cut = {
+        let c = [q(R, 0.0), q(30.0, 0.0), q(30.0, 30.0), q(-5.0, 30.0)];
+        let wedge = extrude(
+            (0..4)
+                .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                .collect(),
+            40.0,
+        );
+        let side = [q(0.0, 5.0), q(40.0, 25.0), q(40.0, 60.0), q(0.0, 60.0)];
+        let region = Region::new(
+            (0..4)
+                .map(|i| Segment::line(side[i], side[(i + 1) % 4]))
+                .collect(),
+            vec![],
+            Document::default().resolution(),
+        )
+        .unwrap();
+        let (y, x) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Point3::new(-20.0, 0.0, 0.0), x, y).unwrap();
+        let over = made::extrude(
+            &region,
+            &frame,
+            Span::new(mm(0.0), mm(60.0)),
+            &Document::default(),
+        )
+        .unwrap();
+        joined(&wedge, &over.body, BooleanOp::Intersect)
+    };
+    let part = joined(&half, &cut, BooleanOp::Subtract);
+    // the ball of radius r touches the flat side at x = a and the round one at the angle t
+    let section = |r: f64| {
+        let a = (R * R - 2.0 * R * r).sqrt();
+        let t = fmath::atan2(r, a);
+        0.5 * (R * R * t - a * r - r * r * (t + FRAC_PI_2))
+    };
+    let (f, e, v) = counts(&part);
+    for m in places() {
+        let body = rel::moved(&part, &m).unwrap();
+        let at = m.point(Point3::new(R, 0.0, 2.5));
+        for r in [0.2, 1.0, 2.0] {
+            let expected = (f + 2, e + 5, v + 3);
+            let name = format!("post {}", m.name);
+            let off = 5.0 * section(r);
+            judge(&name, &body, (at, Section::Circle, r), expected, off, 0);
+        }
+    }
+}
+
+/// `curved(rim, next, bend)`: a prism 10 high whose side is an arc of radius 100 up to
+/// `x = -25`, its centre in the part or outside it, then an arc of `next` turning in (0: a
+/// line), its top bent down by an arc of radius `bend` past `x = -25`.
+fn curved(outer: bool, next: f64, bend: f64) -> (Brep, Point3) {
+    let q = Point2::new;
+    let s = if outer { 1.0 } else { -1.0 };
+    let c = q(-25.0, R - s * 100.0);
+    let on = |x: f64| {
+        let dx = x + 25.0;
+        q(x, c.y + s * (1e4 - dx * dx).sqrt())
+    };
+    let turn = if outer {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let m = q(-25.0, R);
+    let end = if next == 0.0 {
+        q(-33.0, R)
+    } else {
+        q(-33.0, R - next + (next * next - 64.0).sqrt())
+    };
+    let past = if next == 0.0 {
+        Segment::line(m, end)
+    } else {
+        Segment::arc(q(-25.0, R - next), m, end, Sense::Forward)
+    };
+    let plan = extrude(
+        vec![
+            Segment::line(q(-33.0, -30.0), q(15.0, -30.0)),
+            Segment::line(q(15.0, -30.0), on(15.0)),
+            Segment::arc(c, on(15.0), m, turn),
+            past,
+            Segment::line(end, q(-33.0, -30.0)),
+        ],
+        R,
+    );
+    let low = R - bend;
+    let foot = q(-25.0 - (bend * bend - low * low).sqrt(), 0.0);
+    let front = vec![
+        Segment::line(foot, q(25.0, 0.0)),
+        Segment::line(q(25.0, 0.0), q(25.0, R)),
+        Segment::line(q(25.0, R), m),
+        Segment::arc(q(-25.0, low), m, foot, Sense::Forward),
+    ];
+    let doc = Document::default();
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let frame = Frame::new(Point3::new(0.0, 50.0, 0.0), -y, x).unwrap();
+    let region = Region::new(front, vec![], doc.resolution()).unwrap();
+    let front = made::extrude(&region, &frame, Span::new(mm(0.0), mm(100.0)), &doc).unwrap();
+    let body = joined(&plan, &front.body, BooleanOp::Intersect);
+    // the rim's middle by its angle
+    let half = 0.5 * fmath::asin(0.4);
+    let mid = q(
+        c.x + 100.0 * fmath::sin(half),
+        c.y + s * 100.0 * fmath::cos(half),
+    );
+    (body, Point3::new(mid.x, mid.y, R))
+}
+
+/// An arc rim that runs on between two other faces: the side turns into another round and the
+/// top bends down at one vertex. No cap: the blend runs on past the vertex and is cut by those
+/// two faces (row `PF939` leaves it so). The volumes are read off the pin, and a quadrature in
+/// columns written apart from both kernels agrees with them to 3e-6.
+#[test]
+fn an_arc_rim_between_other_faces_is_cut_past_the_vertex() {
+    for (outer, offs) in [
+        (true, [21.646_212, 88.323_931, 9.171_583, 37.245_697]),
+        (false, [21.562_583, 87.845_169, 9.146_580, 37.100_899]),
+    ] {
+        let (body, at) = curved(outer, R, 30.0);
+        let cases = KINDS.iter().flat_map(|&k| [(k, 1.0), (k, 2.0)]);
+        for ((k, d), off) in cases.zip(offs) {
+            let out = blend(&body, at, k, d).unwrap().done.body;
+            let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+            assert_eq!(report.class, Class::Solid, "{outer} {k:?} {d}: {report:?}");
+            assert_eq!(counts(&out), (9, 21, 14), "{outer} {k:?} {d}");
+            let got = mass(&body) - mass(&out);
+            assert!((got - off).abs() < 2e-5, "{outer} {k:?} {d}: {got}, {off}");
+        }
+    }
+}
+
+/// The same where the edge past the vertex is an ellipse, so it is read as running on smoothly:
+/// still between two other faces, so it takes no cap, and is refused at the smooth vertex. A
+/// cap square to the rim would take off less than the blend run on does.
+#[test]
+fn a_smooth_end_between_other_faces_takes_no_cap() {
+    for outer in [true, false] {
+        let (body, at) = curved(outer, 0.0, 30.0);
+        for k in KINDS {
+            let err = blend(&body, at, k, 1.0).unwrap_err();
+            let smooth = matches!(
+                err,
+                InsertError::Corner {
+                    kind: CornerKind::End(EndKind::AtSmooth { .. }),
+                    ..
+                }
+            );
+            assert!(smooth, "{outer} {k:?}: {err:?}");
+        }
+    }
 }
 
 /// The upright of a box whose two top edges are rounded by 5 and 3, rounded itself: the top
-/// edge it runs on into is an arc, tangent there. The round builds with the pin's volumes; at
-/// 0.418 its first end rib, some microns long, is not closed, and at 0.42 the rib is and the
-/// cap after it is not its end face's (row `PF947`; the pin builds both).
+/// edge it runs on into is an arc, tangent there. Past 5 - sqrt(21) = 0.417424 the round ends
+/// on both top rounds, where the crease between them crosses it. Just past it the crease's old
+/// end stands on the round to within the zone, and the two crossings beside it are one contact
+/// at that resolution (row `PF947`).
+///
+/// What comes off is the corner outside the round's circle under the lower of the two top
+/// rounds, integrated over the plan and again over the height; the two agree to 1e-9. A rib
+/// is a cubic through 16 or 32 spans, and with 16 the volume is 2.7e-7 over. solidcore refuses
+/// 0.4175 (`bug:round-refused-just-past-a-crease`) and makes an invalid body at 0.426 and 0.427
+/// (`bug:round-over-a-crease-gets-a-sliver-face`).
 #[test]
 fn an_upright_round_runs_on_into_the_top_round() {
     let q = Point2::new;
@@ -417,13 +757,31 @@ fn an_upright_round_runs_on_into_the_top_round() {
         body = blend(&body, at, Section::Circle, r).unwrap().done.body;
     }
     let at = Point3::new(60.0, 40.0, 7.5);
-    // what the pin takes off, read to 1e-9
-    for (r, off) in [(0.45, 0.690_885_078), (0.5, 0.855_509_157)] {
+    for (r, off, sampled) in [
+        (0.4175, 0.593_474_906, 2),
+        (0.418, 0.594_916_426, 2),
+        (0.4185, 0.596_359_730, 2),
+        (0.419, 0.597_804_815, 2),
+        (0.42, 0.600_700_334, 2),
+        (0.426, 0.618_223_212, 2),
+        (0.427, 0.621_168_661, 2),
+        (0.45, 0.690_885_078, 2),
+        (0.5, 0.855_509_157, 0),
+    ] {
         let out = blend(&body, at, Section::Circle, r).unwrap().done.body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
+        assert_eq!(counts(&out), (9, 21, 14), "{r}");
+        let owed: Vec<_> = sampled_warnings(&out).into_iter().map(|w| w.kind).collect();
+        let tangent = WarningKind::Sampled {
+            owed: Owed::RibTangentEnd,
+        };
+        assert_eq!(owed, vec![tangent; sampled], "{r}");
         let got = mass(&body) - mass(&out);
-        assert!((got - off).abs() < 1e-6, "{r}: {got} {off}");
+        assert!((got - off).abs() < 5e-7, "{r}: {got} {off}");
     }
-    let err = blend(&body, at, Section::Circle, 0.418).unwrap_err();
+    // the rib on the second top round is 7e-6 long, too short to make
+    let err = blend(&body, at, Section::Circle, 0.41743).unwrap_err();
     let short = matches!(
         err,
         InsertError::Geom {
@@ -431,8 +789,9 @@ fn an_upright_round_runs_on_into_the_top_round() {
             ..
         }
     );
-    assert!(short, "PF947, 0.418: {err:?}");
-    let err = blend(&body, at, Section::Circle, 0.42).unwrap_err();
+    assert!(short, "0.41743: {err:?}");
+    // the crease's old end is 8e-10 off the round, not told from a crossing
+    let err = blend(&body, at, Section::Circle, 0.41745).unwrap_err();
     let cap = matches!(
         err,
         InsertError::Unrolled {
@@ -440,5 +799,5 @@ fn an_upright_round_runs_on_into_the_top_round() {
             ..
         }
     );
-    assert!(cap, "PF947, 0.42: {err:?}");
+    assert!(cap, "0.41745: {err:?}");
 }

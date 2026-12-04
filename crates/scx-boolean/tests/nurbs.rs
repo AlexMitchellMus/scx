@@ -23,7 +23,7 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, ParamAxis};
 use scx_surface::Surface;
@@ -135,6 +135,16 @@ fn volume(body: &Brep) -> Result<f64, String> {
     )
     .map(|e| e.value)
     .map_err(|e| format!("{e:?}"))
+}
+
+/// Holds `body` to the full check: no violation and nothing undecided.
+fn full(body: &Brep) {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
 struct Case {
@@ -734,5 +744,177 @@ fn a_quarter_rounds_wall_ends_at_its_rim() {
         checked(&body);
         let v = volume(&body).unwrap();
         assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
+    }
+}
+
+/// A quarter of the cylinder of radius `r` about the axis `z` through the origin, from `lo`
+/// to `hi` along it and from `x` round.
+fn quarter(r: f64, [lo, hi]: [f64; 2], z: [f64; 3], x: [f64; 3], doc: Document) -> Brep {
+    let at = |h: f64| z.map(|c| c * h);
+    let can = cyl(at(lo), z, x, r, hi - lo, doc);
+    let size = [2.0 * r, 2.0 * r, hi - lo + 2.0].map(mm);
+    let corner = made::block(&frame(at(lo - 1.0), z, x), size, &doc)
+        .unwrap()
+        .body;
+    run(&can, &corner, BooleanOp::Intersect, doc).unwrap()
+}
+
+/// Two quarter rounds on one axis, their walls parts of one cylinder (PF907; the pin's
+/// `sweep_cut_groove_round_rounded_pocket_wall`, #4305, where a groove's round runs along a
+/// pocket's corner): the walls are coincident where they overlap, whichever of them is a net
+/// and wherever the second starts on the first.
+#[test]
+fn quarter_rounds_on_one_cylinder_are_built() {
+    let doc = Document::default();
+    let r = 5.0;
+    let sector = |angle: f64, h: f64| 0.5 * r * r * angle * h;
+    let long = quarter(r, [0.0, 6.0], Z, X, doc);
+    for (turn, lo, hi) in [
+        (0.0, 2.0, 4.0),
+        (0.0, 0.0, 6.0),
+        (0.5, 2.0, 4.0),
+        (0.5, 0.0, 6.0),
+        (0.5, 2.0, 8.0),
+    ] {
+        let (sin, cos) = fmath::sin_cos(turn);
+        let short = quarter(r, [lo, hi], Z, [cos, sin, 0.0], doc);
+        let both = sector(0.5 * PI - turn, f64::min(hi, 6.0) - lo);
+        let (vl, vs) = (sector(0.5 * PI, 6.0), sector(0.5 * PI, hi - lo));
+        for (what, a, b, va) in [
+            ("both", curved(&long), curved(&short), vl),
+            ("the long", curved(&long), short.clone(), vl),
+            ("the short", long.clone(), curved(&short), vl),
+            ("turned about", curved(&short), curved(&long), vs),
+        ] {
+            for (op, want) in [
+                (BooleanOp::Union, vl + vs - both),
+                (BooleanOp::Subtract, va - both),
+                (BooleanOp::Intersect, both),
+            ] {
+                let what = format!("{what} {turn} {lo} {hi} {op:?}");
+                let body = run(&a, &b, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                if want < 1e-9 {
+                    assert_eq!(body.faces().count(), 0, "{what}");
+                    continue;
+                }
+                if turn > 0.0 && op == BooleanOp::Union {
+                    // Past the other's rim each wall goes on along its own cylinder: a net
+                    // beside the cylinder it is, which the full check's intersector leaves
+                    // undecided.
+                    checked(&body);
+                } else {
+                    full(&body);
+                }
+                let v = volume(&body).unwrap();
+                assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} want {want}");
+            }
+        }
+    }
+}
+
+/// `body`, a quarter round about the axis `z` through the origin, its wall written as a NURBS
+/// and pushed out by `d` at its middle (in by `-d`): its rim is where it was. With it, the
+/// wall's proved distance from the cylinder it is read as.
+fn swollen(body: &Brep, z: [f64; 3], d: f64) -> (Brep, f64) {
+    let body = curved(body);
+    let (id, wall) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), Arc::clone(n))),
+            _ => None,
+        })
+        .unwrap();
+    let dom = wall.domain();
+    let wall = wall
+        .insert_knot(ParamAxis::V, 0.5 * (dom.y_min() + dom.y_max()), 1)
+        .unwrap();
+    let mut points = wall.points().points().to_vec();
+    assert_eq!(points.len(), 9, "a quarter's wall cut once along it");
+    // The middle point of a quarter's arc, of weight `w`, carries `w / (1 + w)` of its middle.
+    let w = 0.5_f64.sqrt();
+    let p = &mut points[4];
+    let along = p.iter().zip(z).map(|(p, z)| p * z).sum::<f64>();
+    let out = [0, 1, 2].map(|i| p[i] - along * z[i]);
+    let by = d * (1.0 + w) / w / Vec3::new(out[0], out[1], out[2]).length();
+    for (x, o) in p.iter_mut().zip(out) {
+        *x += by * o;
+    }
+    let wall = wall.with_points(Net::new(3, 3, points).unwrap()).unwrap();
+    let mut draft = body.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let most = Accuracy::new(Document::default().resolution().approx()).unwrap();
+    let gap = scx_bodyq::face_surface(&body, id)
+        .unwrap()
+        .recognized(most, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap()
+        .deviation
+        .mm();
+    (body, gap)
+}
+
+/// A film between a net's wall and the cylinder it is read as one with is no solid up to the
+/// wall's proved distance from that cylinder, and one past it is refused as before (`PF907b`,
+/// #4305): a short quarter round less a long one, the first's wall standing off the second's
+/// by `share` of the distance at its middle, whichever of the two is the net.
+#[test]
+fn a_film_as_thick_as_a_net_is_proved_is_no_solid() {
+    let doc = Document::default();
+    let (r, d) = (5.0, 3e-6);
+    let zone = doc.resolution().zone().mm();
+    let sector = |r: f64, h: f64| 0.25 * PI * r * r * h;
+    let (short, long) = ([2.0, 4.0], [0.0, 6.0]);
+    for (z, x) in [(Z, X), ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0])] {
+        for net_first in [true, false] {
+            let ([of_net, of_exact], sign) = if net_first {
+                ([short, long], 1.0)
+            } else {
+                ([long, short], -1.0)
+            };
+            let (net, gap) = swollen(&quarter(r, of_net, z, x, doc), z, sign * d);
+            assert!(gap > 0.5 * d && gap <= 0.5 * zone, "{gap}");
+            for (share, lost) in [(0.5, false), (0.99, false), (1.01, true), (1.2, true)] {
+                let what = format!("net first {net_first}, {share} of {gap}");
+                let by = r + sign * (d - share * gap);
+                let exact = quarter(by, of_exact, z, x, doc);
+                let (a, b) = if net_first {
+                    (&net, &exact)
+                } else {
+                    (&exact, &net)
+                };
+                match run(a, b, BooleanOp::Subtract, doc) {
+                    Ok(body) if !lost => assert_eq!(body.faces().count(), 0, "{what}"),
+                    Err(e) if lost => assert_eq!(e.name(), "thinner_than_resolution", "{what}"),
+                    other => panic!("{what}: {:?}", other.map(|b| b.faces().count())),
+                }
+                // Nothing is lost of the others: the long one, what is left of it and the short
+                // one, each within the film and the wall's distance over the wall's area.
+                for (op, x, y, want) in [
+                    (BooleanOp::Union, a, b, sector(r, 6.0)),
+                    (BooleanOp::Intersect, b, a, sector(r, 2.0)),
+                    (BooleanOp::Subtract, b, a, sector(r, 4.0)),
+                ] {
+                    let body =
+                        run(x, y, op, doc).unwrap_or_else(|e| panic!("{what} {op:?}: {e:?}"));
+                    full(&body);
+                    let v = volume(&body).unwrap();
+                    let wall = 0.5 * PI * r * 6.0;
+                    assert!(
+                        (v - want).abs() <= wall * (d + gap),
+                        "{what} {op:?}: {v} want {want}"
+                    );
+                    // What an edge records (the zone where it records less) covers the distance.
+                    for e in body.edges() {
+                        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                        assert!(acc.max(zone) >= gap, "{what} {op:?}: {acc}");
+                    }
+                }
+            }
+        }
     }
 }

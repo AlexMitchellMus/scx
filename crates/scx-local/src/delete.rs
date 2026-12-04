@@ -328,6 +328,7 @@ pub fn delete_faces_within(
         no_wide: false,
         feet: crate::feet::Feet::default(),
         sampled: None,
+        noded: Vec::new(),
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.

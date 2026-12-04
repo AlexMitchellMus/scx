@@ -194,6 +194,11 @@ pub(crate) struct Coincidence {
     pub(crate) same: bool,
     /// The overlap's pieces of some width, as SS4 gives them (in each surface's uv).
     pub(crate) overlaps: Vec<Overlap>,
+    /// Where a face of the pair was read ([`crate::reading`]), the sum of both faces' proved
+    /// distances from the surfaces read, in mm; 0 for surfaces compared as they are. A film
+    /// between the two no thicker is the nets' own distance from what they were read as, not
+    /// a solid ([`crate::guard`]).
+    pub(crate) film: f64,
 }
 
 /// An isolated point where the surfaces touch, on both faces and inside one.
@@ -2204,6 +2209,7 @@ fn pairs(
         ];
         let (mut acc_a, mut acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
         let mut reach = ops.coincidence(acc_a, acc_b);
+        let mut film = 0.0;
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
         // No closed form here: the pair is dropped when its faces provably cannot touch
         // (`apart`, a few hundred box tests). Else a NURBS face is read as the plane or
@@ -2262,6 +2268,7 @@ fn pairs(
                 if let Some((f, [ga, gb])) = read {
                     (acc_a, acc_b) = (widened(pa.accuracy, ga), widened(pb.accuracy, gb));
                     reach = ops.coincidence(acc_a, acc_b);
+                    film = ga + gb;
                     f
                 } else {
                     let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
@@ -2291,6 +2298,7 @@ fn pairs(
                 faces: [fa, fb],
                 same: same_sense(sa, sb, first),
                 overlaps,
+                film,
             });
         }
         if found_here.curves.is_empty() && found_here.points.is_empty() {

@@ -21,6 +21,7 @@ use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 
 use super::error::LoftError;
 use super::free::Free;
+use super::runs::{RunSection, moved, section_runs, whole};
 use super::section::{Piece, Placed};
 
 /// The sections as compatible curves: of degree 1 when every piece is a line, else the
@@ -32,6 +33,57 @@ pub(super) fn curves(
     placed: &[Placed],
     apex: Option<Point3>,
 ) -> Result<CompatibleCurves<3>, LoftError> {
+    let mut out = plain(placed)?;
+    out.extend(tip(out.last(), apex)?);
+    Ok(CompatibleCurves::from_curves(&out)?)
+}
+
+/// The sections as the skin takes them, and how many walls there are: [`curves`], or with
+/// `joins` [`runs`].
+pub(super) fn walled(
+    placed: &[Placed],
+    joins: Option<&[bool]>,
+    apex: Option<Point3>,
+    gap: f64,
+) -> Result<(CompatibleCurves<3>, usize), LoftError> {
+    match joins {
+        Some(joins) => runs(placed, joins, apex, gap),
+        None => Ok((
+            curves(placed, apex)?,
+            placed.first().map_or(0, |p| p.pieces.len()),
+        )),
+    }
+}
+
+/// The closed sections as [`curves`] writes them, with their pieces in the runs `joins` gives: run
+/// `j` of every section on `[j, j + 1]` ([`section_runs`]). And how many runs there are. Pieces
+/// meet within `gap`.
+pub(super) fn runs(
+    placed: &[Placed],
+    joins: &[bool],
+    apex: Option<Point3>,
+    gap: f64,
+) -> Result<(CompatibleCurves<3>, usize), LoftError> {
+    let sections = placed
+        .iter()
+        .map(|p| {
+            Ok(RunSection {
+                pieces: each(p, Ends::Meet)?,
+                joins: joins.to_vec(),
+            })
+        })
+        .collect::<Result<Vec<_>, LoftError>>()?;
+    let runs = section_runs(&sections, true, gap)?;
+    let count = runs.first().map_or(0, Vec::len);
+    let mut out = runs
+        .into_iter()
+        .map(|r| whole(r.into_iter().map(|r| r.curve), true, gap))
+        .collect::<Result<Vec<_>, _>>()?;
+    out.extend(tip(out.last(), apex)?);
+    Ok((CompatibleCurves::from_curves(&out)?, count))
+}
+
+fn plain(placed: &[Placed]) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     let lines = placed
         .iter()
         .all(|p| p.pieces.iter().all(|q| matches!(q, Piece::Line { .. })));
@@ -47,24 +99,26 @@ pub(super) fn curves(
         })
     });
     let degree = if cubics { 3 } else { 2 };
-    let mut out = Vec::with_capacity(placed.len() + usize::from(apex.is_some()));
-    for p in placed {
-        out.push(if lines {
-            linear(p, Ends::Meet)?
-        } else {
-            rational(p, degree, Ends::Meet)?
-        });
-    }
-    if let (Some(a), Some(last)) = (apex, out.last()) {
-        let points = vec![xyz(a); last.points().len()];
-        let tip = NurbsCurve::new(
-            last.knot_vector().clone(),
-            points,
-            last.weights().map(<[f64]>::to_vec),
-        )?;
-        out.push(tip);
-    }
-    Ok(CompatibleCurves::from_curves(&out)?)
+    placed
+        .iter()
+        .map(|p| {
+            if lines {
+                linear(p, Ends::Meet)
+            } else {
+                rational(p, degree, Ends::Meet)
+            }
+        })
+        .collect()
+}
+
+/// The section `last` collapsed onto the `apex`, if there is one.
+fn tip(
+    last: Option<&NurbsCurve<3>>,
+    apex: Option<Point3>,
+) -> Result<Option<NurbsCurve<3>>, LoftError> {
+    apex.zip(last)
+        .map(|(a, last)| moved(last, |_| Some(a)))
+        .transpose()
 }
 
 /// The open section `p` as one curve, piece `j` over `[j, j + 1]`, written as [`curves`]
@@ -88,9 +142,30 @@ pub(super) fn open(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
     }
 }
 
+/// The pieces of the section `p`, whose last one ends at `ends`, each as a curve over `[0, 1]`: a
+/// line of degree 1, an arc the rational quadratic and a cubic itself. Each ends where the next
+/// one starts.
+pub(super) fn each(p: &Placed, ends: Ends) -> Result<Vec<NurbsCurve<3>>, LoftError> {
+    let next = p.pieces.iter().skip(1).map(Piece::start);
+    p.pieces
+        .iter()
+        .zip(next.chain(ends.last(p)))
+        .map(|(q, end)| {
+            let mut q = *q;
+            match &mut q {
+                Piece::Line { b, .. } | Piece::Arc { b, .. } | Piece::Free { b, .. } => *b = end,
+            }
+            open(&Placed {
+                pieces: vec![q],
+                ..*p
+            })
+        })
+        .collect()
+}
+
 /// Where a section's last piece ends.
 #[derive(Clone, Copy)]
-enum Ends {
+pub(super) enum Ends {
     /// At the first one's start: a closed section.
     Meet,
     /// At its own end: an open one.

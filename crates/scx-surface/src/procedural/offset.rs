@@ -52,19 +52,20 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::EPS_REL;
-use scx_num::domain::UvDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
-use scx_num::math::Affine;
+use scx_num::math::{Affine, UnitVec3};
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::ProceduralError;
 use super::base::{
@@ -73,7 +74,9 @@ use super::base::{
 use super::dual::D1;
 use super::series::{MAX, Ser};
 use crate::Surface;
-use crate::approximate::{ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::approximate::{
+    ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate, net_bound,
+};
 use crate::error::SurfaceError;
 
 /// The pieces the fold check bisects the box into before the offset is
@@ -198,18 +201,7 @@ impl Offset {
             place: &Affine::IDENTITY,
             flip: [false, false],
         };
-        let source = Source {
-            def,
-            over,
-            breaks: [
-                breaks(&base, ParamAxis::U, over.x_interval()),
-                breaks(&base, ParamAxis::V, over.y_interval()),
-            ],
-            joints: [
-                joints(&base, ParamAxis::U, over.x_interval()),
-                joints(&base, ParamAxis::V, over.y_interval()),
-            ],
-        };
+        let source = Source::new(def, over);
         let fit = approximate(
             &source,
             &SurfaceAim {
@@ -244,6 +236,95 @@ impl Offset {
             aim,
             net: Arc::new(fit.surface),
             bound,
+            proof,
+        })
+    }
+
+    /// `base` moved by `distance` along its normal, its net the one given at the base's own
+    /// parameters, which says it is within `stated` (in the model's units) of the offset: a
+    /// net written with its definition, read back. Nothing is fitted. The statement is proved
+    /// by the certificate a fit is accepted by ([`approximate`]), and the fold check is run,
+    /// over the net's box.
+    ///
+    /// The bound is `stated` where the proof comes within it, and the proof's own where that
+    /// stops past it without showing a point past it ([`OffsetProof::Unproven`]).
+    ///
+    /// A NURBS base is periodic in the directions it closes smoothly in
+    /// ([`NurbsSurface::with_smooth_periods`]) and no others, whatever its periods were, where
+    /// the net covers its whole domain: the offset's two sides of the cut are then one smooth
+    /// surface, though the net's need not be.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for a distance or a stated bound not finite or
+    /// a bound below zero; [`ProceduralError::PastBase`] for a net past the base's domain;
+    /// [`ProceduralError::NotAsStated`] for a net surely farther than `stated` from the offset;
+    /// [`ProceduralError::SelfIntersecting`] and [`ProceduralError::NoNormal`] as
+    /// [`Offset::new`]. [`ProceduralError::Nested`], [`ProceduralError::Fit`] over the budget,
+    /// the stop flag and the net's enclosures, and [`ProceduralError::NotWithin`], as
+    /// [`Offset::new`].
+    pub fn from_net(
+        base: Surface,
+        distance: Length,
+        net: NurbsSurface<3>,
+        stated: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
+        let d = distance.mm();
+        if !(d.is_finite() && stated.is_finite() && stated >= 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        check_nesting(&base, 1)?;
+        let over = net.domain();
+        let have = base.domain();
+        for (axis, d, e) in [
+            (ParamAxis::U, have.u, over.x_interval()),
+            (ParamAxis::V, have.v, over.y_interval()),
+        ] {
+            if let ParamDomain::Bounded(b) = d
+                && !(b.min() <= e.min() && e.max() <= b.max())
+            {
+                return Err(ProceduralError::PastBase { axis });
+            }
+        }
+        let base = opened(base, &over);
+        let fold = fold(&base, d, over, MAX_FOLD_PIECES, budget, stop)?;
+        let def = Def {
+            base: &base,
+            distance: d,
+            place: &Affine::IDENTITY,
+            flip: [false, false],
+        };
+        let net = net.opened([true, true]);
+        let proved = net_bound(&Source::new(def, over), &net, stated, budget, stop)
+            .map_err(ProceduralError::Fit)?;
+        let bound = proved.bound;
+        if proved.past {
+            return Err(ProceduralError::NotAsStated { stated, bound });
+        }
+        if !bound.is_finite() {
+            return Err(ProceduralError::NotWithin {
+                bound,
+                ended: Ended::Floor,
+            });
+        }
+        let within = bound <= stated;
+        let proof = if within && fold == Fold::Clear {
+            OffsetProof::Certified
+        } else {
+            let ended = if within { Ended::Within } else { Ended::Floor };
+            OffsetProof::Unproven { ended, fold }
+        };
+        Ok(Self {
+            base: closed(base, &over),
+            distance: d,
+            place: Affine::IDENTITY,
+            flip: [false, false],
+            over,
+            aim: stated,
+            net: Arc::new(net),
+            bound: if within { stated } else { bound },
             proof,
         })
     }
@@ -340,6 +421,195 @@ impl Offset {
         })
     }
 
+    /// A box holding, for every `(u, v)` in `uv`, a positive multiple of the surface's normal
+    /// `S_u x S_v`: the base's own there, as `B_u x B_v (1 - k1 d)(1 - k2 d)` is the offset's
+    /// and both factors are positive where it does not fold (module docs). Each reversal turns
+    /// it, and the placement takes it by its cofactors, for any map.
+    ///
+    /// `None` past the box the fold check covers, where that left it undecided, and where the
+    /// base's normal is not enclosed.
+    pub(crate) fn normal_direction_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
+        let clear = match self.proof {
+            OffsetProof::Certified => true,
+            OffsetProof::Unproven { fold, .. } => fold == Fold::Clear,
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        if !clear || !self.over.contains_point(lo, 0.0) || !self.over.contains_point(hi, 0.0) {
+            return None;
+        }
+        let [fu, fv] = self.flip;
+        let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
+        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+        let n = self
+            .base
+            .normal_direction_over(Extent2d::from_bounds(u0, v0, u1, v1)?)?;
+        let n = if fu == fv { n } else { -n };
+        if self.place == Affine::IDENTITY {
+            return Some(n);
+        }
+        let lift = |a: Vec3| Vec3::new(Ivl::from(a.x), Ivl::from(a.y), Ivl::from(a.z));
+        let [x, y, z] = [
+            self.place.x_axis(),
+            self.place.y_axis(),
+            self.place.z_axis(),
+        ]
+        .map(lift);
+        Some(y.cross(z) * n.x + z.cross(x) * n.y + x.cross(y) * n.z)
+    }
+
+    /// A blend's support for a chamfer along a closed edge on this offset, where the pin
+    /// swaps one in (`OffsetDefinition::closed_chamfer_support`): the offset of a NURBS
+    /// extrusion whose section closes smoothly, read through a net whose two ends' normals
+    /// differ by more than `tolerance` once moved by the distance. The net is a cubic Hermite
+    /// interpolant of the exact section at the net's knots along it, each break with its own
+    /// one-sided derivatives, swept as the base is; its last row and tangent are its first's,
+    /// by the definition's period, so it closes exactly and smoothly. It is proved within this
+    /// offset's own bound by the certificate a fit is accepted by ([`net_bound`]), its spans
+    /// halved until it is, as the pin's; that bound is returned with it.
+    ///
+    /// `None` where the pin keeps the offset: not an extrusion's, placed or flipped, a section
+    /// that does not close smoothly (a corner at the cut), or a net whose ends agree.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotWithin`] where no net of up to [`MAX_SUPPORT_SPANS`] spans is
+    /// proved within the bound; [`ProceduralError::Net`] and [`ProceduralError::Fit`] from its
+    /// building and its certificate (the budget, the stop flag).
+    pub fn closed_chamfer_support(
+        &self,
+        tolerance: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(NurbsSurface<3>, f64)>, ProceduralError> {
+        let Surface::Nurbs(base) = &self.base else {
+            return Ok(None);
+        };
+        if self.place != Affine::IDENTITY || self.flip != [false, false] {
+            return Ok(None);
+        }
+        let Some(sec) = extrusion_axis(base) else {
+            return Ok(None);
+        };
+        if base.period(sec).is_none() || base.domain() != self.over {
+            return Ok(None);
+        }
+        let (u, v) = (self.over.x_interval(), self.over.y_interval());
+        let ((s0, s1), (t0, t1)) = match sec {
+            ParamAxis::U => ((u.min(), u.max()), (v.min(), v.max())),
+            ParamAxis::V => ((v.min(), v.max()), (u.min(), u.max())),
+        };
+        let uv = |s: f64, t: f64| match sec {
+            ParamAxis::U => Point2::new(s, t),
+            ParamAxis::V => Point2::new(t, s),
+        };
+        let mid = 0.5 * (t0 + t1);
+        // The fitted net's two ends: where their normals agree the rail has one end vertex.
+        let net = Surface::Nurbs(self.net.clone());
+        let side = [Approach::Above; 2];
+        let (Some(n0), Some(n1)) = (net.normal(uv(s0, mid), side), net.normal(uv(s1, mid), side))
+        else {
+            return Ok(None);
+        };
+        let at = self.jet::<1>(uv(s0, mid), side).point();
+        let station = 1e-9 * at.length().max(1.0);
+        if (n0.as_vec() - n1.as_vec()).length() * self.distance.abs() <= tolerance.min(station) {
+            return Ok(None);
+        }
+        let d = |j: &SurfaceJet<Vec3, 1>| match sec {
+            ParamAxis::U => j.get(1, 0),
+            ParamAxis::V => j.get(0, 1),
+        };
+        let jet = |s: f64, a: Approach| {
+            let j = self.jet::<1>(
+                uv(s, t0),
+                if sec == ParamAxis::U {
+                    [a, Approach::Above]
+                } else {
+                    [Approach::Above, a]
+                },
+            );
+            Some((j.point(), d(&j)?)).filter(|(p, q)| p.is_finite() && q.is_finite())
+        };
+        let (Some((first, tangent)), Some((last, end_tangent))) =
+            (jet(s0, Approach::Above), jet(s1, Approach::Below))
+        else {
+            return Ok(None);
+        };
+        // A crease has two true rail ends: the exact section closes smoothly, or the pin keeps it.
+        let near = 128.0 * f64::EPSILON;
+        let unit = |v: Vec3| v.normalized().map(UnitVec3::as_vec);
+        let smooth = (first - last).length() <= near * (1.0 + first.length())
+            && matches!((unit(tangent), unit(end_tangent)), (Some(a), Some(b)) if (a - b).length() <= near);
+        if !smooth {
+            return Ok(None);
+        }
+        let sweep = self.jet::<0>(uv(s0, t1), side).point() - first;
+        let mut breaks: Vec<f64> = self
+            .net
+            .knot_vector(sec)
+            .breakpoints()
+            .map(|(t, _)| t)
+            .collect();
+        breaks.dedup();
+        let source = Source::new(self.def(), self.over);
+        let mut proved = f64::INFINITY;
+        while breaks.len() <= MAX_SUPPORT_SPANS + 1 {
+            let mut section = vec![first];
+            let mut knots = vec![s0; 4];
+            let last_pair = breaks.len().saturating_sub(2);
+            for (i, pair) in breaks.windows(2).enumerate() {
+                let &[a, b] = pair else { continue };
+                let Some((pa, da)) = (if i == 0 {
+                    Some((first, tangent))
+                } else {
+                    jet(a, Approach::Above)
+                }) else {
+                    return Ok(None);
+                };
+                // the period: the last break is the first, point and tangent
+                let Some((pb, db)) = (if i == last_pair {
+                    Some((first, tangent))
+                } else {
+                    jet(b, Approach::Below)
+                }) else {
+                    return Ok(None);
+                };
+                let h = (b - a) / 3.0;
+                section.extend([pa + da * h, pb - db * h, pb]);
+                knots.extend([b; 3]);
+            }
+            knots.push(s1);
+            let candidate = extruded(&section, sweep, knots, (t0, t1), sec)?;
+            let got = net_bound(&source, &candidate, self.bound, budget, stop)
+                .map_err(ProceduralError::Fit)?;
+            proved = got.bound;
+            if !got.past && got.bound <= self.bound {
+                return Ok(Some((candidate, got.bound)));
+            }
+            if breaks.len() > MAX_SUPPORT_SPANS / 2 + 1 {
+                break;
+            }
+            let mut finer = vec![s0];
+            for pair in breaks.windows(2) {
+                if let &[a, b] = pair {
+                    let m = 0.5 * (a + b);
+                    if !(a < m && m < b) {
+                        break;
+                    }
+                    finer.extend([m, b]);
+                }
+            }
+            if finer.len() <= breaks.len() {
+                break;
+            }
+            breaks = finer;
+        }
+        Err(ProceduralError::NotWithin {
+            bound: proved,
+            ended: Ended::Floor,
+        })
+    }
+
     /// The base's domain, each flipped direction negated.
     pub(crate) fn domain(&self) -> UvDomain {
         let d = self.base.domain();
@@ -414,6 +684,99 @@ fn opened(base: Surface, over: &Extent2d) -> Surface {
         return base;
     }
     Surface::Nurbs(Arc::new(NurbsSurface::clone(n).opened(open)))
+}
+
+/// `base`, a net without its periods, with those it closes smoothly in, where `over` is its
+/// whole domain ([`Offset::from_net`]).
+fn closed(base: Surface, over: &Extent2d) -> Surface {
+    match base {
+        Surface::Nurbs(n) if n.domain() == *over => Surface::Nurbs(n.with_smooth_periods()),
+        other => other,
+    }
+}
+
+/// The most spans along the section a closed chamfer's support is halved to
+/// ([`Offset::closed_chamfer_support`]), as the pin's sheets.
+pub const MAX_SUPPORT_SPANS: usize = 1024;
+
+/// The section's axis of an extrusion's net: degree 1 with two rows of points
+/// in one direction only, the second row the first moved by one vector to within rounding.
+fn extrusion_axis(n: &NurbsSurface<3>) -> Option<ParamAxis> {
+    let lin = |a: ParamAxis| n.degree(a) == 1 && n.knot_vector(a).point_count() == 2;
+    let sec = match (lin(ParamAxis::U), lin(ParamAxis::V)) {
+        (false, true) => ParamAxis::U,
+        (true, false) => ParamAxis::V,
+        _ => return None,
+    };
+    if n.is_rational() {
+        return None;
+    }
+    let p = n.points();
+    let count = n.knot_vector(sec).point_count();
+    let pair = |i: usize| match sec {
+        ParamAxis::U => Some((*p.get(i, 0)?, *p.get(i, 1)?)),
+        ParamAxis::V => Some((*p.get(0, i)?, *p.get(1, i)?)),
+    };
+    let (a0, b0) = pair(0)?;
+    let step = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let w = step(a0, b0);
+    (0..count)
+        .all(|i| {
+            pair(i).is_some_and(|(a, b)| {
+                let q = step(a, b);
+                let scale = 1.0 + a.iter().chain(&b).fold(0.0_f64, |m, x| m.max(x.abs()));
+                q.iter()
+                    .zip(&w)
+                    .all(|(x, y)| (x - y).abs() <= 64.0 * f64::EPSILON * scale)
+            })
+        })
+        .then_some(sec)
+}
+
+/// The cubic section `section` on `knots`, swept linearly by `sweep` over `t` along the other
+/// axis: an extrusion's net, the section along `sec`.
+fn extruded(
+    section: &[Vec3],
+    sweep: Vec3,
+    knots: Vec<f64>,
+    (t0, t1): (f64, f64),
+    sec: ParamAxis,
+) -> Result<NurbsSurface<3>, ProceduralError> {
+    let bad = |axis| move |cause| ProceduralError::Net(NurbsSurfaceError::BadKnots { axis, cause });
+    let s = KnotVector::new(3, knots).map_err(bad(sec))?;
+    let t = KnotVector::new(1, vec![t0, t0, t1, t1]).map_err(bad(match sec {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }))?;
+    let at = |p: Vec3, j: usize| {
+        let q = if j == 0 { p } else { p + sweep };
+        [q.x, q.y, q.z]
+    };
+    let n = section.len();
+    let (net, u, v) = match sec {
+        ParamAxis::U => (
+            Net::new(
+                n,
+                2,
+                section.iter().flat_map(|&p| [at(p, 0), at(p, 1)]).collect(),
+            ),
+            s,
+            t,
+        ),
+        ParamAxis::V => (
+            Net::new(
+                2,
+                n,
+                (0..2)
+                    .flat_map(|j| section.iter().map(move |&p| at(p, j)))
+                    .collect(),
+            ),
+            t,
+            s,
+        ),
+    };
+    let net = net.map_err(ProceduralError::Net)?;
+    NurbsSurface::new(u, v, net, None).map_err(ProceduralError::Net)
 }
 
 /// The definition alone, borrowed: what the fit reads before the value is built.
@@ -770,6 +1133,24 @@ struct Source<'a> {
     over: Extent2d,
     breaks: [Vec<f64>; 2],
     joints: [Vec<f64>; 2],
+}
+
+impl<'a> Source<'a> {
+    fn new(def: Def<'a>, over: Extent2d) -> Self {
+        let (u, v) = (over.x_interval(), over.y_interval());
+        Self {
+            def,
+            over,
+            breaks: [
+                breaks(def.base, ParamAxis::U, u),
+                breaks(def.base, ParamAxis::V, v),
+            ],
+            joints: [
+                joints(def.base, ParamAxis::U, u),
+                joints(def.base, ParamAxis::V, v),
+            ],
+        }
+    }
 }
 
 impl SurfaceFn<3> for Source<'_> {
