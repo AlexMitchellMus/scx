@@ -342,7 +342,21 @@ type Result<T> = core::result::Result<T, DeformError>;
 /// `Draft::transform`): `None` (within the resolution `zone`) stays so unless the map
 /// stretches; a bound scales, `None` again at or under the zone; a certificate read the old
 /// geometry, so it is kept `Unproven`, scaled. `Err` where the scaled bound is not finite.
+/// For an edge or a vertex: a use's bound is kept at any size ([`scaled_use`]).
 fn scaled(
+    rec: Option<&Arc<Recorded>>,
+    grow: f64,
+    zone: Length,
+) -> core::result::Result<Option<Arc<Recorded>>, ()> {
+    let changed = rec.is_some_and(|r| grow > 1.0 || matches!(r.basis, Basis::Certified(_)));
+    // a Sampled record stays at any size: dropping it would read as a bound
+    Ok(scaled_use(rec, grow, zone)?
+        .filter(|r| !changed || r.acc.length() > zone || r.basis.owed().is_some()))
+}
+
+/// [`scaled`] for a use's bound, kept inside the zone too: a use's `None` says its pcurve is
+/// exact (01 §2.1).
+fn scaled_use(
     rec: Option<&Arc<Recorded>>,
     grow: f64,
     zone: Length,
@@ -363,10 +377,6 @@ fn scaled(
     }
     let k = grow.max(1.0);
     let acc = rec.acc.length() * k;
-    // a Sampled record stays at any size: dropping it would read as a bound
-    if acc.mm() <= zone.mm() && rec.basis.owed().is_none() {
-        return Ok(None);
-    }
     let up = |mut c: Cert| {
         c.bound = c.bound * k;
         c
@@ -390,10 +400,10 @@ fn widened(
     zone: Length,
     bound: f64,
 ) -> core::result::Result<Option<Arc<Recorded>>, ()> {
-    let scaled = scaled(rec, grow, zone)?;
+    let scaled = scaled_use(rec, grow, zone)?;
     let base = scaled
         .as_ref()
-        .map_or_else(|| zone * grow.max(1.0), |r| r.acc.length());
+        .map_or_else(|| zone * grow.max(1.0), |r| r.acc.length().max(zone));
     let total = base + Length::from_mm(bound);
     let acc = Accuracy::new(total).ok_or(())?;
     let basis = match scaled.map(|r| r.basis) {
@@ -1068,7 +1078,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         if !point.is_finite() {
             return Err(overflow(id.into()));
         }
-        let reach = v.accuracy().map_or(zone, |r| r.acc.length());
+        let reach = v.accuracy().map_or(zone, |r| r.acc.length().max(zone));
         let grow = Extent3d::from_point(v.point())
             .and_then(|b| b.expanded(reach.mm() + zone.mm()))
             .and_then(|b| map.stretch(&b))
@@ -1098,7 +1108,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             b.push(
                 match fit {
                     Some(bound) if carry => widened(old, grow, zone, bound),
-                    _ => scaled(old, grow, zone),
+                    _ => scaled_use(old, grow, zone),
                 }
                 .map_err(|()| overflow(edge.into()))?,
             );
@@ -1198,4 +1208,32 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         .finish(cx.doc)
         .map_err(|u| DeformError::Defect(DeformDefect::Finish(Box::new(u.cause))))?;
     Ok(Done::new(out, changes, Report::empty(budget.used())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record inside the zone: a use keeps it through a map (its `None` would say the pcurve
+    /// is exact), widened by the stretch; an edge's or a vertex's is dropped where the map
+    /// changed it. A fit's carry starts from the zone, not from the smaller record.
+    #[test]
+    fn a_use_keeps_a_record_inside_the_zone_through_a_map() {
+        let zone = Length::from_mm(1e-5);
+        let small = Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(2e-6)).unwrap(),
+            basis: Basis::Measured,
+        });
+        let mm = |r: Option<Arc<Recorded>>| r.map(|r| r.acc.length().mm());
+        for (grow, want) in [(0.5, 2e-6), (1.0, 2e-6), (2.0, 4e-6)] {
+            assert_eq!(
+                mm(scaled_use(Some(&small), grow, zone).unwrap()),
+                Some(want)
+            );
+            assert_eq!(scaled_use(None, 0.5, zone).unwrap(), None);
+        }
+        assert_eq!(mm(scaled(Some(&small), 2.0, zone).unwrap()), None);
+        let carried = mm(widened(Some(&small), 1.0, zone, 1e-6).unwrap()).unwrap();
+        assert!(carried >= 1.1e-5 - 1e-18, "{carried}");
+    }
 }
