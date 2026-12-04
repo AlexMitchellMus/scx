@@ -1092,6 +1092,28 @@ fn standing_off(
         }
     };
     let fine = zone / 64.0;
+    // A surface held by its definition is read through its net, so no bracket of its gap is
+    // narrower than the net's recorded bound on either side. Where that is past the width asked
+    // for, no less is asked, and only a gap proved within the reach is taken: the wider bracket
+    // lets nothing further off through.
+    if let Surface::Procedural(p) = surface
+        && p.exact_net().is_none()
+        && 2.0 * p.bound() > fine
+    {
+        let (width, reach) = (fine + 2.0 * p.bound(), zone.max(re));
+        let mut gap = search(Aim::Decide {
+            allowance: zone,
+            width,
+        })?;
+        if gap.upper() > reach && gap.lower() <= reach && gap.width() > width {
+            gap = search(Aim::Width(width))?;
+        }
+        return if gap.upper() <= reach {
+            Ok(Length::from_mm(gap.upper()))
+        } else {
+            Err(PcurveWriteError::PastReach { edge, gap })
+        };
+    }
     let mut gap = search(if spline {
         Aim::Against(zone)
     } else {

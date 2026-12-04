@@ -723,6 +723,24 @@ part of it comes within the distance.
 
 **Follow-up:** none. The measurements are in research 88, "PF772 as built".
 
+### A point in space placed on a loft section (PF123 slice 5, 2026-12-04)
+
+`loft_section_point`, the reader a loft handle uses to put a dragged point back on its section. Instructions in user
+space per pair of calls (a point beside the 100 mm square's first side and one outside a circle of radius 30), the
+difference of 25 and 5 runs over 20, one core, branch pf123e against the pin's `loft_section_point`.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| a point by the square, a point by the circle | 1.7K | 4.0K | 2.3 |
+
+**Where the time goes.** scx reads the section as the loft does (`pieces_in`, the segments put in the section's axes,
+arcs and circles as angles) and asks the loft's own nearest point (`section::nearest`) for each piece. The pin reads
+its segments as they are. Both are a few microseconds a call; a handle asks once a pointer move.
+
+**Ideas left.** Keep the pieces of a section between calls, or read lines and arcs straight from the segments.
+
+**Follow-up:** none. The measurements are in research 88, "PF123 slice 5 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -789,3 +807,15 @@ solidcore, the case's difftest run less an empty one for scx).
   (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
 - PF958 (2026-12-04): the volume and area calls on the result went from 10.49G to 1.14G, so the case is now about
   2.7G against solidcore's 4.0G. Most of it came from the bands of a face long in `v` (research 88, "PF958 as built").
+
+Found on 2026-12-04 while building PF962. Main refused this call. Instructions of the four-edge chamfer up the front
+of the stepped cove model, the cove one face (`scx-blend/tests/stepped_chamfers.rs`, `merged()`), the call alone, on
+one core; solidcore's on its body of the same shape (research 88, "PF962 as built").
+
+| Call | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| chamfer 1.0 | 306.5M | 609.6M | 1.99 | none yet |
+| chamfer 0.5 | 336.9M | 467.3M | 1.39 | none needed |
+
+- Where the time goes: not profiled. Main refused the call after 330.3M at 1.0.
+- Tried: nothing.

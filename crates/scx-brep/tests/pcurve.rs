@@ -39,7 +39,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
-use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, pcurve_of};
+use scx_surface::{
+    Closed, Cone, Cylinder, Definition, Offset, Plane, Procedural, Sphere, Surface, pcurve_of,
+};
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
 
@@ -1472,4 +1474,71 @@ fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
     let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), FWD).unwrap());
     let got = between_samples(&s, &side, &circle, over, zone, zone);
     assert_eq!(got, Between::NotHere);
+}
+
+/// A given pcurve on an offset held by its definition, whose net is known to within a bound
+/// past the width asked of a gap: the bracket is no narrower than that bound, so its upper end
+/// is recorded where it is inside the edge's reach, and refused where it is past it, though the
+/// gap itself is inside. No reach is stretched by the net's bound.
+#[test]
+fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
+    let f = frames()[1];
+    let (mut d, _) = solid();
+    let zone = doc().resolution().zone().mm();
+    // a plane 0.5 along its normal, its net moved along it by `off`, within the zone
+    let off = 0.3 * zone;
+    let lifted = |h: f64| {
+        f.transformed(&Affine::translation(f.z().as_vec() * h))
+            .unwrap()
+            .0
+    };
+    let net = Plane::new(lifted(0.5 + off))
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let base = Surface::Plane(Plane::new(f));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let stated = 0.4 * zone;
+    let o = Offset::from_net(base, mm(0.5), net, stated, &mut budget, &stop).unwrap();
+    let bound = o.bound();
+    assert!(off <= bound && bound <= stated && 2.0 * bound > zone / 64.0);
+    let s = Surface::from(Procedural::new(Definition::Offset(o)).unwrap());
+    let ring = Curve::Circle(Circle::new(lifted(0.5), mm(1.0), FWD).unwrap());
+    let v = vertex(&mut d, ring.point(0.0));
+    let e = edge(&mut d, ring, span(0.0, TAU), [v, v]);
+    let written = |d: &Draft, out: f64| {
+        let circle = Circle2::new(Frame2::WORLD, mm(1.0 + out), FWD).unwrap();
+        let given = Given {
+            edge: e,
+            sense: FWD,
+            pcurve: Curve2::Circle(circle),
+            interval: span(0.0, TAU),
+            bound: None,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        d.fitted_loops(&s, &[vec![(e, FWD)]], &[given], &doc(), &mut budget, &stop)
+            .map(|(recs, _)| recs[0].uses[0].bound.as_ref().map(|r| r.acc.length().mm()))
+    };
+    let reach = |d: &mut Draft, r: f64| {
+        d.edge_mut(e).unwrap().accuracy = Accuracy::new(mm(r)).map(|acc| {
+            let basis = Basis::Measured;
+            Arc::new(Recorded { acc, basis })
+        });
+    };
+    // on it: recorded, and no less than the gap
+    let got = written(&d, 1e-3 * zone).unwrap().unwrap();
+    assert!(got >= 1e-3 * zone && got <= zone, "{got}");
+    // a gap past the zone: its upper end just inside the reach, and just past it
+    let gap = 4.0 * zone;
+    reach(&mut d, 8.0 * zone);
+    let top = written(&d, gap).unwrap().unwrap();
+    assert!(gap < top && top <= gap + 2.0 * bound + zone / 32.0, "{top}");
+    reach(&mut d, top * (1.0 + 1e-9));
+    assert_eq!(written(&d, gap), Ok(Some(top)));
+    reach(&mut d, top * (1.0 - 1e-9));
+    let refused = written(&d, gap).unwrap_err();
+    assert!(
+        matches!(refused, PcurveWriteError::PastReach { edge, gap: g }
+            if edge == e && g.lower() <= gap && g.upper() > top * (1.0 - 1e-9)),
+        "{refused:?}"
+    );
 }

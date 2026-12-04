@@ -374,19 +374,22 @@ pub(super) struct PcurveOnNurbs<'a> {
     /// the definition, which holds inside the net's knots' box only.
     pub(super) net: Option<NetPad>,
     /// Per direction, the domain a pcurve's values are proved to stay in ([`kept_in`]),
-    /// where `n` repeats along it: a box of the pcurve is cut back to it, so rounding
-    /// that widens the box past the cut never takes in the other side.
+    /// where `n` repeats along it or is read within a bound: a box of the pcurve is cut back
+    /// to it, so rounding that widens the box past the cut never takes in the other side, nor
+    /// takes it off the net's box.
     pub(super) kept: [Option<Ivl>; 2],
 }
 
-/// Per direction `n` repeats in, its domain where the pcurve's values provably stay in
+/// Per direction `n` repeats in, or per direction where it is a surface's net read within a
+/// bound over its domain only (`padded`, [`NetPad`]), its domain where the pcurve's values provably stay in
 /// it: a NURBS pcurve whose control points lie in the domain along that direction, its
 /// weights positive (each value is a convex combination of the points). A point past an
 /// end by no more than the rounding of a parameter there ([`EDGE_SLACK`], as a net box's
-/// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding.
+/// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding. On
+/// a padded net with no period the points are in the domain exactly, or nothing is proved.
 /// Decided once per pcurve from its exact data, so a seam's pcurve on the cut keeps to
 /// its side.
-pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] {
+pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2, padded: bool) -> [Option<Ivl>; 2] {
     let Curve2::Nurbs(c) = pcurve else {
         return [None, None];
     };
@@ -394,9 +397,13 @@ pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] 
         return [None, None];
     }
     [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
-        n.period(axis)?;
+        let slack = match n.period(axis) {
+            Some(_) => EDGE_SLACK,
+            None if padded => 0.0,
+            None => return None,
+        };
         let (a, b) = n.knot_vector(axis).ends();
-        let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
+        let slack = |e: f64| slack * e.abs().max(1.0);
         let (lo, hi) = (a - slack(a), b + slack(b));
         c.points()
             .iter()
@@ -406,7 +413,7 @@ pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] 
 }
 
 /// `t` cut back to `kept` where there is one (`t` itself where they do not meet).
-fn kept_to(t: Ivl, kept: Option<Ivl>) -> Ivl {
+pub(super) fn kept_to(t: Ivl, kept: Option<Ivl>) -> Ivl {
     match kept {
         Some(k) if t.lo <= k.hi && k.lo <= t.hi => Ivl::new(t.lo.max(k.lo), t.hi.min(k.hi)),
         _ => t,
@@ -477,7 +484,7 @@ impl Field for PcurveOnNurbs<'_> {
             .pcurve
             .jet_over::<Ivl, 0>(Ivl::new(a.0, b.0), Approach::Above)
             .point;
-        if !pad.holds(p.x, p.y) {
+        if !pad.holds(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1])) {
             return f64::INFINITY;
         }
         round_up(self.on_net(a, b) + pad.bound)
