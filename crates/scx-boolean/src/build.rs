@@ -36,7 +36,7 @@ use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
     KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom,
-    UvSide, VertexId,
+    UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -1561,9 +1561,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 
 /// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
-/// join into a curve neither the closed forms nor the fitter take) or one of more turns than
-/// a body's edge may take (a thread's crest, in a piece a turn from the rod's seam). The
-/// pieces keep their pcurves then.
+/// join into a curve neither the closed forms nor the fitter take). It leaves them too, before
+/// touching either, when the joined curve turns round a face's surface further than a
+/// body's edge may ([`turns_past_check`]: a thread's crest, cut by the rod's seam once a
+/// turn, would run on across it). The pieces keep their pcurves then.
 fn apply_join(
     m: &mut Imprint,
     v: VertexId,
@@ -1573,6 +1574,12 @@ fn apply_join(
 ) -> Result<bool, BooleanError> {
     let mut faces = j.faces.clone();
     faces.dedup();
+    for &f in &faces {
+        let view = m.draft.face(f).ok_or_else(defect)?;
+        if turns_past_check(view.surface(), &j.curve, j.interval, doc.resolution()) {
+            return Ok(false);
+        }
+    }
     // Seeded from the faces as they stand, before the kept edge takes the joined curve.
     for &f in &faces {
         if let Entry::Vacant(e) = uses.entry(f) {

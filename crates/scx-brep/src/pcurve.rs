@@ -97,14 +97,6 @@ pub enum PcurveWriteError {
         /// The edge.
         edge: EdgeId,
     },
-    /// [`Draft::exact_loops_kept`]: the edge's exact pcurve turns further round the surface
-    /// than the body's check follows
-    /// ([`GeometryCause::PeriodJump`](crate::GeometryCause::PeriodJump)): leave the edge in
-    /// shorter pieces.
-    ManyTurns {
-        /// The edge.
-        edge: EdgeId,
-    },
     /// The edge's curve leaves the surface: at its parameter `at`, the farthest sample, it is
     /// `miss` (mm) from it, beyond the edge's reach.
     OffSurface {
@@ -204,14 +196,13 @@ pub enum PcurveWriteError {
 
 impl PcurveWriteError {
     /// [`ErrorKind::Unsupported`] for what a fitted or a further writer would give
-    /// ([`Self::NeedsFit`], [`Self::ManyTurns`], [`Self::NoCurveUse`],
-    /// [`Self::CollapsedRun`], [`Self::PastReach`]), and for a pcurve cause of that kind;
-    /// [`ErrorKind::Refused`] for the rest, which the caller fixes in the topology (split, add a seam or a pole edge) or the geometry.
+    /// ([`Self::NeedsFit`], [`Self::NoCurveUse`], [`Self::CollapsedRun`],
+    /// [`Self::PastReach`]), and for a pcurve cause of that kind; [`ErrorKind::Refused`] for the rest, which the caller
+    /// fixes in the topology (split, add a seam or a pole edge) or the geometry.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NeedsFit { .. }
-            | Self::ManyTurns { .. }
             | Self::NoCurveUse { .. }
             | Self::CollapsedRun { .. }
             | Self::PastReach { .. } => ErrorKind::Unsupported,
@@ -236,7 +227,6 @@ impl PcurveWriteError {
             Self::Absent(a) => a.name(),
             Self::Pending { .. } => "pcurve_edge_pending",
             Self::NeedsFit { .. } => "pcurve_needs_fit",
-            Self::ManyTurns { .. } => "pcurve_many_turns",
             Self::OffSurface { .. } => "pcurve_off_surface",
             Self::CrossesPole { .. } => "pcurve_crosses_pole",
             Self::Pcurve { cause, .. } => cause.name(),
@@ -261,10 +251,6 @@ impl fmt::Display for PcurveWriteError {
             Self::NeedsFit { edge } => {
                 write!(f, "edge {edge} has no exact pcurve: it needs a fitted one")
             }
-            Self::ManyTurns { edge } => write!(
-                f,
-                "edge {edge} turns too far round the surface for one edge: keep it in pieces"
-            ),
             Self::OffSurface { edge, at, miss } => write!(
                 f,
                 "edge {edge} leaves the surface: {miss} mm from it at {at}"
@@ -352,8 +338,7 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// As [`Draft::exact_loops`], and [`PcurveWriteError::ManyTurns`] for a use it resolves
-    /// that the body's check cannot follow: a caller joining edges can leave them apart.
+    /// As [`Draft::exact_loops`].
     pub fn exact_loops_kept(
         &self,
         surface: &Surface,
@@ -371,11 +356,6 @@ impl Draft {
                     items.push(i.clone());
                 } else {
                     let i = self.item(surface, edge, sense, res, &mut Mode::Exact(&[]))?;
-                    if let Kind::Curve { pc, interval, .. } = &i.kind
-                        && jumps(surface.domain(), pc, *interval)
-                    {
-                        return Err(PcurveWriteError::ManyTurns { edge });
-                    }
                     kept.items.insert(key, i.clone());
                     items.push(i);
                 }
@@ -865,6 +845,27 @@ impl Draft {
         };
         Ok(Item::new(&view, sense, kind, zone))
     }
+}
+
+/// Whether the exact pcurve of `curve` over `interval` on `surface` turns further round a
+/// closed direction than a body's check follows: its samples would jump a period
+/// ([`GeometryCause::PeriodJump`](crate::GeometryCause::PeriodJump)), so no edge of a body
+/// may run along all of it. A thread's crest cut by the rod's seam once a turn is such a
+/// curve when its pieces would run on into one edge; a caller joining edges asks this of the
+/// joined curve first and keeps the pieces. `false` where `curve` has no exact pcurve there,
+/// which the writer then refuses on its own.
+#[must_use]
+pub fn turns_past_check(
+    surface: &Surface,
+    curve: &Curve,
+    interval: Extent1d,
+    res: Resolution,
+) -> bool {
+    let domain = surface.domain();
+    if domain.u.period().is_none() && domain.v.period().is_none() {
+        return false;
+    }
+    pcurve_standing(curve, surface, interval, res).is_ok_and(|(pc, _)| jumps(domain, &pc, interval))
 }
 
 /// A recorded accuracy's reach: `zone`, or the record where it is past that.
