@@ -9,6 +9,7 @@ use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_nurbs_surface::coons::CoonsError;
 use scx_nurbs_surface::fit::SurfaceFitError;
+use scx_surface::SurfaceError;
 
 /// Why a Forms operation cannot answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +39,9 @@ pub enum FormsError {
     Nurbs(NurbsError),
     /// A numeric routine refused or failed (the cage projection's covariance eigensystem).
     Num(NumError),
+    /// A surface's nearest-point search failed (`Surface::invert`); its budget running out
+    /// is [`FormsError::Exhausted`].
+    Search(SurfaceError),
     /// A grid interpolation refused its samples (the cage's cubic tensor fit).
     Interpolation(SurfaceFitError),
 }
@@ -54,6 +58,7 @@ impl FormsError {
             Self::Surface(e) => e.kind(),
             Self::Nurbs(e) => e.kind(),
             Self::Num(e) => e.kind(),
+            Self::Search(e) => e.kind(),
             Self::Interpolation(e) => e.kind(),
         }
     }
@@ -69,6 +74,7 @@ impl FormsError {
             Self::Surface(_) => "forms_surface",
             Self::Nurbs(_) => "forms_nurbs",
             Self::Num(_) => "forms_num",
+            Self::Search(_) => "forms_search",
             Self::Interpolation(_) => "forms_interpolation",
         }
     }
@@ -84,6 +90,7 @@ impl fmt::Display for FormsError {
             Self::Surface(e) => write!(f, "{e}"),
             Self::Nurbs(e) => write!(f, "{e}"),
             Self::Num(e) => write!(f, "{e}"),
+            Self::Search(e) => write!(f, "{e}"),
             Self::Interpolation(e) => write!(f, "{e}"),
         }
     }
@@ -96,6 +103,7 @@ impl std::error::Error for FormsError {
             Self::Surface(e) => Some(e),
             Self::Nurbs(e) => Some(e),
             Self::Num(e) => Some(e),
+            Self::Search(e) => Some(e),
             Self::Interpolation(e) => Some(e),
             _ => None,
         }
@@ -129,6 +137,15 @@ impl From<NurbsError> for FormsError {
 impl From<NumError> for FormsError {
     fn from(e: NumError) -> Self {
         Self::Num(e)
+    }
+}
+
+impl From<SurfaceError> for FormsError {
+    fn from(e: SurfaceError) -> Self {
+        match e {
+            SurfaceError::Exhausted(e) => Self::Exhausted(e),
+            e => Self::Search(e),
+        }
     }
 }
 

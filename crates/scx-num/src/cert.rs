@@ -583,11 +583,18 @@ pub enum Owed {
     /// pcurve between samples (its travel per step under half a period, and each bracketed
     /// crossing the only one there), as the lines and conics have from their turns.
     SeamWinding,
+    /// A Forms fill fitted to its source charts with guide points (row `PF858`, the pin's ops
+    /// `form_fill::rechart::Source::fit`, `scx_forms::fill::rechart::Source::fit`): the
+    /// candidate is taken once its two-way distance from the source, read at a grid of
+    /// stations on each chart and their nearest points, is within the tolerance. Owed: the
+    /// two-way distance between the candidate and the source enclosed over the whole trim,
+    /// not at stations.
+    GuidedFit,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -637,6 +644,7 @@ impl Owed {
         Self::VanishingNet,
         Self::ConvexFill,
         Self::SeamWinding,
+        Self::GuidedFit,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -692,6 +700,7 @@ impl Owed {
             Self::VanishingNet => "VanishingNet",
             Self::ConvexFill => "ConvexFill",
             Self::SeamWinding => "SeamWinding",
+            Self::GuidedFit => "GuidedFit",
         }
     }
 
@@ -789,6 +798,7 @@ impl Owed {
             Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
             Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
+            Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
         }
     }
 }
